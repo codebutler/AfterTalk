@@ -18,38 +18,27 @@
 // - OS-era Mac icon selection (ANA Gestalt('sysv') BCD, osVersion text, AFP version/machineType)
 // - Dedicated printer service-icon suppression vs Macs sharing printers & Local Hub
 
-import XCTest
+import Foundation
+import Testing
 @testable import AfterTalkClient
 
-final class NetworkMapModelTests: XCTestCase {
+struct NetworkMapModelTests {
     // MARK: - Invariant Helpers
 
     /// Verifies EVERY polyline segment in `layout.edges` and `layout.pulsePathsByNodeID`
     /// is strictly horizontal or vertical — ZERO diagonal segments.
     private func assertStrictlyOrthogonalEdges(
         _ layout: NetworkMapLayout,
-        file: StaticString = #filePath,
-        line: UInt = #line
+        sourceLocation: SourceLocation = #_sourceLocation
     ) {
         for edgeLayout in layout.edges {
-            XCTAssertGreaterThanOrEqual(
-                edgeLayout.points.count,
-                2,
-                "Edge \(edgeLayout.id) must have at least 2 points",
-                file: file,
-                line: line
-            )
+            #expect(edgeLayout.points.count >= 2, "Edge \(edgeLayout.id) must have at least 2 points", sourceLocation: sourceLocation)
             for i in 0..<(edgeLayout.points.count - 1) {
                 let p1 = edgeLayout.points[i]
                 let p2 = edgeLayout.points[i + 1]
                 let isHorizontal = abs(p1.y - p2.y) < 0.001
                 let isVertical = abs(p1.x - p2.x) < 0.001
-                XCTAssertTrue(
-                    isHorizontal || isVertical,
-                    "Diagonal segment on edge \(edgeLayout.id) seg \(i): (\(p1.x), \(p1.y)) -> (\(p2.x), \(p2.y))",
-                    file: file,
-                    line: line
-                )
+                #expect(isHorizontal || isVertical, "Diagonal segment on edge \(edgeLayout.id) seg \(i): (\(p1.x), \(p1.y)) -> (\(p2.x), \(p2.y))", sourceLocation: sourceLocation)
             }
         }
         for (nodeID, path) in layout.pulsePathsByNodeID {
@@ -58,12 +47,7 @@ final class NetworkMapModelTests: XCTestCase {
                 let p2 = path[i + 1]
                 let isHorizontal = abs(p1.y - p2.y) < 0.001
                 let isVertical = abs(p1.x - p2.x) < 0.001
-                XCTAssertTrue(
-                    isHorizontal || isVertical,
-                    "Diagonal pulse segment for \(nodeID) seg \(i): (\(p1.x), \(p1.y)) -> (\(p2.x), \(p2.y))",
-                    file: file,
-                    line: line
-                )
+                #expect(isHorizontal || isVertical, "Diagonal pulse segment for \(nodeID) seg \(i): (\(p1.x), \(p1.y)) -> (\(p2.x), \(p2.y))", sourceLocation: sourceLocation)
             }
         }
     }
@@ -71,19 +55,13 @@ final class NetworkMapModelTests: XCTestCase {
     /// Verifies no two node bounding boxes in `layout.nodes` overlap.
     private func assertZeroNodeOverlaps(
         _ layout: NetworkMapLayout,
-        file: StaticString = #filePath,
-        line: UInt = #line
+        sourceLocation: SourceLocation = #_sourceLocation
     ) {
         for i in 0..<layout.nodes.count {
             for j in (i + 1)..<layout.nodes.count {
                 let a = layout.nodes[i]
                 let b = layout.nodes[j]
-                XCTAssertFalse(
-                    a.rect.overlaps(b.rect),
-                    "Nodes '\(a.id)' (\(a.rect)) and '\(b.id)' (\(b.rect)) overlap!",
-                    file: file,
-                    line: line
-                )
+                #expect(!a.rect.overlaps(b.rect), "Nodes '\(a.id)' (\(a.rect)) and '\(b.id)' (\(b.rect)) overlap!", sourceLocation: sourceLocation)
             }
         }
     }
@@ -91,57 +69,56 @@ final class NetworkMapModelTests: XCTestCase {
     /// Verifies both `.topDown` and `.leftToRight` satisfy strict orthogonality and zero overlaps.
     private func assertBothOrientationsValid(
         _ snapshot: NetworkMapSnapshot,
-        file: StaticString = #filePath,
-        line: UInt = #line
+        sourceLocation: SourceLocation = #_sourceLocation
     ) {
         for orientation in NetworkMapOrientation.allCases {
             let layout = NetworkMapLayoutEngine.layout(snapshot: snapshot, orientation: orientation)
-            assertStrictlyOrthogonalEdges(layout, file: file, line: line)
-            assertZeroNodeOverlaps(layout, file: file, line: line)
+            assertStrictlyOrthogonalEdges(layout, sourceLocation: sourceLocation)
+            assertZeroNodeOverlaps(layout, sourceLocation: sourceLocation)
         }
     }
 
     // MARK: - Persistence Tests
 
-    func testMainWindowViewModeDefaultsToMapAndPersists() {
+    @Test func mainWindowViewModeDefaultsToMapAndPersists() {
         let suiteName = "AfterTalkTests.MainWindowViewMode.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
-            XCTFail("Failed to create isolated UserDefaults suite")
+            Issue.record("Failed to create isolated UserDefaults suite")
             return
         }
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        XCTAssertEqual(MainWindowViewMode.load(from: defaults), .map)
+        #expect(MainWindowViewMode.load(from: defaults) == .map)
 
         MainWindowViewMode.save(.chooser, to: defaults)
-        XCTAssertEqual(MainWindowViewMode.load(from: defaults), .chooser)
+        #expect(MainWindowViewMode.load(from: defaults) == .chooser)
 
         MainWindowViewMode.save(.map, to: defaults)
-        XCTAssertEqual(MainWindowViewMode.load(from: defaults), .map)
+        #expect(MainWindowViewMode.load(from: defaults) == .map)
     }
 
-    func testNetworkMapOrientationDefaultsToTopDownAndPersists() {
+    @Test func networkMapOrientationDefaultsToTopDownAndPersists() {
         let suiteName = "AfterTalkTests.NetworkMapOrientation.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
-            XCTFail("Failed to create isolated UserDefaults suite")
+            Issue.record("Failed to create isolated UserDefaults suite")
             return
         }
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        XCTAssertEqual(NetworkMapOrientation.userDefaultsKey, "networkMapOrientation")
-        XCTAssertEqual(NetworkMapOrientation.load(from: defaults), .topDown)
+        #expect(NetworkMapOrientation.userDefaultsKey == "networkMapOrientation")
+        #expect(NetworkMapOrientation.load(from: defaults) == .topDown)
 
         NetworkMapOrientation.save(.leftToRight, to: defaults)
-        XCTAssertEqual(NetworkMapOrientation.load(from: defaults), .leftToRight)
-        XCTAssertEqual(defaults.string(forKey: "networkMapOrientation"), "leftToRight")
+        #expect(NetworkMapOrientation.load(from: defaults) == .leftToRight)
+        #expect(defaults.string(forKey: "networkMapOrientation") == "leftToRight")
 
         NetworkMapOrientation.save(.topDown, to: defaults)
-        XCTAssertEqual(NetworkMapOrientation.load(from: defaults), .topDown)
+        #expect(NetworkMapOrientation.load(from: defaults) == .topDown)
     }
 
     // MARK: - Clean Single-Interface vs Multi-Interface Labels
 
-    func testCleanSingleInterfaceLabelsAndMultiEtherTalkDisambiguation() {
+    @Test func cleanSingleInterfaceLabelsAndMultiEtherTalkDisambiguation() {
         // Single active EtherTalk + single LocalTalk + TCP/IP -> clean labels with ZERO suffix!
         let singleInput = NetworkMapInput(
             hubName: "Eric's MacBook Pro",
@@ -159,9 +136,9 @@ final class NetworkMapModelTests: XCTestCase {
         )
 
         let singleSnap = NetworkMapSnapshot.build(from: singleInput)
-        XCTAssertEqual(singleSnap.hub.title, "Eric's MacBook Pro")
+        #expect(singleSnap.hub.title == "Eric's MacBook Pro")
         let singlePortTitles = Set(singleSnap.nodes.filter { $0.kind == .localPort }.map(\.title))
-        XCTAssertEqual(singlePortTitles, ["EtherTalk", "LocalTalk", "TCP/IP"])
+        #expect(singlePortTitles == ["EtherTalk", "LocalTalk", "TCP/IP"])
 
         // 2+ active EtherTalk interfaces simultaneously -> append `(en0)` and `(en1)`!
         let dualEthInput = NetworkMapInput(
@@ -177,13 +154,13 @@ final class NetworkMapModelTests: XCTestCase {
         )
         let dualSnap = NetworkMapSnapshot.build(from: dualEthInput)
         let dualPortTitles = Set(dualSnap.nodes.filter { $0.kind == .localPort }.map(\.title))
-        XCTAssertEqual(dualPortTitles, ["EtherTalk (en0)", "EtherTalk (en1)"])
+        #expect(dualPortTitles == ["EtherTalk (en0)", "EtherTalk (en1)"])
         assertBothOrientationsValid(dualSnap)
     }
 
     // MARK: - Active-Only Filtering (Hide Disconnected Peers & Empty/Inactive Ports)
 
-    func testActiveOnlyFilteringHidesDisconnectedP2PPeersAndEmptyPorts() {
+    @Test func activeOnlyFilteringHidesDisconnectedP2PPeersAndEmptyPorts() {
         let input = NetworkMapInput(
             hubName: "AfterTalk",
             localPorts: [
@@ -206,106 +183,52 @@ final class NetworkMapModelTests: XCTestCase {
         )
 
         let snap = NetworkMapSnapshot.build(from: input)
-        XCTAssertEqual(snap.activeFabrics, [.etherTalk, .p2p])
-        XCTAssertNil(snap.nodes.first { $0.title == "Offline Bob" })
-        XCTAssertNil(snap.nodes.first { $0.title == "Ghost Mac" })
-        XCTAssertNil(snap.nodes.first { $0.title.contains("LocalTalk") })
-        XCTAssertNil(snap.nodes.first { $0.title == "ARAP Dial-In" })
-        XCTAssertNotNil(snap.nodes.first { $0.title == "Online Alice" && $0.isRelayed })
+        #expect(snap.activeFabrics == [.etherTalk, .p2p])
+        #expect((snap.nodes.first { $0.title == "Offline Bob" }) == nil)
+        #expect((snap.nodes.first { $0.title == "Ghost Mac" }) == nil)
+        #expect(snap.nodes.first { $0.title.contains("LocalTalk") } == nil)
+        #expect((snap.nodes.first { $0.title == "ARAP Dial-In" }) == nil)
+        #expect((snap.nodes.first { $0.title == "Online Alice" && $0.isRelayed }) != nil)
         assertBothOrientationsValid(snap)
     }
 
     // MARK: - OS-Era Computer Icon Selection
 
-    func testOSEraComputerIconResolution() {
+    @Test func osEraComputerIconResolution() {
         // 1. Authoritative ANA Gestalt('sysv') BCD
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0608),
-            .macSystem6
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0755),
-            .macSystem7
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0860),
-            .macOS8
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .p2p, osVersion: "Mac OS 8.6"),
-            .macOS8
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0922),
-            .macOS9
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x104B),
-            .fileServer
-        )
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0608) == .macSystem6)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0755) == .macSystem7)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0860) == .macOS8)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .p2p, osVersion: "Mac OS 8.6") == .macOS8)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0922) == .macOS9)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x104B) == .fileServer)
 
         // 2. AFP version & machineType fallbacks
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .localTalk, afpVersions: ["AFPVersion 2.0"]),
-            .macSystem6
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk, afpVersions: ["AFPVersion 2.1"]),
-            .macSystem7
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk, afpVersions: ["AFP2.2"]),
-            .macOS9
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk, machineType: "Netatalk3.1.18"),
-            .fileServer
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .tcpIP, afpVersions: ["AFPX03", "AFP3.4"]),
-            .fileServer
-        )
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .localTalk, afpVersions: ["AFPVersion 2.0"]) == .macSystem6)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk, afpVersions: ["AFPVersion 2.1"]) == .macSystem7)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk, afpVersions: ["AFP2.2"]) == .macOS9)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk, machineType: "Netatalk3.1.18") == .fileServer)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .tcpIP, afpVersions: ["AFPX03", "AFP3.4"]) == .fileServer)
 
         // 3. Default Classic Mac -> System 7 Happy Mac; dedicated LaserWriter -> .printer; ImageWriter -> .imageWriter
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk),
-            .macSystem7
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk),
-            .printer
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk, rawServiceNames: ["LaserWriter"]),
-            .printer
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .localTalk, rawServiceNames: ["ImageWriter"]),
-            .imageWriter
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .localTalk, rawServiceNames: ["ImageWriter II"]),
-            .imageWriter
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .localTalk, rawServiceNames: ["LQ"]),
-            .imageWriter
-        )
-        XCTAssertEqual(
-            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk, rawServiceNames: ["DeskWriter"]),
-            .styleWriter
-        )
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk) == .macSystem7)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk) == .printer)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk, rawServiceNames: ["LaserWriter"]) == .printer)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .localTalk, rawServiceNames: ["ImageWriter"]) == .imageWriter)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .localTalk, rawServiceNames: ["ImageWriter II"]) == .imageWriter)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .localTalk, rawServiceNames: ["LQ"]) == .imageWriter)
+        #expect(NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk, rawServiceNames: ["DeskWriter"]) == .styleWriter)
     }
 
-    func testImageWriterVsLaserWriterIconResolutionInSnapshotBuild() {
-        XCTAssertTrue(NetworkMapSnapshot.isImageWriterNBPType("ImageWriter"))
-        XCTAssertTrue(NetworkMapSnapshot.isImageWriterNBPType("imagewriter"))
-        XCTAssertTrue(NetworkMapSnapshot.isImageWriterNBPType("ImageWriter II"))
-        XCTAssertTrue(NetworkMapSnapshot.isImageWriterNBPType("LQ"))
-        XCTAssertTrue(NetworkMapSnapshot.isImageWriterNBPType("ImageWriter LQ"))
-        XCTAssertFalse(NetworkMapSnapshot.isImageWriterNBPType("LaserWriter"))
-        XCTAssertFalse(NetworkMapSnapshot.isImageWriterNBPType("DeskWriter"))
-        XCTAssertFalse(NetworkMapSnapshot.isImageWriterNBPType("ColorStyleWriter2400"))
+    @Test func imageWriterVsLaserWriterIconResolutionInSnapshotBuild() {
+        #expect(NetworkMapSnapshot.isImageWriterNBPType("ImageWriter"))
+        #expect(NetworkMapSnapshot.isImageWriterNBPType("imagewriter"))
+        #expect(NetworkMapSnapshot.isImageWriterNBPType("ImageWriter II"))
+        #expect(NetworkMapSnapshot.isImageWriterNBPType("LQ"))
+        #expect(NetworkMapSnapshot.isImageWriterNBPType("ImageWriter LQ"))
+        #expect(!NetworkMapSnapshot.isImageWriterNBPType("LaserWriter"))
+        #expect(!NetworkMapSnapshot.isImageWriterNBPType("DeskWriter"))
+        #expect(!NetworkMapSnapshot.isImageWriterNBPType("ColorStyleWriter2400"))
 
         let input = NetworkMapInput(
             hubName: "AfterTalk",
@@ -353,29 +276,29 @@ final class NetworkMapModelTests: XCTestCase {
         let snap = NetworkMapSnapshot.build(from: input)
 
         let lw = snap.nodes.first { $0.title == "LaserWriter 16/600 PS" }
-        XCTAssertNotNil(lw)
-        XCTAssertEqual(lw?.icon, .printer)
-        XCTAssertTrue(lw?.isDedicatedPrinter ?? false)
-        XCTAssertTrue(lw?.visibleCardServices.isEmpty ?? false)
+        #expect(lw != nil)
+        #expect(lw?.icon == .printer)
+        #expect(lw?.isDedicatedPrinter ?? false)
+        #expect(lw?.visibleCardServices.isEmpty ?? false)
 
         let iw2 = snap.nodes.first { $0.title == "ImageWriter II" }
-        XCTAssertNotNil(iw2)
-        XCTAssertEqual(iw2?.icon, .imageWriter)
-        XCTAssertTrue(iw2?.isDedicatedPrinter ?? false)
-        XCTAssertTrue(iw2?.visibleCardServices.isEmpty ?? false)
+        #expect(iw2 != nil)
+        #expect(iw2?.icon == .imageWriter)
+        #expect(iw2?.isDedicatedPrinter ?? false)
+        #expect(iw2?.visibleCardServices.isEmpty ?? false)
 
         let iwlq = snap.nodes.first { $0.title == "Office LQ" }
-        XCTAssertNotNil(iwlq)
-        XCTAssertEqual(iwlq?.icon, .imageWriter)
-        XCTAssertTrue(iwlq?.isDedicatedPrinter ?? false)
-        XCTAssertTrue(iwlq?.visibleCardServices.isEmpty ?? false)
+        #expect(iwlq != nil)
+        #expect(iwlq?.icon == .imageWriter)
+        #expect(iwlq?.isDedicatedPrinter ?? false)
+        #expect(iwlq?.visibleCardServices.isEmpty ?? false)
 
         assertBothOrientationsValid(snap)
     }
 
     // MARK: - Dedicated Printer Service-Icon Suppression & Multi-Service Deduplication
 
-    func testDedicatedPrinterHidesMiniPrinterIconWhileMacSharingPrinterAndHubKeepIt() {
+    @Test func dedicatedPrinterHidesMiniPrinterIconWhileMacSharingPrinterAndHubKeepIt() {
         let input = NetworkMapInput(
             hubName: "Mac Studio",
             activeHubServices: ["AFP", "PAP", "MacIP", "P2P"],
@@ -397,31 +320,31 @@ final class NetworkMapModelTests: XCTestCase {
         let snap = NetworkMapSnapshot.build(from: input)
 
         // Hub keeps mini printer icon alongside AFP, MacIP, and P2P Peering
-        XCTAssertTrue(snap.hub.visibleCardServices.contains(.afp))
-        XCTAssertTrue(snap.hub.visibleCardServices.contains(.pap))
-        XCTAssertTrue(snap.hub.visibleCardServices.contains(.macIP))
-        XCTAssertTrue(snap.hub.visibleCardServices.contains(.p2p))
+        #expect(snap.hub.visibleCardServices.contains(.afp))
+        #expect(snap.hub.visibleCardServices.contains(.pap))
+        #expect(snap.hub.visibleCardServices.contains(.macIP))
+        #expect(snap.hub.visibleCardServices.contains(.p2p))
 
         // Mac sharing printer keeps mini printer icon alongside AFP and ANA + picks Mac OS 9 icon
         let q800 = snap.nodes.first { $0.title == "Quadra 800" }
-        XCTAssertNotNil(q800)
-        XCTAssertEqual(q800?.icon, .macBeigeTower)
-        XCTAssertFalse(q800?.isDedicatedPrinter ?? true)
-        XCTAssertTrue(q800?.visibleCardServices.contains(.afp) ?? false)
-        XCTAssertTrue(q800?.visibleCardServices.contains(.pap) ?? false)
-        XCTAssertTrue(q800?.visibleCardServices.contains(.ana) ?? false)
+        #expect(q800 != nil)
+        #expect(q800?.icon == .macBeigeTower)
+        #expect(!(q800?.isDedicatedPrinter ?? true))
+        #expect(q800?.visibleCardServices.contains(.afp) ?? false)
+        #expect(q800?.visibleCardServices.contains(.pap) ?? false)
+        #expect(q800?.visibleCardServices.contains(.ana) ?? false)
 
         // Dedicated LaserWriter suppresses redundant mini printer icon
         let lw = snap.nodes.first { $0.title == "LaserWriter IIg" }
-        XCTAssertNotNil(lw)
-        XCTAssertEqual(lw?.icon, .printer)
-        XCTAssertTrue(lw?.isDedicatedPrinter ?? false)
-        XCTAssertTrue(lw?.visibleCardServices.isEmpty ?? false)
+        #expect(lw != nil)
+        #expect(lw?.icon == .printer)
+        #expect(lw?.isDedicatedPrinter ?? false)
+        #expect(lw?.visibleCardServices.isEmpty ?? false)
     }
 
     // MARK: - Top-Down Horizontal Bus Row vs Uniform 1-Col Left-Rail & Center Snap-Align
 
-    func testTopDownSingleFabricFourDevicesUsesCenteredHorizontalBusRowWithTapDots() {
+    @Test func topDownSingleFabricFourDevicesUsesCenteredHorizontalBusRowWithTapDots() {
         let nbp: [NetworkMapNBPEntityInput] = (1...4).map { i in
             NetworkMapNBPEntityInput(
                 id: "eth-\(i)",
@@ -447,24 +370,24 @@ final class NetworkMapModelTests: XCTestCase {
 
         // All 4 devices sit on the exact same horizontal row (identical Y)
         let devLayouts = td.nodes.filter { $0.node.kind == .localDevice }
-        XCTAssertEqual(devLayouts.count, 4)
+        #expect(devLayouts.count == 4)
         let uniqueYs = Set(devLayouts.map { Int($0.rect.minY.rounded()) })
-        XCTAssertEqual(uniqueYs.count, 1, "Single fabric with 2-5 devices must render as a centered horizontal bus row")
+        #expect(uniqueYs.count == 1, "Single fabric with 2-5 devices must render as a centered horizontal bus row")
 
         // Every device tap gets a crisp 5x5 tap dot (4 devices -> 4 tap dots, ZERO on trunk)
-        XCTAssertEqual(td.tapDots.count, 4)
+        #expect(td.tapDots.count == 4)
 
         // Left-to-Right uses vertical splitter bar (`vcol`) -> all 4 devices share same X, distinct Y
         let lr = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: .leftToRight)
         assertStrictlyOrthogonalEdges(lr)
         assertZeroNodeOverlaps(lr)
         let lrDevs = lr.nodes.filter { $0.node.kind == .localDevice }
-        XCTAssertEqual(Set(lrDevs.map { Int($0.rect.minX.rounded()) }).count, 1)
-        XCTAssertEqual(Set(lrDevs.map { Int($0.rect.minY.rounded()) }).count, 4)
-        XCTAssertEqual(lr.tapDots.count, 4)
+        #expect(Set(lrDevs.map { Int($0.rect.minX.rounded()) }).count == 1)
+        #expect(Set(lrDevs.map { Int($0.rect.minY.rounded()) }).count == 4)
+        #expect(lr.tapDots.count == 4)
     }
 
-    func testTopDownUniformLeftRailTreeAndCenterSnapAlign() {
+    @Test func topDownUniformLeftRailTreeAndCenterSnapAlign() {
         // Multi-fabric (3 branches: EtherTalk 3 devs, LocalTalk 2 devs, Direct P2P 2 devs)
         // forces uniform 1-col left-rail tree in Top-Down AND snaps middle gateway within ±28pt of x=0!
         let input = NetworkMapInput(
@@ -495,24 +418,24 @@ final class NetworkMapModelTests: XCTestCase {
         // Verify flush-left vertical rail at `gwX + 10` (ZERO horizontal bend!) for every branch
         let ethGw = td.nodes.first { $0.node.title == "EtherTalk" }!
         let ethRailEdges = td.edges.filter { $0.id.hasPrefix("rail:\(ethGw.id):") }
-        XCTAssertEqual(ethRailEdges.count, 3)
+        #expect(ethRailEdges.count == 3)
         for seg in ethRailEdges {
-            XCTAssertEqual(seg.points[0].x, ethGw.rect.minX + NetworkMapLayoutEngine.spineOffsetX, accuracy: 0.5)
-            XCTAssertEqual(seg.points[1].x, ethGw.rect.minX + NetworkMapLayoutEngine.spineOffsetX, accuracy: 0.5)
+            #expect(abs(seg.points[0].x - (ethGw.rect.minX + NetworkMapLayoutEngine.spineOffsetX)) <= 0.5)
+            #expect(abs(seg.points[1].x - (ethGw.rect.minX + NetworkMapLayoutEngine.spineOffsetX)) <= 0.5)
         }
 
         // Verify Center Snap-Align: LocalTalk gateway sits right near x=0, so both hub card center & drop X snap cleanly!
         let tdHub = td.nodes.first { $0.node.kind == .hub }!
         let ltGw = td.nodes.first { $0.node.title == "LocalTalk" }!
         let hubDropEdge = td.edges.first { $0.id == "trunk:td:hub-drop" }!
-        XCTAssertLessThanOrEqual(abs(ltGw.rect.midX), NetworkMapLayoutEngine.topDownSnapThreshold)
-        XCTAssertEqual(hubDropEdge.points[0].x, ltGw.rect.midX, accuracy: 0.5, "Hub drop must snap to nearby gateway center with ZERO micro-jog!")
-        XCTAssertEqual(tdHub.rect.midX, hubDropEdge.points[0].x, accuracy: 0.5, "Hub card must shift to match hubDropX so the trunk exits dead-center!")
+        #expect(abs(ltGw.rect.midX) <= NetworkMapLayoutEngine.topDownSnapThreshold)
+        #expect(abs(hubDropEdge.points[0].x - ltGw.rect.midX) <= 0.5, "Hub drop must snap to nearby gateway center with ZERO micro-jog!")
+        #expect(abs(tdHub.rect.midX - hubDropEdge.points[0].x) <= 0.5, "Hub card must shift to match hubDropX so the trunk exits dead-center!")
         // Exactly 1 schematic junction dot at the center hub split (outer 90° corners stay clean)
         let tdTrunkDots = td.tapDots.filter(\.isTrunk)
-        XCTAssertEqual(tdTrunkDots.count, 1)
-        XCTAssertEqual(tdTrunkDots[0].x, hubDropEdge.points[1].x, accuracy: 0.5)
-        XCTAssertEqual(tdTrunkDots[0].y, hubDropEdge.points[1].y, accuracy: 0.5)
+        #expect(tdTrunkDots.count == 1)
+        #expect(abs(tdTrunkDots[0].x - hubDropEdge.points[1].x) <= 0.5)
+        #expect(abs(tdTrunkDots[0].y - hubDropEdge.points[1].y) <= 0.5)
 
         // Verify Left-to-Right vertical center snap-align too
         let lr = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: .leftToRight)
@@ -522,8 +445,8 @@ final class NetworkMapModelTests: XCTestCase {
         let lrHubExit = lr.edges.first { $0.id == "trunk:lr:hub-exit" }!
         let lrGateways = lr.nodes.filter { $0.node.kind.isGateway }
         if let near = lrGateways.first(where: { abs($0.rect.midY) <= NetworkMapLayoutEngine.leftRightSnapThreshold }) {
-            XCTAssertEqual(lrHubExit.points[0].y, near.rect.midY, accuracy: 0.5)
-            XCTAssertEqual(lrHub.rect.midY, lrHubExit.points[0].y, accuracy: 0.5, "Hub card must shift to match hubDropY so the trunk exits dead-center!")
+            #expect(abs(lrHubExit.points[0].y - near.rect.midY) <= 0.5)
+            #expect(abs(lrHub.rect.midY - lrHubExit.points[0].y) <= 0.5, "Hub card must shift to match hubDropY so the trunk exits dead-center!")
         }
         let lrTrunkDots = lr.tapDots.filter(\.isTrunk)
         let lrMinY = lrGateways.map(\.rect.midY).min()!
@@ -533,12 +456,12 @@ final class NetworkMapModelTests: XCTestCase {
             .reduce(into: [Double]()) { acc, y in
                 if !acc.contains(where: { abs($0 - y) <= 0.5 }) { acc.append(y) }
             }
-        XCTAssertEqual(lrTrunkDots.count, lrExpectedInteriorYs.count, "Every interior L-R trunk T/cross split gets one dot; outer 90° elbows stay clean")
+        #expect(lrTrunkDots.count == lrExpectedInteriorYs.count, "Every interior L-R trunk T/cross split gets one dot; outer 90° elbows stay clean")
         for (dot, expectedY) in zip(lrTrunkDots, lrExpectedInteriorYs) {
-            XCTAssertEqual(dot.x, lrHubExit.points[1].x, accuracy: 0.5)
-            XCTAssertEqual(dot.y, expectedY, accuracy: 0.5)
+            #expect(abs(dot.x - lrHubExit.points[1].x) <= 0.5)
+            #expect(abs(dot.y - expectedY) <= 0.5)
         }
-        XCTAssertFalse(lrTrunkDots.contains { abs($0.y - lrMinY) <= 0.5 || abs($0.y - lrMaxY) <= 0.5 }, "Outer L-R 90° elbows must never have trunk dots")
+        #expect(!(lrTrunkDots.contains { abs($0.y - lrMinY) <= 0.5 || abs($0.y - lrMaxY) <= 0.5 }), "Outer L-R 90° elbows must never have trunk dots")
 
         // Verify 2-gateway T-split gets exactly 1 center trunk dot in both orientations
         let mixedInput = NetworkMapInput(
@@ -555,16 +478,16 @@ final class NetworkMapModelTests: XCTestCase {
         )
         let mixedSnap = NetworkMapSnapshot.build(from: mixedInput)
         let mixedTD = NetworkMapLayoutEngine.layout(snapshot: mixedSnap, orientation: .topDown)
-        XCTAssertEqual(mixedTD.tapDots.filter(\.isTrunk).count, 1, "2-gateway T-junction must emit 1 center trunk split dot")
+        #expect(mixedTD.tapDots.filter(\.isTrunk).count == 1, "2-gateway T-junction must emit 1 center trunk split dot")
         let tdFirstDevYs = Dictionary(grouping: mixedTD.nodes.filter { $0.node.kind.isDevice }, by: { $0.node.parentID ?? "" })
             .values
             .compactMap { group in group.map(\.rect.minY).min() }
-        XCTAssertEqual(Set(tdFirstDevYs.map { Int($0.rounded()) }).count, 1, "Top-Down first Level-3 device cards must share exact same Y across single and stacked branches")
+        #expect(Set(tdFirstDevYs.map { Int($0.rounded()) }).count == 1, "Top-Down first Level-3 device cards must share exact same Y across single and stacked branches")
 
         let mixedLR = NetworkMapLayoutEngine.layout(snapshot: mixedSnap, orientation: .leftToRight)
-        XCTAssertEqual(mixedLR.tapDots.filter(\.isTrunk).count, 1, "2-gateway L-R T-junction must emit 1 center trunk split dot")
+        #expect(mixedLR.tapDots.filter(\.isTrunk).count == 1, "2-gateway L-R T-junction must emit 1 center trunk split dot")
         let lrDevXs = mixedLR.nodes.filter { $0.node.kind.isDevice }.map { Int($0.rect.minX.rounded()) }
-        XCTAssertEqual(Set(lrDevXs).count, 1, "Left-to-Right ALL Level-3 device cards must share exact same X across single and multi-device branches")
+        #expect(Set(lrDevXs).count == 1, "Left-to-Right ALL Level-3 device cards must share exact same X across single and multi-device branches")
 
         // Verify 6+ devices on a single fabric ALSO switches to uniform 1-col left-rail in Top-Down
         let sevenEth = NetworkMapInput(
@@ -579,16 +502,16 @@ final class NetworkMapModelTests: XCTestCase {
         assertStrictlyOrthogonalEdges(sevenTD)
         assertZeroNodeOverlaps(sevenTD)
         let sevenDevs = sevenTD.nodes.filter { $0.node.kind == .localDevice }
-        XCTAssertEqual(Set(sevenDevs.map { Int($0.rect.minX.rounded()) }).count, 1, "6+ devices on one fabric must use uniform 1-col left-rail")
-        XCTAssertEqual(sevenTD.tapDots.count, 7)
-        XCTAssertTrue(sevenTD.tapDots.filter(\.isTrunk).isEmpty, "Single-gateway Top-Down straight trunk must remain dot-free")
+        #expect(Set(sevenDevs.map { Int($0.rect.minX.rounded()) }).count == 1, "6+ devices on one fabric must use uniform 1-col left-rail")
+        #expect(sevenTD.tapDots.count == 7)
+        #expect(sevenTD.tapDots.filter(\.isTrunk).isEmpty, "Single-gateway Top-Down straight trunk must remain dot-free")
         let sevenLR = NetworkMapLayoutEngine.layout(snapshot: sevenSnap, orientation: .leftToRight)
-        XCTAssertTrue(sevenLR.tapDots.filter(\.isTrunk).isEmpty, "Single-gateway Left-to-Right straight trunk must remain dot-free")
+        #expect(sevenLR.tapDots.filter(\.isTrunk).isEmpty, "Single-gateway Left-to-Right straight trunk must remain dot-free")
     }
 
     // MARK: - Wire Styling (Solid Local Stubs, Dashed Remote Stubs, Dotted Relayed P2P Stub, Always-Solid Fabric Spines)
 
-    func testWireStylingForDirectVsRelayedP2PAndAllFabrics() {
+    @Test func wireStylingForDirectVsRelayedP2PAndAllFabrics() {
         let input = NetworkMapInput(
             hubName: "Studio Mac",
             localPorts: [
@@ -620,51 +543,45 @@ final class NetworkMapModelTests: XCTestCase {
         )
 
         let snap = NetworkMapSnapshot.build(from: input)
-        XCTAssertEqual(snap.activeFabrics, NetworkMapFabric.allCases)
+        #expect(snap.activeFabrics == NetworkMapFabric.allCases)
         assertBothOrientationsValid(snap)
 
         // Verify exact snapshot-level edge styles before layout
-        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "port:etherTalk:en0" }?.style, .solid)
-        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "port:localTalk:tt0" }?.style, .solid)
-        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "port:tcpIP:tcp" }?.style, .solid)
-        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "router:gw2" }?.style, .solid)
-        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "p2p:direct" }?.style, .dashed)
-        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "router:gw1" }?.style, .dashed)
-        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == NetworkMapSnapshot.arapGatewayNodeID }?.style, .dashed)
-        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "p2p:relayed" }?.style, .dotted)
-        XCTAssertTrue(
-            snap.edges.filter { !$0.isTrunk }.allSatisfy { $0.style == .solid },
-            "All Level 2 -> Level 3 snapshot edges (including P2P, Router, ARAP) must be solid"
-        )
+        #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "port:etherTalk:en0" }?.style) == .solid)
+        #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "port:localTalk:tt0" }?.style) == .solid)
+        #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "port:tcpIP:tcp" }?.style) == .solid)
+        #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "router:gw2" }?.style) == .solid)
+        #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "p2p:direct" }?.style) == .dashed)
+        #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "router:gw1" }?.style) == .dashed)
+        #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == NetworkMapSnapshot.arapGatewayNodeID }?.style) == .dashed)
+        #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "p2p:relayed" }?.style) == .dotted)
+        #expect(snap.edges.filter { !$0.isTrunk }.allSatisfy { $0.style == .solid }, "All Level 2 -> Level 3 snapshot edges (including P2P, Router, ARAP) must be solid")
 
         // Verify routed edge styles in BOTH Top-Down and Left-to-Right orientations
         for orientation in NetworkMapOrientation.allCases {
             let layout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
 
             // Hub -> local interfaces & local non-tunneled RTMP router stubs are SOLID
-            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:etherTalk:en0" }?.edge.style, .solid, "EtherTalk stub in \(orientation)")
-            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:localTalk:tt0" }?.edge.style, .solid, "LocalTalk stub in \(orientation)")
-            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:tcpIP:tcp" }?.edge.style, .solid, "TCP/IP stub in \(orientation)")
-            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "router:gw2" }?.edge.style, .solid, "Local RTMP router stub in \(orientation)")
+            #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:etherTalk:en0" }?.edge.style) == .solid, "EtherTalk stub in \(orientation)")
+            #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:localTalk:tt0" }?.edge.style) == .solid, "LocalTalk stub in \(orientation)")
+            #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:tcpIP:tcp" }?.edge.style) == .solid, "TCP/IP stub in \(orientation)")
+            #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "router:gw2" }?.edge.style) == .solid, "Local RTMP router stub in \(orientation)")
 
             // Hub -> Direct P2P / AURP Router / ARAP Dial-In stubs are DASHED
-            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:direct" }?.edge.style, .dashed, "Direct P2P stub in \(orientation)")
-            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "router:gw1" }?.edge.style, .dashed, "AURP router stub in \(orientation)")
-            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == NetworkMapSnapshot.arapGatewayNodeID }?.edge.style, .dashed, "ARAP stub in \(orientation)")
+            #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:direct" }?.edge.style) == .dashed, "Direct P2P stub in \(orientation)")
+            #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "router:gw1" }?.edge.style) == .dashed, "AURP router stub in \(orientation)")
+            #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == NetworkMapSnapshot.arapGatewayNodeID }?.edge.style) == .dashed, "ARAP stub in \(orientation)")
 
             // Hub -> Relayed P2P stub is DOTTED
-            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:relayed" }?.edge.style, .dotted, "Relayed P2P stub in \(orientation)")
+            #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:relayed" }?.edge.style) == .dotted, "Relayed P2P stub in \(orientation)")
 
             // ALL Level 2 -> Level 3 Gateway/Peer -> Device edges (including under P2P, Router, ARAP) are SOLID
             let fabricEdges = layout.edges.filter { !$0.edge.isTrunk }
-            XCTAssertFalse(fabricEdges.isEmpty)
+            #expect(!fabricEdges.isEmpty)
             for fabric in NetworkMapFabric.allCases {
                 let edgesForFabric = fabricEdges.filter { $0.edge.fabric == fabric }
-                XCTAssertFalse(edgesForFabric.isEmpty, "Expected fabric edges for \(fabric) in \(orientation)")
-                XCTAssertTrue(
-                    edgesForFabric.allSatisfy { $0.edge.style == .solid },
-                    "All Level 2 -> Level 3 edges for \(fabric) must be solid in \(orientation)"
-                )
+                #expect(!edgesForFabric.isEmpty, "Expected fabric edges for \(fabric) in \(orientation)")
+                #expect(edgesForFabric.allSatisfy { $0.edge.style == .solid }, "All Level 2 -> Level 3 edges for \(fabric) must be solid in \(orientation)")
             }
         }
 
@@ -685,22 +602,22 @@ final class NetworkMapModelTests: XCTestCase {
                 assertStrictlyOrthogonalEdges(layout)
                 assertZeroNodeOverlaps(layout)
                 let trunkEdges = layout.edges.filter { $0.edge.isTrunk }
-                XCTAssertEqual(trunkEdges.count, 1, "Single remote gateway should emit one uniform trunk edge in \(orientation)")
-                XCTAssertEqual(trunkEdges.first?.edge.style, expectedStubStyle)
-                XCTAssertTrue(layout.edges.filter { !$0.edge.isTrunk }.allSatisfy { $0.edge.style == .solid })
+                #expect(trunkEdges.count == 1, "Single remote gateway should emit one uniform trunk edge in \(orientation)")
+                #expect(trunkEdges.first?.edge.style == expectedStubStyle)
+                #expect(layout.edges.filter { !$0.edge.isTrunk }.allSatisfy { $0.edge.style == .solid })
             }
         }
 
         // ARAP Dial-In has a proper Level-2 gateway (`gw:arap`) with Level-3 `PowerBook 1400` hanging beneath it
         let arapGw = snap.nodes.first { $0.kind == .arapGateway }
-        XCTAssertEqual(arapGw?.title, "ARAP Dial-In")
+        #expect(arapGw?.title == "ARAP Dial-In")
         let arapClient = snap.nodes.first { $0.kind == .arapClient }
-        XCTAssertEqual(arapClient?.parentID, NetworkMapSnapshot.arapGatewayNodeID)
+        #expect(arapClient?.parentID == NetworkMapSnapshot.arapGatewayNodeID)
     }
 
     // MARK: - Dense 35+ Node Multi-Fabric Stress Test (Both Orientations)
 
-    func testDense35NodeMultiFabricTopologyZeroOverlapsBothOrientations() {
+    @Test func dense35NodeMultiFabricTopologyZeroOverlapsBothOrientations() {
         var nbpEntities: [NetworkMapNBPEntityInput] = []
         var macIPLeases: [NetworkMapMacIPLeaseInput] = []
         var tcpServers: [NetworkMapTCPServerInput] = []
@@ -806,8 +723,8 @@ final class NetworkMapModelTests: XCTestCase {
         )
 
         let snap = NetworkMapSnapshot.build(from: input)
-        XCTAssertEqual(snap.deviceCount, 35)
-        XCTAssertEqual(snap.activeFabrics, NetworkMapFabric.allCases)
+        #expect(snap.deviceCount == 35)
+        #expect(snap.activeFabrics == NetworkMapFabric.allCases)
         assertBothOrientationsValid(snap)
 
         // Verify pulse path interpolation reaches exact endpoints for every device in both orientations
@@ -815,71 +732,71 @@ final class NetworkMapModelTests: XCTestCase {
             let layout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
             for dev in snap.nodes where dev.kind.isDevice {
                 guard let path = layout.wirePath(fromHubTo: dev.id) else {
-                    XCTFail("Missing hub->device pulse path for \(dev.id) in \(orientation)")
+                    Issue.record("Missing hub->device pulse path for \(dev.id) in \(orientation)")
                     continue
                 }
-                XCTAssertEqual(NetworkMapLayout.interpolate(path: path, at: 0.0), path.first)
-                XCTAssertEqual(NetworkMapLayout.interpolate(path: path, at: 1.0), path.last)
+                #expect(NetworkMapLayout.interpolate(path: path, at: 0.0) == path.first)
+                #expect(NetworkMapLayout.interpolate(path: path, at: 1.0) == path.last)
             }
         }
     }
 
     // MARK: - #348 Clipboard Sync & Typing Capability Matrix
 
-    func testNodeClipboardCapabilitiesMatchProtocols() {
+    @Test func nodeClipboardCapabilitiesMatchProtocols() {
         let ppcOnly = NetworkMapNode(
             id: "dev:ppc", kind: .localDevice, fabric: .etherTalk, icon: .macOS9,
             title: "PowerMac G4", subtitle: "", services: [.afp, .ppc]
         )
-        XCTAssertTrue(ppcOnly.supportsClipboardSync)
-        XCTAssertFalse(ppcOnly.supportsClipboardTyping)
+        #expect(ppcOnly.supportsClipboardSync)
+        #expect(!ppcOnly.supportsClipboardTyping)
 
         let anaOnly = NetworkMapNode(
             id: "dev:ana", kind: .localDevice, fabric: .etherTalk, icon: .macSystem7,
             title: "Quadra 700", subtitle: "", services: [.afp, .ana]
         )
-        XCTAssertFalse(anaOnly.supportsClipboardSync)
-        XCTAssertTrue(anaOnly.supportsClipboardTyping)
+        #expect(!anaOnly.supportsClipboardSync)
+        #expect(anaOnly.supportsClipboardTyping)
 
         let anaAndPPC = NetworkMapNode(
             id: "dev:anappc", kind: .localDevice, fabric: .etherTalk, icon: .macOS9,
             title: "Quadra 800", subtitle: "", services: [.afp, .ana, .ppc]
         )
-        XCTAssertTrue(anaAndPPC.supportsClipboardSync)
-        XCTAssertTrue(anaAndPPC.supportsClipboardTyping)
+        #expect(anaAndPPC.supportsClipboardSync)
+        #expect(anaAndPPC.supportsClipboardTyping)
 
         let timbuktu = NetworkMapNode(
             id: "dev:tb", kind: .localDevice, fabric: .etherTalk, icon: .macSystem7,
             title: "SE/30", subtitle: "", services: [.timbuktu]
         )
-        XCTAssertTrue(timbuktu.supportsClipboardSync)
-        XCTAssertTrue(timbuktu.supportsClipboardTyping)
+        #expect(timbuktu.supportsClipboardSync)
+        #expect(timbuktu.supportsClipboardTyping)
 
         let afpOnly = NetworkMapNode(
             id: "dev:afp", kind: .localDevice, fabric: .tcpIP, icon: .fileServer,
             title: "Netatalk", subtitle: "", services: [.afp]
         )
-        XCTAssertFalse(afpOnly.supportsClipboardSync)
-        XCTAssertFalse(afpOnly.supportsClipboardTyping)
+        #expect(!afpOnly.supportsClipboardSync)
+        #expect(!afpOnly.supportsClipboardTyping)
 
         let printer = NetworkMapNode(
             id: "dev:prn", kind: .localDevice, fabric: .etherTalk, icon: .printer,
             title: "LaserWriter 16/600 PS", subtitle: "", services: [.pap]
         )
-        XCTAssertFalse(printer.supportsClipboardSync)
-        XCTAssertFalse(printer.supportsClipboardTyping)
+        #expect(!printer.supportsClipboardSync)
+        #expect(!printer.supportsClipboardTyping)
 
         let hub = NetworkMapNode(
             id: NetworkMapSnapshot.hubNodeID, kind: .hub, fabric: .etherTalk, icon: .aftertalk,
             title: "AfterTalk", subtitle: "", services: [.afp, .ppc, .ana, .timbuktu]
         )
-        XCTAssertFalse(hub.supportsClipboardSync)
-        XCTAssertFalse(hub.supportsClipboardTyping)
+        #expect(!hub.supportsClipboardSync)
+        #expect(!hub.supportsClipboardTyping)
     }
 
     // MARK: - Live Per-Node & Per-Interface Packet Counter Propagation
 
-    func testNBPEntityAndPortPacketCountersPropagateWithoutMultiplication() {
+    @Test func nbpEntityAndPortPacketCountersPropagateWithoutMultiplication() {
         // System 7.5.5 registers 3 NBP entities on the same (65280, 142) address over wasm0;
         // merging them into one device card must preserve the exact per-node RX/TX counters
         // rather than multiplying by 3, while still adding any MacIP lease counter cleanly.
@@ -936,36 +853,36 @@ final class NetworkMapModelTests: XCTestCase {
         let snap = NetworkMapSnapshot.build(from: input)
 
         let portNode = snap.nodes.first { $0.id == "port:etherTalk:wasm0" }
-        XCTAssertNotNil(portNode)
-        XCTAssertEqual(portNode?.rxPacketCounter, 18)
-        XCTAssertEqual(portNode?.txPacketCounter, 24)
-        XCTAssertEqual(portNode?.packetCounter, 42)
+        #expect(portNode != nil)
+        #expect(portNode?.rxPacketCounter == 18)
+        #expect(portNode?.txPacketCounter == 24)
+        #expect(portNode?.packetCounter == 42)
 
         let sys7 = snap.nodes.first { $0.title == "System 7.5.5" }
-        XCTAssertNotNil(sys7)
-        XCTAssertEqual(sys7?.rxPacketCounter, 10)
-        XCTAssertEqual(sys7?.txPacketCounter, 12)
-        XCTAssertEqual(sys7?.packetCounter, 22)
+        #expect(sys7 != nil)
+        #expect(sys7?.rxPacketCounter == 10)
+        #expect(sys7?.txPacketCounter == 12)
+        #expect(sys7?.packetCounter == 22)
 
         let sys6 = snap.nodes.first { $0.title == "System 6.0.8" }
-        XCTAssertNotNil(sys6)
-        XCTAssertEqual(sys6?.rxPacketCounter, 5)
-        XCTAssertEqual(sys6?.txPacketCounter, 4)
+        #expect(sys6 != nil)
+        #expect(sys6?.rxPacketCounter == 5)
+        #expect(sys6?.txPacketCounter == 4)
         // 5 RX + 4 TX = 9 DDP peer packets + 7 MacIP lease packets = 16 total
-        XCTAssertEqual(sys6?.packetCounter, 16)
+        #expect(sys6?.packetCounter == 16)
 
         assertBothOrientationsValid(snap)
         for orientation in NetworkMapOrientation.allCases {
             let layout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
-            XCTAssertNotNil(layout.wirePath(fromHubTo: sys7!.id))
-            XCTAssertNotNil(layout.wirePath(fromHubTo: sys6!.id))
-            XCTAssertNotNil(layout.wirePath(fromHubTo: portNode!.id))
+            #expect(layout.wirePath(fromHubTo: sys7!.id) != nil)
+            #expect(layout.wirePath(fromHubTo: sys6!.id) != nil)
+            #expect(layout.wirePath(fromHubTo: portNode!.id) != nil)
         }
     }
 
     // MARK: - #350 AppleTalk LAN Game Lobbies & Live AEP Latency / Jitter
 
-    func testGameLobbyEntityClassificationMergingAndGatewayLatencyPropagation() {
+    @Test func gameLobbyEntityClassificationMergingAndGatewayLatencyPropagation() {
         let lowLatency = NetworkMapGameLatencyMetrics(
             rttMs: 18.0,
             jitterMs: 2.0,
@@ -1016,64 +933,64 @@ final class NetworkMapModelTests: XCTestCase {
         )
 
         let snap = NetworkMapSnapshot.build(from: input)
-        XCTAssertEqual(snap.activeGameLobbies.count, 3)
+        #expect(snap.activeGameLobbies.count == 3)
 
         let q800 = snap.nodes.first { $0.title == "Quadra 800" }
-        XCTAssertNotNil(q800)
-        XCTAssertTrue(q800?.hasActiveGameLobby == true)
-        XCTAssertTrue(q800?.visibleCardServices.contains(.game) == true)
-        XCTAssertEqual(q800?.gameLobbies.map(\.gameTitle), ["Bolo"])
-        XCTAssertEqual(q800?.gameLatency, lowLatency)
-        XCTAssertFalse(q800?.gameLatency?.isLockstepStallRisk ?? true)
+        #expect(q800 != nil)
+        #expect(q800?.hasActiveGameLobby == true)
+        #expect(q800?.visibleCardServices.contains(.game) == true)
+        #expect(q800?.gameLobbies.map(\.gameTitle) == ["Bolo"])
+        #expect(q800?.gameLatency == lowLatency)
+        #expect(!(q800?.gameLatency?.isLockstepStallRisk ?? true))
 
         let pb = snap.nodes.first { $0.title == "PowerBook G3" }
-        XCTAssertNotNil(pb)
-        XCTAssertEqual(pb?.gameLobbies.map(\.gameTitle), ["Marathon 2", "Spectre Supreme"])
-        XCTAssertTrue(pb?.gameLatency?.isLockstepStallRisk == true)
+        #expect(pb != nil)
+        #expect(pb?.gameLobbies.map(\.gameTitle) == ["Marathon 2", "Spectre Supreme"])
+        #expect(pb?.gameLatency?.isLockstepStallRisk == true)
 
         // Gateway link latency propagates worst-case child game latency
         let peerNode = snap.nodes.first { $0.kind == .p2pPeer }
-        XCTAssertNotNil(peerNode)
+        #expect(peerNode != nil)
         let gwLatency = peerNode.flatMap { snap.activeGameLobbyLatency(forGatewayID: $0.id) }
-        XCTAssertEqual(gwLatency, highJitterLatency)
-        XCTAssertTrue(gwLatency?.isLockstepStallRisk == true)
+        #expect(gwLatency == highJitterLatency)
+        #expect(gwLatency?.isLockstepStallRisk == true)
 
         assertBothOrientationsValid(snap)
     }
 
-    func testGameLatencyMetricsComputationAndLockstepThresholds() {
+    @Test func gameLatencyMetricsComputationAndLockstepThresholds() {
         // Low-latency LAN link: mean 12 ms, consecutive deltas |14-10|=4, |12-14|=2, |12-12|=0 -> jitter 2 ms
         let clean = NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [10.0, 14.0, 12.0, 12.0])
-        XCTAssertNotNil(clean)
-        XCTAssertEqual(clean?.rttMs ?? -1, 12.0, accuracy: 0.001)
-        XCTAssertEqual(clean?.jitterMs ?? -1, 2.0, accuracy: 0.001)
-        XCTAssertEqual(clean?.minRttMs ?? -1, 10.0, accuracy: 0.001)
-        XCTAssertEqual(clean?.maxRttMs ?? -1, 14.0, accuracy: 0.001)
-        XCTAssertEqual(clean?.packetLossPercent ?? -1, 0.0, accuracy: 0.001)
-        XCTAssertEqual(clean?.compactSummary, "12 ms (±2 ms)")
-        XCTAssertEqual(clean?.compactLinkLabel, "12 ms ±2")
-        XCTAssertFalse(clean?.isLockstepStallRisk ?? true)
+        #expect(clean != nil)
+        #expect(abs((clean?.rttMs ?? -1) - 12.0) <= 0.001)
+        #expect(abs((clean?.jitterMs ?? -1) - 2.0) <= 0.001)
+        #expect(abs((clean?.minRttMs ?? -1) - 10.0) <= 0.001)
+        #expect(abs((clean?.maxRttMs ?? -1) - 14.0) <= 0.001)
+        #expect(abs((clean?.packetLossPercent ?? -1) - 0.0) <= 0.001)
+        #expect(clean?.compactSummary == "12 ms (±2 ms)")
+        #expect(clean?.compactLinkLabel == "12 ms ±2")
+        #expect(!(clean?.isLockstepStallRisk ?? true))
 
         // High RTT (> 60 ms) triggers lockstep stall risk even with low jitter
         let highRTT = NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [64.0, 66.0, 65.0])
-        XCTAssertTrue(highRTT?.isLockstepStallRisk == true)
+        #expect(highRTT?.isLockstepStallRisk == true)
 
         // High jitter (> 15 ms) triggers lockstep stall risk even with moderate RTT
         let highJitter = NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [20.0, 50.0, 22.0, 48.0])
-        XCTAssertTrue((highJitter?.rttMs ?? 0) < 60.0)
-        XCTAssertTrue((highJitter?.jitterMs ?? 0) > 15.0)
-        XCTAssertTrue(highJitter?.isLockstepStallRisk == true)
+        #expect((highJitter?.rttMs ?? 0) < 60.0)
+        #expect((highJitter?.jitterMs ?? 0) > 15.0)
+        #expect(highJitter?.isLockstepStallRisk == true)
 
         // Packet loss >= 5% triggers lockstep stall risk
         let lossy = NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [12.0, 13.0, 12.0], timeouts: 1)
-        XCTAssertEqual(lossy?.packetLossPercent ?? 0, 25.0, accuracy: 0.01)
-        XCTAssertTrue(lossy?.isLockstepStallRisk == true)
+        #expect(abs((lossy?.packetLossPercent ?? 0) - 25.0) <= 0.01)
+        #expect(lossy?.isLockstepStallRisk == true)
 
         // Empty samples returns nil
-        XCTAssertNil(NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [], timeouts: 2))
+        #expect(NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [], timeouts: 2) == nil)
     }
 
-    func testGameLatencyMonitorZeroIdleCPUAndActiveProbing() async {
+    @Test func gameLatencyMonitorZeroIdleCPUAndActiveProbing() async {
         actor ProbeCounter {
             var count = 0
             private let scripted: [Double] = [14.0, 18.0, 16.0]
@@ -1093,15 +1010,15 @@ final class NetworkMapModelTests: XCTestCase {
 
         // Idle at startup: zero polling task, zero probes
         let initiallyMonitoring = await monitor.isMonitoring
-        XCTAssertFalse(initiallyMonitoring)
+        #expect(!initiallyMonitoring)
         let initialProbes = await counter.count
-        XCTAssertEqual(initialProbes, 0)
+        #expect(initialProbes == 0)
 
         // Adding a game lobby target starts non-blocking periodic AEP probing
         let target = NetworkMapGameLatencyMonitor.Target(network: 41000, node: 12, interfaceName: "p2p:alice")
         await monitor.updateTargets([target])
         let activeMonitoring = await monitor.isMonitoring
-        XCTAssertTrue(activeMonitoring)
+        #expect(activeMonitoring)
 
         // Wait until at least 2 samples arrive so jitter is computed
         for _ in 0..<40 {
@@ -1111,16 +1028,16 @@ final class NetworkMapModelTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(15))
         }
         let measured = await monitor.metrics(forNetwork: 41000, node: 12)
-        XCTAssertNotNil(measured)
-        XCTAssertGreaterThanOrEqual(measured?.sampleCount ?? 0, 2)
-        XCTAssertFalse(measured?.isLockstepStallRisk ?? true)
+        #expect(measured != nil)
+        #expect((measured?.sampleCount ?? 0) >= 2)
+        #expect(!(measured?.isLockstepStallRisk ?? true))
 
         // Clearing targets immediately cancels polling task & resets metrics (0% idle CPU)
         await monitor.updateTargets([])
         let monitoringAfterClear = await monitor.isMonitoring
-        XCTAssertFalse(monitoringAfterClear)
+        #expect(!monitoringAfterClear)
         let metricsAfterClear = await monitor.allMetrics()
-        XCTAssertTrue(metricsAfterClear.isEmpty)
+        #expect(metricsAfterClear.isEmpty)
     }
 
     // MARK: - Direct Peer-to-Peer `Node A -> Node B` Wire Path Splicing & Flow Resolution
@@ -1130,29 +1047,28 @@ final class NetworkMapModelTests: XCTestCase {
     private func assertCleanOrthogonalPolyline(
         _ path: [NetworkMapPoint],
         label: String,
-        file: StaticString = #filePath,
-        line: UInt = #line
+        sourceLocation: SourceLocation = #_sourceLocation
     ) {
-        XCTAssertGreaterThanOrEqual(path.count, 2, "\(label) must have >= 2 points", file: file, line: line)
+        #expect(path.count >= 2, "\(label) must have >= 2 points", sourceLocation: sourceLocation)
         let eps = 0.001
         for i in 0..<(path.count - 1) {
             let p1 = path[i]
             let p2 = path[i + 1]
             let dx = abs(p2.x - p1.x)
             let dy = abs(p2.y - p1.y)
-            XCTAssertTrue(dx >= eps || dy >= eps, "\(label) has duplicate points at \(i)", file: file, line: line)
-            XCTAssertTrue(dx < eps || dy < eps, "\(label) has diagonal segment at \(i): \(p1) -> \(p2)", file: file, line: line)
+            #expect(dx >= eps || dy >= eps, "\(label) has duplicate points at \(i)", sourceLocation: sourceLocation)
+            #expect(dx < eps || dy < eps, "\(label) has diagonal segment at \(i): \(p1) -> \(p2)", sourceLocation: sourceLocation)
         }
         // Adjacent segments must strictly alternate horizontal <-> vertical (no collinear duplicates or 180° reversals)
         for i in 0..<max(0, path.count - 2) {
             let a = path[i], b = path[i + 1], c = path[i + 2]
             let sameX = abs(a.x - b.x) < eps && abs(b.x - c.x) < eps
             let sameY = abs(a.y - b.y) < eps && abs(b.y - c.y) < eps
-            XCTAssertFalse(sameX || sameY, "\(label) has collinear/backtracking triple at \(i): \(a) -> \(b) -> \(c)", file: file, line: line)
+            #expect(!(sameX || sameY), "\(label) has collinear/backtracking triple at \(i): \(a) -> \(b) -> \(c)", sourceLocation: sourceLocation)
         }
     }
 
-    func testWirePathBetweenSameFabricDevicesStaysOnSharedSpineAndNeverVisitsGatewayOrHub() {
+    @Test func wirePathBetweenSameFabricDevicesStaysOnSharedSpineAndNeverVisitsGatewayOrHub() {
         // Case A: Multi-fabric topology (Top-Down uses vertical left-rail `.spine`; Left-to-Right uses `.vcol`)
         let multiInput = NetworkMapInput(
             hubName: "AfterTalk",
@@ -1180,23 +1096,23 @@ final class NetworkMapModelTests: XCTestCase {
 
             for (src, dst) in [(se30, quadra), (quadra, se30), (se30, lw)] {
                 guard let path = layout.wirePath(fromNodeID: src.id, toNodeID: dst.id) else {
-                    XCTFail("Expected wirePath from \(src.title) to \(dst.title) in \(orientation)")
+                    Issue.record("Expected wirePath from \(src.title) to \(dst.title) in \(orientation)")
                     continue
                 }
                 assertCleanOrthogonalPolyline(path, label: "\(src.title)->\(dst.title) (\(orientation))")
 
                 // Endpoint alignment: starts at src's tap entry, ends at dst's tap entry
-                XCTAssertEqual(path.first, layout.wirePath(fromHubTo: src.id)?.last)
-                XCTAssertEqual(path.last, layout.wirePath(fromHubTo: dst.id)?.last)
+                #expect(path.first == layout.wirePath(fromHubTo: src.id)?.last)
+                #expect(path.last == layout.wirePath(fromHubTo: dst.id)?.last)
 
                 // Must NEVER climb up/left to the EtherTalk gateway card or AfterTalk Hub!
                 for pt in path {
                     if orientation == .topDown {
-                        XCTAssertGreaterThan(pt.y, gwRect.maxY, "Top-Down spine path must stay strictly below gateway card")
-                        XCTAssertGreaterThan(pt.y, hubRect.maxY, "Top-Down spine path must never visit Hub")
+                        #expect(pt.y > gwRect.maxY, "Top-Down spine path must stay strictly below gateway card")
+                        #expect(pt.y > hubRect.maxY, "Top-Down spine path must never visit Hub")
                     } else {
-                        XCTAssertGreaterThan(pt.x, gwRect.maxX, "Left-to-Right vcol path must stay strictly right of gateway card")
-                        XCTAssertGreaterThan(pt.x, hubRect.maxX, "Left-to-Right vcol path must never visit Hub")
+                        #expect(pt.x > gwRect.maxX, "Left-to-Right vcol path must stay strictly right of gateway card")
+                        #expect(pt.x > hubRect.maxX, "Left-to-Right vcol path must never visit Hub")
                     }
                 }
             }
@@ -1229,24 +1145,24 @@ final class NetworkMapModelTests: XCTestCase {
             // Same side of center (Alpha -> Beta) AND opposite sides (Alpha -> Delta)
             for (src, dst) in [(alpha, beta), (alpha, delta)] {
                 guard let path = layout.wirePath(fromNodeID: src.id, toNodeID: dst.id) else {
-                    XCTFail("Expected single-fabric wirePath \(src.title)->\(dst.title) in \(orientation)")
+                    Issue.record("Expected single-fabric wirePath \(src.title)->\(dst.title) in \(orientation)")
                     continue
                 }
                 assertCleanOrthogonalPolyline(path, label: "SingleFabric \(src.title)->\(dst.title) (\(orientation))")
                 // Exact 4-point U-shape: tapA -> busA -> busB -> tapB (zero backtracking to center stem!)
-                XCTAssertEqual(path.count, 4, "Expected clean 4-point spine U-path for \(src.title)->\(dst.title) in \(orientation)")
+                #expect(path.count == 4, "Expected clean 4-point spine U-path for \(src.title)->\(dst.title) in \(orientation)")
                 for pt in path {
                     if orientation == .topDown {
-                        XCTAssertGreaterThan(pt.y, gwRect.maxY)
+                        #expect(pt.y > gwRect.maxY)
                     } else {
-                        XCTAssertGreaterThan(pt.x, gwRect.maxX)
+                        #expect(pt.x > gwRect.maxX)
                     }
                 }
             }
         }
     }
 
-    func testWirePathAcrossFabricsSplicesCleanlyThroughHubTrunkInBothOrientations() {
+    @Test func wirePathAcrossFabricsSplicesCleanlyThroughHubTrunkInBothOrientations() {
         let input = NetworkMapInput(
             hubName: "AfterTalk",
             localPorts: [
@@ -1285,43 +1201,31 @@ final class NetworkMapModelTests: XCTestCase {
             // 2. EtherTalk <-> P2P Peer device
             for (src, dst) in [(macPlus, q800), (q800, aliceIMac), (aliceIMac, q800)] {
                 guard let path = layout.wirePath(fromNodeID: src.id, toNodeID: dst.id) else {
-                    XCTFail("Expected cross-fabric wirePath \(src.title)->\(dst.title) in \(orientation)")
+                    Issue.record("Expected cross-fabric wirePath \(src.title)->\(dst.title) in \(orientation)")
                     continue
                 }
                 assertCleanOrthogonalPolyline(path, label: "CrossFabric \(src.title)->\(dst.title) (\(orientation))")
-                XCTAssertEqual(path.first, layout.wirePath(fromHubTo: src.id)?.last)
-                XCTAssertEqual(path.last, layout.wirePath(fromHubTo: dst.id)?.last)
+                #expect(path.first == layout.wirePath(fromHubTo: src.id)?.last)
+                #expect(path.last == layout.wirePath(fromHubTo: dst.id)?.last)
 
                 // Must transit the Hub distribution trunk between Hub and Level-2 gateways!
                 if orientation == .topDown {
                     let topBusY = (hubRect.maxY + 25.0).rounded()
-                    XCTAssertTrue(
-                        path.contains { abs($0.y - topBusY) < 0.5 },
-                        "Top-Down cross-fabric path must traverse Hub trunk at y=\(topBusY)"
-                    )
+                    #expect(path.contains { abs($0.y - topBusY) < 0.5 }, "Top-Down cross-fabric path must traverse Hub trunk at y=\(topBusY)")
                 } else {
                     let trunkX = (hubRect.maxX + 32.0).rounded()
-                    XCTAssertTrue(
-                        path.contains { abs($0.x - trunkX) < 0.5 },
-                        "Left-to-Right cross-fabric path must traverse Hub trunk at x=\(trunkX)"
-                    )
+                    #expect(path.contains { abs($0.x - trunkX) < 0.5 }, "Left-to-Right cross-fabric path must traverse Hub trunk at x=\(trunkX)")
                 }
             }
 
             // Self-path returns nil; Hub shortcuts match wirePath(fromHubTo:)
-            XCTAssertNil(layout.wirePath(fromNodeID: q800.id, toNodeID: q800.id))
-            XCTAssertEqual(
-                layout.wirePath(fromNodeID: NetworkMapSnapshot.hubNodeID, toNodeID: q800.id),
-                layout.wirePath(fromHubTo: q800.id)
-            )
-            XCTAssertEqual(
-                layout.wirePath(fromNodeID: q800.id, toNodeID: NetworkMapSnapshot.hubNodeID),
-                layout.wirePath(fromHubTo: q800.id).map { Array($0.reversed()) }
-            )
+            #expect(layout.wirePath(fromNodeID: q800.id, toNodeID: q800.id) == nil)
+            #expect(layout.wirePath(fromNodeID: NetworkMapSnapshot.hubNodeID, toNodeID: q800.id) == layout.wirePath(fromHubTo: q800.id))
+            #expect(layout.wirePath(fromNodeID: q800.id, toNodeID: NetworkMapSnapshot.hubNodeID) == layout.wirePath(fromHubTo: q800.id).map { Array($0.reversed()) })
         }
     }
 
-    func testSnapshotResolvesPeerFlowsWithExactAndWildcardNetworkMatching() {
+    @Test func snapshotResolvesPeerFlowsWithExactAndWildcardNetworkMatching() {
         let ltoIface = "ltoudp://239.192.76.84:1954"
         let input = NetworkMapInput(
             hubName: "AfterTalk",
@@ -1354,20 +1258,20 @@ final class NetworkMapModelTests: XCTestCase {
         let plus = snap.nodes.first { $0.title == "Mac Plus" }!
         let iw = snap.nodes.first { $0.title == "ImageWriter II" }!
 
-        XCTAssertEqual(snap.peerFlows.count, 3)
-        XCTAssertTrue(snap.peerFlows.contains(NetworkMapResolvedPeerFlow(
+        #expect(snap.peerFlows.count == 3)
+        #expect(snap.peerFlows.contains(NetworkMapResolvedPeerFlow(
             sourceNodeID: se30.id,
             destinationNodeID: q800.id,
             fabric: .etherTalk,
             packetCounter: 7
         )))
-        XCTAssertTrue(snap.peerFlows.contains(NetworkMapResolvedPeerFlow(
+        #expect(snap.peerFlows.contains(NetworkMapResolvedPeerFlow(
             sourceNodeID: plus.id,
             destinationNodeID: iw.id,
             fabric: .localTalk,
             packetCounter: 3
         )))
-        XCTAssertTrue(snap.peerFlows.contains(NetworkMapResolvedPeerFlow(
+        #expect(snap.peerFlows.contains(NetworkMapResolvedPeerFlow(
             sourceNodeID: plus.id,
             destinationNodeID: q800.id,
             fabric: .localTalk,
