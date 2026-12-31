@@ -167,7 +167,9 @@ private struct TestFuseRig {
     let fs: AFPFuseFileSystem
     let volumeID: UInt16
 
-    static func create(readOnly: Bool = false, version: String = "AFPVersion 2.1") async throws -> TestFuseRig {
+    static func create(
+        readOnly: Bool = false, version: String = "AFPVersion 2.1", maxCachedItems: Int = 10_000
+    ) async throws -> TestFuseRig {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("afpfuse-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -183,7 +185,9 @@ private struct TestFuseRig {
         let volID = try await client.openVolume(name: "Macintosh HD")
         let fs = AFPFuseFileSystem(
             client: client,
-            config: AFPFuseConfiguration(volumeID: volID, volumeName: "Macintosh HD", readOnly: readOnly, uid: 1000, gid: 1000)
+            config: AFPFuseConfiguration(
+                volumeID: volID, volumeName: "Macintosh HD", readOnly: readOnly, uid: 1000, gid: 1000,
+                maxCachedItems: maxCachedItems)
         )
         return TestFuseRig(transport: transport, tempDir: dir, client: client, fs: fs, volumeID: volID)
     }
@@ -301,7 +305,7 @@ extension FuseProtocolTests {
         cache.upsert(item(17))
         cache.addKernelLookup(17)
         cache.addKernelLookup(17)
-        let many = UInt32(AFPFuseItemCache.maxEntries)
+        let many = UInt32(AFPFuseItemCache.defaultMaxEntries)
         for id in 100..<(100 + many * 2) { cache.upsert(item(id)) }
         #expect(cache.get(fuseNodeID: 17) != nil)
         cache.forgetKernelLookups(17, count: 1)
@@ -310,7 +314,7 @@ extension FuseProtocolTests {
         cache.forgetKernelLookups(17, count: 1)
         for id in 200_000..<(200_000 + many * 2) { cache.upsert(item(id)) }
         #expect(cache.get(fuseNodeID: 17) == nil)
-        #expect(cache.count <= AFPFuseItemCache.maxEntries + 1)
+        #expect(cache.count <= AFPFuseItemCache.defaultMaxEntries + 1)
     }
 
     #if os(Linux)
@@ -1045,7 +1049,7 @@ struct MountedVolumeTests {
         var payload = Data()
         for value: UInt32 in [2, 0o100644, 0o022, 0] { payload.appendLE32(value) }
         payload.append(cStringPayload("\u{6771}\u{4EAC}.txt"))
-        #expect(try await rig.request(.create, payload).error == -Int32(EILSEQ))
+        #expect(try await rig.request(.create, payload).error == -FuseErrno.eilseq.rawValue)
         #expect(try Data(contentsOf: rig.tempDir.appendingPathComponent("??.txt")) == Data("keep".utf8))
         await rig.tearDown()
     }
@@ -1087,8 +1091,8 @@ struct MountedVolumeTests {
 
     @Test("Every file of a folder larger than the item cache can be used")
     func bigDirectory() async throws {
-        let rig = try await TestFuseRig.create(version: "AFP3.2")
-        let count = 11_000
+        let rig = try await TestFuseRig.create(version: "AFP3.2", maxCachedItems: 200)
+        let count = 1100
         for index in 0..<count {
             _ = FileManager.default.createFile(atPath: rig.tempDir.path + "/f\(index)", contents: nil)
         }

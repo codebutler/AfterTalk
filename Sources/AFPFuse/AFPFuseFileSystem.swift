@@ -42,6 +42,9 @@ public struct AFPFuseConfiguration: Sendable {
     /// Bounded retry and exponential backoff policy used when `credentials != nil`.
     public let reconnectPolicy: AFPFuseReconnectPolicy
 
+    /// How many items are remembered, besides those that the kernel still refers to.
+    public let maxCachedItems: Int
+
     /// Creates a FUSE mount configuration for an open AFP volume.
     public init(
         volumeID: UInt16,
@@ -52,8 +55,10 @@ public struct AFPFuseConfiguration: Sendable {
         entryTimeoutSeconds: UInt64 = 1,
         attrTimeoutSeconds: UInt64 = 1,
         credentials: AFPFuseReconnectCredentials? = nil,
-        reconnectPolicy: AFPFuseReconnectPolicy = .default
+        reconnectPolicy: AFPFuseReconnectPolicy = .default,
+        maxCachedItems: Int = AFPFuseItemCache.defaultMaxEntries
     ) {
+        self.maxCachedItems = maxCachedItems
         self.volumeID = volumeID
         self.volumeName = volumeName
         self.readOnly = readOnly
@@ -81,7 +86,7 @@ public actor AFPFuseFileSystem {
     public let config: AFPFuseConfiguration
     private let logger = Logger(label: "com.codebutler.aftertalk.fuse")
 
-    private var cache = AFPFuseItemCache()
+    private var cache: AFPFuseItemCache
     private var currentVolumeID: UInt16
     private var reconnectGeneration: UInt64 = 0
     private var needsReconnect: Bool = false
@@ -148,6 +153,7 @@ public actor AFPFuseFileSystem {
         self.client = client
         self.config = config
         self.currentVolumeID = config.volumeID
+        self.cache = AFPFuseItemCache(maxEntries: config.maxCachedItems)
         self.reconnectController = AFPFuseReconnectController<UInt16>(
             policy: config.reconnectPolicy,
             sleep: reconnectSleep

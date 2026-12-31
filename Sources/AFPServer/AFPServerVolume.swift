@@ -1838,6 +1838,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             // Case-sensitive: the direct hit is the entry itself, no need to scan the folder.
             return direct
             #else
+            // The usual case, which must not read the whole folder for each of its files: the entry is
+            // stored under exactly this name. For a symbolic link this is its target's name.
+            let stored = try? directURL.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
+            if let stored, Self.leaf(stored).utf8.elementsEqual(hostLeaf.utf8) { return direct }
             if let matched = try findMatchingChild(in: basePath, macName: path) {
                 return join(basePath, matched)
             }
