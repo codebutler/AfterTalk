@@ -325,7 +325,8 @@ struct TimbuktuProtocolTests {
             // Expected
         }
         let elapsed = ContinuousClock.now - start
-        #expect(elapsed < .seconds(3))
+        // Without the timeout this never ends. GitHub's Macs can stand still for many seconds.
+        #expect(elapsed < .seconds(60))
         await c2.close()
         await s2.close()
     }

@@ -88,6 +88,8 @@ public enum PrintBackendError: Error, Sendable, Equatable, CustomStringConvertib
     case pdfConversionUnavailable
     /// Client-side input file is binary data that cannot be printed on the chosen printer.
     case unsupportedInputFormat(String)
+    /// Jobs can't be sent to printers of this type.
+    case printerNotSupported(ClassicPrinterType)
     /// The job could not be converted, saved or spooled. Its original data was kept at `path`.
     case originalKept(reason: String, path: String)
 
@@ -108,6 +110,8 @@ public enum PrintBackendError: Error, Sendable, Equatable, CustomStringConvertib
             return "Cannot convert PDF to PostScript (install Ghostscript 'gs' or Poppler 'pdftops')."
         case .unsupportedInputFormat(let detail):
             return "Cannot print this file: \(detail)"
+        case .printerNotSupported(let type):
+            return "AfterTalk has no driver for a \(type.displayName). Only a Mac with the printer's own driver can print to it."
         case .originalKept(let reason, let path):
             // The reason may be the output of `lp` or `gs`, with or without a full stop.
             return "\(reason)\(reason.hasSuffix(".") ? "" : ".") The original was kept as \(path)"
@@ -677,7 +681,8 @@ public enum PrintOutputBackend {
 
     /// Prepare a local file for transmission to any classic AppleTalk printer over PAP:
     /// - `.laserWriter`: delegates to ``preparePostScript(from:)``.
-    /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`, `.styleWriter`:
+    /// - `.styleWriter`: throws ``PrintBackendError/printerNotSupported(_:)``.
+    /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`:
     ///   - Raw printer escape streams (`.iw2`, `.iwlq`, `.pcl`, `.prn`, `.raw`, or leading `ESC`) pass through verbatim.
     ///   - Raster images (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.ppm`, `.tif`, `.tiff`, `.gif`) are decoded to RGBA
     ///     and encoded with ``VintagePrinterEncoder``.
@@ -687,6 +692,7 @@ public enum PrintOutputBackend {
         for printerType: ClassicPrinterType,
         colorMode: Bool = false
     ) throws -> Data {
+        guard printerType.transport == .pap else { throw PrintBackendError.printerNotSupported(printerType) }
         if printerType == .laserWriter {
             return try preparePostScript(from: fileURL)
         }

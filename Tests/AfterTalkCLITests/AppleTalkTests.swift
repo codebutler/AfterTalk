@@ -40,6 +40,23 @@ struct AppleTalkTests {
         try await computer.aft(["talk", "discover", "--interface", network, "--timeout", "1"] + options).output
     }
 
+    @Test("People chat in a room while its host waits at the keyboard")
+    func chatRoom() async throws {
+        defer { finish() }
+        func rooms() async throws -> String {
+            try await computer.aft(["chat", "rooms", "--interface", network]).output
+        }
+        try await computer.whileRunning(
+            ["chat", "serve", "--interface", network, "--name", "Lounge", "--nickname", "Ada"], input: nil,
+            isReady: { try await rooms().contains("Lounge") }
+        ) {
+            for name in ["Grace", "Alan"] {
+                let sent = try await computer.aft(["chat", "send", "Lounge", "Hello", "--nickname", name, "--interface", network])
+                #expect(sent.exitCode == 0, "\(sent)")
+            }
+        }
+    }
+
     @Test("A file server is found by name, answers a ping, and shares its files")
     func fileServer() async throws {
         defer { finish() }

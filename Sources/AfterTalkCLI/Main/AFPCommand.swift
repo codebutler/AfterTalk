@@ -95,7 +95,7 @@ struct AFTCommand: AsyncParsableCommand {
         commandName: "aft",
         abstract: "AFP & AppleTalk client for Classic Mac OS servers and printers",
         version: AfterTalkVersionResolver.resolve(probe: .current()).displayString,
-        subcommands: [TalkCommand.self, AFPCommand.self, PrintCommand.self, PPCCommand.self, MacIPCommand.self, TimeCommand.self, NetBootCommand.self, RouterCommand.self, P2PCommand.self, ProxyCommand.self, ANACommand.self, TimbuktuCommand.self, MacCommand.self, DaemonCommand.self, MCPCommand.self, UpdateCommand.self]
+        subcommands: [TalkCommand.self, AFPCommand.self, PrintCommand.self, PPCCommand.self, MacIPCommand.self, TimeCommand.self, ChatCommand.self, NetBootCommand.self, RouterCommand.self, P2PCommand.self, ProxyCommand.self, ANACommand.self, TimbuktuCommand.self, MacCommand.self, DaemonCommand.self, MCPCommand.self, UpdateCommand.self]
     )
 
     @OptionGroup var globalOptions: GlobalOptions
