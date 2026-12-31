@@ -167,7 +167,7 @@ final class NBPBrowseService {
 
     // MARK: - Per-Interface Worker
 
-    // `runInterfaceWorker` lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.
+    // `runInterfaceWorker` lives in `Backends/NBPBrowse+Native.swift` and `WASI/Backends/NBPBrowse+WASI.swift`.
 
     func registerDiscoveredRouter(
         _ router: AppleTalkRouterInfo,
