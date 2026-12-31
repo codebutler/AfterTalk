@@ -151,21 +151,6 @@ extension StandaloneMCPBackend {
 
     public func p2pConfigure(params: [String: Value]) async throws -> Value {
         let mgr = try ensureP2PManager()
-        if let enabled = params["enabled"]?.boolValue {
-            p2pDesiredEnabled = enabled
-            if enabled && !p2pStarted {
-                await mgr.start()
-                if p2pDesiredEnabled && !isShuttingDown {
-                    p2pStarted = true
-                } else {
-                    await mgr.stop()
-                    p2pStarted = false
-                }
-            } else if !enabled && p2pStarted {
-                p2pStarted = false
-                await mgr.stop()
-            }
-        }
         if let visStr = params["visibility"]?.stringValue, let vis = PeerVisibility(rawValue: visStr.lowercased()) {
             await mgr.setVisibility(vis)
         }
@@ -182,6 +167,22 @@ extension StandaloneMCPBackend {
             if let privStr = params["privacy_policy"]?.stringValue,
                let policy = RequestPrivacyPolicy(rawValue: privStr.lowercased()) {
                 cfg.privacyPolicy = policy
+            }
+        }
+        // Last, so that it starts with the relays and visibility given in the same call.
+        if let enabled = params["enabled"]?.boolValue {
+            p2pDesiredEnabled = enabled
+            if enabled && !p2pStarted {
+                await mgr.start()
+                if p2pDesiredEnabled && !isShuttingDown {
+                    p2pStarted = true
+                } else {
+                    await mgr.stop()
+                    p2pStarted = false
+                }
+            } else if !enabled && p2pStarted {
+                p2pStarted = false
+                await mgr.stop()
             }
         }
         await eventBus.notifyResourceUpdated("aftertalk://p2p/state")

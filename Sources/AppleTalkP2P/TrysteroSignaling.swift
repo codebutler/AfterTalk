@@ -81,11 +81,15 @@ public protocol SignalingTransport: Sendable {
     func connectedRelayCount() async -> Int
     /// Returns per-relay connection status and frame counters for monitoring UIs and MCP.
     func relayStatuses() async -> [SignalingRelayStatus]
+    /// Uses these relays from now on, also while running.
+    func setRelays(_ urls: [String]) async
 }
 
 public extension SignalingTransport {
     /// Default fallback for custom or test transports that do not track individual relays.
     func relayStatuses() async -> [SignalingRelayStatus] { [] }
+    /// Transports without relays have nothing to change.
+    func setRelays(_ urls: [String]) async {}
 }
 
 // MARK: - InMemorySignalingHub (Deterministic Zero-Network Test Relay)
@@ -461,7 +465,7 @@ private final class NostrHTTPUpgradeHandler: ChannelInboundHandler, RemovableCha
 
 /// Cross-platform (macOS + Linux) Nostr WebSocket relay pool using SwiftNIO + NIOSSL.
 public actor NostrRelayPool: SignalingTransport {
-    private let relayURLs: [String]
+    private var relayURLs: [String]
     private let pingInterval: TimeAmount
     private let group: MultiThreadedEventLoopGroup
     private let ephemeralNostrSecret: Data
@@ -543,6 +547,26 @@ public actor NostrRelayPool: SignalingTransport {
         }
         for ch in active {
             try? await ch.close().get()
+        }
+    }
+
+    /// Leaves the relays that are not in `urls` and connects to the new ones. An empty list means
+    /// the default relays, as in `init` (`docs/P2P_PROTOCOL.md` §3.1).
+    public func setRelays(_ urls: [String]) async {
+        let urls = urls.isEmpty ? TrysteroTopics.defaultRelays : urls
+        guard urls != relayURLs else { return }
+        let added = urls.filter { !relayURLs.contains($0) }
+        relayURLs = urls
+        relayStatusMap = relayStatusMap.filter { urls.contains($0.key) }
+        let left = channels.filter { !urls.contains($0.key) }
+        for url in left.keys { channels.removeValue(forKey: url) }
+        for channel in left.values { try? await channel.close().get() }
+        guard isRunning else { return }
+        let gen = lifecycleGeneration
+        await withTaskGroup(of: Void.self) { group in
+            for url in added {
+                group.addTask { await self.connectRelay(url, expectedGeneration: gen) }
+            }
         }
     }
 
@@ -729,7 +753,9 @@ public actor NostrRelayPool: SignalingTransport {
                     cont.resume(with: result)
                 }
             }
-            guard isRunning, expectedGeneration == nil || lifecycleGeneration == expectedGeneration else {
+            // The relay can have been removed from the settings during the handshake.
+            guard isRunning, relayURLs.contains(urlString),
+                  expectedGeneration == nil || lifecycleGeneration == expectedGeneration else {
                 try? await upgraded.close().get()
                 return
             }

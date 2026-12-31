@@ -233,9 +233,12 @@ extension P2PManager {
 
     // MARK: - Visibility
 
-    /// Announces the settings if the visibility is not the one in `old`; `nil` always announces.
+    /// Announces the settings if the relays or the visibility are not those in `old`; `nil` always announces.
     func configChanged(from old: P2PNodeConfig?) async {
-        guard isRunning, config.visibility != old?.visibility else { return }
+        let relaysChanged = old.map { $0.relays != config.relays } ?? false
+        if relaysChanged { await signaling.setRelays(config.relays) }
+        // New relays have not seen this node's Directory card yet.
+        guard isRunning, relaysChanged || config.visibility != old?.visibility else { return }
         await dropInboundGuestsUnlessPublic()
         await publishPresenceIfVisible()
     }

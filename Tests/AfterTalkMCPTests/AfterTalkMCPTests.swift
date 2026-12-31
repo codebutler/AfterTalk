@@ -1519,6 +1519,50 @@ struct AfterTalkMCPTests {
         #expect(mods.contains(.option))
     }
 
+    /// `docs/P2P_PROTOCOL.md` §3.0: a peer on another protocol version is reported with the reason.
+    @Test("P2P MCP snapshot says why a peer on another version cannot be reached")
+    func p2pSnapshotReportsVersionProblem() throws {
+        let trusted = try NodeIdentity(), requested = try NodeIdentity(), listed = try NodeIdentity(), fine = try NodeIdentity()
+        func card(_ peer: NodeIdentity, version: Int) -> DirectoryPeerCard {
+            DirectoryPeerCard(
+                peerID: peer.peerID,
+                displayName: "Peer", zoneName: "Zone", note: "", accessMode: "public", services: [], protocolVersion: version
+            )
+        }
+        let snap = P2PSnapshot(
+            trustedPeers: [trusted, fine].map {
+                TrustedPeerRecord(
+                    peerID: $0.peerID,
+                    displayName: "Peer", zoneName: "Zone", note: "", permissions: PeerPermissions()
+                )
+            },
+            outgoingRequests: [PendingTrustRequest(
+                direction: .outgoing, peerID: requested.peerID,
+                displayName: "Peer"
+            )],
+            directoryPeers: [
+                card(listed, version: P2PProtocol.version + 1), card(fine, version: P2PProtocol.version),
+            ],
+            connectionStates: [
+                trusted.peerID: .incompatible(.peerIsOutdated), requested.peerID: .incompatible(.thisSideIsOutdated),
+                fine.peerID: .offline,
+            ]
+        )
+        let encoded = try #require(StandaloneMCPBackend.encodeP2PSnapshot(
+            snap, config: P2PNodeConfig(displayName: "Host", zoneName: "Zone", visibility: .unlisted),
+            includeDirectory: true, query: nil, accessFilter: nil
+        ).objectValue)
+        func problems(_ list: String) throws -> [String: String?] {
+            try #require(encoded[list]?.arrayValue).reduce(into: [:]) { result, entry in
+                let peer = try #require(entry.objectValue)
+                result[try #require(peer["peer_id"]?.stringValue)] = .some(try #require(peer["version_problem"]).stringValue)
+            }
+        }
+        #expect(try problems("trusted_peers") == [trusted.peerID: P2PVersionProblem.peerIsOutdated.message, fine.peerID: nil])
+        #expect(try problems("outgoing_requests") == [requested.peerID: P2PVersionProblem.thisSideIsOutdated.message])
+        #expect(try problems("directory") == [listed.peerID: P2PVersionProblem.thisSideIsOutdated.message, fine.peerID: nil])
+    }
+
     @Test("P2P MCP snapshot and p2p_peer schema omit removed hub_mode permission")
     func testP2PSnapshotAndSchemaOmitHubMode() async throws {
         let alice = try NodeIdentity()

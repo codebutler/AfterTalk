@@ -63,6 +63,33 @@ struct NostrRelayPoolTests {
         await pool.stop()
         try await relay.close().get()
     }
+
+    @Test("Changed relay settings take effect, before the start and while running")
+    func changedRelays() async throws {
+        let relays = [try await QuietRelay.start(answersPings: true), try await QuietRelay.start(answersPings: true)]
+        let urls = try relays.map { "ws://127.0.0.1:\(try #require($0.localAddress?.port))/" }
+        // Nothing listens on the discard port, so a connection attempt to it shows up as a failure.
+        let unused = "ws://127.0.0.1:9/"
+        let node = P2PManager(
+            identity: try NodeIdentity(), trustStore: TrustStore(storageURL: nil),
+            config: P2PNodeConfig(
+                displayName: "N", visibility: .unlisted, relays: [unused], autoLANBridge: P2PAutoLANBridgeConfig(enabled: false)
+            )
+        )
+        await node.updateConfig { $0.relays = [urls[0]] }
+        #expect(await node.snapshot().relayStatuses == [SignalingRelayStatus(url: urls[0], state: .disconnected)])
+        await node.start()
+        func connected() async -> [String] {
+            await node.snapshot().relayStatuses.filter { $0.state == .connected }.map(\.url)
+        }
+        #expect(await connected() == [urls[0]])
+        await node.updateConfig { $0.relays = [urls[1]] }
+        #expect(await connected() == [urls[1]])
+        #expect(await node.snapshot().relayStatuses.count == 1)
+        #expect(await node.snapshot().connectedRelayCount == 1)
+        await node.stop()
+        for relay in relays { try await relay.close().get() }
+    }
 }
 
 #endif // !os(WASI)
