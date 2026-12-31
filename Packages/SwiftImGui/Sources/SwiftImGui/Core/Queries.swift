@@ -436,7 +436,7 @@ public enum UI {
         var g: UInt8 = 0x33
         var b: UInt8 = 0x66
         PlatinumGetHighlightColor(&r, &g, &b)
-        return ImU32(r) | (ImU32(g) << 8) | (ImU32(b) << 16) | (ImU32(alpha) << 24)
+        return IM_COL32(r, g, b, alpha)
     }
 
     /// Selection row background for Platinum lists and tables:
