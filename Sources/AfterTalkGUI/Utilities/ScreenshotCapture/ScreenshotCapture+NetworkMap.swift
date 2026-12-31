@@ -414,6 +414,19 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("02-network-map-selected-\(suffix).png", in: outputDir, focusedOnly: true)
 
+            // 2a. The same selection on the other kinds of card, which must all look alike
+            for (name, node) in [
+                ("hub", snapNow.nodes.first { $0.kind == .hub }),
+                ("ethertalk", snapNow.nodes.first { $0.kind == .localPort && $0.fabric == .etherTalk }),
+                ("localtalk", snapNow.nodes.first { $0.kind == .localPort && $0.fabric == .localTalk }),
+                ("peer", snapNow.nodes.first { $0.kind == .p2pPeer }),
+            ] {
+                guard let node else { continue }
+                appState.networkMapState.selectedNodeID = node.id
+                await waitFrames(60)
+                await snap("02a-network-map-selected-\(name)-\(suffix).png", in: outputDir, focusedOnly: true)
+            }
+
             // 2b. Multi-fabric Network Map — Live Drag-and-Drop Hover Highlights (#359)
             if let q800 = snapNow.nodes.first(where: { $0.title == "Quadra 800" }) {
                 appState.networkMapState.selectedNodeID = nil
