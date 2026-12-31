@@ -96,7 +96,7 @@ public actor LANWebSocketServer {
     private let onOpenTunnelChannel: TunnelOpenHandler?
 
     private var group: MultiThreadedEventLoopGroup?
-    private let connections = AdminConnectionTracker()
+    private var connections = AdminConnectionTracker()
     private var serverChannel: (any Channel)?
     public private(set) var serverInfo: LANFallbackServerInfo?
 
@@ -129,7 +129,8 @@ public actor LANWebSocketServer {
         let openHandler = onOpenTunnelChannel
         let assetsDir = config.serveBrowserAdminGUI ? adminAssetsDirectory : nil
         let capturedSHA256 = tlsSHA256
-        let tracker = connections
+        let tracker = AdminConnectionTracker()
+        connections = tracker
 
         let bootstrap = ServerBootstrap(group: elg)
             .serverChannelOption(.backlog, value: 128)
@@ -192,7 +193,11 @@ public actor LANWebSocketServer {
                     if let sslContext {
                         try channel.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: sslContext))
                     }
-                    try channel.pipeline.syncOperations.configureHTTPServerPipeline(withServerUpgrade: upgradeConfig)
+                    // SwiftNIO's own 400 would be a second response to a request that breaks off
+                    // while `httpHandler` works on it.
+                    try channel.pipeline.syncOperations.configureHTTPServerPipeline(
+                        withServerUpgrade: upgradeConfig, withErrorHandling: false
+                    )
                     try channel.pipeline.syncOperations.addHandler(httpHandler)
                     return channel.eventLoop.makeSucceededVoidFuture()
                 } catch {
@@ -237,9 +242,9 @@ public actor LANWebSocketServer {
             serverChannel = nil
             try? await ch.close().get()
         }
-        await connections.shutDown()
         if let elg = group {
             group = nil
+            await connections.shutDown(elg)
             try? await elg.shutdownGracefully()
         }
     }
@@ -509,6 +514,11 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
         idleTimer?.cancel()
         requestBody?.finish(complete: false)
         context.fireChannelInactive()
+    }
+
+    /// After a request that cannot be parsed, nothing on the connection can be trusted.
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
+        context.close(promise: nil)
     }
 
     /// Closes connections that send nothing, so they cannot use up the daemon's sockets.
