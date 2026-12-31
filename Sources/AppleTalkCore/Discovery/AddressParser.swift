@@ -54,8 +54,11 @@ public enum AddressParser {
 
     /// Parse "net.node.socket", or "net.node" with socket 0. Nil for anything else, such as a name.
     public static func parseNodeOrSocketAddress(_ text: String) -> AppleTalkAddress? {
+        // An empty field makes it a name: "123::42" is the server "123" of the default type in zone "42".
+        let fields = text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "." || $0 == ":" })
+        guard !fields.contains(where: \.isEmpty) else { return nil }
         if let full = try? parseAddress(text) { return full }
-        guard text.split(whereSeparator: { $0 == "." || $0 == ":" }).count == 2,
+        guard fields.count == 2,
               let pair = try? parseAddressWithoutSocket(text) else { return nil }
         return AppleTalkAddress(network: pair.network, node: pair.node, socket: 0)
     }
