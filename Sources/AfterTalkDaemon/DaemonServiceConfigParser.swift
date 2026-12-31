@@ -774,7 +774,7 @@ public enum DaemonServiceConfigParser {
         _ cfg: [String: DaemonValue],
         serviceHostPorts: [UInt16] = []
     ) throws -> ParsedMacIPConfig {
-        let hostPorts = serviceHostPorts + (try additionalHostPorts(cfg))
+        let hostPorts = try additionalHostPorts(cfg)
         let socket = try integer(cfg["socket"], "socket", default: MacIPGatewayConfiguration.Defaults.socket)
         let mtu = try integer(cfg["mtu"], "mtu", default: MacIPGatewayConfiguration.Defaults.mtu)
         let leaseDuration = cfg["lease_duration"]?.doubleValue ?? MacIPGatewayConfiguration.Defaults.leaseDuration
@@ -796,7 +796,8 @@ public enum DaemonServiceConfigParser {
             mtu: mtu,
             leaseDuration: leaseDuration,
             enableICMPProxy: enableICMP,
-            additionalHostPorts: hostPorts
+            additionalHostPorts: hostPorts,
+            serviceTCPPorts: serviceHostPorts
         )
         return ParsedMacIPConfig(config: config, transportSpec: try DaemonTransportSpec.decodeChecked(from: cfg["transport"]))
     }
@@ -940,7 +941,8 @@ public enum DaemonServiceConfigParser {
             pppAuthMode: pppAuthMode,
             pppMRU: pppMRU,
             pppEnableICMPProxy: pppICMP,
-            pppAdditionalHostPorts: serviceHostPorts + (try additionalHostPorts(cfg))
+            pppAdditionalHostPorts: try additionalHostPorts(cfg),
+            pppServiceTCPPorts: serviceHostPorts
         )
 
         let bridgeSpecs = cfg["bridge_ports"]?.arrayValue?.compactMap(\.stringValue) ?? []

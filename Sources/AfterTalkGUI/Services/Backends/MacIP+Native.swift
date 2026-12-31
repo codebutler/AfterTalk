@@ -61,7 +61,7 @@ extension MacIPGatewayService {
                 mtu: mtu,
                 leaseDuration: leaseDuration,
                 enableICMPProxy: enableICMPProxy,
-                additionalHostPorts: hostPortsProvider?() ?? []
+                serviceTCPPorts: hostPortsProvider?() ?? []
             )
         } catch {
             errorMessage = error.localizedDescription
