@@ -1212,34 +1212,21 @@ final class WASIVirtualEnvironment {
         }
     }
 
-    /// Reads an item's data fork from the live AFP server and triggers a real browser file download.
+    /// Downloads a file through the browser, with the same length checks as the desktop app.
+    ///
+    /// A browser download is one stream of bytes, so a file with a resource fork is saved as
+    /// MacBinary (`.bin`), which keeps both forks and the Finder information.
     func downloadItem(_ item: AFPFileInfo, from session: BrowserSession) {
         guard !item.isDirectory else { return }
-        let client = session.client
-        let volumeID = session.volumeID
-        let dirID = session.directoryID(for: item)
-        let name = item.name
-        let length = Int32(clamping: min(item.dataForkLength, 32 * 1024 * 1024))
-        Task { @MainActor in
-            do {
-                let ref = try await client.openFork(
-                    volumeID: volumeID,
-                    directoryID: dirID,
-                    path: name,
-                    resourceFork: false,
-                    accessMode: .readOnly
-                )
-                let data: Data
-                if length > 0 {
-                    data = try await client.read(forkRefNum: ref, offset: 0, length: length)
-                } else {
-                    data = Data()
-                }
-                try? await client.closeFork(ref)
-                WASIAssetRegistry.downloadFile(name: name, data: data)
-            } catch {
-                session.onError?("Download failed: \(error.localizedDescription)")
-            }
+        let asMacBinary = item.resourceForkLength > 0
+        guard let url = PlatformBridge.chooseSaveURL(
+            title: "Download File",
+            defaultName: asMacBinary ? "\(item.name).bin" : item.name
+        ) else { return }
+        if asMacBinary {
+            session.exportAsMacBinary(item, to: url)
+        } else {
+            session.downloadItem(item, to: url)
         }
     }
 

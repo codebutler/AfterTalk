@@ -13,6 +13,17 @@ import PAPProtocol
 import Shared
 
 extension AppState {
+    /// The browser window that takes files dropped from the desktop.
+    ///
+    /// When the window under the pointer is known, only that one counts: files never go to another
+    /// server because the window they were dropped on is read-only or shows no folder. A read-only
+    /// session is returned as well, and says so itself. The focused window is used only when the
+    /// platform cannot tell where the drop was.
+    func uploadTarget(forDropOnWindow windowKey: String?) -> BrowserSession? {
+        guard let windowKey else { return focusedSession }
+        return browserSessions.first { $0.isOpen && "###browser_\($0.id)" == windowKey }
+    }
+
     // MARK: - HFS Disk Image Browsing
 
     func openDiskImage(volume: HFSVolume, sourceName: String, sourceLocation: String) {

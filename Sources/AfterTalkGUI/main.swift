@@ -91,15 +91,7 @@ MainActor.assumeIsolated {
             }
             if handledAny { return }
         }
-        // Prefer the specific AFP browser window that received the drop (when known in multi-window mode)
-        if let dropWindowKey,
-           let targetBrowser = appState.browserSessions.first(where: {
-               $0.isOpen && !$0.isReadOnly && "###browser_\($0.id)" == dropWindowKey
-           }) {
-            targetBrowser.uploadURLs(urls, autoDecodeArchives: appState.autoDecodeArchivesOnUpload)
-            return
-        }
-        if let session = appState.focusedSession {
+        if let session = appState.uploadTarget(forDropOnWindow: dropWindowKey) {
             session.uploadURLs(urls, autoDecodeArchives: appState.autoDecodeArchivesOnUpload)
             return
         }

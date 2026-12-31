@@ -394,8 +394,10 @@ final class FSKitMountService {
         xattrProc.arguments = ["-dr", "com.apple.quarantine", destPath]
         xattrProc.standardOutput = FileHandle.nullDevice
         xattrProc.standardError = FileHandle.nullDevice
-        try? xattrProc.run()
-        xattrProc.waitUntilExit()
+        // Waiting for a process that never started raises an Objective-C exception, which ends the app.
+        if (try? xattrProc.run()) != nil {
+            xattrProc.waitUntilExit()
+        }
 
         // Remove the original copy when launched from a writable folder (e.g. ~/Downloads or ~/Desktop),
         // leaving DMG volumes and App Translocation mounts untouched.
@@ -937,16 +939,18 @@ final class FSKitMountService {
             let errPipe = Pipe()
             process.standardError = errPipe
 
-            process.terminationHandler = { proc in
-                let data = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let msg = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                continuation.resume(returning: (proc.terminationStatus, msg))
-            }
-
             do {
                 try process.run()
             } catch {
                 continuation.resume(throwing: error)
+                return
+            }
+            // Read before waiting: a tool that writes more than the pipe holds never ends otherwise.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let data = errPipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                let msg = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                continuation.resume(returning: (process.terminationStatus, msg))
             }
         }
     }
