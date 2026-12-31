@@ -8,36 +8,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_NOSTR_RELAYS,
   DIRECTORY_TOPIC_HASH,
-  bech32Decode,
-  bech32Encode,
-  bip340PublicKey,
-  bip340Sign,
-  bip340Verify,
-  buildSignedNostrEvent,
-  bytesToHex,
-  createSignedDirectoryCard,
-  createSignedInboxMessage,
-  createVersionNotice,
   P2P_PROTOCOL_VERSION,
-  decryptPairwiseSignal,
+  buildSignedNostrEvent,
+  createDirectoryCard,
+  createInboxMessage,
   deriveNodeIdentity,
-  derivePairwiseKey,
-  encryptPairwiseSignal,
   fingerprintForPeerID,
-  hexToBytes,
   inboxTag,
+  keyCardTag,
+  openDirectoryCard,
+  openInboxMessage,
+  openPairwiseSignal,
   pairwiseTopicHash,
-  parsePeerReference,
-  sealSignedInboxMessage,
-  sha256,
-  unsealSignedInboxMessage,
+  sealPairwiseSignal,
+  signPairwiseSignal,
   verifyNostrEvent,
-  verifySignedDirectoryCard,
-  verifySignedInboxMessage,
-  verifyVersionNotice,
 } from './p2p-crypto.mjs';
+import { base64ToBytes, bytesToBase64, newSessionKeyPair, sealFrame, sealKeyCard, signMessage, utf8, xwing } from './crypto/hybrid.mjs';
 import { NostrRelayPool } from './p2p-nostr.mjs';
 import {
   BrowserP2PBridge,
@@ -90,6 +78,9 @@ function createMockNostrRelayFactory() {
         const ev = frame[1];
         assert.equal(verifyNostrEvent(ev), true, 'Every published NIP-01 Nostr event MUST have valid BIP-340 signature');
         if (ev.kind >= 30000 && ev.kind < 40000) {
+          // NIP-01: an addressable event replaces the one with the same author, kind and `d` tag.
+          const address = (e) => [e.pubkey, e.kind, e.tags.find((t) => t[0] === 'd')?.[1]].join();
+          this._hub.retained = this._hub.retained.filter((old) => address(old) !== address(ev));
           this._hub.retained.push(ev);
         }
         for (const sock of this._hub.sockets) {
@@ -181,7 +172,7 @@ function createMockRTCClass() {
           const remoteDc = {
             label,
             binaryType: 'arraybuffer',
-            readyState: 'open',
+            readyState: 'connecting',
             onopen: null,
             onmessage: null,
             onclose: null,
@@ -224,102 +215,18 @@ function createMockRTCClass() {
 // 1. Cross-Language Golden Vectors (Byte-for-Byte Match with Native Swift)
 // ---------------------------------------------------------------------------
 
-test('NodeIdentity golden vector matches native Swift Sources/AppleTalkP2P/P2PIdentity.swift byte-for-byte', () => {
-  const alice = deriveNodeIdentity(new Uint8Array(32).fill(0x07));
-  const bob = deriveNodeIdentity(new Uint8Array(32).fill(0x11));
+function seededIdentity(byte) {
+  return deriveNodeIdentity(new Uint8Array(32).fill(byte));
+}
 
-  // Exact values verified simultaneously in Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift!
-  assert.equal(alice.peerID, 'ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c');
-  assert.equal(alice.encryptionPublicKeyHex, 'bc4633967198cd9bc70812b93977bcd444c0a5db1bff5978fa1e78552e995403');
-  assert.equal(
-    alice.peerCode,
-    'aft1af9xcclzn3fq40h42pa3xtk9lx25wa4wh6l8hyjzrm4xj9zx6gktc33njece3nvmcuyp9wfew77dg3xq5hd3hl6e0rapu7z496v4gqcfyrukf',
-  );
-  assert.equal(alice.fingerprint, 'FE81-2C12');
-  assert.equal(fingerprintForPeerID(alice.peerID), 'FE81-2C12');
-  assert.equal(alice.defaultVirtualNetwork, 44644);
-
-  // Bech32 peer code & invite URI parse round-trip
-  const parsed = parsePeerReference(`aftertalk://peer/${alice.peerCode}?invite=tok123&name=Alice`);
-  assert.equal(parsed.peerID, alice.peerID);
-  assert.equal(parsed.encryptionPublicKeyHex, alice.encryptionPublicKeyHex);
-  assert.equal(parsed.inviteToken, 'tok123');
-  assert.equal(parsed.displayNameHint, 'Alice');
-
-  // Pairwise X25519 + HKDF-SHA256 symmetry
-  const kAB = derivePairwiseKey(alice, bob.encryptionPublicKey);
-  const kBA = derivePairwiseKey(bob, alice.encryptionPublicKey);
-  assert.equal(bytesToHex(kAB), bytesToHex(kBA));
-});
-
-test('SignedDirectoryCard, X25519 Sealed Inbox, PairwiseSignalMessage, and BIP-340 Nostr events', async () => {
-  const alice = deriveNodeIdentity(new Uint8Array(32).fill(0x07));
-  const bob = deriveNodeIdentity(new Uint8Array(32).fill(0x11));
-  const eve = deriveNodeIdentity(new Uint8Array(32).fill(0x22));
-  const fixedTs = 1735387200;
-
-  // Directory card
-  const card = createSignedDirectoryCard({
-    identity: alice,
-    displayName: 'Alice Golden',
-    zoneName: 'GoldenZone',
-    note: 'Cross-lang vector',
-    accessMode: 'public',
-    services: ['LaserWriter', 'AppleShare'],
-    powDifficulty: 8,
-    nowSeconds: fixedTs,
-  });
-  assert.equal(verifySignedDirectoryCard(card, { minPowDifficulty: 8, maxAgeSeconds: 60, nowSeconds: fixedTs }), true);
-  assert.equal(verifySignedDirectoryCard({ ...card, displayName: 'Tampered' }, { minPowDifficulty: 8, maxAgeSeconds: 60, nowSeconds: fixedTs }), false);
-
-  // Sealed Trust Inbox
-  const inboxMsg = createSignedInboxMessage({
-    kind: 'trust_request',
-    identity: alice,
-    recipientPeerID: bob.peerID,
-    displayName: 'Alice Golden',
-    zoneName: 'GoldenZone',
-    note: 'Hello Bob!',
-    powDifficulty: 8,
-    nowSeconds: fixedTs,
-  });
-  assert.equal(verifySignedInboxMessage(inboxMsg, { recipientPeerID: bob.peerID, minRequestPowDifficulty: 8, nowSeconds: fixedTs }), true);
-  const sealedB64 = await sealSignedInboxMessage(inboxMsg, bob.encryptionPublicKeyHex);
-  const unsealed = await unsealSignedInboxMessage(sealedB64, bob, { minRequestPowDifficulty: 8, nowSeconds: fixedTs });
-  assert.deepEqual(unsealed, inboxMsg);
-  const eveAttempt = await unsealSignedInboxMessage(sealedB64, eve, { minRequestPowDifficulty: 8, nowSeconds: fixedTs });
-  assert.equal(eveAttempt, null);
-
-  // Pairwise ECDH Signal
-  const pairKeyA = derivePairwiseKey(alice, bob.encryptionPublicKeyHex);
-  const pairKeyB = derivePairwiseKey(bob, alice.encryptionPublicKeyHex);
-  const sigObj = {
-    kind: 'offer',
-    fromPeerID: alice.peerID,
-    sessionNonce: 'sess01',
-    sdp: 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n',
-    timestamp: fixedTs,
-  };
-  const enc = await encryptPairwiseSignal(sigObj, pairKeyA);
-  const dec = await decryptPairwiseSignal(enc, pairKeyB);
-  assert.deepEqual(dec, sigObj);
-
-  // BIP-340 Nostr NIP-01 Event
-  const sec = new Uint8Array(32).fill(0x03);
-  const msg32 = sha256('aftertalk-bip340-golden');
-  const pub = bip340PublicKey(sec);
-  const sig = bip340Sign(msg32, sec, new Uint8Array(32));
-  assert.equal(bip340Verify(sig, msg32, pub), true);
-
-  const built = buildSignedNostrEvent({
-    secretKey32: sec,
-    kind: 20000,
-    topicTag: DIRECTORY_TOPIC_HASH,
-    content: JSON.stringify(card),
-    createdAt: fixedTs,
-    auxRand32: new Uint8Array(32),
-  });
-  assert.equal(verifyNostrEvent(built.event), true);
+test('an identity matches the one of the native build', () => {
+  const alice = seededIdentity(7);
+  // The same values are in Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift.
+  assert.equal(alice.peerID, '2906c0c1af3820f658a56acfa75c0c00891c669ad8ea68ad64adcfb025cf42f2');
+  assert.equal(alice.peerCode, 'aft1qy5sdsxp4uuzpajc544vlf6upsqgj8rxntvw569dvjkulvp9eap0ycd95my');
+  assert.equal(alice.fingerprint, 'BBE8-1F10');
+  assert.equal(fingerprintForPeerID(alice.peerID), 'BBE8-1F10');
+  assert.equal(alice.defaultVirtualNetwork, 44559);
 });
 
 // ---------------------------------------------------------------------------
@@ -419,7 +326,6 @@ test('BrowserP2PBridge discovers Directory, exchanges Trust Inbox, negotiates We
         void bridgeB.handleAction({
           action: 'accept_public_guest',
           peerID: msg.fromPeerID,
-          encryptionPublicKeyHex: msg.fromEncryptionPublicKeyHex,
           displayName: msg.displayName,
         });
       }
@@ -441,7 +347,6 @@ test('BrowserP2PBridge discovers Directory, exchanges Trust Inbox, negotiates We
   await bridgeA.handleAction({
     action: 'connect_public_guest',
     peerID: idB.peerID,
-    encryptionPublicKeyHex: idB.encryptionPublicKeyHex,
     displayName: 'Browser Bob',
   });
   await new Promise((r) => setTimeout(r, 80));
@@ -499,41 +404,84 @@ function makeBridge(identity, MockNostrWebSocket, extra = {}) {
   });
 }
 
-function seededIdentity(byte) {
-  return deriveNodeIdentity(new Uint8Array(32).fill(byte));
+const seconds = () => Math.floor(Date.now() / 1000);
+
+/** Changes one byte near the end of a base64 text. */
+function damage(content) {
+  const bytes = base64ToBytes(content);
+  bytes[bytes.length - 3] ^= 1;
+  return bytesToBase64(bytes);
 }
 
-test('Directory cards without a usable timestamp are rejected', () => {
-  const card = createSignedDirectoryCard({ identity: seededIdentity(1), displayName: 'X', powDifficulty: 0, nowSeconds: NaN });
-  assert.equal(verifySignedDirectoryCard(card), false);
+test('a Directory card needs a signature, a timestamp and proof of work', async () => {
+  const identity = seededIdentity(1);
+  const now = 1_800_000_000;
+  const make = (extra = {}) => createDirectoryCard({ identity, displayName: 'A', powDifficulty: 8, nowSeconds: now, ...extra });
+  const card = await make();
+  const opened = openDirectoryCard(card, { minPowDifficulty: 8, nowSeconds: now });
+  assert.equal(opened.sender.peerID, identity.peerID);
+  assert.equal(opened.card.displayName, 'A');
+  assert.equal(openDirectoryCard(damage(card), { nowSeconds: now }), null);
+  assert.equal(openDirectoryCard(card, { minPowDifficulty: 40, nowSeconds: now }), null);
+  assert.equal(openDirectoryCard(card, { nowSeconds: now + 301 }), null);
+  assert.equal(openDirectoryCard(card, { nowSeconds: now - 301 }), null);
+  assert.equal(openDirectoryCard(await make({ nowSeconds: NaN }), { nowSeconds: now }), null);
+  assert.equal(openDirectoryCard('not a card'), null);
+  // A limit that falls inside an emoji must not leave half of it, which Swift would refuse.
+  const long = openDirectoryCard(await make({ displayName: '😀'.repeat(60) }), { nowSeconds: now });
+  assert.equal(long.card.displayName, '😀'.repeat(48));
 });
 
-test('an inbox message is valid only for its recipient, within its lifetime and with its fields intact', () => {
-  const alice = seededIdentity(1);
-  const bob = seededIdentity(2);
+test('an inbox message is valid only for its recipient, within its lifetime and unchanged', async () => {
+  const [alice, bob, eve] = [1, 2, 3].map(seededIdentity);
   const now = 1_800_000_000;
-  const make = (extra = {}) => createSignedInboxMessage({
-    kind: 'trust_accepted', identity: alice, recipientPeerID: bob.peerID, displayName: 'A', zoneName: 'B', nowSeconds: now, ...extra,
+  const make = (extra = {}) => createInboxMessage({
+    kind: 'trust_accepted', identity: alice, recipient: bob.keys.publicKeys, displayName: 'A', zoneName: 'B', nowSeconds: now, ...extra,
   });
-  const ok = (msg, opts = {}) => verifySignedInboxMessage(msg, { recipientPeerID: bob.peerID, nowSeconds: now, ...opts });
-  assert.equal(ok(make()), true);
-  assert.equal(ok(make(), { recipientPeerID: seededIdentity(3).peerID }), false);
-  assert.equal(ok({ ...make(), version: 1 }), false);
-  assert.equal(ok(make(), { nowSeconds: now + 8 * 24 * 3600 }), false);
-  assert.equal(ok(make(), { nowSeconds: now - 301 }), false);
-  assert.equal(ok(make({ kind: 'public_hello', powDifficulty: 0 }), { nowSeconds: now + 301 }), false);
-  // The first format had no version and named no recipient.
-  for (const old of [{ version: undefined }, { version: 1 }, { toPeerID: undefined }]) {
-    assert.equal(ok({ ...make(), ...old }), false);
-  }
-  assert.equal(ok({ ...make(), signatureHex: undefined }), false);
-  // Text cannot move from one field to the next.
-  assert.equal(ok({ ...make({ displayName: 'A|B', zoneName: '' }), displayName: 'A', zoneName: 'B|' }), false);
+  const open = (content, options = {}, identity = bob) => openInboxMessage(content, identity, { nowSeconds: now, ...options });
+
+  const content = await make({ kind: 'trust_request', note: 'Grüße', inviteToken: 'tok', viaDirectory: true, powDifficulty: 8 });
+  const { message, sender } = await open(content, { minPowDifficulty: 8 });
+  assert.equal(sender.peerID, alice.peerID);
+  assert.deepEqual(message, {
+    kind: 'trust_request', fromPeerID: alice.peerID, protocolVersion: P2P_PROTOCOL_VERSION, displayName: 'A', zoneName: 'B',
+    note: 'Grüße', inviteToken: 'tok', viaDirectory: true, timestamp: now, isFresh: true,
+  });
+  assert.equal(await open(content, {}, eve), null);
+  assert.equal(await open(damage(content)), null);
+  assert.equal(await open(await make(), { nowSeconds: now + 8 * 24 * 3600 }), null);
+  assert.equal(await open(await make(), { nowSeconds: now - 301 }), null);
+  assert.equal((await open(await make(), { nowSeconds: now + 301 })).message.isFresh, false);
+  assert.equal(await open(await make({ kind: 'public_hello', powDifficulty: 0 }), { nowSeconds: now + 301 }), null);
   // Neither a hello nor an invite token is free of proof of work.
   for (const extra of [{ kind: 'public_hello' }, { kind: 'trust_request', inviteToken: 'guess' }]) {
-    assert.equal(ok(make({ ...extra, powDifficulty: 8 }), { minRequestPowDifficulty: 8 }), true);
-    assert.equal(ok(make({ ...extra, powDifficulty: 0 }), { minRequestPowDifficulty: 30 }), false);
+    assert.ok(await open(await make({ ...extra, powDifficulty: 8 }), { minPowDifficulty: 8 }));
+    assert.equal(await open(await make({ ...extra, powDifficulty: 0 }), { minPowDifficulty: 30 }), null);
   }
+
+  // Bob passes Alice's signed message on to Eve: it names Bob, so Eve refuses it.
+  const label = 'aftertalk.inbox.v2';
+  const { frame } = await signMessage({
+    payload: utf8(JSON.stringify({ version: P2P_PROTOCOL_VERSION, kind: 'trust_accepted', timestamp: now })),
+    label, sender: alice.keys, recipientID: bob.keys.publicKeys.id, includesKeys: true,
+  });
+  assert.equal(await open(bytesToBase64(await sealFrame(frame, label, eve.keys.publicKeys)), {}, eve), null);
+});
+
+test('a pairwise signal is valid only between its two peers', async () => {
+  const [alice, bob, eve] = [1, 2, 3].map(seededIdentity);
+  const signed = await signPairwiseSignal(
+    { kind: 'offer', sessionNonce: 'n', sdp: 'v=0', keyExchange: new Uint8Array([1, 2]) }, alice, bob.keys.publicKeys,
+  );
+  const content = await sealPairwiseSignal(signed, bob.keys.publicKeys);
+  const opened = await openPairwiseSignal(content, bob, alice.keys.publicKeys);
+  assert.deepEqual(opened.signal.keyExchange, new Uint8Array([1, 2]));
+  assert.deepEqual(opened.hash, signed.hash);
+  assert.equal(await openPairwiseSignal(content, bob, eve.keys.publicKeys), null);
+  assert.equal(await openPairwiseSignal(content, eve, alice.keys.publicKeys), null);
+  assert.equal(await openPairwiseSignal(content, bob, alice.keys.publicKeys, { nowSeconds: seconds() + 302 }), null);
+  const passedOn = await sealPairwiseSignal(signed, eve.keys.publicKeys);
+  assert.equal(await openPairwiseSignal(passedOn, eve, alice.keys.publicKeys), null);
 });
 
 test('a forged event does not suppress the real event with the same id', () => {
@@ -562,10 +510,10 @@ test('a stored inbox message is handled once, also after a restart', async () =>
   const bob = seededIdentity(2);
   const items = new Map();
   const storage = { getItem: (k) => items.get(k) ?? null, setItem: (k, v) => items.set(k, v) };
-  const now = Math.floor(Date.now() / 1000);
-  const seal = (kind, nowSeconds) => sealSignedInboxMessage(createSignedInboxMessage({
-    kind, identity: alice, recipientPeerID: bob.peerID, displayName: 'A', powDifficulty: 4, nowSeconds,
-  }), bob.encryptionPublicKeyHex);
+  const now = seconds();
+  const seal = (kind, nowSeconds) => createInboxMessage({
+    kind, identity: alice, recipient: bob.keys.publicKeys, displayName: 'A', powDifficulty: 4, nowSeconds,
+  });
   const revoked = await seal('trust_revoked', now - 60);
   const accepted = await seal('trust_accepted', now);
   for (const expected of [['trust_revoked', 'trust_accepted'], []]) {
@@ -578,37 +526,134 @@ test('a stored inbox message is handled once, also after a restart', async () =>
   }
 });
 
-test('expired and replayed pairwise signals are ignored and bye needs the session nonce', async () => {
+/** A bridge that knows `peer`, and `send`, which delivers a signal as if `peer` had sent it. */
+function makePairedBridge(identity, peer, extra = {}) {
   const { MockNostrWebSocket } = createMockNostrRelayFactory();
-  const alice = seededIdentity(1);
-  const bob = seededIdentity(2);
-  const bridge = makeBridge(bob, MockNostrWebSocket, { RTCPeerConnectionImpl: createMockRTCClass(), storage: null });
+  const bridge = makeBridge(identity, MockNostrWebSocket, { RTCPeerConnectionImpl: createMockRTCClass(), storage: null, ...extra });
   bridge.start();
-  bridge._registerPairwisePeer(alice.peerID, alice.encryptionPublicKeyHex, 'Alice', false);
-  const info = bridge._pairwisePeers.get(alice.peerID);
-  const key = derivePairwiseKey(alice, bob.encryptionPublicKeyHex);
-  const now = Math.floor(Date.now() / 1000);
-  const send = async (fields) => {
-    const sealed = await encryptPairwiseSignal({ version: P2P_PROTOCOL_VERSION, fromPeerID: alice.peerID, timestamp: now, ...fields }, key);
-    await bridge._handlePairwiseEvent(info, sealed);
-    return sealed;
+  bridge._rememberKeys(peer.keys.publicKeys);
+  bridge._registerPairwisePeer(peer.peerID, 'Peer', false);
+  const deliver = (content) => bridge._handlePairwiseEvent({ peerID: peer.peerID }, content);
+  const send = async ({ timestamp = seconds(), version, ...fields }) => {
+    const signed = await signPairwiseSignal(
+      { sdp: 'v=0', keyExchange: newSessionKeyPair().publicKey, ...fields }, peer, identity.keys.publicKeys, { nowSeconds: timestamp, version },
+    );
+    const content = await sealPairwiseSignal(signed, identity.keys.publicKeys);
+    await deliver(content);
+    return content;
   };
-  const nonce = () => bridge._webrtcSessions.get(alice.peerID)?.sessionNonce;
+  return { bridge, send, deliver, session: () => bridge._webrtcSessions.get(peer.peerID) };
+}
 
-  await send({ kind: 'offer', sessionNonce: 'old', sdp: 'v=0', timestamp: now - 301 });
-  await send({ kind: 'offer', sessionNonce: 'none', sdp: 'v=0', timestamp: undefined });
+test('expired and replayed pairwise signals are ignored and bye needs the session nonce', async () => {
+  const { bridge, send, deliver, session } = makePairedBridge(seededIdentity(2), seededIdentity(1));
+  const nonce = () => session()?.sessionNonce;
+
+  await send({ kind: 'offer', sessionNonce: 'old', timestamp: seconds() - 301 });
+  await send({ kind: 'offer', sessionNonce: 'none', timestamp: NaN });
+  await send({ kind: 'offer', sessionNonce: 'keyless', keyExchange: null });
   assert.equal(nonce(), undefined);
-  const first = await send({ kind: 'offer', sessionNonce: 'one', sdp: 'v=0' });
-  await send({ kind: 'offer', sessionNonce: 'two', sdp: 'v=0' });
+  const first = await send({ kind: 'offer', sessionNonce: 'one' });
+  await send({ kind: 'offer', sessionNonce: 'two' });
   assert.equal(nonce(), 'two');
-  await bridge._handlePairwiseEvent(info, first);
+  await deliver(first);
   assert.equal(nonce(), 'two', 'a replayed offer must not replace the session');
   await send({ kind: 'bye', sessionNonce: 'one' });
   assert.equal(nonce(), 'two', 'a bye for an earlier session must be ignored');
   await send({ kind: 'bye', sessionNonce: 'two' });
   assert.equal(nonce(), undefined);
   assert.equal(bridge._reconnects.size, 0);
+  await send({ kind: 'offer', sessionNonce: 'three', keyExchange: new Uint8Array(1216).fill(255) });
+  assert.equal(nonce(), undefined, 'an invalid key ends the session');
   bridge.stop();
+});
+
+test('only the answer to this offer completes a connection', async () => {
+  const { bridge, send, session } = makePairedBridge(seededIdentity(2), seededIdentity(1));
+  const peerID = seededIdentity(1).peerID;
+  await bridge.initiateWebRTCConnection(peerID, 'P', false);
+  const { sessionNonce, offer, offerKey } = session();
+  const { cipherText } = xwing.encapsulate(offerKey.publicKey);
+  await send({ kind: 'answer', sessionNonce, keyExchange: cipherText, offerHash: new Uint8Array(32) });
+  await send({ kind: 'answer', sessionNonce, keyExchange: cipherText });
+  await send({ kind: 'answer', sessionNonce, keyExchange: new Uint8Array(3), offerHash: offer.hash });
+  assert.equal(session().answered, false);
+  await send({ kind: 'answer', sessionNonce, keyExchange: cipherText, offerHash: offer.hash });
+  assert.equal(session().answered, true);
+  bridge.stop();
+});
+
+test('a request to a peer known only by its code waits for its key card and for a relay', async () => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const [alice, bob, eve] = [1, 2, 3].map(seededIdentity);
+  const items = new Map();
+  const storage = { getItem: (k) => items.get(k) ?? null, setItem: (k, v) => items.set(k, v) };
+  const got = [];
+  const bridge = makeBridge(alice, MockNostrWebSocket, { storage, onInboxMessage: (m) => got.push(m.kind) });
+  bridge.start();
+  await bridge.handleAction({ action: 'send_trust_request', peerID: bob.peerID, displayName: 'Bob' });
+  await until(() => bridge.nostrPool.connectedRelayCount() > 0);
+  assert.deepEqual(got, []);
+  // Anybody can publish to the topic.
+  await bridge._handleNostrEvent({ topicTag: keyCardTag(bob.peerID), content: await sealKeyCard(eve.keys.publicKeys) });
+  assert.equal(bridge._knownKeys.size, 0);
+
+  const received = [];
+  const other = makeBridge(bob, MockNostrWebSocket, { storage: null, onInboxMessage: (m) => received.push(m) });
+  other.start();
+  await until(() => received.length > 0);
+  assert.equal(received[0].kind, 'trust_request');
+  assert.equal(received[0].fromPeerID, alice.peerID);
+  assert.deepEqual(got, ['trust_request_sent']);
+  assert.equal(bridge._keyRequests.size, 0);
+  other.stop();
+  bridge.stop();
+
+  // The keys of a trusted peer survive a restart.
+  assert.ok(makeBridge(alice, MockNostrWebSocket, { storage })._knownKeys.has(bob.peerID));
+});
+
+test('altered and repeated records on the wire change nothing, or end the link', async () => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const RTC = createMockRTCClass();
+  const [alice, bob] = [1, 2].map(seededIdentity);
+  const ends = [alice, bob].map((identity) => {
+    const got = { ddp: [], ctrl: [] };
+    const bridge = makeBridge(identity, MockNostrWebSocket, { RTCPeerConnectionImpl: RTC, storage: null });
+    bridge.enableRoutedLinkMode({
+      onPeerDDP: (_, bytes) => got.ddp.push(bytes[12]), onPeerControl: (_, bytes) => got.ctrl.push(new TextDecoder().decode(bytes)),
+    });
+    bridge.start({ trustedPeers: [alice, bob].filter((p) => p !== identity).map((p) => ({ peerID: p.peerID, displayName: 'P' })) });
+    return { bridge, got };
+  });
+  const [a, b] = ends;
+  await a.bridge.handleAction({ action: 'connect_trusted', peerID: bob.peerID });
+  await until(() => ends.every(({ bridge }) => bridge.peers.size === 1));
+
+  const { ddpDc, ctrlDc } = b.bridge._webrtcSessions.get(alice.peerID);
+  const seen = [];
+  const change = (channel, edit) => {
+    const { onmessage } = channel;
+    channel.onmessage = ({ data }) => { seen.push(data); for (const d of edit(data)) onmessage({ data: d }); };
+  };
+  const flip = (data) => { const out = data.slice(); out[out.length - 1] ^= 1; return out; };
+  change(ddpDc, (data) => [flip(data), data, data]);
+  const packet = (id) => { const out = new Uint8Array(20); out[12] = id; return out; };
+  a.bridge.sendPeerDDP(bob.peerID, packet(1));
+  a.bridge.sendPeerDDP(bob.peerID, packet(2));
+  await until(() => b.got.ddp.length >= 2);
+  assert.deepEqual(b.got.ddp, [1, 2]);
+
+  a.bridge.sendPeerControl(bob.peerID, utf8('{"n":"first"}'));
+  await until(() => b.got.ctrl.length > 0);
+  assert.deepEqual(b.got.ctrl, ['{"n":"first"}']);
+  change(ctrlDc, (data) => [data, data]);
+  a.bridge.sendPeerControl(bob.peerID, utf8('{"n":"second"}'));
+  await until(() => b.bridge.peers.size === 0);
+  assert.equal(b.bridge.peers.size, 0, 'the ordered channel ends the link');
+  assert.deepEqual(b.got.ctrl, ['{"n":"first"}', '{"n":"second"}']);
+  for (const record of seen) assert.ok(!new TextDecoder('latin1').decode(record).includes('"n"'));
+  for (const { bridge } of ends) bridge.stop();
 });
 
 test('public guests are limited, never replace a trusted peer and leave with public visibility', async () => {
@@ -618,10 +663,11 @@ test('public guests are limited, never replace a trusted peer and leave with pub
   });
   bridge.start();
   const trusted = seededIdentity(99);
-  bridge._registerPairwisePeer(trusted.peerID, trusted.encryptionPublicKeyHex, 'Trusted', false);
-  const accept = (identity) => bridge.handleAction({
-    action: 'accept_public_guest', peerID: identity.peerID, encryptionPublicKeyHex: identity.encryptionPublicKeyHex, displayName: 'G',
-  });
+  bridge._registerPairwisePeer(trusted.peerID, 'Trusted', false);
+  const accept = (identity) => {
+    bridge._rememberKeys(identity.keys.publicKeys);
+    return bridge.handleAction({ action: 'accept_public_guest', peerID: identity.peerID, displayName: 'G' });
+  };
   await accept(trusted);
   for (let i = 10; i < 30; i++) await accept(seededIdentity(i));
   const guests = () => Array.from(bridge._pairwisePeers.values()).filter((p) => p.isPublicGuest).length;
@@ -642,35 +688,25 @@ test('public guests are limited, never replace a trusted peer and leave with pub
 });
 
 test('an offer that arrives after the peer\'s answer does not end the link', async () => {
-  const { MockNostrWebSocket } = createMockNostrRelayFactory();
   const [low, high] = [seededIdentity(1), seededIdentity(2)].sort((a, b) => (a.peerID < b.peerID ? -1 : 1));
-  const bridge = makeBridge(high, MockNostrWebSocket, { RTCPeerConnectionImpl: createMockRTCClass(), storage: null });
-  bridge.start();
-  await bridge.initiateWebRTCConnection(low.peerID, low.encryptionPublicKeyHex, 'P', false);
-  const session = () => bridge._webrtcSessions.get(low.peerID);
-  const { sessionNonce } = session();
-  const key = derivePairwiseKey(low, high.encryptionPublicKeyHex);
-  const now = Math.floor(Date.now() / 1000);
-  const deliver = async (kind, nonce, timestamp) => bridge._handlePairwiseEvent(
-    bridge._pairwisePeers.get(low.peerID),
-    await encryptPairwiseSignal({ version: P2P_PROTOCOL_VERSION, kind, fromPeerID: low.peerID, sessionNonce: nonce, sdp: 'v=0', timestamp }, key),
-  );
-  await deliver('answer', sessionNonce, now);
-  await deliver('offer', 'late', now);
+  const { bridge, send, session } = makePairedBridge(high, low);
+  await bridge.initiateWebRTCConnection(low.peerID, 'P', false);
+  const { sessionNonce, offer, offerKey } = session();
+  const now = seconds();
+  const { cipherText } = xwing.encapsulate(offerKey.publicKey);
+  await send({ kind: 'answer', sessionNonce, keyExchange: cipherText, offerHash: offer.hash, timestamp: now });
+  await send({ kind: 'offer', sessionNonce: 'late', timestamp: now });
   assert.equal(session().sessionNonce, sessionNonce);
-  await deliver('offer', 'newer', now + 1);
+  await send({ kind: 'offer', sessionNonce: 'newer', timestamp: now + 1 });
   assert.equal(session().sessionNonce, 'newer');
   bridge.stop();
 });
 
 test('a failed trusted link is offered again with growing pauses', async (t) => {
-  const { MockNostrWebSocket } = createMockNostrRelayFactory();
   const peer = seededIdentity(1);
-  const bridge = makeBridge(seededIdentity(2), MockNostrWebSocket, { RTCPeerConnectionImpl: createMockRTCClass(), storage: null });
-  bridge.start();
-  await bridge.initiateWebRTCConnection(peer.peerID, peer.encryptionPublicKeyHex, 'P', false);
+  const { bridge, session } = makePairedBridge(seededIdentity(2), peer);
+  await bridge.initiateWebRTCConnection(peer.peerID, 'P', false);
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const session = () => bridge._webrtcSessions.get(peer.peerID);
   const fail = () => { const { pc } = session(); pc.connectionState = 'failed'; pc.onconnectionstatechange(); };
   const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
   const firstNonce = session().sessionNonce;
@@ -689,108 +725,46 @@ test('a failed trusted link is offered again with growing pauses', async (t) => 
   bridge.stop();
 });
 
-test('a presence card without a valid signature is refused', () => {
-  const nowSeconds = Math.floor(Date.now() / 1000);
-  const card = createSignedDirectoryCard({
-    identity: seededIdentity(1), displayName: 'A', zoneName: 'Z', note: '', accessMode: 'public', services: [], powDifficulty: 0, nowSeconds,
-  });
-  const ok = (c) => verifySignedDirectoryCard(c, { minPowDifficulty: 0, nowSeconds });
-  assert.equal(ok(card), true);
-  for (const signatureHex of [undefined, '', '00'.repeat(64)]) assert.equal(ok({ ...card, signatureHex }), false);
-});
-
 test('only the ddp and ctrl DataChannels of an offer are used', async () => {
-  const { MockNostrWebSocket } = createMockNostrRelayFactory();
-  const alice = seededIdentity(1);
-  const bob = seededIdentity(2);
-  const bridge = makeBridge(bob, MockNostrWebSocket, { RTCPeerConnectionImpl: createMockRTCClass(), storage: null });
-  bridge.start();
-  bridge._registerPairwisePeer(alice.peerID, alice.encryptionPublicKeyHex, 'Alice', false);
-  await bridge._handlePairwiseEvent(bridge._pairwisePeers.get(alice.peerID), await encryptPairwiseSignal({
-    version: P2P_PROTOCOL_VERSION,
-    kind: 'offer', fromPeerID: alice.peerID, sessionNonce: 'one', sdp: 'v=0', timestamp: Math.floor(Date.now() / 1000),
-  }, derivePairwiseKey(alice, bob.encryptionPublicKeyHex)));
-  const session = bridge._webrtcSessions.get(alice.peerID);
+  const { bridge, send, session } = makePairedBridge(seededIdentity(2), seededIdentity(1));
+  await send({ kind: 'offer', sessionNonce: 'one' });
   const channel = (label) => ({ label, readyState: 'connecting', send() {}, close() {} });
-  session.pc.ondatachannel({ channel: channel('aftertalk-l2') });
-  assert.equal(session.ddpDc, null);
+  session().pc.ondatachannel({ channel: channel('aftertalk-l2') });
+  assert.equal(session().ddpDc, null);
   const ddp = channel('ddp');
-  session.pc.ondatachannel({ channel: ddp });
-  assert.equal(session.ddpDc, ddp);
+  session().pc.ondatachannel({ channel: ddp });
+  assert.equal(session().ddpDc, ddp);
   bridge.stop();
 });
 
-// The Swift side of these values is `P2PProtocolVersionTests.swift`.
-test('the signed bytes of a card, an inbox message and a version notice match Swift', () => {
-  const alice = seededIdentity(7);
-  const bob = seededIdentity(0x11);
-  const nowSeconds = 1_800_000_000;
-  assert.equal(P2P_PROTOCOL_VERSION, 3);
-  assert.equal(createSignedDirectoryCard({
-    identity: alice, displayName: 'Alice é', zoneName: 'Zone', note: 'n', accessMode: 'public',
-    services: ['LaserWriter', 'AppleShare'], powDifficulty: 0, nowSeconds,
-  }).signatureHex, '3c79895b4a176922446c7dab4ce270be2d26241ed565aad428708524848aad9052af687c7601d05584d45ad86e072713ec863e1be938958614f2208f71e6fe04');
-  assert.equal(createSignedInboxMessage({
-    kind: 'trust_request', identity: alice, recipientPeerID: bob.peerID, displayName: 'Alice é', zoneName: 'Zone',
-    note: 'a|b', inviteToken: 'tok', viaDirectory: true, powDifficulty: 8, nowSeconds,
-  }).signatureHex, '595efd3c947c576c564193d2817417960550b6998cb8ebe68163dc417aced78d5f32155ded1be13932d8c14d44abc814c36d31446b32c04255b8da9370908b06');
-  const notice = createVersionNotice({ identity: alice, recipientPeerID: bob.peerID, nowSeconds });
-  assert.equal(notice.signatureHex, 'af54c5eeadc6fed65d1e7df544aaf6751ca3c6c1b77f30f761c102a46a99179cfa6dff6398fad96777b5afadfddd2b287857a4bd696194e8c79647ef8ae87703');
-  const ok = (n, opts = {}) => verifyVersionNotice(n, { recipientPeerID: bob.peerID, nowSeconds, ...opts });
-  assert.equal(ok(notice), true);
-  assert.equal(ok({ ...notice, version: 4 }), false);
-  assert.equal(ok(notice, { recipientPeerID: alice.peerID }), false);
-  assert.equal(ok(notice, { nowSeconds: nowSeconds + 301 }), false);
-});
-
 test('contact with a peer on another protocol version is reported, not dropped', async () => {
-  const { MockNostrWebSocket } = createMockNostrRelayFactory();
-  const alice = seededIdentity(1);
-  const bob = seededIdentity(2);
+  const [alice, bob] = [1, 2].map(seededIdentity);
   const got = [];
-  const bridge = makeBridge(bob, MockNostrWebSocket, {
-    RTCPeerConnectionImpl: createMockRTCClass(), storage: null, onInboxMessage: (m) => got.push(m),
-  });
-  bridge.start();
-  const expected = (kind, version, isAuthenticated, enc = alice.encryptionPublicKeyHex) => [{
-    kind, fromPeerID: alice.peerID, fromEncryptionPublicKeyHex: enc, protocolVersion: version, isAuthenticated,
-  }];
+  const { bridge, send } = makePairedBridge(bob, alice, { onInboxMessage: (m) => got.push(m) });
+  const newer = P2P_PROTOCOL_VERSION + 1;
+  const reported = () => got.splice(0).map((m) => [m.kind, m.fromPeerID === alice.peerID, m.protocolVersion, m.isFresh]);
 
-  for (const version of [2, 4]) {
-    bridge._handleDirectoryCardEvent(JSON.stringify(createSignedDirectoryCard({
-      identity: alice, displayName: 'A', powDifficulty: 4, version,
-    })));
+  for (const version of [2, newer]) {
+    bridge._handleDirectoryCardEvent(await createDirectoryCard({ identity: alice, displayName: 'A', powDifficulty: 4, version }));
     assert.equal(bridge.snapshot().directoryPeers[0].protocolVersion, version);
   }
 
-  // Only the envelope of a message in another version is read.
-  const seal = (msg) => sealSignedInboxMessage(msg, bob.encryptionPublicKeyHex);
-  await bridge._handleInboxEvent(await seal({
-    version: 4, kind: 'new_kind', fromPeerID: alice.peerID, fromEncryptionPublicKeyHex: alice.encryptionPublicKeyHex,
-  }));
-  assert.deepEqual(got.splice(0), expected('other_version', 4, false));
-  const notice = createVersionNotice({ identity: alice, recipientPeerID: bob.peerID, version: 4 });
-  await bridge._handleInboxEvent(await seal(notice));
-  assert.deepEqual(got.splice(0), expected('unsupported_version', 4, false, ''));
-  await bridge._handleInboxEvent(await seal(notice));
-  assert.deepEqual(got.splice(0), [], 'a repeated notice is ignored');
-  // Forged notices, and messages of this version that use the internal names, go nowhere.
-  await bridge._handleInboxEvent(await seal({
-    ...createVersionNotice({ identity: alice, recipientPeerID: bob.peerID, version: 4 }), version: 5,
-  }));
-  await bridge._handleInboxEvent(await seal(createSignedInboxMessage({
-    kind: 'other_version', identity: alice, recipientPeerID: bob.peerID, displayName: 'A',
-  })));
+  const seal = (fields) => createInboxMessage({ identity: alice, recipient: bob.keys.publicKeys, powDifficulty: 4, ...fields });
+  await bridge._handleInboxEvent(await seal({ kind: 'new_kind', version: newer }));
+  assert.deepEqual(reported(), [['other_version', true, newer, true]]);
+  await bridge._handleInboxEvent(await seal({ kind: 'new_kind', version: newer, nowSeconds: seconds() - 900 }));
+  assert.deepEqual(reported(), [['other_version', true, newer, false]]);
+  const notice = await seal({ kind: 'unsupported_version', version: newer });
+  await bridge._handleInboxEvent(notice);
+  assert.deepEqual(reported(), [['unsupported_version', true, newer, true]]);
+  await bridge._handleInboxEvent(notice);
+  assert.deepEqual(got, [], 'a repeated notice is ignored');
+  // Messages of this version that use names meant for the page and Swift only go nowhere.
+  for (const kind of ['other_version', 'trust_request_sent']) await bridge._handleInboxEvent(await seal({ kind }));
   assert.deepEqual(got, []);
 
-  bridge._registerPairwisePeer(alice.peerID, alice.encryptionPublicKeyHex, 'Alice', false);
-  const key = derivePairwiseKey(alice, bob.encryptionPublicKeyHex);
-  for (const [version, reported] of [[4, 4], [undefined, 1]]) {
-    await bridge._handlePairwiseEvent(bridge._pairwisePeers.get(alice.peerID), await encryptPairwiseSignal({
-      version, kind: 'offer', fromPeerID: alice.peerID, sessionNonce: 'n', sdp: 'v=0', timestamp: Math.floor(Date.now() / 1000),
-    }, key));
-    assert.deepEqual(got.splice(0), expected('other_version', reported, true));
-  }
+  await send({ kind: 'offer', sessionNonce: 'n', version: newer });
+  assert.deepEqual(reported(), [['other_version', true, newer, true]]);
   assert.equal(bridge._webrtcSessions.size, 0);
   bridge.stop();
 });

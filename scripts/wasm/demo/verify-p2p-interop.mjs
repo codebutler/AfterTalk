@@ -6,19 +6,19 @@
 //
 // Proves BOTH SDP offerer directions over a local NIP-01 Nostr relay (`ws://127.0.0.1:<port>`):
 //   1. Direction 1 (Browser offers -> Native `libdatachannel` answers, Public Guest flow):
-//      - Mutual verified Ed25519 `SignedDirectoryCard` discovery in both Settings -> Peers -> Directory and Native Swift
-//      - X25519-sealed `public_hello` over Nostr Trust Inbox
+//      - Mutual discovery through signed Directory cards in both Settings -> Peers -> Directory and Native Swift
+//      - sealed `public_hello` over Nostr Trust Inbox
 //      - Live ICE + DTLS 1.2 + SCTP + DCEP (`ddp` + `ctrl`) WebRTC DataChannel handshake
 //      - Live AppleTalk NBP discovery of Native AFP server inside `/demo/`
 //      - Live AFP 2.2 file read (`HelloFromNative.txt`) over the live WebRTC DataChannel
 //   2. Direction 2 (Native `libdatachannel` offers -> Browser answers, Trust Request + Approve flow):
 //      - Mutual Directory discovery (`approval` visibility)
-//      - X25519-sealed `trust_request` -> native `--auto-approve` -> X25519-sealed `trust_accepted`
+//      - sealed `trust_request` -> native `--auto-approve` -> sealed `trust_accepted`
 //      - Native `libdatachannel` initiates WebRTC SDP Offer, Browser `RTCPeerConnection` answers
 //      - Live AppleTalk NBP discovery + AFP 2.2 file read over Native-initiated WebRTC DataChannel
 //      - Captures Light & Dark 2x Retina screenshots of Settings -> Peers & Peers Activity showing live native peer!
 //   3. Identity Persistence across Reload:
-//      - Verifies non-ephemeral browser profile persists the exact Ed25519 `peerID`, `aft1...` `peerCode`, and `fingerprint` across `Page.reload`.
+//      - Verifies non-ephemeral browser profile persists the exact `peerID`, `aft1...` `peerCode`, and `fingerprint` across `Page.reload`.
 //
 // Usage:
 //   node scripts/wasm/demo/verify-p2p-interop.mjs [dist-dir] [aft-bin] [shots-dir]
@@ -222,7 +222,7 @@ async function main() {
     throw new Error(`Staged demo dist not found at ${distDir}. Run './scripts/build-wasm-demo.sh --docker' first.`);
   }
 
-  // Pick two deterministic 32-byte seeds and sort them by derived Ed25519 peerID
+  // Pick two deterministic 32-byte seeds and sort them by derived peerID
   // so we deterministically test BOTH WebRTC offerer directions:
   //   - Direction 1: browserPeerID > nativePeerID  (Browser offers -> Native libdatachannel answers)
   //   - Direction 2: nativePeerID > browserPeerID  (Native libdatachannel offers -> Browser answers)
@@ -422,13 +422,13 @@ async function main() {
     await native2.waitForEvent((e) => e.event === 'directory_peer' && e.peerID === lowId.peerID, 'directory_peer(browser2)');
     console.log(`   -> Mutual Directory Discovery VERIFIED (accessMode=approval)!`);
 
-    // Browser sends X25519-sealed Trust Request via WASI P2PService -> TrustStore -> Nostr Inbox!
+    // Browser sends sealed Trust Request via WASI P2PService -> TrustStore -> Nostr Inbox!
     const req2Ok = await tab2.cdp.eval(`window.afterTalkDemo.p2p.requestDirectoryPeer(${JSON.stringify(highId.peerID)}, 'Hello Native Mac from Headless Chromium!')`);
     if (!req2Ok) throw new Error('WASI requestDirectoryPeer returned false in Direction 2');
 
     // Native receives & auto-approves Trust Request, sends `trust_accepted`, AND initiates WebRTC SDP Offer!
     const reqEv = await native2.waitForEvent((e) => e.event === 'trust_request' && e.peerID === lowId.peerID, 'trust_request');
-    console.log(`   -> Native received & auto-approved X25519-sealed Trust Request: "${reqEv.note}"`);
+    console.log(`   -> Native received & auto-approved sealed Trust Request: "${reqEv.note}"`);
 
     const nativeConn2 = await native2.waitForEvent(
       (e) => (e.event === 'peer_connected' || e.event === 'peer_state_connected') && e.peerID === lowId.peerID,
@@ -504,9 +504,9 @@ async function main() {
     native2 = null;
 
     // =========================================================================
-    // DIRECTION 3: Real Ed25519 Identity Persistence Across Page Reload
+    // DIRECTION 3: Identity Persistence Across Page Reload
     // =========================================================================
-    console.log('\n==> [Identity Persistence] Verifying real Ed25519 peerID/aft1/fingerprint persists across reload...');
+    console.log('\n==> [Identity Persistence] Verifying real peerID/aft1/fingerprint persists across reload...');
     const persistUrl = `http://127.0.0.1:${httpPort}/?noautoboot=1&profile=interop-persist&wisp=off&nobc=1&nonostr=1`;
     tabPersist = await openTab(cdpPort, persistUrl);
     attachWatchers(tabPersist.cdp, 'Persist');
@@ -523,7 +523,7 @@ async function main() {
     ) {
       throw new Error(`Identity did not persist across reload! Before=${JSON.stringify(beforeReload)} After=${JSON.stringify(afterReload)}`);
     }
-    console.log(`   -> Persisted real Ed25519 identity across reload: [${afterReload.p2pFingerprint}] ${afterReload.p2pPeerCode.slice(0, 28)}...`);
+    console.log(`   -> Persisted real identity across reload: [${afterReload.p2pFingerprint}] ${afterReload.p2pPeerCode.slice(0, 28)}...`);
 
     const failures = [];
     if (consoleErrors.length > 0) failures.push(`Console errors: ${consoleErrors.join('; ')}`);

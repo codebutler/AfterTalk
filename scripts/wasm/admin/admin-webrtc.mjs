@@ -2,33 +2,24 @@
 // Browser-side ordered/reliable WebRTC `"admin"` DataChannel (signaled over
 // real NIP-01 Nostr WebSocket relays) and direct LAN WSS `/ws` transport
 // speaking the identical Plane 1 CBOR + Plane 2 Binary Tunnel protocol as
-// `Sources/AfterTalkDaemon/RemoteAdminSession.swift`.
+// `Sources/AfterTalkDaemon/RemoteAdminSession.swift`. The admin handshake encrypts everything on
+// either of them (docs/P2P_PROTOCOL.md, section 10.1).
 
-import { cborEncode, cborDecode, encodeControlFrame, decodeControlFrame } from './admin-cbor.mjs';
+import { encodeControlFrame, decodeControlFrame } from './admin-cbor.mjs';
 import {
+  ClientHandshake,
+  adminChannel,
+  adminTopicTag,
+  openAdminSignal,
   parseAdminPairingKey,
-  computePairingHMAC,
-  computePairingTranscript,
-  computeHandshakeTranscript,
-  verifyDaemonChallenge,
-  authMessage,
-  webRTCChannelBinding,
-  signalMessageBytes,
-  verifySignalMessage,
-  bytesToBase64,
-  sha256Hex,
-  resolvePeerPublicKeyBytes,
-  signEd25519,
-  bytesToHex,
-  computeAdminTopicTag,
-  makeSignedNostrEventFrame,
+  readHandshakeAck,
+  resolvePeerID,
+  sealAdminSignal,
 } from './admin-crypto.mjs';
+import { equalBytes, openKeyCard, randomBytes } from './crypto/hybrid.mjs';
+import { DEFAULT_NOSTR_RELAYS, buildSignedNostrEvent, keyCardTag } from './crypto/nostr.mjs';
 
-export const DEFAULT_NOSTR_RELAYS = [
-  'wss://relay.damus.io',
-  'wss://nos.lol',
-  'wss://relay.primal.net',
-];
+export { DEFAULT_NOSTR_RELAYS };
 
 /**
  * Relays for the admin sign-in: those the hosting page sets in `__AFTERTALK_NOSTR_RELAYS__`, or
@@ -66,98 +57,62 @@ export class BrowserAdminTransport {
     this.adminChannel = null;
     this._handshakeResolver = null;
     this._handshakeRejecter = null;
+    /** Encrypts everything once the handshake has agreed on keys. */
+    this._secure = null;
   }
 
   /** Finds out which daemon to expect and how to prove access, without sending anything. */
   _resolveCredential({ adminKey = '', daemonPeerID = '' }) {
     const cleanedKey = (adminKey || '').replace(/\s+/g, '');
     if (cleanedKey) {
-      const parsed = parseAdminPairingKey(cleanedKey);
-      return { daemonPub: parsed.daemonPubKey, daemonPeerID: parsed.daemonPeerID, oneTimeSecret: parsed.oneTimeSecret };
+      const { daemonPeerID: peerID, oneTimeSecret } = parseAdminPairingKey(cleanedKey);
+      return { daemonPeerID: peerID, oneTimeSecret };
     }
-    const daemonPub = resolvePeerPublicKeyBytes(daemonPeerID);
-    if (!daemonPub) {
+    const peerID = resolvePeerID(daemonPeerID);
+    if (!peerID) {
       throw new Error('Paste an admin key or link to connect to this host for the first time.');
     }
-    return { daemonPub, daemonPeerID: bytesToHex(daemonPub), oneTimeSecret: null };
+    return { daemonPeerID: peerID, oneTimeSecret: null };
   }
 
   /**
-   * Admin handshake, version 2 (docs/P2P_PROTOCOL.md, section 10.1): hello, signed challenge, proof,
-   * reply. Nothing secret is sent before the daemon has proved that it holds the expected key and
-   * sees the same channel. There is no fallback to the older exchange.
+   * Admin handshake, version 3 (docs/P2P_PROTOCOL.md, section 10.1): hello, signed challenge, proof,
+   * reply. The page says nothing about itself before the daemon has proved that it holds the
+   * expected keys, and from then on everything is encrypted. There is no fallback to an older
+   * exchange.
    *
-   * @param exchange Sends one frame and resolves with the next frame that arrives.
-   * @param isExpectedBinding Whether the daemon's channel binding fits this connection.
+   * @param sendBytes Sends one frame on the connection.
    */
-  async _authenticate({ exchange, identity, credential, clientLabel, isExpectedBinding }) {
-    const { daemonPub, oneTimeSecret } = credential;
-    const clientNonce = crypto.getRandomValues(new Uint8Array(32));
-    const challenge = cborDecode(await exchange(cborEncode({
-      handshake_version: 2,
-      client_public_key_hex: identity.peerID,
-      client_nonce: clientNonce,
-    })));
-    if (challenge?.handshake_version !== 2 || challenge.daemon_nonce?.length !== 32
-        || !(challenge.signature instanceof Uint8Array) || typeof challenge.channel_binding !== 'string') {
-      throw new Error('The remote host does not support the signed admin handshake. Update AfterTalk on that host.');
-    }
-    const transcript = await computeHandshakeTranscript(
-      identity.publicKeyBytes, daemonPub, clientNonce, challenge.daemon_nonce, challenge.channel_binding,
+  async _authenticate({ sendBytes, identity, credential, clientLabel, timeoutMs }) {
+    const handshake = new ClientHandshake({ identity, ...credential, clientLabel });
+    const { secrets, proof } = await handshake.answerChallenge(
+      await this._exchange(() => sendBytes(handshake.hello), timeoutMs),
     );
-    if (!await verifyDaemonChallenge(daemonPub, transcript, challenge.signature)) {
-      throw new Error('The host that answered is not the paired host (its signature does not match).');
-    }
-    if (!isExpectedBinding(challenge.channel_binding)) {
-      throw new Error('The secure channel ends somewhere else. Another host may be intercepting the connection.');
-    }
-
-    let proof;
-    if (oneTimeSecret) {
-      const nonce = crypto.getRandomValues(new Uint8Array(32));
-      const hmacProof = await computePairingHMAC(oneTimeSecret, identity.publicKeyBytes, daemonPub, nonce, transcript);
-      const signature = await signEd25519(identity, await computePairingTranscript(
-        identity.publicKeyBytes, daemonPub, nonce, hmacProof, transcript,
-      ));
-      proof = {
-        pair: {
-          _0: {
-            client_peer_id: identity.peerCode,
-            client_public_key_hex: identity.peerID,
-            client_fingerprint: identity.fingerprint,
-            client_label: clientLabel,
-            daemon_peer_id: credential.daemonPeerID,
-            nonce,
-            hmac_proof: hmacProof,
-            signature,
-            timestamp: Date.now() / 1000,
-          },
-        },
-      };
-    } else {
-      proof = {
-        auth: {
-          clientPeerID: identity.peerCode,
-          clientPublicKeyHex: identity.peerID,
-          nonce: clientNonce,
-          signature: await signEd25519(identity, authMessage(transcript)),
-        },
-      };
-    }
-
-    const ack = cborDecode(await exchange(cborEncode(proof)));
-    if (ack?.rejected) {
-      throw new Error(typeof ack.rejected === 'string'
-        ? ack.rejected
-        : (ack.rejected._0 || 'Remote host rejected admin handshake.'));
-    }
-    if (!ack?.accepted) throw new Error('Unexpected handshake reply from remote host.');
-    return ack.accepted;
+    this._secure = adminChannel(secrets, 'initiator', {
+      send: sendBytes,
+      receive: (frame) => this._handleFrame(frame),
+      fail: (err) => {
+        this._handshakeRejecter?.(err);
+        this.close();
+      },
+    });
+    return readHandshakeAck(await this._exchange(() => void this._secure.send(proof), timeoutMs));
   }
 
-  /** Sends one handshake frame and resolves with the reply. Rejects on close and after `timeoutMs`. */
+  /** Takes what arrives on the connection: records once the keys are agreed on, a clear frame before. */
+  _handleBytes(bytes) {
+    if (this._secure) this._secure.handleRecord(bytes);
+    else this._handshakeResolver?.(bytes);
+  }
+
+  _handleFrame(frame) {
+    if (this._handshakeResolver) this._handshakeResolver(frame);
+    else this._handleIncomingFrame(frame);
+  }
+
+  /** Calls `send` and resolves with the next frame. Rejects on close and after `timeoutMs`. */
   _exchange(send, timeoutMs) {
-    return (bytes) => new Promise((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       const finish = (settle, value) => {
         clearTimeout(timer);
         this._handshakeResolver = null;
@@ -170,7 +125,7 @@ export class BrowserAdminTransport {
       this._handshakeResolver = (frame) => finish(resolve, frame);
       this._handshakeRejecter = (err) => finish(reject, err);
       try {
-        send(bytes);
+        send();
       } catch (err) {
         finish(reject, err);
       }
@@ -180,8 +135,7 @@ export class BrowserAdminTransport {
   /**
    * Connects to a remote headless AfterTalk daemon over REAL Nostr NIP-01
    * WebSocket signaling + REAL WebRTC DTLS 1.2 / SCTP `"admin"` DataChannel,
-   * performs the CBOR `AdminDirectHandshake` (`pair` or mutual Ed25519 `auth`),
-   * and fetches live `DaemonRuntimeStatus` via Plane 1 CBOR `getStatus` RPC.
+   * performs the admin handshake and fetches live `DaemonRuntimeStatus` via Plane 1 CBOR `getStatus` RPC.
    */
   async connectAndHandshakeP2P({
     relays = DEFAULT_NOSTR_RELAYS,
@@ -193,7 +147,7 @@ export class BrowserAdminTransport {
     timeoutMs = 20000,
   }) {
     const credential = this._resolveCredential({ adminKey, daemonPeerID });
-    const daemonPeerIDHex = credential.daemonPeerID.toLowerCase();
+    const { daemonPeerID: daemonID } = credential;
 
     const effectiveRelays = (Array.isArray(relays) && relays.length > 0) ? relays : DEFAULT_NOSTR_RELAYS;
     const allLoopback = effectiveRelays.every(isLoopbackRelay);
@@ -201,11 +155,8 @@ export class BrowserAdminTransport {
       ? iceServers
       : (allLoopback ? [] : DEFAULT_STUN_SERVERS);
 
-    const topicTag = await computeAdminTopicTag(daemonPeerIDHex);
-    const sessionID = (typeof crypto.randomUUID === 'function')
-      ? crypto.randomUUID().toLowerCase()
-      : bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-    const nostrSecret = crypto.getRandomValues(new Uint8Array(32));
+    const topicTag = adminTopicTag(daemonID);
+    const keyCardTopic = keyCardTag(daemonID);
 
     // 1. Create RTCPeerConnection + ordered/reliable `"admin"` DataChannel and gather ICE into SDP offer
     this.pc = new RTCPeerConnection({ iceServers: effectiveIceServers });
@@ -234,14 +185,7 @@ export class BrowserAdminTransport {
       this.onClose();
     };
     this.adminChannel.onmessage = (ev) => {
-      if (ev.data instanceof ArrayBuffer) {
-        const bytes = new Uint8Array(ev.data);
-        if (this._handshakeResolver) {
-          this._handshakeResolver(bytes);
-          return;
-        }
-        this._handleIncomingFrame(bytes);
-      }
+      if (ev.data instanceof ArrayBuffer) this._handleBytes(new Uint8Array(ev.data));
     };
 
     const offer = await this.pc.createOffer();
@@ -265,26 +209,9 @@ export class BrowserAdminTransport {
     });
 
     const offerSDP = this.pc.localDescription.sdp;
-    const offerSHA256 = await sha256Hex(offerSDP);
-    const offerMessage = {
-      v: 2,
-      kind: 'admin_offer',
-      session_id: sessionID,
-      from_peer_id: identity.peerID.toLowerCase(),
-      to_peer_id: daemonPeerIDHex,
-      offer_sha256: '',
-      sdp: offerSDP,
-    };
-    offerMessage.signature = bytesToBase64(await signEd25519(identity, signalMessageBytes(offerMessage)));
-    const offerPayload = JSON.stringify(offerMessage);
-    const signedOffer = await makeSignedNostrEventFrame({
-      secretKey32: nostrSecret,
-      kind: 20000,
-      topicTag,
-      content: offerPayload,
-    });
 
-    // 2. Exchange offer/answer over Nostr NIP-01 WebSocket relay(s)
+    // 2. Exchange offer/answer over Nostr NIP-01 WebSocket relay(s). The offer is encrypted to the
+    //    daemon's keys, which its key card on the relays holds (section 3.2.1).
     const relaySockets = [];
     const closeRelays = () => {
       for (const sock of relaySockets) {
@@ -299,12 +226,13 @@ export class BrowserAdminTransport {
         let settled = false;
         let openCount = 0;
         let closedCount = 0;
-        const subID = `aft-${topicTag.slice(0, 12)}`;
-        const timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          reject(new Error('Timed out waiting for remote host over P2P signaling.'));
-        }, timeoutMs);
+        let daemonKeys = null;
+        let offerHash = null;
+        let offerFrame = null;
+        const timer = setTimeout(() => done(new Error(daemonKeys
+          ? 'Timed out waiting for the remote host. Check that it is running and still has this key or invite.'
+          : 'The keys of the remote host are not on the relays. Check that it is running, is up to date, and uses the same relays.',
+        )), timeoutMs);
 
         const done = (err, sdp) => {
           if (settled) return;
@@ -312,6 +240,36 @@ export class BrowserAdminTransport {
           clearTimeout(timer);
           if (err) reject(err);
           else resolve(sdp);
+        };
+
+        const sendOffer = async (keys) => {
+          daemonKeys = keys;
+          const offer = await sealAdminSignal({ kind: 'admin_offer', sdp: offerSDP }, identity.keys, keys);
+          offerHash = offer.hash;
+          offerFrame = buildSignedNostrEvent({
+            secretKey32: randomBytes(32), kind: 20000, topicTag, content: offer.content,
+          }).frame;
+          for (const sock of relaySockets) {
+            if (sock.readyState === WebSocket.OPEN) sock.send(offerFrame);
+          }
+        };
+
+        const handleEvent = async (event) => {
+          const topic = Array.isArray(event.tags)
+            ? event.tags.find((tag) => Array.isArray(tag) && tag[0] === 't')?.[1]
+            : null;
+          if (topic === keyCardTopic) {
+            const keys = await openKeyCard(event.content, daemonID);
+            // Several relays send the same card.
+            if (keys && !daemonKeys) await sendOffer(keys);
+          } else if (topic === topicTag && offerHash) {
+            // Anyone can post to this topic. Skip what the daemon did not sign for this offer, so
+            // that a forged answer cannot end the attempt before the real one arrives.
+            const answer = await openAdminSignal(event.content, identity.keys, daemonKeys);
+            if (answer?.kind === 'admin_answer' && answer.offerHash && equalBytes(answer.offerHash, offerHash)) {
+              done(null, answer.sdp);
+            }
+          }
         };
 
         for (const relayURL of effectiveRelays) {
@@ -330,31 +288,17 @@ export class BrowserAdminTransport {
           sock.onopen = () => {
             openCount++;
             const since = Math.floor(Date.now() / 1000) - 5;
-            sock.send(JSON.stringify(['REQ', subID, { kinds: [20000], '#t': [topicTag], since }]));
-            sock.send(signedOffer.frame);
+            sock.send(JSON.stringify(['REQ', 'answers', { kinds: [20000], '#t': [topicTag], since }]));
+            sock.send(JSON.stringify(['REQ', 'keys', { kinds: [30078], '#t': [keyCardTopic] }]));
+            if (offerFrame) sock.send(offerFrame);
           };
 
-          sock.onmessage = async (ev) => {
-            if (typeof ev.data !== 'string') return;
-            let arr;
-            try { arr = JSON.parse(ev.data); } catch { return; }
-            if (!Array.isArray(arr) || arr.length < 3 || arr[0] !== 'EVENT') return;
-            const nostrEv = arr[2];
-            if (!nostrEv || typeof nostrEv.content !== 'string') return;
-            let msg;
-            try { msg = JSON.parse(nostrEv.content); } catch { return; }
-            if (
-              msg &&
-              msg.kind === 'admin_answer' &&
-              msg.session_id === sessionID &&
-              String(msg.to_peer_id || '').toLowerCase() === identity.peerID.toLowerCase() &&
-              msg.offer_sha256 === offerSHA256 &&
-              // Anyone can post to this topic. Skip what the daemon did not sign, so that a
-              // forged answer cannot end the attempt before the real one arrives.
-              await verifySignalMessage(msg, credential.daemonPub)
-            ) {
-              done(null, msg.sdp);
-            }
+          sock.onmessage = (ev) => {
+            if (typeof ev.data !== 'string' || settled) return;
+            let message;
+            try { message = JSON.parse(ev.data); } catch { return; }
+            const event = Array.isArray(message) && message[0] === 'EVENT' ? message[2] : null;
+            if (typeof event?.content === 'string') handleEvent(event).catch(done);
           };
 
           sock.onerror = () => {};
@@ -384,17 +328,12 @@ export class BrowserAdminTransport {
     // Signaling is complete — close relay sockets now that WebRTC DTLS-SCTP is live.
     closeRelays();
 
-    // 3. Perform CBOR AdminDirectHandshake over the DTLS-encrypted `"admin"` DataChannel
+    // 3. Perform the admin handshake over the `"admin"` DataChannel
     const channel = this.adminChannel;
-    const binding = await webRTCChannelBinding(offerSDP, answerSDP);
     let ack;
     try {
       ack = await this._authenticate({
-        exchange: this._exchange((bytes) => channel.send(bytes), timeoutMs),
-        identity,
-        credential,
-        clientLabel,
-        isExpectedBinding: (seen) => seen === binding,
+        sendBytes: (bytes) => channel.send(bytes), identity, credential, clientLabel, timeoutMs,
       });
     } catch (err) {
       this.close();
@@ -411,9 +350,8 @@ export class BrowserAdminTransport {
   }
 
   /**
-   * Connects to a direct LAN HTTPS/WSS `/ws` endpoint, performs the real
-   * CBOR `AdminDirectHandshake` (either single-use `pair` or mutual Ed25519 `auth`),
-   * and fetches the live `DaemonRuntimeStatus` via Plane 1 CBOR `getStatus` RPC.
+   * Connects to a direct LAN HTTPS/WSS `/ws` endpoint, performs the
+   * admin handshake and fetches the live `DaemonRuntimeStatus` via Plane 1 CBOR `getStatus` RPC.
    */
   async connectAndHandshakeWebSocket({
     wsURL,
@@ -428,13 +366,7 @@ export class BrowserAdminTransport {
     const ws = new WebSocket(wsURL);
     ws.binaryType = 'arraybuffer';
     ws.onmessage = (ev) => {
-      if (!(ev.data instanceof ArrayBuffer)) return;
-      const bytes = new Uint8Array(ev.data);
-      if (this._handshakeResolver) {
-        this._handshakeResolver(bytes);
-        return;
-      }
-      this._handleIncomingFrame(bytes);
+      if (ev.data instanceof ArrayBuffer) this._handleBytes(new Uint8Array(ev.data));
     };
 
     let ack;
@@ -452,15 +384,8 @@ export class BrowserAdminTransport {
         this.onStateChange('disconnected');
         this.onClose();
       };
-      const isTLS = new URL(wsURL).protocol === 'wss:';
       ack = await this._authenticate({
-        exchange: this._exchange((bytes) => ws.send(bytes), timeoutMs),
-        identity,
-        credential,
-        clientLabel,
-        // A page cannot read the certificate of its TLS connection, so it cannot compare the
-        // certificate hash. The browser has checked the certificate itself, or the user has.
-        isExpectedBinding: (seen) => seen === 'none' || (isTLS && seen.startsWith('tls:')),
+        sendBytes: (bytes) => ws.send(bytes), identity, credential, clientLabel, timeoutMs,
       });
     } catch (err) {
       try { ws.close(); } catch {}
@@ -488,16 +413,11 @@ export class BrowserAdminTransport {
     return resp?.hostDirectory?._0 || null;
   }
 
-  sendRawFrame(bytes) {
-    if (this.adminChannel && this.adminChannel.readyState === 'open') {
-      this.adminChannel.send(bytes);
-      return;
-    }
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(bytes);
-      return;
-    }
-    throw new Error('Admin transport is not open.');
+  /** Encrypts and sends one frame. */
+  sendFrame(frame) {
+    const isOpen = this.adminChannel?.readyState === 'open' || this.ws?.readyState === WebSocket.OPEN;
+    if (!isOpen || !this._secure) throw new Error('Admin transport is not open.');
+    void this._secure.send(frame);
   }
 
   callControl(requestObj) {
@@ -506,7 +426,7 @@ export class BrowserAdminTransport {
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       try {
-        this.sendRawFrame(frame);
+        this.sendFrame(frame);
       } catch (err) {
         this.pending.delete(id);
         reject(err);
@@ -537,6 +457,7 @@ export class BrowserAdminTransport {
       reject(new Error('Admin session closed.'));
     }
     this.pending.clear();
+    this._secure = null;
     if (this.adminChannel) { try { this.adminChannel.close(); } catch {} this.adminChannel = null; }
     if (this.pc) { try { this.pc.close(); } catch {} this.pc = null; }
     if (this.ws) { try { this.ws.close(); } catch {} this.ws = null; }

@@ -1,15 +1,15 @@
 // Two AfterTalkEmbed.wasm stations on completely isolated Ethernet LANs
 // (LAN-A and LAN-B), both occupying the colliding AppleTalk startup network
 // range 65280..65534 (0xFF00..0xFFFE), bridged solely through an AfterTalk
-// forward-secret encrypted P2P tunnel with RFC 1504-style Network Number
+// simple encrypted test tunnel with RFC 1504-style Network Number
 // Remapping into 40000..64999.
 //
-// Wire-format parity with Sources/AppleTalkP2P/:
-// - Pairwise topic: SHA-256("aftertalk.pair.v1:<lo>:<hi>") (docs/P2P_PROTOCOL.md 3.1)
-// - Ephemeral X25519 ECDH punch handshake: [0xAF, 0x50, pub32, tag16] (PeerTransport.swift)
+// The tunnel exists only in this test. It is not the connection between AfterTalk peers, whose keys
+// and encryption docs/P2P_PROTOCOL.md describes; what is tested is the stations and the remapping:
+// - Ephemeral X25519 ECDH punch handshake: [0xAF, 0x50, pub32, tag16]
 // - Directional HKDF-SHA256 keys ("lo->hi" / "hi->lo") + AES-256-GCM framing:
 //   [0xAF, 0x54, seq(8B BE), ciphertext([ch(1B), subSeq(4B BE), payload]), tag(16B)]
-// - 64-bit sliding anti-replay window (ReplayWindow in PeerTransport.swift)
+// - 64-bit sliding anti-replay window
 // - Bidirectional NetworkNumberRemapper rewriting DDP headers, DDP checksums,
 //   and NBP tuples into 40000..64999 (NetworkNumberRemapper.swift)
 // - Passive RTMP Data router learning + NBP BrRq -> LkUp -> LkUp-Reply +

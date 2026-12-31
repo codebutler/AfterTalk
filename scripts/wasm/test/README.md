@@ -51,8 +51,8 @@ release it and close that session, and S must hold none.
 
 `p2p-ops.mjs` puts two `AfterTalkEmbed.wasm` stations (Alice and Bob) on two
 completely isolated Ethernet LANs that both occupy the colliding AppleTalk
-startup range `65280..65534`, bridged solely through an AfterTalk
-forward-secret encrypted P2P tunnel (ephemeral X25519 ECDH punch handshake,
+startup range `65280..65534`, bridged solely through a simple
+encrypted tunnel that exists only in this test (ephemeral X25519 ECDH punch handshake,
 directional HKDF-SHA256 keys, AES-256-GCM framing with 64-bit `ReplayWindow`,
 tamper and replay rejection, and RFC 1504-style bidirectional
 `NetworkNumberRemapper` allocating `40000..40254`). Both stations learn their

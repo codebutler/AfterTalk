@@ -225,6 +225,10 @@ extension P2PManager {
             config.relays,
             trusted
         )
+        // The page forgets these when it is closed.
+        for request in trustStore.outgoingRequests where request.sentAt == nil {
+            try? await signalTrustRequest(request)
+        }
 
         notifCont.yield(.snapshotChanged)
     }
@@ -438,6 +442,8 @@ extension P2PManager {
             note: note,
             permissions: permissions
         )
+        // The code carries the keys, and the user carries the code.
+        trustStore.setRequestSent(true, peerID: request.peerID)
         notifCont.yield(.snapshotChanged)
         return request
     }

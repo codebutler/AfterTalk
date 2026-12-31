@@ -3,9 +3,9 @@
 // - Zero custom HTML/CSS UI replica — boots the real compiled Swift + Dear ImGui
 //   Classic Mac OS 9 Platinum WebAssembly app directly onto `#aftertalk-canvas`
 //   in standalone `adminMode` (no local virtual Macs booted).
-// - Manages persistent Ed25519 browser identity in IndexedDB (`admin-crypto.mjs`),
+// - Manages the persistent browser identity in IndexedDB (`admin-crypto.mjs`),
 //   real Nostr NIP-01 + WebRTC `"admin"` DataChannel (and optional WSS) CBOR
-//   transport (`admin-webrtc.mjs`), automatic mutual-Ed25519 reload reconnect,
+//   transport (`admin-webrtc.mjs`), automatic reconnect on reload,
 //   live remote folder browsing, and hash-only `#key=...` / `#aftertalk://admin/...`
 //   pre-fill.
 // - Shares the single compiled WASM module + assets staged in `../demo/` (with
@@ -274,7 +274,7 @@ async function startAdminApp() {
         relays: nostrRelays,
       };
 
-      // Automatic mutual-Ed25519 WebRTC reconnect on page reload when a previously
+      // Automatic WebRTC reconnect on page reload when a previously
       // paired P2P host exists in IndexedDB and no new `#key=` invite was supplied.
       const autoReconnect = new URLSearchParams(window.location.search).get('autoconnect') !== '0';
       if (!initialAdminKey && autoReconnect) {

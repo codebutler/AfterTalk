@@ -48,7 +48,6 @@ struct P2PManualPairingCode {
         /// Codes from before version 3 have none.
         let version: Int?
         let peerId: String
-        let sdp: String
     }
 
     private let body: Substring

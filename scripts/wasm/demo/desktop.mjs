@@ -152,7 +152,7 @@ export async function bootDesktop(bootOptions = {}) {
     }
   }
 
-  // Browser P2P fabric: persisted Ed25519 + X25519 + BIP-340 identity + Nostr + WebRTC DataChannels
+  // Browser P2P fabric: persisted hybrid post-quantum identity + Nostr + WebRTC DataChannels
   const noP2P = /^(1|true|yes)$/i.test(urlParams.get('nop2p') || '');
   const noNostr = /^(1|true|yes)$/i.test(urlParams.get('nonostr') || '')
     || /^(1|true|yes)$/i.test(urlParams.get('offline') || '');
@@ -932,7 +932,6 @@ export async function bootDesktop(bootOptions = {}) {
       snapshot: () => p2pBridge.snapshot(),
       identity: {
         peerID: p2pIdentity.peerID,
-        encryptionPublicKeyHex: p2pIdentity.encryptionPublicKeyHex,
         peerCode: p2pIdentity.peerCode,
         fingerprint: p2pIdentity.fingerprint,
         defaultVirtualNetwork: p2pIdentity.defaultVirtualNetwork,

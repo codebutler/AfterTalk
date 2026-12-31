@@ -33,10 +33,10 @@ test('defaultBrowserDisplayName matches Swift golden vectors byte-for-byte', () 
   assert.equal(defaultBrowserDisplayName('---z!g1c'), 'AfterTalk-1C00');
   assert.equal(defaultBrowserDisplayName('xyz'), 'AfterTalk-0000');
 
-  // Golden NodeIdentity seed (0x07 * 32 -> fingerprint "FE81-2C12")
+  // Golden NodeIdentity seed (0x07 * 32 -> fingerprint "BBE8-1F10")
   const golden = deriveNodeIdentity(new Uint8Array(32).fill(0x07));
-  assert.equal(golden.fingerprint, 'FE81-2C12');
-  assert.equal(defaultBrowserDisplayName(golden.fingerprint), 'AfterTalk-FE81');
+  assert.equal(golden.fingerprint, 'BBE8-1F10');
+  assert.equal(defaultBrowserDisplayName(golden.fingerprint), 'AfterTalk-BBE8');
 });
 
 test('generated AfterTalk-<4HEX> handles satisfy format, length, and ASCII bounds', () => {
@@ -74,5 +74,5 @@ test('distinct identities produce distinct deterministic handles and BrowserP2PB
     nostrDisabled: true,
   });
   assert.equal(bridge.displayName, defaultBrowserDisplayName(id.fingerprint));
-  assert.equal(bridge.displayName, 'AfterTalk-FE81');
+  assert.equal(bridge.displayName, 'AfterTalk-BBE8');
 });

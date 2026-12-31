@@ -57,6 +57,23 @@ struct RemoteAdminValueTests {
     }
 }
 
+@Suite("Remote admin: handshake vectors")
+struct AdminHandshakeVectorTests {
+    /// The same values as in `scripts/wasm/demo/admin-signin.test.mjs`, computed apart from both.
+    @Test("The handshake hashes the same bytes as the browser")
+    func hashes() {
+        func filled(_ count: Int, _ value: UInt8) -> Data { Data(repeating: value, count: count) }
+        let transcriptHash = AdminHandshakeCrypto.transcriptHash(hello: filled(3, 1), challenge: filled(4, 2))
+        #expect(transcriptHash.p2pHexString == "828ed49193e64e895d9a7f3c242fd420d3e105ea56602e061c693edd643fe6e6")
+        #expect(AdminPairingAuthority.pairingProof(
+            secretHash: Data(SHA256.hash(data: filled(32, 5))), clientID: filled(32, 3), daemonID: filled(32, 4),
+            transcriptHash: transcriptHash
+        ).p2pHexString == "89fe002406ae54fe0c7a5944eeb6996524bfb729e6e71de8b98a3781674c233a")
+        #expect(P2PAdminSignalingConfig.topicTag(daemonPeerIDHex: String(repeating: "ab", count: 32))
+            == "c6fbfef32a221bd138dca757f7b8686ea5c27b66bacdfd8085dabbfd3a0e57fc")
+    }
+}
+
 /// Two connected in-memory transports. `sent` records what the first one sent.
 private struct TransportPair {
     let client: StreamBackedAdminTransport

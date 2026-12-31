@@ -154,6 +154,10 @@ for src in sorted(src_root.rglob("*")):
     shutil.copy2(src, dst)
 PY
 
+# `scripts/wasm/demo/crypto` is a link to the modules shared with the admin page; `rglob` skips it.
+mkdir -p "$OUT/crypto"
+cp scripts/wasm/crypto/{bech32,hybrid,noble,nostr}.mjs scripts/wasm/crypto/LICENSE.noble "$OUT/crypto/"
+
 # Optionally rewrite assetBaseUrl for remote R2 / CDN hosting
 if [[ -n "$ASSET_BASE_URL" ]]; then
   echo "==> Configuring remote machine asset base URL: $ASSET_BASE_URL"

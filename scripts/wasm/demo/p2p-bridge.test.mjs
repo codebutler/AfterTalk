@@ -145,7 +145,7 @@ test('tabs and pairing codes of another protocol version are refused', async () 
   assert.match(names[0], new RegExp(`-v${P2P_PROTOCOL_VERSION}:`));
   for (const version of [undefined, P2P_PROTOCOL_VERSION - 1, P2P_PROTOCOL_VERSION + 1]) {
     for (const prefix of [OFFER_PREFIX, ANSWER_PREFIX]) {
-      const code = encodeSignalCode(prefix, { version, offerId: 'o', peerId: 'p', sdp: 'v=0' });
+      const code = prefix + btoa(JSON.stringify({ version, peerId: 'p' }));
       await assert.rejects(bridge.acceptWebRTCSignal(code), /another version/);
     }
   }
@@ -153,22 +153,12 @@ test('tabs and pairing codes of another protocol version are refused', async () 
 });
 
 test('WebRTC SDP offer/answer code round-trip and mock RTCPeerConnection data-channel bridging', async () => {
-  // Encode/decode sanity
-  const sampleOffer = encodeSignalCode(OFFER_PREFIX, {
-    version: P2P_PROTOCOL_VERSION,
-    offerId: 'o1',
-    peerId: 'p1',
-    displayName: 'Quadra A',
-    zoneName: 'Studio',
-    sdp: 'v=0\r\n',
-  });
-  const parsedOffer = decodeSignalCode(sampleOffer);
-  assert.equal(parsedOffer.kind, 'offer');
-  assert.equal(parsedOffer.peerId, 'p1');
   assert.equal(decodeSignalCode('invalid-garbage'), null);
+  assert.equal(decodeSignalCode(encodeSignalCode(OFFER_PREFIX, 'p1', new Uint8Array(3))).kind, 'offer');
 
   // Paired mock RTCPeerConnection linking two bridges directly
   const peersBySdp = new Map();
+  const wire = [];
   class MockRTC {
     constructor() {
       this.signalingState = 'stable';
@@ -176,11 +166,15 @@ test('WebRTC SDP offer/answer code round-trip and mock RTCPeerConnection data-ch
       this.localDescription = null;
       this.remoteDescription = null;
       this.ondatachannel = null;
-      this._dc = null;
+      this._channels = new Map();
     }
     createDataChannel(label) {
-      this._dc = { label, readyState: 'connecting', send: (d) => this._peer?._dc?.onmessage?.({ data: d }), close: () => {} };
-      return this._dc;
+      const channel = {
+        label, readyState: 'connecting', close: () => {},
+        send: (data) => { wire.push(data); this._peer?._channels.get(label)?.onmessage?.({ data }); },
+      };
+      this._channels.set(label, channel);
+      return channel;
     }
     async createOffer() { return { type: 'offer', sdp: `sdp-offer-${Math.random()}` }; }
     async createAnswer() { return { type: 'answer', sdp: `sdp-answer-${Math.random()}` }; }
@@ -196,13 +190,12 @@ test('WebRTC SDP offer/answer code round-trip and mock RTCPeerConnection data-ch
         this._peer = other;
         other._peer = this;
         if (desc.type === 'offer') {
-          const remoteDc = { label: 'aftertalk-l2', readyState: 'open', send: (d) => other._dc?.onmessage?.({ data: d }), close: () => {} };
-          this._dc = remoteDc;
-          this.ondatachannel?.({ channel: remoteDc });
+          for (const label of other._channels.keys()) this.ondatachannel?.({ channel: this.createDataChannel(label) });
         } else if (desc.type === 'answer') {
-          this._dc.readyState = 'open';
-          this._dc.onopen?.();
-          other._dc.onopen?.();
+          for (const channel of [...this._channels.values(), ...other._channels.values()]) {
+            channel.readyState = 'open';
+            channel.onopen?.();
+          }
         }
       }
     }
@@ -215,8 +208,8 @@ test('WebRTC SDP offer/answer code round-trip and mock RTCPeerConnection data-ch
   swA.attach('local', () => {});
   swB.attach('local', (f) => rxB.push(f));
 
-  const p2pA = new BrowserP2PBridge({ ethSwitch: swA, peerId: 'rtcA', displayName: 'Peer A', BroadcastChannelImpl: null, RTCPeerConnectionImpl: MockRTC });
-  const p2pB = new BrowserP2PBridge({ ethSwitch: swB, peerId: 'rtcB', displayName: 'Peer B', BroadcastChannelImpl: null, RTCPeerConnectionImpl: MockRTC });
+  const p2pA = new BrowserP2PBridge({ ethSwitch: swA, displayName: 'Peer A', BroadcastChannelImpl: null, RTCPeerConnectionImpl: MockRTC });
+  const p2pB = new BrowserP2PBridge({ ethSwitch: swB, displayName: 'Peer B', BroadcastChannelImpl: null, RTCPeerConnectionImpl: MockRTC });
 
   const offerCode = await p2pA.createWebRTCOffer(100);
   assert.ok(offerCode.startsWith(OFFER_PREFIX));
@@ -225,14 +218,30 @@ test('WebRTC SDP offer/answer code round-trip and mock RTCPeerConnection data-ch
   assert.equal(ansRes.kind, 'answer');
   assert.ok(ansRes.answerCode.startsWith(ANSWER_PREFIX));
 
+  // An offer code is for anybody, but its answer only for whoever made the offer.
+  const p2pC = new BrowserP2PBridge({ ethSwitch: new L2EthernetSwitch(), BroadcastChannelImpl: null, RTCPeerConnectionImpl: MockRTC });
+  await assert.rejects(p2pC.acceptWebRTCSignal(ansRes.answerCode, 100), /somebody else/);
+  await p2pA.createWebRTCOffer(100);
+  p2pC.stop();
+  // Nor can the code be altered, or pass as another peer's.
+  const { peerId, frame } = decodeSignalCode(ansRes.answerCode);
+  frame[frame.length - 5] ^= 1;
+  await assert.rejects(p2pA.acceptWebRTCSignal(encodeSignalCode(ANSWER_PREFIX, peerId, frame), 100), /damaged/);
+  frame[frame.length - 5] ^= 1;
+  await assert.rejects(p2pA.acceptWebRTCSignal(encodeSignalCode(ANSWER_PREFIX, 'p1', frame), 100), /damaged/);
+
   const doneRes = await p2pA.acceptWebRTCSignal(ansRes.answerCode, 100);
   assert.equal(doneRes.kind, 'connected');
+  assert.equal(doneRes.peerId, p2pB.identity.peerID);
 
   // Verify L2 frame traverses WebRTC data channel from swA -> swB
   swA.send('local', makeEtherTalkNBP([0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee]));
+  for (let i = 0; i < 100 && rxB.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
   assert.equal(rxB.length, 1);
-  assert.equal(p2pA.snapshot().peers[0].transport, 'webrtc');
-  assert.equal(p2pB.snapshot().peers[0].transport, 'webrtc');
+  assert.equal(p2pA.snapshot().peers[0].transport, 'webrtc-manual');
+  assert.equal(p2pB.snapshot().peers[0].transport, 'webrtc-manual');
+  assert.ok(wire.length > 0);
+  for (const record of wire) assert.ok(!new TextDecoder('latin1').decode(record).includes('Peer A'), 'encrypted');
 
   p2pA.stop();
   p2pB.stop();

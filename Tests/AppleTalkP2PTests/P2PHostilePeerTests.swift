@@ -810,7 +810,11 @@ struct P2PLinkAndGuestTests {
         let sent = aliceSignaling.contents(pairTopic).count
         await aliceNode.recoverLinks()
         #expect(aliceSignaling.contents(pairTopic).count == sent)
-        await aliceNode.recoverLinks(offerLifetime: .zero)
+        // Repeated as the timer does: the offer is published shortly before its session is set up.
+        #expect(await poll {
+            await aliceNode.recoverLinks(offerLifetime: .zero)
+            return aliceSignaling.contents(pairTopic).count > sent
+        })
         #expect(await poll {
             let a = await isConnected(aliceNode, to: bob), b = await isConnected(bobNode, to: alice)
             return a && b
