@@ -1161,8 +1161,12 @@ def main() -> int:
     parser.add_argument("--cache", type=Path, default=ROOT / "assets", help="downloaded ROMs and disk images")
     parser.add_argument("--shots", type=Path, default=ROOT / "shots", help="screenshot directory")
     parser.add_argument("--print-screenshots", action="store_true", help="also write screenshots to the log as base64")
+    parser.add_argument("--shard", default="1/1", metavar="N/COUNT", help="run only the Nth of COUNT parts of the tests")
     args = parser.parse_args()
-    names = args.tests or list(TESTS)
+    shard, _, shards = args.shard.partition("/")
+    if not (shard.isdecimal() and shards.isdecimal() and 1 <= int(shard) <= int(shards)):
+        parser.error(f"--shard must look like 1/2, not '{args.shard}'")
+    names = (args.tests or list(TESTS))[int(shard) - 1 :: int(shards)]
     for name in names:
         if name not in TESTS:
             parser.error(f"unknown test '{name}'")
