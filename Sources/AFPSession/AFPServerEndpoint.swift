@@ -17,7 +17,7 @@ public struct AFPServerEndpoint: Sendable, Equatable {
     ///
     /// An option that only AppleTalk has selects AppleTalk. Without one, `transport` decides, and without that
     /// the form of `host`: `net.node.socket` is an AppleTalk address, anything else a TCP host.
-    /// The options are those of ``AppleTalkDatagramOpener/resolveTransport(interface:ltoudp:ltoudpGroup:aurp:aurpLocalPort:serialDevice:transport:)``.
+    /// The options are those of ``AppleTalkDatagramOpener/resolveTransport(interface:ltoudp:ltoudpGroup:ltoudpPort:aurp:aurpLocalPort:serialDevice:transport:)``.
     /// - Parameter transport: `"tcp"` or an AppleTalk transport.
     /// - Throws: When an option can't be read, or `host` is no AppleTalk address and has to be one.
     public static func resolve(
@@ -26,6 +26,7 @@ public struct AFPServerEndpoint: Sendable, Equatable {
         interface: String? = nil,
         ltoudp: Bool = false,
         ltoudpGroup: String? = nil,
+        ltoudpPort: UInt16? = nil,
         aurp: String? = nil,
         aurpLocalPort: UInt16? = nil,
         serialDevice: String? = nil,
@@ -33,7 +34,7 @@ public struct AFPServerEndpoint: Sendable, Equatable {
     ) throws -> AFPServerEndpoint {
         let transport = AppleTalkDatagramOpener.given(transport)
         // TCP doesn't use the Ethernet interface, so a name such as `en0` says nothing.
-        let hasAppleTalkOption = ltoudp
+        let hasAppleTalkOption = ltoudp || ltoudpPort != nil
             || [ltoudpGroup, aurp, serialDevice].contains { AppleTalkDatagramOpener.given($0) != nil }
             || (transport == nil && AppleTalkDatagramOpener.given(interface)
                 .flatMap(AppleTalkDatagramOpener.network(ofInterface:)) != nil)
@@ -46,6 +47,7 @@ public struct AFPServerEndpoint: Sendable, Equatable {
                 interface: interface,
                 ltoudp: ltoudp,
                 ltoudpGroup: ltoudpGroup,
+                ltoudpPort: ltoudpPort,
                 aurp: aurp,
                 aurpLocalPort: aurpLocalPort,
                 serialDevice: serialDevice,
