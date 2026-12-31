@@ -6,6 +6,7 @@
 import ArgumentParser
 import Foundation
 import AFPSession
+import Shared
 import Utilities
 
 struct Resdump: AsyncParsableCommand {
@@ -16,9 +17,11 @@ struct Resdump: AsyncParsableCommand {
 
     func run() async throws {
         let state = REPLCommands.state
+        let item = try await state.session.locate(AFPPath(path))
         let listing = try await ResourceForkInspector.listRemote(
             session: state.session,
-            path: path,
+            path: item.name,
+            directoryID: item.directoryID,
             filterType: filterType
         )
 
@@ -48,7 +51,8 @@ struct Resdump: AsyncParsableCommand {
                 if shouldDump && entry.length > 0 {
                     let (_, resourceData) = try await ResourceForkInspector.readRemote(
                         session: state.session,
-                        path: path,
+                        path: item.name,
+                        directoryID: item.directoryID,
                         type: entry.type,
                         id: entry.id
                     )

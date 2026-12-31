@@ -698,6 +698,82 @@ struct RemoteAFPProxyVolumeTests {
         await upstream2.stop()
         task2.cancel()
     }
+
+    // MARK: - 5. File Identity after a Reconnect
+
+    @Test("Only a file with the same ID and creation date passes for the one that was open")
+    func fileIdentity() {
+        let date = Date(timeIntervalSince1970: 1_000_000_000)
+        let file = RemoteFileIdentity(nodeID: 20, creationDate: date)
+        #expect(file.matches(RemoteFileIdentity(nodeID: 20, creationDate: date)))
+        #expect(!file.matches(RemoteFileIdentity(nodeID: 20, creationDate: date.addingTimeInterval(1))))
+        #expect(!file.matches(RemoteFileIdentity(nodeID: 21, creationDate: date)))
+        let undated = RemoteFileIdentity(nodeID: 20, creationDate: nil)
+        #expect(!undated.matches(undated))
+    }
+
+    @Test("An open fork goes on after the connection drops, unless its file was replaced meanwhile", arguments: [false, true])
+    func openForkAfterReconnect(replaced: Bool) async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("Open.txt")
+        try Data("original".utf8).write(to: file)
+        // The same volume behind both servers keeps its IDs, also for a replaced file.
+        let volume = LocalFilesystemVolume(name: "Vol", volumeID: 1, rootPath: root, readOnly: false)
+
+        func start(port: UInt16) async throws -> (server: AFPServerCore, task: Task<Void, Never>, port: UInt16) {
+            let server = try await AFPServerCore(
+                config: AFPServerConfig.build(
+                    serverName: "Upstream", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: port,
+                    enableBonjour: false, enableSLP: false, allowGuest: true,
+                    volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
+                ),
+                volumes: [volume]
+            )
+            let task = Task<Void, Never> { _ = try? await server.start() }
+            await server.waitUntilListening()
+            return (server, task, try #require(await server.boundTCPPort))
+        }
+
+        let first = try await start(port: 0)
+        let proxy = RemoteAFPProxyVolume(
+            config: RemoteAFPProxyConfig(host: "127.0.0.1", port: first.port, remoteVolume: "Vol", displayName: "Proxy", isGuest: true),
+            volumeID: 1
+        )
+        let fork = try await proxy.openFork(directoryID: 2, path: "Open.txt", resourceFork: false, accessMode: 0x0003)
+        _ = try await fork.write(offset: 0, data: Data("ORIG".utf8))
+        // The Finder sets the dates of a copy while it is open.
+        var dates = SettableFileDirParams()
+        dates.bitmap = SettableFileDirParams.creationDateBit
+        dates.creationDate = UInt32(bitPattern: -130_000_000)
+        if !replaced { try await proxy.setFileDirParams(directoryID: 2, path: "Open.txt", params: dates) }
+
+        await first.server.stop()
+        first.task.cancel()
+        if replaced {
+            // Creation dates have a resolution of one second in AFP.
+            try await Task.sleep(for: .milliseconds(1100))
+            try FileManager.default.removeItem(at: file)
+            try Data("another file".utf8).write(to: file)
+        }
+        let second = try await start(port: first.port)
+        if replaced {
+            // Dates set on the new file do not make it the one that the fork was opened on.
+            try await proxy.setFileDirParams(directoryID: 2, path: "Open.txt", params: dates)
+        }
+
+        if replaced {
+            await #expect(throws: AFPVolumeError.self) { _ = try await fork.write(offset: 0, data: Data("LOST".utf8)) }
+            #expect(try Data(contentsOf: file) == Data("another file".utf8))
+        } else {
+            _ = try await fork.write(offset: 4, data: Data("INAL".utf8))
+            #expect(try Data(contentsOf: file) == Data("ORIGINAL".utf8))
+        }
+        try await fork.close(reason: .cleanup)
+        await proxy.disconnect()
+        await second.server.stop()
+        second.task.cancel()
+    }
 }
 
 #endif // !os(WASI)

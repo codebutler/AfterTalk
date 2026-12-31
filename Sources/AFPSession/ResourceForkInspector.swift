@@ -136,14 +136,16 @@ public enum ResourceForkInspector {
     public static func listRemote(
         session: AFPSession,
         path: String,
+        directoryID: UInt32? = nil,
         filterType: String? = nil
     ) async throws -> ResourceForkListing {
-        let headerData = try await session.readResourceForkRange(path, offset: 0, length: 16)
+        let headerData = try await session.readResourceForkRange(path, in: directoryID, offset: 0, length: 16)
         guard let header = ResourceFork.Header.parse(headerData) else {
             throw headerData.isEmpty ? ResourceForkInspectionError.emptyOrMissingResourceFork : ResourceForkInspectionError.invalidHeader
         }
         let mapData = try await session.readResourceForkRange(
             path,
+            in: directoryID,
             offset: Int32(header.mapOffset),
             length: Int32(header.mapLength)
         )
@@ -160,6 +162,7 @@ public enum ResourceForkInspector {
         for loc in locations {
             let lenData = try await session.readResourceForkRange(
                 path,
+                in: directoryID,
                 offset: Int32(loc.dataOffset),
                 length: 4
             )
@@ -188,15 +191,17 @@ public enum ResourceForkInspector {
     public static func readRemote(
         session: AFPSession,
         path: String,
+        directoryID: UInt32? = nil,
         type: String,
         id: Int16
     ) async throws -> (dataOffset: UInt32, data: Data) {
-        let headerData = try await session.readResourceForkRange(path, offset: 0, length: 16)
+        let headerData = try await session.readResourceForkRange(path, in: directoryID, offset: 0, length: 16)
         guard let header = ResourceFork.Header.parse(headerData) else {
             throw headerData.isEmpty ? ResourceForkInspectionError.emptyOrMissingResourceFork : ResourceForkInspectionError.invalidHeader
         }
         let mapData = try await session.readResourceForkRange(
             path,
+            in: directoryID,
             offset: Int32(header.mapOffset),
             length: Int32(header.mapLength)
         )
@@ -209,7 +214,7 @@ public enum ResourceForkInspector {
         guard let loc = locations.first else {
             throw ResourceForkInspectionError.resourceNotFound(type: type, id: id)
         }
-        let lenData = try await session.readResourceForkRange(path, offset: Int32(loc.dataOffset), length: 4)
+        let lenData = try await session.readResourceForkRange(path, in: directoryID, offset: Int32(loc.dataOffset), length: 4)
         guard lenData.count >= 4 else {
             throw ResourceForkInspectionError.resourceNotFound(type: type, id: id)
         }
@@ -219,6 +224,7 @@ public enum ResourceForkInspector {
         }
         let payload = try await session.readResourceForkRange(
             path,
+            in: directoryID,
             offset: Int32(loc.dataOffset) + 4,
             length: Int32(min(length, 4 * 1024 * 1024))
         )

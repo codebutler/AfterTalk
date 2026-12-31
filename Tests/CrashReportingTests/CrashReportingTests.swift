@@ -590,11 +590,62 @@ struct CrashReportingTests {
         let reports = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         #expect(reports.contains { $0.hasSuffix(".crash") })
     }
+
+    // The sanitizers need their own pthread_create(), so there only the main thread is covered.
+    @Test("A stack overflow on a thread started by Dispatch is recorded")
+    func stackOverflowOnWorkerThread() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aft-crash-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        await #expect(processExitsWith: .signal(SIGSEGV)) { [path = directory.path as String] in
+            let service = CrashReportingService()
+            _ = service.startIfAllowed(
+                config: CrashReportingConfig(
+                    dsn: "https://key@example.invalid/1",
+                    cacheDirectoryURL: URL(fileURLWithPath: path)
+                ),
+                store: InMemoryCrashReportingPreferencesStore(isCrashReportingEnabled: true),
+                environment: [:],
+                isDebugBuild: false,
+                linuxUploadTransport: StubEnvelopeTransport(statusCode: 200)
+            )
+            guard service.isActive else { exit(3) }
+            DispatchQueue(label: "overflow").async { print(recurseForever(0)) }
+            try? await Task.sleep(for: .seconds(30))
+        }
+        let name = try #require(try FileManager.default.contentsOfDirectory(atPath: directory.path).first { $0.hasSuffix(".crash") })
+        let record = try String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
+        #expect(record.contains("SIGNAL_NAME=SIGSEGV"))
+        #expect(record.hasSuffix("END\n"))
+    }
     #endif
 
     // MARK: - PendingCrashUploader End-to-End Loopback HTTP Tests
 
     #if !os(WASI)
+    @Test("Uploading the reports listed at launch leaves a report written afterwards alone")
+    func uploaderIgnoresReportsWrittenAfterLaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aft-crash-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Both files are truncated, as a report is while the signal handler is still writing it.
+        let earlier = directory.appendingPathComponent("crash-1-1-0.crash")
+        try Data("partial".utf8).write(to: earlier)
+        let listed = PendingCrashUploader.pendingCrashFiles(in: directory)
+        let later = directory.appendingPathComponent("crash-2-2-0.crash")
+        try Data("partial".utf8).write(to: later)
+
+        let uploader = PendingCrashUploader(
+            crashDirectory: directory,
+            dsn: try SentryDSN(parsing: "https://key@example.invalid/1"),
+            environment: "test",
+            transport: StubEnvelopeTransport(statusCode: 200)
+        )
+        let summary = await uploader.uploadPendingCrashes(files: listed)
+        #expect(summary.deletedCorrupt == 1)
+        #expect(!FileManager.default.fileExists(atPath: earlier.path))
+        #expect(FileManager.default.fileExists(atPath: later.path))
+    }
+
     @Test("PendingCrashUploader uploads scrubbed Sentry Envelope over HTTP, cleans expired/corrupt files, and removes uploaded files")
     func pendingCrashUploaderEndToEnd() async throws {
         let tempDir = FileManager.default.temporaryDirectory
@@ -872,5 +923,13 @@ private final class LoopbackSentryHandler: ChannelInboundHandler, @unchecked Sen
             }
         }
     }
+}
+#endif
+
+#if os(Linux)
+/// Needs more stack than there is. The use of the result keeps it from becoming a loop.
+@inline(never)
+private func recurseForever(_ depth: Int) -> Int {
+    depth < 0 ? depth : recurseForever(depth + 1) &+ depth
 }
 #endif

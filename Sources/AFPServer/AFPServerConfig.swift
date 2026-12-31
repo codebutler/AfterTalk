@@ -121,7 +121,7 @@ public struct AFPServerConfig: Sendable {
 
     /// Directory where shared folders keep their file IDs, AFP attributes, dates, ProDOS
     /// info and Desktop database between runs (``AFPVolumeStateStore/defaultDirectory``). It is
-    /// private to the user and must not lie inside a shared folder. Nil keeps them in memory: they
+    /// private to the user, and hidden from clients when it lies inside a shared folder. Nil keeps them in memory: they
     /// are lost when the server stops, and aliases on client Macs stop working.
     public var volumeStateDirectory: URL?
 

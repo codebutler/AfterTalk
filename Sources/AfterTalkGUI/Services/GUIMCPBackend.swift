@@ -12,6 +12,7 @@
 import Foundation
 import MCP
 import AfterTalkMCP
+import Shared
 import AppleTalkP2P
 import AfterTalkClient
 
@@ -139,7 +140,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
                     "window_id": .string(s.id.uuidString),
                     "server_name": .string(s.serverName),
                     "volume": .string(s.volumeName),
-                    "path": .string("/" + s.pathComponents.joined(separator: "/")),
+                    "path": .string(AFPPath(components: s.pathComponents, isAbsolute: true).string),
                     "read_only": .bool(s.isReadOnly),
                     "item_count": .int(s.items.count),
                     "selected_count": .int(s.selectedNodeIDs.count),

@@ -234,6 +234,22 @@ import Testing
         #expect(path.components == ["foo", "bar"])
     }
 
+    // MARK: - "/" in Names
+
+    @Test func colonStandsForSlashInName() {
+        let path = AFPPath("Reports/May 1:2")
+        #expect(path.components == ["Reports", "May 1/2"])
+        #expect(path.string == "Reports/May 1:2")
+        #expect(path.localName == "May 1:2")
+    }
+
+    @Test func exactNamesSurviveTyping() {
+        let names = ["In/Out", "a", "1/2/3"]
+        let path = AFPPath(components: names, isAbsolute: true)
+        #expect(path.string == "/In:Out/a/1:2:3")
+        #expect(AFPPath(path.string) == path)
+    }
+
     // MARK: - Edge Cases
 
     @Test func onlyDots() {

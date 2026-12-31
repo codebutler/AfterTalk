@@ -15,6 +15,7 @@ import Foundation
 /// use forward slashes. This struct normalizes user input by:
 /// - Trimming trailing slashes (so "dir/" becomes "dir")
 /// - Splitting into components for multi-level paths
+/// - Reading ":" as a "/" inside a name (see ``names(inTyped:)``)
 /// - Removing "." components (current directory)
 /// - Collapsing "dir/.." sequences where possible
 /// - Preserving leading ".." components (need base path context to resolve)
@@ -41,14 +42,30 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
         if trimmed.isEmpty {
             self.components = []
         } else {
-            // Split on forward slash (user separator)
-            let rawComponents = trimmed.split(separator: "/", omittingEmptySubsequences: true)
-                .map(String.init)
-            self.components = Self.normalize(rawComponents, clampAtRoot: abs)
+            self.components = Self.normalize(Self.names(inTyped: trimmed), clampAtRoot: abs)
         }
     }
 
-    /// Initialize from components directly (applies normalization)
+    // MARK: - Typed Form
+
+    /// The names in a typed path. "/" separates them and ":" stands for a "/" inside one, so
+    /// `Reports/May 1:2` is the item `May 1/2` in the folder `Reports`.
+    ///
+    /// A Mac name may contain "/" but never ":", the Mac's own separator (*Inside Macintosh: Files*,
+    /// Ch. 1, "Names"), so ":" is free to stand for it. macOS shows such names in Terminal the
+    /// same way, and downloaded files get them on disk (``localName``).
+    public static func names(inTyped path: String) -> [String] {
+        path.split(separator: "/", omittingEmptySubsequences: true).map { swapSeparators(String($0)) }
+    }
+
+    /// `name` as written in a typed path: the inverse of ``names(inTyped:)`` for one name.
+    public static func typed(_ name: String) -> String { swapSeparators(name) }
+
+    private static func swapSeparators(_ name: String) -> String {
+        String(name.map { $0 == "/" ? ":" : $0 == ":" ? "/" : $0 })
+    }
+
+    /// Initialize from the exact names (applies normalization)
     public init(components: [String], isAbsolute: Bool = false) {
         let cleaned = components.map { String($0.filter { $0 != "\0" }) }
         self.isAbsolute = isAbsolute
@@ -97,18 +114,7 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     /// Convert final filename component to a safe local filesystem name
     /// Swaps Classic Mac "/" <-> ":" on the filename component only
     public var localName: String {
-        var chars = ""
-        chars.reserveCapacity(filename.count)
-        for ch in filename {
-            if ch == "/" {
-                chars.append(":")
-            } else if ch == ":" {
-                chars.append("/")
-            } else {
-                chars.append(ch)
-            }
-        }
-        return chars
+        Self.swapSeparators(filename)
     }
 
     /// Parent path (all but last component)
@@ -161,9 +167,9 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
         return AFPPath(normalizedComponents: result, isAbsolute: base.isAbsolute)
     }
 
-    /// The normalized string (prefixed with "/" when absolute; components joined by "/", no trailing slash)
+    /// The normalized path as it would be typed (prefixed with "/" when absolute, no trailing slash)
     public var string: String {
-        let joined = components.joined(separator: "/")
+        let joined = components.map(Self.typed).joined(separator: "/")
         return isAbsolute ? "/" + joined : joined
     }
 
@@ -173,15 +179,6 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     /// Append a component (preserving isAbsolute)
     public func appending(_ component: String) -> AFPPath {
         AFPPath(components: components + [component], isAbsolute: isAbsolute)
-    }
-
-    /// For single-component paths, returns that component.
-    /// For multi-component paths, returns the joined string (without leading slash for AFP relative lookup).
-    public var asAFPPathString: String {
-        if components.isEmpty {
-            return ""
-        }
-        return components.joined(separator: "/")
     }
 
     /// Normalize an optional path string.

@@ -12,11 +12,10 @@
  * - Zero heap allocations (malloc/free), zero locks, zero stdio/snprintf/getenv
  *   inside the signal handler. All metadata and path prefixes are copied into
  *   fixed static buffers at install time.
- * - Uses a dedicated 64 KiB static alternate signal stack (SA_ONSTACK) so a stack
- *   overflow SIGSEGV on the installing thread (normally the main thread) is still
- *   recorded. sigaltstack() is per thread: an overflow on any other thread
- *   (Dispatch, NIO, Swift concurrency) has no stack left to run this handler on,
- *   so the kernel kills the process with SIGSEGV and no record is written.
+ * - Runs on an alternate signal stack (SA_ONSTACK), so a stack overflow SIGSEGV, which
+ *   leaves no room on the thread's own stack, is still recorded. sigaltstack() is per
+ *   thread: the installing thread (normally the main thread) uses a static 64 KiB stack,
+ *   and every thread started later gets its own from the pthread_create() below.
  * - Restores the previous/default signal disposition and re-raises the fatal
  *   signal so exit code and core dump generation are preserved.
  */
@@ -29,13 +28,17 @@
 
 #include "CCrashSignalHandler.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -391,5 +394,109 @@ void aftertalk_crash_uninstall_handler(void) {
 bool aftertalk_crash_is_installed(void) {
     return atomic_load(&g_is_installed);
 }
+
+/* MARK: - Alternate signal stacks for all threads */
+
+/* The sanitizers replace pthread_create() themselves and need theirs to be the one called. */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define AFTERTALK_SANITIZED 1
+#endif
+#endif
+
+#if defined(__linux__) && !defined(AFTERTALK_SANITIZED)
+
+typedef int (*pthread_create_fn)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+
+struct thread_start {
+    void *(*routine)(void *);
+    void *argument;
+};
+
+struct thread_alt_stack {
+    unsigned char *mapping; /* NULL when there is none. */
+    size_t length;
+};
+
+/* Runs when the thread returns, calls pthread_exit() or is cancelled. */
+static void remove_alt_stack(void *context) {
+    struct thread_alt_stack *stack = context;
+    if (stack->mapping == NULL) {
+        return;
+    }
+    stack_t disabled;
+    memset(&disabled, 0, sizeof(disabled));
+    disabled.ss_flags = SS_DISABLE;
+    if (sigaltstack(&disabled, NULL) == 0) {
+        (void)munmap(stack->mapping, stack->length);
+    }
+}
+
+static void *run_with_alt_stack(void *context) {
+    struct thread_start start = *(struct thread_start *)context;
+    free(context);
+
+    /* Address space only: the kernel supplies memory when a signal first uses the stack. The
+     * lowest page stays inaccessible so that an overflow of this stack cannot corrupt others. */
+    long page_size = sysconf(_SC_PAGESIZE);
+    size_t guard = page_size > 0 ? (size_t)page_size : 4096;
+    struct thread_alt_stack stack = {NULL, guard + AFTERTALK_ALT_STACK_SIZE};
+    void *mapping = mmap(NULL, stack.length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mapping != MAP_FAILED) {
+        stack_t alt;
+        memset(&alt, 0, sizeof(alt));
+        alt.ss_sp = (unsigned char *)mapping + guard;
+        alt.ss_size = AFTERTALK_ALT_STACK_SIZE;
+        if (mprotect(alt.ss_sp, alt.ss_size, PROT_READ | PROT_WRITE) == 0 && sigaltstack(&alt, NULL) == 0) {
+            stack.mapping = mapping;
+        } else {
+            (void)munmap(mapping, stack.length);
+        }
+    }
+
+    void *result;
+    pthread_cleanup_push(remove_alt_stack, &stack);
+    result = start.routine(start.argument);
+    pthread_cleanup_pop(1);
+    return result;
+}
+
+/*
+ * Takes the place of the C library's pthread_create() in the whole process: a definition in the
+ * executable comes before those in shared libraries (ld.so(8), "symbol interposition"). It is the
+ * only way to reach the threads that Dispatch, SwiftNIO and Swift concurrency start themselves.
+ * It starts the thread with the real function and gives it an alternate signal stack first.
+ */
+__attribute__((visibility("default")))
+int pthread_create(
+    pthread_t *restrict thread,
+    const pthread_attr_t *restrict attributes,
+    void *(*routine)(void *),
+    void *restrict argument
+) {
+    static _Atomic(pthread_create_fn) cached = NULL;
+    pthread_create_fn real = atomic_load(&cached);
+    if (real == NULL) {
+        real = (pthread_create_fn)dlsym(RTLD_NEXT, "pthread_create");
+        if (real == NULL) {
+            return EAGAIN;
+        }
+        atomic_store(&cached, real);
+    }
+
+    struct thread_start *start = malloc(sizeof(*start));
+    if (start == NULL) {
+        return real(thread, attributes, routine, argument);
+    }
+    start->routine = routine;
+    start->argument = argument;
+    int error = real(thread, attributes, run_with_alt_stack, start);
+    if (error != 0) {
+        free(start);
+    }
+    return error;
+}
+
+#endif /* defined(__linux__) && !defined(AFTERTALK_SANITIZED) */
 
 #endif /* !defined(__wasi__) */

@@ -270,33 +270,43 @@ struct ATPCompletionTests {
     @Test("Partial TResp resets the ATP retry timer (.ATP 0xf04 / OTLib$atp FUN_10001cb8)")
     func partialTRespResetsRetryTimer() async throws {
         let io = RespondingDatagramIO { _, _ in [] }
-        let dispatcher = await startedDispatcher(io)
+        // The retry timers never run out by themselves: the test counts how many were started and
+        // stopped. With real time, a runner that stalls for longer than the timeout fails the test.
+        let started = Box(0)
+        let stopped = Box(0)
+        let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: 130, retryTimerSleep: { _ in
+            started.update { $0 += 1 }
+            defer { stopped.update { $0 += 1 } }
+            try await Task.sleep(for: .seconds(3600))
+        })
+        await dispatcher.setServer(sls)
+        await dispatcher.start()
         defer { Task { await dispatcher.stop() } }
         let atp = ATPClient(dispatcher: dispatcher, sourceSocket: 130)
-        // Use a 5.0 s per-hop timeout with 4 packets spaced 1.4 s apart (total 5.6 s > 5.0 s),
-        // giving 3.6 s of scheduler headroom per hop under heavy parallel TSan CI load.
-        // With maxRetries == 0, this succeeds ONLY if each partial TResp resets the retry timer!
         let policy = ATPRetryPolicy(maxRetries: 0, baseTimeout: 5.0, finalAttemptTimeout: 5.0, strategy: .constant)
 
-        let feeder = Task {
-            while io.sent.filter(\.isRequest).isEmpty {
-                try? await Task.sleep(for: .milliseconds(10))
+        /// Waits until `count` timers have started and all but the newest have stopped.
+        /// The suite's time limit ends the wait if a partial TResp does not reset the timer.
+        @Sendable func waitForTimer(_ count: Int) async throws {
+            while started.get() != count || stopped.get() != count - 1 {
+                try await Task.sleep(for: .milliseconds(5))
             }
-            let tid = io.sent.first(where: \.isRequest)!.transactionID
-            try? await Task.sleep(for: .milliseconds(1400))
-            io.deliver(tresp(tid, seq: 0, [0x10]), from: sss)
-            try? await Task.sleep(for: .milliseconds(1400))
-            io.deliver(tresp(tid, seq: 1, [0x20]), from: sss)
-            try? await Task.sleep(for: .milliseconds(1400))
-            io.deliver(tresp(tid, seq: 2, [0x30]), from: sss)
-            try? await Task.sleep(for: .milliseconds(1400))
-            io.deliver(tresp(tid, seq: 3, eom: true, [0x40]), from: sss)
         }
-        defer { feeder.cancel() }
 
-        let response = try await atp.sendRequest(destination: sss, userBytes: 0, payload: Data(), retryPolicy: policy)
+        async let pending = atp.sendRequest(destination: sss, userBytes: 0, payload: Data(), retryPolicy: policy)
+        try await waitForTimer(1)
+        let request = io.sent.first { $0.isRequest }
+        let tid = try #require(request).transactionID
+        for seq in 0..<3 {
+            io.deliver(tresp(tid, seq: UInt8(seq), [UInt8(0x10 * (seq + 1))]), from: sss)
+            try await waitForTimer(seq + 2)
+        }
+        io.deliver(tresp(tid, seq: 3, eom: true, [0x40]), from: sss)
+
+        let response = try await pending
         #expect(response.payload == Data([0x10, 0x20, 0x30, 0x40]))
         #expect(io.sent.filter(\.isRequest).count == 1)
+        #expect(started.get() == 4, "one timer for the request and one for each partial TResp")
     }
 
     @Test("Inbound ASP Tickle refreshes idle timer without sending ATP TResp (.XPP 0xaa0..0xae2)")
