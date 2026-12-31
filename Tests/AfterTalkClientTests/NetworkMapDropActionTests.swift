@@ -5,10 +5,11 @@
 // file-extension classification, action resolution across all node types,
 // and viewport coordinate hit-testing.
 
-import XCTest
+import Foundation
+import Testing
 @testable import AfterTalkClient
 
-final class NetworkMapDropActionTests: XCTestCase {
+struct NetworkMapDropActionTests {
     // MARK: - Sample Nodes
 
     private func makeHubNode() -> NetworkMapNode {
@@ -135,95 +136,61 @@ final class NetworkMapDropActionTests: XCTestCase {
 
     // MARK: - File Extension Classification Tests
 
-    func testFileExtensionClassification() {
+    @Test func fileExtensionClassification() {
         for ext in ["dsk", "img", "iso", "toast", "hda", "image", "smi", "dc42", "ndif"] {
-            XCTAssertEqual(
-                NetworkMapDroppedFileClassifier.classify(filename: "System75.\(ext)"),
-                .diskImage,
-                "Expected .\(ext) to classify as .diskImage"
-            )
-            XCTAssertEqual(
-                NetworkMapDroppedFileClassifier.classify(filename: "/Users/test/SYSTEM.\(ext.uppercased())"),
-                .diskImage,
-                "Expected uppercase .\(ext) path to classify as .diskImage"
-            )
+            #expect(NetworkMapDroppedFileClassifier.classify(filename: "System75.\(ext)") == .diskImage, "Expected .\(ext) to classify as .diskImage")
+            #expect(NetworkMapDroppedFileClassifier.classify(filename: "/Users/test/SYSTEM.\(ext.uppercased())") == .diskImage, "Expected uppercase .\(ext) path to classify as .diskImage")
         }
 
         for ext in ["sit", "sitx", "hqx", "bin", "cpt", "sea"] {
-            XCTAssertEqual(
-                NetworkMapDroppedFileClassifier.classify(filename: "Stuff.\(ext)"),
-                .classicArchive,
-                "Expected .\(ext) to classify as .classicArchive"
-            )
+            #expect(NetworkMapDroppedFileClassifier.classify(filename: "Stuff.\(ext)") == .classicArchive, "Expected .\(ext) to classify as .classicArchive")
         }
 
-        XCTAssertEqual(
-            NetworkMapDroppedFileClassifier.classify(filename: "Bundle.zip"),
-            .macZip
-        )
+        #expect(NetworkMapDroppedFileClassifier.classify(filename: "Bundle.zip") == .macZip)
 
         for ext in ["pdf", "ps", "eps", "txt", "text", "md", "rtf", "png", "jpg", "jpeg", "gif", "pict", "pct"] {
-            XCTAssertEqual(
-                NetworkMapDroppedFileClassifier.classify(filename: "Doc.\(ext)"),
-                .printableDocument,
-                "Expected .\(ext) to classify as .printableDocument"
-            )
+            #expect(NetworkMapDroppedFileClassifier.classify(filename: "Doc.\(ext)") == .printableDocument, "Expected .\(ext) to classify as .printableDocument")
         }
 
-        XCTAssertEqual(
-            NetworkMapDroppedFileClassifier.classify(filename: "Games", isDirectory: true),
-            .folder
-        )
-        XCTAssertEqual(
-            NetworkMapDroppedFileClassifier.classify(filename: "Notes"),
-            .regularFile
-        )
-        XCTAssertEqual(
-            NetworkMapDroppedFileClassifier.classify(filename: ".DS_Store"),
-            .regularFile
-        )
-        XCTAssertTrue(NetworkMapDroppedFileClassifier.isPrintableCandidate(filename: "Read Me"))
-        XCTAssertTrue(NetworkMapDroppedFileClassifier.isPrintableCandidate(filename: "Manual.pdf"))
-        XCTAssertFalse(NetworkMapDroppedFileClassifier.isPrintableCandidate(filename: "Disk.dsk"))
-        XCTAssertFalse(NetworkMapDroppedFileClassifier.isPrintableCandidate(filename: "Archive.sit"))
-        XCTAssertFalse(NetworkMapDroppedFileClassifier.isPrintableCandidate(filename: "Folder", isDirectory: true))
+        #expect(NetworkMapDroppedFileClassifier.classify(filename: "Games", isDirectory: true) == .folder)
+        #expect(NetworkMapDroppedFileClassifier.classify(filename: "Notes") == .regularFile)
+        #expect(NetworkMapDroppedFileClassifier.classify(filename: ".DS_Store") == .regularFile)
+        #expect(NetworkMapDroppedFileClassifier.isPrintableCandidate(filename: "Read Me"))
+        #expect(NetworkMapDroppedFileClassifier.isPrintableCandidate(filename: "Manual.pdf"))
+        #expect(!NetworkMapDroppedFileClassifier.isPrintableCandidate(filename: "Disk.dsk"))
+        #expect(!NetworkMapDroppedFileClassifier.isPrintableCandidate(filename: "Archive.sit"))
+        #expect(!NetworkMapDroppedFileClassifier.isPrintableCandidate(filename: "Folder", isDirectory: true))
     }
 
     // MARK: - Printer Node Tests
 
-    func testPrinterNodeAcceptsPrintableFilesAndRejectsDiskImagesOrFolders() {
+    @Test func printerNodeAcceptsPrintableFilesAndRejectsDiskImagesOrFolders() {
         let printer = makePrinterNode()
-        XCTAssertTrue(NetworkMapDropResolver.isNodeDroppable(printer))
+        #expect(NetworkMapDropResolver.isNodeDroppable(printer))
 
         let pdfPayload = NetworkMapDropPayloadSummary(filenames: ["Brochure.pdf"])
         let pdfAction = NetworkMapDropResolver.resolveAction(for: printer, payload: pdfPayload)
-        XCTAssertEqual(pdfAction, .printToPrinter(nodeID: printer.id, printerName: "LaserWriter IIg"))
-        XCTAssertEqual(pdfAction?.placardTitle, "Print to LaserWriter IIg")
+        #expect(pdfAction == .printToPrinter(nodeID: printer.id, printerName: "LaserWriter IIg"))
+        #expect(pdfAction?.placardTitle == "Print to LaserWriter IIg")
 
         let psPayload = NetworkMapDropPayloadSummary(filenames: ["TestPage.ps"])
-        XCTAssertEqual(
-            NetworkMapDropResolver.resolveAction(for: printer, payload: psPayload),
-            .printToPrinter(nodeID: printer.id, printerName: "LaserWriter IIg")
-        )
+        #expect(NetworkMapDropResolver.resolveAction(for: printer, payload: psPayload) == .printToPrinter(nodeID: printer.id, printerName: "LaserWriter IIg"))
 
         let opaqueHover = NetworkMapDropPayloadSummary(source: .externalOSFiles, items: [])
-        XCTAssertEqual(
-            NetworkMapDropResolver.resolveAction(for: printer, payload: opaqueHover),
-            .printToPrinter(nodeID: printer.id, printerName: "LaserWriter IIg")
-        )
+        #expect(NetworkMapDropResolver.resolveAction(for: printer, payload: opaqueHover) == .printToPrinter(nodeID: printer.id, printerName: "LaserWriter IIg"))
 
         let diskPayload = NetworkMapDropPayloadSummary(filenames: ["System7.dsk"])
-        XCTAssertNil(NetworkMapDropResolver.resolveAction(for: printer, payload: diskPayload))
+        #expect(NetworkMapDropResolver.resolveAction(for: printer, payload: diskPayload) == nil)
 
         let folderPayload = NetworkMapDropPayloadSummary(items: [NetworkMapDroppedItem(filename: "Docs", isDirectory: true)])
-        XCTAssertNil(NetworkMapDropResolver.resolveAction(for: printer, payload: folderPayload))
+        #expect(NetworkMapDropResolver.resolveAction(for: printer, payload: folderPayload) == nil)
     }
 
     // MARK: - Mac / File Server Node Tests
 
-    func testAFPMacNodeResolvesOpenVolumeAndConnectFlows() {
+    @Test func afpMacNodeResolvesOpenVolumeAndConnectFlows() {
         let mac = makeAFPMacNode()
-        XCTAssertTrue(NetworkMapDropResolver.isNodeDroppable(mac))
+        #expect(NetworkMapDropResolver.isNodeDroppable(mac))
 
         let osPayload = NetworkMapDropPayloadSummary(source: .externalOSFiles, filenames: ["ClarisWorks.sit"])
         let openCtx = NetworkMapDropContext(
@@ -231,92 +198,80 @@ final class NetworkMapDropActionTests: XCTestCase {
             openAFPVolumeTitle: "Macintosh HD"
         )
         let openAction = NetworkMapDropResolver.resolveAction(for: mac, payload: osPayload, context: openCtx)
-        XCTAssertEqual(
-            openAction,
-            .uploadToOpenAFPVolume(
+        #expect(openAction == .uploadToOpenAFPVolume(
                 nodeID: mac.id,
                 serverName: "Quadra 800",
                 volumeTitle: "Macintosh HD",
                 isInAppCopy: false
-            )
-        )
-        XCTAssertEqual(openAction?.placardTitle, "Upload to Quadra 800")
+            ))
+        #expect(openAction?.placardTitle == "Upload to Quadra 800")
 
         let closedAction = NetworkMapDropResolver.resolveAction(for: mac, payload: osPayload, context: .init())
-        XCTAssertEqual(
-            closedAction,
-            .uploadToAFPServer(nodeID: mac.id, serverName: "Quadra 800", isInAppCopy: false)
-        )
-        XCTAssertEqual(closedAction?.placardTitle, "Upload to Quadra 800")
+        #expect(closedAction == .uploadToAFPServer(nodeID: mac.id, serverName: "Quadra 800", isInAppCopy: false))
+        #expect(closedAction?.placardTitle == "Upload to Quadra 800")
 
         // In-app drag from another AFP browser uses "Copy to ..." wording
         let inAppPayload = NetworkMapDropPayloadSummary(source: .inAppAFPItems, filenames: ["ReadMe"])
         let inAppAction = NetworkMapDropResolver.resolveAction(for: mac, payload: inAppPayload, context: openCtx)
-        XCTAssertEqual(inAppAction?.placardTitle, "Copy to Quadra 800")
+        #expect(inAppAction?.placardTitle == "Copy to Quadra 800")
 
         // Dropping items back onto the exact same AFP node returns nil (no self-loop)
         let selfCtx = NetworkMapDropContext(isSourceSameAFPNode: true)
-        XCTAssertNil(NetworkMapDropResolver.resolveAction(for: mac, payload: inAppPayload, context: selfCtx))
+        #expect(NetworkMapDropResolver.resolveAction(for: mac, payload: inAppPayload, context: selfCtx) == nil)
     }
 
-    func testANAAndTimbuktuOnlyMacNodesFallbackCleanly() {
+    @Test func anaAndTimbuktuOnlyMacNodesFallbackCleanly() {
         let anaMac = makeANAOnlyMacNode()
         let tbMac = makeTimbuktuOnlyMacNode()
         let payload = NetworkMapDropPayloadSummary(filenames: ["SimpleText.bin"])
 
         let anaAction = NetworkMapDropResolver.resolveAction(for: anaMac, payload: payload)
-        XCTAssertEqual(anaAction, .copyViaANA(nodeID: anaMac.id, hostName: "PowerMac 7100"))
-        XCTAssertEqual(anaAction?.placardTitle, "Copy Items to PowerMac 7100")
+        #expect(anaAction == .copyViaANA(nodeID: anaMac.id, hostName: "PowerMac 7100"))
+        #expect(anaAction?.placardTitle == "Copy Items to PowerMac 7100")
 
         let tbAction = NetworkMapDropResolver.resolveAction(for: tbMac, payload: payload)
-        XCTAssertEqual(tbAction, .sendViaTimbuktu(nodeID: tbMac.id, hostName: "Mac Plus"))
-        XCTAssertEqual(tbAction?.placardTitle, "Send to Mac Plus")
+        #expect(tbAction == .sendViaTimbuktu(nodeID: tbMac.id, hostName: "Mac Plus"))
+        #expect(tbAction?.placardTitle == "Send to Mac Plus")
     }
 
     // MARK: - Center AfterTalk Hub Node Tests
 
-    func testHubNodeHandlesDiskImagesArchivesAndLocalSharing() {
+    @Test func hubNodeHandlesDiskImagesArchivesAndLocalSharing() {
         let hub = makeHubNode()
-        XCTAssertTrue(NetworkMapDropResolver.isNodeDroppable(hub))
+        #expect(NetworkMapDropResolver.isNodeDroppable(hub))
 
         // Disk images always open in Disk Image Browser regardless of File Sharing state
         let dskPayload = NetworkMapDropPayloadSummary(filenames: ["System755.dsk"])
         let dskAction = NetworkMapDropResolver.resolveAction(for: hub, payload: dskPayload, context: .init())
-        XCTAssertEqual(dskAction, .openDiskImage(nodeID: hub.id))
-        XCTAssertEqual(dskAction?.placardTitle, "Open Disk Image")
+        #expect(dskAction == .openDiskImage(nodeID: hub.id))
+        #expect(dskAction?.placardTitle == "Open Disk Image")
 
         // Classic archives open for inspection
         let sitPayload = NetworkMapDropPayloadSummary(filenames: ["MacPaint.sit"])
         let sitAction = NetworkMapDropResolver.resolveAction(for: hub, payload: sitPayload, context: .init())
-        XCTAssertEqual(sitAction, .inspectArchive(nodeID: hub.id))
-        XCTAssertEqual(sitAction?.placardTitle, "Inspect Archive")
+        #expect(sitAction == .inspectArchive(nodeID: hub.id))
+        #expect(sitAction?.placardTitle == "Inspect Archive")
 
         // Regular files share via AfterTalk when File Sharing is running with a shared folder
         let regPayload = NetworkMapDropPayloadSummary(filenames: ["Report.txt"])
         let sharingOn = NetworkMapDropContext(isLocalFileSharingRunning: true, hasLocalSharedFolder: true)
         let shareAction = NetworkMapDropResolver.resolveAction(for: hub, payload: regPayload, context: sharingOn)
-        XCTAssertEqual(shareAction, .shareViaAfterTalk(nodeID: hub.id))
-        XCTAssertEqual(shareAction?.placardTitle, "Share via AfterTalk")
+        #expect(shareAction == .shareViaAfterTalk(nodeID: hub.id))
+        #expect(shareAction?.placardTitle == "Share via AfterTalk")
 
         // Regular files when File Sharing is off do not highlight Hub
         let sharingOff = NetworkMapDropContext(isLocalFileSharingRunning: false, hasLocalSharedFolder: false)
-        XCTAssertNil(NetworkMapDropResolver.resolveAction(for: hub, payload: regPayload, context: sharingOff))
+        #expect(NetworkMapDropResolver.resolveAction(for: hub, payload: regPayload, context: sharingOff) == nil)
 
         // Opaque OS hover highlights Hub appropriately depending on File Sharing state
         let opaque = NetworkMapDropPayloadSummary(source: .externalOSFiles, items: [])
-        XCTAssertEqual(
-            NetworkMapDropResolver.resolveAction(for: hub, payload: opaque, context: sharingOn),
-            .shareViaAfterTalk(nodeID: hub.id)
-        )
-        XCTAssertEqual(
-            NetworkMapDropResolver.resolveAction(for: hub, payload: opaque, context: sharingOff),
-            .openDiskImage(nodeID: hub.id)
-        )
+        #expect(NetworkMapDropResolver.resolveAction(for: hub, payload: opaque, context: sharingOn) == .shareViaAfterTalk(nodeID: hub.id))
+        #expect(NetworkMapDropResolver.resolveAction(for: hub, payload: opaque, context: sharingOff) == .openDiskImage(nodeID: hub.id))
     }
 
     // MARK: - Non-Droppable Node Tests
 
-    func testNonDroppableNodesRejectAllPayloads() {
+    @Test func nonDroppableNodesRejectAllPayloads() {
         let router = makeRouterGatewayNode()
         let port = makeLocalPortNode()
         let passive = makePassiveWorkstationNode()
@@ -336,19 +291,16 @@ final class NetworkMapDropActionTests: XCTestCase {
         ]
 
         for node in [router, port, passive, arapGateway] {
-            XCTAssertFalse(NetworkMapDropResolver.isNodeDroppable(node), "\(node.title) should not be droppable")
+            #expect(!NetworkMapDropResolver.isNodeDroppable(node), "\(node.title) should not be droppable")
             for payload in payloads {
-                XCTAssertNil(
-                    NetworkMapDropResolver.resolveAction(for: node, payload: payload),
-                    "\(node.title) should resolve nil drop action"
-                )
+                #expect(NetworkMapDropResolver.resolveAction(for: node, payload: payload) == nil, "\(node.title) should resolve nil drop action")
             }
         }
     }
 
     // MARK: - Viewport Projection & Hit-Testing Tests
 
-    func testViewportTransformAndHitTestingAcrossZoomAndPan() {
+    @Test func viewportTransformAndHitTestingAcrossZoomAndPan() {
         let input = NetworkMapInput(
             hubName: "My AfterTalk",
             activeHubServices: ["AFP", "PAP"],
@@ -378,15 +330,15 @@ final class NetworkMapDropActionTests: XCTestCase {
                 let centerScreen = transform.worldToScreen(centerWorld)
                 // Round-trip world -> screen -> world
                 let roundTrip = transform.screenToWorld(centerScreen)
-                XCTAssertEqual(roundTrip.x, centerWorld.x, accuracy: 0.001)
-                XCTAssertEqual(roundTrip.y, centerWorld.y, accuracy: 0.001)
+                #expect(abs(roundTrip.x - centerWorld.x) <= 0.001)
+                #expect(abs(roundTrip.y - centerWorld.y) <= 0.001)
 
                 let hit = NetworkMapDropHitTester.hitTestNode(
                     atScreenPoint: centerScreen,
                     in: layout,
                     transform: transform
                 )
-                XCTAssertEqual(hit?.id, placed.id, "Expected hit on \(placed.id) in \(orientation)")
+                #expect(hit?.id == placed.id, "Expected hit on \(placed.id) in \(orientation)")
             }
 
             // Point outside viewport must always return nil
@@ -395,7 +347,7 @@ final class NetworkMapDropActionTests: XCTestCase {
                 in: layout,
                 transform: transform
             )
-            XCTAssertNil(outside)
+            #expect(outside == nil)
         }
     }
 }
