@@ -168,6 +168,7 @@ extension PrintCommand {
                     )
                     bridge = activeBridge
 
+                    let shutdown = ShutdownSignal()
                     let boundPort = try await activeBridge.start()
                     let advertisedHost = await activeBridge.advertisedHost
 
@@ -180,16 +181,7 @@ extension PrintCommand {
                     fflush(nil)
 
                     await CLIServerTelemetry.withHeartbeat {
-                        await withTaskCancellationHandler {
-                            while !Task.isCancelled {
-                                try? await Task.sleep(for: .seconds(1))
-                            }
-                        } onCancel: {
-                            Task {
-                                await activeBridge.stop()
-                                await io.close()
-                            }
-                        }
+                        await shutdown.wait()
                     }
 
                     await activeBridge.stop()
