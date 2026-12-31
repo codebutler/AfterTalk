@@ -8,6 +8,7 @@ import Foundation
 #if os(macOS)
 import SystemConfiguration
 #endif
+import AppleTalkCore
 import SwiftImGui
 import CImGui
 
@@ -58,6 +59,7 @@ enum NetworkInterfaceDisplay {
 
     static func label(for bsdName: String) -> String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
+        if PeerAppleTalkNode.isPeerInterface(bsdName) { return "Peers" }
         if bsdName.lowercased().hasPrefix("udp://") {
             let endpoint = String(bsdName.dropFirst("udp://".count))
             return "UDP Ethernet (\(endpoint))"
@@ -85,6 +87,7 @@ enum NetworkInterfaceDisplay {
 
     static func shortLabel(for bsdName: String) -> String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
+        if PeerAppleTalkNode.isPeerInterface(bsdName) { return "Peers" }
         if bsdName.lowercased().hasPrefix("udp://") || bsdName.lowercased().hasPrefix("udp-eth://") {
             return "UDP Ethernet"
         }

@@ -50,6 +50,21 @@ final class FSKitMountService {
     private var activeFuseSessions: [String: (session: FuseMountSession, task: Task<Void, Never>)] = [:]
     #endif
 
+    /// Whether the system can mount volumes of a server reached this way. On macOS the mount runs in another
+    /// program, which has neither the links to peers nor the other direct links.
+    func canMount(_ transport: ServerSelection.Transport) -> Bool {
+        guard extensionStatus.isWorking else { return false }
+        #if os(macOS)
+        switch transport {
+        case .tcp: return true
+        case .etherTalk(let interface, _): return !PeerAppleTalkNode.isPeerInterface(interface)
+        case .ltoUDP, .tashTalk, .aurp: return false
+        }
+        #else
+        return true
+        #endif
+    }
+
     /// Resolved absolute path for new Linux FUSE mount subfolders.
     var resolvedLinuxMountBaseDirectory: String {
         LinuxFuseMountBaseDirectory.resolve(
@@ -492,6 +507,12 @@ final class FSKitMountService {
             if port != 548 { comps.port = Int(port) }
             comps.path = "/\(volumeName)"
             keychainKey = "\(host):\(port)"
+        case .etherTalk(let interface, _) where PeerAppleTalkNode.isPeerInterface(interface):
+            // Only this program has the link to the peer, and mounts run in another one.
+            isMounting = false
+            errorMessage = "Finder mounting is not supported for servers of peers; open this volume in AfterTalk instead."
+            statusMessage = ""
+            return
         case .etherTalk(let interface, let address):
             let addrStr = "\(address.network).\(address.node).\(address.socket)"
             comps.scheme = "aft+at"

@@ -655,7 +655,7 @@ struct P2PCommand: AsyncParsableCommand {
             )
 
             let shutdown = ShutdownSignal()
-            // Optionally host real AFPServerCore volumes directly over manager.datagramService!
+            // Optionally host real AFPServerCore volumes on this node's own AppleTalk address.
             var afpServer: AFPServerCore?
             if !share.isEmpty {
                 var volumes: [LocalFilesystemVolume] = []
@@ -698,11 +698,12 @@ struct P2PCommand: AsyncParsableCommand {
                     return (m.name, m.audience, m.audience == .publicReadOnly)
                 }
                 afpConfig.sessionOriginResolver = manager.makeAFPSessionOriginResolver()
-                let io = manager.datagramService
+                let node = try await manager.startAppleTalkNode()
+                let socket = try node.openSocket(P2PManager.afpSocket)
                 let server = try await AFPServerCore(
                     config: afpConfig,
                     volumes: volumes,
-                    ioFactory: { io }
+                    ioFactory: { socket }
                 )
                 await manager.attachAFPServer(server)
                 let failure = FirstError()

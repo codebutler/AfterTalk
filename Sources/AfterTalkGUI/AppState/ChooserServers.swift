@@ -151,13 +151,7 @@ final class ChooserServers {
         let savedOnly = saved.servers.filter { saved in
             switch saved.transportType {
             case "ethertalk":
-                return !discovered.contains { disc in
-                    let discAddr = "\(disc.network).\(disc.node).\(disc.socket)"
-                    let nameMatches = disc.displayName.caseInsensitiveCompare(saved.name) == .orderedSame
-                    let addrMatches = discAddr == saved.host
-                    let ifaceMatches = saved.interface == nil || disc.interface.isEmpty || saved.interface == disc.interface
-                    return (nameMatches || addrMatches) && ifaceMatches
-                }
+                return !discovered.contains { discoveredServer($0, matchesSaved: saved) }
             case "tcp":
                 return !bonjour.contains { bonjourServer($0, matchesSaved: saved) }
                     && !survivingSLP.contains { slpServer($0, matchesSaved: saved) }
@@ -179,6 +173,29 @@ final class ChooserServers {
             }
         }
         return rows
+    }
+
+    /// The saved entry of `server` itself. A server that only has the same name may be another one.
+    func savedServer(for server: DiscoveredServer) -> SavedServer? {
+        saved.servers.first { isAddress(of: server, savedIn: $0) && isInterface(of: server, savedIn: $0) }
+    }
+
+    /// Whether `saved` needs no row of its own while `server` is listed. An equal name is enough, since a
+    /// Mac can have another node number after each start.
+    private func discoveredServer(_ server: DiscoveredServer, matchesSaved saved: SavedServer) -> Bool {
+        isInterface(of: server, savedIn: saved)
+            && (server.displayName.caseInsensitiveCompare(saved.name) == .orderedSame
+                || isAddress(of: server, savedIn: saved))
+    }
+
+    private func isAddress(of server: DiscoveredServer, savedIn saved: SavedServer) -> Bool {
+        saved.transportType == "ethertalk" && saved.host == "\(server.network).\(server.node).\(server.socket)"
+    }
+
+    private func isInterface(of server: DiscoveredServer, savedIn saved: SavedServer) -> Bool {
+        saved.interface == server.interface
+            || !PeerAppleTalkNode.isPeerInterface(server.interface)
+            && (saved.interface == nil || server.interface.isEmpty)
     }
 
     private func slpServer(_ slp: SLPAFPServer, matchesSaved saved: SavedServer) -> Bool {

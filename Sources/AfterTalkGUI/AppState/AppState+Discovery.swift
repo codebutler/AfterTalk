@@ -75,6 +75,28 @@ extension AppState {
             + (routerService.isRunning ? [] : aurpInterfaces)
     }
 
+    /// What the Chooser searches for AppleTalk servers: ``browseInterfaces``, and the links to peers while
+    /// Peer Sharing runs.
+    private var chooserInterfaces: [String] {
+        #if os(WASI)
+        browseInterfaces // The browser's own node passes lookups on to the peers.
+        #else
+        browseInterfaces + (PeerAppleTalkNode.host == nil ? [] : [PeerAppleTalkNode.interface])
+        #endif
+    }
+
+    /// Peer Sharing started or stopped, or a peer connected or left.
+    func reachablePeersDidChange() {
+        #if !os(WASI)
+        let browsesPeers = discovery.nbp.isBrowsing(PeerAppleTalkNode.interface)
+        if browsesPeers, PeerAppleTalkNode.host != nil {
+            discovery.nbp.lookUpPeersAgain()
+        } else if browsesPeers || PeerAppleTalkNode.host != nil, discovery.nbp.isBrowsing || isChooserBodyVisible {
+            restartDiscovery()
+        }
+        #endif
+    }
+
     /// Build a `ServerSelection` for a Chooser NBP entity (EtherTalk, LToUDP, TashTalk, or AURP).
     func serverSelection(for server: DiscoveredServer) -> ServerSelection? {
         let addr = AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
@@ -146,7 +168,7 @@ extension AppState {
         hasAutoStartedDiscovery = true
         startBonjourDiscovery()
         guard !discovery.nbp.isBrowsing else { return }
-        guard !browseInterfaces.isEmpty else { return }
+        guard !chooserInterfaces.isEmpty else { return }
         startDiscovery()
     }
 
@@ -158,7 +180,7 @@ extension AppState {
     func startDiscovery() {
         guard !isInteractiveMockMode else { return }
         discovery.startAppleTalk(
-            interfaces: browseInterfaces,
+            interfaces: chooserInterfaces,
             accessMode: links.accessMode,
             helperWorking: fskitService.helperStatus.isWorking
         )

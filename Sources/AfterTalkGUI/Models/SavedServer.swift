@@ -3,6 +3,7 @@
 //
 // Persisted server connection history (metadata in 0600 JSON, secrets in Keychain)
 
+import AppleTalkCore
 import Foundation
 import Utilities
 import AfterTalkClient
@@ -86,6 +87,7 @@ struct SavedServer: Codable, Identifiable, Equatable {
             return port == 548 ? host : "\(host):\(port)"
         case "ethertalk":
             if let iface = interface, !iface.isEmpty {
+                if PeerAppleTalkNode.isPeerInterface(iface) { return "AppleTalk \(host), Peer Sharing" }
                 return "AppleTalk \(host) on \(iface)"
             }
             return "AppleTalk \(host)"

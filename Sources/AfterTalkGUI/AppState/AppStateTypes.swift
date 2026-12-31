@@ -133,6 +133,8 @@ struct ServerSelection {
         case .tcp(let host, let port):
             let hostStr = port == 548 ? host : "\(host):\(port)"
             return "\(hostStr), TCP/IP"
+        case .etherTalk(let iface, let addr) where PeerAppleTalkNode.isPeerInterface(iface):
+            return "\(addr.network).\(addr.node).\(addr.socket), Peer Sharing"
         case .etherTalk(let iface, let addr):
             return "\(addr.network).\(addr.node).\(addr.socket), AppleTalk (\(iface))"
         case .ltoUDP(let group, let port, let addr):
