@@ -67,6 +67,35 @@ public enum AFPVolumeFactory {
         return try DiskImageVolume(name: name, volumeID: volumeID, imageURL: url)
     }
 
+    /// Makes the volume that `config` describes, and who may use it. The daemon and the desktop app
+    /// share every volume through this function.
+    ///
+    /// - Parameters:
+    ///   - serverReadOnly: Whether the server allows no changes on any volume.
+    ///   - requiresFolder: Whether a folder that is missing now is an error. Without it the volume
+    ///     works once the folder is there, for example when its disk is mounted.
+    public static func makeShare(
+        from config: AFPSharedVolumeConfig,
+        volumeID: UInt16,
+        allowGuest: Bool,
+        serverReadOnly: Bool = false,
+        requiresFolder: Bool = true,
+        remotePassword: String? = nil,
+        macEncoding: MacScriptEncoding = .macRoman,
+        unicodeNormalization: AFPUnicodeNormalization = .nfc
+    ) throws -> (volume: any AFPServerVolume, access: AFPVolumeAccess) {
+        let volume = try makeVolume(
+            from: config,
+            volumeID: volumeID,
+            forceReadOnly: serverReadOnly,
+            requiresFolder: requiresFolder,
+            remotePassword: remotePassword,
+            macEncoding: macEncoding,
+            unicodeNormalization: unicodeNormalization
+        )
+        return (volume, config.access(allowGuest: allowGuest, serverReadOnly: serverReadOnly || volume.isReadOnly))
+    }
+
     /// Instantiate the appropriate ``AFPServerVolume`` (``DiskImageVolume`` for `.diskImage`,
     /// ``RemoteAFPProxyVolume`` for `.remoteAFP`, or ``LocalFilesystemVolume`` for `.folder`)
     /// from a shared ``AFPSharedVolumeConfig``.
@@ -74,6 +103,7 @@ public enum AFPVolumeFactory {
         from config: AFPSharedVolumeConfig,
         volumeID: UInt16,
         forceReadOnly: Bool = false,
+        requiresFolder: Bool = true,
         remotePassword: String? = nil,
         remoteVolumePassword: String? = nil,
         macEncoding: MacScriptEncoding = .macRoman,
@@ -107,14 +137,16 @@ public enum AFPVolumeFactory {
                 unicodeNormalization: unicodeNormalization
             )
         }
+        if config.isDiskImage {
+            return try makeDiskImageVolume(at: config.path, volumeID: volumeID, name: config.name)
+        }
         let expanded = NSString(string: config.path).expandingTildeInPath
         let url = URL(fileURLWithPath: expanded)
-        if config.isDiskImage {
-            return try DiskImageVolume(name: config.name, volumeID: volumeID, imageURL: url)
-        }
-        var isDir: ObjCBool = false
-        guard unsafe FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
-            throw AFPVolumeError(.dirNotFound, "Folder does not exist: \(config.path)")
+        if requiresFolder {
+            var isDir: ObjCBool = false
+            guard unsafe FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+                throw AFPVolumeError(.dirNotFound, "Folder does not exist: \(config.path)")
+            }
         }
         let effectiveRO = forceReadOnly || config.isReadOnly
         return LocalFilesystemVolume(

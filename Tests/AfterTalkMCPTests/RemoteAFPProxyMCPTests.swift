@@ -42,7 +42,7 @@ struct RemoteAFPProxyMCPTests {
 
         #expect(parsed.volumes[0].isRemoteAFP == true)
         #expect(parsed.volumes[0].name == "Snow HD")
-        #expect(parsed.volumes[0].readOnly == true)
+        #expect(parsed.volumes[0].isReadOnly == true)
         #expect(parsed.volumes[0].remoteAFPConfig?.host == "snowleopard.local")
         #expect(parsed.volumes[0].remoteAFPConfig?.port == 5480)
         #expect(parsed.volumes[0].remoteAFPConfig?.remoteVolume == "Macintosh HD")
@@ -52,7 +52,7 @@ struct RemoteAFPProxyMCPTests {
 
         #expect(parsed.volumes[1].isRemoteAFP == true)
         #expect(parsed.volumes[1].name == "NAS Archive")
-        #expect(parsed.volumes[1].readOnly == false)
+        #expect(parsed.volumes[1].isReadOnly == false)
         #expect(parsed.volumes[1].remoteAFPConfig?.host == "192.168.1.20")
         #expect(parsed.volumes[1].remoteAFPConfig?.port == 548)
         #expect(parsed.volumes[1].remoteAFPConfig?.isGuest == true)

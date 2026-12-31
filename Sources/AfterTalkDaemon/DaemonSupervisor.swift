@@ -154,6 +154,19 @@ public actor DaemonSupervisor {
         public let packets: [DecodedAppleTalkPacket]
         public let totalCaptured: UInt64
         public let selectedPacketID: UInt64?
+
+        public init(
+            isCapturing: Bool, interface: String, modeLabel: String, activeProtocolFilter: Set<AppleTalkPacketProtocol>,
+            packets: [DecodedAppleTalkPacket], totalCaptured: UInt64, selectedPacketID: UInt64?
+        ) {
+            self.isCapturing = isCapturing
+            self.interface = interface
+            self.modeLabel = modeLabel
+            self.activeProtocolFilter = activeProtocolFilter
+            self.packets = packets
+            self.totalCaptured = totalCaptured
+            self.selectedPacketID = selectedPacketID
+        }
     }
 
     private struct PacketBufferState {
@@ -182,7 +195,7 @@ public actor DaemonSupervisor {
             lprServer: LPRServer?,
             io: (any AppleTalkDatagramIO)?,
             jobs: DaemonPrintJobRecorder,
-            configSummary: DaemonValue
+            status: PrintServerStatus
         )
         case airPrintBridge(
             bridge: AirPrintBridge,
@@ -196,6 +209,14 @@ public actor DaemonSupervisor {
         case arap(server: ARAPServer)
         case backup(manager: AFPBackupManager)
         case p2p(manager: P2PManager)
+    }
+
+    /// What a print server started with.
+    struct PrintServerStatus {
+        let config: PrintServerServiceConfiguration
+        let outputMode: String
+        let boundPrinters: [PAPBoundPrinter]?
+        let lprPort: UInt16?
     }
 
     struct ManagedServiceEntry {
@@ -623,45 +644,20 @@ public actor DaemonSupervisor {
                 defaultInterface: effectiveDefaultInterface,
                 secrets: secrets
             )
-            let volumes: [any AFPServerVolume] = try parsed.volumes.enumerated().map { idx, vol in
-                let vid = UInt16(idx + 1)
-                if vol.isRemoteAFP, let proxyCfg = vol.remoteAFPConfig {
-                    return RemoteAFPProxyVolume(
-                        config: proxyCfg,
-                        volumeID: vid,
-                        forceReadOnly: vol.readOnly,
-                        legacyVolumeSizeCap: vol.legacyVolumeSizeCap,
-                        macEncoding: parsed.config.macEncoding,
-                        unicodeNormalization: parsed.config.unicodeNormalization
-                    )
-                }
-                if vol.isDiskImage {
-                    return try AFPVolumeFactory.makeDiskImageVolume(
-                        at: vol.localPath,
-                        volumeID: vid,
-                        name: vol.name.isEmpty ? nil : vol.name
-                    )
-                }
-                return LocalFilesystemVolume(
-                    name: vol.name,
-                    volumeID: vid,
-                    rootPath: URL(fileURLWithPath: vol.localPath),
-                    readOnly: vol.readOnly,
-                    isTimeMachineTarget: vol.isTimeMachineTarget,
-                    quotaMegabytes: vol.quotaMegabytes,
-                    legacyVolumeSizeCap: vol.legacyVolumeSizeCap,
-                    macEncoding: parsed.config.macEncoding,
-                    unicodeNormalization: parsed.config.unicodeNormalization,
-                    autoRestoreTypeCreator: vol.autoRestoreTypeCreator
-                )
-            }
             var serverConfig = parsed.config
             serverConfig.volumeStateDirectory = options.volumeStateDirectory
-            for (idx, vol) in parsed.volumes.enumerated() {
-                serverConfig.volumeAccess[UInt16(idx + 1)] = AFPVolumeAccess(
-                    guestAllowed: serverConfig.allowGuest,
-                    guestReadOnly: vol.guestReadOnly
+            var volumes: [any AFPServerVolume] = []
+            for (volumeID, settings) in zip(UInt16(1)..., parsed.volumes) {
+                let share = try AFPVolumeFactory.makeShare(
+                    from: settings,
+                    volumeID: volumeID,
+                    allowGuest: serverConfig.allowGuest,
+                    requiresFolder: false,
+                    macEncoding: serverConfig.macEncoding,
+                    unicodeNormalization: serverConfig.unicodeNormalization
                 )
+                volumes.append(share.volume)
+                serverConfig.volumeAccess[volumeID] = share.access
             }
             let server = try await AFPServerCore(config: serverConfig, volumes: volumes)
             let startErrorBox = DaemonStartErrorBox()
@@ -679,42 +675,9 @@ public actor DaemonSupervisor {
                 await task.value
                 throw startErrorBox.error ?? CancellationError()
             }
-            let actualTCPPort = await server.boundTCPPort ?? parsed.config.tcpPort
-            let proxySummaries: [DaemonValue] = volumes.compactMap { vol in
-                guard vol.isRemoteAFP, let cfg = vol.remoteAFPConfig else { return nil }
-                return .object([
-                    "volume_id": .int(Int(vol.volumeID)),
-                    "display_name": .string(vol.name),
-                    "host": .string(cfg.host),
-                    "port": .int(Int(cfg.port)),
-                    "volume": .string(cfg.remoteVolume),
-                    "is_guest": .bool(cfg.isGuest),
-                    "username": cfg.isGuest ? .null : .string(cfg.username),
-                    "read_only": .bool(vol.isReadOnly),
-                    "url": .string(cfg.formattedURL(includeCredentials: false)),
-                ])
-            }
-            let summary: DaemonValue = .object([
-                "server_name": .string(parsed.config.serverName),
-                "enable_appletalk": .bool(parsed.config.enableAppleTalk),
-                "interface": .string(parsed.config.interface),
-                "enable_tcp": .bool(parsed.config.enableTCP),
-                "tcp_host": .string(parsed.config.tcpHost),
-                "tcp_port": .int(Int(actualTCPPort)),
-                "allow_guest": .bool(parsed.config.allowGuest),
-                "auth_user": parsed.primaryAuthUser.map { .string($0) } ?? .null,
-                "user_count": .int(parsed.config.users.count),
-                "allow_change_password": .bool(parsed.config.userStore != nil),
-                "supports_change_password": .bool(parsed.config.supportsPasswordChange),
-                "login_message": .string(parsed.config.loginMessage),
-                "mac_encoding": .string(parsed.config.macEncoding.rawValue),
-                "unicode_normalization": .string(parsed.config.unicodeNormalization.rawValue),
-                "uam_policy_uniform": .bool(parsed.config.transportUAMPolicy.isUniform),
-                "tcp_uams": .array(parsed.config.advertisedUAMs(for: .localLAN, transport: .tcp).map { .string($0) }),
-                "appletalk_uams": .array(parsed.config.advertisedUAMs(for: .localLAN, transport: .etherTalk).map { .string($0) }),
-                "volumes": .array(volumes.map { .string($0.name) }),
-                "proxy_volumes": .array(proxySummaries),
-            ])
+            let summary = DaemonServiceSnapshots.encodeAFPServerConfig(
+                parsed.config, boundTCPPort: await server.boundTCPPort, volumes: await server.activeVolumes()
+            )
             services[sid] = ManagedServiceEntry(
                 id: sid,
                 kind: .afpServer,
@@ -734,7 +697,7 @@ public actor DaemonSupervisor {
             var openedIO: (any AppleTalkDatagramIO)? = nil
             var lprServer: LPRServer? = nil
             var boundLPRPort: UInt16 = 0
-            var boundPrinters: [DaemonValue] = []
+            var boundPrinters: [PAPBoundPrinter] = []
 
             if parsed.enablePAP {
                 let papConfigs = parsed.serviceConfig.buildPAPConfigurations()
@@ -767,15 +730,7 @@ public actor DaemonSupervisor {
                         }
                     )
                     started.append { await multi.stop() }
-                    let bound = try await multi.start()
-                    boundPrinters = bound.map { b in
-                        .object([
-                            "name": .string(b.printerName),
-                            "type": .string(b.printerType.rawValue),
-                            "nbp_type": .string(b.nbpType),
-                            "address": .string("\(b.address.network).\(b.address.node).\(b.address.socket)"),
-                        ])
-                    }
+                    boundPrinters = try await multi.start()
                     multiServer = multi
                 }
             }
@@ -797,18 +752,12 @@ public actor DaemonSupervisor {
                 lprServer = lpr
             }
 
-            let summary: DaemonValue = .object([
-                "printer_name": .string(parsed.serviceConfig.printerName),
-                "printer_types": .array(parsed.serviceConfig.printerTypes.map { .string($0.rawValue) }),
-                "zone": .string(parsed.serviceConfig.zone),
-                "green_bar": .bool(parsed.serviceConfig.greenBarPaper),
-                "output_mode": .string(parsed.outputModeName),
-                "pap_enabled": .bool(multiServer != nil),
-                "bound_printers": .array(boundPrinters),
-                "lpr_enabled": .bool(lprServer != nil),
-                "lpr_bind_host": .string(parsed.serviceConfig.lprBindHost),
-                "lpr_port": lprServer != nil ? .int(Int(boundLPRPort)) : .null,
-            ])
+            let status = PrintServerStatus(
+                config: parsed.serviceConfig,
+                outputMode: parsed.outputModeName,
+                boundPrinters: multiServer != nil ? boundPrinters : nil,
+                lprPort: lprServer != nil ? boundLPRPort : nil
+            )
             // `lpr` and `print_server` are one kind with different defaults, so a restart needs the
             // choice that was made.
             var resolvedConfig = cfg
@@ -821,7 +770,7 @@ public actor DaemonSupervisor {
                 restartCount: 0,
                 lastError: nil,
                 rawConfig: resolvedConfig,
-                handle: .printServer(multiServer: multiServer, lprServer: lprServer, io: openedIO, jobs: recorder, configSummary: summary)
+                handle: .printServer(multiServer: multiServer, lprServer: lprServer, io: openedIO, jobs: recorder, status: status)
             )
 
         case "airprint_bridge", "airprint":
@@ -1189,120 +1138,48 @@ public actor DaemonSupervisor {
         case .packetMonitor:
             return packetsResourceSnapshot()
         case .afpServer(let server, _, let summary):
-            let activeSessions = await server.sessions()
-            let activeVols = await server.activeVolumes()
-            let proxyVols: [DaemonValue] = activeVols.compactMap { v in
-                guard v.isRemoteAFP, let cfg = v.remoteAFPConfig else { return nil }
-                return .object([
-                    "volume_id": .int(Int(v.volumeID)),
-                    "display_name": .string(v.name),
-                    "host": .string(cfg.host),
-                    "port": .int(Int(cfg.port)),
-                    "volume": .string(cfg.remoteVolume),
-                    "is_guest": .bool(cfg.isGuest),
-                    "username": cfg.isGuest ? .null : .string(cfg.username),
-                    "read_only": .bool(v.isReadOnly),
-                    "url": .string(cfg.formattedURL(includeCredentials: false)),
-                ])
-            }
-            return .object([
-                "service_id": .string(serviceID),
-                "kind": .string("afp_server"),
-                "config": summary,
-                "volumes": .array(activeVols.map { .string($0.name) }),
-                "proxy_volumes": .array(proxyVols),
-                "active_sessions": .array(activeSessions.map { s in
-                    .object([
-                        "id": .int(Int(s.id)),
-                        "client": .string(s.clientDescription),
-                        "user": .string(s.userName),
-                        "is_guest": .bool(s.isGuest),
-                        "open_forks": .int(s.openForks),
-                        "open_volumes": .array(s.openVolumes.map { .string($0) }),
-                    ])
-                }),
-            ])
-        case .printServer(_, _, _, let jobs, let summary):
-            return .object([
-                "service_id": .string(serviceID),
-                "kind": .string("print_server"),
-                "config": summary,
-                "recent_jobs": DaemonValue.fromEncodable(jobs.list()),
-            ])
+            return DaemonServiceSnapshots.encodeAFPServerSnapshot(
+                config: summary,
+                volumes: await server.activeVolumes(),
+                sessions: await server.sessions(),
+                serviceID: serviceID
+            )
+        case .printServer(_, _, _, let jobs, let status):
+            return DaemonServiceSnapshots.encodePrintServerSnapshot(
+                config: status.config,
+                outputMode: status.outputMode,
+                boundPrinters: status.boundPrinters,
+                lprPort: status.lprPort,
+                jobs: jobs.list(),
+                serviceID: serviceID
+            )
         case .airPrintBridge(let bridge, _):
-            let snap = await bridge.snapshot()
-            return .object([
-                "service_id": .string(serviceID),
-                "kind": .string("airprint_bridge"),
-                "is_running": .bool(snap.isRunning),
-                "bind_host": .string(snap.bindHost),
-                "port": .int(Int(snap.boundPort)),
-                "advertised_host": .string(snap.advertisedHost),
-                "bonjour_enabled": .bool(snap.bonjourEnabled),
-                "printers": .array(snap.printers.map { p in
-                    .object([
-                        "id": .string(p.id),
-                        "display_name": .string(p.displayName),
-                        "appletalk_target": .string(p.appleTalkTarget),
-                        "printer_type": .string(p.printerType.rawValue),
-                        "zone": .string(p.zone),
-                        "address": .string(p.address),
-                        "color_supported": .bool(p.colorSupported),
-                        "ipp_uri": .string("ipp://\(snap.advertisedHost):\(snap.boundPort)/\(p.resourcePath)"),
-                        "uuid": .string(p.deterministicUUID),
-                    ])
-                }),
-                "recent_jobs": .array(snap.recentJobs.map { j in
-                    .object([
-                        "job_id": .int(Int(j.jobID)),
-                        "printer": .string(j.printerName),
-                        "job_name": .string(j.jobName),
-                        "user": .string(j.requestingUser),
-                        "format": .string(j.documentFormat),
-                        "incoming_bytes": .int(j.incomingBytes),
-                        "forwarded_bytes": .int(j.forwardedBytes),
-                        "state": .int(Int(j.state.rawValue)),
-                        "detail": .string(j.detail),
-                    ])
-                }),
-            ])
+            return DaemonServiceSnapshots.encodeAirPrintSnapshot(await bridge.snapshot(), serviceID: serviceID)
         case .router(let router):
             return DaemonServiceSnapshots.encodeRouterSnapshot(await router.snapshot(), serviceID: serviceID)
         case .macip(let gw, _):
             return DaemonServiceSnapshots.encodeMacIPSnapshot(await gw.snapshot(), serviceID: serviceID)
         case .timeServer(let tl, let sntp, _):
-            return await DaemonServiceSnapshots.encodeTimeServerSnapshot(timeLord: tl, sntp: sntp, serviceID: serviceID)
+            return DaemonServiceSnapshots.encodeTimeServerSnapshot(
+                timeLord: await tl?.snapshot(), sntp: await sntp?.snapshot(), serviceID: serviceID
+            )
         case .netboot(let nb):
             let nbConfig = await nb.configuration
             return DaemonServiceSnapshots.encodeNetBootSnapshot(await nb.snapshot(), config: nbConfig, serviceID: serviceID)
         case .retroProxy(let http, let tls, let logBuffer):
-            return await DaemonServiceSnapshots.encodeRetroProxySnapshot(http: http, tls: tls, logBuffer: logBuffer, serviceID: serviceID)
+            var httpStatus: (config: RetroHTTPProxyConfiguration, stats: RetroHTTPProxyStats)?
+            if let http { httpStatus = (await http.configuration, await http.stats()) }
+            return DaemonServiceSnapshots.encodeRetroProxySnapshot(
+                http: httpStatus, tls: await tls?.stats(), log: logBuffer.snapshot(), serviceID: serviceID
+            )
         case .arap(let arap):
             return DaemonServiceSnapshots.encodeARAPSnapshot(await arap.snapshot(), serviceID: serviceID)
         case .backup(let manager):
-            let snap = await manager.snapshot()
-            return .object([
-                "service_id": .string(serviceID),
-                "kind": .string("backup"),
-                "is_scheduler_running": .bool(snap.isSchedulerRunning),
-                "overdue_count": .int(snap.overdueCount),
-                "running_count": .int(snap.runningCount),
-                "jobs": DaemonValue.fromEncodable(snap.jobs),
-            ])
+            return DaemonServiceSnapshots.encodeBackupSnapshot(await manager.snapshot(), serviceID: serviceID)
         case .p2p(let manager):
-            let snap = await manager.snapshot()
-            let cfg = await manager.currentConfig()
-            return .object([
-                "service_id": .string(serviceID),
-                "kind": .string("p2p"),
-                "is_running": .bool(snap.isRunning),
-                "peer_code": .string(snap.peerCode),
-                "fingerprint": .string(snap.fingerprint),
-                "display_name": .string(cfg.displayName),
-                "zone_name": .string(cfg.zoneName),
-                "connected_relays": .int(snap.connectedRelayCount),
-                "trusted_peer_count": .int(snap.trustedPeers.count),
-            ])
+            return DaemonServiceSnapshots.encodeP2PSnapshot(
+                await manager.snapshot(), config: await manager.currentConfig(), serviceID: serviceID
+            )
         }
     }
 
@@ -1403,145 +1280,37 @@ public actor DaemonSupervisor {
             ])
 
         case (.afpServer(let server, _, _), "list_volumes"):
-            let vols = await server.activeVolumes().map { v -> DaemonValue in
-                let kindRaw: String
-                if v.isRemoteAFP {
-                    kindRaw = AFPSharedVolumeKind.remoteAFP.rawValue
-                } else if v.isDiskImage {
-                    kindRaw = AFPSharedVolumeKind.diskImage.rawValue
-                } else {
-                    kindRaw = AFPSharedVolumeKind.folder.rawValue
-                }
-                var dict: [String: DaemonValue] = [
-                    "volume_id": .int(Int(v.volumeID)),
-                    "name": .string(v.name),
-                    "kind": .string(kindRaw),
-                    "is_disk_image": .bool(v.isDiskImage),
-                    "is_remote_afp": .bool(v.isRemoteAFP),
-                    "is_read_only": .bool(v.isReadOnly),
-                    "time_machine": .bool(v.isTimeMachineTarget),
-                    "quota_mb": v.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
-                    "legacy_volume_cap": .string(v.legacyVolumeSizeCap.rawValue),
-                    "fix_a_fork": .bool(v.autoRestoreTypeCreator),
-                    "p2p_audience": .string(v.access.p2pAudience.rawValue),
-                    "guest_write": .bool(!v.access.guestReadOnly),
-                ]
-                if v.isRemoteAFP, let cfg = v.remoteAFPConfig {
-                    dict["remote_afp"] = .object([
-                        "host": .string(cfg.host),
-                        "port": .int(Int(cfg.port)),
-                        "volume": .string(cfg.remoteVolume),
-                        "is_guest": .bool(cfg.isGuest),
-                        "username": cfg.isGuest ? .null : .string(cfg.username),
-                        "url": .string(cfg.formattedURL(includeCredentials: false)),
-                    ])
-                }
-                return .object(dict)
-            }
+            let vols = await server.activeVolumes().map(DaemonServiceSnapshots.encodeVolume)
             return .object(["service_id": .string(serviceID), "count": .int(vols.count), "volumes": .array(vols)])
 
         case (.afpServer(let server, _, _), "add_volume"):
-            let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
-            let allowGuest = await server.config.allowGuest
-            let spec = try DaemonServiceConfigParser.parseVolume(p, secrets: secrets)
-
-            if let proxyCfg = spec.remoteAFPConfig {
-                let vid = await server.allocateVolumeID()
-                let proxyVol = RemoteAFPProxyVolume(
-                    config: proxyCfg,
-                    volumeID: vid,
-                    forceReadOnly: spec.readOnly,
-                    legacyVolumeSizeCap: spec.legacyVolumeSizeCap,
-                    macEncoding: await server.config.macEncoding,
-                    unicodeNormalization: await server.config.unicodeNormalization
-                )
-                let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: proxyVol.isReadOnly || !spec.guestWrite, p2pAudience: audience)
-                await server.addVolume(proxyVol, access: access)
-                return .object([
-                    "service_id": .string(serviceID),
-                    "volume_id": .int(Int(vid)),
-                    "name": .string(proxyVol.name),
-                    "kind": .string(AFPSharedVolumeKind.remoteAFP.rawValue),
-                    "is_remote_afp": .bool(true),
-                    "is_read_only": .bool(proxyVol.isReadOnly),
-                    "p2p_audience": .string(audience.rawValue),
-                    "remote_afp": .object([
-                        "host": .string(proxyCfg.host),
-                        "port": .int(Int(proxyCfg.port)),
-                        "volume": .string(proxyCfg.remoteVolume),
-                        "is_guest": .bool(proxyCfg.isGuest),
-                        "username": proxyCfg.isGuest ? .null : .string(proxyCfg.username),
-                        "url": .string(proxyCfg.formattedURL(includeCredentials: false)),
-                    ]),
-                    "ok": .bool(true),
-                ])
-            }
-
-            let localPath = spec.localPath
-            if spec.isDiskImage {
-                let vid = await server.allocateVolumeID()
-                let diskVol: DiskImageVolume
-                do {
-                    diskVol = try AFPVolumeFactory.makeDiskImageVolume(
-                        at: localPath,
-                        volumeID: vid,
-                        name: spec.name.isEmpty ? nil : spec.name
-                    )
-                } catch {
-                    throw DaemonError.invalidArgument("Failed to open classic disk image '\(localPath)': \(error)")
+            var settings = try DaemonServiceConfigParser.parseVolume(p, secrets: secrets)
+            settings.p2pAudience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
+            if settings.kind == .folder {
+                var isFolder: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: settings.path, isDirectory: &isFolder), isFolder.boolValue else {
+                    throw DaemonError.invalidArgument("Directory does not exist: \(settings.path)")
                 }
-                let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: true, p2pAudience: audience)
-                await server.addVolume(diskVol, access: access)
-                return .object([
-                    "service_id": .string(serviceID),
-                    "volume_id": .int(Int(vid)),
-                    "name": .string(diskVol.name),
-                    "kind": .string(AFPSharedVolumeKind.diskImage.rawValue),
-                    "is_disk_image": .bool(true),
-                    "container_format": .string(diskVol.containerFormat.rawValue),
-                    "is_read_only": .bool(true),
-                    "time_machine": .bool(false),
-                    "quota_mb": .null,
-                    "p2p_audience": .string(audience.rawValue),
-                    "ok": .bool(true),
-                ])
+                if settings.name.isEmpty {
+                    let folderName = URL(fileURLWithPath: settings.path).lastPathComponent
+                    settings.name = folderName.isEmpty ? "Shared" : folderName
+                }
             }
-
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: localPath, isDirectory: &isDir), isDir.boolValue else {
-                throw DaemonError.invalidArgument("Directory does not exist: \(localPath)")
+            let serverConfig = await server.config
+            let share: (volume: any AFPServerVolume, access: AFPVolumeAccess)
+            do {
+                share = try AFPVolumeFactory.makeShare(
+                    from: settings,
+                    volumeID: await server.allocateVolumeID(),
+                    allowGuest: serverConfig.allowGuest,
+                    macEncoding: serverConfig.macEncoding,
+                    unicodeNormalization: serverConfig.unicodeNormalization
+                )
+            } catch where settings.isDiskImage {
+                throw DaemonError.invalidArgument("Failed to open classic disk image '\(settings.path)': \(error)")
             }
-            let folderName = URL(fileURLWithPath: localPath).lastPathComponent
-            let name = !spec.name.isEmpty ? spec.name : (folderName.isEmpty ? "Shared" : folderName)
-            let vid = await server.allocateVolumeID()
-            let vol = LocalFilesystemVolume(
-                name: name,
-                volumeID: vid,
-                rootPath: URL(fileURLWithPath: localPath),
-                readOnly: spec.readOnly,
-                isTimeMachineTarget: spec.isTimeMachineTarget,
-                quotaMegabytes: spec.quotaMegabytes,
-                legacyVolumeSizeCap: spec.legacyVolumeSizeCap,
-                macEncoding: await server.config.macEncoding,
-                unicodeNormalization: await server.config.unicodeNormalization,
-                autoRestoreTypeCreator: spec.autoRestoreTypeCreator
-            )
-            let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: spec.guestReadOnly, p2pAudience: audience)
-            await server.addVolume(vol, access: access)
-            return .object([
-                "service_id": .string(serviceID),
-                "volume_id": .int(Int(vid)),
-                "name": .string(name),
-                "kind": .string(AFPSharedVolumeKind.folder.rawValue),
-                "is_disk_image": .bool(false),
-                "is_read_only": .bool(spec.readOnly),
-                "time_machine": .bool(spec.isTimeMachineTarget),
-                "quota_mb": spec.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
-                "legacy_volume_cap": .string(spec.legacyVolumeSizeCap.rawValue),
-                "fix_a_fork": .bool(spec.autoRestoreTypeCreator),
-                "p2p_audience": .string(audience.rawValue),
-                "ok": .bool(true),
-            ])
+            await server.addVolume(share.volume, access: share.access)
+            return DaemonServiceSnapshots.encodeAddedVolume(share.volume, settings: settings, serviceID: serviceID)
 
         case (.afpServer(let server, _, _), "remove_volume"):
             let targetID: UInt16?
@@ -1651,16 +1420,7 @@ public actor DaemonSupervisor {
             return .object([
                 "service_id": .string(serviceID),
                 "count": .int(snap.printers.count),
-                "printers": .array(snap.printers.map { p in
-                    .object([
-                        "id": .string(p.id),
-                        "display_name": .string(p.displayName),
-                        "appletalk_target": .string(p.appleTalkTarget),
-                        "printer_type": .string(p.printerType.rawValue),
-                        "ipp_uri": .string("ipp://\(snap.advertisedHost):\(snap.boundPort)/\(p.resourcePath)"),
-                        "color_supported": .bool(p.colorSupported),
-                    ])
-                }),
+                "printers": .array(snap.printers.map { .object(DaemonServiceSnapshots.encodeAirPrintPrinter($0, of: snap)) }),
             ])
 
         case (.airPrintBridge(let bridge, _), "list_jobs"):
@@ -1668,17 +1428,7 @@ public actor DaemonSupervisor {
             return .object([
                 "service_id": .string(serviceID),
                 "count": .int(snap.recentJobs.count),
-                "jobs": .array(snap.recentJobs.map { j in
-                    .object([
-                        "job_id": .int(Int(j.jobID)),
-                        "printer": .string(j.printerName),
-                        "job_name": .string(j.jobName),
-                        "user": .string(j.requestingUser),
-                        "format": .string(j.documentFormat),
-                        "state": .int(Int(j.state.rawValue)),
-                        "detail": .string(j.detail),
-                    ])
-                }),
+                "jobs": .array(snap.recentJobs.map { .object(DaemonServiceSnapshots.encodeAirPrintJob($0)) }),
             ])
 
         case (.retroProxy(_, _, let logBuffer), "clear_log"):
@@ -1751,14 +1501,7 @@ public actor DaemonSupervisor {
             return .object(["service_id": .string(serviceID), "action": .string("broadcast_rtmp"), "ok": .bool(true)])
 
         case (.backup(let manager), "list_jobs"):
-            let snap = await manager.snapshot()
-            return .object([
-                "service_id": .string(serviceID),
-                "is_scheduler_running": .bool(snap.isSchedulerRunning),
-                "overdue_count": .int(snap.overdueCount),
-                "running_count": .int(snap.runningCount),
-                "jobs": DaemonValue.fromEncodable(snap.jobs),
-            ])
+            return .object(DaemonServiceSnapshots.encodeBackupJobs(await manager.snapshot(), serviceID: serviceID))
 
         case (.backup(let manager), "add_job"):
             let parsed = try DaemonServiceConfigParser.parseBackupJob(p, secrets: secrets)
@@ -1862,32 +1605,7 @@ public actor DaemonSupervisor {
     }
 
     public func packetsResourceSnapshot() -> DaemonValue {
-        let recent = packetBuffer.packets.suffix(50).map { pkt -> DaemonValue in
-            var obj: [String: DaemonValue] = [
-                "id": .int(Int(pkt.id)),
-                "timestamp": .string(ISO8601DateFormatter().string(from: pkt.timestamp)),
-                "interface": .string(pkt.interface),
-                "protocol": .string(pkt.protocolKind.displayLabel),
-                "source": .string(pkt.sourceAddress),
-                "destination": .string(pkt.destinationAddress),
-                "length": .int(pkt.length),
-                "summary": .string(pkt.summary),
-                "has_redacted_credentials": .bool(!pkt.redactedByteRanges.isEmpty),
-            ]
-            if let sMac = pkt.sourceMAC { obj["source_mac"] = .string(sMac) }
-            if let dMac = pkt.destinationMAC { obj["destination_mac"] = .string(dMac) }
-            return .object(obj)
-        }
-        return .object([
-            "is_capturing": .bool(packetBuffer.isCapturing),
-            "interface": .string(packetBuffer.interface),
-            "mode": .string(packetBuffer.modeLabel),
-            "active_filters": .array(packetBuffer.activeProtocolFilter.map(\.displayLabel).sorted().map { .string($0) }),
-            "total_captured": .int(Int(packetBuffer.totalCaptured)),
-            "buffered_count": .int(packetBuffer.packets.count),
-            "selected_packet_id": packetBuffer.selectedPacketID.map { .int(Int($0)) } ?? .null,
-            "recent_packets": .array(recent),
-        ])
+        DaemonServiceSnapshots.encodePacketBuffer(packetBufferSnapshot())
     }
 
     public func routerSnapshots() async -> [DaemonValue] {
