@@ -660,12 +660,20 @@ struct PeerTransportTests {
                 }
             }
             let bobAddr = AppleTalkAddress(network: bobID.defaultVirtualNetwork, node: bobID.defaultVirtualNode, socket: 42)
-            try await aliceMgr.datagramService.sendDDP(
-                destination: bobAddr,
-                sourceSocket: 77,
-                protocolType: DDPConstants.protocolAEP,
-                payload: Data("PING-WEBRTC".utf8)
-            )
+            // The "ddp" channel never retransmits, because DDP promises no delivery (*Inside AppleTalk,
+            // 2nd Ed.*, Ch. 4). So Alice repeats the datagram until Bob has one, as its users do.
+            let sender = Task {
+                while !Task.isCancelled {
+                    try await aliceMgr.datagramService.sendDDP(
+                        destination: bobAddr,
+                        sourceSocket: 77,
+                        protocolType: DDPConstants.protocolAEP,
+                        payload: Data("PING-WEBRTC".utf8)
+                    )
+                    try await Task.sleep(for: .milliseconds(500))
+                }
+            }
+            defer { sender.cancel() }
             let rx = await rxTask.value
             #expect(rx?.payload == Data("PING-WEBRTC".utf8))
         } catch {

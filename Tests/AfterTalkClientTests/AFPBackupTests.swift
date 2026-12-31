@@ -8,6 +8,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 import AFPProtocol
 import AFPServer
 import AFPSession
@@ -26,13 +27,6 @@ import Glibc
 struct AFPBackupTests {
 
     // MARK: - Helpers
-
-    private func makeTempDir(_ prefix: String) throws -> URL {
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("aftertalk-\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     private func makeFinderInfo(type: String, creator: String, flags: UInt16 = 0) -> Data {
         var data = Data(type.utf8.prefix(4))

@@ -9,18 +9,12 @@
 
 import Foundation
 import Testing
+import TestSupport
 import Crypto
 @testable import AfterTalkClient
 
 @Suite("EncryptedFileCredentialStore Tests")
 struct EncryptedFileCredentialStoreTests {
-
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-credstore-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     @Test("Round-trips CredentialStoring and generic secrets with 0600 file mode")
     func roundTripAndPermissions() throws {

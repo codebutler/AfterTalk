@@ -13,6 +13,7 @@ import FoundationNetworking
 import Glibc
 #endif
 import Testing
+import TestSupport
 import MCP
 import AFPProtocol
 import AFPServer
@@ -27,11 +28,6 @@ import Utilities
 
 @Suite("MCP Hardening", .timeLimit(.minutes(2)))
 struct MCPHardeningTests {
-    private func makeTempDir() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("aft-mcp-hard-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
 
     /// Runs an AFP server on an ephemeral loopback TCP port for the duration of `body`.
     private func withAFPServer(

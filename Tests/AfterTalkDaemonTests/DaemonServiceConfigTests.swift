@@ -10,16 +10,11 @@ import AFPServer
 import AfterTalkClient
 import Foundation
 import Testing
+import TestSupport
 @testable import AfterTalkDaemon
 
 @Suite("Daemon service configuration checks")
 struct DaemonServiceConfigTests {
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-svc-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     private func afpConfig(_ extra: [String: DaemonValue], volume: [String: DaemonValue] = [:]) -> [String: DaemonValue] {
         let base: [String: DaemonValue] = [

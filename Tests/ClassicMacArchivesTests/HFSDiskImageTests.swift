@@ -3,6 +3,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 import Utilities
 @testable import ClassicMacArchives
 
@@ -11,281 +12,29 @@ struct HFSDiskImageTests {
 
     // MARK: - Synthetic HFS Volume Builder
 
-    /// Builds a valid synthetic Classic HFS volume image containing:
-    /// - Root folder with nested subfolder `"Applications"`
-    /// - `"Read Me"` (TEXT/ttxt, single extent data fork)
-    /// - `"SimpleText"` (APPL/ttxt, inside `"Applications"`, with both data fork and resource fork)
-    /// - `"Fragmented.bin"` (spanning 5 separate non-contiguous extents so Extents Overflow B-Tree is exercised!)
+    /// A volume with a folder that holds an application with both forks, a text file, and a file in
+    /// five pieces, which is more than its catalog record can list.
     private static func buildSyntheticHFSVolume(
         volumeName: String = "System Disk",
         fragmentedPayload: Data
     ) -> Data {
-        let blockSize = 512
-        let firstAllocSector = 4 // sectors 0..1 boot, 2 MDB, 3 VBM
-        let totalAllocBlocks = 64
-        let totalSize = (firstAllocSector + totalAllocBlocks) * blockSize
-        var img = Data(count: totalSize)
-
-        func writeBE16(_ off: Int, _ v: UInt16) {
-            img[off] = UInt8(v >> 8)
-            img[off + 1] = UInt8(v & 0xFF)
-        }
-        func writeBE32(_ off: Int, _ v: UInt32) {
-            img[off] = UInt8((v >> 24) & 0xFF)
-            img[off + 1] = UInt8((v >> 16) & 0xFF)
-            img[off + 2] = UInt8((v >> 8) & 0xFF)
-            img[off + 3] = UInt8(v & 0xFF)
-        }
-        func writeBlock(_ allocBlock: Int, _ data: Data) {
-            let start = (firstAllocSector + allocBlock) * blockSize
-            let len = min(data.count, blockSize)
-            img.replaceSubrange(start..<(start + len), with: data.prefix(len))
-        }
-
-        // Helper to assemble a 512-byte B-Tree header node (node 0)
-        func makeHeaderNode(firstLeaf: UInt32, lastLeaf: UInt32, totalNodes: UInt32, numRecs: UInt32) -> Data {
-            var node = Data(count: 512)
-            node[8] = 0x01 // header node
-            node[10] = 0; node[11] = 3 // 3 records (header, reserved, map)
-            // Header record starts at offset 14
-            func put16(_ o: Int, _ v: UInt16) { node[o] = UInt8(v >> 8); node[o + 1] = UInt8(v & 0xFF) }
-            func put32(_ o: Int, _ v: UInt32) {
-                node[o] = UInt8((v >> 24) & 0xFF); node[o + 1] = UInt8((v >> 16) & 0xFF)
-                node[o + 2] = UInt8((v >> 8) & 0xFF); node[o + 3] = UInt8(v & 0xFF)
-            }
-            put16(14 + 0, 1)            // bthDepth
-            put32(14 + 2, firstLeaf)    // bthRoot
-            put32(14 + 6, numRecs)      // bthNRecs
-            put32(14 + 10, firstLeaf)   // bthFNode
-            put32(14 + 14, lastLeaf)    // bthLNode
-            put16(14 + 18, 512)         // bthNodeSize
-            put16(14 + 20, 37)          // bthKeyLen
-            put32(14 + 22, totalNodes)  // bthNNodes
-            // Record offsets at end of node
-            put16(510, 14)
-            put16(508, 120)
-            put16(506, 248)
-            put16(504, 504)
-            return node
-        }
-
-        // Helper to assemble a 512-byte B-Tree leaf node from serialized records
-        func makeLeafNode(fLink: UInt32, bLink: UInt32, records: [Data]) -> Data {
-            var node = Data(count: 512)
-            func put16(_ o: Int, _ v: UInt16) { node[o] = UInt8(v >> 8); node[o + 1] = UInt8(v & 0xFF) }
-            func put32(_ o: Int, _ v: UInt32) {
-                node[o] = UInt8((v >> 24) & 0xFF); node[o + 1] = UInt8((v >> 16) & 0xFF)
-                node[o + 2] = UInt8((v >> 8) & 0xFF); node[o + 3] = UInt8(v & 0xFF)
-            }
-            put32(0, fLink)
-            put32(4, bLink)
-            node[8] = 0xFF // leaf node
-            node[9] = 1    // height 1
-            put16(10, UInt16(records.count))
-
-            var cursor = 14
-            for (i, rec) in records.enumerated() {
-                put16(512 - 2 * (i + 1), UInt16(cursor))
-                node.replaceSubrange(cursor..<(cursor + rec.count), with: rec)
-                cursor += rec.count
-            }
-            put16(512 - 2 * (records.count + 1), UInt16(cursor))
-            return node
-        }
-
-        func makeCatalogKey(parentID: UInt32, name: String) -> Data {
-            let nb = Array(MacRomanCodec.encodeWithReplacement(name).prefix(31))
-            var key = Data()
-            key.append(UInt8(6 + nb.count)) // ckrKeyLen
-            key.append(0)                   // ckrResrv1
-            key.appendUInt32BE(parentID)
-            key.append(UInt8(nb.count))
-            key.append(contentsOf: nb)
-            if key.count % 2 != 0 {
-                key.append(0) // word align data record
-            }
-            return key
-        }
-
-        func makeDirRecord(parentID: UInt32, dirID: UInt32, name: String, valence: UInt16, loc: (h: Int16, v: Int16)) -> Data {
-            var rec = makeCatalogKey(parentID: parentID, name: name)
-            var body = Data(count: 70)
-            body[0] = 1 // cdrDirRec
-            body[4] = UInt8(valence >> 8); body[5] = UInt8(valence & 0xFF)
-            let idB = dirID.bigEndianBytes
-            for i in 0..<4 { body[6 + i] = idB[i] }
-            let ts = ClassicMacDate.macTimestamp(from: Date(timeIntervalSince1970: 946_684_800)).bigEndianBytes
-            for i in 0..<4 { body[10 + i] = ts[i]; body[14 + i] = ts[i] }
-            var fi = FinderInfo(isDirectory: true)
-            fi.location = (v: loc.v, h: loc.h)
-            let fiData = fi.data
-            body.replaceSubrange(22..<38, with: fiData.prefix(16))
-            body.replaceSubrange(38..<54, with: fiData.suffix(16))
-            rec.append(body)
-            return rec
-        }
-
-        func makeFileRecord(
-            parentID: UInt32,
-            fileID: UInt32,
-            name: String,
-            type: String,
-            creator: String,
-            flags: FinderFlags,
-            locked: Bool = false,
-            dataLen: Int,
-            rsrcLen: Int,
-            dataExtents: [(UInt16, UInt16)],
-            rsrcExtents: [(UInt16, UInt16)]
-        ) -> Data {
-            var rec = makeCatalogKey(parentID: parentID, name: name)
-            var body = Data(count: 102)
-            body[0] = 2 // cdrFilRec
-            body[2] = locked ? 0x01 : 0x00
-
-            var fi = FinderInfo(isDirectory: false)
-            fi.fileType = Utilities.FourCharCode(type)
-            fi.creator = Utilities.FourCharCode(creator)
-            fi.finderFlags = flags
-            let fiData = fi.data
-            body.replaceSubrange(4..<20, with: fiData.prefix(16))
-            body.replaceSubrange(56..<72, with: fiData.suffix(16))
-
-            func put32(_ o: Int, _ v: UInt32) {
-                let b = v.bigEndianBytes
-                for i in 0..<4 { body[o + i] = b[i] }
-            }
-            put32(20, fileID)
-            put32(26, UInt32(dataLen))
-            put32(30, UInt32(((dataLen + 511) / 512) * 512))
-            put32(36, UInt32(rsrcLen))
-            put32(40, UInt32(((rsrcLen + 511) / 512) * 512))
-            let ts = ClassicMacDate.macTimestamp(from: Date(timeIntervalSince1970: 946_684_800))
-            put32(44, ts)
-            put32(48, ts)
-
-            for (i, ext) in dataExtents.prefix(3).enumerated() {
-                body[74 + i * 4] = UInt8(ext.0 >> 8); body[75 + i * 4] = UInt8(ext.0 & 0xFF)
-                body[76 + i * 4] = UInt8(ext.1 >> 8); body[77 + i * 4] = UInt8(ext.1 & 0xFF)
-            }
-            for (i, ext) in rsrcExtents.prefix(3).enumerated() {
-                body[86 + i * 4] = UInt8(ext.0 >> 8); body[87 + i * 4] = UInt8(ext.0 & 0xFF)
-                body[88 + i * 4] = UInt8(ext.1 >> 8); body[89 + i * 4] = UInt8(ext.1 & 0xFF)
-            }
-
-            rec.append(body)
-            return rec
-        }
-
-        // Allocation layout:
-        // Block 0..1: Extents Overflow B-Tree (2 nodes: header 0, leaf 1)
-        // Block 2..4: Catalog B-Tree (3 nodes: header 0, leaf 1, leaf 2 -> tests multi-leaf ndFLink!)
-        // Block 10:   "Read Me" data fork
-        // Block 11:   "SimpleText" data fork
-        // Block 12:   "SimpleText" resource fork
-        // Blocks 20, 22, 24, 26, 28: "Fragmented.bin" data fork (5 separate 1-block extents -> 3 inline + 2 overflow!)
-
-        let readMeData = Data("Welcome to Classic Macintosh HFS Disk Image!".utf8)
-        let simpleTextData = Data("SimpleText data fork bytes".utf8)
-        let simpleTextRsrc = Data([0x00, 0x00, 0x01, 0x00, 0xCA, 0xFE, 0xBA, 0xBE, 0x01, 0x02, 0x03, 0x04])
-
-        writeBlock(10, readMeData)
-        writeBlock(11, simpleTextData)
-        writeBlock(12, simpleTextRsrc)
-
-        let fragBlocks = [20, 22, 24, 26, 28]
-        for (i, blk) in fragBlocks.enumerated() {
-            let start = i * blockSize
-            if start < fragmentedPayload.count {
-                let end = min(start + blockSize, fragmentedPayload.count)
-                writeBlock(blk, fragmentedPayload.subdata(in: start..<end))
-            }
-        }
-
-        // Build Extents Overflow B-Tree record for CNID 19 (Fragmented.bin), data fork (0x00), startFABN = 3
-        var overflowRec = Data()
-        overflowRec.append(7) // xkrKeyLen
-        overflowRec.append(0x00) // data fork
-        overflowRec.appendUInt32BE(19) // fileID
-        overflowRec.appendUInt16BE(3) // starting FABN after first 3 1-block extents
-        overflowRec.appendUInt16BE(26); overflowRec.appendUInt16BE(1)
-        overflowRec.appendUInt16BE(28); overflowRec.appendUInt16BE(1)
-        overflowRec.appendUInt16BE(0); overflowRec.appendUInt16BE(0)
-
-        writeBlock(0, makeHeaderNode(firstLeaf: 1, lastLeaf: 1, totalNodes: 2, numRecs: 1))
-        writeBlock(1, makeLeafNode(fLink: 0, bLink: 0, records: [overflowRec]))
-
-        // Build Catalog B-Tree across TWO leaf nodes (node 1 -> fLink -> node 2)
-        let recAppsDir = makeDirRecord(parentID: 2, dirID: 16, name: "Applications", valence: 1, loc: (24, 18))
-        let recReadMe = makeFileRecord(
-            parentID: 2, fileID: 17, name: "Read Me",
-            type: "TEXT", creator: "ttxt", flags: [.hasBeenInited],
-            dataLen: readMeData.count, rsrcLen: 0,
-            dataExtents: [(10, 1)], rsrcExtents: []
+        var disk = HFSImageBuilder(volumeName: volumeName)
+        let applications = disk.addFolder("Applications", location: (h: 24, v: 18))
+        disk.addFile(
+            "Read Me", type: "TEXT", creator: "ttxt", flags: [.hasBeenInited],
+            dataFork: Data("Welcome to Classic Macintosh HFS Disk Image!".utf8)
         )
-        let recSimpleText = makeFileRecord(
-            parentID: 16, fileID: 18, name: "SimpleText",
-            type: "APPL", creator: "ttxt", flags: [.hasBundle, .hasCustomIcon],
-            locked: true,
-            dataLen: simpleTextData.count, rsrcLen: simpleTextRsrc.count,
-            dataExtents: [(11, 1)], rsrcExtents: [(12, 1)]
+        disk.addFile(
+            "SimpleText", in: applications, type: "APPL", creator: "ttxt",
+            flags: [.hasBundle, .hasCustomIcon], isLocked: true,
+            dataFork: Data("SimpleText data fork bytes".utf8),
+            resourceFork: Data([0x00, 0x00, 0x01, 0x00, 0xCA, 0xFE, 0xBA, 0xBE, 0x01, 0x02, 0x03, 0x04])
         )
-        let recFragmented = makeFileRecord(
-            parentID: 2, fileID: 19, name: "Fragmented.bin",
-            type: "BINA", creator: "MACS", flags: [],
-            dataLen: fragmentedPayload.count, rsrcLen: 0,
-            dataExtents: [(20, 1), (22, 1), (24, 1)], rsrcExtents: []
+        disk.addFile(
+            "Fragmented.bin", type: "BINA", creator: "MACS",
+            dataFork: fragmentedPayload, isFragmented: true
         )
-
-        writeBlock(2, makeHeaderNode(firstLeaf: 1, lastLeaf: 2, totalNodes: 3, numRecs: 4))
-        writeBlock(3, makeLeafNode(fLink: 2, bLink: 0, records: [recAppsDir, recReadMe]))
-        writeBlock(4, makeLeafNode(fLink: 0, bLink: 1, records: [recSimpleText, recFragmented]))
-
-        // Write Master Directory Block (MDB) at offset 1024
-        let mdb = 1024
-        writeBE16(mdb + 0, 0x4244) // "BD"
-        let ts = ClassicMacDate.macTimestamp(from: Date(timeIntervalSince1970: 946_684_800))
-        writeBE32(mdb + 2, ts)
-        writeBE32(mdb + 6, ts)
-        writeBE16(mdb + 12, 2) // root files
-        writeBE16(mdb + 18, UInt16(totalAllocBlocks))
-        writeBE32(mdb + 20, UInt32(blockSize))
-        writeBE16(mdb + 28, UInt16(firstAllocSector))
-        writeBE32(mdb + 30, 20) // drNxtCNID
-        writeBE16(mdb + 34, 48) // free blocks
-        let vnBytes = Array(MacRomanCodec.encodeWithReplacement(volumeName).prefix(27))
-        img[mdb + 36] = UInt8(vnBytes.count)
-        for (i, b) in vnBytes.enumerated() { img[mdb + 37 + i] = b }
-
-        // Extents Overflow file (blocks 0..1 = 1024 bytes)
-        writeBE32(mdb + 130, 1024)
-        writeBE16(mdb + 134, 0); writeBE16(mdb + 136, 2)
-
-        // Catalog file (blocks 2..4 = 1536 bytes)
-        writeBE32(mdb + 146, 1536)
-        writeBE16(mdb + 150, 2); writeBE16(mdb + 152, 3)
-
-        return img
-    }
-
-    /// Wrap a raw HFS volume in a Disk Copy 4.2 84-byte header with valid checksum.
-    private static func wrapInDiskCopy42(_ hfsData: Data, name: String = "System Disk") -> Data {
-        var hdr = Data(count: 84)
-        let nb = Array(MacRomanCodec.encodeWithReplacement(name).prefix(63))
-        hdr[0] = UInt8(nb.count)
-        for (i, b) in nb.enumerated() { hdr[1 + i] = b }
-
-        let sizeB = UInt32(hfsData.count).bigEndianBytes
-        let csumB = ClassicMacCRC.diskCopy42Checksum(hfsData).bigEndianBytes
-        for i in 0..<4 {
-            hdr[64 + i] = sizeB[i]
-            hdr[72 + i] = csumB[i]
-        }
-        hdr[80] = 0x03 // 1440K floppy
-        hdr[81] = 0x22
-        hdr[82] = 0x01 // DC42 private magic 0x0100
-        hdr[83] = 0x00
-        return hdr + hfsData
+        return disk.build()
     }
 
     /// Wrap a raw HFS volume inside an Apple Partition Map (.img / .smi) container.
@@ -343,7 +92,8 @@ struct HFSDiskImageTests {
         #expect(volume.volumeName == "Macintosh HD")
         #expect(volume.allocationBlockSize == 512)
         #expect(volume.totalBytes == 64 * 512)
-        #expect(volume.freeBytes == 48 * 512)
+        // In use: 5 blocks of B-trees (extents 2, catalog 3) and 8 of forks (1 + 1 + 1 + 5).
+        #expect(volume.freeBytes == (64 - 13) * 512)
 
         let rootItems = volume.contents(ofDirectoryID: HFSVolume.rootDirectoryID)
         #expect(rootItems.count == 3)
@@ -379,7 +129,7 @@ struct HFSDiskImageTests {
         let rawHFS = Self.buildSyntheticHFSVolume(volumeName: "Utilities 2", fragmentedPayload: payload)
 
         // Disk Copy 4.2 wrapper
-        let dc42 = Self.wrapInDiskCopy42(rawHFS, name: "Utilities 2")
+        let dc42 = wrapInDiskCopy42(rawHFS, name: "Utilities 2")
         let dcVol = try HFSVolume.parse(dc42)
         #expect(dcVol.containerFormat == .diskCopy42)
         #expect(dcVol.diskCopyChecksumValid == true)
@@ -426,7 +176,7 @@ struct HFSDiskImageTests {
     @Test("Disk Copy 4.2 rejects corrupted payload when stored checksum is non-zero")
     func diskCopy42CorruptedChecksumRejected() {
         let rawHFS = Self.buildSyntheticHFSVolume(volumeName: "ChecksumTest", fragmentedPayload: Data(repeating: 0x33, count: 600))
-        var dc42 = Self.wrapInDiskCopy42(rawHFS, name: "ChecksumTest")
+        var dc42 = wrapInDiskCopy42(rawHFS, name: "ChecksumTest")
         // Corrupt a payload byte inside an unused allocation block without updating the DC42 checksum
         dc42[84 + 4096] ^= 0xFF
         #expect(throws: ClassicMacArchiveError.self) {
@@ -437,7 +187,7 @@ struct HFSDiskImageTests {
     @Test("Disk Copy 4.2 tag checksum skips first 12 tag bytes per CODE 1 FUN_00000566/08ea")
     func diskCopy42TagChecksumSkipsFirst12Bytes() throws {
         let rawHFS = Self.buildSyntheticHFSVolume(volumeName: "TagCheck", fragmentedPayload: Data(repeating: 0x44, count: 600))
-        var dc42 = Self.wrapInDiskCopy42(rawHFS, name: "TagCheck")
+        var dc42 = wrapInDiskCopy42(rawHFS, name: "TagCheck")
 
         // Build 36 bytes of tag data (3 sectors x 12 bytes/sector).
         // Sector 0's 12 bytes are deliberately non-zero; DC42 tagChecksum only covers bytes 12..<36!

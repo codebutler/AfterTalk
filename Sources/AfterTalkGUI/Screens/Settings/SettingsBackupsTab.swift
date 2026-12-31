@@ -286,7 +286,7 @@ extension SettingsScreen {
                     SetNextItemWidth(fldW)
                     InputTextWithHint(
                         "##bk_modal_pass",
-                        hint: "Stored in Keychain",
+                        hint: appState.mountLabels.storedPasswordHint(),
                         text: backups.$draftPassword,
                         flags: ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue)
                     )

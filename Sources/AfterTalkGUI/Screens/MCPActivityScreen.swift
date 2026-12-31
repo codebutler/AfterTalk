@@ -52,7 +52,7 @@ struct MCPActivityScreen: Screen {
                     headerControl = .running { [self] in mcp.stop() }
                 } else {
                     headerTitle = "MCP Server is off."
-                    headerSubtitle = "Start the MCP server here or in Settings → MCP."
+                    headerSubtitle = "Start the MCP server here or in Settings > MCP."
                     headerControl = .stopped(canStart: true) { [self] in
                         mcp.start(appState: appState)
                     }

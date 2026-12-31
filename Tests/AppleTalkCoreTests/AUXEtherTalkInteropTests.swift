@@ -16,42 +16,11 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleTalkCore
 
 @Suite("A/UX 3.1.1 EtherTalk Phase 2, NBP & AEP Interop Tests", .timeLimit(.minutes(1)))
 struct AUXEtherTalkInteropTests {
-
-    /// In-memory IEEE 802.3 Ethernet hub connecting two or more EtherTalk Phase 2 nodes.
-    private final class EtherTalkSwitch: @unchecked Sendable {
-        private let lock = NSLock()
-        private var ports: [(mac: [UInt8], device: QueuedFrameDevice)] = []
-        private var captured: [Data] = []
-
-        func attach(mac: [UInt8]) -> QueuedFrameDevice {
-            let device = QueuedFrameDevice { [weak self] frame in
-                self?.forward(frame, from: mac)
-            }
-            lock.withLock { ports.append((mac, device)) }
-            return device
-        }
-
-        var capturedFrames: [Data] {
-            lock.withLock { captured }
-        }
-
-        private func forward(_ frame: Data, from source: [UInt8]) {
-            guard frame.count >= 14 else { return }
-            let dst = Array(frame.prefix(6))
-            let isMulticast = (dst[0] & 0x01) != 0
-            let targets = lock.withLock {
-                captured.append(frame)
-                return ports.filter { $0.mac != source && (isMulticast || $0.mac == dst) }
-            }
-            for target in targets {
-                target.device.deliver(frame)
-            }
-        }
-    }
 
     // MARK: - EtherTalk Phase 2 Framing & AARP
 
@@ -131,7 +100,7 @@ struct AUXEtherTalkInteropTests {
 
     @Test("NBP lookup discovers A/UX 3.1.1 entity types, wildcards (=, ≈), null zone, and Table D-2 folding")
     func nbpAUXEntitiesAndWildcards() async throws {
-        let sw = EtherTalkSwitch()
+        let sw = VirtualEthernet()
         let auxMac: [UInt8] = [0x08, 0x00, 0x07, 0x31, 0x01, 0x01]
         let aftMac: [UInt8] = [0x02, 0xAF, 0x7A, 0x31, 0x01, 0x02]
 
@@ -223,7 +192,7 @@ struct AUXEtherTalkInteropTests {
 
     @Test("AEP Echo Request (0x01) to A/UX node socket 4 receives verbatim Echo Reply (0x02)")
     func aepEchoBetweenEtherTalkPhase2Nodes() async throws {
-        let sw = EtherTalkSwitch()
+        let sw = VirtualEthernet()
         let auxMac: [UInt8] = [0x08, 0x00, 0x07, 0x31, 0x02, 0x01]
         let aftMac: [UInt8] = [0x02, 0xAF, 0x7A, 0x31, 0x02, 0x02]
 

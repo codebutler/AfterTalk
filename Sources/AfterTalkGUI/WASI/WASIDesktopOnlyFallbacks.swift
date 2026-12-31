@@ -244,7 +244,7 @@ struct MCPActivityScreen: Screen {
                 let roPrefix = mcp.readOnly ? "Read-Only, " : ""
 
                 if !mcp.isListening {
-                    headerSubtitle = "Start WebMCP here or in Settings → MCP to accept browser AI agent tool calls."
+                    headerSubtitle = "Start WebMCP here or in Settings > MCP to accept browser AI agent tool calls."
                     headerControl = .stopped(canStart: true) { [self] in
                         mcp.start(appState: appState)
                     }
@@ -531,7 +531,7 @@ final class FSKitMountService {
     /// Idle status line; empty where `extensionStatus` reports that this page cannot mount.
     private static var idleStatusMessage: String {
         WASIVirtualEnvironment.isVirtualLANMode
-            ? "Volumes mount into YoreFS (/Volumes/) and open in AfterTalk Finder."
+            ? "Mounted volumes appear on the desktop."
             : ""
     }
     @State var statusMessage: String = FSKitMountService.idleStatusMessage
@@ -619,7 +619,7 @@ final class FSKitMountService {
         guard let data = try? JSONEncoder().encode(payload) else {
             isMounting = false
             activeReqID = nil
-            errorMessage = "Failed to encode YoreFS mount request."
+            errorMessage = "The volume could not be mounted."
             return
         }
         WASIAssetRegistry.requestYoreFSMount(reqID: reqID, payloadData: data)
@@ -720,7 +720,7 @@ final class FSKitMountService {
         if !isMounting {
             statusMessage = mountedVolumes.isEmpty
                 ? Self.idleStatusMessage
-                : "\(mountedVolumes.count) volume\(mountedVolumes.count == 1 ? "" : "s") mounted in YoreFS."
+                : "\(mountedVolumes.count) volume\(mountedVolumes.count == 1 ? "" : "s") mounted on the desktop."
         }
     }
 
@@ -731,9 +731,9 @@ final class FSKitMountService {
         }
         if succeeded {
             errorMessage = ""
-            statusMessage = message.isEmpty ? "Volume mounted in YoreFS." : message
+            statusMessage = message.isEmpty ? "Volume mounted on the desktop." : message
         } else {
-            errorMessage = message.isEmpty ? "Failed to mount volume in YoreFS." : message
+            errorMessage = message.isEmpty ? "The volume could not be mounted on the desktop." : message
             statusMessage = ""
         }
     }

@@ -14,6 +14,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 import Utilities
@@ -22,38 +23,6 @@ import Utilities
 struct AFP11ServerTests {
 
     // MARK: - Test Helpers
-
-    private actor StubSession: AFPServerSession {
-        nonisolated let sessionID: UInt8 = 1
-        nonisolated let clientDescription = "afp11-test"
-        nonisolated let transportKind = AFPTransportKind.etherTalk
-        private var queue: [AFPIncomingCommand] = []
-        private(set) var responses: [AFPServerResponse] = []
-
-        func enqueue(_ payload: Data, writeData: Data? = nil) {
-            queue.append(AFPIncomingCommand(commandCode: payload[0], payload: payload, writeData: writeData))
-        }
-
-        func receiveCommand() async throws -> AFPIncomingCommand {
-            guard !queue.isEmpty else { throw CancellationError() }
-            return queue.removeFirst()
-        }
-
-        func sendResponse(_ response: AFPServerResponse) async throws {
-            responses.append(response)
-        }
-
-        func requestWriteData(bufferSize: Int) async throws -> Data { Data() }
-        func sendAttention(_ flags: UInt16) async throws {}
-        func close() async {}
-    }
-
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-afp11-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     private func send(
         _ payload: Data,
@@ -302,7 +271,7 @@ struct AFP11ServerTests {
 
         // 1. Guest login with exact "AFPVersion 1.1"
         do {
-            let session = StubSession()
+            let session = StubSession(supportsAFP3: false)
             let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: AFPServerSharedState())
             let resp = await send(buildLogin(version: "AFPVersion 1.1", uam: "No User Authent"), to: handler, session: session)
             #expect(resp.errorCode == 0)
@@ -312,7 +281,7 @@ struct AFP11ServerTests {
 
         // 2. Case-insensitive version ("afpversion 1.1") + System 6 lowercase UAM ("Cleartxt passwrd")
         do {
-            let session = StubSession()
+            let session = StubSession(supportsAFP3: false)
             let handler = AFPSessionHandler(session: session, id: 2, config: config, volumes: [volume], shared: AFPServerSharedState())
             let resp = await send(
                 buildLogin(version: "afpversion 1.1", uam: "Cleartxt passwrd", user: "sys6user", password: "macplus"),
@@ -325,7 +294,7 @@ struct AFP11ServerTests {
 
         // 3. Randnum exchange (unshifted DES, lowercase "Randnum exchange" as sent by System 6 AppleShare)
         do {
-            let session = StubSession()
+            let session = StubSession(supportsAFP3: false)
             let handler = AFPSessionHandler(session: session, id: 3, config: config, volumes: [volume], shared: AFPServerSharedState())
             let step1 = await send(
                 buildLogin(version: "AFPVersion 1.1", uam: "Randnum exchange", user: "Sys6User"),
@@ -348,7 +317,7 @@ struct AFP11ServerTests {
 
         // 4. AFP 2.1/2.2-only UAMs ("2-Way Randnum exchange", "DHCAST128") MUST fail with kFPBadUAM (-5002) on AFP 1.1
         do {
-            let session = StubSession()
+            let session = StubSession(supportsAFP3: false)
             let handler = AFPSessionHandler(session: session, id: 4, config: config, volumes: [volume], shared: AFPServerSharedState())
             let rTwoWay = await send(
                 buildLogin(version: "AFPVersion 1.1", uam: "2-Way Randnum exchange", user: "Sys6User"),
@@ -392,7 +361,7 @@ struct AFP11ServerTests {
             userStore: store
         )
 
-        let session = StubSession()
+        let session = StubSession(supportsAFP3: false)
         let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: AFPServerSharedState())
         let login = await send(
             buildLogin(version: "AFPVersion 1.1", uam: "Cleartxt Passwrd", user: "alice", password: "secret"),
@@ -423,7 +392,7 @@ struct AFP11ServerTests {
         }
 
         // Verify AFP 2.0 STILL allows FPGetUserInfo (0x25) and rejects FPGetSrvrMsg (0x26)
-        let session20 = StubSession()
+        let session20 = StubSession(supportsAFP3: false)
         let handler20 = AFPSessionHandler(session: session20, id: 2, config: config, volumes: [volume], shared: AFPServerSharedState())
         #expect(await send(buildLogin(version: "AFPVersion 2.0", uam: "Cleartxt Passwrd", user: "alice", password: "secret"), to: handler20, session: session20).errorCode == 0)
         #expect(await send(Data([0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]), to: handler20, session: session20).errorCode == 0)
@@ -448,7 +417,7 @@ struct AFP11ServerTests {
         config.volumeAccess[1] = AFPVolumeAccess(guestReadOnly: false, password: Array("volpass".utf8))
 
         // AFP 1.1 session: password-protected RW volume MUST return attributes == 0x0000 (NO bit 1 HasVolumePassword!)
-        let s11 = StubSession()
+        let s11 = StubSession(supportsAFP3: false)
         let h11 = AFPSessionHandler(session: s11, id: 1, config: config, volumes: [rwVol, roVol], shared: AFPServerSharedState(volumes: [rwVol, roVol], volumeAccess: config.volumeAccess))
         #expect(await send(buildLogin(version: "AFPVersion 1.1", uam: "No User Authent"), to: h11, session: s11).errorCode == 0)
 
@@ -488,7 +457,7 @@ struct AFP11ServerTests {
         #expect(await send(buildSetParms(cmd: 0x23, volID: 2, dirID: 2, bitmap: 0x0004, path: "Locked.txt", params: be32(0)), to: h11, session: s11).errorCode == denied)
 
         // Contrast: AFP 2.1 session sees HasVolumePassword (0x0002) and kFPVolLocked (-5031)
-        let s21 = StubSession()
+        let s21 = StubSession(supportsAFP3: false)
         let h21 = AFPSessionHandler(session: s21, id: 2, config: config, volumes: [rwVol, roVol], shared: AFPServerSharedState(volumes: [rwVol, roVol], volumeAccess: config.volumeAccess))
         #expect(await send(buildLogin(version: "AFPVersion 2.1", uam: "No User Authent"), to: h21, session: s21).errorCode == 0)
         let openRW21 = await send(buildOpenVol(bitmap: 0x0021, name: "PassVol", password: "volpass"), to: h21, session: s21)
@@ -511,7 +480,7 @@ struct AFP11ServerTests {
         let config = AFPServerConfig(serverName: "AttrTest", enableAppleTalk: false, enableTCP: false, volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
         let shared = AFPServerSharedState(volumes: [volume], volumeAccess: config.volumeAccess)
 
-        let s11 = StubSession()
+        let s11 = StubSession(supportsAFP3: false)
         let h11 = AFPSessionHandler(session: s11, id: 1, config: config, shared: shared)
         #expect(await send(buildLogin(version: "AFPVersion 1.1", uam: "No User Authent"), to: h11, session: s11).errorCode == 0)
         #expect(await send(buildOpenVol(bitmap: 0x0021, name: "HD"), to: h11, session: s11).errorCode == 0)
@@ -551,7 +520,7 @@ struct AFP11ServerTests {
         #expect(attrs11Resp.payload.readUInt16(at: 6) == 0x0020)
 
         // AFP 2.0 client sees all three inhibit bits (0x01A0 = WriteInhibit | RenameInhibit | DeleteInhibit)!
-        let s20 = StubSession()
+        let s20 = StubSession(supportsAFP3: false)
         let h20 = AFPSessionHandler(session: s20, id: 2, config: config, shared: shared)
         #expect(await send(buildLogin(version: "AFPVersion 2.0", uam: "No User Authent"), to: h20, session: s20).errorCode == 0)
         #expect(await send(buildOpenVol(bitmap: 0x0021, name: "HD"), to: h20, session: s20).errorCode == 0)
@@ -622,7 +591,7 @@ struct AFP11ServerTests {
         try FileManager.default.createDirectory(at: rootDir.appendingPathComponent("SYSTEM"), withIntermediateDirectories: false)
 
         let volume = LocalFilesystemVolume(name: "GSOS", volumeID: 1, rootPath: rootDir)
-        let session = StubSession()
+        let session = StubSession(supportsAFP3: false)
         let handler = AFPSessionHandler(session: session, serverName: "AppleIIgs", volumes: [volume], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
 
         #expect(await send(buildLogin(version: "AFPVersion 2.0", uam: "No User Authent"), to: handler, session: session).errorCode == 0)
@@ -706,7 +675,7 @@ struct AFP11ServerTests {
         try Data("Line1\rLine2\rLine3".utf8).write(to: rootDir.appendingPathComponent("NOTES.TXT"))
 
         let volume = LocalFilesystemVolume(name: "WorkVol", volumeID: 1, rootPath: rootDir)
-        let s11 = StubSession()
+        let s11 = StubSession(supportsAFP3: false)
         let h11 = AFPSessionHandler(session: s11, serverName: "Sys6", volumes: [volume], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
 
         #expect(await send(buildLogin(version: "AFPVersion 1.1", uam: "No User Authent"), to: h11, session: s11).errorCode == 0)
@@ -753,7 +722,7 @@ struct AFP11ServerTests {
         #expect(await send(AFPCommandBuilder.closeFork(forkRefNum: rwRef), to: h11, session: s11).errorCode == 0)
 
         // Contrast: on AFP 2.0, write-only FPGetForkParms AND NewlineMask = $7F BOTH succeed!
-        let s20 = StubSession()
+        let s20 = StubSession(supportsAFP3: false)
         let h20 = AFPSessionHandler(session: s20, serverName: "Sys7", volumes: [volume], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
         #expect(await send(buildLogin(version: "AFPVersion 2.0", uam: "No User Authent"), to: h20, session: s20).errorCode == 0)
         #expect(await send(buildOpenVol(bitmap: 0x0021, name: "WorkVol"), to: h20, session: s20).errorCode == 0)
@@ -784,7 +753,7 @@ struct AFP11ServerTests {
         try Data("Finder 6.1.8".utf8).write(to: sysFolder.appendingPathComponent("Finder"))
 
         let volume = LocalFilesystemVolume(name: "BootShare", volumeID: 1, rootPath: rootDir)
-        let session = StubSession()
+        let session = StubSession(supportsAFP3: false)
         let handler = AFPSessionHandler(session: session, serverName: "WorkstationBoot", volumes: [volume], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
 
         // 1. Login AFP 1.1 + FPGetSrvrParms + FPOpenVol
@@ -945,7 +914,7 @@ struct AFP11ServerTests {
         let shared = AFPServerSharedState(users: [], volumes: [vol], volumeAccess: config.volumeAccess)
 
         // 1. AFP 2.0 session receives HasConfigInfo bit 0 (0x01) per Inside AppleTalk Ch. 13 pp. 13-98–13-99
-        let sess20 = StubSession()
+        let sess20 = StubSession(supportsAFP3: false)
         let handler20 = AFPSessionHandler(session: sess20, id: 1, config: config, volumes: [vol], shared: shared)
         _ = await send(buildLogin(version: "AFPVersion 2.0", uam: "No User Authent"), to: handler20, session: sess20)
         let resp20 = await send(Data([0x10, 0x00]), to: handler20, session: sess20) // FPGetSrvrParms (0x10)
@@ -956,7 +925,7 @@ struct AFP11ServerTests {
         #expect(resp20.payload[5] == 0x01) // HasConfigInfo set, HasPassword clear
 
         // 2. AFP 1.1 session masks bit 0 to 0 (HasConfigInfo was introduced in AFP 2.0)
-        let sess11 = StubSession()
+        let sess11 = StubSession(supportsAFP3: false)
         let handler11 = AFPSessionHandler(session: sess11, id: 2, config: config, volumes: [vol], shared: shared)
         _ = await send(buildLogin(version: "AFPVersion 1.1", uam: "No User Authent"), to: handler11, session: sess11)
         let resp11 = await send(Data([0x10, 0x00]), to: handler11, session: sess11)

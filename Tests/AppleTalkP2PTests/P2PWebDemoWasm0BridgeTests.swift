@@ -21,41 +21,13 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleTalkCore
 @testable import AppleTalkRouter
 @testable import AppleTalkP2P
 import AFPProtocol
 import AFPServer
 import AFPSession
-
-/// Minimal in-memory IEEE 802.1D L2 Ethernet switch mirroring `scripts/wasm/demo/l2-switch.mjs`
-/// so two virtual `wasm0` switches can run completely independently in Swift tests.
-private final class Wasm0VirtualSwitch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ports: [(mac: [UInt8], deliver: @Sendable (Data) -> Void)] = []
-
-    func attach(mac: [UInt8]) -> QueuedFrameDevice {
-        let device = QueuedFrameDevice(capacity: 512) { [weak self] frame in
-            self?.forward(frame, from: mac)
-        }
-        lock.withLock {
-            ports.append((mac: mac, deliver: { device.deliver($0) }))
-        }
-        return device
-    }
-
-    private func forward(_ frame: Data, from sourceMac: [UInt8]) {
-        guard frame.count >= 14 else { return }
-        let dst = Array(frame.prefix(6))
-        let isGroup = (dst[0] & 0x01) != 0
-        let targets = lock.withLock {
-            ports.filter { $0.mac != sourceMac && (isGroup || $0.mac == dst) }
-        }
-        for port in targets {
-            port.deliver(frame)
-        }
-    }
-}
 
 @Suite("P2P Web Demo wasm0 Bridge Tests", .timeLimit(.minutes(2)))
 struct P2PWebDemoWasm0BridgeTests {
@@ -64,8 +36,8 @@ struct P2PWebDemoWasm0BridgeTests {
     func twoCollidingWasm0SwitchesEndToEnd() async throws {
         // 1. Create two completely independent virtual EtherTalk switches (Browser A & Browser B),
         //    both seeding the exact same default cable range `100-105` with unique zone names!
-        let switchA = Wasm0VirtualSwitch()
-        let switchB = Wasm0VirtualSwitch()
+        let switchA = VirtualEthernet()
+        let switchB = VirtualEthernet()
 
         let routerAMAC: [UInt8] = [0x02, 0xAF, 0x7B, 0x00, 0x01, 0x01]
         let macAMAC: [UInt8] = [0x02, 0xAF, 0x7A, 0x00, 0x01, 0x10]
@@ -441,9 +413,9 @@ struct P2PWebDemoWasm0BridgeTests {
 
     @Test("Pairwise P2P isolation prevents wasm0-B and wasm0-C from transiting through wasm0-A and enforces packet policy")
     func pairwiseIsolationAcrossThreeWasm0Switches() async throws {
-        let switchA = Wasm0VirtualSwitch()
-        let switchB = Wasm0VirtualSwitch()
-        let switchC = Wasm0VirtualSwitch()
+        let switchA = VirtualEthernet()
+        let switchB = VirtualEthernet()
+        let switchC = VirtualEthernet()
 
         let routerAMAC: [UInt8] = [0x02, 0xAF, 0x7B, 0x10, 0x01, 0x01]
         let routerBMAC: [UInt8] = [0x02, 0xAF, 0x7B, 0x10, 0x02, 0x01]

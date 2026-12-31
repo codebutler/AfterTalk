@@ -21,6 +21,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 @testable import AppleTalkCore
@@ -30,38 +31,6 @@ import Utilities
 struct AUXAFPInteropTests {
 
     // MARK: - Helpers
-
-    private actor StubSession: AFPServerSession {
-        nonisolated let sessionID: UInt8 = 1
-        nonisolated let clientDescription = "aux-3.1.1-test"
-        nonisolated let supportsAFP3: Bool = false
-        private var queue: [AFPIncomingCommand] = []
-        private(set) var responses: [AFPServerResponse] = []
-
-        func enqueue(_ payload: Data, writeData: Data? = nil) {
-            queue.append(AFPIncomingCommand(commandCode: payload[0], payload: payload, writeData: writeData))
-        }
-
-        func receiveCommand() async throws -> AFPIncomingCommand {
-            guard !queue.isEmpty else { throw CancellationError() }
-            return queue.removeFirst()
-        }
-
-        func sendResponse(_ response: AFPServerResponse) async throws {
-            responses.append(response)
-        }
-
-        func requestWriteData(bufferSize: Int) async throws -> Data { Data() }
-        func sendAttention(_ flags: UInt16) async throws {}
-        func close() async {}
-    }
-
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-aux-afp-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     private func send(
         _ payload: Data,
@@ -178,7 +147,7 @@ struct AUXAFPInteropTests {
         )
 
         // --- AFP 2.0 Randnum Exchange login ---
-        let s20 = StubSession()
+        let s20 = StubSession(supportsAFP3: false)
         let h20 = AFPSessionHandler(session: s20, id: 1, config: config, volumes: [volume], shared: AFPServerSharedState(users: config.users, volumes: [volume], volumeAccess: config.volumeAccess))
 
         let stage1 = await send(buildLogin(version: "AFPVersion 2.0", uam: "Randnum Exchange", user: "AUXUSER"), to: h20, session: s20)
@@ -212,7 +181,7 @@ struct AUXAFPInteropTests {
         #expect(clamped.total == UInt32(Int32.max))
 
         // --- AFP 2.1 Cleartext login ---
-        let s21 = StubSession()
+        let s21 = StubSession(supportsAFP3: false)
         let h21 = AFPSessionHandler(session: s21, id: 2, config: config, volumes: [volume], shared: AFPServerSharedState(users: config.users, volumes: [volume], volumeAccess: config.volumeAccess))
         #expect(await send(buildLogin(version: "AFPVersion 2.1", uam: "Cleartxt Passwrd", user: "auxuser", password: "unixpw"), to: h21, session: s21).errorCode == 0)
 
@@ -235,7 +204,7 @@ struct AUXAFPInteropTests {
 
         let volume = LocalFilesystemVolume(name: "AUXEnum", volumeID: 1, rootPath: rootDir)
         let config = AFPServerConfig(serverName: "AUX", enableAppleTalk: true, enableTCP: false, allowGuest: true, volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
-        let session = StubSession()
+        let session = StubSession(supportsAFP3: false)
         let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: AFPServerSharedState(users: [], volumes: [volume], volumeAccess: config.volumeAccess))
 
         #expect(await send(buildLogin(version: "AFPVersion 2.1", uam: "No User Authent"), to: handler, session: session).errorCode == 0)
@@ -272,7 +241,7 @@ struct AUXAFPInteropTests {
 
         let volume = LocalFilesystemVolume(name: "AUXCreate", volumeID: 1, rootPath: rootDir)
         let config = AFPServerConfig(serverName: "AUX", enableAppleTalk: true, enableTCP: false, allowGuest: true, volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
-        let session = StubSession()
+        let session = StubSession(supportsAFP3: false)
         let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: AFPServerSharedState(users: [], volumes: [volume], volumeAccess: config.volumeAccess))
 
         #expect(await send(buildLogin(version: "AFPVersion 2.1", uam: "No User Authent"), to: handler, session: session).errorCode == 0)

@@ -9,6 +9,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 import AppleTalkCore
@@ -20,294 +21,41 @@ struct DiskImageVolumeTests {
 
     // MARK: - Synthetic Classic HFS & Container Builders
 
-    /// Synthesizes a valid Classic Mac HFS volume containing:
-    /// - MDB creation date (1999-10-05), modification date (2000-01-01), backup date (2000-06-15),
-    ///   and blessed System Folder CNID (`16`) in `drFndrInfo[0]`.
-    /// - Root directory record (`CNID 2`, parent `1`).
-    /// - `"System Folder"` (`CNID 16`, blessed) containing `"Finder"` (`CNID 19`, `FNDR`/`MACS`,
-    ///   dual forks).
-    /// - `"Applications"` (`CNID 17`) containing `"SimpleText"` (`CNID 20`, `APPL`/`ttxt`, locked,
-    ///   `.hasBundle` + `.hasCustomIcon`, data + resource forks, explicit creation/mod/backup dates).
-    /// - `"Read Me"` (`CNID 18`, `TEXT`/`ttxt`, single extent data fork).
-    /// - `"Fragmented.bin"` (`CNID 21`, `BINA`/`MACS`, 5 non-contiguous blocks exercising
-    ///   Extents Overflow B-Tree range reads).
+    /// A startup CD with a System Folder, a folder that holds a locked application, a text file, and
+    /// a file in five pieces, which is more than its catalog record can list.
     static func buildSyntheticHFSVolume(
         volumeName: String = "Mac OS 9.2.2",
         fragmentedPayload: Data = Data((0..<2300).map { UInt8(($0 * 37 + 13) & 0xFF) })
     ) -> Data {
-        let blockSize = 512
-        let firstAllocSector = 4
-        let totalAllocBlocks = 64
-        var img = Data(count: (firstAllocSector + totalAllocBlocks) * blockSize)
+        var disk = HFSImageBuilder(volumeName: volumeName)
+        disk.createdDate = Date(timeIntervalSince1970: 939_081_600)  // 1999-10-05
+        disk.modifiedDate = Date(timeIntervalSince1970: 946_684_800) // 2000-01-01
+        disk.backupDate = Date(timeIntervalSince1970: 961_027_200)   // 2000-06-15
 
-        let createdDate = Date(timeIntervalSince1970: 939_081_600)  // 1999-10-05 00:00:00 UTC
-        let modifiedDate = Date(timeIntervalSince1970: 946_684_800) // 2000-01-01 00:00:00 UTC (AFP epoch 0)
-        let backupDate = Date(timeIntervalSince1970: 961_027_200)   // 2000-06-15 00:00:00 UTC
-
-        func writeBE16(_ off: Int, _ v: UInt16) {
-            img[off] = UInt8(v >> 8)
-            img[off + 1] = UInt8(v & 0xFF)
-        }
-        func writeBE32(_ off: Int, _ v: UInt32) {
-            img[off] = UInt8((v >> 24) & 0xFF)
-            img[off + 1] = UInt8((v >> 16) & 0xFF)
-            img[off + 2] = UInt8((v >> 8) & 0xFF)
-            img[off + 3] = UInt8(v & 0xFF)
-        }
-        func writeBlock(_ allocBlock: Int, _ data: Data) {
-            let start = (firstAllocSector + allocBlock) * blockSize
-            let len = min(data.count, blockSize)
-            img.replaceSubrange(start..<(start + len), with: data.prefix(len))
-        }
-
-        func makeHeaderNode(firstLeaf: UInt32, lastLeaf: UInt32, totalNodes: UInt32, numRecs: UInt32) -> Data {
-            var node = Data(count: 512)
-            node[8] = 0x01
-            node[11] = 3
-            func put16(_ o: Int, _ v: UInt16) { node[o] = UInt8(v >> 8); node[o + 1] = UInt8(v & 0xFF) }
-            func put32(_ o: Int, _ v: UInt32) {
-                node[o] = UInt8((v >> 24) & 0xFF); node[o + 1] = UInt8((v >> 16) & 0xFF)
-                node[o + 2] = UInt8((v >> 8) & 0xFF); node[o + 3] = UInt8(v & 0xFF)
-            }
-            put16(14 + 0, 1)
-            put32(14 + 2, firstLeaf)
-            put32(14 + 6, numRecs)
-            put32(14 + 10, firstLeaf)
-            put32(14 + 14, lastLeaf)
-            put16(14 + 18, 512)
-            put16(14 + 20, 37)
-            put32(14 + 22, totalNodes)
-            put16(510, 14)
-            put16(508, 120)
-            put16(506, 248)
-            put16(504, 504)
-            return node
-        }
-
-        func makeLeafNode(fLink: UInt32, bLink: UInt32, records: [Data]) -> Data {
-            var node = Data(count: 512)
-            func put16(_ o: Int, _ v: UInt16) { node[o] = UInt8(v >> 8); node[o + 1] = UInt8(v & 0xFF) }
-            func put32(_ o: Int, _ v: UInt32) {
-                node[o] = UInt8((v >> 24) & 0xFF); node[o + 1] = UInt8((v >> 16) & 0xFF)
-                node[o + 2] = UInt8((v >> 8) & 0xFF); node[o + 3] = UInt8(v & 0xFF)
-            }
-            put32(0, fLink)
-            put32(4, bLink)
-            node[8] = 0xFF
-            node[9] = 1
-            put16(10, UInt16(records.count))
-            var cursor = 14
-            for (i, rec) in records.enumerated() {
-                put16(512 - 2 * (i + 1), UInt16(cursor))
-                node.replaceSubrange(cursor..<(cursor + rec.count), with: rec)
-                cursor += rec.count
-            }
-            put16(512 - 2 * (records.count + 1), UInt16(cursor))
-            return node
-        }
-
-        func makeCatalogKey(parentID: UInt32, name: String) -> Data {
-            let nb = Array(MacRomanCodec.encodeWithReplacement(name).prefix(31))
-            var key = Data()
-            key.append(UInt8(6 + nb.count))
-            key.append(0)
-            key.appendUInt32BE(parentID)
-            key.append(UInt8(nb.count))
-            key.append(contentsOf: nb)
-            if key.count % 2 != 0 { key.append(0) }
-            return key
-        }
-
-        func makeDirRecord(
-            parentID: UInt32,
-            dirID: UInt32,
-            name: String,
-            valence: UInt16,
-            loc: (h: Int16, v: Int16),
-            cr: Date = createdDate,
-            md: Date = modifiedDate,
-            bk: Date? = backupDate
-        ) -> Data {
-            var rec = makeCatalogKey(parentID: parentID, name: name)
-            var body = Data(count: 70)
-            body[0] = 1
-            body[4] = UInt8(valence >> 8); body[5] = UInt8(valence & 0xFF)
-            func put32(_ o: Int, _ v: UInt32) {
-                body[o] = UInt8((v >> 24) & 0xFF)
-                body[o + 1] = UInt8((v >> 16) & 0xFF)
-                body[o + 2] = UInt8((v >> 8) & 0xFF)
-                body[o + 3] = UInt8(v & 0xFF)
-            }
-            put32(6, dirID)
-            put32(10, ClassicMacDate.macTimestamp(from: cr))
-            put32(14, ClassicMacDate.macTimestamp(from: md))
-            put32(18, ClassicMacDate.macTimestamp(from: bk))
-            var fi = FinderInfo(isDirectory: true)
-            fi.location = (v: loc.v, h: loc.h)
-            let fiData = fi.data
-            body.replaceSubrange(22..<38, with: fiData.prefix(16))
-            body.replaceSubrange(38..<54, with: fiData.suffix(16))
-            rec.append(body)
-            return rec
-        }
-
-        func makeFileRecord(
-            parentID: UInt32,
-            fileID: UInt32,
-            name: String,
-            type: String,
-            creator: String,
-            flags: FinderFlags,
-            locked: Bool = false,
-            cr: Date = createdDate,
-            md: Date = modifiedDate,
-            bk: Date? = nil,
-            dataLen: Int,
-            rsrcLen: Int,
-            dataExtents: [(UInt16, UInt16)],
-            rsrcExtents: [(UInt16, UInt16)]
-        ) -> Data {
-            var rec = makeCatalogKey(parentID: parentID, name: name)
-            var body = Data(count: 102)
-            body[0] = 2
-            body[2] = locked ? 0x01 : 0x00
-
-            var fi = FinderInfo(isDirectory: false)
-            fi.fileType = Utilities.FourCharCode(type)
-            fi.creator = Utilities.FourCharCode(creator)
-            fi.finderFlags = flags
-            let fiData = fi.data
-            body.replaceSubrange(4..<20, with: fiData.prefix(16))
-            body.replaceSubrange(56..<72, with: fiData.suffix(16))
-
-            func put32(_ o: Int, _ v: UInt32) {
-                body[o] = UInt8((v >> 24) & 0xFF)
-                body[o + 1] = UInt8((v >> 16) & 0xFF)
-                body[o + 2] = UInt8((v >> 8) & 0xFF)
-                body[o + 3] = UInt8(v & 0xFF)
-            }
-            put32(20, fileID)
-            put32(26, UInt32(dataLen))
-            put32(30, UInt32(((dataLen + 511) / 512) * 512))
-            put32(36, UInt32(rsrcLen))
-            put32(40, UInt32(((rsrcLen + 511) / 512) * 512))
-            put32(44, ClassicMacDate.macTimestamp(from: cr))
-            put32(48, ClassicMacDate.macTimestamp(from: md))
-            put32(52, ClassicMacDate.macTimestamp(from: bk))
-
-            for (i, ext) in dataExtents.prefix(3).enumerated() {
-                body[74 + i * 4] = UInt8(ext.0 >> 8); body[75 + i * 4] = UInt8(ext.0 & 0xFF)
-                body[76 + i * 4] = UInt8(ext.1 >> 8); body[77 + i * 4] = UInt8(ext.1 & 0xFF)
-            }
-            for (i, ext) in rsrcExtents.prefix(3).enumerated() {
-                body[86 + i * 4] = UInt8(ext.0 >> 8); body[87 + i * 4] = UInt8(ext.0 & 0xFF)
-                body[88 + i * 4] = UInt8(ext.1 >> 8); body[89 + i * 4] = UInt8(ext.1 & 0xFF)
-            }
-            rec.append(body)
-            return rec
-        }
-
-        // Fork payloads
-        let readMeData = Data("Welcome to Classic Mac OS 9.2.2 Install CD!".utf8)
-        let finderData = Data("Finder PPC Binary Payload".utf8)
-        let finderRsrc = Data([0x00, 0x00, 0x01, 0x00, 0x46, 0x4E, 0x44, 0x52, 0xDE, 0xAD, 0xBE, 0xEF])
-        let simpleTextData = Data("SimpleText data fork bytes".utf8)
-        let simpleTextRsrc = Data([0x00, 0x00, 0x01, 0x00, 0xCA, 0xFE, 0xBA, 0xBE, 0x01, 0x02, 0x03, 0x04])
-
-        // Blocks 0..1: Extents Overflow B-Tree
-        // Blocks 2..5: Catalog B-Tree (header + 3 leaves)
-        // Blocks 10..14: single-extent file forks
-        // Blocks 20, 22, 24, 26, 28: Fragmented.bin (5 non-contiguous blocks)
-        writeBlock(10, readMeData)
-        writeBlock(11, finderData)
-        writeBlock(12, finderRsrc)
-        writeBlock(13, simpleTextData)
-        writeBlock(14, simpleTextRsrc)
-
-        let fragBlocks = [20, 22, 24, 26, 28]
-        for (i, blk) in fragBlocks.enumerated() {
-            let start = i * blockSize
-            if start < fragmentedPayload.count {
-                let end = min(start + blockSize, fragmentedPayload.count)
-                writeBlock(blk, fragmentedPayload.subdata(in: start..<end))
-            }
-        }
-
-        // Extents Overflow record for CNID 21 (Fragmented.bin) starting at FABN 3
-        var overflowRec = Data()
-        overflowRec.append(7)
-        overflowRec.append(0x00)
-        overflowRec.appendUInt32BE(21)
-        overflowRec.appendUInt16BE(3)
-        overflowRec.appendUInt16BE(26); overflowRec.appendUInt16BE(1)
-        overflowRec.appendUInt16BE(28); overflowRec.appendUInt16BE(1)
-        overflowRec.appendUInt16BE(0); overflowRec.appendUInt16BE(0)
-
-        writeBlock(0, makeHeaderNode(firstLeaf: 1, lastLeaf: 1, totalNodes: 2, numRecs: 1))
-        writeBlock(1, makeLeafNode(fLink: 0, bLink: 0, records: [overflowRec]))
-
-        // Catalog records
-        let recRoot = makeDirRecord(parentID: 1, dirID: 2, name: volumeName, valence: 4, loc: (10, 10))
-        let recSystemDir = makeDirRecord(parentID: 2, dirID: 16, name: "System Folder", valence: 1, loc: (40, 20))
-        let recAppsDir = makeDirRecord(parentID: 2, dirID: 17, name: "Applications", valence: 1, loc: (120, 20))
-        let recReadMe = makeFileRecord(
-            parentID: 2, fileID: 18, name: "Read Me",
-            type: "TEXT", creator: "ttxt", flags: [.hasBeenInited],
-            dataLen: readMeData.count, rsrcLen: 0,
-            dataExtents: [(10, 1)], rsrcExtents: []
+        // The tests look items up by these IDs, which follow the order here: 16, 17 and so on.
+        let systemFolder = disk.addFolder("System Folder", location: (h: 40, v: 20))
+        disk.systemFolderID = systemFolder
+        let applications = disk.addFolder("Applications", location: (h: 120, v: 20))
+        disk.addFile(
+            "Read Me", type: "TEXT", creator: "ttxt", flags: [.hasBeenInited],
+            dataFork: Data("Welcome to Classic Mac OS 9.2.2 Install CD!".utf8)
         )
-        let recFinder = makeFileRecord(
-            parentID: 16, fileID: 19, name: "Finder",
-            type: "FNDR", creator: "MACS", flags: [.hasBundle],
-            dataLen: finderData.count, rsrcLen: finderRsrc.count,
-            dataExtents: [(11, 1)], rsrcExtents: [(12, 1)]
+        disk.addFile(
+            "Finder", in: systemFolder, type: "FNDR", creator: "MACS", flags: [.hasBundle],
+            dataFork: Data("Finder PPC Binary Payload".utf8),
+            resourceFork: Data([0x00, 0x00, 0x01, 0x00, 0x46, 0x4E, 0x44, 0x52, 0xDE, 0xAD, 0xBE, 0xEF])
         )
-        let recSimpleText = makeFileRecord(
-            parentID: 17, fileID: 20, name: "SimpleText",
-            type: "APPL", creator: "ttxt", flags: [.hasBundle, .hasCustomIcon],
-            locked: true,
-            cr: createdDate, md: modifiedDate, bk: backupDate,
-            dataLen: simpleTextData.count, rsrcLen: simpleTextRsrc.count,
-            dataExtents: [(13, 1)], rsrcExtents: [(14, 1)]
+        disk.addFile(
+            "SimpleText", in: applications, type: "APPL", creator: "ttxt",
+            flags: [.hasBundle, .hasCustomIcon], isLocked: true, backupDate: disk.backupDate,
+            dataFork: Data("SimpleText data fork bytes".utf8),
+            resourceFork: Data([0x00, 0x00, 0x01, 0x00, 0xCA, 0xFE, 0xBA, 0xBE, 0x01, 0x02, 0x03, 0x04])
         )
-        let recFragmented = makeFileRecord(
-            parentID: 2, fileID: 21, name: "Fragmented.bin",
-            type: "BINA", creator: "MACS", flags: [],
-            dataLen: fragmentedPayload.count, rsrcLen: 0,
-            dataExtents: [(20, 1), (22, 1), (24, 1)], rsrcExtents: []
+        disk.addFile(
+            "Fragmented.bin", type: "BINA", creator: "MACS",
+            dataFork: fragmentedPayload, isFragmented: true
         )
-
-        writeBlock(2, makeHeaderNode(firstLeaf: 1, lastLeaf: 3, totalNodes: 4, numRecs: 7))
-        writeBlock(3, makeLeafNode(fLink: 2, bLink: 0, records: [recRoot, recSystemDir, recAppsDir]))
-        writeBlock(4, makeLeafNode(fLink: 3, bLink: 1, records: [recReadMe, recFinder]))
-        writeBlock(5, makeLeafNode(fLink: 0, bLink: 2, records: [recSimpleText, recFragmented]))
-
-        // Master Directory Block (MDB) at offset 1024
-        let mdb = 1024
-        writeBE16(mdb + 0, 0x4244) // 'BD' Classic HFS
-        writeBE32(mdb + 2, ClassicMacDate.macTimestamp(from: createdDate))
-        writeBE32(mdb + 6, ClassicMacDate.macTimestamp(from: modifiedDate))
-        writeBE16(mdb + 12, 2)
-        writeBE16(mdb + 18, UInt16(totalAllocBlocks))
-        writeBE32(mdb + 20, UInt32(blockSize))
-        writeBE16(mdb + 28, UInt16(firstAllocSector))
-        writeBE32(mdb + 30, 22)
-        writeBE16(mdb + 34, 40)
-        let vnBytes = Array(MacRomanCodec.encodeWithReplacement(volumeName).prefix(27))
-        img[mdb + 36] = UInt8(vnBytes.count)
-        for (i, b) in vnBytes.enumerated() { img[mdb + 37 + i] = b }
-        writeBE32(mdb + 66, ClassicMacDate.macTimestamp(from: backupDate)) // drVolBkUp
-        writeBE32(mdb + 92, 16) // drFndrInfo[0] = blessed System Folder DirID (CNID 16)
-
-        // Extents Overflow file (blocks 0..1 = 1024B)
-        writeBE32(mdb + 130, 1024)
-        writeBE16(mdb + 134, 0); writeBE16(mdb + 136, 2)
-
-        // Catalog file (blocks 2..5 = 2048B)
-        writeBE32(mdb + 146, 2048)
-        writeBE16(mdb + 150, 2); writeBE16(mdb + 152, 4)
-
-        return img
+        return disk.build()
     }
 
     /// Wrap raw HFS volume in a 2048-byte-sector Apple Partition Map hybrid CD-ROM (`.iso`/`.toast`).
@@ -453,36 +201,6 @@ struct DiskImageVolumeTests {
     }
 
     // MARK: - Minimal Stub Session for AFP 1.1 / 2.0 / 2.1 / 2.2 / 3.2 Direct Handler Tests
-
-    private actor StubSession: AFPServerSession {
-        nonisolated let sessionID: UInt8 = 1
-        nonisolated let clientDescription = "disk-image-test"
-        nonisolated let supportsAFP3: Bool
-        nonisolated let maxReplyQuantum: Int = 131_072
-        private var queue: [AFPIncomingCommand] = []
-        private(set) var responses: [AFPServerResponse] = []
-
-        init(supportsAFP3: Bool = true) {
-            self.supportsAFP3 = supportsAFP3
-        }
-
-        func enqueue(_ payload: Data, writeData: Data? = nil) {
-            queue.append(AFPIncomingCommand(commandCode: payload[0], payload: payload, writeData: writeData))
-        }
-
-        func receiveCommand() async throws -> AFPIncomingCommand {
-            guard !queue.isEmpty else { throw CancellationError() }
-            return queue.removeFirst()
-        }
-
-        func sendResponse(_ response: AFPServerResponse) async throws {
-            responses.append(response)
-        }
-
-        func requestWriteData(bufferSize: Int) async throws -> Data { Data() }
-        func sendAttention(_ flags: UInt16) async throws {}
-        func close() async {}
-    }
 
     private func send(_ payload: Data, to handler: AFPSessionHandler, session: StubSession) async -> AFPServerResponse {
         await session.enqueue(payload)
