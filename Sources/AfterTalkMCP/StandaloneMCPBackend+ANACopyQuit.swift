@@ -8,6 +8,7 @@
 // - `ana_quit_apps`: Authentic ANA 4.0 Quit Applications (`0x41`, 0-byte payload).
 
 #if !os(WASI)
+public import AfterTalkDaemon
 import Foundation
 public import MCP
 public import AppleNetworkAssistant

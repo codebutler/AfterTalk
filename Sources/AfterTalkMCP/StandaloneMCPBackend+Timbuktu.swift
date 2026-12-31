@@ -7,6 +7,7 @@
 // and TCP/IP (UDP 407 + dynamic TCP streams).
 
 #if !os(WASI)
+public import AfterTalkDaemon
 public import Foundation
 public import MCP
 import AppleTalkCore

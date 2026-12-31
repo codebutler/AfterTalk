@@ -1,10 +1,10 @@
 // DaemonServiceConfigParser.swift
 // AfterTalkDaemon
 //
-// Single-source-of-truth service configuration parser shared across `aft daemon`,
-// `AfterTalkMCP` (`StandaloneMCPBackend` and `GUIMCPBackend`), and remote daemon
-// management. Resolves encrypted credential vault references (`*_secret`) and
-// delegates every default and validation rule to the underlying protocol library.
+// The one parser of service configurations: `daemon.json`, remote daemon management,
+// `StandaloneMCPBackend` and, through `MCPServiceConfigParser`, the desktop app's MCP
+// server. Each caller decides with a `ServiceSecretSource` where passwords may come
+// from. Every default and validation rule is that of the service's own library.
 
 #if !os(WASI)
 
@@ -26,92 +26,19 @@ import Utilities
 /// into each AfterTalk library's canonical configuration type.
 public enum DaemonServiceConfigParser {
 
-    /// Resolves a secret from explicit literal, encrypted credential vault key,
-    /// or environment variable (in that order of precedence).
-    public static func resolveSecret(
-        literal: String?,
-        secretKey: String?,
-        envVar: String?,
-        credentialStore: EncryptedFileCredentialStore?
-    ) -> String? {
-        if let literal, !literal.isEmpty {
-            return literal
-        }
-        if let secretKey, !secretKey.isEmpty, let store = credentialStore,
-           let value = try? store.getSecret(forKey: secretKey), !value.isEmpty {
-            return value
-        }
-        if let envVar, !envVar.isEmpty,
-           let value = ProcessInfo.processInfo.environment[envVar], !value.isEmpty {
-            return value
-        }
-        return nil
-    }
-
-    /// Resolves a secret like ``resolveSecret(literal:secretKey:envVar:credentialStore:)`` but
-    /// fails when a vault key or environment variable was named and none of them produced a value.
-    ///
-    /// A mistyped vault key, a lost vault or a missing environment variable is a configuration
-    /// error. It must never turn into "no password", because the service would then start with
-    /// weaker protection than its owner configured.
-    ///
-    /// - Returns: The secret, or `nil` only when the configuration names no secret at all.
-    public static func resolveConfiguredSecret(
-        literal: String?,
-        secretKey: String?,
-        envVar: String?,
-        credentialStore: EncryptedFileCredentialStore?,
-        field: String
-    ) throws -> String? {
-        if let value = resolveSecret(
-            literal: literal,
-            secretKey: secretKey,
-            envVar: envVar,
-            credentialStore: credentialStore
-        ) {
-            return value
-        }
-        var problems: [String] = []
-        if let secretKey, !secretKey.isEmpty {
-            if let credentialStore {
-                do {
-                    _ = try credentialStore.getSecret(forKey: secretKey)
-                    problems.append("credential vault has no value for '\(secretKey)'")
-                } catch {
-                    problems.append("credential vault could not be read for '\(secretKey)' (\(error.localizedDescription))")
-                }
-            } else {
-                problems.append("no credential vault is available for '\(secretKey)'")
-            }
-        }
-        if let envVar, !envVar.isEmpty {
-            problems.append("environment variable '\(envVar)' is not set")
-        }
-        guard problems.isEmpty else {
-            throw DaemonError.invalidArgument("Could not resolve '\(field)': \(problems.joined(separator: ", ")).")
-        }
-        return nil
-    }
-
     /// Resolves the password of an account that this host will accept logins for.
     ///
     /// An account without a password would let anyone in under that name, so a missing or empty
     /// password is a configuration error. Guest access has its own explicit `allow_guest` switch.
     private static func requiredAccountPassword(
         _ cfg: [String: DaemonValue],
-        prefix: String,
+        field: String,
         username: String,
-        credentialStore: EncryptedFileCredentialStore?
+        secrets: ServiceSecretSource
     ) throws -> String {
-        guard let password = try resolveConfiguredSecret(
-            literal: cfg[prefix]?.stringValue,
-            secretKey: cfg["\(prefix)_secret"]?.stringValue,
-            envVar: cfg["\(prefix)_env"]?.stringValue,
-            credentialStore: credentialStore,
-            field: prefix
-        ) else {
+        guard let password = try secrets.value(of: field, in: cfg) else {
             throw DaemonError.invalidArgument(
-                "User '\(username)' has no password. Set '\(prefix)', '\(prefix)_secret' or '\(prefix)_env', or use 'allow_guest' for access without a password."
+                "User '\(username)' has no password. Set '\(field)', '\(field)_secret' or '\(field)_env', or use 'allow_guest' for access without a password."
             )
         }
         return password
@@ -142,11 +69,18 @@ public enum DaemonServiceConfigParser {
             case .string(let s): shown = "'\(s)'"
             default: shown = "value"
             }
-            throw DaemonError.invalidArgument(
-                "Invalid \(field) \(shown); expected a whole number from \(range.lowerBound) to \(range.upperBound)."
-            )
+            // The limits of `Int` mean nothing to the reader.
+            let expected = T.self == Int.self && range == T.min...T.max
+                ? "a whole number" : "a whole number from \(range.lowerBound) to \(range.upperBound)"
+            throw DaemonError.invalidArgument("Invalid \(field) \(shown); expected \(expected).")
         }
         return exact
+    }
+
+    /// The value of a field that has two names. JSON `null` counts as absent, so the other name is used.
+    private static func firstSet(_ preferred: DaemonValue?, _ other: DaemonValue?) -> DaemonValue? {
+        if let preferred, !preferred.isNull { return preferred }
+        return other
     }
 
     /// ``optionalInteger(_:_:in:)`` with a default for an absent field.
@@ -160,7 +94,7 @@ public enum DaemonServiceConfigParser {
     }
 
     /// Reads a `quota_mb` field. Zero or a negative number means "no quota".
-    static func quotaMegabytes(_ value: DaemonValue?) throws -> UInt64? {
+    public static func quotaMegabytes(_ value: DaemonValue?) throws -> UInt64? {
         guard let raw: Int = try optionalInteger(value, "quota_mb"), raw > 0 else { return nil }
         guard UInt64(raw) <= maximumQuotaMegabytes else {
             throw DaemonError.invalidArgument("Invalid quota_mb \(raw); the largest supported quota is \(maximumQuotaMegabytes) MB.")
@@ -213,25 +147,107 @@ public enum DaemonServiceConfigParser {
         }
     }
 
+    /// Settings of an AFP server that apply to each volume that does not set its own.
+    public struct AFPVolumeDefaults: Sendable {
+        var readOnly = false
+        var guestWrite = false
+        var timeMachine = false
+        var quotaMegabytes: UInt64?
+        var legacyVolumeSizeCap = AFPLegacyVolumeSizeCap.none
+        var autoRestoreTypeCreator = false
+
+        /// No server settings: a volume that is added to a running server.
+        public init() {}
+
+        init(server cfg: [String: DaemonValue]) throws {
+            readOnly = cfg["read_only"]?.boolValue ?? false
+            guestWrite = cfg["guest_write"]?.boolValue ?? false
+            timeMachine = cfg["time_machine"]?.boolValue ?? false
+            quotaMegabytes = try DaemonServiceConfigParser.quotaMegabytes(cfg["quota_mb"])
+            legacyVolumeSizeCap = try DaemonServiceConfigParser.legacyVolumeCap(cfg["legacy_volume_cap"]) ?? .none
+            autoRestoreTypeCreator = cfg["fix_a_fork"]?.boolValue ?? false
+        }
+    }
+
+    /// Reads a `legacy_volume_cap` field. `nil` when it is absent.
+    static func legacyVolumeCap(_ value: DaemonValue?) throws -> AFPLegacyVolumeSizeCap? {
+        guard let raw = value?.stringValue else { return nil }
+        guard let cap = AFPLegacyVolumeSizeCap.parse(raw) else {
+            throw DaemonError.invalidArgument("Invalid legacy_volume_cap '\(raw)'. Expected 'none', '2gb', or '4gb'.")
+        }
+        return cap
+    }
+
+    /// Reads one volume: a folder, a disk image, or a volume of another AFP server.
+    ///
+    /// The name of a folder or disk image is empty when the configuration has none.
+    public static func parseVolume(
+        _ obj: [String: DaemonValue],
+        defaults: AFPVolumeDefaults = AFPVolumeDefaults(),
+        secrets: ServiceSecretSource
+    ) throws -> ParsedAFPVolumeSpec {
+        let explicitKind = obj["kind"]?.stringValue?.lowercased()
+        if explicitKind == "remote_afp" || explicitKind == "proxy" || obj["host"] != nil || obj["url"] != nil {
+            return try parseProxyVolumeValue(.object(obj), defaults: defaults, secrets: secrets)
+        }
+        let imagePath = nonBlank(obj["image_path"])
+        guard let rawPath = imagePath ?? nonBlank(obj["local_path"]) ?? nonBlank(obj["path"]) else {
+            throw DaemonError.invalidArgument("A volume requires 'local_path', 'image_path', or remote AFP 'host'+'volume' or 'url'.")
+        }
+        let path = DaemonConfigStore.expandPath(rawPath)
+        let isDiskImage = imagePath != nil
+            || explicitKind == "disk_image"
+            || explicitKind == "image"
+            || obj["image"]?.boolValue == true
+            || obj["is_disk_image"]?.boolValue == true
+            || AFPVolumeFactory.isDiskImageFile(at: path)
+        // Zero is an answer too: this volume has no quota although the server's default is one.
+        // Disk images are read-only and never use a quota, so theirs is not read at all.
+        let quota: UInt64? = if isDiskImage {
+            nil
+        } else if let value = obj["quota_mb"], !value.isNull {
+            try quotaMegabytes(value)
+        } else {
+            defaults.quotaMegabytes
+        }
+        return ParsedAFPVolumeSpec(
+            localPath: path,
+            name: nonBlank(obj["name"]) ?? "",
+            kind: isDiskImage ? .diskImage : .folder,
+            readOnly: obj["read_only"]?.boolValue ?? defaults.readOnly,
+            isTimeMachineTarget: obj["time_machine"]?.boolValue ?? defaults.timeMachine,
+            quotaMegabytes: quota,
+            legacyVolumeSizeCap: try legacyVolumeCap(obj["legacy_volume_cap"]) ?? defaults.legacyVolumeSizeCap,
+            autoRestoreTypeCreator: obj["fix_a_fork"]?.boolValue ?? defaults.autoRestoreTypeCreator,
+            guestWrite: obj["guest_write"]?.boolValue ?? defaults.guestWrite
+        )
+    }
+
+    /// A text field without surrounding white space. `nil` when nothing is left.
+    private static func nonBlank(_ value: DaemonValue?) -> String? {
+        guard let text = value?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
+
+    /// Reads a volume of another AFP server: an `afp://` URL, or an object with `url` or with
+    /// `host` and `volume`.
     public static func parseProxyVolumeValue(
         _ value: DaemonValue,
-        defaultReadOnly: Bool = false,
-        defaultGuestWrite: Bool = false,
-        defaultLegacyCap: AFPLegacyVolumeSizeCap = .none,
-        credentialStore: EncryptedFileCredentialStore? = nil
+        defaults: AFPVolumeDefaults = AFPVolumeDefaults(),
+        secrets: ServiceSecretSource
     ) throws -> ParsedAFPVolumeSpec {
         if let rawURL = value.stringValue, !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             do {
                 var parsed = try RemoteAFPProxyConfig.parse(rawURL)
-                if defaultReadOnly { parsed.isReadOnly = true }
+                if defaults.readOnly { parsed.isReadOnly = true }
                 return ParsedAFPVolumeSpec(
                     localPath: parsed.formattedURL(includeCredentials: false),
                     name: parsed.effectiveDisplayName,
                     kind: .remoteAFP,
                     readOnly: parsed.isReadOnly,
-                    legacyVolumeSizeCap: defaultLegacyCap,
+                    legacyVolumeSizeCap: defaults.legacyVolumeSizeCap,
                     remoteAFPConfig: parsed,
-                    guestWrite: defaultGuestWrite
+                    guestWrite: defaults.guestWrite
                 )
             } catch {
                 throw DaemonError.invalidArgument("Invalid proxy_volumes URL '\(rawURL)': \(error.localizedDescription)")
@@ -242,7 +258,8 @@ public enum DaemonServiceConfigParser {
             throw DaemonError.invalidArgument("Each proxy_volumes entry must be an afp:// URL string or {host, volume, port?, display_name?, username?, password?, read_only?, guest_write?, allow_cleartext_password?}.")
         }
 
-        let guestWrite = obj["guest_write"]?.boolValue ?? defaultGuestWrite
+        let legacyCap = try legacyVolumeCap(obj["legacy_volume_cap"]) ?? defaults.legacyVolumeSizeCap
+        let guestWrite = obj["guest_write"]?.boolValue ?? defaults.guestWrite
 
         if let rawURL = obj["url"]?.stringValue, !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             var parsed: RemoteAFPProxyConfig
@@ -257,36 +274,24 @@ public enum DaemonServiceConfigParser {
             }
             if let ro = obj["read_only"]?.boolValue {
                 parsed.isReadOnly = ro
-            } else if defaultReadOnly {
+            } else if defaults.readOnly {
                 parsed.isReadOnly = true
             }
-            if let pwd = try resolveConfiguredSecret(
-                literal: obj["password"]?.stringValue,
-                secretKey: obj["password_secret"]?.stringValue,
-                envVar: obj["password_env"]?.stringValue,
-                credentialStore: credentialStore,
-                field: "password"
-            ) {
+            if let pwd = try secrets.value(of: "password", in: obj) {
                 parsed.password = pwd
+            }
+            if let pwd = try secrets.value(of: "volume_password", in: obj) {
+                parsed.volumePassword = pwd
             }
             if let allowCleartext = obj["allow_cleartext_password"]?.boolValue {
                 parsed.allowCleartextPassword = allowCleartext
-            }
-            let volLegacyCap: AFPLegacyVolumeSizeCap
-            if let rawCap = obj["legacy_volume_cap"]?.stringValue {
-                guard let cap = AFPLegacyVolumeSizeCap.parse(rawCap) else {
-                    throw DaemonError.invalidArgument("Invalid proxy volume legacy_volume_cap '\(rawCap)'.")
-                }
-                volLegacyCap = cap
-            } else {
-                volLegacyCap = defaultLegacyCap
             }
             return ParsedAFPVolumeSpec(
                 localPath: parsed.formattedURL(includeCredentials: false),
                 name: parsed.effectiveDisplayName,
                 kind: .remoteAFP,
                 readOnly: parsed.isReadOnly,
-                legacyVolumeSizeCap: volLegacyCap,
+                legacyVolumeSizeCap: legacyCap,
                 remoteAFPConfig: parsed,
                 guestWrite: guestWrite
             )
@@ -299,39 +304,17 @@ public enum DaemonServiceConfigParser {
         guard let rawVol = (obj["volume"]?.stringValue)?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
               !rawVol.isEmpty else {
-            throw DaemonError.invalidArgument("Each proxy_volumes object requires a non-empty 'volume' (or 'remote_volume').")
+            throw DaemonError.invalidArgument("Each proxy_volumes object requires a non-empty 'volume'.")
         }
         let port: UInt16 = try integer(obj["port"], "proxy_volumes port", default: RemoteAFPProxyConfig.defaultPort, in: 1...UInt16.max)
         let displayName = (obj["display_name"]?.stringValue ?? obj["name"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let username = (obj["username"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let password = try resolveConfiguredSecret(
-            literal: obj["password"]?.stringValue,
-            secretKey: obj["password_secret"]?.stringValue,
-            envVar: obj["password_env"]?.stringValue,
-            credentialStore: credentialStore,
-            field: "password"
-        )
-        let volumePassword = try resolveConfiguredSecret(
-            literal: obj["volume_password"]?.stringValue,
-            secretKey: obj["volume_password_secret"]?.stringValue,
-            envVar: obj["volume_password_env"]?.stringValue,
-            credentialStore: credentialStore,
-            field: "volume_password"
-        )
+        let password = try secrets.value(of: "password", in: obj)
+        let volumePassword = try secrets.value(of: "volume_password", in: obj)
         let isGuest = obj["guest"]?.boolValue ?? username.isEmpty
-        let isReadOnly = obj["read_only"]?.boolValue ?? defaultReadOnly
-
-        let volLegacyCap: AFPLegacyVolumeSizeCap
-        if let rawCap = obj["legacy_volume_cap"]?.stringValue {
-            guard let cap = AFPLegacyVolumeSizeCap.parse(rawCap) else {
-                throw DaemonError.invalidArgument("Invalid proxy volume legacy_volume_cap '\(rawCap)'.")
-            }
-            volLegacyCap = cap
-        } else {
-            volLegacyCap = defaultLegacyCap
-        }
+        let isReadOnly = obj["read_only"]?.boolValue ?? defaults.readOnly
 
         let proxyCfg = RemoteAFPProxyConfig(
             host: rawHost,
@@ -350,7 +333,7 @@ public enum DaemonServiceConfigParser {
             name: proxyCfg.effectiveDisplayName,
             kind: .remoteAFP,
             readOnly: proxyCfg.isReadOnly,
-            legacyVolumeSizeCap: volLegacyCap,
+            legacyVolumeSizeCap: legacyCap,
             remoteAFPConfig: proxyCfg,
             guestWrite: guestWrite
         )
@@ -371,24 +354,10 @@ public enum DaemonServiceConfigParser {
         defaultEnableAppleTalk: Bool = false,
         defaultEnableTCP: Bool = true,
         requireVolumes: Bool = true,
-        credentialStore: EncryptedFileCredentialStore? = nil
+        secrets: ServiceSecretSource
     ) throws -> ParsedAFPServerConfig {
         let serverName = cfg["server_name"]?.stringValue ?? AFPServerConfig.Defaults.serverName
-        let defaultReadOnly = cfg["read_only"]?.boolValue ?? false
-        let defaultGuestWrite = cfg["guest_write"]?.boolValue ?? false
-        let defaultTimeMachine = cfg["time_machine"]?.boolValue ?? false
-        let defaultQuotaMB: UInt64? = try quotaMegabytes(cfg["quota_mb"])
-        let defaultLegacyCap: AFPLegacyVolumeSizeCap
-        if let rawCap = cfg["legacy_volume_cap"]?.stringValue {
-            guard let parsed = AFPLegacyVolumeSizeCap.parse(rawCap) else {
-                throw DaemonError.invalidArgument("Invalid legacy_volume_cap '\(rawCap)'. Expected 'none', '2gb', or '4gb'.")
-            }
-            defaultLegacyCap = parsed
-        } else {
-            defaultLegacyCap = .none
-        }
-        let defaultFixAFork = cfg["fix_a_fork"]?.boolValue
-            ?? false
+        let volumeDefaults = try AFPVolumeDefaults(server: cfg)
 
         let macEncoding: MacScriptEncoding
         if let rawEnc = cfg["mac_encoding"]?.stringValue {
@@ -445,73 +414,11 @@ public enum DaemonServiceConfigParser {
                 guard let obj = v.objectValue else {
                     throw DaemonError.invalidArgument("Each volume entry must be an object with 'local_path', 'image_path', or remote AFP proxy fields.")
                 }
-                let explicitKind = obj["kind"]?.stringValue?.lowercased()
-                if explicitKind == "remote_afp" || explicitKind == "proxy" || obj["host"] != nil || obj["url"] != nil {
-                    parsedVolumes.append(try parseProxyVolumeValue(
-                        v,
-                        defaultReadOnly: defaultReadOnly,
-                        defaultGuestWrite: defaultGuestWrite,
-                        defaultLegacyCap: defaultLegacyCap,
-                        credentialStore: credentialStore
-                    ))
-                    continue
-                }
-                let explicitImagePath = obj["image_path"]?.stringValue
-                let rawPath = explicitImagePath ?? obj["local_path"]?.stringValue ?? obj["path"]?.stringValue
-                guard let rawPath, !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw DaemonError.invalidArgument("Each volume entry requires 'local_path', 'image_path', or remote AFP 'host'+'volume'.")
-                }
-                let expandedPath = DaemonConfigStore.expandPath(rawPath)
-                let isDiskImage = explicitImagePath != nil
-                    || explicitKind == "disk_image"
-                    || explicitKind == "image"
-                    || obj["image"]?.boolValue == true
-                    || obj["is_disk_image"]?.boolValue == true
-                    || AFPVolumeFactory.isDiskImageFile(at: expandedPath)
-                let kind: AFPSharedVolumeKind = isDiskImage ? .diskImage : .folder
-
-                let volName: String
-                if let explicitName = obj["name"]?.stringValue, !explicitName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    volName = explicitName
-                } else if isDiskImage {
-                    volName = ""
-                } else {
+                let volume = try parseVolume(obj, defaults: volumeDefaults, secrets: secrets)
+                guard volume.kind != .folder || !volume.name.isEmpty else {
                     throw DaemonError.invalidArgument("Each folder volume entry requires 'local_path' and 'name'.")
                 }
-
-                let volReadOnly = isDiskImage ? true : (obj["read_only"]?.boolValue ?? defaultReadOnly)
-                let volTimeMachine = isDiskImage ? false : ((obj["time_machine"]?.boolValue ?? defaultTimeMachine) && !volReadOnly)
-                let volQuotaMB: UInt64?
-                if isDiskImage {
-                    volQuotaMB = nil
-                } else if let qVal = obj["quota_mb"], !qVal.isNull {
-                    volQuotaMB = try quotaMegabytes(qVal)
-                } else {
-                    volQuotaMB = defaultQuotaMB
-                }
-                let volLegacyCap: AFPLegacyVolumeSizeCap
-                if let rawCap = obj["legacy_volume_cap"]?.stringValue {
-                    guard let parsed = AFPLegacyVolumeSizeCap.parse(rawCap) else {
-                        throw DaemonError.invalidArgument("Invalid volume legacy_volume_cap '\(rawCap)'. Expected 'none', '2gb', or '4gb'.")
-                    }
-                    volLegacyCap = parsed
-                } else {
-                    volLegacyCap = defaultLegacyCap
-                }
-                let volFixAFork = isDiskImage
-                    ? false
-                    : (obj["fix_a_fork"]?.boolValue ?? defaultFixAFork)
-                parsedVolumes.append(ParsedAFPVolumeSpec(
-                    localPath: expandedPath,
-                    name: volName,
-                    kind: kind,
-                    readOnly: volReadOnly,
-                    isTimeMachineTarget: volTimeMachine,
-                    quotaMegabytes: volQuotaMB,
-                    legacyVolumeSizeCap: volLegacyCap,
-                    autoRestoreTypeCreator: volFixAFork,
-                    guestWrite: obj["guest_write"]?.boolValue ?? defaultGuestWrite
-                ))
+                parsedVolumes.append(volume)
             }
         }
 
@@ -543,13 +450,7 @@ public enum DaemonServiceConfigParser {
 
         if let proxyArray = cfg["proxy_volumes"]?.arrayValue {
             for entry in proxyArray {
-                parsedVolumes.append(try parseProxyVolumeValue(
-                    entry,
-                    defaultReadOnly: defaultReadOnly,
-                    defaultGuestWrite: defaultGuestWrite,
-                    defaultLegacyCap: defaultLegacyCap,
-                    credentialStore: credentialStore
-                ))
+                parsedVolumes.append(try parseProxyVolumeValue(entry, defaults: volumeDefaults, secrets: secrets))
             }
         }
 
@@ -590,7 +491,7 @@ public enum DaemonServiceConfigParser {
         let authUserRaw = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let authUser: String? = authUserRaw.isEmpty ? nil : authUserRaw
         let authPass = try authUser.map {
-            try requiredAccountPassword(cfg, prefix: "auth_pass", username: $0, credentialStore: credentialStore)
+            try requiredAccountPassword(cfg, field: "auth_pass", username: $0, secrets: secrets)
         } ?? ""
 
         var extraUsers: [(username: String, password: String)] = []
@@ -600,7 +501,7 @@ public enum DaemonServiceConfigParser {
                       let u = obj["username"]?.stringValue, !u.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     continue
                 }
-                let p = try requiredAccountPassword(obj, prefix: "password", username: u, credentialStore: credentialStore)
+                let p = try requiredAccountPassword(obj, field: "password", username: u, secrets: secrets)
                 extraUsers.append((username: u, password: p))
             }
         }
@@ -669,7 +570,7 @@ public enum DaemonServiceConfigParser {
         let enableHTTP = cfg["enable_http"]?.boolValue ?? true
         let enableTLS = cfg["enable_tls_bridge"]?.boolValue ?? false
 
-        let rawMode = (cfg["mode"] ?? cfg["transform_mode"])?.stringValue
+        let rawMode = firstSet(cfg["mode"], cfg["transform_mode"])?.stringValue
         let transformMode: RetroTransformMode
         if let rawMode, !rawMode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard let parsed = RetroTransformMode.parse(rawMode) else {
@@ -680,7 +581,7 @@ public enum DaemonServiceConfigParser {
             transformMode = RetroProxyDefaults.transformMode
         }
 
-        let httpPort = try integer(cfg["http_port"] ?? cfg["port"], "http_port", default: RetroProxyDefaults.httpPort)
+        let httpPort = try integer(firstSet(cfg["http_port"], cfg["port"]), "http_port", default: RetroProxyDefaults.httpPort)
         let httpConfig = try RetroHTTPProxyConfiguration.build(
             bindHost: cfg["bind_host"]?.stringValue,
             port: httpPort,
@@ -742,13 +643,13 @@ public enum DaemonServiceConfigParser {
 
         let lprObj = cfg["lpr"]?.objectValue
         let enableLPR = lprObj?["enabled"]?.boolValue ?? cfg["enable_lpr"]?.boolValue ?? (lowerKind == "lpr")
-        let lprPort = try integer(lprObj?["port"] ?? cfg["lpr_port"], "lpr_port", default: PrintServerServiceConfiguration.Defaults.lprPort)
+        let lprPort = try integer(firstSet(lprObj?["port"], cfg["lpr_port"]), "lpr_port", default: PrintServerServiceConfiguration.Defaults.lprPort)
         let lprBindHost = lprObj?["bind_host"]?.stringValue ?? cfg["lpr_bind_host"]?.stringValue
 
         var rawTypes: [String] = []
         if let arr = cfg["printer_types"]?.arrayValue {
             rawTypes = arr.compactMap(\.stringValue)
-        } else if let single = (cfg["printer_type"] ?? cfg["type"])?.stringValue {
+        } else if let single = firstSet(cfg["printer_type"], cfg["type"])?.stringValue {
             rawTypes = [single]
         }
 
@@ -911,7 +812,7 @@ public enum DaemonServiceConfigParser {
         case .printServer:
             let lpr = cfg["lpr"]?.objectValue
             guard lpr?["enabled"]?.boolValue ?? cfg["enable_lpr"]?.boolValue ?? false else { return [] }
-            ports = [try? optionalInteger(lpr?["port"] ?? cfg["lpr_port"], "lpr_port")]
+            ports = [try? optionalInteger(firstSet(lpr?["port"], cfg["lpr_port"]), "lpr_port")]
         case .retroProxy:
             guard let proxy = try? parseRetroProxy(cfg) else { return [] }
             ports = (proxy.enableHTTP ? [proxy.httpConfig.port] : [])
@@ -938,11 +839,11 @@ public enum DaemonServiceConfigParser {
     ///   reach in addition to the standard ones and `additional_host_ports`.
     public static func parseARAP(
         _ cfg: [String: DaemonValue],
-        credentialStore: EncryptedFileCredentialStore? = nil,
+        secrets: ServiceSecretSource,
         serviceHostPorts: [UInt16] = []
     ) throws -> ParsedARAPConfig {
         let protocolMode: DialInProtocolMode
-        if let rawProto = (cfg["protocol_mode"] ?? cfg["mode"])?.stringValue {
+        if let rawProto = firstSet(cfg["protocol_mode"], cfg["mode"])?.stringValue {
             guard let parsed = DialInProtocolMode.parse(rawProto) else {
                 throw DaemonError.invalidArgument("Invalid dial-in protocol_mode '\(rawProto)'. Expected 'auto', 'arap', or 'ppp'.")
             }
@@ -995,7 +896,7 @@ public enum DaemonServiceConfigParser {
 
         var users: [ARAPUserAccount] = []
         if let authUser = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !authUser.isEmpty {
-            let authPass = try requiredAccountPassword(cfg, prefix: "auth_pass", username: authUser, credentialStore: credentialStore)
+            let authPass = try requiredAccountPassword(cfg, field: "auth_pass", username: authUser, secrets: secrets)
             users.append(ARAPUserAccount(username: authUser, password: authPass))
         }
         if let arr = cfg["users"]?.arrayValue {
@@ -1004,7 +905,7 @@ public enum DaemonServiceConfigParser {
                       let u = obj["username"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty else {
                     continue
                 }
-                let p = try requiredAccountPassword(obj, prefix: "password", username: u, credentialStore: credentialStore)
+                let p = try requiredAccountPassword(obj, field: "password", username: u, secrets: secrets)
                 users.append(ARAPUserAccount(username: u, password: p))
             }
         }
@@ -1159,7 +1060,7 @@ public enum DaemonServiceConfigParser {
 
     public static func parseNetBoot(
         _ cfg: [String: DaemonValue],
-        credentialStore: EncryptedFileCredentialStore? = nil
+        secrets: ServiceSecretSource
     ) throws -> NetBootServerConfiguration {
         let defaultImagesDir = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("NetBoot").path
@@ -1174,9 +1075,9 @@ public enum DaemonServiceConfigParser {
         let nb1Lease = try integer(nb1Obj?["lease_time_seconds"], "lease_time_seconds", default: NetBootServerConfiguration.Defaults.netBoot1LeaseSeconds)
 
         var nb1Reservations: [String] = []
-        if let arr = (nb1Obj?["reservations"] ?? cfg["netboot1_reservations"])?.arrayValue {
+        if let arr = firstSet(nb1Obj?["reservations"], cfg["netboot1_reservations"])?.arrayValue {
             nb1Reservations = arr.compactMap(\.stringValue)
-        } else if let map = (nb1Obj?["reservations"] ?? cfg["netboot1_reservations"])?.objectValue {
+        } else if let map = firstSet(nb1Obj?["reservations"], cfg["netboot1_reservations"])?.objectValue {
             for (mac, ipVal) in map {
                 if let ip = ipVal.stringValue {
                     nb1Reservations.append("\(mac)=\(ip)")
@@ -1187,14 +1088,14 @@ public enum DaemonServiceConfigParser {
         let a2Obj = cfg["apple2"]?.objectValue
         let enableA2 = a2Obj?["enabled"]?.boolValue ?? cfg["enable_apple2"]?.boolValue ?? false
         let a2BootDir = a2Obj?["boot_dir"]?.stringValue ?? cfg["apple2_boot_dir"]?.stringValue
-        let a2Tx = try DaemonTransportSpec.decodeChecked(from: a2Obj?["transport"] ?? cfg["apple2_transport"])
+        let a2Tx = try DaemonTransportSpec.decodeChecked(from: firstSet(a2Obj?["transport"], cfg["apple2_transport"]))
         let a2ExplicitIface = a2Obj?["interface"]?.stringValue ?? cfg["apple2_interface"]?.stringValue
         let a2Iface = (a2ExplicitIface != nil || a2Tx != nil)
             ? resolveAppleTalkInterfaceString(explicitInterface: a2ExplicitIface, transport: a2Tx, defaultInterface: nil)
             : nil
         let a2Name = a2Obj?["server_name"]?.stringValue ?? cfg["apple2_server_name"]?.stringValue
         let a2Zone = a2Obj?["zone"]?.stringValue ?? cfg["apple2_zone"]?.stringValue
-        let a2Socket: UInt8? = try optionalInteger(a2Obj?["socket"] ?? cfg["apple2_socket"], "apple2 socket", in: 1...254)
+        let a2Socket: UInt8? = try optionalInteger(firstSet(a2Obj?["socket"], cfg["apple2_socket"]), "apple2 socket", in: 1...254)
         let a2P16Blocks = a2Obj?["prodos16_boot_blocks"]?.stringValue ?? cfg["apple2_prodos16_boot_blocks"]?.stringValue
         let a2IIeBlocks = a2Obj?["apple2e_boot_blocks"]?.stringValue ?? cfg["apple2_apple2e_boot_blocks"]?.stringValue
         let a2P16Img = a2Obj?["prodos16_image"]?.stringValue ?? cfg["apple2_prodos16_image"]?.stringValue
@@ -1207,13 +1108,7 @@ public enum DaemonServiceConfigParser {
         let enablePPC = cfg["enable_ppc"]?.boolValue ?? defaultEnablePPC
         let shadowBytes = try optionalInteger(cfg["default_shadow_size_bytes"], "default_shadow_size_bytes")
             ?? NetBootServerConfiguration.Defaults.defaultShadowSizeBytes
-        let afpPassword = try resolveConfiguredSecret(
-            literal: cfg["afp_password"]?.stringValue,
-            secretKey: cfg["afp_password_secret"]?.stringValue,
-            envVar: cfg["afp_password_env"]?.stringValue,
-            credentialStore: credentialStore,
-            field: "afp_password"
-        )
+        let afpPassword = try secrets.value(of: "afp_password", in: cfg)
 
         return try NetBootServerConfiguration.build(
             enablePowerPCNetBoot: enablePPC,
@@ -1337,7 +1232,7 @@ public enum DaemonServiceConfigParser {
 
     public static func parseBackupJob(
         _ dict: [String: DaemonValue],
-        credentialStore: EncryptedFileCredentialStore? = nil
+        secrets: ServiceSecretSource
     ) throws -> (job: AFPBackupJobConfig, credentials: AFPBackupCredentials) {
         let host = (dict["host"]?.stringValue ?? dict["transport"]?.objectValue?["host"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1356,9 +1251,9 @@ public enum DaemonServiceConfigParser {
             ?? transportObj?["type"]?.stringValue
             ?? dict["transport"]?.stringValue
             ?? "tcp").lowercased()
-        let port = try integer(dict["port"] ?? transportObj?["port"], "port", default: UInt16(548))
+        let port = try integer(firstSet(dict["port"], transportObj?["port"]), "port", default: UInt16(548))
         let iface = dict["interface"]?.stringValue ?? transportObj?["interface"]?.stringValue
-        let localNode = try optionalInteger(dict["local_node"] ?? transportObj?["local_node"], "local_node") as UInt8?
+        let localNode = try optionalInteger(firstSet(dict["local_node"], transportObj?["local_node"]), "local_node") as UInt8?
         let uam = dict["uam"]?.stringValue
 
         let volumeName = (dict["volume"]?.stringValue ?? "")
@@ -1421,20 +1316,8 @@ public enum DaemonServiceConfigParser {
             includeSystemFolders: dict["include_system_folders"]?.boolValue ?? false
         )
 
-        let loginPW = try resolveConfiguredSecret(
-            literal: dict["password"]?.stringValue,
-            secretKey: dict["password_secret"]?.stringValue,
-            envVar: dict["password_env"]?.stringValue,
-            credentialStore: credentialStore,
-            field: "password"
-        )
-        let volPW = try resolveConfiguredSecret(
-            literal: dict["volume_password"]?.stringValue,
-            secretKey: dict["volume_password_secret"]?.stringValue,
-            envVar: dict["volume_password_env"]?.stringValue,
-            credentialStore: credentialStore,
-            field: "volume_password"
-        )
+        let loginPW = try secrets.value(of: "password", in: dict)
+        let volPW = try secrets.value(of: "volume_password", in: dict)
         return (job, AFPBackupCredentials(password: loginPW, volumePassword: volPW))
     }
 

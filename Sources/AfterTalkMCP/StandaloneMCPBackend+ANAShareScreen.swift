@@ -9,6 +9,7 @@
 //    (`0x23 sub=4` + `0x03` + `0x05` ARQ) using native real-time streaming capture.
 
 #if !os(WASI)
+public import AfterTalkDaemon
 import Foundation
 public import MCP
 import AppleNetworkAssistant

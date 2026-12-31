@@ -9,6 +9,7 @@
 // `StandaloneMCPBackend+ANAScreen.swift`.
 
 #if !os(WASI)
+public import AfterTalkDaemon
 import Foundation
 public import MCP
 import AfterTalkClient

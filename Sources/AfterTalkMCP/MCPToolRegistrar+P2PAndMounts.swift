@@ -5,6 +5,7 @@
 // mounts (`mount_*`) under `mounts`.
 
 #if !os(WASI)
+import AfterTalkDaemon
 import Foundation
 import MCP
 
