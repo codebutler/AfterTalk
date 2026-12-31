@@ -805,6 +805,28 @@ struct AFP3ServerTests {
         #expect(reply.payload == contents.dropFirst(4_096).prefix(quantum))
     }
 
+    /// FPGetVolParms. Mac OS 8.1 takes ExtBytesTotal minus ExtBytesFree for the size of the shared
+    /// files when a volume is copied by its icon; a shared folder knows only its whole host disk.
+    @Test("AFP 2.2 clients do not see the whole host disk as used", arguments: ["AFP2.2", "AFP3.2"])
+    func usedSpaceForClassicMacs(version: String) async throws {
+        let free: UInt64 = 80 << 30, total: UInt64 = 145 << 30
+        let volume = Sparse64Volume(name: "Vol", volumeID: 1, freeBytes: free, totalBytes: total, blockSize: 4096)
+        let config = AFPServerConfig(serverName: "Host", enableAppleTalk: false, enableTCP: true, allowGuest: true)
+        let shared = AFPServerSharedState(volumes: [volume], volumeAccess: config.volumeAccess)
+        let session = StubSession()
+        let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: shared)
+        let login = version == "AFP2.2"
+            ? Data([0x12] + pstr(version) + pstr("No User Authent"))
+            : buildLoginExt(version: version, uam: "No User Authent", user: "")
+        #expect(await send(login, to: handler, session: session).errorCode == 0)
+        #expect(await send(buildOpenVol(bitmap: 0x0020, name: "Vol"), to: handler, session: session).errorCode == 0)
+
+        let reply = await send(buildGetVolParms(volID: 1, bitmap: 0x0600), to: handler, session: session)
+        #expect(reply.errorCode == 0)
+        #expect(readBE64(reply.payload, at: 2) == free)
+        #expect(readBE64(reply.payload, at: 10) == (version == "AFP2.2" ? free : total))
+    }
+
     @Test("64-bit >4 GB FPWriteExt, FPReadExt, FPByteRangeLockExt, FPSetForkParms, FPGetForkParms, and FPGetVolParms")
     func sixtyFourBitExtCommandsAndVolumeCapacity() async throws {
         let sparseVol = Sparse64Volume(
