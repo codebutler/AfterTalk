@@ -745,9 +745,10 @@ actor WASIFSAccessVolume: AFPServerVolume {
         let newRelative = joinPath(parentPath, newHostLeaf)
         // Clients were already told that these writes succeeded.
         try await openForks.writePending()
+        let otherCaseForks = await forksOpenedInOtherCase(of: relativePath)
         try await bridge.renameEntry(handleID: handleID, oldRelPath: relativePath, newRelPath: newRelative)
         relocateCachedSubtree(from: relativePath, to: newRelative)
-        await relocateForksOpenedInOtherCase(from: relativePath, to: newRelative)
+        await relocateForksOpenedInOtherCase(otherCaseForks, from: relativePath, to: newRelative)
     }
 
     /// Moves and optionally renames a file or directory (`FPMoveAndRename`, *Inside AppleTalk* pp. 13-112–13-114).
@@ -780,9 +781,10 @@ actor WASIFSAccessVolume: AFPServerVolume {
 
         // Clients were already told that these writes succeeded.
         try await openForks.writePending()
+        let otherCaseForks = await forksOpenedInOtherCase(of: relativePath)
         try await bridge.renameEntry(handleID: handleID, oldRelPath: relativePath, newRelPath: newPath)
         relocateCachedSubtree(from: relativePath, to: newPath)
-        await relocateForksOpenedInOtherCase(from: relativePath, to: newPath)
+        await relocateForksOpenedInOtherCase(otherCaseForks, from: relativePath, to: newPath)
     }
 
     /// Persists AFP file/directory parameters (`FPSetFileDirParms` `0x23`, `FPSetFileParms` `0x1E`,
@@ -991,18 +993,33 @@ actor WASIFSAccessVolume: AFPServerVolume {
         return id
     }
 
-    /// A folder that ignores case also opens `Draft` as `draft`, and the fork then has that path. Whether the
-    /// path was the moved file or another one shows after the move: only another one is still there.
-    private func relocateForksOpenedInOtherCase(from oldPrefix: String, to newPrefix: String) async {
-        let oldParts = oldPrefix.split(separator: "/")
-        let oldKey = Self.foldedPathKey(oldPrefix)
+    /// Open forks whose path is `prefix`, or a path in it, in another case, and exists.
+    ///
+    /// A folder that ignores case also opens `Draft` as `draft`, and the fork then has that path. In other
+    /// folders these are two files. Which it is shows in ``relocateForksOpenedInOtherCase(_:from:to:)``.
+    private func forksOpenedInOtherCase(of prefix: String) async -> [UInt32: String] {
+        let parts = prefix.split(separator: "/")
+        let key = Self.foldedPathKey(prefix)
+        var forks: [UInt32: String] = [:]
         for (openID, path) in openForkPaths {
-            let parts = path.split(separator: "/")
-            let prefix = parts.prefix(oldParts.count)
-            guard prefix != oldParts[...], Self.foldedPathKey(prefix.joined(separator: "/")) == oldKey,
-                  (try? await bridge.stat(handleID: handleID, relPath: path)) == nil,
+            let start = path.split(separator: "/").prefix(parts.count)
+            guard start != parts[...], Self.foldedPathKey(start.joined(separator: "/")) == key,
+                  (try? await bridge.stat(handleID: handleID, relPath: path)) != nil else { continue }
+            forks[openID] = path
+        }
+        return forks
+    }
+
+    /// Of `forks`, found before the move, those whose path is gone after it had the moved file open.
+    private func relocateForksOpenedInOtherCase(
+        _ forks: [UInt32: String], from oldPrefix: String, to newPrefix: String
+    ) async {
+        let depth = oldPrefix.split(separator: "/").count
+        for (openID, path) in forks {
+            guard (try? await bridge.stat(handleID: handleID, relPath: path)) == nil,
                   openForkPaths[openID] == path else { continue }
-            openForkPaths[openID] = ([Substring(newPrefix)] + parts.dropFirst(oldParts.count)).joined(separator: "/")
+            let rest = path.split(separator: "/").dropFirst(depth)
+            openForkPaths[openID] = ([Substring(newPrefix)] + rest).joined(separator: "/")
         }
     }
 
