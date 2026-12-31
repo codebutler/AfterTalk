@@ -349,16 +349,15 @@ struct NetBootCommand: AsyncParsableCommand {
             }
             let imagesURL = config.imagesDirectory
 
-            let appleTalkIOFactory = AppleTalkDatagramOpener.makeInterfaceIOFactory(
+            let appleTalkSocketIOFactory = AppleTalkDatagramOpener.makeInterfaceSocketIOFactory(
                 mode: parent.root.globalOptions.mode,
-                replySocket: config.apple2.socket ?? A2BootConstants.defaultSocket,
                 receiveInterface: parent.root.globalOptions.receiveInterface,
                 isServerNode: true
             )
 
             let coordinator = NetBootServerCoordinator(
                 configuration: config,
-                appleTalkIOFactory: appleTalkIOFactory,
+                appleTalkSocketIOFactory: appleTalkSocketIOFactory,
                 onTFTPEvent: { event in
                     switch event {
                     case .transferCompleted(let rec):

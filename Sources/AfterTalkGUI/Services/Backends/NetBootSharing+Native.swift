@@ -197,14 +197,13 @@ extension NetBootSharingService {
         isStarting = true
         statusMessage = "Starting NetBoot Server..."
 
-        let ioFactory: NetBootServerCoordinator.AppleTalkIOFactory = AppleTalkDatagramOpener.makeInterfaceIOFactory(
+        let ioFactory: NetBootServerCoordinator.AppleTalkSocketIOFactory = AppleTalkDatagramOpener.makeInterfaceSocketIOFactory(
             mode: RuntimeMode(useXPC: useXPC),
-            replySocket: config.apple2.socket ?? A2BootConstants.defaultSocket,
             isServerNode: true
         )
 
         runner.start { [self] run in
-            let coordinator = NetBootServerCoordinator(configuration: config, appleTalkIOFactory: ioFactory)
+            let coordinator = NetBootServerCoordinator(configuration: config, appleTalkSocketIOFactory: ioFactory)
             run.onStop { await coordinator.stop() }
             let initial = try await coordinator.start()
             try run.checkWanted()

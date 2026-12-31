@@ -72,6 +72,39 @@ struct ServiceStartTests {
         }
         #endif
 
+        // Explicit fixed EtherTalk node or network overrides are rejected upfront in XPC mode
+        // (AfterTalkHelper acquires its address dynamically via AARP).
+        let fixedNodeConfig = AFPServerConfig.build(
+            serverName: "Fixed Node",
+            interface: "en0",
+            localNode: 42,
+            enableAppleTalk: true,
+            enableTCP: false
+        )
+        #expect(try AFPServerService.makeIOFactory(for: fixedNodeConfig, useXPC: false) == nil)
+        #expect(throws: ServiceFactoryError.self) {
+            _ = try AFPServerService.makeIOFactory(for: fixedNodeConfig, useXPC: true)
+        }
+
+        let fixedNetworkConfig = AFPServerConfig.build(
+            serverName: "Fixed Network",
+            interface: "en0",
+            network: 100,
+            enableAppleTalk: true,
+            enableTCP: false
+        )
+        #expect(try AFPServerService.makeIOFactory(for: fixedNetworkConfig, useXPC: false) == nil)
+        #expect(throws: ServiceFactoryError.self) {
+            _ = try AFPServerService.makeIOFactory(for: fixedNetworkConfig, useXPC: true)
+        }
+        #expect(throws: ServiceFactoryError.self) {
+            _ = try AFPServerService.makeIOFactory(
+                for: etherTalkConfig,
+                useXPC: true,
+                explicitFixedNetwork: AFPServerConfig.Defaults.network
+            )
+        }
+
         // TCP-only skips AppleTalk ioFactory in both modes.
         let tcpOnlyConfig = AFPServerConfig.build(
             serverName: "TCP Only",
@@ -82,10 +115,11 @@ struct ServiceStartTests {
         #expect(try AFPServerService.makeIOFactory(for: tcpOnlyConfig, useXPC: true) == nil)
         #expect(try AFPServerService.makeIOFactory(for: tcpOnlyConfig, useXPC: false) == nil)
 
-        // LToUDP & TashTalk resolve their dedicated datagram services even in XPC mode.
+        // LToUDP & TashTalk resolve their dedicated datagram services even in XPC mode (and allow preferred localNode).
         let ltoudpConfig = AFPServerConfig.build(
             serverName: "LToUDP AFP",
             interface: LToUDPConstants.interfaceString(),
+            localNode: 130,
             enableAppleTalk: true,
             enableTCP: false
         )
@@ -95,6 +129,7 @@ struct ServiceStartTests {
         let tashConfig = AFPServerConfig.build(
             serverName: "TashTalk AFP",
             interface: TashTalkConstants.interfaceString(device: "/dev/cu.usbserial-test"),
+            localNode: 131,
             enableAppleTalk: true,
             enableTCP: false
         )
@@ -102,38 +137,31 @@ struct ServiceStartTests {
         #expect(try tashFactory() is TashTalkService)
     }
 
-    @Test("NetBootService wires AppleTalk IO factory according to daemon useXPC setting")
+    @Test("NetBootService wires per-socket AppleTalk IO factory according to daemon useXPC setting")
     func netBootServiceXPCIOFactory() throws {
-        let dir = FileManager.default.temporaryDirectory
-        let config = try NetBootServerConfiguration.build(
-            enablePowerPCNetBoot: false,
-            imagesDirectoryPath: dir.path,
-            enableApple2: true,
-            apple2BootDirectoryPath: dir.path,
-            apple2Interface: "en0"
-        )
-
-        let standaloneFactory = NetBootService.makeAppleTalkIOFactory(
-            for: config,
+        let standaloneFactory = NetBootService.makeAppleTalkSocketIOFactory(
             useXPC: false,
             receiveInterface: "pktap"
         )
-        let standalone = try standaloneFactory("en0")
+        let standalone = try standaloneFactory("en0", A2BootConstants.defaultSocket)
         #expect(standalone.io is LocalAppleTalkService)
         #expect(standalone.interfaceSpec == "en0,pktap")
 
-        let xpcFactory = NetBootService.makeAppleTalkIOFactory(
-            for: config,
+        let xpcFactory = NetBootService.makeAppleTalkSocketIOFactory(
             useXPC: true,
             receiveInterface: "pktap"
         )
         #if os(macOS)
-        let xpc = try xpcFactory("en0")
-        #expect(xpc.io is XPCDDPDatagramIO)
-        #expect(xpc.interfaceSpec == "en0")
+        let xpcA2 = try xpcFactory("en0", A2BootConstants.defaultSocket)
+        let xpcAFP = try xpcFactory("en0", 250)
+        #expect(xpcA2.io is XPCDDPDatagramIO)
+        #expect(xpcAFP.io is XPCDDPDatagramIO)
+        #expect((xpcA2.io as AnyObject) !== (xpcAFP.io as AnyObject))
+        #expect(xpcA2.interfaceSpec == "en0")
+        #expect(xpcAFP.interfaceSpec == "en0")
         #else
         #expect(throws: ServiceFactoryError.self) {
-            _ = try xpcFactory("en0")
+            _ = try xpcFactory("en0", A2BootConstants.defaultSocket)
         }
         #endif
     }

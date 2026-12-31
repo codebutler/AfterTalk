@@ -261,6 +261,82 @@ struct Phase3ProtocolTunnelsTests {
         await server.stop()
         await supervisor.shutdown()
     }
+
+    @Test("Raw EtherTalk DDP tunnels are rejected cleanly in XPC mode and for single-socket transports")
+    func testDDPTunnelRejectedInXPCModeAndSingleSocketIO() async throws {
+        actor SingleSocketStubIO: AppleTalkDatagramIO {
+            nonisolated var isSingleSocketBound: Bool { true }
+            private(set) var closed = false
+            func open(interface: String, promiscuous: Bool) async throws {}
+            func close() async { closed = true }
+            func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+            func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {}
+            func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
+            func readDDP() async throws -> AppleTalkDatagram? { nil }
+        }
+
+        // 1. Daemon running with useXPC: true rejects raw EtherTalk DDP tunnels upfront.
+        let xpcSupervisor = DaemonSupervisor(
+            config: DaemonConfig(hostName: "XPC-Tunnel-Test"),
+            options: DaemonSupervisorOptions(useXPC: true)
+        )
+        let xpcHandler = DaemonProtocolTunnelHandler(supervisor: xpcSupervisor)
+        let chXPC = BinaryTunnelChannel(
+            channelID: 1,
+            kind: .ddp,
+            initialSendWindow: BinaryTunnelFrame.defaultWindowBytes,
+            sendRawFrame: { _ in },
+            onClosed: { _ in }
+        )
+        let xpcAck = await xpcHandler.accept(
+            channel: chXPC,
+            request: BinaryTunnelOpenRequest(
+                kind: .ddp,
+                params: [
+                    "interface": .string("en0"),
+                    "transport_type": .string("ethertalk"),
+                ]
+            ),
+            role: .admin
+        )
+        #expect(xpcAck.ok == false)
+        #expect(xpcAck.error?.contains("single-socket") == true)
+        await xpcSupervisor.shutdown()
+
+        // 2. Defense-in-depth: any single-socket AppleTalkDatagramIO returned by factory is closed and rejected.
+        let singleStub = SingleSocketStubIO()
+        let standaloneSupervisor = DaemonSupervisor(
+            config: DaemonConfig(hostName: "SingleSocket-Tunnel-Test"),
+            options: DaemonSupervisorOptions(useXPC: false)
+        )
+        let singleHandler = DaemonProtocolTunnelHandler(
+            supervisor: standaloneSupervisor,
+            customDDPFactory: { _, _, _ in singleStub }
+        )
+        let chSingle = BinaryTunnelChannel(
+            channelID: 3,
+            kind: .ddp,
+            initialSendWindow: BinaryTunnelFrame.defaultWindowBytes,
+            sendRawFrame: { _ in },
+            onClosed: { _ in }
+        )
+        let singleAck = await singleHandler.accept(
+            channel: chSingle,
+            request: BinaryTunnelOpenRequest(
+                kind: .ddp,
+                params: [
+                    "interface": .string("en0"),
+                    "transport_type": .string("ethertalk"),
+                ]
+            ),
+            role: .admin
+        )
+        #expect(singleAck.ok == false)
+        #expect(singleAck.error?.contains("single-socket") == true)
+        #expect(await singleStub.closed == true)
+
+        await standaloneSupervisor.shutdown()
+    }
 }
 
 #endif

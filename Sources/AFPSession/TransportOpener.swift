@@ -273,23 +273,79 @@ public enum AppleTalkDatagramOpener {
         #endif
     }
 
+    /// Validates that an explicit fixed EtherTalk address (`fixedNode` or `fixedNetwork`) is not
+    /// requested in `--mode xpc`, because macOS `AfterTalkHelper` dynamically acquires its EtherTalk
+    /// address via AARP (*Inside AppleTalk, 2nd Ed.* Ch. 2 pp. 2-12–2-16) and does not accept
+    /// caller-specified fixed network or node overrides.
+    ///
+    /// Non-EtherTalk transports (LToUDP, TashTalk, AURP), peer-to-peer nodes, and standalone EtherTalk
+    /// are unaffected.
+    ///
+    /// - Parameters:
+    ///   - transport: Resolved network transport.
+    ///   - mode: `.standalone` (direct network I/O) or `.xpc` (macOS `AfterTalkHelper`).
+    ///   - fixedNode: Caller-requested fixed node ID (`nil` or `0` means dynamic AARP acquisition).
+    ///   - fixedNetwork: Caller-requested fixed network number (`nil` means dynamic/default).
+    /// - Throws: ``ServiceFactoryError/transportCreationFailed(_:)`` when an explicit fixed EtherTalk
+    ///   node or network is requested in `.xpc` mode.
+    public static func validateFixedAddress(
+        transport: NetworkTransport,
+        mode: RuntimeMode,
+        fixedNode: UInt8? = nil,
+        fixedNetwork: UInt16? = nil
+    ) throws {
+        guard mode == .xpc,
+              case .etherTalk(let interface) = transport,
+              !PeerAppleTalkNode.isPeerInterface(interface) else {
+            return
+        }
+        let hasFixedNode = fixedNode.map { $0 != 0 } ?? false
+        let hasFixedNetwork = fixedNetwork != nil
+        guard hasFixedNode || hasFixedNetwork else { return }
+        throw ServiceFactoryError.transportCreationFailed(
+            "Fixed EtherTalk address overrides (--local-node / --network) are not supported in --mode xpc because AfterTalkHelper acquires its EtherTalk address dynamically via AARP. Omit the fixed node/network to use XPC helper mode, or run in --mode standalone (with privileges) if a fixed EtherTalk address is required."
+        )
+    }
+
     /// Returns a closure that constructs an unopened ``AppleTalkDatagramIO`` and `interfaceSpec` from an
     /// interface specification string, honoring `mode` (`.standalone` vs macOS `.xpc`) and optional
     /// `receiveInterface`.
     ///
-    /// Shared by `NetBootServerCoordinator` callers across CLI (`aft netboot serve`), Daemon
-    /// (`NetBootService`), and GUI (`NetBootSharingService`).
+    /// Shared by callers that only open a single AppleTalk socket on `interface`.
     public static func makeInterfaceIOFactory(
         mode: RuntimeMode = .standalone,
         replySocket: UInt8 = 0x20,
         receiveInterface: String? = nil,
         isServerNode: Bool = true
     ) -> @Sendable (String) throws -> (io: any AppleTalkDatagramIO, interfaceSpec: String) {
-        { interface in
+        let socketFactory = makeInterfaceSocketIOFactory(
+            mode: mode,
+            receiveInterface: receiveInterface,
+            isServerNode: isServerNode
+        )
+        return { interface in
+            try socketFactory(interface, replySocket)
+        }
+    }
+
+    /// Returns a closure that constructs an unopened ``AppleTalkDatagramIO`` and `interfaceSpec` for a
+    /// specific DDP `socket` on `interface`, honoring `mode` (`.standalone` vs macOS `.xpc`) and
+    /// optional `receiveInterface`.
+    ///
+    /// Shared by `NetBootServerCoordinator` callers across CLI (`aft netboot serve`), Daemon
+    /// (`NetBootService`), and GUI (`NetBootSharingService`) so single-socket transports such as macOS
+    /// `XPCDDPDatagramIO` can open distinct handles for `a2boot` (default socket 3) and the paired
+    /// Apple II AFP startup volume (socket 250).
+    public static func makeInterfaceSocketIOFactory(
+        mode: RuntimeMode = .standalone,
+        receiveInterface: String? = nil,
+        isServerNode: Bool = true
+    ) -> @Sendable (_ interface: String, _ socket: UInt8) throws -> (io: any AppleTalkDatagramIO, interfaceSpec: String) {
+        { interface, socket in
             let built = try AppleTalkDatagramOpener.make(
                 transport: try AppleTalkDatagramOpener.resolveTransport(interface: interface),
                 mode: mode,
-                replySocket: replySocket,
+                replySocket: socket,
                 receiveInterface: receiveInterface,
                 isServerNode: isServerNode
             )

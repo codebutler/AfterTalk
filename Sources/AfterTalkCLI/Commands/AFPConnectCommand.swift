@@ -479,7 +479,7 @@ struct AFPCommand: AsyncParsableCommand {
         var localNode: UInt8?
 
         @Option(name: .long, help: "AppleTalk network number (default: 65280/0xFF00)")
-        var network: UInt16 = AFPServerConfig.Defaults.network
+        var network: UInt16?
 
         @Flag(name: .long, help: "Read-only mode (no writes allowed)")
         var readOnly: Bool = false
@@ -643,6 +643,18 @@ struct AFPCommand: AsyncParsableCommand {
             }
             if transportMode != "ethertalk" && transportMode != "ltoudp" && transportMode != "tashtalk" && transportMode != "tcp" {
                 throw ValidationError("Invalid transport. Use 'ethertalk', 'ltoudp', 'tashtalk', or 'tcp'.")
+            }
+            if transportMode == "ethertalk" && !tcpOnly {
+                do {
+                    try AppleTalkDatagramOpener.validateFixedAddress(
+                        transport: .etherTalk(interface: interface ?? NetworkInterfaces.defaultEthernetInterface()),
+                        mode: parent.root.globalOptions.mode,
+                        fixedNode: localNode,
+                        fixedNetwork: network
+                    )
+                } catch {
+                    throw ValidationError(error.localizedDescription)
+                }
             }
             if transportMode == "ltoudp", !LToUDPConstants.isMulticastGroup(ltoudpGroup) {
                 throw ValidationError(
@@ -817,7 +829,7 @@ struct AFPCommand: AsyncParsableCommand {
                     serverName: name,
                     interface: interfaceName,
                     localNode: localNode ?? AFPServerConfig.Defaults.localNode,
-                    network: network,
+                    network: network ?? AFPServerConfig.Defaults.network,
                     enableAppleTalk: enableAppleTalk,
                     enableTCP: enableTCP,
                     tcpHost: tcpHost,
@@ -847,6 +859,12 @@ struct AFPCommand: AsyncParsableCommand {
                     } else {
                         appleTalkTransport = .etherTalk(interface: interfaceName)
                     }
+                    try AppleTalkDatagramOpener.validateFixedAddress(
+                        transport: appleTalkTransport,
+                        mode: parent.root.globalOptions.mode,
+                        fixedNode: localNode,
+                        fixedNetwork: network
+                    )
                     ioFactory = try AppleTalkDatagramOpener.makeServerIOFactory(
                         transport: appleTalkTransport,
                         mode: parent.root.globalOptions.mode,

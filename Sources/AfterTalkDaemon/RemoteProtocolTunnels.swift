@@ -862,8 +862,17 @@ public final class DaemonProtocolTunnelHandler: Sendable {
                 io = try await factory(iface, txType, promiscuous)
             } else {
                 let spec = DaemonTransportSpec(type: txType, interface: iface)
+                let resolvedTransport = try spec.resolveNetworkTransport().transport
+                if supervisor.options.useXPC,
+                   case .etherTalk(let resolvedInterface) = resolvedTransport,
+                   !PeerAppleTalkNode.isPeerInterface(resolvedInterface) {
+                    return BinaryTunnelOpenAck(
+                        ok: false,
+                        error: "Raw EtherTalk DDP tunnels require multi-socket and local-address control, which the single-socket macOS XPC helper does not support. Run the daemon in --mode standalone or tunnel over LToUDP, TashTalk, or AURP."
+                    )
+                }
                 let opened = try await AppleTalkDatagramOpener.open(
-                    transport: spec.resolveNetworkTransport().transport,
+                    transport: resolvedTransport,
                     mode: supervisor.options.useXPC ? .xpc : .standalone,
                     replySocket: 0x20,
                     receiveInterface: supervisor.options.defaultReceiveInterface,
@@ -873,6 +882,14 @@ public final class DaemonProtocolTunnelHandler: Sendable {
             }
         } catch {
             return BinaryTunnelOpenAck(ok: false, error: error.localizedDescription)
+        }
+
+        if io.isSingleSocketBound {
+            await io.close()
+            return BinaryTunnelOpenAck(
+                ok: false,
+                error: "Raw DDP tunnels require multi-socket and local-address control, which single-socket transports do not support."
+            )
         }
 
         Task {

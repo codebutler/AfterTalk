@@ -91,5 +91,57 @@ struct TransportFactoryModeTests {
         }
         #endif
     }
+
+    @Test("validateFixedAddress rejects explicit EtherTalk node/network in XPC mode only")
+    func validateFixedAddressInXPCMode() throws {
+        // Dynamic (nil / 0) EtherTalk address is allowed in XPC mode.
+        try AppleTalkDatagramOpener.validateFixedAddress(
+            transport: .etherTalk(interface: "en0"),
+            mode: .xpc,
+            fixedNode: nil,
+            fixedNetwork: nil
+        )
+        try AppleTalkDatagramOpener.validateFixedAddress(
+            transport: .etherTalk(interface: "en0"),
+            mode: .xpc,
+            fixedNode: 0,
+            fixedNetwork: nil
+        )
+
+        // Explicit fixed node or network on EtherTalk in XPC mode is rejected.
+        #expect(throws: ServiceFactoryError.self) {
+            try AppleTalkDatagramOpener.validateFixedAddress(
+                transport: .etherTalk(interface: "en0"),
+                mode: .xpc,
+                fixedNode: 42
+            )
+        }
+        #expect(throws: ServiceFactoryError.self) {
+            try AppleTalkDatagramOpener.validateFixedAddress(
+                transport: .etherTalk(interface: "en0"),
+                mode: .xpc,
+                fixedNetwork: 100
+            )
+        }
+
+        // Standalone EtherTalk and non-EtherTalk transports allow explicit node/network.
+        try AppleTalkDatagramOpener.validateFixedAddress(
+            transport: .etherTalk(interface: "en0"),
+            mode: .standalone,
+            fixedNode: 42,
+            fixedNetwork: 100
+        )
+        try AppleTalkDatagramOpener.validateFixedAddress(
+            transport: .ltoUDP(),
+            mode: .xpc,
+            fixedNode: 130,
+            fixedNetwork: 0
+        )
+        try AppleTalkDatagramOpener.validateFixedAddress(
+            transport: .tashTalk(device: "auto"),
+            mode: .xpc,
+            fixedNode: 131
+        )
+    }
 }
 #endif

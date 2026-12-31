@@ -414,7 +414,6 @@ struct A2BootLoopbackTests {
         #expect(blocks == 2)
         #expect(downloaded == gsBoot)
     }
-
     // MARK: - 3. Apple II AFP Credential Policy Tests (Issue #572)
 
     /// Send an ASP `SPGetStatus` (function 3) request over ATP and parse the advertised UAM list
@@ -893,5 +892,225 @@ struct A2BootLoopbackTests {
         #expect(cfg4.effectiveAFPUsername == "customppc")
         #expect(cfg4.effectiveAFPPassword == NetBootServerDefaults.afpPassword)
         #expect(cfg4.hasExplicitAFPCredentials == false)
+    }
+
+    /// Simulates a macOS `XPCDDPDatagramIO`-style single-socket transport over an in-memory bus:
+    /// binds one fixed DDP socket per handle, delivers unicast packets for that socket plus NBP
+    /// broadcasts (rewriting destination socket to its bound socket, matching `XPCDDPDatagramIO`).
+    private actor SingleSocketXPCStyleIO: AppleTalkSelfAddressingIO {
+        private let inner: LToUDPService
+        private let boundSocket: UInt8
+
+        nonisolated var isSingleSocketBound: Bool { true }
+
+        init(bus: LToUDPPacketBus, preferredNode: UInt8, socket: UInt8) {
+            self.inner = LToUDPService(
+                isServerNode: true,
+                preferredNode: preferredNode,
+                probeCount: 1,
+                probeInterval: .milliseconds(5),
+                bus: bus
+            )
+            self.boundSocket = socket
+        }
+
+        func acquiredLocalAddress() async -> AppleTalkAddress? {
+            guard let addr = await inner.acquiredLocalAddress() else { return nil }
+            return AppleTalkAddress(network: addr.network, node: addr.node, socket: boundSocket)
+        }
+
+        func localZoneName() async -> String? { nil }
+
+        func open(interface: String, promiscuous: Bool) async throws {
+            try await inner.open(interface: interface, promiscuous: promiscuous)
+        }
+
+        func close() async {
+            await inner.close()
+        }
+
+        func setLocalAddress(network: UInt16, node: UInt8) async throws {
+            try await inner.setLocalAddress(network: network, node: node)
+        }
+
+        func sendDDP(
+            destination: AppleTalkAddress,
+            sourceSocket: UInt8,
+            protocolType: UInt8,
+            payload: Data
+        ) async throws {
+            try await inner.sendDDP(
+                destination: destination,
+                sourceSocket: boundSocket,
+                protocolType: protocolType,
+                payload: payload
+            )
+        }
+
+        func sendDDPBatch(
+            destination: AppleTalkAddress,
+            sourceSocket: UInt8,
+            protocolType: UInt8,
+            payloads: [Data]
+        ) async throws {
+            try await inner.sendDDPBatch(
+                destination: destination,
+                sourceSocket: boundSocket,
+                protocolType: protocolType,
+                payloads: payloads
+            )
+        }
+
+        func readDDP() async throws -> AppleTalkDatagram? {
+            guard let dgm = try await inner.readDDP() else { return nil }
+            guard dgm.destinationSocket == boundSocket || dgm.destinationNode == 0xFF else {
+                return nil
+            }
+            let own = await acquiredLocalAddress()
+            return AppleTalkDatagram(
+                sourceNet: dgm.sourceNet,
+                sourceNode: dgm.sourceNode,
+                sourceSocket: dgm.sourceSocket,
+                destinationNet: own?.network ?? 0,
+                destinationNode: own?.node ?? 0,
+                destinationSocket: boundSocket,
+                protocolType: dgm.protocolType,
+                payload: dgm.payload
+            )
+        }
+    }
+
+    @Test("NetBootServerCoordinator starts both a2boot and Apple II AFP volume over single-socket XPC-style handles")
+    func testCoordinatorApple2SingleSocketPerSocketHandlesStartBothA2BootAndAFP() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-a2xpc-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let gsBoot = Data((0..<1024).map { UInt8(($0 * 5 + 1) & 0xFF) })
+        try gsBoot.write(to: tmpDir.appendingPathComponent("ProDOS16 Boot Blocks"))
+        try Data("PRODOS STARTUP".utf8).write(to: tmpDir.appendingPathComponent("PRODOS"))
+
+        let bus = LToUDPPacketBus()
+        let clientIO = LToUDPService(isServerNode: false, preferredNode: 55, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+
+        let config = try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: false,
+            imagesDirectoryPath: tmpDir.path,
+            serverName: "Apple2XPC",
+            enableApple2: true,
+            apple2BootDirectoryPath: tmpDir.path,
+            apple2Interface: "ltoudp://a2xpc-test",
+            apple2ServerName: "Apple2XPC",
+            apple2EnableAFP: true,
+            apple2AFPVolumeName: A2BootConstants.defaultAFPVolumeName,
+            apple2AFPAllowGuest: true
+        )
+
+        final class RecordedSockets: @unchecked Sendable {
+            private let lock = PlatformLock()
+            private var values: [UInt8] = []
+            func append(_ socket: UInt8) { lock.withLock { values.append(socket) } }
+            func snapshot() -> [UInt8] { lock.withLock { values } }
+        }
+        let requestedSockets = RecordedSockets()
+        let coordinator = NetBootServerCoordinator(
+            configuration: config,
+            appleTalkSocketIOFactory: { iface, socket in
+                requestedSockets.append(socket)
+                let node: UInt8 = socket == 250 ? 197 : 196
+                return (SingleSocketXPCStyleIO(bus: bus, preferredNode: node, socket: socket), iface)
+            }
+        )
+
+        let snap = try await coordinator.start()
+        defer {
+            Task {
+                await coordinator.stop()
+                await clientIO.close()
+            }
+        }
+
+        let socketsSeen = requestedSockets.snapshot()
+        #expect(socketsSeen == [A2BootConstants.defaultSocket, 250])
+
+        let a2Snap = try #require(snap.apple2)
+        #expect(a2Snap.isRunning == true)
+        #expect(a2Snap.afpRunning == true)
+        #expect(a2Snap.registeredNBPTypes == ["Apple //gs"])
+
+        try await clientIO.open(interface: "ltoudp://a2xpc-test", promiscuous: true)
+        let clientSock: UInt8 = 0x56
+        try await clientIO.setLocalAddress(network: 0, node: 55)
+
+        let lkup = NBPBuilder.lookupPacket(
+            object: "=",
+            type: "=",
+            zone: "*",
+            id: 11,
+            address: AppleTalkAddress(network: 0, node: 55, socket: clientSock)
+        )
+        try await clientIO.sendDDP(
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+            sourceSocket: clientSock,
+            protocolType: DDPConstants.protocolNBP,
+            payload: lkup
+        )
+
+        var discovered: [NBPTuple] = []
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if let dgm = try await clientIO.readDDP(),
+               dgm.protocolType == DDPConstants.protocolNBP {
+                let tuples = NBPParser.parseLookupReply(dgm.payload)
+                if !tuples.isEmpty {
+                    discovered.append(contentsOf: tuples)
+                    if discovered.contains(where: { $0.type == "Apple //gs" })
+                        && discovered.contains(where: { $0.type == "AFPServer" }) {
+                        break
+                    }
+                }
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+
+        let gsTuple = try #require(discovered.first(where: { $0.type == "Apple //gs" }))
+        let afpTuple = try #require(discovered.first(where: { $0.type == "AFPServer" }))
+        #expect(gsTuple.socket == A2BootConstants.defaultSocket)
+        #expect(afpTuple.socket == 250)
+    }
+
+    @Test("NetBootServerCoordinator fails clearly instead of silently skipping Apple II AFP when single-socket factory cannot open a second handle")
+    func testCoordinatorApple2SingleSocketDuplicateHandleFailsClearly() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-a2xpc-dup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let bus = LToUDPPacketBus()
+        let singleHandle = SingleSocketXPCStyleIO(bus: bus, preferredNode: 198, socket: A2BootConstants.defaultSocket)
+
+        let config = try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: false,
+            imagesDirectoryPath: tmpDir.path,
+            serverName: "Apple2Dup",
+            enableApple2: true,
+            apple2BootDirectoryPath: tmpDir.path,
+            apple2Interface: "ltoudp://a2xpc-dup",
+            apple2ServerName: "Apple2Dup",
+            apple2EnableAFP: true,
+            apple2AFPVolumeName: A2BootConstants.defaultAFPVolumeName,
+            apple2AFPAllowGuest: true
+        )
+
+        let coordinator = NetBootServerCoordinator(
+            configuration: config,
+            appleTalkIOFactory: { iface in (singleHandle, iface) }
+        )
+
+        await #expect(throws: NetBootConfigError.self) {
+            _ = try await coordinator.start()
+        }
+        await coordinator.stop()
     }
 }

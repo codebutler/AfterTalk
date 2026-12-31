@@ -18,8 +18,7 @@ final class NetBootService: ManagedService {
         let config = try DaemonServiceConfigParser.parseNetBoot(start.config, secrets: start.secrets)
         let coordinator = NetBootServerCoordinator(
             configuration: config,
-            appleTalkIOFactory: Self.makeAppleTalkIOFactory(
-                for: config,
+            appleTalkSocketIOFactory: Self.makeAppleTalkSocketIOFactory(
                 useXPC: start.options.useXPC,
                 receiveInterface: start.defaultReceiveInterface
             )
@@ -30,15 +29,15 @@ final class NetBootService: ManagedService {
         self.coordinator = coordinator
     }
 
-    /// Builds the AppleTalk I/O factory for Apple II `a2boot` + AFP, honoring daemon XPC helper mode.
-    static func makeAppleTalkIOFactory(
-        for config: NetBootServerConfiguration,
+    /// Builds the per-socket AppleTalk I/O factory for Apple II `a2boot` + paired AFP startup volume,
+    /// honoring daemon XPC helper mode so single-socket transports open separate handles for `a2boot`
+    /// and AFP (socket 250).
+    static func makeAppleTalkSocketIOFactory(
         useXPC: Bool,
         receiveInterface: String? = nil
-    ) -> NetBootServerCoordinator.AppleTalkIOFactory {
-        AppleTalkDatagramOpener.makeInterfaceIOFactory(
+    ) -> NetBootServerCoordinator.AppleTalkSocketIOFactory {
+        AppleTalkDatagramOpener.makeInterfaceSocketIOFactory(
             mode: useXPC ? .xpc : .standalone,
-            replySocket: config.apple2.socket ?? A2BootConstants.defaultSocket,
             receiveInterface: receiveInterface,
             isServerNode: true
         )
