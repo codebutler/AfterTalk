@@ -968,7 +968,7 @@ Stop the printers, set **Destination** to **Forward to CUPS Printer** and choose
 
 AfterTalk’s built-in **AirPrint / IPP 2.0 Bridge** advertises physical AppleTalk printers over Bonjour (`_ipp._tcp` + `_universal._sub._ipp._tcp`) so iOS, iPadOS, macOS, Linux, and Windows devices discover them automatically with no drivers or CUPS setup required.
 
-Incoming AirPrint jobs (`image/urf` Apple Raster, `image/pwg-raster`, `application/pdf`, `application/postscript`, `text/plain`, `image/png`, and `image/jpeg`) are decoded natively in AfterTalk and converted on the fly into the vintage printer’s wire format:
+Incoming AirPrint jobs (`image/urf` Apple Raster, `image/pwg-raster`, `application/pdf`, `application/postscript`, `text/plain`, `image/png`, and, on macOS, `image/jpeg`) are decoded natively in AfterTalk and converted on the fly into the vintage printer’s wire format:
 
 - **LaserWriter:** PostScript (DSC 2.0 Level 1/2)
 - **ImageWriter II / ImageWriter LQ:** 8-pin / 24-pin bitmap or 4-color ribbon dithered commands
@@ -1311,7 +1311,7 @@ To check that the proxy is reachable, open its address, such as `http://192.168.
 
 ## Retro TLS Bridge
 
-Classic Mac mail, chat, and news clients — such as **[Eudora](https://macintoshgarden.org/apps/eudora-4)**, **[Outlook Express](https://macintoshgarden.org/apps/outlook-express)**, **[Ircle](https://macintoshgarden.org/apps/ircle)**, and **[MT-NewsWatcher](https://macintoshgarden.org/apps/mt-newswatcher-3x)** — speak plaintext TCP or obsolete SSL versions that modern servers reject. **Retro TLS Bridge** listens on local plaintext ports and upgrades each connection upstream to TLS 1.2/1.3 or `STARTTLS`.
+Classic Mac mail, chat, and news clients — such as **[Eudora](https://macintoshgarden.org/apps/eudora-4)**, **[Outlook Express](https://macintoshgarden.org/apps/outlook-express)**, **[Ircle](https://macintoshgarden.org/apps/ircle)**, and **[MT-NewsWatcher](https://macintoshgarden.org/apps/mt-newswatcher-3x)** — speak plaintext TCP or obsolete SSL versions that modern servers reject. **Retro TLS Bridge** listens on local plaintext ports and upgrades each connection upstream to TLS 1.2/1.3 or `STARTTLS`. It serves only computers on your own network.
 
 ### Enable the bridge
 
@@ -1589,6 +1589,8 @@ aft mcp --pair aftadmin1... --remote-endpoint 192.168.1.50:8749
 # Reconnect using the paired Ed25519 identity
 aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749
 ```
+
+`--remote` takes the daemon's Peer ID, which proves its identity, and `--remote-endpoint` its address. Put an IPv6 address in brackets, as in `[fe80::1]:8749`.
 
 Standard MCP JSON-RPC 2.0 frames stream directly through an encrypted remote tunnel; the daemon enforces `allow_mcp_tunneling` and automatically locks `read_only` keys to read-only MCP tools.
 
@@ -2173,6 +2175,8 @@ aft afp connect --transport ethertalk --interface en0 --host 100.42.250 \
 aft afp connect --host 192.168.1.25 --guest --list-volumes
 ```
 
+Commands can also come from a file or pipe, one per line. The first one that fails ends the script with exit code 1, so `printf 'get Notes\nrm Notes\n' | aft afp connect …` never deletes a file that it could not download.
+
 #### Interactive REPL commands
 
 Inside `aft afp connect` (or passed to `--command`), the following commands are available:
@@ -2261,6 +2265,7 @@ Run one-shot or continuously scheduled incremental AFP pull-backups from a vinta
 - **Required:** `-d, --dest <dir>` (plus `-H, --host <host|net.node.socket>` unless `--list-snapshots` is set)
 - **Connection & auth:** same transport/auth flags as `aft afp connect` (`-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--ltoudp-group`, `--ltoudp-port`, `--serial-device`, `--aurp`, `--aurp-local-port`, `--local-node`, `-u/--user`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`, `--path <subpath>`)
 - **Backup & scheduling:** `--dry-run`, `--list-snapshots`, `--schedule <hourly|daily|weekly>`, `--keep <n>`, `--overdue-hours <hours>`, `--include-system-folders`, `--name <label>`, `--json`
+- **Exit code:** 0 for a complete backup, 2 if some files could not be copied, and 1 if the backup failed or was stopped
 
 ```bash
 # One-shot incremental backup over TCP/IP (for cron)
@@ -2352,7 +2357,7 @@ aft ana copy --interface en0 "Power Mac G4" ./ReadMe.txt --dest desktop --open
 ### `aft timbuktu` — Farallon / Netopia Timbuktu Pro 3–5
 
 Shared transport flags: `--transport <ethertalk|tcp>`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `--zone`, `--port <407>`, `--timeout <5.0>`.
-Shared auth flags: `-u/--user`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `--old-guest`, `--client-name`.
+Shared auth flags: `-u/--user`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `--old-guest`, `--client-name`, `--allow-cleartext-password` (needed for Timbuktu Pro 1.x–2.x hosts, which accept passwords only in a form others on the network can read).
 
 | Subcommand                                   | Description                                                                | Key flags                                                                                                                                                                                                                                                                                                                                      |
 | -------------------------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2877,7 +2882,7 @@ When managing services and transports through MCP tools (`talk_list_interfaces`,
 
 - **Zero-root UDP Ethernet (QEMU) router ports (`router`):** Pass string specs (`"udp-eth://127.0.0.1:15000:110-115:QEMU Lab"` or `"udp://127.0.0.1:15000:nonseed"`) or structured port objects (`{kind: "udp-eth", interface: "127.0.0.1:15000", seed_mode: "seed", network_range: "110-115", zones: ["QEMU Lab"]}`) in `service_start(kind: "router")` to bridge QEMU `-netdev dgram` Classic Mac VMs to P2P, EtherTalk, LToUDP, TashTalk, ARAP, and AURP without elevated privileges.
 - **TashTalk v2 Self-ID & hotplug:** Pass `probe_tashtalk: true` to `talk_list_interfaces` to probe USB serial bridges via Self-ID (`0x04`), omit `serial_device` (or pass `"auto"`) on `type: "tashtalk"` transports, and configure `tashtalk@auto:<net>:<zone>` plus optional `tashtalk_hotplug: false` on `router` services (whose `service_status` counters include `bogus_source_drops`).
-- **Passwords from the environment (`password_env` and the other `…_env` arguments):** The variable's name must begin with `AFTERTALK_`, so an assistant cannot send any other secret of this computer to a server. `credentials.mode: "env"` without `password_env` uses `AFTERTALK_PASSWORD`; nothing is taken from the environment unless a call asks for it. For AFP servers that accept passwords only unencrypted, pass `uam: "cleartext"` where the tool has it, or `allow_cleartext_password: true` in `credentials`.
+- **Passwords from the environment (`password_env` and the other `…_env` arguments):** The variable's name must begin with `AFTERTALK_`, so an assistant cannot send any other secret of this computer to a server. `credentials.mode: "env"` without `password_env` uses `AFTERTALK_PASSWORD`; nothing is taken from the environment unless a call asks for it. For AFP servers that accept passwords only unencrypted, pass `uam: "cleartext"` where the tool has it, or `allow_cleartext_password: true` in `credentials`. Timbuktu Pro 1.x–2.x hosts need the same argument, because their passwords can be read by others on the network.
 - **Saved servers:** With `saved_server`, the server signs in with the user name and password that the AfterTalk desktop app saved for that entry, on macOS and on Linux. If you give another `username`, it uses the password saved for that user. On macOS, the Keychain may ask you to allow access.
 - **Passwords in service configurations:** The `netboot` service takes `afp_password_env`, and a bridged volume takes `password_env` and `volume_password_env`, in place of the password itself. The settings are the same as in [`daemon.json`](https://codebutler.github.io/AfterTalk/docs/remote-daemon/), and a number outside its range is an error. Here too, a variable's name must begin with `AFTERTALK_`; only `daemon.json` itself may name any variable.
 - **Read-only clients and captured passwords:** `talk_sniff` and `talk_packets` always hide passwords from read-only clients. `redact_credentials: false` has no effect for them.
