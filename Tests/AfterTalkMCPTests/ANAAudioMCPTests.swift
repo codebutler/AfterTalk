@@ -5,8 +5,10 @@
 // execution (synthesized chime and WAV file) against `ANAMockClientAgent` over UDP loopback.
 
 #if !os(WASI)
+import AfterTalkDaemon
 import Foundation
 import Testing
+import TestSupport
 import MCP
 import AppleNetworkAssistant
 @testable import AfterTalkMCP

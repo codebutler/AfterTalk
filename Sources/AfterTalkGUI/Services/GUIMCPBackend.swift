@@ -9,6 +9,7 @@
 //   Managed Services (`GUIMCPBackend+Services.swift`), and GUI Bridge
 //   (`GUIMCPBackend+GUIBridge.swift`).
 
+import AfterTalkDaemon
 import Foundation
 import MCP
 import AfterTalkMCP

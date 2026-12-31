@@ -6,6 +6,7 @@
 // and JSON / CallTool.Result encoding helpers.
 
 #if !os(WASI)
+public import AfterTalkDaemon
 public import Foundation
 public import MCP
 import AppleTalkCore

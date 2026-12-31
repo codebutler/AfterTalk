@@ -6,6 +6,7 @@ import Testing
 import AFPProtocol
 import AFPServer
 import AfterTalkClient
+import AfterTalkDaemon
 import AfterTalkMCP
 import AppleTalkCore
 import AppleTalkP2P

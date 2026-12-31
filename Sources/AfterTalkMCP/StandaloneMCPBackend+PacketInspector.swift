@@ -9,7 +9,7 @@
 public import Foundation
 public import MCP
 public import AppleTalkCore
-import AfterTalkDaemon
+public import AfterTalkDaemon
 
 extension StandaloneMCPBackend {
 

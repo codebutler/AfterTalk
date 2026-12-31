@@ -5,6 +5,7 @@
 // and unified host-side daemon lifecycle (`service_*`) under `services`.
 
 #if !os(WASI)
+import AfterTalkDaemon
 import Foundation
 import MCP
 
@@ -113,7 +114,7 @@ extension MCPToolRegistrar {
             inputSchema: objSchema(
                 properties: [
                     "kind": ["type": "string", "enum": ["packet_monitor", "afp_server", "file_sharing", "backup", "print_server", "print", "lpr", "airprint_bridge", "airprint", "router", "macip", "time_server", "netboot", "retro_proxy", "arap", "adsp_bridge"]],
-                    "config": ["type": "object", "description": "Kind-specific configuration object parsed by MCPServiceConfigParser with single-source-of-truth library defaults. afp_server: guests can only read unless guest_write is true (also per volume); uam_policy is uniform (no unencrypted passwords on TCP), all, strict-tcp or modern-tcp; proxy_volumes entries accept allow_cleartext_password; users need a non-empty password."],
+                    "config": ["type": "object", "description": "Kind-specific settings, the same as in daemon.json. Omitted ones get the same defaults as on the command line. afp_server: guests can only read unless guest_write is true (also per volume); uam_policy is uniform (no unencrypted passwords on TCP), all, strict-tcp or modern-tcp; proxy_volumes entries accept allow_cleartext_password; users need a non-empty password."],
                     "service_id": ["type": "string"],
                 ],
                 required: ["kind"]

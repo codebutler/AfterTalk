@@ -13,6 +13,7 @@
 // - Generic MCPInspectable GUI state slicing, gui_dispatch, gui_screenshot PNG, & MCPEventBus
 // - Shared library helpers (NBPNameParser, MCPPathNormalizer, LocalMCPHTTPServer guards)
 
+import AfterTalkDaemon
 import Foundation
 #if canImport(Darwin)
 import Darwin
@@ -20,6 +21,7 @@ import Darwin
 import Glibc
 #endif
 import Testing
+import TestSupport
 import MCP
 import AfterTalkMCP
 import AFPProtocol

@@ -6,6 +6,7 @@
 // and Color StyleWriter / GrayShare ADSP), plus CUPS printer listing.
 
 #if !os(WASI)
+public import AfterTalkDaemon
 import Foundation
 public import MCP
 import AfterTalkClient

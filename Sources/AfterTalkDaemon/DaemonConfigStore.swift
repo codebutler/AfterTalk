@@ -247,15 +247,7 @@ public enum DaemonConfigStore {
 
     /// Expands leading `~` or `~/` against the current user's home directory.
     public static func expandPath(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == "~" {
-            return FileManager.default.homeDirectoryForCurrentUser.path
-        }
-        if trimmed.hasPrefix("~/") {
-            return FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(String(trimmed.dropFirst(2))).path
-        }
-        return trimmed
+        (raw.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
     }
 }
 
