@@ -734,6 +734,8 @@ public enum LANWebSocketClientConnector {
         do {
             channel = try await bootstrap.connect(host: host, port: port).get()
         } catch {
+            // A refused TCP connection never installs the close handler below.
+            summaryPromise.fail(error)
             try? await group.shutdownGracefully()
             throw error
         }
@@ -863,6 +865,7 @@ public enum LANWebSocketClientConnector {
         do {
             rawChannel = try await bootstrap.connect(host: host, port: port).get()
         } catch {
+            upgradePromise.fail(error)
             try? await group.shutdownGracefully()
             throw error
         }
