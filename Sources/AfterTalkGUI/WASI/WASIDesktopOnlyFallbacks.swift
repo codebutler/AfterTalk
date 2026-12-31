@@ -247,7 +247,7 @@ extension SettingsScreen {
         Spacing()
 
         let tools = WASIMCPBridge.shared.toolDescriptors
-        let tableH = max(140, (UI.contentRegionAvail.y - 28).rounded(.down))
+        let tableH = max(140, (UI.contentRegionAvail.y - PlatinumGroupBox.chromeHeight()).rounded(.down))
         PlatinumGroupBox("Registered Tools (\(tools.count))", width: width) {
             ListFontScope {
                 Table(
