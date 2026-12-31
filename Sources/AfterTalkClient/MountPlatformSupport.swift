@@ -11,9 +11,13 @@ public import Foundation
 public enum MountPlatformKind: String, Sendable, Equatable {
     case macOS
     case linux
+    /// WebAssembly build running in a browser (Web Demo), whose mounts appear on the page's own desktop.
+    case web
 
     public static var current: MountPlatformKind {
-        #if os(Linux)
+        #if os(WASI)
+        return .web
+        #elseif os(Linux)
         return .linux
         #else
         return .macOS
@@ -38,19 +42,21 @@ public struct MountPlatformLabels: Sendable, Equatable {
         platform == .macOS
     }
 
-    /// Title of Settings tab #1 (`Finder` on macOS, `FUSE Mounts` on Linux).
+    /// Title of Settings tab #1 (`Finder` on macOS, `FUSE Mounts` on Linux, `Volumes` in a browser).
     public var settingsTabTitle: String {
         switch platform {
         case .macOS: return "Finder"
         case .linux: return "FUSE Mounts"
+        case .web: return "Volumes"
         }
     }
 
-    /// Destination radio button label in Volume Select (`macOS Finder` vs `File Manager (FUSE)`).
+    /// Destination radio button label in Volume Select (`macOS Finder`, `File Manager (FUSE)`, or `Desktop` in a browser).
     public var mountDestinationName: String {
         switch platform {
         case .macOS: return "macOS Finder"
         case .linux: return "File Manager (FUSE)"
+        case .web: return "Desktop"
         }
     }
 
@@ -59,6 +65,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         switch platform {
         case .macOS: return "Finder & Mounted Volumes"
         case .linux: return "FUSE Mounts & Mounted Volumes"
+        case .web: return "Mounted Volumes"
         }
     }
 
@@ -68,6 +75,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         switch platform {
         case .macOS: return "Finder (\(count) \(noun))"
         case .linux: return "FUSE Mounts (\(count) \(noun))"
+        case .web: return "\(count) \(noun)"
         }
     }
 
@@ -76,6 +84,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         switch platform {
         case .macOS: return "Finder Settings..."
         case .linux: return "FUSE Mount Settings..."
+        case .web: return "Volume Settings..."
         }
     }
 
@@ -84,6 +93,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         switch platform {
         case .macOS: return "Mount in Finder"
         case .linux: return "Mount via FUSE"
+        case .web: return "Mount on Desktop"
         }
     }
 
@@ -92,6 +102,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         switch platform {
         case .macOS: return "Volumes mounted in macOS Finder:"
         case .linux: return "Volumes mounted via FUSE:"
+        case .web: return "Volumes mounted on the desktop:"
         }
     }
 
@@ -102,6 +113,8 @@ public struct MountPlatformLabels: Sendable, Equatable {
             return "Connect to a server in Chooser and choose macOS Finder to mount a volume."
         case .linux:
             return "Connect to a server in Chooser and choose File Manager (FUSE) to mount a volume."
+        case .web:
+            return "Connect to a server in Chooser and choose Desktop to mount a volume."
         }
     }
 
@@ -110,6 +123,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         switch platform {
         case .macOS: return "Open in Finder"
         case .linux: return "Open in File Manager"
+        case .web: return "Open"
         }
     }
 
@@ -118,6 +132,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         switch platform {
         case .macOS: return "Eject"
         case .linux: return "Unmount"
+        case .web: return "Eject"
         }
     }
 
@@ -126,6 +141,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         switch platform {
         case .macOS: return "Finder Integration is not enabled."
         case .linux: return "FUSE mounting is not available."
+        case .web: return "Mounting is not available in this browser."
         }
     }
 
@@ -134,6 +150,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         switch platform {
         case .macOS: return "Finder Settings..."
         case .linux: return "FUSE Settings..."
+        case .web: return "Volume Settings..."
         }
     }
 
@@ -142,6 +159,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         switch platform {
         case .macOS: return "Finder Integration Is Not Enabled"
         case .linux: return "FUSE Mounting Is Not Available"
+        case .web: return "Mounting Is Not Available"
         }
     }
 
@@ -152,6 +170,8 @@ public struct MountPlatformLabels: Sendable, Equatable {
             return "Enable AfterTalk File System in System Settings → Login Items & Extensions to mount volumes in macOS Finder."
         case .linux:
             return "Install fuse3 (fusermount3) and ensure /dev/fuse is accessible to mount AFP volumes via FUSE."
+        case .web:
+            return "Volumes cannot be mounted here. Open the volume in AfterTalk instead."
         }
     }
 
@@ -162,6 +182,8 @@ public struct MountPlatformLabels: Sendable, Equatable {
             return "Discovers Mini vMac, Snow, and TashRouter Macs with no Helper required."
         case .linux:
             return "Discovers Mini vMac, Snow, and TashRouter Macs with no root privileges required."
+        case .web:
+            return "Discovers Mini vMac, Snow, and TashRouter Macs."
         }
     }
 
@@ -172,6 +194,8 @@ public struct MountPlatformLabels: Sendable, Equatable {
             return "AfterTalk Helper is needed to access this network interface. Enable it in Settings → Finder."
         case .linux:
             return "Permission denied accessing this network interface. Raw EtherTalk on Linux requires root or CAP_NET_RAW (LToUDP, AURP, and TCP/IP work without elevated privileges)."
+        case .web:
+            return "This network interface is not available in the browser."
         }
     }
 
@@ -182,6 +206,8 @@ public struct MountPlatformLabels: Sendable, Equatable {
             return "Could not reach AfterTalk Helper. Make sure it is enabled in Settings → Finder."
         case .linux:
             return "Could not access the network transport. Check interface permissions and try again."
+        case .web:
+            return "Could not access the network transport. Reload the page and try again."
         }
     }
 }

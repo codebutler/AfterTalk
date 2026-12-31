@@ -1,7 +1,7 @@
 // SettingsFinderTab.swift
 // AfterTalkGUI
 //
-// Settings Tab 1: Finder (macOS FSKit extension & Helper) and Linux FUSE Mounts.
+// Settings Tab 1: Finder (macOS FSKit extension & Helper), Linux FUSE Mounts, and browser Volumes.
 
 import Foundation
 import RetroProxy
@@ -200,6 +200,41 @@ extension SettingsScreen {
             }
             Spacing()
             Caption("New FUSE mounts are created inside this directory (default: ~/AfterTalk).", wrapped: true)
+        }
+
+        Spacing()
+
+        renderClassicMacArchivesSection(width: width)
+    }
+
+    // MARK: - Pane 1 (Web): Volumes
+
+    @UIBuilder func renderWebVolumesHeader(width: Float) -> Void {
+        renderPaneHeader(
+            id: "web_volumes",
+            icon: SystemIconTextures.shared.volume32,
+            title: "Volumes",
+            subtitle: "\(PlatinumForm.plural(fskit.mountedVolumes.count, "volume")) mounted",
+            width: width,
+            monitor: SettingsMonitorAction("Mounted Volumes...", tooltip: "Open Mounted Volumes") { [self] in
+                appState.openMountedVolumesWindow()
+            }
+        )
+    }
+
+    @UIBuilder func renderWebVolumesBody(width: Float) -> Void {
+        PlatinumGroupBox("Desktop Volumes", width: width) { [self] in
+            Image(textureID: SystemIconTextures.shared.volume32, size: ImVec2(32, 32))
+            SameLine(spacing: 12)
+            Group {
+                if fskit.extensionStatus.isWorking {
+                    Text("Status: Available")
+                    Caption("Volumes opened with Desktop appear on the desktop of this page and in Terminal under /Volumes.", wrapped: true)
+                } else {
+                    Text("Status: Not Available")
+                    Caption("This page has no desktop to mount volumes on. Open them in AfterTalk instead.", wrapped: true)
+                }
+            }
         }
 
         Spacing()

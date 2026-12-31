@@ -321,7 +321,7 @@ struct SettingsScreen: Screen {
         let icons = SystemIconTextures.shared
         switch pane {
         case .appleTalk: return icons.appleTalk16
-        case .finder: return appState.mountUIPlatform == .linux ? icons.volume16 : icons.finder16
+        case .finder: return appState.mountUIPlatform == .macOS ? icons.finder16 : icons.volume16
         case .appearance: return icons.controls16
         case .appleShare: return icons.appleShare16
         case .printing: return icons.laserWriter16
@@ -480,6 +480,8 @@ struct SettingsScreen: Screen {
                 case .finder:
                     if appState.mountUIPlatform == .linux {
                         renderLinuxFuseBody(width: paneWidth)
+                    } else if appState.mountUIPlatform == .web {
+                        renderWebVolumesBody(width: paneWidth)
                     } else {
                         renderFinderBody(width: paneWidth)
                     }
@@ -522,6 +524,8 @@ struct SettingsScreen: Screen {
         case .finder:
             if appState.mountUIPlatform == .linux {
                 renderLinuxFuseHeader(width: width)
+            } else if appState.mountUIPlatform == .web {
+                renderWebVolumesHeader(width: width)
             } else {
                 renderFinderHeader(width: width)
             }
