@@ -61,6 +61,7 @@ final class SetupWizardDefaultsTests: XCTestCase {
 
         // Extras default unchecked
         XCTAssertFalse(draft.enableTimeServer)
+        XCTAssertFalse(draft.enableChatRoom)
         XCTAssertFalse(draft.enableMacIPGateway)
         XCTAssertFalse(draft.enableARAPServer)
         XCTAssertFalse(draft.enableNetBootServer)

@@ -1272,6 +1272,7 @@ struct NetworkMapView: Screen {
             case .pap: state.openPrintersWindow()
             case .macIP: state.openMacIPSettingsWindow()
             case .time: state.openTimeSettingsWindow()
+            case .chat: state.chatRoomService.openOwnRoom()
             case .router: state.openRouterSettingsWindow()
             case .p2p: state.openP2PSettingsWindow()
             case .ana, .timbuktu, .game, .ppc, .workstation, .other:
@@ -1289,6 +1290,12 @@ struct NetworkMapView: Screen {
             state.openRemoteControlForNetworkMapNode(node)
         case .ppc:
             state.openProgramLinkingForNetworkMapNode(node)
+        case .chat:
+            if let room = state.chatRooms.first(where: {
+                $0.network == node.appleTalkNetwork && $0.node == node.appleTalkNode
+            }) {
+                state.openChatRoom(room)
+            }
         case .game, .macIP, .time, .router, .p2p, .workstation, .other:
             state.openNetworkMapInspector(for: node)
         }
@@ -1466,6 +1473,7 @@ struct NetworkMapView: Screen {
         case .game: return icons.gameLobby16 != ImTextureID_Invalid ? icons.gameLobby16 : icons.application16
         case .macIP: return icons.macip16
         case .time: return icons.time16
+        case .chat: return icons.chat16
         case .router: return icons.router16
         case .p2p: return icons.peers16
         case .workstation, .other: return ImTextureID_Invalid
@@ -2336,6 +2344,9 @@ struct NetworkMapView: Screen {
 
         case .time:
             return ("TimeLord Time Server", "Serving Classic Mac clock sync via ATP")
+
+        case .chat:
+            return ("Chat Room", node.kind == .hub ? "Open for Macs with GlobalTalk Chat" : "Click to join")
 
         case .router:
             return ("AppleTalk Phase 2 Router", "Routing local & bridged network segments")

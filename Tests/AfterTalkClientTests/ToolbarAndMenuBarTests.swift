@@ -33,6 +33,7 @@ final class ToolbarAndMenuBarTests: XCTestCase {
         allEnabled.enableRouter = true
         allEnabled.enableMacIPGateway = true
         allEnabled.enableTimeServer = true
+        allEnabled.enableChatRoom = true
         allEnabled.enableNetBootServer = true
         allEnabled.enableARAPServer = true
         allEnabled.enableHTTPProxy = false

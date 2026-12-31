@@ -138,6 +138,9 @@ struct GUIActions {
         case "peers", "p2p", "p2p_settings", "peers_settings": app.openP2PSettingsWindow()
         case "retro_proxy_log", "proxy_activity": app.openRetroProxyLogWindow()
         case "time_activity": app.openTimeActivityWindow()
+        case "chat_activity": app.openChatActivityWindow()
+        case "chat_settings": app.openChatSettingsWindow()
+        case "chat_room": app.chatRoomService.openOwnRoom()
         case "netboot_activity": app.openNetBootActivityWindow()
         case "arap_activity": app.openARAPActivityWindow()
         case "mcp_activity": app.openMCPActivityWindow()
@@ -181,6 +184,7 @@ struct GUIActions {
         case "peers", "p2p", "p2p_activity", "peers_activity": app.showP2PActivity = false
         case "retro_proxy_log", "proxy_activity": app.showRetroProxyLog = false
         case "time_activity": app.showTimeActivity = false
+        case "chat_activity": app.showChatActivity = false
         case "netboot_activity": app.showNetBootActivity = false
         case "arap_activity": app.showARAPActivity = false
         default: app.closeCurrentWindow()

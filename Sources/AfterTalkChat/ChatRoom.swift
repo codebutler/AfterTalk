@@ -65,10 +65,13 @@ public struct ChatUser: Sendable, Equatable, Identifiable {
 public struct ChatNode: Sendable, Hashable {
     public let network: UInt16
     public let node: UInt8
+    /// Which of the server's networks it is on. Numbers repeat on networks that are not connected.
+    public let link: Int
 
-    public init(network: UInt16, node: UInt8) {
+    public init(network: UInt16, node: UInt8, link: Int = 0) {
         self.network = network
         self.node = node
+        self.link = link
     }
 }
 

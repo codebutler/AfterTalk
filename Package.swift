@@ -877,6 +877,7 @@ if enableGUI {
         "PPCToolbox",
         "AppleScriptEngine",
         "TimeServer",
+        "AfterTalkChat",
         "ARAPServer",
         "NetBootServer",
         "RetroProxy",

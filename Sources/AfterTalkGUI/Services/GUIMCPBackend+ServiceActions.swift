@@ -26,6 +26,8 @@ extension GUIMCPBackend {
         switch guiID {
         case "gui:file_sharing":
             answer = try await perform(name, params, on: appState.fileSharingService, id: serviceID)
+        case "gui:chat":
+            answer = try await performOnChat(name, params, id: serviceID, in: appState)
         case "gui:print_sharing" where name == "list_jobs":
             let jobs = await appState.printSharingService.classicPrintJobs
             answer = ["service_id": .string(serviceID), "jobs": DaemonValue.fromEncodable(jobs)]
@@ -85,6 +87,18 @@ extension GUIMCPBackend {
             throw AfterTalkMCPError.invalidArgument("'\(field)' is required for \(action).")
         }
         return text
+    }
+
+    // MARK: - Chat room
+
+    private func performOnChat(
+        _ action: String, _ params: [String: Value], id: String, in appState: AppState
+    ) async throws -> DaemonValue? {
+        guard let server = await appState.chatRoomService.server else {
+            throw AfterTalkMCPError.invalidArgument("The chat room is not open.")
+        }
+        let answer = try await ChatRoomActions.perform(action, params.mapValues(DaemonValue.fromMCPValue), on: server)
+        return answer.map { .object($0.merging(["service_id": .string(id)]) { _, new in new }) }
     }
 
     // MARK: - File sharing

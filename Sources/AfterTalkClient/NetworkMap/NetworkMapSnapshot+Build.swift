@@ -51,6 +51,8 @@ extension NetworkMapSnapshot {
             return .ppc
         case "timelord":
             return .time
+        case "globaltalk chat atp 2":
+            return .chat
         case "ipgateway":
             return .macIP
         case "workstation":
@@ -216,6 +218,7 @@ extension NetworkMapSnapshot {
             case "pap", "printing", "print server": mapped = .pap
             case "macip": mapped = .macIP
             case "time", "timelord": mapped = .time
+            case "chat": mapped = .chat
             case "router": mapped = .router
             case "p2p", "peers", "p2p peering": mapped = .p2p
             default: mapped = nil
