@@ -34,7 +34,8 @@ final class NetBootService: ManagedService {
             let images = await coordinator.reloadImages()
             let bootFiles = await coordinator.snapshot().apple2?.bootFiles ?? []
             return answer(Self.encode(images: images, bootFiles: bootFiles))
-        case "list_images":
+        // With `images_dir` it is about another folder: `performWithoutService`.
+        case "list_images" where action.params["images_dir"] == nil:
             let snapshot = await coordinator.snapshot()
             let config = await coordinator.configuration
             var fields = Self.encode(

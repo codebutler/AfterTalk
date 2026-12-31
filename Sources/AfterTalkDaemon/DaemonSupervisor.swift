@@ -484,18 +484,15 @@ public actor DaemonSupervisor {
             params: params ?? [:],
             secrets: secrets ?? .owner(credentialStore: credentialStore)
         )
+        let running = services[serviceID]
+        if let answer = try await running?.service.perform(request) { return answer }
         // Some actions need no running service. They take the kind of service in place of an ID.
-        if let kind = DaemonServiceKind(rawValue: serviceID.lowercased()),
-           let answer = try await managedServiceType(of: kind)?.performWithoutService(request) {
-            return answer
-        }
-        guard let entry = services[serviceID] else {
+        guard let kind = running?.kind ?? DaemonServiceKind(rawValue: serviceID.lowercased()) else {
             throw DaemonError.serviceNotFound(serviceID)
         }
-        guard let answer = try await entry.service.perform(request) else {
-            throw DaemonError.invalidArgument("Unsupported action '\(action)' for service kind '\(entry.kind.rawValue)'.")
-        }
-        return answer
+        if let answer = try await managedServiceType(of: kind)?.performWithoutService(request) { return answer }
+        guard running != nil else { throw DaemonError.serviceNotFound(serviceID) }
+        throw DaemonError.invalidArgument("Unsupported action '\(action)' for service kind '\(kind.rawValue)'.")
     }
 
     // MARK: - Snapshots for Clients

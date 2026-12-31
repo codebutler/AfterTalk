@@ -40,7 +40,8 @@ protocol ManagedService: AnyObject, Sendable {
     /// port that is chosen at start and for a configuration that is not valid.
     static func macPorts(in config: [String: DaemonValue]) -> [UInt16]
 
-    /// Runs an action that needs no running service. Nil if there is no such action.
+    /// Runs an action that needs no running service, also when ``perform(_:)`` of a running one does
+    /// not know it. Nil if there is no such action.
     static func performWithoutService(_ action: ServiceAction) async throws -> DaemonValue?
 
     /// Starts the service.

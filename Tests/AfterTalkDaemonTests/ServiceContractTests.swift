@@ -333,6 +333,26 @@ struct ServiceContractTests {
         try check(found, "without service")
     }
 
+    /// `aft daemon config add-service` names a service after its kind.
+    @Test("A running service named after its kind answers for itself", arguments: ["netboot", "backup"])
+    func serviceNamedAfterItsKind(kind: String) async throws {
+        let setup = try Setup()
+        defer { setup.remove() }
+        let supervisor = try makeSupervisor()
+        let contract = try #require(ServiceContract.all.first { $0.kind == kind })
+        _ = try await supervisor.startService(kind: kind, config: contract.config(setup.here), serviceID: kind)
+        let own = kind == "backup" ? ("list_snapshots", ["job_id": DaemonValue.string("first")]) : ("list_images", [:])
+        let answer = try await supervisor.serviceAction(serviceID: kind, action: own.0, params: own.1)
+        #expect(answer["service_id"]?.stringValue == kind)
+        // It can also look into another folder.
+        let folder = DaemonValue.string(setup.here.folder)
+        let other = try await supervisor.serviceAction(
+            serviceID: kind, action: own.0, params: kind == "backup" ? ["destination": folder] : ["images_dir": folder]
+        )
+        #expect(other[kind == "backup" ? "destination" : "images_dir"] == folder)
+        await supervisor.shutdown()
+    }
+
     /// A leftover listener would keep the port, and a leftover AppleTalk node its place on the network.
     @Test("A stopped service leaves nothing open and starts again under the same ID", arguments: ServiceContract.all)
     func startAgain(contract: ServiceContract) async throws {
