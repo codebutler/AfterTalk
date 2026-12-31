@@ -47,6 +47,9 @@ final class FSKitMountService {
     private nonisolated(unsafe) var unmountObserver: (any NSObjectProtocol)?
     private nonisolated(unsafe) var activeObserver: (any NSObjectProtocol)?
     #elseif os(Linux)
+    private var activeFuseSessions: [String: (session: FuseMountSession, task: Task<Void, Never>)] = [:]
+    #endif
+
     /// Whether the system can mount volumes of a server reached this way. On macOS the mount runs in another
     /// program, which has neither the links to peers nor the other direct links.
     func canMount(_ transport: ServerSelection.Transport) -> Bool {
@@ -61,9 +64,6 @@ final class FSKitMountService {
         return true
         #endif
     }
-
-    private var activeFuseSessions: [String: (session: FuseMountSession, task: Task<Void, Never>)] = [:]
-    #endif
 
     /// Resolved absolute path for new Linux FUSE mount subfolders.
     var resolvedLinuxMountBaseDirectory: String {

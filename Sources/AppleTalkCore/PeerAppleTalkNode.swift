@@ -27,6 +27,17 @@ public enum PeerAppleTalkNode {
 
     public static func isPeerInterface(_ name: String) -> Bool { name.lowercased() == interface }
 
+    /// How a saved server names the peer that it belongs to, where an interface is expected. An AppleTalk
+    /// address alone does not say so: another peer can have it later.
+    public static func savedInterface(ofPeer peerID: String) -> String { "\(interface):\(peerID.lowercased())" }
+
+    /// The peer in a ``savedInterface(ofPeer:)``, or `nil` for any other name.
+    public static func peerID(inSavedInterface name: String) -> String? {
+        let prefix = interface + ":"
+        guard name.lowercased().hasPrefix(prefix), name.count > prefix.count else { return nil }
+        return name.dropFirst(prefix.count).lowercased()
+    }
+
     /// Opens a socket with the number `preferred`, or a free dynamic one (128 to 254) when that is in use
     /// or not given. The caller closes it.
     public static func openSocket(preferring preferred: UInt8? = nil) throws -> AppleTalkHostSocket {

@@ -127,6 +127,45 @@ struct P2PResourceLimitTests {
         await service.close()
     }
 
+    @Test("A socket that this node used as a client does not let the peer open a session to it")
+    func reusedClientSocket() async throws {
+        let service = P2PAppleTalkService(virtualNetwork: 40000)
+        let (near, far) = InMemoryPeerChannelLink.makePair(peerA: "aa", peerB: "bb")
+        await service.attachPeer(
+            peerID: "bb", displayName: "B", isPublicGuest: false, remoteVirtualNetwork: 50002,
+            policy: .trustedPeer(allowAppleShare: false, allowPrinting: false), link: near
+        )
+        let (own, server) = (AppleTalkAddress(network: 40000, node: 1, socket: 0x90), AppleTalkAddress(network: 50002, node: 1, socket: 250))
+        func request(_ userBytes: [UInt8], _ data: [UInt8] = []) -> Data { Data([0x40, 1, 0, 1] + userBytes + data) }
+        try await service.sendDDP(
+            destination: server, sourceSocket: own.socket, protocolType: DDPConstants.protocolATP, payload: request([3, 0, 0, 0])
+        )
+        func arrives(_ payload: Data) async throws -> Bool {
+            try await far.sendDDP(DDPHelper.buildLongHeader(
+                destination: own, source: server, protocolType: DDPConstants.protocolATP, payload: payload
+            ))
+            // A reply to a lookup always passes, and marks the end.
+            let end = NBPBuilder.lookupReplyPacket(id: 1, tuples: [])
+            try await far.sendDDP(DDPHelper.buildLongHeader(
+                destination: own, source: server, protocolType: DDPConstants.protocolNBP, payload: end
+            ))
+            let first = try await service.readDDP()
+            guard first?.protocolType == DDPConstants.protocolATP else { return false }
+            _ = try await service.readDDP()
+            return true
+        }
+        // A tickle and a PAP SendData on connection 3 are part of a session that this node opened.
+        #expect(try await arrives(request([5, 1, 0, 0])))
+        #expect(try await arrives(request([3, 3, 0, 1])))
+        // PAP OpenConn and SendStatus, ASP GetStatus and OpenSess
+        for contact in [
+            request([0x2A, 1, 0, 0], [0x82, 8, 0, 0]), request([0, 8, 0, 0]), request([3, 0, 0, 0]), request([4, 0x83, 1, 0]),
+        ] {
+            #expect(try await !arrives(contact))
+        }
+        await service.close()
+    }
+
     @Test("A peer that sends control messages faster than they are read is disconnected")
     func controlFlood() async throws {
         let (near, far) = InMemoryPeerChannelLink.makePair(peerA: "aa", peerB: "bb")

@@ -965,7 +965,9 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         case DDPConstants.protocolNBP:
             return datagram.payload.first.map { $0 >> 4 } == NBPConstants.lookupReply
         case DDPConstants.protocolATP:
-            return peer.clientSockets.contains(datagram.destination.socket)
+            // A server never opens a session or asks for a status, so that is not an answer. The socket may
+            // belong to a server of this node by now.
+            return peer.clientSockets.contains(datagram.destination.socket) && !Self.isClientContact(datagram)
         default:
             return false
         }
@@ -974,11 +976,13 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     /// Whether `datagram` is a client's first request to a server: ASP `GetStatus` (3) or `OpenSess` (4)
     /// (Ch. 11), or a PAP contact. A server never sends these, so its sockets are never taken for a client's.
     private static func isClientContact(_ datagram: DDPDatagram) -> Bool {
-        let bytes = [UInt8](datagram.payload.prefix(5))
-        guard datagram.protocolType == DDPConstants.protocolATP, bytes.count == 5, bytes[0] & 0xC0 == 0x40 else {
+        let bytes = [UInt8](datagram.payload.prefix(6))
+        guard datagram.protocolType == DDPConstants.protocolATP, bytes.count == 6, bytes[0] & 0xC0 == 0x40 else {
             return false
         }
-        return bytes[4] == 3 || bytes[4] == 4 || P2PPacketPolicyFilter.isPAPContact(datagram)
+        // The second user byte is 0 in GetStatus (Fig. 11-11), and the client's session socket in OpenSess
+        // (Fig. 11-10). In PAP it is a function, 1 to 9, and the first is a connection ID, which may be 3 or 4.
+        return bytes[4] == 3 && bytes[5] == 0 || bytes[4] == 4 && bytes[5] > 9 || P2PPacketPolicyFilter.isPAPContact(datagram)
     }
 
     private func handlePeerDDP(peerID: String, attachID: UUID, raw: Data) {
