@@ -1,6 +1,7 @@
 // P2PHostilePeerTests.swift
 // Regression tests for input from hostile peers and relays (`docs/P2P_PROTOCOL.md` §2.4, §3, §7).
 
+import Synchronization
 import Testing
 import TestSupport
 import Foundation
@@ -495,6 +496,7 @@ struct P2PLinkAndGuestTests {
         private var published: [(topic: String, content: String)] = []
         private var blocked = false
         private var relayCount: Int?
+        private var setRelaysAction: (@Sendable () async -> Void)?
 
         init(_ client: InMemorySignalingClient) { self.client = client }
 
@@ -504,6 +506,9 @@ struct P2PLinkAndGuestTests {
         func contents(_ topic: String) -> [String] {
             lock.withLock { published.filter { $0.topic == topic }.map(\.content) }
         }
+
+        func onSetRelays(_ action: @escaping @Sendable () async -> Void) { lock.withLock { setRelaysAction = action } }
+        func setRelays(_: [String]) async { await lock.withLock { setRelaysAction }?() }
 
         func start() async { await client.start() }
         func stop() async { await client.stop() }
@@ -722,6 +727,31 @@ struct P2PLinkAndGuestTests {
         await aliceNode.stop()
         await bobNode.stop()
         await mallory.stop()
+    }
+
+    /// Connecting to relays can take seconds, and guests can read shares until they are gone.
+    @Test("Guests leave before new relays are connected when Public ends in the same change")
+    func guestsLeaveBeforeRelayChange() async throws {
+        let host = try identity(110)
+        let hub = InMemorySignalingHub()
+        let signaling = RecordingSignaling(await hub.makeClient())
+        let node = manager(host, signaling: signaling, visibility: .publicOpen)
+        await node.start()
+        let sender = await hub.makeClient()
+        await sender.start()
+        try await sendInbox(.publicHello, from: try identity(111), to: host, via: sender)
+        #expect(await poll { await node.snapshot().activeGuestPeerIDs.count == 1 })
+        let guests = Mutex<Int?>(nil)
+        signaling.onSetRelays {
+            let count = await node.snapshot().activeGuestPeerIDs.count
+            guests.withLock { $0 = count }
+        }
+        await node.updateConfig {
+            $0.visibility = .unlisted
+            $0.relays = ["ws://127.0.0.1:9/"]
+        }
+        #expect(guests.withLock { $0 } == 0)
+        await node.stop()
     }
 
     @Test("Guests are limited, expire without a connection, and leave when Public ends")

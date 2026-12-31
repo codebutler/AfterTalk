@@ -235,6 +235,8 @@ extension P2PManager {
 
     /// Announces the settings if the relays or the visibility are not those in `old`; `nil` always announces.
     func configChanged(from old: P2PNodeConfig?) async {
+        // First: guests can read shares until they are gone, and connecting to relays can take seconds.
+        await dropInboundGuestsUnlessPublic()
         let relaysChanged = old.map { $0.relays != config.relays } ?? false
         if relaysChanged { await signaling.setRelays(config.relays) }
         guard isRunning, relaysChanged || config.visibility != old?.visibility else { return }
@@ -244,7 +246,6 @@ extension P2PManager {
             keyCardSchedule = KeyCardSchedule()
             await publishKeyCardIfNeeded()
         }
-        await dropInboundGuestsUnlessPublic()
         await publishPresenceIfVisible()
     }
 
