@@ -266,6 +266,9 @@ struct SetupWizardScreen: Screen {
             )
         }
 
+        if !appState.remoteHost.pairingStatus.isEmpty {
+            Caption(appState.remoteHost.pairingStatus, wrapped: true)
+        }
         if !appState.remoteHost.errorMessage.isEmpty {
             Spacing()
             Text(appState.remoteHost.errorMessage)

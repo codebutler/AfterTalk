@@ -46,6 +46,7 @@ struct TrustCertificateDialog: Screen {
             sizeCondition: .always,
             minSize: ImVec2(dialogWidth, 0),
             maxSize: ImVec2(dialogWidth, 900),
+            isModal: true,
             flags: windowFlags
         ) { [self] in
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) { [self] in
@@ -119,7 +120,7 @@ struct TrustCertificateDialog: Screen {
                     DialogButton("Cancel", minWidth: 78) { [self] in
                         appState.remoteHost.cancelTrustPrompt()
                     },
-                    DialogButton(isChanged ? "Trust New Certificate" : "Trust and Connect", minWidth: isChanged ? 156 : 136, isDefault: true) { [self] in
+                    DialogButton(isChanged ? "Trust New Certificate" : "Trust and Connect", minWidth: isChanged ? 156 : 136) { [self] in
                         appState.remoteHost.acceptTrustPrompt()
                     },
                 ],

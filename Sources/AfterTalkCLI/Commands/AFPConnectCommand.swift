@@ -107,7 +107,7 @@ struct AFPCommand: AsyncParsableCommand {
                     if !nonInteractive { print("Logging in as guest...") }
                     try await state.loginGuest()
                 } else if let username = login.user {
-                    guard let password = try await login.password() else {
+                    guard let password = try await login.password(for: network) else {
                         await state.disconnect()
                         serverEventTask.cancel()
                         return

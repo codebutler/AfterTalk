@@ -219,6 +219,10 @@ struct AddRemoteHostDialog: Screen {
                 showConnectButton: false
             )
 
+            if !appState.remoteHost.pairingStatus.isEmpty {
+                Caption(appState.remoteHost.pairingStatus, wrapped: true)
+            }
+
             if hasError {
                 Spacing()
                 Text(appState.remoteHost.errorMessage)
@@ -357,6 +361,10 @@ struct HostSwitcherDialog: Screen {
                 }
 
                 renderSavedHostsTable(width: innerW, height: 156, isStandaloneBrowserAdmin: false)
+
+                if !appState.remoteHost.pairingStatus.isEmpty {
+                    Caption(appState.remoteHost.pairingStatus, wrapped: true)
+                }
 
                 if hasError {
                     Spacing()

@@ -5,6 +5,7 @@
 
 import AFPProtocol
 import AFPSession
+import AfterTalkClient
 import AppleTalkCore
 import ArgumentParser
 import Foundation
@@ -128,9 +129,20 @@ struct AFPLoginOptions: ParsableArguments {
         return ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"]
     }
 
-    /// The password, asking for it if need be. `nil` when the person cancels.
-    func password() async throws -> String? {
+    /// Explicit input takes priority over the matching saved login. A non-TCP
+    /// transport describes a network, not an individual file server.
+    func password(for network: NetworkTransport? = nil) async throws -> String? {
         if let password = try await givenPassword() { return password }
+        if let network, case .tcp = network, let user, !user.isEmpty {
+            let saved: String? = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: SavedPasswordStore.app.loginPassword(
+                        serverKey: network.description, username: user
+                    ))
+                }
+            }
+            if let saved { return saved }
+        }
         print("Password: ", terminator: "")
         fflush(nil)
         return await TerminalHelpers.readPasswordAsync()
