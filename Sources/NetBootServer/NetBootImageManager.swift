@@ -1231,10 +1231,9 @@ public actor NetBootServerCoordinator {
                             await core.stop()
                         }
                     }
-                    await core.waitUntilListening()
-                    if let startupError = startupBox.error {
-                        runTask.cancel()
-                        throw startupError
+                    guard await core.waitUntilListening() else {
+                        await runTask.value
+                        throw startupBox.error ?? CancellationError()
                     }
                     let actualAFPPort = await core.boundTCPPort ?? configuration.afpPort
                     effectiveAFPPort = actualAFPPort
@@ -1376,10 +1375,9 @@ public actor NetBootServerCoordinator {
                             await a2Core.stop()
                         }
                     }
-                    await a2Core.waitUntilListening()
-                    if let startupError = startupBox.error {
-                        a2RunTask.cancel()
-                        throw startupError
+                    guard await a2Core.waitUntilListening() else {
+                        await a2RunTask.value
+                        throw startupBox.error ?? CancellationError()
                     }
                     startedA2AFP = a2Core
                     startedA2AFPTask = a2RunTask

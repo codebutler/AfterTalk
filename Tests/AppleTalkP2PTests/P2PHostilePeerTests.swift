@@ -496,7 +496,7 @@ struct P2PLinkAndGuestTests {
         private var published: [(topic: String, content: String)] = []
         private var blocked = false
         private var relayCount: Int?
-        private var setRelaysAction: (@Sendable () async -> Void)?
+        private var onSetRelays: (@Sendable () async -> Void)?
 
         init(_ client: InMemorySignalingClient) { self.client = client }
 
@@ -507,8 +507,8 @@ struct P2PLinkAndGuestTests {
             lock.withLock { published.filter { $0.topic == topic }.map(\.content) }
         }
 
-        func onSetRelays(_ action: @escaping @Sendable () async -> Void) { lock.withLock { setRelaysAction = action } }
-        func setRelays(_: [String]) async { await lock.withLock { setRelaysAction }?() }
+        func whenRelaysChange(_ action: @escaping @Sendable () async -> Void) { lock.withLock { onSetRelays = action } }
+        func setRelays(_: [String]) async { await lock.withLock { onSetRelays }?() }
 
         func start() async { await client.start() }
         func stop() async { await client.stop() }
@@ -518,16 +518,16 @@ struct P2PLinkAndGuestTests {
             if let relayCount = lock.withLock({ relayCount }) { return relayCount }
             return await client.connectedRelayCount()
         }
-        func publishReplacing(topicTag: String, content: String, nostrSecret: Data) async throws {
-            lock.withLock { published.append((topicTag, content)) }
-            try await client.publishReplacing(topicTag: topicTag, content: content, nostrSecret: nostrSecret)
-        }
         func publish(topicTag: String, content: String, ephemeral: Bool) async throws {
             let pass = lock.withLock {
                 published.append((topicTag, content))
                 return !blocked
             }
             if pass { try await client.publish(topicTag: topicTag, content: content, ephemeral: ephemeral) }
+        }
+        func publishReplacing(topicTag: String, content: String, nostrSecret: Data) async throws {
+            lock.withLock { published.append((topicTag, content)) }
+            try await client.publishReplacing(topicTag: topicTag, content: content, nostrSecret: nostrSecret)
         }
     }
 
@@ -551,6 +551,48 @@ struct P2PLinkAndGuestTests {
         )
         store.approveIncoming(peerID: peer.peerID)
         return store
+    }
+
+    @Test("Going Unlisted with new relays does not announce the node on them")
+    func unlistedWithNewRelays() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(try NodeIdentity(), signaling: signaling, visibility: .discoverable)
+        await node.start()
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 1)
+
+        await node.updateConfig(announce: true) {
+            $0.relays = ["ws://127.0.0.1:1/"]
+            $0.visibility = .unlisted
+        }
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 1)
+
+        await node.updateConfig {
+            $0.relays = ["ws://127.0.0.1:2/"]
+            $0.visibility = .discoverable
+        }
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 2)
+        await node.stop()
+    }
+
+    @Test("Leaving Public mode ends guest access before the new relays are connected")
+    func guestsWithNewRelays() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(try NodeIdentity(), signaling: signaling, visibility: .publicOpen)
+        await node.start()
+        await node.admitTestGuest(try NodeIdentity())
+        #expect(await node.publicGuests.count == 1)
+
+        await confirmation { relaysChanged in
+            signaling.whenRelaysChange {
+                #expect(await node.publicGuests.isEmpty)
+                relaysChanged()
+            }
+            await node.updateConfig {
+                $0.relays = ["ws://127.0.0.1:1/"]
+                $0.visibility = .unlisted
+            }
+        }
+        await node.stop()
     }
 
     private func isConnected(_ manager: P2PManager, to peer: NodeIdentity) async -> Bool {
@@ -729,31 +771,6 @@ struct P2PLinkAndGuestTests {
         await mallory.stop()
     }
 
-    /// Connecting to relays can take seconds, and guests can read shares until they are gone.
-    @Test("Guests leave before new relays are connected when Public ends in the same change")
-    func guestsLeaveBeforeRelayChange() async throws {
-        let host = try identity(110)
-        let hub = InMemorySignalingHub()
-        let signaling = RecordingSignaling(await hub.makeClient())
-        let node = manager(host, signaling: signaling, visibility: .publicOpen)
-        await node.start()
-        let sender = await hub.makeClient()
-        await sender.start()
-        try await sendInbox(.publicHello, from: try identity(111), to: host, via: sender)
-        #expect(await poll { await node.snapshot().activeGuestPeerIDs.count == 1 })
-        let guests = Mutex<Int?>(nil)
-        signaling.onSetRelays {
-            let count = await node.snapshot().activeGuestPeerIDs.count
-            guests.withLock { $0 = count }
-        }
-        await node.updateConfig {
-            $0.visibility = .unlisted
-            $0.relays = ["ws://127.0.0.1:9/"]
-        }
-        #expect(guests.withLock { $0 } == 0)
-        await node.stop()
-    }
-
     @Test("Guests are limited, expire without a connection, and leave when Public ends")
     func guestLimit() async throws {
         let hub = InMemorySignalingHub()
@@ -868,7 +885,9 @@ struct P2PLinkAndGuestTests {
         let node = manager(alice, store: store(trusting: bob), signaling: signaling)
         await node.start()
         #expect(await poll { signaling.contents(pairTopic).count == 1 })
-        #expect(await poll { await node.snapshot().connectionStates[bob.peerID] == .connecting })
+        // The link shows as connecting shortly before its session is set up.
+        #expect(await poll { await node.hasSession(with: bob.peerID) })
+        #expect(await node.snapshot().connectionStates[bob.peerID] == .connecting)
         await node.recoverLinks()
         #expect(await node.snapshot().connectionStates[bob.peerID] == .connecting)
         signaling.setRelayCount(1)
@@ -886,7 +905,7 @@ struct P2PLinkAndGuestTests {
         let topic = TrysteroTopics.directoryTopicHash
         let before = signaling.contents(topic).count
         let during = Mutex<Int?>(nil)
-        signaling.onSetRelays {
+        signaling.whenRelaysChange {
             await node.periodicMaintenance(publishPresence: true)
             during.withLock { $0 = signaling.contents(topic).count }
         }
@@ -1052,4 +1071,12 @@ struct P2PLinkAndGuestTests {
         await alice.close()
         await bob.close()
     }
+}
+
+private extension P2PManager {
+    func admitTestGuest(_ guest: NodeIdentity) {
+        publicGuests[guest.peerID] = PublicGuest(keys: guest.keys.publicKeys, displayName: "G", isInbound: true)
+    }
+
+    func hasSession(with peerID: String) -> Bool { activeSessions[peerID] != nil }
 }

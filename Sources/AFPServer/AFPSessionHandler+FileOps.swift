@@ -101,7 +101,7 @@ extension AFPSessionHandler {
 
             openForks[forkRef] = OpenFork(
                 volumeID: entry.volumeID, volume: entry.volume, handle: handle, isResourceFork: isResourceFork,
-                canRead: wantsRead, canWrite: wantsWrite, directoryID: directoryID, path: path,
+                canRead: wantsRead, canWrite: wantsWrite, nodeID: fileInfo.nodeID, directoryID: directoryID, path: path,
                 syncKey: syncKey
             )
 
@@ -164,6 +164,24 @@ extension AFPSessionHandler {
         }
     }
 
+    /// The parameters of the file that `fork` belongs to. The name it was opened by may have changed, or
+    /// may mean another file by now; its ID stays the same. (A volume that knows files only by name
+    /// refuses the ID.)
+    private func parameters(of fork: OpenFork) async throws -> ServerFileInfo {
+        let byName: Result<ServerFileInfo, any Error>
+        do {
+            byName = .success(try await fork.volume.getFileDirParams(directoryID: fork.directoryID, path: fork.path))
+        } catch {
+            byName = .failure(error)
+        }
+        if case .success(let info) = byName, info.nodeID == fork.nodeID { return info }
+        if let info = try? await fork.volume.getFileDirParams(directoryID: fork.nodeID, path: ""),
+           !info.isDirectory, info.nodeID == fork.nodeID {
+            return info
+        }
+        return try byName.get()
+    }
+
     func handleGetForkParms(_ payload: Data) async -> AFPServerResponse {
         guard isLoggedIn else {
             return .error(AFPResultCode.userNotAuth.rawValue)
@@ -200,7 +218,7 @@ extension AFPSessionHandler {
         }
         let item0: ServerFileInfo, forkLength: Int64
         do {
-            item0 = try await fork.volume.getFileDirParams(directoryID: fork.directoryID, path: fork.path)
+            item0 = try await parameters(of: fork)
             forkLength = try await fork.handle.getLength()
         } catch {
             return failure(error)

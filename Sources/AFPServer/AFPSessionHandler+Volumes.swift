@@ -486,7 +486,7 @@ extension AFPSessionHandler {
 
             // The reply holds whole structures only, up to MaxReplySize
             // (header included) and the ASP quantum.
-            let limit = min(Int(maxReply == 0 ? UInt16.max : maxReply), kATPMaxTransactionPayload)
+            let limit = min(Int(maxReply == 0 ? UInt16.max : maxReply), session.maxReplyQuantum)
             let roVol = isReadOnly(entry)
             var entries = Data()
             var count: UInt16 = 0

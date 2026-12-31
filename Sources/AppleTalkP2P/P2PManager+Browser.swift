@@ -177,7 +177,7 @@ extension P2PManager {
     // MARK: - Config & Lifecycle
 
     /// Passes every change on to the page, which announces it.
-    func configChanged(from _: P2PNodeConfig?, to _: P2PNodeConfig) async {
+    func configChanged(from _: P2PNodeConfig, to _: P2PNodeConfig, announce _: Bool) async {
         guard isRunning else { return }
         Self.browserHooks?.onUpdateConfig(
             config.displayName,

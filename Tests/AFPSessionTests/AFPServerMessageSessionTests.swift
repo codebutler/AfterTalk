@@ -16,6 +16,43 @@ import Shared
 @Suite("AFPSession Server Messages Integration Tests")
 struct AFPServerMessageSessionTests {
 
+    @Test("Replacing a file keeps a slash in its name, and works in a folder that is not the current one", .timeLimit(.minutes(1)))
+    func replaceFile() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data("old".utf8).write(to: folder.appendingPathComponent("May:June"))
+        let server = try await AFPServerCore(
+            config: AFPServerConfig(
+                serverName: "Replace", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
+                enableBonjour: false, enableSLP: false, allowGuest: true,
+                volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
+            ),
+            volumes: [LocalFilesystemVolume(name: "Share", volumeID: 1, rootPath: root, readOnly: false)]
+        )
+        let running = Task { try? await server.start() }
+        #expect(await server.waitUntilListening())
+        let port = try #require(await server.boundTCPPort)
+        let session = AFPSession(
+            config: AFPSessionConfig(transport: .tcp(host: "127.0.0.1", port: port)),
+            transport: DSITransport(host: "127.0.0.1", port: port)
+        )
+        try await session.connect()
+        try await session.loginGuest()
+        try await session.openVolume("Share")
+        let (directoryID, name) = try await session.locate(AFPPath("/Folder/May:June"))
+        #expect(name == "May/June")
+        try await session.replaceFile(name, in: directoryID) {
+            try await session.upload(Data("new".utf8), to: $0, in: directoryID)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix(".") } == ["May:June"])
+        #expect(try Data(contentsOf: folder.appendingPathComponent("May:June")) == Data("new".utf8))
+        await session.disconnect()
+        await server.stop()
+        await running.value
+    }
+
     @Test("TCP/DSI: AFPSession fetches login greeting, live server message, and shutdown warning", .timeLimit(.minutes(1)))
     func dsiLoginGreetingLiveBroadcastAndShutdown() async throws {
         let volume = MemoryVolume(name: "Macintosh HD", volumeID: 1, files: ["ReadMe.txt": Data("hi".utf8)])

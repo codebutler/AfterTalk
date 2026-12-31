@@ -224,7 +224,7 @@ extension PlatformBridge {
             Type=Application
             Name=AfterTalk
             Comment=Classic Mac AppleTalk & AFP Suite
-            Exec=\(execPath)
+            Exec=\(desktopEntryArgument(execPath))
             Icon=aftertalk
             Terminal=false
             X-GNOME-Autostart-enabled=true
@@ -243,6 +243,22 @@ extension PlatformBridge {
     }
 
     #if os(Linux)
+    /// `path` as one argument of an `Exec` line: quoted, with a backslash before the characters that keep
+    /// their meaning inside quotes, `%%` for a percent sign, and every backslash doubled, because the line is
+    /// also a string value (Desktop Entry Specification 1.5, "The Exec key" and "Possible value types").
+    nonisolated static func desktopEntryArgument(_ path: String) -> String {
+        var quoted = ""
+        for character in path {
+            switch character {
+            case "\\": quoted += #"\\\\"#
+            case "\"", "`", "$": quoted += #"\\"# + String(character)
+            case "%": quoted += "%%"
+            default: quoted.append(character)
+            }
+        }
+        return "\"" + quoted + "\""
+    }
+
     private static func linuxAutostartFileURL() -> URL {
         let configHome: URL = {
             if let xdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"], !xdg.isEmpty {

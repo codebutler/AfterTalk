@@ -62,7 +62,6 @@ public enum DaemonServiceKind: String, CaseIterable, Codable, Hashable, Sendable
     case arap = "arap"
     case timeServer = "time_server"
     case packetMonitor = "packet_monitor"
-    case adspBridge = "adsp_bridge"
     case mcp = "mcp"
 
     /// Human-readable Platinum display title for this service kind.
@@ -80,7 +79,6 @@ public enum DaemonServiceKind: String, CaseIterable, Codable, Hashable, Sendable
         case .arap: return "ARAP / PPP Dial-In"
         case .timeServer: return "Network Time Server"
         case .packetMonitor: return "Packet Monitor"
-        case .adspBridge: return "ADSP Bridge"
         case .mcp: return "MCP Server"
         }
     }
@@ -113,8 +111,6 @@ public enum DaemonServiceKind: String, CaseIterable, Codable, Hashable, Sendable
             return .timeServer
         case "packet_monitor", "packets":
             return .packetMonitor
-        case "adsp_bridge", "adsp":
-            return .adspBridge
         case "mcp":
             return .mcp
         default:

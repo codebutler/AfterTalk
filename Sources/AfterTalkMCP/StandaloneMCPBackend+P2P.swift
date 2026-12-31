@@ -153,14 +153,13 @@ extension StandaloneMCPBackend {
         let mgr = try ensureP2PManager()
         let enabled = params["enabled"]?.boolValue
         if let enabled { p2pDesiredEnabled = enabled }
-        // First, so that a node that goes offline does not announce its new settings before.
         if enabled == false && p2pStarted {
             p2pStarted = false
             await mgr.stop()
         }
+        // Before the start, so that it uses the new settings.
         let visibility = params["visibility"]?.stringValue.flatMap { PeerVisibility(rawValue: $0.lowercased()) }
-        // In one step, so that nothing is announced to the old relays or with the old visibility.
-        await mgr.updateConfig { cfg in
+        await mgr.updateConfig(announce: visibility != nil) { cfg in
             if let visibility { cfg.visibility = visibility }
             if let name = params["display_name"]?.stringValue { cfg.displayName = name }
             if let zone = params["zone"]?.stringValue { cfg.zoneName = zone }
@@ -176,8 +175,7 @@ extension StandaloneMCPBackend {
                 cfg.privacyPolicy = policy
             }
         }
-        // Last, so that it starts with the relays and visibility given in the same call.
-        if enabled == true && !p2pStarted {
+        if enabled == true && p2pDesiredEnabled && !p2pStarted {
             await mgr.start()
             if p2pDesiredEnabled && !isShuttingDown {
                 p2pStarted = true

@@ -274,15 +274,16 @@ extension NetBootSharingService {
         statusMessage = "Stopping NetBoot Server..."
         isRunning = false
         isStarting = false
-        runtime.serviceTask?.cancel()
+        let running = runtime.serviceTask
+        running?.cancel()
         runtime.serviceTask = nil
 
         let active = runtime.coordinator
         runtime.coordinator = nil
-        if let active {
-            runtime.pendingStopTask = Task {
-                await active.stop()
-            }
+        // A server stopped while it was still starting is closed by its own task.
+        runtime.pendingStopTask = Task {
+            await active?.stop()
+            await running?.value
         }
         clearConnectionStatus()
     }

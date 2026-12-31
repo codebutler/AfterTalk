@@ -671,7 +671,8 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
                     errorCode: UInt32(bitPattern: AFPResultCode.miscErr.rawValue),
                     payloadLength: 0
                 )
-                DSIServer.writeToChannel(channel, data: errReply)
+                accepted()
+                DSIServer.writeToChannel(channel, data: errReply) { [weak self] in self?.answered() }
                 return
             }
             sessionSetupPending = true
@@ -767,7 +768,8 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
                     errorCode: UInt32(bitPattern: AFPResultCode.paramErr.rawValue),
                     payloadLength: 0
                 )
-                DSIServer.writeToChannel(channel, data: errReply)
+                accepted()
+                DSIServer.writeToChannel(channel, data: errReply) { [weak self] in self?.answered() }
                 return
             }
             let base = packet.payload.startIndex

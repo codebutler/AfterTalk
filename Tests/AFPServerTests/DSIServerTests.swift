@@ -20,6 +20,28 @@ import Foundation
 @Suite("DSI (AFP-over-TCP) Server End-to-End Tests")
 struct DSIServerTests {
 
+    @Test("Waiting for a server whose port is taken says that it is not listening", .timeLimit(.minutes(1)))
+    func portTaken() async throws {
+        func server(port: UInt16) async throws -> AFPServerCore {
+            try await AFPServerCore(config: AFPServerConfig(
+                serverName: "Port", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: port,
+                enableBonjour: false, enableSLP: false, allowGuest: true
+            ), volumes: [])
+        }
+        let first = try await server(port: 0)
+        let running = Task { try? await first.start() }
+        #expect(await first.waitUntilListening())
+        let second = try await server(port: try #require(await first.boundTCPPort))
+        let failing = Task { try await second.start() }
+        #expect(await !second.waitUntilListening())
+        await #expect(throws: (any Error).self) { try await failing.value }
+        // Also for someone who asks later.
+        #expect(await !second.waitUntilListening())
+        await first.stop()
+        await running.value
+        #expect(await !first.waitUntilListening())
+    }
+
     @Test("Full end-to-end TCP/DSI lifecycle: GetStatus, guest login, >64KB write/read, resource fork, rename, delete, attention")
     func fullLoopbackLifecycle() async throws {
         let rootDir = try makeTempDir()

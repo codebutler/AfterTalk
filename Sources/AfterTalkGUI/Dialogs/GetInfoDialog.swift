@@ -25,6 +25,9 @@ final class GetInfoEntry {
     @State var editName: String
     @State var editType: String
     @State var editCreator: String
+    /// Values being saved. Enter ends the field and submits it, which are two events for one change.
+    var savingName: String?
+    var savingTypeCreator: [String]?
     @State var isLocked: Bool
     @State var isInvisible: Bool
     @State var selectedLabelPos: Int32
@@ -321,8 +324,11 @@ struct GetInfoDialog: Screen {
     private func applyTypeCreator() {
         let currentType = GetInfoEntry.editableFourCharCode(entry.item.finderInfo?.fileType)
         let currentCreator = GetInfoEntry.editableFourCharCode(entry.item.finderInfo?.creator)
-        guard entry.editType != currentType || entry.editCreator != currentCreator else { return }
+        guard entry.editType != currentType || entry.editCreator != currentCreator,
+              entry.savingTypeCreator != [entry.editType, entry.editCreator] else { return }
+        entry.savingTypeCreator = [entry.editType, entry.editCreator]
         entry.session.setTypeCreator(entry.item, type: entry.editType, creator: entry.editCreator) { refreshed in
+            entry.savingTypeCreator = nil
             if let refreshed {
                 entry.refreshFrom(item: refreshed)
             }
@@ -335,8 +341,11 @@ struct GetInfoDialog: Screen {
             entry.editName = entry.item.name
             return
         }
+        guard entry.savingName != trimmed else { return }
+        entry.savingName = trimmed
         let oldItem = entry.item
         entry.session.renameItem(oldItem, to: trimmed) { succeeded in
+            entry.savingName = nil
             if succeeded {
                 entry.item.name = trimmed
             } else {

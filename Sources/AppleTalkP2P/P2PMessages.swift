@@ -47,6 +47,11 @@ public struct KeyCardSchedule: Sendable {
 
     public init() {}
 
+    /// Call it when the relays in use change: a new one may not have the keys, however many there are.
+    public mutating func relaysChanged() {
+        relayCount = 0
+    }
+
     /// Whether to publish now. Call it regularly, and publish if it says so.
     public mutating func isDue(connectedRelays: Int) -> Bool {
         let hasNewRelay = connectedRelays > relayCount

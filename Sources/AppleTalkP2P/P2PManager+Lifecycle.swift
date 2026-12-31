@@ -233,23 +233,25 @@ extension P2PManager {
 
     // MARK: - Visibility
 
-    /// Announces the settings if the relays or the visibility in `new` are not those in `old`; `nil` always
-    /// announces. `config` can already be newer than `new`, and is what is applied.
-    func configChanged(from old: P2PNodeConfig?, to new: P2PNodeConfig) async {
-        // First: guests can read shares until they are gone, and connecting to relays can take seconds.
-        await dropInboundGuestsUnlessPublic()
-        let relaysChanged = old.map { $0.relays != new.relays } ?? false
+    /// Moves to the relays in the settings if those in `new` are not those in `old`. Announces the
+    /// settings if the relays or the visibility changed, or if `announce` is set. `config` can already
+    /// be newer than `new`, and is what is applied.
+    func configChanged(from old: P2PNodeConfig, to new: P2PNodeConfig, announce: Bool) async {
+        // First, because connecting to new relays can take seconds.
+        if isRunning { await dropInboundGuestsUnlessPublic() }
+        let relaysChanged = old.relays != new.relays
         if relaysChanged {
+            // Peers that were seen only on relays this node has left cannot be reached any more.
+            let relays = Set(TrysteroTopics.effectiveRelays(config.relays))
+            if relays.isDisjoint(with: TrysteroTopics.effectiveRelays(old.relays)) {
+                directoryCards.removeAll()
+            }
             await signaling.setRelays(config.relays)
             relayChangesInProgress -= 1
+            keyCardSchedule.relaysChanged()
+            if isRunning { await publishKeyCardIfNeeded() }
         }
-        guard isRunning, relaysChanged || new.visibility != old?.visibility else { return }
-        if relaysChanged {
-            // New relays have neither this node's key card (§3.2.1) nor its Directory card. The
-            // schedule sees only the number of relays, which a swap does not change.
-            keyCardSchedule = KeyCardSchedule()
-            await publishKeyCardIfNeeded()
-        }
+        guard isRunning, announce || relaysChanged || new.visibility != old.visibility else { return }
         await publishPresenceIfVisible()
     }
 

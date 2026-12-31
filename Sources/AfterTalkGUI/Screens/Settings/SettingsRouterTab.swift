@@ -379,7 +379,7 @@ extension SettingsScreen {
             let draft = router.portModalDraft
 
             // Row 1: Type + Mode
-            let editableKinds: [RouterPortKind] = [.etherTalk, .udpEthernet, .ltoUDP, .tashTalk]
+            let editableKinds = router.platformLabels.routerPortKinds
             let kindIndex = Binding<Int32>(
                 get: { Int32(editableKinds.firstIndex(of: router.portModalDraft.kind) ?? 0) },
                 set: { newVal in
@@ -431,7 +431,7 @@ extension SettingsScreen {
             )
             Text("Type:").alignTextToFramePadding()
             SameLine(offsetFromStartX: labelColX)
-            if draft.kind == .p2p || draft.kind == .arap {
+            if !editableKinds.contains(draft.kind) {
                 Text(draft.kind.displayName).alignTextToFramePadding()
             } else {
                 Combo(

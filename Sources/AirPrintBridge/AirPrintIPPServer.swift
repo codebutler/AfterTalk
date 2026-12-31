@@ -1797,6 +1797,8 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
     /// Requests handed to the server whose response is not written yet.
     private var requestsInFlight = 0
     private var idleTimer: Scheduled<Void>?
+    /// Address of the client, for the connection limit.
+    private var peer = ""
     /// How long a connection may stay silent. Longer than the pause iOS and CUPS leave between
     /// requests on a kept-alive connection.
     private static let idleTimeout = TimeAmount.seconds(120)
@@ -1808,7 +1810,8 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
     }
 
     func channelActive(context: ChannelHandlerContext) {
-        guard budget.openConnection() else {
+        peer = context.remoteAddress?.ipAddress ?? ""
+        guard budget.openConnection(from: peer) else {
             context.close(promise: nil)
             return
         }
@@ -1823,7 +1826,7 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
         releaseBody()
         if holdsConnectionSlot {
             holdsConnectionSlot = false
-            budget.closeConnection()
+            budget.closeConnection(from: peer)
         }
         context.fireChannelInactive()
     }

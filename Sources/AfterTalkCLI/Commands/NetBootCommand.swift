@@ -155,8 +155,21 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, help: "AFP username for NetBoot volumes (default: 'netboot'; required by Classic Mac OS 9 .LANDisk Cleartxt Passwrd)")
         var afpUser: String = NetBootServerConfiguration.Defaults.afpUsername
 
-        @Option(name: .long, help: "AFP password paired with --afp-user (max 8 chars for Classic Mac OS 9; default: 'netboot')")
-        var afpPassword: String = NetBootServerConfiguration.Defaults.afpPassword
+        @Flag(name: .long, help: "Read the AFP password paired with --afp-user from stdin, or set AFTERTALK_PASSWORD (max 8 chars for Classic Mac OS 9; default: 'netboot')")
+        var afpPasswordStdin: Bool = false
+
+        /// The password comes from stdin or the environment, because every local user can read
+        /// arguments in the process list.
+        private func resolveAFPPassword() async throws -> String {
+            if afpPasswordStdin {
+                guard let line = await TerminalHelpers.readPasswordFromStdinAsync(), !line.isEmpty else {
+                    throw ValidationError("--afp-password-stdin specified, but no password was received on stdin.")
+                }
+                return line
+            }
+            return ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"]
+                ?? NetBootServerConfiguration.Defaults.afpPassword
+        }
 
         @Flag(name: .long, help: "Enable filtered Classic NetBoot 1.0 BOOTP (macnc) for 1999 B&W G3 / early iMac G3 (disabled by default; requires --netboot1-range and/or --reservation)")
         var enableNetboot1: Bool = false
@@ -252,7 +265,9 @@ struct NetBootCommand: AsyncParsableCommand {
             }
         }
 
-        private func buildConfiguration() throws -> NetBootServerConfiguration {
+        private func buildConfiguration(
+            afpPassword: String = NetBootServerConfiguration.Defaults.afpPassword
+        ) throws -> NetBootServerConfiguration {
             let effectiveImages = imagesDir ?? bootDir ?? FileManager.default.currentDirectoryPath
             return try NetBootServerConfiguration.build(
                 enablePowerPCNetBoot: wantsPowerPC,
@@ -294,7 +309,7 @@ struct NetBootCommand: AsyncParsableCommand {
 
             let config: NetBootServerConfiguration
             do {
-                config = try buildConfiguration()
+                config = try buildConfiguration(afpPassword: await resolveAFPPassword())
             } catch {
                 throw ValidationError(error.localizedDescription)
             }

@@ -222,24 +222,27 @@ final class P2PService {
                 outgoingRequests: store.outgoingRequests,
                 blockedPeers: store.blockedPeers
             )
-            let mgr = P2PManager(
-                identity: id,
-                trustStore: store,
-                config: buildNodeConfig(),
-                localInterfacesProvider: { [weak self] in
-                    await MainActor.run {
-                        guard let self else { return [] }
-                        if let provider = self.localInterfacesProvider {
-                            return provider()
-                        }
-                        return P2PAutoLANBridgeBuilder.defaultLocalInterfaces()
-                    }
-                }
-            )
-            self.manager = mgr
+            self.manager = makeManager(identity: id, trustStore: store)
         } catch {
             identityError = error.localizedDescription
         }
+    }
+
+    private func makeManager(identity: NodeIdentity, trustStore: TrustStore) -> P2PManager {
+        P2PManager(
+            identity: identity,
+            trustStore: trustStore,
+            config: buildNodeConfig(),
+            localInterfacesProvider: { [weak self] in
+                await MainActor.run {
+                    guard let self else { return [] }
+                    if let provider = self.localInterfacesProvider {
+                        return provider()
+                    }
+                    return P2PAutoLANBridgeBuilder.defaultLocalInterfaces()
+                }
+            }
+        )
     }
 
     func buildNodeConfig() -> P2PNodeConfig {
@@ -453,7 +456,12 @@ final class P2PService {
         await mgr.prepareForUserRouterStart()
     }
 
+    private var attachedRouter: AppleTalkRouter?
+    /// Called when another identity was imported and ``manager`` is a new one.
+    var onManagerReplaced: (() -> Void)?
+
     func attachRouter(_ router: AppleTalkRouter?) {
+        attachedRouter = router
         guard let mgr = manager else { return }
         Task { @MainActor [weak self] in
             await mgr.attachRouter(router)
@@ -802,9 +810,13 @@ final class P2PService {
         guard let mgr = manager else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            _ = try? await mgr.approveRequest(peerID: req.peerID, permissions: perms)
-            self.requestDraftPermissions.removeValue(forKey: req.peerID)
-            self.setTransientFeedback("Approved \(req.displayName).")
+            do {
+                _ = try await mgr.approveRequest(peerID: req.peerID, permissions: perms)
+                self.requestDraftPermissions.removeValue(forKey: req.peerID)
+                self.setTransientFeedback("Approved \(req.displayName).")
+            } catch {
+                self.setTransientFeedback("Could not approve \(req.displayName): \(PlatinumForm.friendlyError(error))")
+            }
             self.snapshot = await mgr.snapshot()
         }
     }
@@ -998,10 +1010,20 @@ final class P2PService {
                 self.identityError = ""
                 let wasRunning = snapshot.isRunning
                 let store = TrustStore()
-                let newMgr = P2PManager(identity: restored, trustStore: store, config: buildNodeConfig())
+                let newMgr = makeManager(identity: restored, trustStore: store)
                 self.notificationTask?.cancel()
                 self.notificationTask = nil
+                let oldMgr = self.manager
                 self.manager = newMgr
+                // The next start waits for this.
+                let earlier = lifecycleTask
+                let router = attachedRouter
+                lifecycleGeneration &+= 1
+                lifecycleTask = Task {
+                    await earlier?.value
+                    await oldMgr?.stop()
+                    await newMgr.attachRouter(router)
+                }
                 self.snapshot = P2PSnapshot(
                     isRunning: false,
                     peerID: restored.peerID,
@@ -1015,6 +1037,8 @@ final class P2PService {
                     blockedPeers: store.blockedPeers
                 )
                 if wasRunning { start() }
+                // AppleShare asks the manager it was started with who may see a share.
+                onManagerReplaced?()
                 setTransientFeedback("Restored identity \(restored.fingerprint).")
             } else if let id = identity {
                 let data = try id.exportEncryptedBackup(passphrase: pass)

@@ -205,6 +205,7 @@ extension MCPToolRegistrar {
                     "source": fileTargetSchema(),
                     "destination": fileTargetSchema(),
                     "preserve_metadata": ["type": "boolean"],
+                    "overwrite": ["type": "boolean", "description": "Replace an existing destination file (default false: the transfer fails)."],
                     "create_parents": ["type": "boolean"],
                     "clear_has_been_inited": ["type": "boolean", "description": "Clear kHasBeenInited on uploaded APPL files so Classic Finder auto-registers BNDL/icons (default true)."],
                 ],
@@ -224,6 +225,7 @@ extension MCPToolRegistrar {
                 source: src,
                 destination: dst,
                 preserveMetadata: args["preserve_metadata"]?.boolValue ?? true,
+                overwrite: args["overwrite"]?.boolValue ?? false,
                 createParents: args["create_parents"]?.boolValue ?? true,
                 clearHasBeenInited: args["clear_has_been_inited"]?.boolValue ?? true,
                 progress: reporter
@@ -370,6 +372,7 @@ extension MCPToolRegistrar {
                     "output_local_path": ["type": "string"],
                     "format": ["type": "string", "enum": ["macbinary", "binhex", "maczip"]],
                     "macbinary_version": ["type": "integer", "enum": [1, 2, 3], "description": "MacBinary header version (default 3)."],
+                    "overwrite": ["type": "boolean", "description": "Replace an existing file at output_local_path (default false: the export fails)."],
                 ],
                 required: ["source", "output_local_path", "format"]
             ),
@@ -382,7 +385,8 @@ extension MCPToolRegistrar {
                 source: src,
                 outputLocalPath: try reqString(args, "output_local_path"),
                 format: try reqString(args, "format"),
-                macBinaryVersion: args["macbinary_version"]?.intValue
+                macBinaryVersion: args["macbinary_version"]?.intValue,
+                overwrite: args["overwrite"]?.boolValue ?? false
             ))
         }
 

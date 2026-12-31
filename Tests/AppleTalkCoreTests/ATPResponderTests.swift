@@ -121,7 +121,7 @@ struct ATPResponderTests {
         #expect(isRepeat(responder.receive(request(3), now: start + .seconds(4))))
     }
 
-    @Test("an abandoned request can be asked again, and forget only touches one node")
+    @Test("an abandoned request can be asked again, and forget only touches one request")
     func abandonAndForget() throws {
         var responder = ATPResponder()
         responder.abandon(try new(responder.receive(request(1), now: start)))
@@ -129,7 +129,10 @@ struct ATPResponderTests {
 
         responder.reply(to: try new(responder.receive(request(2), now: start)), packets: [Data()], now: start)
         responder.reply(to: try new(responder.receive(request(2, node: 11), now: start)), packets: [Data()], now: start)
-        responder.forget(network: 1, node: 10)
+        for transaction in [UInt16(1), 2] {
+            var other = ATPResponder()
+            responder.forget(try new(other.receive(request(transaction), now: start)).id)
+        }
         #expect(responder.keptReplyCount == 1)
         _ = try new(responder.receive(request(1), now: start))
         _ = try new(responder.receive(request(2), now: start))

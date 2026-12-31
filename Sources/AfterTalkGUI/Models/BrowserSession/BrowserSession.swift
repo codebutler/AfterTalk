@@ -41,6 +41,7 @@ enum BrowserTransferError: LocalizedError {
     case linkLoop(String)
     case copyIntoItself(String)
     case metadataNotSaved(String)
+    case finderInfoNotCopied(String, others: Int)
 
     var errorDescription: String? {
         switch self {
@@ -60,6 +61,9 @@ enum BrowserTransferError: LocalizedError {
             return "\"\(name)\" links back to a folder that contains it, so it cannot be copied."
         case .copyIntoItself(let name):
             return "The folder \"\(name)\" cannot be copied into itself."
+        case .finderInfoNotCopied(let name, let others):
+            let items = others == 0 ? "\"\(name)\"" : "\"\(name)\" and \(others) other item\(others == 1 ? "" : "s")"
+            return "The copy is complete, but the server did not accept the Finder information or dates of \(items)."
         case .metadataNotSaved(let name):
             return "The resource fork or Finder information of \"\(name)\" could not be saved on this disk."
         }
@@ -118,6 +122,9 @@ final class BrowserSession: Identifiable {
     /// FinderInfo of the directory being browsed (DInfo/DXInfo).
     /// Contains window rect, view mode, and scroll position from Classic Mac Finder.
     var directoryFinderInfo: FinderInfo?
+    /// The folder ``directoryFinderInfo`` belongs to. After going to another folder, that is still the
+    /// previous one until the new folder is loaded.
+    private var directoryFinderInfoOwner: UInt32?
 
     /// Whether the initial window position & view mode have been applied from directoryFinderInfo
     var windowPositionApplied: Bool = false
@@ -130,6 +137,8 @@ final class BrowserSession: Identifiable {
     private var loadTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
     var transferTask: Task<Void, Never>?
+    /// Where the running copy reads from. That volume stays open until the copy ends.
+    var transferSource: (client: AFPClient, volumeID: UInt16)?
     var viewerTask: Task<Void, Never>?
     var resourceTask: Task<Void, Never>?
 
@@ -389,6 +398,7 @@ final class BrowserSession: Identifiable {
                 path: ""
             ), gen == loadGeneration {
                 directoryFinderInfo = dirInfo.finderInfo
+                directoryFinderInfoOwner = targetDirID
                 if dirInfo.parentDirectoryID != 0 {
                     parentDirectoryID = dirInfo.parentDirectoryID
                 }
@@ -595,26 +605,26 @@ final class BrowserSession: Identifiable {
             }
         }
 
-        return filtered.sorted { a, b in
-            if a.isDirectory != b.isDirectory {
-                return a.isDirectory
+        return filtered.sorted { first, second in
+            if first.isDirectory != second.isDirectory {
+                return first.isDirectory
             }
-            let result: Bool
+            // Descending swaps the two. Negating the result would put equal items before each other.
+            let (a, b) = sortAscending ? (first, second) : (second, first)
             switch sortColumn {
             case .name:
-                result = a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             case .size:
-                result = a.totalForkLength < b.totalForkLength
+                return a.totalForkLength < b.totalForkLength
             case .kind:
                 let aKind = Formatters.kindString(for: a)
                 let bKind = Formatters.kindString(for: b)
-                result = aKind.localizedCaseInsensitiveCompare(bKind) == .orderedAscending
+                return aKind.localizedCaseInsensitiveCompare(bKind) == .orderedAscending
             case .date:
                 let aDate = a.modificationDate ?? Date.distantPast
                 let bDate = b.modificationDate ?? Date.distantPast
-                result = aDate < bDate
+                return aDate < bDate
             }
-            return sortAscending ? result : !result
         }
     }
 
@@ -690,7 +700,7 @@ final class BrowserSession: Identifiable {
         windowRectSaveTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled, targetDirID == currentDirectoryID else { return }
-            guard var fi = directoryFinderInfo else { return }
+            guard directoryFinderInfoOwner == targetDirID, var fi = directoryFinderInfo else { return }
             fi.windowRect = newRect
             try? await client.setFileDirParams(
                 volumeID: volumeID,

@@ -71,6 +71,8 @@ public struct SignalingEvent: Sendable, Equatable {
 public protocol SignalingTransport: Sendable {
     func start() async
     func stop() async
+    /// Replaces the relays in use. While running, returns once each new relay is connected or failed.
+    func setRelays(_ urls: [String]) async
     func subscribe(topicTag: String, since: Int64?) async
     func unsubscribe(topicTag: String) async
     func publish(topicTag: String, content: String, ephemeral: Bool) async throws
@@ -81,15 +83,13 @@ public protocol SignalingTransport: Sendable {
     func connectedRelayCount() async -> Int
     /// Returns per-relay connection status and frame counters for monitoring UIs and MCP.
     func relayStatuses() async -> [SignalingRelayStatus]
-    /// Uses these relays from now on, also while running.
-    func setRelays(_ urls: [String]) async
 }
 
 public extension SignalingTransport {
+    /// Default for transports without relays.
+    func setRelays(_: [String]) async {}
     /// Default fallback for custom or test transports that do not track individual relays.
     func relayStatuses() async -> [SignalingRelayStatus] { [] }
-    /// Transports without relays have nothing to change.
-    func setRelays(_ urls: [String]) async {}
 }
 
 // MARK: - InMemorySignalingHub (Deterministic Zero-Network Test Relay)
@@ -484,7 +484,7 @@ public actor NostrRelayPool: SignalingTransport {
     /// - Parameter pingInterval: Silence after which a relay is pinged. After three times that
     ///   without an answer the connection is closed and made again.
     public init(relayURLs: [String] = TrysteroTopics.defaultRelays, pingInterval: Duration = .seconds(30)) {
-        self.relayURLs = relayURLs.isEmpty ? TrysteroTopics.defaultRelays : relayURLs
+        self.relayURLs = TrysteroTopics.effectiveRelays(relayURLs)
         self.pingInterval = TimeAmount(pingInterval)
         // Use SwiftNIO's shared singleton event-loop group so `deinit` never has to call
         // blocking `syncShutdownGracefully()` on a Swift cooperative thread.
@@ -550,21 +550,19 @@ public actor NostrRelayPool: SignalingTransport {
         }
     }
 
-    /// Leaves the relays that are not in `urls` and connects to the new ones. An empty list means
-    /// the default relays, as in `init` (`docs/P2P_PROTOCOL.md` §3.1).
+    /// Leaves the relays that are not in `urls` and connects to the new ones, which get the same
+    /// subscriptions. An empty list means the default relays, as in `init`.
     public func setRelays(_ urls: [String]) async {
-        let urls = urls.isEmpty ? TrysteroTopics.defaultRelays : urls
-        guard urls != relayURLs else { return }
-        let added = urls.filter { !relayURLs.contains($0) }
-        relayURLs = urls
-        relayStatusMap = relayStatusMap.filter { urls.contains($0.key) }
-        let left = channels.filter { !urls.contains($0.key) }
-        for url in left.keys { channels.removeValue(forKey: url) }
-        for channel in left.values { try? await channel.close().get() }
+        let previous = relayURLs
+        relayURLs = TrysteroTopics.effectiveRelays(urls)
+        for url in Set(previous).subtracting(relayURLs) {
+            relayStatusMap.removeValue(forKey: url)
+            channels.removeValue(forKey: url)?.close(promise: nil)
+        }
         guard isRunning else { return }
         let gen = lifecycleGeneration
         await withTaskGroup(of: Void.self) { group in
-            for url in added {
+            for url in Set(relayURLs).subtracting(previous) {
                 group.addTask { await self.connectRelay(url, expectedGeneration: gen) }
             }
         }
@@ -678,6 +676,8 @@ public actor NostrRelayPool: SignalingTransport {
         let path = url.path.isEmpty ? "/" : url.path
 
         let wsPromise = group.next().makePromise(of: (any Channel).self)
+        // Kept so that a connection whose WebSocket upgrade fails or stalls is closed, not leaked.
+        var openedChannel: (any Channel)?
         do {
             let sslContext: NIOSSLContext?
             if useTLS {
@@ -736,6 +736,7 @@ public actor NostrRelayPool: SignalingTransport {
                 }
 
             let rawChannel = try await bootstrap.connect(host: host, port: port).get()
+            openedChannel = rawChannel
             guard isRunning, expectedGeneration == nil || lifecycleGeneration == expectedGeneration else {
                 try? await rawChannel.close().get()
                 wsPromise.fail(ChannelError.eof)
@@ -753,9 +754,9 @@ public actor NostrRelayPool: SignalingTransport {
                     cont.resume(with: result)
                 }
             }
-            // The relay can have been removed from the settings during the handshake.
-            guard isRunning, relayURLs.contains(urlString),
-                  expectedGeneration == nil || lifecycleGeneration == expectedGeneration else {
+            // The relay may have been removed, or connected by another attempt, in the meantime.
+            guard isRunning, expectedGeneration == nil || lifecycleGeneration == expectedGeneration,
+                  relayURLs.contains(urlString), channels[urlString]?.isActive != true else {
                 try? await upgraded.close().get()
                 return
             }
@@ -777,6 +778,8 @@ public actor NostrRelayPool: SignalingTransport {
             }
         } catch {
             wsPromise.fail(error)
+            openedChannel?.close(promise: nil)
+            guard relayURLs.contains(urlString), channels[urlString]?.isActive != true else { return }
             let prevErr = relayStatusMap[urlString]
             relayStatusMap[urlString] = SignalingRelayStatus(
                 url: urlString,
@@ -793,6 +796,7 @@ public actor NostrRelayPool: SignalingTransport {
     private func handleRelayClosed(_ url: String, channel: any Channel) {
         // The news of an old connection's end can arrive after its replacement was opened.
         if let current = channels[url], current !== channel { return }
+        guard relayURLs.contains(url) else { return }
         channels.removeValue(forKey: url)
         let prev = relayStatusMap[url]
         relayStatusMap[url] = SignalingRelayStatus(

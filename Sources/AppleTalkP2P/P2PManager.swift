@@ -199,7 +199,9 @@ public actor P2PManager {
         config
     }
 
-    public func updateConfig(_ mutate: @Sendable (inout P2PNodeConfig) -> Void) async {
+    /// Changes the settings and announces the new relays and visibility together, so that a node that
+    /// goes Unlisted is not announced on its new relays first. `announce` announces in any case.
+    public func updateConfig(announce: Bool = false, _ mutate: @Sendable (inout P2PNodeConfig) -> Void) async {
         let old = config
         mutate(&config)
         let new = config
@@ -213,7 +215,7 @@ public actor P2PManager {
                 await sendStandaloneControlAnnouncement(on: session.linkFanout)
             }
         }
-        await configChanged(from: old, to: new)
+        await configChanged(from: old, to: new, announce: announce)
         if config.autoLANBridge != old.autoLANBridge || config.zoneName != old.zoneName {
             await reconcileAutoLANBridge()
         } else {
@@ -223,8 +225,9 @@ public actor P2PManager {
 
     /// Sets the visibility and announces it, also when it is the same as before.
     public func setVisibility(_ visibility: PeerVisibility) async {
+        let old = config
         config.visibility = visibility
-        await configChanged(from: nil, to: config)
+        await configChanged(from: old, to: config, announce: true)
         notifCont.yield(.snapshotChanged)
     }
 

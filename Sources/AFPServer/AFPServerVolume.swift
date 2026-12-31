@@ -405,6 +405,9 @@ final class VolumeQuotaTracker: @unchecked Sendable {
     private let rootPath: URL
     private var _quotaBytes: UInt64?
     private var _usedBytes: UInt64?
+    private var lastScan: ContinuousClock.Instant?
+    /// Everything reserved by ``reserveGrowth(_:)`` so far.
+    private var grown: UInt64 = 0
 
     init(rootPath: URL, quotaMegabytes: UInt64?) {
         self.rootPath = rootPath
@@ -435,9 +438,27 @@ final class VolumeQuotaTracker: @unchecked Sendable {
     /// skipping symbolic links so external targets are never counted.
     @discardableResult
     func refreshUsedBytesFromDisk() -> UInt64 {
+        let grownBefore = lock.withLock { grown }
         let computed = Self.computeDirectoryUsedBytes(at: rootPath)
-        lock.withLock { _usedBytes = computed }
-        return computed
+        return lock.withLock {
+            // Forks grow on their own queues meanwhile. The scan may have missed that, and counting
+            // it twice only lasts until the next scan.
+            let used = computed &+ (grown &- grownBefore)
+            _usedBytes = used
+            lastScan = .now
+            return used
+        }
+    }
+
+    /// The usage for `FPGetVolParms`, which the Finder asks for all the time. Between scans of the
+    /// disk, at most one per `maxAge`, it is kept up to date by ``reserveGrowth(_:)`` and
+    /// ``recordShrink(_:)``.
+    func usedBytes(maxAge: Duration = .seconds(30)) -> UInt64 {
+        let known = lock.withLock { () -> UInt64? in
+            guard let used = _usedBytes, let lastScan, .now - lastScan < maxAge else { return nil }
+            return used
+        }
+        return known ?? refreshUsedBytesFromDisk()
     }
 
     /// Atomically check and reserve `delta` bytes of growth before extending a fork.
@@ -468,6 +489,7 @@ final class VolumeQuotaTracker: @unchecked Sendable {
                 throw AFPVolumeError(.diskFull, "Volume quota (\(currentLimit) bytes) exceeded")
             }
             _usedBytes = projected
+            grown &+= delta
         }
     }
 
@@ -965,9 +987,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             let hostFree = UInt64(max(0, resourceValues.volumeAvailableCapacity ?? 0))
 
             if let quotaMB = metadata.quotaMegabytes {
-                // Recompute exact directory usage on FPGetVolParms so Time Machine sparsebundle
-                // sizing and pruning always see accurate quota-capped capacity.
-                let used = quotaTracker.refreshUsedBytesFromDisk()
+                let used = quotaTracker.usedBytes()
                 let capped = VolumeQuotaTracker.applyQuota(
                     hostTotal: hostTotal,
                     hostFree: hostFree,
@@ -1128,6 +1148,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectExists
         }
 
+        try removeOrphanSidecar(join(dirPath, hostLeaf))
         guard FileManager.default.createFile(atPath: fullPath.path, contents: nil) else {
             throw AFPVolumeError(.miscErr, "Failed to create file")
         }
@@ -1148,6 +1169,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectExists
         }
 
+        try removeOrphanSidecar(join(dirPath, hostLeaf))
         do {
             try FileManager.default.createDirectory(at: fullPath, withIntermediateDirectories: false)
         } catch {
@@ -1185,7 +1207,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if isDirectory {
             let contents = Set((try? FileManager.default.contentsOfDirectory(atPath: fullPath.path)) ?? [])
             for entry in contents {
-                guard entry == ".DS_Store" || (entry.hasPrefix("._") && !contents.contains(String(entry.dropFirst(2)))) else {
+                guard entry == ".DS_Store" || (entry.utf8.starts(with: "._".utf8)
+                    && !contents.contains(String(Substring(entry.utf8.dropFirst(2))))) else {
                     throw AFPVolumeError.dirNotEmpty
                 }
                 leftovers.append(fullPath.appendingPathComponent(entry))
@@ -1262,7 +1285,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         // Allow case-only rename of the same item, but reject colliding with a different entry
         let isSameEntry = macEncoding.equal(
-            Self.macName((relativePath as NSString).lastPathComponent),
+            Self.macName(Self.leaf(relativePath)),
             newName
         )
         if !isSameEntry {
@@ -1303,7 +1326,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         // sends `FPMoveAndRename` with `newName` equal to the CNID-mangled `foo#CNID.ext` name
         // it originally saw. Detect a move-without-rename and preserve the full host filename!
         let sourceNodeID = try getOrCreateNodeID(for: relativePath)
-        let sourceHostLeaf = (relativePath as NSString).lastPathComponent
+        let sourceHostLeaf = Self.leaf(relativePath)
         let sourceHostMacName = Self.macName(sourceHostLeaf)
         let preserveOriginalName = AFPLongNameMangler.isMangledMoveWithoutRename(
             sourceHostMacName: sourceHostMacName,
@@ -1326,7 +1349,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         let newPath = destinationDir.isEmpty ? name : destinationDir + "/" + name
         // A directory cannot move into itself or one of its descendants.
-        if destinationDir == relativePath || destinationDir.hasPrefix(relativePath + "/") {
+        if Self.isInside(destinationDir, relativePath) {
             throw AFPVolumeError(.cantMove)
         }
         if newPath == relativePath { return }
@@ -1335,10 +1358,34 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             || findMatchingChild(in: destinationDir, macName: targetMacName) != nil {
             throw AFPVolumeError.objectExists
         }
+        // RenameInhibit (0x0080) protects a file's name and also a directory's place
+        // (*Inside AppleTalk, 2nd Ed.*, Ch. 13, FPMoveAndRename).
+        var isDirectory: ObjCBool = false
+        _ = unsafe FileManager.default.fileExists(atPath: try contained(relativePath).path, isDirectory: &isDirectory)
+        if let attributes = attributesCache[foldedPathKey(relativePath)], attributes & 0x0080 != 0,
+           isDirectory.boolValue || name != sourceHostLeaf {
+            throw AFPVolumeError(.objectLocked, "RenameInhibit set")
+        }
         try moveWithSidecar(from: relativePath, to: newPath)
         let replaced = remapSubtree(from: relativePath, to: newPath)
         catalogMutationCount &+= 1
         await desktop.forget(nodeIDs: replaced)
+    }
+
+    /// Remove the AppleDouble file of an object that a host program deleted. A new object of that name
+    /// must not get the old one's resource fork, Type and Creator. A host folder that happens to have
+    /// that name is none of ours, and of a symbolic link only the link itself goes.
+    private func removeOrphanSidecar(_ relativePath: String) throws {
+        let url = try sidecar(relativePath)
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let type = attributes[.type] as? FileAttributeType, type != .typeDirectory else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            throw AFPVolumeError(.miscErr, "Failed to remove an old resource fork: \(error)")
+        }
+        guard type == .typeRegular else { return }
+        quotaTracker.recordShrink(UInt64(max(0, attributes[.size] as? Int64 ?? 0)))
     }
 
     /// Rename a file or folder on the host together with its AppleDouble sidecar. If the sidecar
@@ -1377,8 +1424,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let oldKey = foldedPathKey(relativePath), newKey = foldedPathKey(newRelative)
         let replaced = oldKey != newKey && pathToNodeID[newKey] != nil ? forgetSubtree(newRelative) : []
         for (nodeID, oldPath) in nodeIDToPath
-        where oldPath == relativePath || oldPath.hasPrefix(relativePath + "/") {
-            nodeIDToPath[nodeID] = newRelative + oldPath.dropFirst(relativePath.count)
+        where Self.isInside(oldPath, relativePath) {
+            nodeIDToPath[nodeID] = newRelative + String(Substring(oldPath.utf8.dropFirst(relativePath.utf8.count)))
         }
         // Folded keys separate path components with 0x00, so a prefix match is a subtree match.
         func remap<Value>(_ cache: inout [[UInt8]: Value]) {
@@ -1617,7 +1664,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     private func contained(_ relativePath: String) throws -> URL {
         let root = rootPath.standardizedFileURL.resolvingSymlinksInPath()
         var url = root
-        for part in relativePath.split(separator: "/", omittingEmptySubsequences: true).map(String.init) {
+        for part in Self.components(relativePath) where !part.isEmpty {
             guard part != ".", part != ".." else { throw AFPVolumeError(.paramErr, "bad name") }
             url.appendPathComponent(part)
         }
@@ -1649,7 +1696,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// The AppleDouble resource fork beside a file, contained like the file.
     private func sidecar(_ relativePath: String) throws -> URL {
         let parent = Self.parentPath(relativePath)
-        return try contained(join(parent, "._" + (relativePath as NSString).lastPathComponent))
+        return try contained(join(parent, "._" + Self.leaf(relativePath)))
     }
 
     /// Where a file's resource fork is. A `._name` sidecar, if there is one, or anywhere but
@@ -1693,11 +1740,29 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     // MARK: - Private Helpers
 
+    // Paths are taken apart by bytes, as the file system does it. Swift compares whole characters,
+    // and in "a/\u{301}x", where a name starts with a combining accent, no character equals "/".
+
+    private static func components(_ relativePath: String) -> [String] {
+        relativePath.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+            .map { String(Substring($0)) }
+    }
+
     /// The volume-relative path of the directory holding `relativePath` ("" for the root).
     /// (`NSString.deletingLastPathComponent` traps on a one-character string in
     /// swift-corelibs-foundation, so a file named `a` in the root would end the server.)
-    private static func parentPath(_ relativePath: String) -> String {
-        relativePath.lastIndex(of: "/").map { String(relativePath[..<$0]) } ?? ""
+    static func parentPath(_ relativePath: String) -> String {
+        relativePath.utf8.lastIndex(of: UInt8(ascii: "/")).map { String(Substring(relativePath.utf8[..<$0])) } ?? ""
+    }
+
+    /// The last name in `relativePath`.
+    static func leaf(_ relativePath: String) -> String {
+        components(relativePath).last ?? ""
+    }
+
+    /// Whether `path` is `directory` or something in it.
+    static func isInside(_ path: String, _ directory: String) -> Bool {
+        path.utf8.elementsEqual(directory.utf8) || path.utf8.starts(with: (directory + "/").utf8)
     }
 
     /// Canonical script-aware folded cache key for a host-relative path:
@@ -1707,10 +1772,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     private static func foldedPathKey(_ relativePath: String, encoding: MacScriptEncoding = .macRoman) -> [UInt8] {
         guard !relativePath.isEmpty else { return [] }
         var key: [UInt8] = []
-        let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false)
-        for (idx, part) in parts.enumerated() {
+        for (idx, part) in components(relativePath).enumerated() {
             if idx > 0 { key.append(0x00) }
-            key.append(contentsOf: encoding.foldKey(Self.macName(String(part))))
+            key.append(contentsOf: encoding.foldKey(Self.macName(part)))
         }
         return key
     }
@@ -1777,7 +1841,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             if candidateParent == basePath,
                let candidateURL = try? contained(candidateRelative),
                FileManager.default.fileExists(atPath: candidateURL.path) {
-                let candidateMacName = Self.macName((candidateRelative as NSString).lastPathComponent)
+                let candidateMacName = Self.macName(Self.leaf(candidateRelative))
                 let expectedMangled = AFPLongNameMangler.mangledName(
                     for: candidateMacName,
                     nodeID: cnid,

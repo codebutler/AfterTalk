@@ -347,6 +347,30 @@ private final class NIOInboundQueue: @unchecked Sendable {
     private var cancelledIDs: Set<UUID> = []
     private var finished = false
     private var terminalError: (any Error)?
+    private var bufferedBytes = 0
+    private var resumeReading: (@Sendable () -> Void)?
+
+    /// Unread bytes above which a TCP channel stops reading until the caller has caught up.
+    static let highWaterMark = 4 * 1024 * 1024
+
+    /// Asks for `resume` once when the caller has read what is buffered.
+    /// Returns `false`, without keeping it, when less than ``highWaterMark`` is buffered.
+    func pauseIfFull(resume: @escaping @Sendable () -> Void) -> Bool {
+        lock.withLock {
+            guard bufferedBytes >= Self.highWaterMark else { return false }
+            resumeReading = resume
+            return true
+        }
+    }
+
+    /// Takes the first chunk. Call with the lock held; run the returned closure without it.
+    private func takeFirst() -> (Data, (@Sendable () -> Void)?) {
+        let chunk = buffer.removeFirst()
+        bufferedBytes -= chunk.count
+        guard bufferedBytes < Self.highWaterMark / 2, let resume = resumeReading else { return (chunk, nil) }
+        resumeReading = nil
+        return (chunk, resume)
+    }
 
     func push(_ element: Data) {
         let waiter: CheckedContinuation<Data?, any Error>? = lock.withLock {
@@ -355,6 +379,7 @@ private final class NIOInboundQueue: @unchecked Sendable {
                 return waiters.removeFirst().cont
             }
             buffer.append(element)
+            bufferedBytes += element.count
             return nil
         }
         waiter?.resume(returning: element)
@@ -394,14 +419,15 @@ private final class NIOInboundQueue: @unchecked Sendable {
 
     func pop() async throws -> Data? {
         enum Immediate {
-            case value(Data)
+            case value(Data, (@Sendable () -> Void)?)
             case eof
             case error(any Error)
             case wait
         }
         let immediate: Immediate = lock.withLock {
             if !buffer.isEmpty {
-                return .value(buffer.removeFirst())
+                let (chunk, resume) = takeFirst()
+                return .value(chunk, resume)
             }
             if finished {
                 if let err = terminalError { return .error(err) }
@@ -410,7 +436,9 @@ private final class NIOInboundQueue: @unchecked Sendable {
             return .wait
         }
         switch immediate {
-        case .value(let elem): return elem
+        case .value(let chunk, let resume):
+            resume?()
+            return chunk
         case .eof: return nil
         case .error(let err): throw err
         case .wait:
@@ -418,23 +446,26 @@ private final class NIOInboundQueue: @unchecked Sendable {
             let waiterID = UUID()
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { cont in
-                    enum PostAction { case resume(Data?), fail(any Error), none }
+                    enum PostAction { case resume(Data?, (@Sendable () -> Void)?), fail(any Error), none }
                     let action: PostAction = lock.withLock {
                         if cancelledIDs.remove(waiterID) != nil {
                             return .fail(CancellationError())
                         }
                         if !buffer.isEmpty {
-                            return .resume(buffer.removeFirst())
+                            let (chunk, resume) = takeFirst()
+                            return .resume(chunk, resume)
                         }
                         if finished {
                             if let err = terminalError { return .fail(err) }
-                            return .resume(nil)
+                            return .resume(nil, nil)
                         }
                         waiters.append((id: waiterID, cont: cont))
                         return .none
                     }
                     switch action {
-                    case .resume(let v): cont.resume(returning: v)
+                    case .resume(let chunk, let resume):
+                        resume?()
+                        cont.resume(returning: chunk)
                     case .fail(let e): cont.resume(throwing: e)
                     case .none: break
                     }
@@ -490,6 +521,12 @@ private final class TimbuktuTCPHandler: ChannelInboundHandler, @unchecked Sendab
         if let bytes = buf.readBytes(length: buf.readableBytes) {
             queue.push(Data(bytes))
         }
+        // The host sends screen updates faster than they may be drawn: let TCP slow it down.
+        let channel = context.channel
+        let paused = queue.pauseIfFull {
+            channel.setOption(ChannelOptions.autoRead, value: true).whenFailure { _ in }
+        }
+        if paused { channel.setOption(ChannelOptions.autoRead, value: false).whenFailure { _ in } }
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {

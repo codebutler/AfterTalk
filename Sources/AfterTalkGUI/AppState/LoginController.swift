@@ -128,6 +128,7 @@ final class LoginController {
                     title: "The server could not be found.",
                     message: "Could not resolve the network address for \"\(name)\"."
                 )
+                self.host?.loginDidCancel()
                 return
             }
             self.begin(for: ServerSelection(
@@ -183,6 +184,9 @@ final class LoginController {
     func cancelConnecting() {
         connectTask?.cancel()
         connectTask = nil
+        // An attempt that is already failing must not show its error after Cancel.
+        connectGeneration &+= 1
+        isConnecting = false
     }
 
     private func stopProbeAndPasswordChange() {

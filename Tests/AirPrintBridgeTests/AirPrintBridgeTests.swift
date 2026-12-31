@@ -917,7 +917,7 @@ struct AirPrintIPPServerIntegrationTests {
         await bridge.stop()
     }
 
-    @Test("End-to-end HTTP/IPP Print-Job forwards rendered PostScript through PAPClient into a live loopback PAPServer")
+    @Test("End-to-end HTTP/IPP Print-Job forwards rendered PostScript through PAPClient into a live loopback PAPServer", .timeLimit(.minutes(5)))
     func endToEndIPPToPAPServerLoopback() async throws {
         let printerAddr = AppleTalkAddress(network: 65280, node: 42, socket: 251)
         let clientAddr = AppleTalkAddress(network: 65280, node: 10, socket: 0x24)
@@ -930,17 +930,20 @@ struct AirPrintIPPServerIntegrationTests {
         actor ReceivedPAPBox {
             var jobs: [PAPReceivedJob] = []
             var clientDone = false
+            var deliveryError: (any Error)?
             func append(_ j: PAPReceivedJob) { jobs.append(j) }
             func markClientDone() { clientDone = true }
-            func isFinished() -> Bool { !jobs.isEmpty && clientDone }
+            func fail(_ error: any Error) { deliveryError = error }
+            func isFinished() -> Bool { (!jobs.isEmpty && clientDone) || deliveryError != nil }
             func all() -> [PAPReceivedJob] { jobs }
         }
         let receivedBox = ReceivedPAPBox()
 
         // Use fast loopback PAP timing (50ms arbitration window instead of 2s spec default) so
-        // end-to-end delivery + CloseConn finishes deterministically on 3-core Linux CI runners.
+        // end-to-end delivery + CloseConn finishes quickly. The client gives up opening after five
+        // tries, so the retry interval keeps its default: at 50ms, a CI runner that stalls for a
+        // quarter of a second would lose the job.
         let testTiming = PAPTiming(
-            openConnRetryInterval: .milliseconds(50),
             printerBusyRetryInterval: .milliseconds(50),
             arbitrationDuration: .milliseconds(50),
             sendDataRetryInterval: .milliseconds(100),
@@ -998,7 +1001,12 @@ struct AirPrintIPPServerIntegrationTests {
                     colorMode: false
                 )
                 let papClient = PAPClient(io: clientIO, localSocket: clientAddr.socket, timing: testTiming)
-                try await papClient.sendJob(rendered.wireData, to: printerAddr)
+                do {
+                    try await papClient.sendJob(rendered.wireData, to: printerAddr)
+                } catch {
+                    await receivedBox.fail(error)
+                    throw error
+                }
                 await receivedBox.markClientDone()
                 return (rendered.wireData.count, rendered.summary)
             }
@@ -1024,11 +1032,12 @@ struct AirPrintIPPServerIntegrationTests {
         let ippResp = try IPPMessage.decode(from: httpResp.body)
         #expect(ippResp.statusCode == .successfulOK)
 
-        // Wait for both PAPServer job receipt and PAPClient clean CloseConn completion (up to 10s).
-        for _ in 0..<400 {
-            if await receivedBox.isFinished() { break }
+        // Wait for both PAPServer job receipt and PAPClient clean CloseConn completion, however
+        // slow the machine is; the time limit ends a delivery that never finishes.
+        while await !receivedBox.isFinished() {
             try await Task.sleep(for: .milliseconds(25))
         }
+        #expect(await receivedBox.deliveryError == nil)
         let papJobs = await receivedBox.all()
         #expect(papJobs.count == 1)
         let firstJob = try #require(papJobs.first)

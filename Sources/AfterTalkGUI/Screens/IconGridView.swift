@@ -705,10 +705,10 @@ struct IconGridView: Screen {
     private func saveIconPositions(indices: [Int]) {
         // Icons may be arranged on screen in a read-only window, but nothing is written back.
         guard !session.isReadOnly else { return }
-        let targetDirID = session.currentDirectoryID
-        let payload: [(name: String, fi: FinderInfo)] = indices.compactMap { idx in
+        // The item's own folder: the window may already be on its way to another one.
+        let payload: [(name: String, folder: UInt32, fi: FinderInfo)] = indices.compactMap { idx in
             guard idx >= 0, idx < session.items.count, let fi = session.items[idx].finderInfo else { return nil }
-            return (session.items[idx].name, fi)
+            return (session.items[idx].name, session.items[idx].parentDirectoryID, fi)
         }
         guard !payload.isEmpty else { return }
 
@@ -716,7 +716,7 @@ struct IconGridView: Screen {
             for entry in payload {
                 try? await session.client.setFileDirParams(
                     volumeID: session.volumeID,
-                    directoryID: targetDirID,
+                    directoryID: entry.folder,
                     path: entry.name,
                     finderInfo: entry.fi
                 )

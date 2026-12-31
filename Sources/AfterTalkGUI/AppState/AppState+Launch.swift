@@ -39,6 +39,14 @@ extension AppState {
             fileSharingService.onServerStateChanged = { [weak self] core in
                 self?.p2pService.attachAFPServer(core)
             }
+            p2pService.onManagerReplaced = { [weak self] in
+                guard let self, fileSharingService.isRunning || fileSharingService.isStarting else { return }
+                fileSharingService.restart(
+                    availableInterfaces: links.interfaces,
+                    useXPC: shouldUseHelper(forInterface: fileSharingService.selectedInterface.isEmpty
+                        ? links.defaultInterface : fileSharingService.selectedInterface)
+                )
+            }
             fileSharingService.p2pManagerProvider = { [weak self] in
                 self?.p2pService.manager
             }

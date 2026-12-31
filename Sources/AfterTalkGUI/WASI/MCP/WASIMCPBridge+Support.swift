@@ -45,19 +45,11 @@ extension WASIMCPBridge {
         return trimmed.hasPrefix("/") ? trimmed : ("/" + trimmed)
     }
 
-    /// Strips any leading slash so AFP `FPGetFileDirParms` / `FPOpenFork` / `FPEnumerate`
-    /// receive a genuine volume-relative AFP path (Inside AppleTalk Ch. 13: a leading
-    /// separator byte on a non-empty path is a literal character or parent-dir escape,
-    /// not a POSIX root prefix).
-    static func afpRelativePath(_ slashPath: String) -> String {
-        String(slashPath.drop(while: { $0 == "/" }))
-    }
-
     static func encodeAFPFileInfo(_ item: AFPFileInfo) -> WASIJSONValue {
         .object([
             "name": .string(item.name),
-            "node_id": .int(Int(item.nodeID)),
-            "parent_directory_id": .int(Int(item.parentDirectoryID)),
+            "node_id": .number(item.nodeID),
+            "parent_directory_id": .number(item.parentDirectoryID),
             "is_directory": .bool(item.isDirectory),
             "data_fork_length": .int(Int(clamping: item.dataForkLength)),
             "resource_fork_length": .int(Int(clamping: item.resourceForkLength)),

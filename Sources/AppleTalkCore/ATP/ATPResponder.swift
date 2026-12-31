@@ -173,10 +173,11 @@ public struct ATPResponder: Sendable {
         inProgress.remove(request.id)
     }
 
-    /// Drop everything about the requests of one node, for example when its session ends.
-    public mutating func forget(network: UInt16, node: UInt8) {
-        kept = kept.filter { $0.key.requester.network != network || $0.key.requester.node != node }
-        inProgress = inProgress.filter { $0.requester.network != network || $0.requester.node != node }
+    /// Drop everything about one request, for example when what it opened has ended. A request with the
+    /// same transaction ID counts as new from then on.
+    public mutating func forget(_ id: ATPRequest.ID) {
+        kept[id] = nil
+        inProgress.remove(id)
     }
 
     /// Drop everything, for a server that stops.

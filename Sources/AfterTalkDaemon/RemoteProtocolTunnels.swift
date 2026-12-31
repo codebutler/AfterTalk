@@ -1049,8 +1049,23 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         Task {
             // Inbound DDP -> remote client pump
             let rxTask = Task {
+                var failures = 0
                 while !Task.isCancelled {
-                    guard let dg = try? await io.readDDP() else {
+                    let received: AppleTalkDatagram?
+                    do {
+                        received = try await io.readDDP()
+                        failures = 0
+                    } catch {
+                        // One failed read can be a passing problem. After a second of them the interface
+                        // is gone, and the other side has to know.
+                        failures += 1
+                        if failures >= 200, !Task.isCancelled {
+                            await channel.sendError(error.localizedDescription)
+                            break
+                        }
+                        received = nil
+                    }
+                    guard let dg = received else {
                         try? await Task.sleep(for: .milliseconds(5))
                         continue
                     }
@@ -1204,13 +1219,13 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         }
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let (rxStream, rxCont) = AsyncStream.makeStream(of: Data.self)
+        let (rxStream, rxCont) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(1_024))
         let udpChannel: any Channel
         do {
             udpChannel = try await DatagramBootstrap(group: group)
                 .channelOption(.socketOption(.so_reuseaddr), value: 1)
                 .channelInitializer { ch in
-                    ch.pipeline.addHandler(TunnelUDPInboundHandler(continuation: rxCont))
+                    ch.pipeline.addHandler(TunnelUDPInboundHandler(host: remoteAddr, continuation: rxCont))
                 }
                 .bind(host: "0.0.0.0", port: 0)
                 .get()
@@ -1325,85 +1340,40 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         channel: BinaryTunnelChannel
     ) async throws {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let (rxStream, rxCont) = AsyncStream.makeStream(of: Data.self)
-        let tcpChannel: any Channel
+        let connection: TunnelTCPBridge.TCPConnection
         do {
-            tcpChannel = try await ClientBootstrap(group: group)
-                .channelInitializer { ch in
-                    ch.pipeline.addHandler(TunnelTCPInboundHandler(continuation: rxCont))
+            connection = try await ClientBootstrap(group: group)
+                .connect(host: host, port: Int(port)) { channel in
+                    channel.eventLoop.makeCompletedFuture {
+                        try TunnelTCPBridge.TCPConnection(wrappingChannelSynchronously: channel)
+                    }
                 }
-                .connect(host: host, port: Int(port))
-                .get()
         } catch {
             try? await group.shutdownGracefully()
             throw error
         }
-
-        let rxTask = Task {
-            for await bytes in rxStream {
-                do {
-                    try await channel.send(bytes)
-                } catch {
-                    break
-                }
-            }
-            try? await channel.sendEOF()
-        }
-
-        for await outBytes in channel.incoming {
-            var buf = tcpChannel.allocator.buffer(capacity: outBytes.count)
-            buf.writeBytes(outBytes)
-            do {
-                try await tcpChannel.writeAndFlush(buf).get()
-            } catch {
-                break
-            }
-        }
-
-        rxTask.cancel()
-        try? await tcpChannel.close().get()
+        await TunnelTCPBridge.run(connection, tunnel: channel, endsWithTCP: false)
         try? await group.shutdownGracefully()
     }
 }
 
-// MARK: - SwiftNIO Non-Blocking TCP / UDP Bridge Handlers
+// MARK: - SwiftNIO Non-Blocking UDP Bridge Handler
 
-private final class TunnelTCPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
-    typealias InboundIn = ByteBuffer
-    private let continuation: AsyncStream<Data>.Continuation
-
-    init(continuation: AsyncStream<Data>.Continuation) {
-        self.continuation = continuation
-    }
-
-    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        var buf = unwrapInboundIn(data)
-        if let bytes = buf.readBytes(length: buf.readableBytes), !bytes.isEmpty {
-            continuation.yield(Data(bytes))
-        }
-    }
-
-    func channelInactive(context: ChannelHandlerContext) {
-        continuation.finish()
-        context.fireChannelInactive()
-    }
-
-    func errorCaught(context: ChannelHandlerContext, error: any Error) {
-        continuation.finish()
-        context.close(promise: nil)
-    }
-}
-
+/// Passes on the datagrams of one host. The socket is open to the whole network, so datagrams from any
+/// other address are dropped. The port is not compared, because UDP leaves the reply's to the server.
 private final class TunnelUDPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
+    private let host: String?
     private let continuation: AsyncStream<Data>.Continuation
 
-    init(continuation: AsyncStream<Data>.Continuation) {
+    init(host: SocketAddress, continuation: AsyncStream<Data>.Continuation) {
+        self.host = host.ipAddress
         self.continuation = continuation
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var env = unwrapInboundIn(data)
+        guard env.remoteAddress.ipAddress == host else { return }
         if let bytes = env.data.readBytes(length: env.data.readableBytes), !bytes.isEmpty {
             continuation.yield(Data(bytes))
         }

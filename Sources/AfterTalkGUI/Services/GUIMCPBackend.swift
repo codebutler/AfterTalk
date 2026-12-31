@@ -260,6 +260,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         source: FileTarget,
         destination: FileTarget,
         preserveMetadata: Bool,
+        overwrite: Bool,
         createParents: Bool,
         clearHasBeenInited: Bool,
         progress: MCPProgressReporter?
@@ -268,6 +269,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             source: source,
             destination: destination,
             preserveMetadata: preserveMetadata,
+            overwrite: overwrite,
             createParents: createParents,
             clearHasBeenInited: clearHasBeenInited,
             progress: progress
@@ -300,8 +302,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         try await standalone.getIcon(target: target, sessionID: sessionID, creator: creator, fileType: fileType, size: size)
     }
 
-    func encodeArchive(source: FileTarget, outputLocalPath: String, format: String, macBinaryVersion: Int?) async throws -> Value {
-        try await standalone.encodeArchive(source: source, outputLocalPath: outputLocalPath, format: format, macBinaryVersion: macBinaryVersion)
+    func encodeArchive(source: FileTarget, outputLocalPath: String, format: String, macBinaryVersion: Int?, overwrite: Bool) async throws -> Value {
+        try await standalone.encodeArchive(source: source, outputLocalPath: outputLocalPath, format: format, macBinaryVersion: macBinaryVersion, overwrite: overwrite)
     }
 
     func unpackArchive(
@@ -483,9 +485,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             p2p.persistPreferences()
         }
 
-        // In one step, so that nothing is announced to the old relays or with the old visibility.
-        await mgr.updateConfig { cfg in
-            if let requestedVisibility { cfg.visibility = requestedVisibility }
+        await mgr.updateConfig(announce: requestedVisibility != nil) { cfg in
+            if let vis = requestedVisibility { cfg.visibility = vis }
             if let name = params["display_name"]?.stringValue { cfg.displayName = name }
             if let zone = params["zone"]?.stringValue { cfg.zoneName = zone }
             if let note = params["note"]?.stringValue { cfg.note = note }

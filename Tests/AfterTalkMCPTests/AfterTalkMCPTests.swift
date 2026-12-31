@@ -529,13 +529,13 @@ struct AfterTalkMCPTests {
 
         // Re-encode to BinHex 4.0 (.hqx)
         let hqxPath = tempDir.appendingPathComponent("RetroApp.hqx").path
-        let encRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: hqxPath, format: "binhex", macBinaryVersion: nil)
+        let encRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: hqxPath, format: "binhex", macBinaryVersion: nil, overwrite: false)
         #expect((encRes.objectValue?["bytes_written"]?.intValue ?? 0) > 0)
         #expect(FileManager.default.fileExists(atPath: hqxPath))
 
         // Re-encode to lossless macOS .zip (__MACOSX AppleDouble)
         let zipPath = tempDir.appendingPathComponent("RetroApp.zip").path
-        let zipRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: zipPath, format: "maczip", macBinaryVersion: nil)
+        let zipRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: zipPath, format: "maczip", macBinaryVersion: nil, overwrite: false)
         #expect((zipRes.objectValue?["bytes_written"]?.intValue ?? 0) > 0)
         let zipData = try Data(contentsOf: URL(fileURLWithPath: zipPath))
         let parsedZip = try MacZipArchive.parse(zipData)
@@ -1479,6 +1479,22 @@ struct AfterTalkMCPTests {
         #expect(xferText.contains("\"transfer_id\" : \"xfer_1\""))
         #expect(try Data(contentsOf: dstURL) == payload)
 
+        // An existing file is only replaced on request.
+        try Data("keep".utf8).write(to: dstURL)
+        await #expect(throws: AfterTalkMCPError.self) {
+            _ = try await backend.transferFile(
+                source: .local(path: srcURL.path), destination: .local(path: dstURL.path),
+                preserveMetadata: true, overwrite: false, createParents: true, clearHasBeenInited: true
+            )
+        }
+        await #expect(throws: AfterTalkMCPError.self) {
+            _ = try await backend.encodeArchive(
+                source: .local(path: srcURL.path), outputLocalPath: dstURL.path,
+                format: "macbinary", macBinaryVersion: nil, overwrite: false
+            )
+        }
+        #expect(try Data(contentsOf: dstURL) == Data("keep".utf8))
+
         // Wait for async progress notification delivery
         let progressDeadline = ContinuousClock.now + .seconds(3)
         var received = await progressBox.all()
@@ -1517,50 +1533,6 @@ struct AfterTalkMCPTests {
         #expect(mods.contains(.command))
         #expect(mods.contains(.shift))
         #expect(mods.contains(.option))
-    }
-
-    /// `docs/P2P_PROTOCOL.md` §3.0: a peer on another protocol version is reported with the reason.
-    @Test("P2P MCP snapshot says why a peer on another version cannot be reached")
-    func p2pSnapshotReportsVersionProblem() throws {
-        let trusted = try NodeIdentity(), requested = try NodeIdentity(), listed = try NodeIdentity(), fine = try NodeIdentity()
-        func card(_ peer: NodeIdentity, version: Int) -> DirectoryPeerCard {
-            DirectoryPeerCard(
-                peerID: peer.peerID,
-                displayName: "Peer", zoneName: "Zone", note: "", accessMode: "public", services: [], protocolVersion: version
-            )
-        }
-        let snap = P2PSnapshot(
-            trustedPeers: [trusted, fine].map {
-                TrustedPeerRecord(
-                    peerID: $0.peerID,
-                    displayName: "Peer", zoneName: "Zone", note: "", permissions: PeerPermissions()
-                )
-            },
-            outgoingRequests: [PendingTrustRequest(
-                direction: .outgoing, peerID: requested.peerID,
-                displayName: "Peer"
-            )],
-            directoryPeers: [
-                card(listed, version: P2PProtocol.version + 1), card(fine, version: P2PProtocol.version),
-            ],
-            connectionStates: [
-                trusted.peerID: .incompatible(.peerIsOutdated), requested.peerID: .incompatible(.thisSideIsOutdated),
-                fine.peerID: .offline,
-            ]
-        )
-        let encoded = try #require(StandaloneMCPBackend.encodeP2PSnapshot(
-            snap, config: P2PNodeConfig(displayName: "Host", zoneName: "Zone", visibility: .unlisted),
-            includeDirectory: true, query: nil, accessFilter: nil
-        ).objectValue)
-        func problems(_ list: String) throws -> [String: String?] {
-            try #require(encoded[list]?.arrayValue).reduce(into: [:]) { result, entry in
-                let peer = try #require(entry.objectValue)
-                result[try #require(peer["peer_id"]?.stringValue)] = .some(try #require(peer["version_problem"]).stringValue)
-            }
-        }
-        #expect(try problems("trusted_peers") == [trusted.peerID: P2PVersionProblem.peerIsOutdated.message, fine.peerID: nil])
-        #expect(try problems("outgoing_requests") == [requested.peerID: P2PVersionProblem.thisSideIsOutdated.message])
-        #expect(try problems("directory") == [listed.peerID: P2PVersionProblem.thisSideIsOutdated.message, fine.peerID: nil])
     }
 
     @Test("P2P MCP snapshot and p2p_peer schema omit removed hub_mode permission")
@@ -1614,6 +1586,34 @@ struct AfterTalkMCPTests {
         let schemaJSON = String(data: try JSONEncoder().encode(p2pPeerTool.inputSchema), encoding: .utf8) ?? ""
         #expect(schemaJSON.contains("bridge_local_macs"))
         #expect(!schemaJSON.contains("hub_mode"))
+    }
+
+    @Test("p2p_status says why a peer on another protocol version cannot be reached")
+    func p2pStatusReportsVersionProblems() throws {
+        let trusted = try NodeIdentity(), requested = try NodeIdentity()
+        let listed = [P2PProtocol.version - 1, P2PProtocol.version, P2PProtocol.version + 1].map {
+            DirectoryPeerCard(peerID: String(repeating: "\($0)", count: 64), displayName: "v\($0)", zoneName: "Z", protocolVersion: $0)
+        }
+        let status = StandaloneMCPBackend.encodeP2PSnapshot(
+            P2PSnapshot(
+                trustedPeers: [TrustedPeerRecord(peerID: trusted.peerID, displayName: "Trusted")],
+                outgoingRequests: [PendingTrustRequest(direction: .outgoing, peerID: requested.peerID, displayName: "Requested")],
+                directoryPeers: listed,
+                connectionStates: [
+                    trusted.peerID: .incompatible(.peerIsOutdated),
+                    requested.peerID: .incompatible(.thisSideIsOutdated),
+                ]
+            ),
+            config: P2PNodeConfig(), includeDirectory: true, query: nil, accessFilter: nil
+        )
+        func problems(_ list: String) throws -> [String?] {
+            try #require(status.objectValue?[list]?.arrayValue).map { $0.objectValue?["version_problem"]?.stringValue }
+        }
+        let peerIsOld = P2PVersionProblem.peerIsOutdated.message
+        let thisSideIsOld = P2PVersionProblem.thisSideIsOutdated.message
+        #expect(try problems("trusted_peers") == [peerIsOld])
+        #expect(try problems("outgoing_requests") == [thisSideIsOld])
+        #expect(try problems("directory") == [peerIsOld, nil, thisSideIsOld])
     }
 
     @Test("mac_decode_media decodes MacPaint ('PNTG') and HyperCard ('STAK') files with inline PNG and HyperTalk scripts")
@@ -1873,13 +1873,13 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func statFile(target: FileTarget, includeRecursiveSize: Bool) async throws -> Value { .object([:]) }
     func readFile(target: FileTarget, fork: String, encoding: String, offset: Int?, length: Int?) async throws -> Value { .object([:]) }
     func writeFile(sessionID: String, volume: String?, path: String, content: String, encoding: String, fileType: String?, creator: String?, overwrite: Bool, createParents: Bool) async throws -> Value { .object([:]) }
-    func transferFile(source: FileTarget, destination: FileTarget, preserveMetadata: Bool, createParents: Bool, clearHasBeenInited: Bool, progress: MCPProgressReporter?) async throws -> Value { .object([:]) }
+    func transferFile(source: FileTarget, destination: FileTarget, preserveMetadata: Bool, overwrite: Bool, createParents: Bool, clearHasBeenInited: Bool, progress: MCPProgressReporter?) async throws -> Value { .object([:]) }
     func manageEntry(sessionID: String, action: String, path: String, destination: String?, volume: String?, recursive: Bool) async throws -> Value { .object([:]) }
     func macMetadata(action: String, target: FileTarget, fileType: String?, creator: String?) async throws -> Value { .object([:]) }
     func listResources(target: FileTarget, resourceType: String?) async throws -> Value { .object([:]) }
     func readResource(target: FileTarget, resourceType: String, resourceID: Int16, format: String) async throws -> (payload: Value, mediaContent: [Tool.Content]) { (.object([:]), []) }
     func getIcon(target: FileTarget?, sessionID: String?, creator: String?, fileType: String?, size: Int) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
-    func encodeArchive(source: FileTarget, outputLocalPath: String, format: String, macBinaryVersion: Int?) async throws -> Value { .object([:]) }
+    func encodeArchive(source: FileTarget, outputLocalPath: String, format: String, macBinaryVersion: Int?, overwrite: Bool) async throws -> Value { .object([:]) }
     func unpackArchive(source: FileTarget, destination: FileTarget?, maxDepth: Int, maxTotalBytes: Int64, maxFileCount: Int, unpackDiskImages: Bool, unpackZip: Bool, strictDepth: Bool, dryRun: Bool, wrapMultipleRoots: Bool, clearHasBeenInited: Bool, createParents: Bool) async throws -> Value { .object([:]) }
     func queryTime(protocolMode: String, target: String?, transport: TransportSpec?, zone: String?, port: UInt16?, ntpVersion: UInt8?, localTime: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func queryPrinters(printer: String?, transport: TransportSpec?, zone: String?, printerTypes: [String]?, queryStatus: Bool) async throws -> Value { .object([:]) }

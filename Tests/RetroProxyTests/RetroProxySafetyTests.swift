@@ -330,7 +330,8 @@ struct RetroProxyAccessControlTests {
                 let request = String(buffer: unwrapInboundIn(data))
                 log.append(Data(request.utf8))
                 let host = request.split(separator: "\r\n").first { $0.hasPrefix("X-Origin: ") }?.dropFirst(10) ?? ""
-                let reply = "HTTP/1.1 302 Found\r\nLocation: http://\(host)/page\r\nContent-Length: 0\r\n\r\n"
+                let path = request.split(separator: " ").dropFirst().first ?? "/"
+                let reply = "HTTP/1.1 \(path == "/submit" ? 307 : 302) Moved\r\nLocation: http://\(host)\(path == "/submit" ? path : "/page")\r\nContent-Length: 0\r\n\r\n"
                 let channel = context.channel
                 context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: reply))).whenComplete { _ in channel.close(promise: nil) }
             }
@@ -359,6 +360,12 @@ struct RetroProxyAccessControlTests {
             _ = try await send("POST http://\(host)/login HTTP/1.0\r\nX-Origin: \(host)\r\nContent-Length: 0\r\n\r\n")
             #expect(!log.text.contains("POST"))
             #expect(tlsLog.text.contains("POST /login"))
+            // A browser that is told to send its form again over HTTP gets through the second time.
+            let form = "POST http://\(host)/submit HTTP/1.0\r\nX-Origin: \(host)\r\nContent-Length: 0\r\n\r\n"
+            #expect(try await send(form).contains(" 307 "))
+            #expect(!log.text.contains("POST"))
+            #expect(try await send(form).contains(" 200 "))
+            #expect(log.text.contains("POST /submit"))
         }
         // The second request went straight to HTTP.
         #expect(tlsLog.text.components(separatedBy: "GET /page").count == 2)

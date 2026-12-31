@@ -50,6 +50,8 @@ public actor AFPClient {
     private let attentionRelay = AttentionStreamRelay()
     private var attentionWorkerTask: Task<Void, Never>?
     private static let maxStoredMessages = 50
+    /// Items one folder may have over AFP 3.1 and later, far more than any real one.
+    private static let maximumEntries = 1_000_000
 
     // Volume tracking
     private var openVolumes: [UInt16: AFPVolumeInfo] = [:]
@@ -1262,8 +1264,12 @@ public actor AFPClient {
 
         if negotiatedVersion >= .afp31 {
             // AFP 3.1+: FPEnumerateExt2 with 32-bit StartIndex and 2-byte StructSize entries.
+            // The index is 32 bits wide, so only `maximumEntries` stops a server that never ends the list.
             var currentIndex = Int32(startIndex)
             while true {
+                guard allItems.count < Self.maximumEntries else {
+                    throw AFPError.protocolError("The server lists more than \(Self.maximumEntries) items in one folder")
+                }
                 let cmd = AFPCommandBuilder.enumerateExt2(
                     volumeID: volumeID,
                     directoryID: directoryID,
