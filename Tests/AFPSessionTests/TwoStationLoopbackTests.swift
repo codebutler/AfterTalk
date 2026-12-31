@@ -8,32 +8,12 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPServer
 import AFPProtocol
 import AFPSession
 import AppleTalkCore
 import Shared
-
-/// Forwards each frame to the station with that destination MAC, and
-/// multicast/broadcast frames to every other station.
-final class TestEthernetSwitch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ports: [(mac: [UInt8], device: QueuedFrameDevice)] = []
-
-    func port(mac: [UInt8]) -> QueuedFrameDevice {
-        let device = QueuedFrameDevice { [weak self] frame in self?.forward(frame, from: mac) }
-        lock.withLock { ports.append((mac, device)) }
-        return device
-    }
-
-    private func forward(_ frame: Data, from source: [UInt8]) {
-        guard frame.count >= 14 else { return }
-        let destination = Array(frame.prefix(6))
-        let multicast = destination[0] & 0x01 != 0
-        let targets = lock.withLock { ports.filter { $0.mac != source && (multicast || $0.mac == destination) } }
-        for port in targets { port.device.deliver(frame) }
-    }
-}
 
 /// An AFP volume held in memory: node 2 is the root; a path is one name
 /// element relative to a directory ID, as the server passes them.
@@ -184,12 +164,12 @@ struct MemoryFork: ForkHandle {
 struct TwoStationLoopbackTests {
     @Test("Discover, log in as guest, list, read, write, rename, delete", .timeLimit(.minutes(1)))
     func clientServerRoundTrip() async throws {
-        let lan = TestEthernetSwitch()
+        let lan = VirtualEthernet()
         let serverMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
         let clientMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x02]
 
         // Server station
-        let serverIO = LocalAppleTalkService(device: lan.port(mac: serverMac), mac: serverMac)
+        let serverIO = LocalAppleTalkService(device: lan.attach(mac: serverMac), mac: serverMac)
         let serverAddress = try await AppleTalkAddressAcquirer.acquire(interface: "lan", io: serverIO)
         let volume = MemoryVolume(name: "Shared", volumeID: 1, files: ["Read Me": Data("hello, world".utf8)])
         let config = AFPServerConfig(
@@ -202,7 +182,7 @@ struct TwoStationLoopbackTests {
         defer { serverTask.cancel() }
 
         // Client station: NBP lookup, as the Chooser does
-        let clientIO = LocalAppleTalkService(device: lan.port(mac: clientMac), mac: clientMac)
+        let clientIO = LocalAppleTalkService(device: lan.attach(mac: clientMac), mac: clientMac)
         let clientAddress = try await AppleTalkAddressAcquirer.acquire(interface: "lan", io: clientIO)
         try await clientIO.setLocalAddress(network: clientAddress.network, node: clientAddress.node)
         let lookup = NBPBuilder.lookupPacket(

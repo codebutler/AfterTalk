@@ -12,6 +12,7 @@
 #if !os(WASI)
 
 import Testing
+import TestSupport
 import Foundation
 @testable import AFPServer
 @testable import AFPProtocol
@@ -116,13 +117,6 @@ private struct HugeCapacityMockVolume: AFPServerVolume {
 
 @Suite("Classic AFP Server Real-Hardware Quirk Guards (#353)")
 struct AFPQuirkGuardsTests {
-
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-quirks-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     private func pstr(_ s: String) -> Data {
         let b = Array(s.utf8)

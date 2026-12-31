@@ -17,41 +17,11 @@ import ImageIO
 import CoreGraphics
 #endif
 import Testing
+import TestSupport
 @testable import AppleTalkCore
 @testable import PAPProtocol
 
 // MARK: - Local In-Process Virtual Ethernet Hub
-
-private final class ClassicPrintersVirtualHub: @unchecked Sendable {
-    private let lock = NSLock()
-    private var nextID = 0
-    private var devices: [(id: Int, device: QueuedFrameDevice)] = []
-
-    func attach() -> QueuedFrameDevice {
-        let myID = lock.withLock {
-            nextID += 1
-            return nextID
-        }
-        let device = QueuedFrameDevice { [weak self] frame in
-            guard let self else { return }
-            let targets: [QueuedFrameDevice] = self.lock.withLock {
-                self.devices.compactMap { $0.id == myID ? nil : $0.device }
-            }
-            for target in targets {
-                target.deliver(frame)
-            }
-        }
-        lock.withLock { devices.append((myID, device)) }
-        return device
-    }
-
-    func closeAll() {
-        let all = lock.withLock { devices.map(\.device) }
-        for dev in all {
-            dev.close()
-        }
-    }
-}
 
 private final class MultiJobCollector: @unchecked Sendable {
     private let lock = NSLock()
@@ -857,7 +827,7 @@ struct ClassicPrintersTests {
 
     @Test("PAPMultiPrinterServer hosts LaserWriter + ImageWriter II + LQ + DeskWriter + StyleWriter simultaneously")
     func testSimultaneousMultiPrinterPAPServer() async throws {
-        let hub = ClassicPrintersVirtualHub()
+        let hub = VirtualEthernet()
         defer { hub.closeAll() }
 
         let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0xBB, 0x01, 0x00, 0x01])
@@ -1014,7 +984,7 @@ struct ClassicPrintersTests {
 
     @Test("GrayShareServer refuses connections beyond maxSessions until a session ends", .timeLimit(.minutes(1)))
     func grayShareSessionLimit() async throws {
-        let hub = ClassicPrintersVirtualHub()
+        let hub = VirtualEthernet()
         defer { hub.closeAll() }
         let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0xBB, 0x02, 0x00, 0x01])
         let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0xBB, 0x02, 0x00, 0x02])

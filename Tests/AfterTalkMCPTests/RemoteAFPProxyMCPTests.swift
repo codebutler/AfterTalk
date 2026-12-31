@@ -9,6 +9,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 import MCP
 @testable import AfterTalkMCP
 import AFPProtocol
@@ -16,13 +17,6 @@ import AFPServer
 
 @Suite("Remote AFP Proxy Volume MCP Tests (Issue #400)", .serialized)
 struct RemoteAFPProxyMCPTests {
-
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-mcp-proxy-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     @Test("MCPServiceConfigParser parses proxy_volumes objects, afp:// URLs, and rejects invalid specs")
     func parseMCPProxyVolumes() throws {

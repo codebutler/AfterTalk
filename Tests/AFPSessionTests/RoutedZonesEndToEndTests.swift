@@ -15,14 +15,15 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPServer
 @testable import AFPProtocol
 @testable import AppleTalkCore
 
-/// Two-port simulated Phase 2 AppleTalk router bridging two `ClosureSwitch` segments.
+/// Two-port simulated Phase 2 AppleTalk router bridging two `VirtualEthernet` segments.
 private final class SimulatedAppleTalkRouter: @unchecked Sendable {
     struct Port {
-        let lan: ClosureSwitch
+        let lan: VirtualEthernet
         let mac: [UInt8]
         let net: UInt16
         let node: UInt8
@@ -38,8 +39,8 @@ private final class SimulatedAppleTalkRouter: @unchecked Sendable {
     private var macTable: [AppleTalkAddress: (portIndex: Int, mac: [UInt8])] = [:]
 
     init(
-        lanA: ClosureSwitch, rangeA: AppleTalkNetworkRange, zoneA: String,
-        lanB: ClosureSwitch, rangeB: AppleTalkNetworkRange, zoneB: String
+        lanA: VirtualEthernet, rangeA: AppleTalkNetworkRange, zoneA: String,
+        lanB: VirtualEthernet, rangeB: AppleTalkNetworkRange, zoneB: String
     ) {
         self.portA = Port(
             lan: lanA, mac: [0x02, 0xAA, 0x00, 0x00, 0x01, 0x01],
@@ -214,8 +215,8 @@ private final class SimulatedAppleTalkRouter: @unchecked Sendable {
 struct RoutedZonesEndToEndTests {
     @Test("Discover zones via ZIP, find AFPServer in remote zone via NBP BrRq, connect & read file across router")
     func crossZoneDiscoveryAndAFPRead() async throws {
-        let lanEng = ClosureSwitch()
-        let lanMedia = ClosureSwitch()
+        let lanEng = VirtualEthernet()
+        let lanMedia = VirtualEthernet()
         let _router = SimulatedAppleTalkRouter(
             lanA: lanEng, rangeA: AppleTalkNetworkRange(start: 100, end: 105), zoneA: "Engineering",
             lanB: lanMedia, rangeB: AppleTalkNetworkRange(start: 200, end: 205), zoneB: "Media Lab"

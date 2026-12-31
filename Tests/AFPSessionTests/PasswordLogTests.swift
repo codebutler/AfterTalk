@@ -11,6 +11,7 @@
 import Foundation
 import Dispatch
 import Testing
+import TestSupport
 import Logging
 @testable import AFPServer
 @testable import AFPProtocol
@@ -107,7 +108,7 @@ struct PasswordLogTests {
     @Test("Every UAM, right and wrong, and FPOpenVol with a password: the capture has the commands, never a password")
     func passwordsAreNeverLogged() async throws {
         LogCapture.installed
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let volume = TreeVolume(name: "Shared", volumeID: 1)
         let secret = TreeVolume(name: "Secret", volumeID: 2)
         let alpha = try await ConfiguredServer.start(on: lan, last: 1, name: "Alpha", volumes: [volume, secret]) {
