@@ -147,7 +147,7 @@
 <tbody>
 <tr>
 <td><code dir="auto">-i, --interface &#x3C;iface></code></td>
-<td>Wired Ethernet interface (such as <code dir="auto">en0</code>, <code dir="auto">eth0</code>, <code dir="auto">vmenet0</code>).</td>
+<td>Wired Ethernet interface (such as <code dir="auto">en0</code>, <code dir="auto">eth0</code>, <code dir="auto">vmenet0</code>). Without it, EtherTalk uses the default Ethernet interface.</td>
 </tr>
 <tr>
 <td><code dir="auto">--ltoudp</code></td>
@@ -155,7 +155,7 @@
 </tr>
 <tr>
 <td><code dir="auto">--ltoudp-group &#x3C;group[:port]></code></td>
-<td>Custom LocalTalk over UDP multicast group and port.</td>
+<td>Custom LocalTalk over UDP multicast group and port. Selects LocalTalk over UDP without <code dir="auto">--ltoudp</code>.</td>
 </tr>
 <tr>
 <td><code dir="auto">--serial-device &#x3C;path|auto></code></td>
@@ -240,7 +240,7 @@
 <div class="sl-heading-wrapper level-h3"><h3 id="aft-afp-connect"><code dir="auto">aft afp connect</code></h3><a class="sl-anchor-link" href="#aft-afp-connect"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “aft afp connect”</span></a></div>
 <p>Open an interactive AFP prompt or execute a single command and exit.</p>
 <ul>
-<li><strong>Connection:</strong> <code dir="auto">-H, --host &#x3C;host|net.node.socket></code> (required), <code dir="auto">-p, --port &#x3C;548></code>, <code dir="auto">--transport</code>, <code dir="auto">-i, --interface</code>, <code dir="auto">--ltoudp</code>, <code dir="auto">--ltoudp-group &#x3C;239.192.76.84></code>, <code dir="auto">--ltoudp-port &#x3C;1954></code>, <code dir="auto">--serial-device</code>, <code dir="auto">--aurp</code>, <code dir="auto">--local-node</code></li>
+<li><strong>Connection:</strong> <code dir="auto">-H, --host &#x3C;host|net.node.socket></code> (required), <code dir="auto">-p, --port &#x3C;548></code>, <code dir="auto">--transport</code>, <code dir="auto">-i, --interface</code>, <code dir="auto">--ltoudp</code>, <code dir="auto">--ltoudp-group &#x3C;group[:port]></code>, <code dir="auto">--ltoudp-port &#x3C;1954></code>, <code dir="auto">--serial-device</code>, <code dir="auto">--aurp</code>, <code dir="auto">--aurp-local-port</code>, <code dir="auto">--local-node</code></li>
 <li><strong>Authentication:</strong> <code dir="auto">-u, --user &#x3C;name></code>, <code dir="auto">--password-stdin</code> (or <code dir="auto">AFTERTALK_PASSWORD</code>), <code dir="auto">-g, --guest</code>, <code dir="auto">--uam &#x3C;guest|cleartext|randnum|2way|dhcast128|dhx2></code>. If a server accepts passwords only unencrypted, <code dir="auto">aft</code> does not send yours unless you pass <code dir="auto">--uam cleartext</code>.</li>
 <li><strong>Volume &#x26; execution:</strong> <code dir="auto">-v, --volume &#x3C;name></code>, <code dir="auto">--list-volumes</code>, <code dir="auto">-c, --command &#x3C;cmd></code>, <code dir="auto">--read-only</code></li>
 </ul>
