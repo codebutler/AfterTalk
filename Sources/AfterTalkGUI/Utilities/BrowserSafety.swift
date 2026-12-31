@@ -144,12 +144,21 @@ enum LocalNaming {
         }
     }
 
-    /// `uniqueName(for:exists:)` against the contents of `directory`, broken links included.
+    /// `uniqueName(for:exists:)` against the contents of `directory`, broken links included. Where
+    /// Mac metadata goes into an AppleDouble companion (`._<name>`, RFC 1740 Appendix B), a name
+    /// whose companion exists is taken too, so that writing the metadata replaces nothing.
     static func uniqueName(for name: String, in directory: URL) -> String {
-        uniqueName(for: name) { candidate in
-            let path = directory.appendingPathComponent(candidate).path
-            return (try? FileManager.default.attributesOfItem(atPath: path)) != nil
-                || FileManager.default.fileExists(atPath: path)
+        func exists(_ url: URL) -> Bool {
+            (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
+                || FileManager.default.fileExists(atPath: url.path)
+        }
+        return uniqueName(for: name) { candidate in
+            let url = directory.appendingPathComponent(candidate)
+            #if os(macOS)
+            return exists(url)
+            #else
+            return exists(url) || exists(DiskImageSession.appleDoubleURL(for: url))
+            #endif
         }
     }
 }

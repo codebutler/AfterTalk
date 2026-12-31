@@ -127,6 +127,14 @@ struct TransferSafetyTests {
         try unpack([readMe] + nested)
         #expect(try contents("Archive Folder/ReadMe") == "edited")
         #expect(try contents("Archive Folder 2/App/Two") == "2")
+
+        // The AppleDouble companion of another file, which has no main file here.
+        try Data("mine".utf8).write(to: folder.appendingPathComponent("._Notes"))
+        try unpack([MacZipEntry(pathComponents: ["Notes"], dataFork: Data("new".utf8), resourceFork: Data([1, 2]))])
+        #expect(try contents("._Notes") == "mine")
+        #if !os(macOS)
+        #expect(try contents("Notes 2") == "new")
+        #endif
     }
 
     @Test("Closing asks only while a window is transferring")
