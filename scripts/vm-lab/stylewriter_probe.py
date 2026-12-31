@@ -267,14 +267,20 @@ def share():
             host.key("Return")
             time.sleep(3)
             port = lab.network.add_host_port("li")
-            found = subprocess.run([str(lab.aft), "talk", "discover", "--help"], capture_output=True, text=True)
-            print(found.stdout[-2500:])
             for args in (["talk", "discover", "--interface", port, "--type", "="], ["print", "--interface", port, "list"]):
                 out = subprocess.run([str(lab.aft), *args], capture_output=True, text=True, timeout=60)
                 print("aft", args, out.returncode, out.stdout[-3000:], out.stderr[-1500:])
 
-            client.boot()
             mac = client.mac
+            mac.boot()
+            for wait in range(6):
+                time.sleep(12)
+                mac.screenshot(f"client-start-{wait}")
+                if mac.shows(*lab.at.ready_pixel, lt.STICKY_YELLOW):
+                    break
+                if wait > 1:
+                    mac.key("Return")
+            time.sleep(4)
             choose_stylewriter(client)
             mac.screenshot("printers")
             mac.click(420, 144)  # The third row, below the two serial ports
