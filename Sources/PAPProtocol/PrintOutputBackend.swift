@@ -43,10 +43,14 @@ public enum PrintOutputMode: Equatable, Sendable {
 public struct PrintProcessingOptions: Equatable, Sendable {
     /// Render classic continuous-form green-bar tractor-feed paper behind ImageWriter II / LQ output.
     public var greenBarPaper: Bool
+    /// Folder that keeps the original data of a job that could not be processed and has no output
+    /// folder that works (`nil`: ``PrintOutputBackend/defaultRecoveryDirectory``).
+    public var recoveryDirectory: URL?
 
     /// Create print processing options.
-    public init(greenBarPaper: Bool = false) {
+    public init(greenBarPaper: Bool = false, recoveryDirectory: URL? = nil) {
         self.greenBarPaper = greenBarPaper
+        self.recoveryDirectory = recoveryDirectory
     }
 }
 
@@ -83,6 +87,8 @@ public enum PrintBackendError: Error, Sendable, Equatable, CustomStringConvertib
     case pdfConversionUnavailable
     /// Client-side input file is binary data that cannot be printed on the chosen printer.
     case unsupportedInputFormat(String)
+    /// The job could not be converted, saved or spooled. Its original data was kept at `path`.
+    case originalKept(reason: String, path: String)
 
     /// Human-readable error message.
     public var description: String {
@@ -101,6 +107,9 @@ public enum PrintBackendError: Error, Sendable, Equatable, CustomStringConvertib
             return "Cannot convert PDF to PostScript (install Ghostscript 'gs' or Poppler 'pdftops')."
         case .unsupportedInputFormat(let detail):
             return "Cannot print this file: \(detail)"
+        case .originalKept(let reason, let path):
+            // The reason may be the output of `lp` or `gs`, with or without a full stop.
+            return "\(reason)\(reason.hasSuffix(".") ? "" : ".") The original was kept as \(path)"
         }
     }
 }
@@ -170,15 +179,33 @@ public enum PrintOutputBackend {
             options: options
         )
         #else
-        return try await PrintToolRunner.runBlocking {
-            try process(
-                data: data,
-                title: title,
-                receivedAt: receivedAt,
-                mode: mode,
-                printerType: printerType,
-                options: options
-            )
+        do {
+            return try await PrintToolRunner.runBlocking {
+                try process(
+                    data: data,
+                    title: title,
+                    receivedAt: receivedAt,
+                    mode: mode,
+                    printerType: printerType,
+                    options: options
+                )
+            }
+        } catch is CancellationError {
+            // The print server stopped before the job's turn came. A new task is not cancelled.
+            let kept = try await Task {
+                try await PrintToolRunner.runBlocking {
+                    keepOriginal(
+                        data: data,
+                        title: title,
+                        receivedAt: receivedAt,
+                        mode: mode,
+                        printerType: printerType,
+                        options: options
+                    )
+                }
+            }.value
+            guard let kept else { throw CancellationError() }
+            throw PrintBackendError.originalKept(reason: "The print server was stopped.", path: kept.path)
         }
         #endif
     }
@@ -213,6 +240,11 @@ public enum PrintOutputBackend {
     /// - For `.deskWriter`: decodes via ``PCL3Decoder`` into RGBA pages and writes pure-Swift PDF/PNG/raw/CUPS.
     /// - For `.styleWriter`: analyzes/decodes via ``StyleWriterDecoder``; renders decodable text/PCL3
     ///   to PDF/PNG/CUPS and preserves proprietary GrayShare/ColorShare binary streams losslessly as `.swraw`.
+    ///
+    /// The sender was told that the job printed as soon as its last byte arrived (PAP `EOF`, *Inside
+    /// AppleTalk* Ch. 10; RFC 1179 §6 acknowledgement), so it will not send the job again. When this
+    /// throws, the original data has therefore been kept if any folder could take it, and the error
+    /// is ``PrintBackendError/originalKept(reason:path:)``.
     public static func process(
         data: Data,
         title: String?,
@@ -220,6 +252,84 @@ public enum PrintOutputBackend {
         mode: PrintOutputMode,
         printerType: ClassicPrinterType = .laserWriter,
         options: PrintProcessingOptions = PrintProcessingOptions()
+    ) throws -> PrintOutputResult {
+        do {
+            return try processOnce(
+                data: data,
+                title: title,
+                receivedAt: receivedAt,
+                mode: mode,
+                printerType: printerType,
+                options: options
+            )
+        } catch {
+            #if !os(WASI)
+            if let kept = keepOriginal(
+                data: data,
+                title: title,
+                receivedAt: receivedAt,
+                mode: mode,
+                printerType: printerType,
+                options: options
+            ) {
+                let reason = (error as? PrintBackendError)?.description ?? error.localizedDescription
+                throw PrintBackendError.originalKept(reason: reason, path: kept.path)
+            }
+            #endif
+            throw error
+        }
+    }
+
+    /// Folder for jobs that failed without a usable output folder, such as those for a CUPS queue.
+    public static var defaultRecoveryDirectory: URL {
+        #if os(WASI)
+        URL(fileURLWithPath: "/AfterTalk Prints", isDirectory: true)
+        #else
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Downloads/AfterTalk Prints", isDirectory: true)
+        #endif
+    }
+
+    #if !os(WASI)
+    /// Write the unchanged data of a failed job to the first folder that takes it: the configured
+    /// output folder, the recovery folder, or a private temporary folder.
+    private static func keepOriginal(
+        data: Data,
+        title: String?,
+        receivedAt: Date,
+        mode: PrintOutputMode,
+        printerType: ClassicPrinterType,
+        options: PrintProcessingOptions
+    ) -> URL? {
+        let baseName = makeSafeBaseName(title: title, date: receivedAt)
+        func keep(in directory: URL) -> URL? {
+            try? writeRawSpool(
+                data: data,
+                directory: directory,
+                baseName: baseName,
+                ext: printerType.rawFileExtension,
+                formatLabel: "Raw"
+            ).outputURL
+        }
+        switch mode {
+        case .savePDF(let directory), .savePNG(let directory), .savePostScript(let directory), .saveRaw(let directory):
+            if let url = keep(in: directory) { return url }
+        case .cupsPrinter:
+            break
+        }
+        if let url = keep(in: options.recoveryDirectory ?? defaultRecoveryDirectory) { return url }
+        return (try? PrintToolRunner.makePrivateTemporaryDirectory()).flatMap(keep)
+    }
+    #endif
+
+    /// ``process(data:title:receivedAt:mode:printerType:options:)`` without keeping failed jobs.
+    private static func processOnce(
+        data: Data,
+        title: String?,
+        receivedAt: Date,
+        mode: PrintOutputMode,
+        printerType: ClassicPrinterType,
+        options: PrintProcessingOptions
     ) throws -> PrintOutputResult {
         #if os(WASI)
         throw PrintBackendError.unsupportedOnPlatform

@@ -1536,22 +1536,27 @@ public actor GrayShareServer {
             )
         }
         let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: tuples)
-        let requester: AppleTalkAddress
-        if req.node != 0 || req.socket != 0 {
-            requester = AppleTalkAddress(network: req.network, node: req.node, socket: req.socket)
+        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
+        // A requester on our own link is answered at its hardware address, like the other servers do.
+        if let local = io as? LocalAppleTalkService,
+           requester.network == datagram.sourceNet || requester.network == 0,
+           requester.node == datagram.sourceNode,
+           let mac = datagram.linkSource {
+            try? await local.sendDDP(
+                destination: requester,
+                sourceSocket: NBPConstants.nisSocket,
+                protocolType: DDPConstants.protocolNBP,
+                payload: reply,
+                replyingTo: mac
+            )
         } else {
-            requester = AppleTalkAddress(
-                network: datagram.sourceNet,
-                node: datagram.sourceNode,
-                socket: datagram.sourceSocket
+            try? await io.sendDDP(
+                destination: requester,
+                sourceSocket: NBPConstants.nisSocket,
+                protocolType: DDPConstants.protocolNBP,
+                payload: reply
             )
         }
-        try? await io.sendDDP(
-            destination: requester,
-            sourceSocket: NBPConstants.nisSocket,
-            protocolType: DDPConstants.protocolNBP,
-            payload: reply
-        )
     }
 }
 

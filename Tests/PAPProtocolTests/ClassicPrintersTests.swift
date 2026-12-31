@@ -1287,3 +1287,50 @@ struct ClassicPrintersTests {
         #expect(PAPConnection.acceptedPacketCount(for: 0xFF) == 8)
     }
 }
+
+/// Delivers datagrams to one server and records what it sends.
+private actor RecordingPrinterIO: AppleTalkDatagramIO {
+    private var incoming: [AppleTalkDatagram] = []
+    private(set) var sent: [Data] = []
+    func open(interface: String, promiscuous: Bool) async throws {}
+    func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+    func close() async {}
+    func inject(_ datagram: AppleTalkDatagram) { incoming.append(datagram) }
+    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
+        if protocolType == DDPConstants.protocolNBP { sent.append(payload) }
+    }
+    func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
+    func readDDP() async throws -> AppleTalkDatagram? {
+        if incoming.isEmpty { try await Task.sleep(for: .milliseconds(2)); return nil }
+        return incoming.removeFirst()
+    }
+}
+
+@Suite("Lookup of many printers", .timeLimit(.minutes(1)))
+struct ManyPrintersLookupTests {
+    /// Fifteen entities with long names are more than the 586 bytes of one datagram.
+    @Test("Every printer is in the answer when the names are long")
+    func longNames() async throws {
+        let io = RecordingPrinterIO()
+        let names = (10..<25).map { "A Printer With a Rather Long Name" .prefix(29) + "\($0)" }
+        let server = PAPMultiPrinterServer(
+            io: io, interface: "en0", localAddress: AppleTalkAddress(network: 10, node: 5, socket: 0),
+            configurations: names.map { PAPServerConfiguration(printerName: String($0)) }
+        )
+        _ = try await server.start()
+        await io.inject(AppleTalkDatagram(
+            sourceNet: 10, sourceNode: 9, sourceSocket: 130, destinationNet: 10, destinationNode: 5, destinationSocket: 2,
+            protocolType: DDPConstants.protocolNBP,
+            payload: NBPBuilder.lookupPacket(object: "=", type: "LaserWriter", zone: "*", id: 5, address: .init(network: 10, node: 9, socket: 130))
+        ))
+        var found: Set<String> = []
+        let deadline = ContinuousClock.now + .seconds(5)
+        while found.count < names.count, ContinuousClock.now < deadline {
+            found = Set(await io.sent.flatMap { NBPParser.parseLookupReply($0) }.map(\.object))
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(found == Set(names.map { String($0) }))
+        #expect(await io.sent.allSatisfy { $0.count <= DDPConstants.maxPayloadSize })
+        await server.stop()
+    }
+}
