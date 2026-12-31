@@ -330,6 +330,8 @@ extension ANAHostScreenCapture {
                 return
             }
             controller.attach(process: proc)
+            // Read errors while ffmpeg runs: it blocks once 64 KB of them are waiting.
+            let errorTail = ChildErrorTail(reading: errPipe.fileHandleForReading)
 
             let readHandle = outPipe.fileHandleForReading
             var frameBuf = [UInt8]()
@@ -356,9 +358,7 @@ extension ANAHostScreenCapture {
             proc.waitUntilExit()
 
             if !controller.isStopped && proc.terminationStatus != 0 {
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let errMsg = String(data: errData, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let errMsg = errorTail.finish()
                 controller.finish(throwing: ANAHostCaptureError.captureFailed(
                     "ffmpeg x11grab exited \(proc.terminationStatus)\(errMsg.isEmpty ? "" : ": \(errMsg)")"
                 ))
@@ -524,8 +524,9 @@ extension ANAHostScreenCapture {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: path)
             proc.arguments = cand.args
-            proc.standardOutput = Pipe()
-            proc.standardError = Pipe()
+            // Nobody reads this output, and a full pipe would block the tool for good.
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
             do {
                 try proc.run()
                 proc.waitUntilExit()
@@ -560,9 +561,9 @@ extension ANAHostScreenCapture {
         proc.executableURL = URL(fileURLWithPath: executablePath)
         proc.arguments = args
         let outPipe = Pipe()
-        let errPipe = Pipe()
         proc.standardOutput = outPipe
-        proc.standardError = errPipe
+        // An unread pipe would fill up and block the tool.
+        proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
             let data = outPipe.fileHandleForReading.readDataToEndOfFile()
@@ -575,6 +576,32 @@ extension ANAHostScreenCapture {
 }
 
 // MARK: - Linux Stream Controllers
+
+/// Reads a child process's error output as it arrives and keeps the last part for error messages.
+private final class ChildErrorTail: @unchecked Sendable {
+    private static let maximumBytes = 4096
+    private let lock = NSLock()
+    private var tail = Data()
+    private let done = DispatchGroup()
+
+    init(reading handle: FileHandle) {
+        done.enter()
+        DispatchQueue(label: "com.codebutler.aftertalk.ana.linux.stderr").async { [self] in
+            while case let chunk = handle.availableData, !chunk.isEmpty {
+                lock.withLock { tail = Data((tail + chunk).suffix(Self.maximumBytes)) }
+            }
+            done.leave()
+        }
+    }
+
+    /// The text read so far, after giving the last output of an ended process a moment to arrive.
+    /// Blocks, so call it on a dispatch queue only.
+    func finish() -> String {
+        _ = done.wait(timeout: .now() + 1)
+        return lock.withLock { String(decoding: tail, as: UTF8.self) }
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
 
 /// Thread-safe stop/yield coordinator for paced `grim` / `import` PPM streaming loops.
 private final class ANALinuxLoopStreamController: @unchecked Sendable {

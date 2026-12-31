@@ -1292,6 +1292,21 @@ extension ANASession {
         onProgress: (@Sendable (ANACopyProgressUpdate) -> Void)? = nil,
         conflictHandler: (@Sendable (String) async -> ANACopyConflictResolution)? = nil
     ) async throws -> ANACopyResult {
+        // One transfer at a time, in the order asked for. The acknowledgements of a session arrive in
+        // one queue with one waiter, so two transfers would take each other's.
+        if isCopyingItem {
+            await withCheckedContinuation { copyItemTurns.append($0) }
+        }
+        isCopyingItem = true
+        defer {
+            // Hands the turn on directly, with `isCopyingItem` still set, so nobody gets in between.
+            if copyItemTurns.isEmpty {
+                isCopyingItem = false
+            } else {
+                copyItemTurns.removeFirst().resume()
+            }
+        }
+        try Task.checkCancellation()
         guard !isClosed else { throw ANAClientError.sessionClosed }
         let clampedWindow = max(1, min(ANACopyConstants.maxWindowSize, windowSize))
         let chunkSize = (transport.transportKind == .udpIPv4)

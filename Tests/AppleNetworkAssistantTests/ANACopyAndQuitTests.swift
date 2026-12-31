@@ -380,6 +380,30 @@ struct ANACopyAndQuitTests {
         #expect(xfer.items[0].children[1].children.first?.dataFork == Data("Hello Mac OS 9!".utf8))
     }
 
+    @Test("Copies started at the same time on one session all arrive")
+    func simultaneousCopies() async throws {
+        let agent = ANAMockClientAgent(
+            configuration: ANAMockClientAgent.Configuration(computerName: "BusyMac", password: "xyzzy", authProfile: .classicANA4)
+        )
+        let port = try await agent.startUDP(bindHost: "127.0.0.1", port: 0)
+        defer { Task { await agent.stop() } }
+        let session = try await ANAClient.connectUDP(host: "127.0.0.1", port: port, name: "BusyMac", password: "xyzzy")
+        defer { Task { await session.disconnect() } }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for number in 1...4 {
+                group.addTask {
+                    let item = ANACopyItem(name: "File \(number)", dataFork: Data(repeating: UInt8(number), count: 9_000))
+                    let result = try await session.copyItem(item, to: .desktop)
+                    #expect(result.itemsCopied == 1)
+                }
+            }
+            try await group.waitForAll()
+        }
+        let copied = await agent.snapshotLog().copiedTransfers.flatMap(\.items)
+        #expect(Set(copied.map(\.name)) == ["File 1", "File 2", "File 3", "File 4"])
+        #expect(copied.allSatisfy { $0.dataFork.count == 9_000 && Set($0.dataFork).count == 1 })
+    }
+
     @Test func conflictPolicyCancelAskAndReplace() async throws {
         let agent = ANAMockClientAgent(
             configuration: ANAMockClientAgent.Configuration(
