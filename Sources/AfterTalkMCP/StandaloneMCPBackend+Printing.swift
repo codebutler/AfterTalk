@@ -132,6 +132,7 @@ extension StandaloneMCPBackend {
 
     /// Converts `source` to the language that printers of `family` understand.
     static func preparePrintJob(_ source: PrintJobSource, for family: ClassicPrinterType, color: Bool) async throws -> Data {
+        try PrintOutputBackend.requirePAP(family)
         switch source {
         case .postScript(let program):
             guard family == .laserWriter else {
@@ -165,7 +166,7 @@ extension StandaloneMCPBackend {
         let requestedFamily = try printerType.map { token in
             guard let family = ClassicPrinterType.from(cliToken: token) else {
                 throw AfterTalkMCPError.invalidArgument(
-                    "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, or stylewriter."
+                    "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, or deskwriter."
                 )
             }
             return family

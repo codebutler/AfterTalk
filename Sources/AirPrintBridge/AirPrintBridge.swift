@@ -308,6 +308,7 @@ public actor AirPrintBridge {
             throw AirPrintServerError.notStarted
         }
 
+        try PrintOutputBackend.requirePAP(job.printer.printerType)
         let rendered = try await AirPrintJobRenderer.renderAsync(
             documentData: job.documentData,
             declaredMimeType: job.documentFormat,
@@ -449,7 +450,8 @@ public actor AirPrintBridge {
     // MARK: - NBP Discovery Helper
 
     /// Discover all Classic AppleTalk printers via NBP and convert them into ready-to-share
-    /// ``AirPrintBridgedPrinterConfig`` descriptors.
+    /// ``AirPrintBridgedPrinterConfig`` descriptors. Color StyleWriters are left out, because jobs can't be
+    /// sent to them (``PrintOutputBackend/requirePAP(_:)``).
     public static func discoverAppleTalkPrinters(
         with client: AppleTalkClient,
         zone: String = "*",
@@ -460,7 +462,7 @@ public actor AirPrintBridge {
 
         var discovered: [AirPrintBridgedPrinterConfig] = []
         for tuple in tuples {
-            guard let kind = ClassicPrinterType.from(nbpType: tuple.type) else { continue }
+            guard let kind = ClassicPrinterType.from(nbpType: tuple.type), kind.transport == .pap else { continue }
             if let filter = typeFilter, !filter.contains(kind) { continue }
             let addr = "\(tuple.network).\(tuple.node).\(tuple.socket)"
             discovered.append(AirPrintBridgedPrinterConfig(

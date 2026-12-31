@@ -19,6 +19,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AfterTalkClient
+import PAPProtocol
 
 // MARK: - Live Interactive Network Map v2 Screen Body
 
@@ -2298,6 +2299,10 @@ struct NetworkMapView: Screen {
         case .pap:
             if node.kind == .hub {
                 return ("PAP Print Server", "Virtual LaserWriter & CUPS Bridge Active")
+            }
+            let types = (node.rawServiceNames).compactMap(ClassicPrinterType.from(nbpType:))
+            if !types.isEmpty, types.allSatisfy({ $0.transport != .pap }) {
+                return ("AppleTalk Printer", "Only for Macs with its driver")
             }
             return ("PAP Printing", "AppleTalk Printer, Ready via PAP")
 

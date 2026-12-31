@@ -30,6 +30,20 @@ struct PeerDiscoveryTests {
         Issue.record("Timed out: \(what)")
     }
 
+    @Test("The Chooser lists only printers that it can print to, on every interface")
+    func printableOnly() {
+        let browser = NBPBrowseService()
+        for (socket, type) in zip(UInt8(130)..., ["LaserWriter", "ImageWriter", "LQ", "DeskWriter", "ColorStyleWriter2400", "StyleWriter1200"]) {
+            let printer = AfterTalkGUI.DiscoveredServer(
+                object: type, type: type, zone: "*", network: 1, node: 2, socket: socket, interface: "en0"
+            )
+            browser.entriesByInterface["en0", default: [:]][printer.id] = printer
+        }
+        browser.recomputePublished()
+        #expect(browser.laserWriters.map(\.object) == ["DeskWriter", "ImageWriter", "LaserWriter", "LQ"])
+        #expect(browser.allEntries.count == 6, "The Network Map shows them all")
+    }
+
     @Test("A connected peer's server and printer are listed, whatever zone is selected, and go away with the peer")
     func listsServerOfPeer() async throws {
         let hub = InMemorySignalingHub()

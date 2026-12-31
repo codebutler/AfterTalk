@@ -284,13 +284,9 @@ final class NBPBrowseService {
             return a.interface < b.interface
         }
 
-        // 2b. AppleTalk PAP printer rows (LaserWriter, ImageWriter II, LQ, DeskWriter, StyleWriter)
-        // Of peers' printers only those that the Chooser can print to: it speaks PAP, and the Color
-        // StyleWriters speak GrayShare on ADSP. The Network Map shows them all.
-        let rawPrinters = allRaw.filter {
-            guard let type = ClassicPrinterType.from(nbpType: $0.type) else { return false }
-            return type.transport == .pap || !PeerAppleTalkNode.isPeerInterface($0.interface)
-        }
+        // 2b. The printers that the Chooser can print to: those that speak PAP. Color StyleWriters speak
+        // GrayShare on ADSP. The Network Map shows them too.
+        let rawPrinters = allRaw.filter { ClassicPrinterType.from(nbpType: $0.type)?.transport == .pap }
         var bridgedPrinters: [String: DiscoveredServer] = [:]
         for printer in rawPrinters {
             let bridgeKey = "\(printer.object.lowercased()):\(printer.type.lowercased())@\(printer.network).\(printer.node).\(printer.socket)"

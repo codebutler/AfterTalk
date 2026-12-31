@@ -7,6 +7,7 @@ import Foundation
 import SwiftImGui
 import AfterTalkClient
 import AppleTalkCore
+import PAPProtocol
 import PPCToolbox
 import TimbuktuProtocol
 import AppleNetworkAssistant
@@ -103,7 +104,18 @@ extension AppState {
             chooserPrinters.chooseAndPrintFile()
             return
         }
+        if let type = printerType(of: node), type.transport != .pap {
+            showError(title: "Cannot Print", message: "\(PrintBackendError.printerNotSupported(type))")
+            return
+        }
         openPrintersWindow()
+    }
+
+    /// The type of the printer that a Network Map node stands for, also when the Chooser doesn't list it.
+    private func printerType(of node: NetworkMapNode) -> ClassicPrinterType? {
+        let entry = discovery.nbp.allEntries.first { $0.id == node.printerID }
+        return ([entry?.type].compactMap(\.self) + node.rawServiceNames).lazy
+            .compactMap(ClassicPrinterType.from(nbpType:)).first
     }
 
     /// Resolves the live unified `RemoteControlHost` matching a Network Map device node.

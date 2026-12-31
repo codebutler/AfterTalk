@@ -179,6 +179,14 @@ struct PrintLimitsTests {
         #expect(throws: PrintBackendError.self) { try PrintOutputBackend.prepareJob(from: file, for: printer) }
     }
 
+    @Test("A file for a Color StyleWriter is refused with the reason, because it takes no jobs over PAP")
+    func styleWriter() throws {
+        #expect(throws: PrintBackendError.printerNotSupported(.styleWriter)) {
+            try PrintOutputBackend.prepareJob(from: URL(fileURLWithPath: "/note.txt"), for: .styleWriter)
+        }
+        #expect(PrintBackendError.printerNotSupported(.styleWriter).description.contains("Color StyleWriter"))
+    }
+
     @Test("Text files still print on every printer", arguments: [ClassicPrinterType.laserWriter, .imageWriterII, .deskWriter])
     func textInput(printer: ClassicPrinterType) throws {
         let folder = try PrintToolRunner.makePrivateTemporaryDirectory()
