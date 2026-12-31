@@ -99,6 +99,10 @@
       "files": {
         "01-network-map-topdown": "network-map-topdown",
         "02-network-map-selected": "network-map-selected",
+        "02a-network-map-selected-hub": null,
+        "02a-network-map-selected-ethertalk": null,
+        "02a-network-map-selected-localtalk": null,
+        "02a-network-map-selected-peer": null,
         "02b-network-map-drop-upload": "network-map-drop-upload",
         "02c-network-map-drop-print": "network-map-drop-print",
         "02d-network-map-live-activity": "network-map-live-activity",

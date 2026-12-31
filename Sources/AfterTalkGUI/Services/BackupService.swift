@@ -285,63 +285,6 @@ final class BackupService {
         upsertAndSelect(job: job, password: nil)
     }
 
-    func saveDraftChanges() {
-        isDemoMode = false
-        guard !draftJobID.isEmpty else { return }
-        let nameTrim = Self.trimASCII(draftName)
-        let hostTrim = Self.trimASCII(draftHost)
-        let destTrim = Self.trimASCII(draftDestinationPath)
-        guard !nameTrim.isEmpty else {
-            errorMessage = "Target name cannot be empty."
-            return
-        }
-        guard !hostTrim.isEmpty else {
-            errorMessage = "Server address cannot be empty."
-            return
-        }
-        guard !destTrim.isEmpty else {
-            errorMessage = "Destination folder cannot be empty."
-            return
-        }
-
-        let txIdx = max(0, min(Int(draftTransportIndex), Self.transportKeys.count - 1))
-        let txKey = Self.transportKeys[txIdx]
-        let parsedPort = UInt16(Self.trimASCII(draftPort)) ?? 548
-        let intIdx = max(0, min(Int(draftIntervalIndex), Self.intervalCases.count - 1))
-        let interval = Self.intervalCases[intIdx]
-        let keepTrim = Self.trimASCII(draftKeepCount)
-        let keepValue: Int? = keepTrim.isEmpty ? nil : Int(keepTrim).flatMap { $0 > 0 ? $0 : nil }
-        let ifaceTrim = Self.trimASCII(draftInterface)
-        let subTrim = Self.trimASCII(draftRemoteSubpath)
-
-        let existingCreatedAt = jobStatuses.first(where: { $0.job.id == draftJobID })?.job.createdAt ?? Date()
-        let updated = AFPBackupJobConfig(
-            id: draftJobID,
-            name: nameTrim,
-            transport: AFPBackupTransportConfig(
-                transportType: txKey,
-                host: hostTrim,
-                port: parsedPort,
-                interface: ifaceTrim.isEmpty ? nil : ifaceTrim,
-                savedServerKey: draftSavedServerKey
-            ),
-            isGuest: draftIsGuest,
-            username: Self.trimASCII(draftUsername),
-            volumeName: Self.trimASCII(draftVolumeName),
-            remoteSubpath: subTrim.isEmpty ? "/" : subTrim,
-            destinationPath: destTrim,
-            interval: interval,
-            enabled: draftEnabled,
-            maxSnapshotsToKeep: keepValue,
-            includeSystemFolders: draftIncludeSystemFolders,
-            createdAt: existingCreatedAt
-        )
-
-        errorMessage = ""
-        let pwToStore: String? = draftIsGuest ? nil : (draftPassword.isEmpty ? nil : draftPassword)
-        upsertAndSelect(job: updated, password: pwToStore)
-    }
-
     func removeSelectedTarget() {
         isDemoMode = false
         guard let sel = selectedJobStatus else { return }
@@ -356,16 +299,21 @@ final class BackupService {
     }
 
     func chooseDestinationFolder() {
+        let jobID = draftJobID
         PlatformBridge.chooseExportDirectoryAsync(
             title: "Choose Backup Destination Folder",
             prompt: "Choose"
         ) { [weak self] url in
-            guard let self, let url else { return }
-            self.draftDestinationPath = url.path
-            if !self.showTargetModal {
-                self.saveDraftChanges()
-            }
+            guard let url else { return }
+            self?.applyChosenDestination(url, forDraft: jobID)
         }
+    }
+
+    /// Puts the chosen folder into the Add or Edit dialog. The folder panel does not block the app, so the dialog
+    /// may be closed by now, or show another target; then the choice is dropped.
+    func applyChosenDestination(_ url: URL, forDraft jobID: String) {
+        guard showTargetModal, draftJobID == jobID else { return }
+        draftDestinationPath = url.path
     }
 
     // MARK: - Add / Edit Target Modal Helpers

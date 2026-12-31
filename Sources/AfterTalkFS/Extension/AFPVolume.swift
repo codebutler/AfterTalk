@@ -1144,60 +1144,9 @@ extension AFPVolume: FSVolume.Operations {
         }
     }
 
-    /// Renames or moves an item within the volume.
-    private func moveItem(
-        from: (directoryID: UInt32, name: String),
-        to: (directoryID: UInt32, name: String)
-    ) async throws {
-        if from.directoryID == to.directoryID {
-            try await client.rename(
-                volumeID: currentVolumeID,
-                directoryID: from.directoryID,
-                oldPath: from.name,
-                newName: to.name
-            )
-        } else {
-            try await client.moveAndRename(
-                volumeID: currentVolumeID,
-                sourceDirectoryID: from.directoryID,
-                destDirectoryID: to.directoryID,
-                sourcePath: from.name,
-                destPath: "",
-                newName: to.name
-            )
-        }
-    }
-
-    /// Moves `source` to `target`, where the file `existingName` is now.
-    ///
-    /// AFP has no rename that replaces: FPRename and FPMoveAndRename fail with ObjectExists
-    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 13). The old file therefore gets a temporary name first
-    /// and is deleted last. If a step fails, it gets its name back.
-    private func moveItem(
-        from source: (directoryID: UInt32, name: String),
-        to target: (directoryID: UInt32, name: String),
-        replacingFile existingName: String
-    ) async throws {
-        let existing = (directoryID: target.directoryID, name: existingName)
-        let aside = (directoryID: target.directoryID, name: "AfterTalk-\(UInt32.random(in: 0...UInt32.max)).tmp")
-        try await moveItem(from: existing, to: aside)
-        do {
-            try await moveItem(from: source, to: target)
-            do {
-                try await client.delete(volumeID: currentVolumeID, directoryID: aside.directoryID, path: aside.name)
-            } catch {
-                // For example, the old file is open on another computer.
-                try await moveItem(from: target, to: source)
-                throw error
-            }
-        } catch {
-            do {
-                try await moveItem(from: aside, to: existing)
-            } catch {
-                logger.error("Could not restore '\(existingName)'. The old file is now '\(aside.name)' in the same folder.")
-            }
-            throw error
-        }
+    /// Moves items within the volume, also over an existing one.
+    private var mover: AFPItemMover {
+        AFPItemMover(client: client) { self.currentVolumeID }
     }
 
     func renameItem(_ item: FSItem, inDirectory sourceDirectory: FSItem, named sourceName: FSFileName, to destinationName: FSFileName, inDirectory destinationDirectory: FSItem, overItem: FSItem?, replyHandler reply: @escaping (FSFileName?, (any Error)?) -> Void) {
@@ -1234,20 +1183,15 @@ extension AFPVolume: FSVolume.Operations {
             }
             do {
                 try await self.withReconnect(.mustNotRepeat) {
-                    let source = (directoryID: srcDirID, name: itemName)
-                    let target = (directoryID: dstDirID, name: newName)
+                    let source = AFPItemPlace(directoryID: srcDirID, name: itemName)
+                    let target = AFPItemPlace(directoryID: dstDirID, name: newName)
                     guard let over = overItemInfo else {
-                        try await self.moveItem(from: source, to: target)
+                        try await self.mover.move(source, to: target)
                         return
                     }
-                    if over.isDirectory {
-                        // FPDelete refuses a folder that is not empty, as rename must, so deleting
-                        // it first loses nothing.
-                        try await self.client.delete(volumeID: self.currentVolumeID, directoryID: dstDirID, path: over.name)
-                        try await self.moveItem(from: source, to: target)
-                    } else {
-                        try await self.moveItem(from: source, to: target, replacingFile: over.name)
-                    }
+                    try await self.mover.move(
+                        source, to: target, replacing: over.name, isDirectory: over.isDirectory
+                    )
                     self.itemCache.remove(nodeID: over.nodeID)
                 }
 
