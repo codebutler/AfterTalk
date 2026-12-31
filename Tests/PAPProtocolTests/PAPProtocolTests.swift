@@ -1194,8 +1194,8 @@ struct PAPProtocolTests {
         await clientIO.close()
     }
 
-    @Test("PAPServer and PAPClient discover (NBP BrRq -> FwdReq), query status, and print end-to-end over AURP")
-    func papServerEndToEndOverAURP() async throws {
+    @Test("PAPServer and PAPClient discover (NBP BrRq -> FwdReq), query status, and print end-to-end over AURP", arguments: ["*", "AfterTalk"])
+    func papServerEndToEndOverAURP(zone: String) async throws {
         let (linkClient, linkServer) = AURPLoopbackWireLink.makePair()
 
         // Server side exports virtual net 0xFE01 in zone "AfterTalk"
@@ -1220,6 +1220,7 @@ struct PAPProtocolTests {
             ownsIO: false,
             configuration: PAPServerConfiguration(
                 printerName: "AURP LaserWriter",
+                zone: zone,
                 idleStatus: "status: idle over AURP",
                 slsSocket: 145,
                 timing: Self.fastTiming
