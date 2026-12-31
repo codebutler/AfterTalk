@@ -556,7 +556,13 @@ extension ANAHostScreenCapture {
         return nil
     }
 
-    private static func runCommandStdout(_ executablePath: String, args: [String]) -> Data? {
+    /// Runs a tool and returns what it printed, or nil when it fails or takes longer than `timeout`.
+    /// Blocks, so call it on a dispatch queue only.
+    static func runCommandStdout(
+        _ executablePath: String,
+        args: [String],
+        timeout: DispatchTimeInterval = .seconds(10)
+    ) -> Data? {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executablePath)
         proc.arguments = args
@@ -566,9 +572,15 @@ extension ANAHostScreenCapture {
         proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
+            // A tool that hangs, for example because the compositor doesn't answer, is ended. That also closes
+            // the pipe, so the read below returns.
+            let pid = proc.processIdentifier
+            let watchdog = DispatchWorkItem { kill(pid, SIGKILL) }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout, execute: watchdog)
+            defer { watchdog.cancel() }
             let data = outPipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
-            return proc.terminationStatus == 0 ? data : nil
+            return proc.terminationReason == .exit && proc.terminationStatus == 0 ? data : nil
         } catch {
             return nil
         }

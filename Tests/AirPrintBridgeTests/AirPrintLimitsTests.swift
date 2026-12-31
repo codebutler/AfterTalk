@@ -49,7 +49,7 @@ struct AirPrintLimitsTests {
             groups: [IPPAttributeGroup(tag: .operationAttributes, attributes: attributes + extra)], data: data
         )
         let response = await server.handleHTTPRequest(
-            method: .POST, uri: "/printers/lab", hostHeader: nil, remoteAddress: address, body: request.encode()
+            method: .POST, uri: "/printers/lab", hostHeader: nil, contentType: "application/ipp", remoteAddress: address, body: request.encode()
         )
         return try IPPMessage.decode(from: response.body)
     }
@@ -62,6 +62,52 @@ struct AirPrintLimitsTests {
         IPPAttribute(name: "last-document", value: .boolean(true)),
         IPPAttribute(name: "document-format", value: .mimeMediaType("text/plain")),
     ]
+
+    @Test("Requests without the IPP content type are refused", arguments: [nil, "text/plain", "application/x-www-form-urlencoded"])
+    func contentType(_ type: String?) async throws {
+        let response = try await makeServer().handleHTTPRequest(
+            method: .POST, uri: "/printers/lab", hostHeader: nil, contentType: type, remoteAddress: "192.168.1.5", body: Data()
+        )
+        #expect(response.status == .unsupportedMediaType)
+    }
+
+    @Test("The printer says that it prints every page, and offers only formats it can decode")
+    func advertisedFeatures() async throws {
+        let attributes = try await send(.getPrinterAttributes, to: makeServer()).groups.flatMap(\.attributes)
+        #expect(attributes.first { $0.name == "page-ranges-supported" }?.values == [.boolean(false)])
+        #expect(!attributes.contains { $0.name == "overrides-supported" })
+        let formats = attributes.first { $0.name == "document-format-supported" }?.values ?? []
+        #expect(formats.contains(.mimeMediaType("image/urf")))
+        #expect(formats.contains(.mimeMediaType("image/jpeg")) == AirPrintJobRenderer.canDecodeJPEG)
+    }
+
+    @Test("A4 and Legal pages ask for their own paper, and Letter pages change nothing")
+    func paperSizes() {
+        func encode(_ sizes: [(Int, Int)]) -> String {
+            let pages = sizes.map { RasterPage(width: $0.0, height: $0.1, dpiX: 72, dpiY: 72) }
+            return String(decoding: AirPrintJobRenderer.encodePagesAsPostScript(pages, title: "T"), as: UTF8.self)
+        }
+        #expect(!encode([(612, 792)]).contains("setpagedevice"))
+        let a4 = encode([(595, 842), (595, 842)])
+        #expect(a4.components(separatedBy: "/PageSize [595 842]").count == 2)
+        #expect(a4.contains("595.00 842.00 scale"))
+        // Back to Letter for the second page.
+        #expect(encode([(612, 1008), (612, 792)]).contains("/PageSize [612 792]"))
+    }
+
+    @Test("Transparent areas print white", arguments: [ClassicPrinterType.laserWriter, .imageWriterII])
+    func transparency(printer: ClassicPrinterType) throws {
+        var clear = RasterPage(width: 144, height: 144, dpiX: 72, dpiY: 72)
+        for i in clear.rgba.indices { clear.rgba[i] = 0 }
+        let white = RasterPage(width: 144, height: 144, dpiX: 72, dpiY: 72)
+        func render(_ page: RasterPage) throws -> Data {
+            try AirPrintJobRenderer.render(
+                documentData: RasterPageEncoder.encodePNG(page), declaredMimeType: "image/png",
+                title: "T", targetPrinterType: printer, colorMode: false
+            ).wireData
+        }
+        #expect(try render(clear) == render(white))
+    }
 
     @Test("Another computer or user cannot cancel or add to a job")
     func ownership() async throws {

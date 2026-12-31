@@ -5,6 +5,7 @@
 
 #if !os(WASI)
 public import Foundation
+import AfterTalkClient
 
 /// Logical MCP tool groups that can be selectively enabled via `--profile`.
 public enum MCPProfile: String, CaseIterable, Codable, Hashable, Sendable {
@@ -56,6 +57,9 @@ public enum MCPRuntimeMode: String, Codable, Equatable, Sendable {
 
 /// Configuration for an `AfterTalkMCP` server instance.
 public struct MCPConfiguration: Sendable, Equatable {
+    /// Version of the running AfterTalk build, as MCP clients see it.
+    public static let runningVersion = AfterTalkVersionResolver.resolve(probe: .current()).displayString
+
     public var serverName: String
     public var serverVersion: String
     public var mode: MCPRuntimeMode
@@ -77,7 +81,7 @@ public struct MCPConfiguration: Sendable, Equatable {
 
     public init(
         serverName: String = "AfterTalk",
-        serverVersion: String = "1.0.0",
+        serverVersion: String = MCPConfiguration.runningVersion,
         mode: MCPRuntimeMode = .standalone,
         enabledProfiles: Set<MCPProfile> = MCPProfile.defaultStandalone,
         readOnly: Bool = false,

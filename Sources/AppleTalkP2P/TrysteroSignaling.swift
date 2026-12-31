@@ -679,7 +679,7 @@ public actor NostrRelayPool: SignalingTransport {
                                 Task { await pool?.handleRelayText(text, from: urlString) }
                             },
                             onClose: {
-                                Task { await pool?.handleRelayClosed(urlString) }
+                                Task { await pool?.handleRelayClosed(urlString, channel: ch) }
                             }
                         )
                         return ch.eventLoop.makeCompletedFuture {
@@ -763,7 +763,9 @@ public actor NostrRelayPool: SignalingTransport {
         }
     }
 
-    private func handleRelayClosed(_ url: String) {
+    private func handleRelayClosed(_ url: String, channel: any Channel) {
+        // The news of an old connection's end can arrive after its replacement was opened.
+        if let current = channels[url], current !== channel { return }
         channels.removeValue(forKey: url)
         let prev = relayStatusMap[url]
         relayStatusMap[url] = SignalingRelayStatus(

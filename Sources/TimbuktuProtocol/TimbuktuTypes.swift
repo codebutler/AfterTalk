@@ -202,11 +202,26 @@ public enum TimbuktuCredentials: Sendable, Hashable {
     /// Guest access (`authKind = 0`, no password).
     case guest
     /// Named Registered User (`authKind = 2`, hashed password + double-pass DES challenge-response).
-    case registeredUser(username: String, password: String)
+    ///
+    /// `allowReversible` lets a legacy host have the password in a form others on the network can read
+    /// (see `TimbuktuError.reversiblePasswordRequired`).
+    case registeredUser(username: String, password: String, allowReversible: Bool = false)
     /// Legacy Timbuktu single-password ("TB2 Old Guests", `authKind = 4`).
-    case oldGuestPassword(password: String)
+    case oldGuestPassword(password: String, allowReversible: Bool = false)
     /// Ask Permission (`authKind = 1`).
     case askPermission(visitorName: String)
+
+    /// These credentials with permission to send the password in a readable form.
+    public var allowingReversiblePassword: TimbuktuCredentials {
+        switch self {
+        case .registeredUser(let username, let password, _):
+            return .registeredUser(username: username, password: password, allowReversible: true)
+        case .oldGuestPassword(let password, _):
+            return .oldGuestPassword(password: password, allowReversible: true)
+        case .guest, .askPermission:
+            return self
+        }
+    }
 }
 
 // MARK: - Transport & Discovery Models
@@ -585,6 +600,11 @@ public enum TimbuktuError: Error, LocalizedError, Sendable, Equatable {
     case qdpDecodeFailed(String)
     /// Transport configuration or platform capability is unavailable (e.g., TCP/IP on WASI).
     case unsupportedTransport(String)
+    /// The host is an old version that takes passwords only in a form others on the network can read, and
+    /// the credentials don't allow that.
+    case reversiblePasswordRequired
+    /// A current host asked for a readable password. Real ones never do.
+    case unsupportedPasswordMethod
 
     public var errorDescription: String? {
         switch self {
@@ -597,6 +617,8 @@ public enum TimbuktuError: Error, LocalizedError, Sendable, Equatable {
         case .sessionClosed: return "Timbuktu session closed"
         case .qdpDecodeFailed(let msg): return "Timbuktu QDP decode error: \(msg)"
         case .unsupportedTransport(let msg): return "Unsupported Timbuktu transport: \(msg)"
+        case .reversiblePasswordRequired: return "This Timbuktu host accepts passwords only in a form others on the network can read"
+        case .unsupportedPasswordMethod: return "This host asked for the password in a form others can read, which Timbuktu hosts of its version never do. The password was not sent"
         }
     }
 

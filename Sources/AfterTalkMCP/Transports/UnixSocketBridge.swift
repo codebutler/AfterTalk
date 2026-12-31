@@ -49,6 +49,9 @@ public struct MCPBridgePreamble: Codable, Equatable, Sendable {
 
 /// Thread-safe one-shot file descriptor owner guaranteeing `shutdown` + `close`
 /// executes at most once and never races with an active `DispatchSource`.
+///
+/// The system reuses the number of a closed descriptor. Close it on the queue that writes to it, and
+/// check ``isClosed`` there before each write, or bytes meant for one client can reach another.
 private final class OwnedSocketFD: @unchecked Sendable {
     let fd: Int32
     private let lock = NSLock()
@@ -57,6 +60,8 @@ private final class OwnedSocketFD: @unchecked Sendable {
     init(_ fd: Int32) {
         self.fd = fd
     }
+
+    var isClosed: Bool { lock.withLock { closed } }
 
     func shutdownReadWrite() {
         lock.withLock {
@@ -219,6 +224,7 @@ public actor UnixSocketTransport: Transport {
         let continuation = messageContinuation
         let preambleHook = onPreamble
         let handle = fdHandle
+        let writes = writeQueue
         let state = UnixSocketReaderState()
         let maxLineBytes = 16 * 1024 * 1024
 
@@ -285,7 +291,9 @@ public actor UnixSocketTransport: Transport {
         source.setCancelHandler {
             state.finished = true
             continuation.finish()
-            handle.closeOnce()
+            // Ends a write that waits for the client, then closes after it.
+            handle.shutdownReadWrite()
+            writes.async { handle.closeOnce() }
         }
         readSource = source
         source.resume()
@@ -306,7 +314,9 @@ public actor UnixSocketTransport: Transport {
             // kqueue/epoll has deregistered it and any in-flight read handler has returned.
             source.cancel()
         } else {
-            fdHandle.closeOnce()
+            let handle = fdHandle
+            handle.shutdownReadWrite()
+            writeQueue.async { handle.closeOnce() }
         }
     }
 
@@ -314,7 +324,7 @@ public actor UnixSocketTransport: Transport {
         guard isConnected else { throw isClosed ? MCPError.connectionClosed : MCPError.notConnected }
         var framed = data
         framed.append(0x0A)
-        let socketFD = fdHandle.fd
+        let handle = fdHandle
         let payload = framed
         let queue = writeQueue
 
@@ -323,7 +333,8 @@ public actor UnixSocketTransport: Transport {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Swift.Error>) in
             queue.async {
                 do {
-                    try Self.writeAll(fd: socketFD, data: payload)
+                    guard !handle.isClosed else { throw MCPError.connectionClosed }
+                    try Self.writeAll(fd: handle.fd, data: payload)
                     cont.resume()
                 } catch {
                     cont.resume(throwing: error)
@@ -527,7 +538,7 @@ public actor UnixSocketListener {
 
         let sockName = URL(fileURLWithPath: socketPath).lastPathComponent
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: acceptQueue)
-        source.setEventHandler { [weak self] in
+        source.setEventHandler { [weak self, acceptQueue] in
             // Drain all queued pending connections in non-blocking mode.
             while true {
                 var peerAddr = sockaddr_un()
@@ -545,7 +556,18 @@ public actor UnixSocketListener {
                     let err = errno
                     if err == EINTR { continue }
                     if err == EAGAIN || err == EWOULDBLOCK { break }
-                    source.cancel()
+                    // The client gave up before it was accepted.
+                    if err == ECONNABORTED { continue }
+                    if err == EBADF || err == EINVAL || err == ENOTSOCK {
+                        source.cancel()
+                        break
+                    }
+                    // Out of descriptors or memory, which passes. The connection stays queued and the
+                    // source would fire again at once, so pause it. A source must not be released while
+                    // suspended; the closure keeps it until then.
+                    source.suspend()
+                    nonisolated(unsafe) let paused = source
+                    acceptQueue.asyncAfter(deadline: .now() + .milliseconds(500)) { paused.resume() }
                     break
                 }
                 let transport = UnixSocketTransport(fd: clientFD)

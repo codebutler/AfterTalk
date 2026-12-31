@@ -757,6 +757,8 @@ public enum AFPBackupError: Error, LocalizedError, Sendable {
     case invalidConfiguration(String)
     case jobNotFound(String)
     case jobAlreadyRunning(String)
+    /// The change applies until the app quits, but the job list could not be written.
+    case jobsNotSaved(String)
     case volumeNotFound(String)
     case destinationUnavailable(String)
     case connectionFailed(String)
@@ -766,6 +768,7 @@ public enum AFPBackupError: Error, LocalizedError, Sendable {
         case .invalidConfiguration(let msg): return "Invalid backup configuration: \(msg)"
         case .jobNotFound(let id): return "Backup job not found: \(id)"
         case .jobAlreadyRunning(let name): return "A backup for '\(name)' is already running."
+        case .jobsNotSaved(let msg): return "The list of backups could not be saved: \(msg)"
         case .volumeNotFound(let name): return "AFP volume '\(name)' was not found on the server."
         case .destinationUnavailable(let msg): return "Backup destination unavailable: \(msg)"
         case .connectionFailed(let msg): return "Could not connect to AFP server: \(msg)"

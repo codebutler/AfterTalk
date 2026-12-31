@@ -56,6 +56,7 @@ extension P2PManager {
         let displayName: String
         /// True for a peer that sent us `public_hello`, false for one we chose to visit.
         let isInbound: Bool
+        let admittedAt = ContinuousClock.now
     }
 
     /// A trusted link that is down and being offered again.

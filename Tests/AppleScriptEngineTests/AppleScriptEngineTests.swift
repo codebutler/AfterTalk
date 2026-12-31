@@ -749,6 +749,39 @@ struct AppleScriptEngineTests {
         #expect(try await evaluate("return \(expression)") == expected)
     }
 
+    @Test("A script that fails still reports what it did, and passwords stay out of the log")
+    func reportAfterFailure() async throws {
+        let program = try AppleScriptParser.parse("""
+        tell application "Finder" of machine "eppc://eric:geheim@192.0.2.1"
+            log "before"
+            empty trash
+        end tell
+        error "stop" number 42
+        """)
+        let report = await AppleScriptInterpreter.report(program, transport: MockAppleScriptTransport())
+        #expect(throws: AppleScriptError.self) { _ = try report.outcome.get() }
+        #expect(report.logs == ["before"])
+        #expect(!report.eventLog.isEmpty)
+        #expect(!String(describing: report.eventLog).contains("geheim"))
+    }
+
+    @Test("'exit repeat' is refused outside a loop", arguments: [
+        "exit repeat",
+        "repeat 2 times\nf()\nend repeat\non f()\nexit repeat\nend f",
+    ])
+    func exitRepeatOutsideLoop(source: String) {
+        #expect(throws: AppleScriptError.self) { _ = try AppleScriptParser.parse(source) }
+    }
+
+    @Test("'some item' picks any item")
+    func someItem() async throws {
+        var seen: Set<String> = []
+        for _ in 0..<200 {
+            seen.insert(try await AppleScriptInterpreter.run("some item of {1, 2, 3}").formattedResult)
+        }
+        #expect(seen == ["1", "2", "3"])
+    }
+
     @Test func listItemWithVariableIndexIsSet() async throws {
         #expect(try await evaluate("""
         set theList to {1, 2, 3}

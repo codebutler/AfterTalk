@@ -76,10 +76,14 @@ public actor FileTransferService {
             return .failed(message: "could not read \(remote.name): \(error.localizedDescription)")
         }
 
-        if info.dataForkLength > AFPLimits.maximumForkSize {
+        let longestFork = max(
+            info.dataForkLength,
+            request.metadata.contains(.resourceFork) ? info.resourceForkLength : 0
+        )
+        if longestFork > AFPLimits.maximumForkSize {
             return .failed(
                 message: TransferError.fileTooLarge(
-                    size: info.dataForkLength, limit: AFPLimits.maximumForkSize
+                    size: longestFork, limit: AFPLimits.maximumForkSize
                 ).localizedDescription)
         }
 
@@ -142,7 +146,11 @@ public actor FileTransferService {
             let fm = FileManager.default
 
             if fm.fileExists(atPath: destination.path) {
-                _ = try fm.replaceItemAt(destination, withItemAt: staging)
+                // By default macOS keeps the replaced file's extended attributes, and with them its old resource
+                // fork and type.
+                _ = try fm.replaceItemAt(
+                    destination, withItemAt: staging, backupItemName: nil, options: .usingNewMetadataOnly
+                )
             } else {
                 try fm.moveItem(at: staging, to: destination)
             }

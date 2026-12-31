@@ -135,7 +135,7 @@ public enum AEDescCodec {
             )
         }
         let payload = try cursor.readData(count: dataSize, context: "dle2 payload")
-        return try decodePayload(type: descType, data: payload, isTopLevel: true, depth: 0)
+        return try decodePayload(type: descType, from: BinaryCursor(data: payload), isTopLevel: true, depth: 0)
     }
 
     // MARK: - Public API (Classic Mac OS PPC Wire Format: HighLevelEventMsg + Wire 'aevt')
@@ -412,7 +412,7 @@ public enum AEDescCodec {
             }
             return event
         }
-        return try decodeAppleEventPayload(data, depth: 0)
+        return try decodeAppleEventPayload(BinaryCursor(data: data), depth: 0)
     }
 
     /// Encode a coerced `AERecord` payload (such as `'cmpd'` comparison descriptors, `'logi'`
@@ -434,7 +434,7 @@ public enum AEDescCodec {
     /// Decode a coerced `AERecord` payload (`'cmpd'`, `'logi'`, `'rang'`, etc.) encoded with the
     /// 8-byte `[itemCount:BE32][0:BE32]` header (`PACK 8` `FUN_00002bd6`).
     public static func decodeCoercedRecordFields(_ data: Data) throws -> [AERecordField] {
-        try decodeRecordPayload(data, isTopLevel: false, allowTopLevelHeader: false, depth: 1)
+        try decodeRecordPayload(BinaryCursor(data: data), isTopLevel: false, allowTopLevelHeader: false, depth: 1)
     }
 
     // MARK: - Payload Encoding
@@ -640,16 +640,19 @@ public enum AEDescCodec {
 
     // MARK: - Payload Decoding
 
+    // Nested payloads are decoded in place through cursors over one shared buffer. Copying each
+    // payload before decoding it would hold a full copy per nesting level.
+
     private static func decodePayload(
         type descType: AEFourCC,
-        data: Data,
+        from payload: BinaryCursor,
         isTopLevel: Bool,
         depth: Int
     ) throws -> AEDesc {
         guard depth <= maxNestingDepth else {
             throw AEDescCodecError.nestingDepthExceeded(maxNestingDepth)
         }
-        var cursor = BinaryCursor(data: data)
+        var cursor = payload
 
         switch descType {
         case AEConstants.typeNull:
@@ -678,19 +681,21 @@ public enum AEDescCodec {
         case AEConstants.typeIEEE64:
             return .float64(Double(bitPattern: try cursor.readBE64(context: "'doub'")))
         case AEConstants.typeChar:
+            let data = payload.unreadData
             return .text(MacRomanCodec.decode(data) ?? String(decoding: data, as: UTF8.self))
         case AEConstants.typeUnicodeText:
-            guard (data.count & 1) == 0 else {
-                throw AEDescCodecError.lengthMismatch(declared: data.count, available: data.count, context: "'utxt' odd byte length")
+            let byteCount = payload.remaining
+            guard (byteCount & 1) == 0 else {
+                throw AEDescCodecError.lengthMismatch(declared: byteCount, available: byteCount, context: "'utxt' odd byte length")
             }
             var units: [UInt16] = []
-            units.reserveCapacity(data.count / 2)
+            units.reserveCapacity(byteCount / 2)
             while cursor.remaining >= 2 {
                 units.append(try cursor.readBE16(context: "'utxt' code unit"))
             }
             return .unicodeText(String(decoding: units, as: UTF16.self))
         case AEConstants.typeUTF8Text:
-            return .utf8Text(String(decoding: data, as: UTF8.self))
+            return .utf8Text(String(decoding: payload.unreadData, as: UTF8.self))
         case AEConstants.typeType:
             return .type(try cursor.readFourCC(context: "'type'"))
         case AEConstants.typeEnumerated:
@@ -704,33 +709,33 @@ public enum AEDescCodec {
             let low = try cursor.readBE32(context: "'psn ' low")
             return .psn(high: high, low: low)
         case AEConstants.typeAlias:
-            return .alias(data)
+            return .alias(payload.unreadData)
         case AEConstants.typeAETE:
-            return .aete(data)
+            return .aete(payload.unreadData)
         case AEConstants.typeAEList:
-            return .list(try decodeListPayload(data, isTopLevel: isTopLevel, depth: depth + 1))
+            return .list(try decodeListPayload(payload, isTopLevel: isTopLevel, depth: depth + 1))
         case AEConstants.typeAERecord:
-            return .record(try decodeRecordPayload(data, isTopLevel: isTopLevel, allowTopLevelHeader: true, depth: depth + 1))
+            return .record(try decodeRecordPayload(payload, isTopLevel: isTopLevel, allowTopLevelHeader: true, depth: depth + 1))
         case AEConstants.typeObjectSpecifier:
-            return .objectSpecifier(try decodeObjectSpecifierPayload(data, depth: depth + 1))
+            return .objectSpecifier(try decodeObjectSpecifierPayload(payload, depth: depth + 1))
         case AEConstants.typeAppleEvent:
-            return .appleEvent(try decodeAppleEventPayload(data, depth: depth + 1))
+            return .appleEvent(try decodeAppleEventPayload(payload, depth: depth + 1))
         default:
-            return .raw(type: descType, data: data)
+            return .raw(type: descType, data: payload.unreadData)
         }
     }
 
-    private static func decodeListPayload(_ data: Data, isTopLevel: Bool, depth: Int) throws -> [AEDesc] {
-        var cursor = BinaryCursor(data: data)
+    private static func decodeListPayload(_ payload: BinaryCursor, isTopLevel: Bool, depth: Int) throws -> [AEDesc] {
+        var cursor = payload
         if isTopLevel {
             // Top-level 'list' carries 16 extra header bytes (8B zero + BE32(24) + 'list').
             try cursor.skip(8, context: "top-level 'list' reserved")
             let firstItemOffset = Int(try cursor.readBE32(context: "top-level 'list' offset"))
             _ = try cursor.readFourCC(context: "top-level 'list' tag")
-            guard firstItemOffset >= 24 && firstItemOffset <= data.count else {
+            guard firstItemOffset >= 24 && firstItemOffset <= payload.remaining else {
                 throw AEDescCodecError.lengthMismatch(
                     declared: firstItemOffset,
-                    available: data.count,
+                    available: payload.remaining,
                     context: "top-level 'list' item offset"
                 )
             }
@@ -747,31 +752,31 @@ public enum AEDescCodec {
         for _ in 0..<itemCount {
             let itemType = try cursor.readFourCC(context: "'list' entry type")
             let itemLen = Int(try cursor.readBE32(context: "'list' entry length"))
-            let itemData = try cursor.readData(count: itemLen, context: "'list' entry payload")
+            let item = try cursor.readCursor(count: itemLen, context: "'list' entry payload")
             // Consume 1 alignment pad byte if the payload length is odd.
             if (itemLen & 1) != 0, cursor.remaining > 0 {
                 try cursor.skip(1, context: "'list' entry pad")
             }
-            items.append(try decodePayload(type: itemType, data: itemData, isTopLevel: false, depth: depth))
+            items.append(try decodePayload(type: itemType, from: item, isTopLevel: false, depth: depth))
         }
         return items
     }
 
     private static func decodeRecordPayload(
-        _ data: Data,
+        _ payload: BinaryCursor,
         isTopLevel: Bool,
         allowTopLevelHeader: Bool,
         depth: Int
     ) throws -> [AERecordField] {
-        var cursor = BinaryCursor(data: data)
+        var cursor = payload
         if isTopLevel && allowTopLevelHeader {
             try cursor.skip(8, context: "top-level 'reco' reserved")
             let firstItemOffset = Int(try cursor.readBE32(context: "top-level 'reco' offset"))
             _ = try cursor.readFourCC(context: "top-level 'reco' tag")
-            guard firstItemOffset >= 24 && firstItemOffset <= data.count else {
+            guard firstItemOffset >= 24 && firstItemOffset <= payload.remaining else {
                 throw AEDescCodecError.lengthMismatch(
                     declared: firstItemOffset,
-                    available: data.count,
+                    available: payload.remaining,
                     context: "top-level 'reco' item offset"
                 )
             }
@@ -791,10 +796,10 @@ public enum AEDescCodec {
         return fields
     }
 
-    private static func decodeObjectSpecifierPayload(_ data: Data, depth: Int) throws -> AEObjectSpecifier {
+    private static func decodeObjectSpecifierPayload(_ payload: BinaryCursor, depth: Int) throws -> AEObjectSpecifier {
         // Verified against AEFlattenDesc: 'obj ' starts directly with [count:BE32][0:BE32]
         // whether at top level or nested inside another container.
-        let fields = try decodeRecordPayload(data, isTopLevel: false, allowTopLevelHeader: false, depth: depth)
+        let fields = try decodeRecordPayload(payload, isTopLevel: false, allowTopLevelHeader: false, depth: depth)
         guard let wantDesc = fields.first(where: { $0.keyword == AEConstants.keyAEDesiredClass })?.value,
               case .type(let desiredClass) = wantDesc else {
             throw AEDescCodecError.invalidObjectSpecifier("missing 'want' ('type') field")
@@ -823,24 +828,25 @@ public enum AEDescCodec {
         let keyword = try cursor.readFourCC(context: "entry keyword")
         let itemType = try cursor.readFourCC(context: "entry descType")
         let itemLen = Int(try cursor.readBE32(context: "entry dataLen"))
-        let itemData = try cursor.readData(count: itemLen, context: "entry payload \(keyword.quotedDescription)")
+        let item = try cursor.readCursor(count: itemLen, context: "entry payload \(keyword.quotedDescription)")
         if (itemLen & 1) != 0, cursor.remaining > 0 {
             try cursor.skip(1, context: "entry pad \(keyword.quotedDescription)")
         }
-        let value = try decodePayload(type: itemType, data: itemData, isTopLevel: false, depth: depth)
+        let value = try decodePayload(type: itemType, from: item, isTopLevel: false, depth: depth)
         return AERecordField(keyword: keyword, value: value)
     }
 
-    private static func decodeAppleEventPayload(_ data: Data, depth: Int) throws -> AppleEvent {
+    private static func decodeAppleEventPayload(_ payload: BinaryCursor, depth: Int) throws -> AppleEvent {
         // Minimum valid 'aevt' payload is the 136-byte (0x88) header + 4-byte ';;;;' separator.
-        guard data.count >= appleEventHeaderLength + 4 else {
+        let byteCount = payload.remaining
+        guard byteCount >= appleEventHeaderLength + 4 else {
             throw AEDescCodecError.truncated(
                 expected: appleEventHeaderLength + 4,
-                available: data.count,
+                available: byteCount,
                 context: "'aevt' header + separator"
             )
         }
-        var cursor = BinaryCursor(data: data)
+        var cursor = payload
         // 0x00..0x07: reserved
         try cursor.skip(8, context: "'aevt' reserved0")
         // 0x08..0x0B: paramOffset (points immediately after ';;;;')
@@ -876,9 +882,9 @@ public enum AEDescCodec {
         }
 
         // Validate paramOffset lies within [0x8C, data.count].
-        guard paramOffset >= appleEventHeaderLength + 4, paramOffset <= data.count else {
+        guard paramOffset >= appleEventHeaderLength + 4, paramOffset <= byteCount else {
             throw AEDescCodecError.invalidAppleEventFormat(
-                "paramOffset \(paramOffset) out of bounds for payload size \(data.count)"
+                "paramOffset \(paramOffset) out of bounds for payload size \(byteCount)"
             )
         }
 
@@ -959,30 +965,56 @@ public enum AEDescCodec {
 
 /// Bounds-checked big-endian byte cursor shared across `AEDescCodec`, `AETEDecoder`, and `PPCWire`.
 internal struct BinaryCursor {
+    /// The buffer, shared with the cursors made by ``readCursor(count:context:)``.
     private let bytes: [UInt8]
-    /// Current 0-based byte offset from the start of the buffer.
-    private(set) var offset: Int = 0
+    /// The part of `bytes` this cursor covers.
+    private let start: Int
+    private let end: Int
+    /// Index in `bytes` of the next byte to read.
+    private var position: Int
+
+    /// Current 0-based byte offset from the start of the covered part.
+    var offset: Int { position - start }
 
     init(data: Data) {
-        self.bytes = Array(data)
+        self.init(bytes: Array(data), start: 0, end: data.count)
+    }
+
+    private init(bytes: [UInt8], start: Int, end: Int) {
+        self.bytes = bytes
+        self.start = start
+        self.end = end
+        self.position = start
     }
 
     /// Number of unread bytes remaining.
     var remaining: Int {
-        bytes.count - offset
+        end - position
+    }
+
+    /// A copy of the unread bytes, without reading them.
+    var unreadData: Data {
+        Data(bytes[position..<end])
+    }
+
+    /// Reads `count` bytes as a cursor of their own that shares the buffer.
+    mutating func readCursor(count: Int, context: String) throws -> BinaryCursor {
+        let first = position
+        try skip(count, context: context)
+        return BinaryCursor(bytes: bytes, start: first, end: position)
     }
 
     mutating func skip(_ count: Int, context: String) throws {
         guard count >= 0, count <= remaining else {
             throw AEDescCodecError.truncated(expected: count, available: remaining, context: context)
         }
-        offset += count
+        position += count
     }
 
     /// Align `offset` up to the next even 2-byte word boundary (`align word;` in Rez templates).
     mutating func alignWord() {
-        if (offset & 1) != 0, offset < bytes.count {
-            offset += 1
+        if (offset & 1) != 0, position < end {
+            position += 1
         }
     }
 
@@ -990,8 +1022,8 @@ internal struct BinaryCursor {
         guard remaining >= 1 else {
             throw AEDescCodecError.truncated(expected: 1, available: remaining, context: context)
         }
-        let v = bytes[offset]
-        offset += 1
+        let v = bytes[position]
+        position += 1
         return v
     }
 
@@ -999,8 +1031,8 @@ internal struct BinaryCursor {
         guard remaining >= 2 else {
             throw AEDescCodecError.truncated(expected: 2, available: remaining, context: context)
         }
-        let v = (UInt16(bytes[offset]) << 8) | UInt16(bytes[offset + 1])
-        offset += 2
+        let v = (UInt16(bytes[position]) << 8) | UInt16(bytes[position + 1])
+        position += 2
         return v
     }
 
@@ -1008,11 +1040,11 @@ internal struct BinaryCursor {
         guard remaining >= 4 else {
             throw AEDescCodecError.truncated(expected: 4, available: remaining, context: context)
         }
-        let v = (UInt32(bytes[offset]) << 24)
-            | (UInt32(bytes[offset + 1]) << 16)
-            | (UInt32(bytes[offset + 2]) << 8)
-            | UInt32(bytes[offset + 3])
-        offset += 4
+        let v = (UInt32(bytes[position]) << 24)
+            | (UInt32(bytes[position + 1]) << 16)
+            | (UInt32(bytes[position + 2]) << 8)
+            | UInt32(bytes[position + 3])
+        position += 4
         return v
     }
 
@@ -1022,9 +1054,9 @@ internal struct BinaryCursor {
         }
         var v: UInt64 = 0
         for i in 0..<8 {
-            v = (v << 8) | UInt64(bytes[offset + i])
+            v = (v << 8) | UInt64(bytes[position + i])
         }
-        offset += 8
+        position += 8
         return v
     }
 
@@ -1037,10 +1069,10 @@ internal struct BinaryCursor {
         guard remaining >= 4 else {
             throw AEDescCodecError.truncated(expected: 4, available: remaining, context: context)
         }
-        let v = (UInt32(bytes[offset]) << 24)
-            | (UInt32(bytes[offset + 1]) << 16)
-            | (UInt32(bytes[offset + 2]) << 8)
-            | UInt32(bytes[offset + 3])
+        let v = (UInt32(bytes[position]) << 24)
+            | (UInt32(bytes[position + 1]) << 16)
+            | (UInt32(bytes[position + 2]) << 8)
+            | UInt32(bytes[position + 3])
         return AEFourCC(rawValue: v)
     }
 
@@ -1048,8 +1080,8 @@ internal struct BinaryCursor {
         guard count >= 0, count <= remaining else {
             throw AEDescCodecError.truncated(expected: count, available: remaining, context: context)
         }
-        let slice = Data(bytes[offset..<(offset + count)])
-        offset += count
+        let slice = Data(bytes[position..<(position + count)])
+        position += count
         return slice
     }
 

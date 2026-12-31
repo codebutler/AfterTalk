@@ -141,7 +141,9 @@ enum REPLRunner {
             // Help was requested and already printed by ArgumentParser
         } catch {
             // Always propagate errors so --command mode exits non-zero and interactive REPL handles them properly
-            let message = REPLCommands.Root.fullMessage(for: error)
+            // Without the "Error: " that whoever reports the error puts in front.
+            var message = REPLCommands.Root.fullMessage(for: error)
+            if message.hasPrefix("Error: ") { message.removeFirst("Error: ".count) }
             if !message.isEmpty {
                 throw CLIError.commandFailed(message)
             }

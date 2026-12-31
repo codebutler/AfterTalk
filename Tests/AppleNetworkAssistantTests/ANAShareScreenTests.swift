@@ -364,6 +364,35 @@ struct ANAShareScreenTests {
         }
     }
 
+    @Test("A workstation that stops acknowledging ends the session", .timeLimit(.minutes(1)))
+    func silentWorkstation() async throws {
+        let agent = ANAMockClientAgent(configuration: .init(
+            computerName: "Silent", username: "admin", password: "secret", authProfile: .classicANA4,
+            screenWidth: 320, screenHeight: 256
+        ))
+        let port = try await agent.startUDP(bindHost: "127.0.0.1", port: 0)
+        let session = try await ANAClient.connectUDP(host: "127.0.0.1", port: port, name: "Silent", password: "secret")
+        let image = try Self.makeColorPatternImage(width: 320, height: 256)
+        let share = try await session.startShareScreen(
+            options: ANAShareScreenOptions(mode: .tile16Bit, framesPerSecond: 5.0, acknowledgementTimeout: .milliseconds(300)),
+            sourceSize: (image.width, image.height)
+        )
+        await agent.stop()
+        await #expect(throws: ANAClientError.self) {
+            for _ in 0..<40 { _ = try await share.sendFrame(image, forceKeyFrame: true) }
+        }
+        #expect(await share.stats.isActive == false)
+        await session.disconnect()
+    }
+
+    @Test("A frame is never scaled beyond the largest screen")
+    func scaleLimit() throws {
+        let image = try Self.makeColorPatternImage(width: 32, height: 32)
+        #expect(throws: ANAWireError.self) {
+            _ = try image.scaledToFit(maxWidth: 65_534, maxHeight: 65_535, letterbox: true)
+        }
+    }
+
     // MARK: - Full UDP Loopback Integration Test (`ANAShareScreenSession` <-> `ANAMockClientAgent`)
 
     @Test("Full UDP loopback Share Screen handshake, tile streaming, ARQ ACK, and clean stop")

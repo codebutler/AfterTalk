@@ -546,6 +546,26 @@ struct SLPTests {
         #expect(servers.first?.host == "10.0.0.9")
     }
 
+    @Test("Servers that never tell their name do not hold up the search", .timeLimit(.minutes(1)))
+    func namesAreAskedForWithinTheTimeout() async throws {
+        let bus = SLPPacketBus()
+        let agent = SLPServiceAgent(port: SLPConstants.port, localAddresses: ["10.0.0.9"], bus: bus)
+        for number in 0..<30 {
+            // No attributes, so the agent has no name to give.
+            await agent.register(SLPServiceRegistration(
+                serviceType: SLPConstants.afpOverTCPServiceType, url: "service:afpovertcp://10.0.1.\(number)", attributes: []
+            ))
+        }
+        try await agent.start()
+        defer { Task { await agent.stop() } }
+        let started = ContinuousClock.now
+        let servers = try await SLPUserAgent(targetPort: SLPConstants.port, bus: bus).discoverAFPServers(
+            versions: [.v2], timeout: .milliseconds(400), retries: 1, fetchMissingNames: true
+        )
+        #expect(servers.count == 30)
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
     // MARK: - Live Loopback UDP Round-Trip (Ephemeral Port)
 
     @Test("Live UDP loopback SA <-> UA round-trip on ephemeral port handles SLPv1 & SLPv2")

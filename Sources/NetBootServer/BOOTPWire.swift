@@ -25,6 +25,7 @@
 //   binary `AFPImagePath` wire layout (`[4B IP][2B Port][1B volLen][volName][4B dirID][1B 0x02][1B pathLen][NUL-sep path]`).
 
 public import Foundation
+import Utilities
 
 // MARK: - Protocol Constants
 
@@ -1329,11 +1330,12 @@ public struct MacNCAFPPath: Sendable, Equatable {
     /// (`[4B IP][2B Port][1B volLen][volName][4B dirID][1B pathType=0x02][1B pathLen][NUL-sep path]`).
     public func encode() -> Data {
         // Inside AppleTalk Ch. 13 & `Mac OS ROM` `FUN_0020c788`: volume names are clamped to 27 bytes (0x1C w/ length byte).
-        let volBytes = Array(volumeName.utf8.prefix(27))
+        // Names are Mac Roman, as everywhere in AFP 2.x.
+        let volBytes = Array(MacRomanCodec.encodeWithReplacement(volumeName).prefix(27))
         var pathBytes: [UInt8] = []
         for (i, comp) in pathComponents.enumerated() {
             if i > 0 { pathBytes.append(0x00) }
-            pathBytes.append(contentsOf: comp.utf8)
+            pathBytes.append(contentsOf: MacRomanCodec.encodeWithReplacement(comp))
         }
         // Keep the total DHCP option payload <= 255 bytes (`13 + volBytes.count + pathBytes.count <= 255`).
         let maxPathLen = max(0, min(255, 255 - 13 - volBytes.count))
@@ -1372,7 +1374,7 @@ public struct MacNCAFPPath: Sendable, Equatable {
         let port = (UInt16(raw[4]) << 8) | UInt16(raw[5])
         let volLen = Int(raw[6])
         guard 7 + volLen + 6 <= raw.count else { return nil }
-        let volName = String(decoding: raw[7..<(7 + volLen)], as: UTF8.self)
+        let volName = MacRomanCodec.decode(Array(raw[7..<(7 + volLen)])) ?? ""
         let dirOffset = 7 + volLen
         let dirID = (UInt32(raw[dirOffset]) << 24)
             | (UInt32(raw[dirOffset + 1]) << 16)
@@ -1389,7 +1391,7 @@ public struct MacNCAFPPath: Sendable, Equatable {
             components = []
         } else {
             components = pathSlice.split(separator: 0x00, omittingEmptySubsequences: false)
-                .map { String(decoding: $0, as: UTF8.self) }
+                .map { MacRomanCodec.decode(Array($0)) ?? "" }
                 .filter { !$0.isEmpty }
         }
         return MacNCAFPPath(
@@ -1965,44 +1967,60 @@ public struct NetBootProtocolResponder: Sendable {
             guard !matching.isEmpty else { return nil }
 
             let defaultImage = matching.first(where: \.isDefault) ?? matching[0]
-            let listEntries = matching.map { BSDPImageListEntry(imageID: $0.id, name: $0.name) }
+            // The default image comes first, because entries are dropped from the end below.
+            var listEntries = ([defaultImage] + matching.filter { $0.id != defaultImage.id })
+                .map { BSDPImageListEntry(imageID: $0.id, name: $0.name) }
 
-            let replyBSDP = BSDPOptions(
-                messageType: .list,
-                serverIdentifier: serverIP,
-                serverPriority: serverPriority,
-                defaultBootImageID: defaultImage.id,
-                bootImageList: listEntries
-            )
+            func makeReply() -> BOOTPPacket {
+                let replyBSDP = BSDPOptions(
+                    messageType: .list,
+                    serverIdentifier: serverIP,
+                    serverPriority: serverPriority,
+                    defaultBootImageID: defaultImage.id,
+                    bootImageList: listEntries
+                )
 
-            var replyOptions: [DHCPRawOption] = [
-                DHCPRawOption(code: .dhcpMessageType, value: Data([DHCPMessageType.ack.rawValue])),
-                DHCPRawOption(code: .serverIdentifier, value: Data(serverIP.bytes)),
-                DHCPRawOption(code: .vendorClassIdentifier, value: Data(BOOTPConstants.bsdpVendorClassPrefix.utf8)),
-            ]
-            // Emit Option 43 split strictly on complete sub-option boundaries so `Startup Disk 9.2.6`
-            // (`FUN_1001a174` line 77 -> `FUN_1001a278`) parses every chunk cleanly without RFC 3396 concat.
-            replyOptions.append(contentsOf: replyBSDP.encodeDHCPOptions())
+                var replyOptions: [DHCPRawOption] = [
+                    DHCPRawOption(code: .dhcpMessageType, value: Data([DHCPMessageType.ack.rawValue])),
+                    DHCPRawOption(code: .serverIdentifier, value: Data(serverIP.bytes)),
+                    DHCPRawOption(code: .vendorClassIdentifier, value: Data(BOOTPConstants.bsdpVendorClassPrefix.utf8)),
+                ]
+                // Emit Option 43 split strictly on complete sub-option boundaries so `Startup Disk 9.2.6`
+                // (`FUN_1001a174` line 77 -> `FUN_1001a278`) parses every chunk cleanly without RFC 3396 concat.
+                replyOptions.append(contentsOf: replyBSDP.encodeDHCPOptions())
 
-            // ProxyDHCP invariant: yiaddr MUST be 0.0.0.0 so we never assign an IP address!
-            let reply = BOOTPPacket(
-                op: .bootReply,
-                htype: request.htype,
-                hlen: request.hlen,
-                hops: 0,
-                xid: request.xid,
-                secs: 0,
-                flags: request.flags,
-                ciaddr: request.ciaddr,
-                yiaddr: .zero,
-                siaddr: serverIP,
-                giaddr: request.giaddr,
-                chaddr: request.chaddr,
-                sname: serverName,
-                file: "",
-                hasDHCPMagicCookie: true,
-                options: replyOptions
-            )
+                // ProxyDHCP invariant: yiaddr MUST be 0.0.0.0 so we never assign an IP address!
+                return BOOTPPacket(
+                    op: .bootReply,
+                    htype: request.htype,
+                    hlen: request.hlen,
+                    hops: 0,
+                    xid: request.xid,
+                    secs: 0,
+                    flags: request.flags,
+                    ciaddr: request.ciaddr,
+                    yiaddr: .zero,
+                    siaddr: serverIP,
+                    giaddr: request.giaddr,
+                    chaddr: request.chaddr,
+                    sname: serverName,
+                    file: "",
+                    hasDHCPMagicCookie: true,
+                    options: replyOptions
+                )
+            }
+
+            var reply = makeReply()
+            // The client may limit the size of a reply, IP and UDP headers included; every client takes 576 bytes
+            // (RFC 2132 §9.10). Leave out the last images rather than send a list it can't receive.
+            if let limitBytes = request.optionValue(.maxMessageSize), limitBytes.count == 2 {
+                let announced = limitBytes.reduce(0) { $0 << 8 | Int($1) }
+                let limit = max(576, announced) - 28
+                while listEntries.count > 1, reply.encode().count > limit {
+                    listEntries.removeLast()
+                    reply = makeReply()
+                }
+            }
 
             return NetBootResponderReply(
                 packet: reply,
@@ -2170,9 +2188,21 @@ public struct NetBootProtocolResponder: Sendable {
         shadowProvider: (_ mac: NetBootMACAddress, _ image: NetBootAdvertisedImage) -> NetBootShadowReplyInfo
     ) -> NetBootResponderReply? {
         guard let image = images.first(where: \.isDefault) ?? images.first else { return nil }
+        // A DHCPREQUEST that names another server declines our offer (RFC 2131 §4.3.2).
+        let chosenServer = request.serverIdentifier
+        if dhcpType == .request, let chosenServer, chosenServer != serverIP { return nil }
+        let isKnownClient = netBoot1.reservations[mac] != nil || netBoot1Allocations[mac] != nil
+        let requested = request.optionValue(.requestedIPAddress).flatMap { NetBootIPv4(bytes: Array($0)) }
+            ?? (request.ciaddr == .zero ? nil : request.ciaddr)
+        // Without a server identifier the client confirms or renews an address. If it has none from here, another
+        // server gave it the address, and only that one may answer.
+        if dhcpType == .request, chosenServer == nil, requested != nil, !isKnownClient { return nil }
         guard let assignedIP = allocateNetBoot1IP(for: mac, dhcpType: dhcpType, now: now) else {
             // No static reservation and no free pool IP -> silently ignore!
             return nil
+        }
+        if dhcpType == .request, let requested, requested != assignedIP {
+            return netBoot1Refusal(request: request, mac: mac, image: image, vendorClass: vendorClass)
         }
 
         let shadow = shadowProvider(mac, image)
@@ -2229,6 +2259,48 @@ public struct NetBootProtocolResponder: Sendable {
             kind: .netBoot1BOOTP,
             clientMAC: mac.description,
             assignedIP: assignedIP,
+            imageName: image.name,
+            clientHardware: vendorClass ?? "macnc"
+        )
+    }
+
+    /// DHCPNAK for a request for an address other than the client's own (RFC 2131 §4.3.2, table 3 in §4.3.1). The
+    /// client then starts over with DHCPDISCOVER.
+    private func netBoot1Refusal(
+        request: BOOTPPacket,
+        mac: NetBootMACAddress,
+        image: NetBootAdvertisedImage,
+        vendorClass: String?
+    ) -> NetBootResponderReply {
+        let reply = BOOTPPacket(
+            op: .bootReply,
+            htype: request.htype,
+            hlen: request.hlen,
+            hops: 0,
+            xid: request.xid,
+            secs: 0,
+            flags: request.flags,
+            ciaddr: .zero,
+            yiaddr: .zero,
+            siaddr: .zero,
+            giaddr: request.giaddr,
+            chaddr: request.chaddr,
+            sname: "",
+            file: "",
+            hasDHCPMagicCookie: true,
+            options: [
+                DHCPRawOption(code: .dhcpMessageType, value: Data([DHCPMessageType.nak.rawValue])),
+                DHCPRawOption(code: .serverIdentifier, value: Data(serverIP.bytes)),
+            ]
+        )
+        return NetBootResponderReply(
+            packet: reply,
+            destinationPort: BOOTPConstants.clientPort,
+            // The address in the request is not valid, so only a broadcast is sure to arrive.
+            shouldBroadcast: true,
+            kind: .netBoot1BOOTP,
+            clientMAC: mac.description,
+            assignedIP: nil,
             imageName: image.name,
             clientHardware: vendorClass ?? "macnc"
         )

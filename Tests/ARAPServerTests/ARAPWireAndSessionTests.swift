@@ -914,6 +914,34 @@ struct ARAPWireAndSessionTests {
         }
     }
 
+    @Test("A client cannot ask for login challenges without end", .timeLimit(.minutes(1)))
+    func loginChallengeLimit() async throws {
+        let (serverEnd, clientEnd) = VirtualSerialEndpoint.makePair(label: "auth-retry")
+        let session = ARAPSession(stream: serverEnd, configuration: ARAPSessionConfiguration(
+            authPolicy: ARAPAuthPolicy(allowGuest: false, users: [ARAPUserAccount(username: "alice", password: "correct")]),
+            modemMode: .directRawMNP4
+        ))
+        try await session.start()
+        let client = VirtualARAPClient(endpoint: clientEnd)
+        try await client.open()
+        _ = try await client.negotiateMNP4()
+        _ = try await client.performStartupGreeting(version: .v2_0)
+        _ = try await client.readNextARAPPacket() // SRVRVERSION
+        try await client.sendInternalCommandAndExpectAck(.remoteVersion(.init(chosenVersion: .v2_0)))
+        _ = try await client.readNextARAPPacket() // AUTH_CHALLENGE
+        for _ in 0..<10 {
+            try await client.sendInternalCommandAndExpectAck(.authRetry(ARAPAuthRetryMessage(result: 0)))
+            guard case .authChallenge = try ARAPInternalMessage.decode(from: try await client.readNextARAPPacket()).message else {
+                Issue.record("Expected authChallenge")
+                return
+            }
+        }
+        try? await client.sendInternalCommandAndExpectAck(.authRetry(ARAPAuthRetryMessage(result: 0)))
+        await session.waitForCompletion()
+        #expect(await session.snapshot().phase == .disconnected)
+        await clientEnd.close()
+    }
+
     @Test("Duplicate reliable internal command sequence triggers re-ACK without double dispatch")
     func duplicateInternalSequenceReAck() async throws {
         let (serverEnd, clientEnd) = VirtualSerialEndpoint.makePair(label: "dup-seq")

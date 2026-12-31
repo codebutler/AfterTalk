@@ -35,6 +35,8 @@ public enum RetroProxyServerError: Error, LocalizedError, Equatable, Sendable {
     case invalidBindAddress(String)
     /// Outbound TCP or TLS connection to the upstream origin failed.
     case upstreamConnectionFailed(String)
+    /// The upstream server closed the connection before its response was complete.
+    case upstreamClosed
     /// Upstream origin failed to complete its response or handshake within the configured timeout.
     case upstreamTimeout
     /// Configured Wayback Machine date pin failed ``WaybackURLRewriter/isValidDatePin(_:)``.
@@ -55,6 +57,8 @@ public enum RetroProxyServerError: Error, LocalizedError, Equatable, Sendable {
             return "Could not bind to address \(addr)."
         case .upstreamConnectionFailed(let detail):
             return "Upstream connection failed: \(detail)"
+        case .upstreamClosed:
+            return "The server closed the connection before completing its response."
         case .upstreamTimeout:
             return "Upstream server timed out."
         case .invalidWaybackDate(let date):
@@ -110,6 +114,11 @@ public actor RetroHTTPProxyServer {
     /// from HTTP→HTTPS redirects and from downgraded `https://host[:port]/...` links in
     /// HTML/CSS/Location headers, including explicit non-80 TLS ports like `:8443`).
     private var httpsAuthorities: Set<HTTPSAuthorityKey> = []
+    /// Hosts that recently took no HTTPS connection, or answered over HTTPS by sending the client back to HTTP, and
+    /// until when that is believed. Without this, every request to a host that ignores port 443 would first wait
+    /// for the connect timeout.
+    private var plainHTTPHosts: [String: ContinuousClock.Instant] = [:]
+    private static let plainHTTPMemory = Duration.seconds(600)
 
     /// Name of this proxy in `Via` headers (RFC 9110 §7.6.3). It is random so that only this
     /// instance's own requests, coming back through some detour, count as a loop.
@@ -289,6 +298,18 @@ public actor RetroHTTPProxyServer {
         httpsAuthorities.contains(HTTPSAuthorityKey(host: host, port: port))
     }
 
+    private func rememberPlainHTTPHost(_ host: String) {
+        if plainHTTPHosts.count >= 4096 { plainHTTPHosts.removeAll(keepingCapacity: true) }
+        plainHTTPHosts[host.lowercased()] = .now + Self.plainHTTPMemory
+    }
+
+    private func isPlainHTTPHost(_ host: String) -> Bool {
+        guard let until = plainHTTPHosts[host.lowercased()] else { return false }
+        if until > .now { return true }
+        plainHTTPHosts[host.lowercased()] = nil
+        return false
+    }
+
     // MARK: - Core Proxy Pipeline
 
     /// Executes one proxied HTTP transaction: resolves destination, strips credentials
@@ -367,17 +388,20 @@ public actor RetroHTTPProxyServer {
         } else if originalEndpoint.scheme == "http" &&
                   originalEndpoint.port == limits.httpPort &&
                   cfg.upgradeHTTPToHTTPS &&
-                  !HTTPTargetEndpoint.isLocalOrPrivateHost(originalEndpoint.host) {
+                  !HTTPTargetEndpoint.isLocalOrPrivateHost(originalEndpoint.host),
+                  !isPlainHTTPHost(originalEndpoint.host) {
             // Optimistically try HTTPS on port 443 for public hosts; fall back to plaintext
             // port 80 if no HTTPS connection can be made. Local/private origins (127.0.0.1, 10.0.2.2, 192.168.x.x,
             // localhost, *.local) fetch plain HTTP directly without stalling on port 443 while
             // still running full HTML/CSS/image transformations in `transformResponse`.
             initialEndpoint = originalEndpoint.withScheme("https", port: limits.httpsPort)
-            // A request with side effects is never sent twice.
-            allowPlainHTTPFallback = request.method == "GET" || request.method == "HEAD"
+            allowPlainHTTPFallback = true
         } else {
             initialEndpoint = originalEndpoint
         }
+
+        // Other requests may have side effects, so they are never sent twice.
+        let isRepeatable = request.method == "GET" || request.method == "HEAD"
 
         do {
             var currentEndpoint = initialEndpoint
@@ -399,7 +423,9 @@ public actor RetroHTTPProxyServer {
                     rememberHTTPSAuthority(HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port))
                 }
             } catch {
-                if allowPlainHTTPFallback, let failure = Self.httpsSetupFailure(error) {
+                // Without a connection nothing was sent, so any request may be tried again.
+                if allowPlainHTTPFallback, let failure = Self.httpsSetupFailure(error),
+                   isRepeatable || failure == .connection {
                     currentEndpoint = originalEndpoint
                     upstreamResponse = try await Self.fetchUpstream(
                         request: request,
@@ -415,6 +441,7 @@ public actor RetroHTTPProxyServer {
                         maxBodyBytes: cfg.maxBodyBytes,
                         eventLoopGroup: eventLoopGroup
                     )
+                    if failure == .connection { rememberPlainHTTPHost(originalEndpoint.host) }
                 } else {
                     throw error
                 }
@@ -423,9 +450,8 @@ public actor RetroHTTPProxyServer {
             // Follow same-URL HTTP->HTTPS upgrade redirects (RFC 9110 §15.4) and Wayback
             // archive snapshot redirects internally (max 4 hops) so rewriting Location back
             // to `http://` never traps a Classic browser in an infinite redirect loop.
-            let canFollow = (request.method == "GET" || request.method == "HEAD")
             var hops = 0
-            while canFollow && hops < 4 &&
+            while isRepeatable && hops < 4 &&
                   [301, 302, 303, 307, 308].contains(upstreamResponse.statusCode),
                   let rawLocation = upstreamResponse.headerValue(named: "Location"),
                   let resolvedRedirect = Self.resolveRedirectLocation(rawLocation, relativeTo: currentEndpoint) {
@@ -440,7 +466,17 @@ public actor RetroHTTPProxyServer {
                     resolvedRedirect.host.lowercased() == currentEndpoint.host.lowercased() &&
                     resolvedRedirect.pathAndQuery.hasPrefix("/web/")
 
-                if isSameHostHTTPSUpgrade || isWaybackRedirect {
+                // Asked over HTTPS on our own initiative, the site sends the client back to the HTTP address it
+                // started from. Passing that on would send the browser in circles.
+                let isReturnToHTTP =
+                    originalEndpoint.scheme == "http" && currentEndpoint.scheme == "https" &&
+                    resolvedRedirect.scheme == "http" &&
+                    resolvedRedirect.host.lowercased() == originalEndpoint.host.lowercased() &&
+                    resolvedRedirect.port == originalEndpoint.port &&
+                    resolvedRedirect.pathAndQuery == originalEndpoint.pathAndQuery
+
+                if isSameHostHTTPSUpgrade || isWaybackRedirect || isReturnToHTTP {
+                    if isReturnToHTTP { rememberPlainHTTPHost(originalEndpoint.host) }
                     if isSameHostHTTPSUpgrade {
                         rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: currentEndpoint.port))
                         if resolvedRedirect.port != 443 {
@@ -454,7 +490,9 @@ public actor RetroHTTPProxyServer {
                         access: access,
                         via: via,
                         allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
-                        stripCredentials: stripCredentials,
+                        // Cookies and passwords of a host known to use HTTPS never go out in the clear.
+                        stripCredentials: stripCredentials || (isReturnToHTTP &&
+                            authorityPrefersHTTPS(host: originalEndpoint.host, port: originalEndpoint.port)),
                         timeoutSeconds: cfg.connectTimeoutSeconds,
                         maxBodyBytes: cfg.maxBodyBytes,
                         eventLoopGroup: eventLoopGroup
@@ -557,7 +595,10 @@ public actor RetroHTTPProxyServer {
 
     /// Why no HTTPS connection could be set up.
     private enum HTTPSSetupFailure {
+        /// No connection was made, so nothing was sent.
         case connection
+        /// The server closed the connection without an answer, perhaps after reading the request.
+        case closed
         case tls
     }
 
@@ -565,6 +606,7 @@ public actor RetroHTTPProxyServer {
     /// timeout, give `nil`.
     private static func httpsSetupFailure(_ error: any Error) -> HTTPSSetupFailure? {
         if case RetroProxyServerError.upstreamConnectionFailed = error { return .connection }
+        if case RetroProxyServerError.upstreamClosed = error { return .closed }
         return error is NIOSSLError || error is NIOSSLExtraError || error is BoringSSLError ? .tls : nil
     }
 
@@ -943,7 +985,7 @@ extension UpstreamAccess.Refusal {
 }
 
 /// Counts client connections up to a limit.
-private final class ConnectionLimiter: @unchecked Sendable {
+final class ConnectionLimiter: @unchecked Sendable {
     private let limit: Int
     private let lock = NSLock()
     private var count = 0
@@ -1299,7 +1341,7 @@ private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @uncheck
                 promise.succeed(response)
             } else {
                 completed = true
-                promise.fail(RetroProxyServerError.upstreamConnectionFailed("Upstream closed connection before completing response"))
+                promise.fail(RetroProxyServerError.upstreamClosed)
             }
         } catch {
             completed = true

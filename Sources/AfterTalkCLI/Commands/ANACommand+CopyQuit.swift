@@ -112,10 +112,10 @@ extension ANACommand {
             }
 
             let itemNames = items.map(\.name).joined(separator: ", ")
-            print("Copied \(result.itemsCopied) item(s) [\(itemNames)] to \(host) -> \(result.destination)")
-            print("  Data fork:      \(result.totalDataForkBytes) B")
-            print("  Resource fork:  \(result.totalResourceForkBytes) B")
-            print("  Windows / Retx: \(result.windowsSent) / \(result.retransmittedPackets)")
+            printLine("Copied \(result.itemsCopied) item(s) [\(itemNames)] to \(host) -> \(result.destination)")
+            printLine("  Data fork:      \(result.totalDataForkBytes) B")
+            printLine("  Resource fork:  \(result.totalResourceForkBytes) B")
+            printLine("  Windows / Retx: \(result.windowsSent) / \(result.retransmittedPackets)")
             if result.replacedExisting {
                 print("  Conflict:       Replaced existing item")
             }
@@ -162,7 +162,7 @@ extension ANACommand {
             ) { session in
                 try await session.quitApplications(.allApplications)
             }
-            print("Quit applications on \(host): \(result.message)")
+            printLine("Quit applications on \(host): \(result.message)")
         }
     }
 }

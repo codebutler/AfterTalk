@@ -529,6 +529,32 @@ struct TimeLordServerTests {
 @Suite("SNTP Server Loopback UDP Tests")
 struct SNTPServerLoopbackTests {
 
+    @Test("The time client ignores replies to other requests")
+    func forgedTimeReply() async throws {
+        final class Liar: ChannelInboundHandler, @unchecked Sendable {
+            typealias InboundIn = AddressedEnvelope<ByteBuffer>
+            typealias OutboundOut = AddressedEnvelope<ByteBuffer>
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                let request = unwrapInboundIn(data)
+                var reply = SNTPPacket.parse(Data(request.data.readableBytesView))!
+                let own = reply.transmitTimestamp
+                reply.mode = SNTPConstants.modeServer
+                for (origin, stratum) in [(NTPTimestamp.zero, UInt8(9)), (own, 3)] {
+                    reply.originateTimestamp = origin
+                    reply.stratum = stratum
+                    let bytes = ByteBuffer(bytes: reply.encode())
+                    context.writeAndFlush(wrapOutboundOut(.init(remoteAddress: request.remoteAddress, data: bytes)), promise: nil)
+                }
+            }
+        }
+        let server = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelInitializer { $0.pipeline.addHandler(Liar()) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let result = try await SNTPClient.query(host: "127.0.0.1", port: UInt16(server.localAddress!.port!), timeout: .seconds(20))
+        #expect(result.reply.stratum == 3)
+        try await server.close()
+    }
+
     @Test("Loopback UDP SNTPv3 and SNTPv4 queries on ephemeral port + invalid packet tolerance")
     func testSNTPLoopback() async throws {
         let fixedServerTime = Date(timeIntervalSince1970: 1_767_225_642.5) // 2026-01-01 00:00:42.5 UTC

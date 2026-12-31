@@ -92,6 +92,29 @@ struct TimbuktuWireAuditTests {
         #expect(ContinuousClock.now - started < .seconds(5))
     }
 
+    @Test("Tiny commands cannot ask for endless drawing or a huge cache")
+    func workLimits() throws {
+        // 0x46 paints a rectangle; here thousands of full screens arrive in one read.
+        let screens = { (count: Int) -> Data in
+            var payload = [0x46] + TimbuktuQDPEncoder.encodeDeltaRect(dt: 0, dl: 0, dh: 480, dw: 640)
+            for _ in 1..<count { payload += [0x46] + TimbuktuQDPEncoder.encodeDeltaRect(dt: 0, dl: 0, dh: 0, dw: 0) }
+            return Data(TimbuktuQDPEncoder.wrapChunk(payload: payload))
+        }
+        let header = TimbuktuQDPEncoder.encodeStreamHeader(width: 640, height: 480, depth: 8, qdpVersion: 11)
+        let decoder = TimbuktuQDPDecoder(initialWidth: 640, initialHeight: 480, initialDepth: 8)
+        _ = try decoder.feed(Data(header))
+        // Real hosts redraw a screen a few times per read.
+        for _ in 0..<4 { #expect(try decoder.feed(screens(8)).updated) }
+        #expect(throws: TimbuktuError.qdpDecodeFailed("Too much drawing for the amount of data")) {
+            _ = try decoder.feed(screens(4_000))
+        }
+
+        let hugeCache: [UInt8] = [0x3B, 8, 0x78, 0, 11, 0x7F, 0xFF, 0xFF, 0xFF, 0x10, 0x00]
+        #expect(throws: TimbuktuError.self) {
+            _ = try TimbuktuQDPDecoder(initialWidth: 64, initialHeight: 64, initialDepth: 8).feed(Data(hugeCache))
+        }
+    }
+
     /// Host side that ends the stream at once and counts `close()` calls.
     private actor EndedStream: TimbuktuStreamTransport {
         private(set) var closeCount = 0

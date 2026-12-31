@@ -120,6 +120,8 @@ struct Get: AsyncParsableCommand {
         var totalRsrcBytes: Int64 = 0
         var fileCount = 0
         var dirCount = 0
+        // Items that are not in the archive: folders nested too deep, and names no file can have.
+        var skipped: [String] = []
 
         if !info.isDirectory {
             let result = try await state.downloadFile(remotePath)
@@ -168,10 +170,16 @@ struct Get: AsyncParsableCommand {
             dirCount += 1
 
             func collectDirectory(directoryID: UInt32, prefix: [String], depth: Int) async throws {
-                guard depth < 64 else { return }
+                guard depth < 64 else {
+                    skipped.append(prefix.joined(separator: "/") + "/…")
+                    return
+                }
                 let children = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
                 for child in children {
-                    guard let safeComp = sanitizeLocalComponent(AFPPath(components: [child.name]).localName) else { continue }
+                    guard let safeComp = sanitizeLocalComponent(AFPPath(components: [child.name]).localName) else {
+                        skipped.append((prefix + [child.name]).joined(separator: "/"))
+                        continue
+                    }
                     let components = prefix + [safeComp]
                     if child.isDirectory {
                         guard visited.insert(child.nodeID).inserted else { continue }
@@ -211,6 +219,10 @@ struct Get: AsyncParsableCommand {
         let rsrcInfo = totalRsrcBytes > 0 ? " +\(REPLHelpers.formatSize(totalRsrcBytes)) rsrc" : ""
         let adNote = sidecarCount > 0 ? ", \(sidecarCount) __MACOSX sidecar\(sidecarCount == 1 ? "" : "s")" : ""
         print("Exported Mac .zip: \(localPath) (\(fileCount) file\(fileCount == 1 ? "" : "s"), \(dirCount) folder\(dirCount == 1 ? "" : "s"), \(REPLHelpers.formatSize(totalDataBytes))\(rsrcInfo) -> \(REPLHelpers.formatSize(writer.bytesWritten))\(adNote))")
+        if !skipped.isEmpty {
+            let names = skipped.prefix(10).map { $0.sanitizedForDisplay() }.joined(separator: ", ")
+            throw CLIError.incompleteArchive(count: skipped.count, names: names)
+        }
     }
 
     /// Download a single file (not part of a directory scan)
@@ -623,8 +635,8 @@ struct Get: AsyncParsableCommand {
         }
 
         // Save FinderInfo as extended attribute
-        if let finderInfo = result.finderInfo {
-            MetadataPreserver.setFinderInfo(finderInfo, at: url.path)
+        if let finderInfo = result.finderInfo, !MetadataPreserver.setFinderInfo(finderInfo, at: url.path) {
+            print("Could not save the file type of: \(url.lastPathComponent)")
         }
     }
 }

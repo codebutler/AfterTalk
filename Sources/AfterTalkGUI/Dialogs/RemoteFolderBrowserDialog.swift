@@ -162,6 +162,13 @@ struct RemoteFolderBrowserDialog: Screen {
                             TableNextColumn()
                             Text(entry.isWritable ? "Read, Write" : "Read-Only").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
                         }
+                        if browser.omittedEntries > 0 {
+                            TableNextRow()
+                            TableNextColumn()
+                            TextDisabled("\(browser.omittedEntries) more items are not shown.")
+                            TableNextColumn()
+                            TableNextColumn()
+                        }
                     }
 
                     // Clicking empty space below the rows clears selection so `Choose` selects the current folder.

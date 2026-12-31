@@ -108,24 +108,29 @@ public struct RemoteHostDirectoryListing: Codable, Equatable, Sendable {
     public var parentPath: String?
     public var allowedRoots: [String]
     public var entries: [RemoteHostDirectoryEntry]
+    /// Items of the folder that are not in `entries` because the reply would have become too large.
+    public var omittedEntries: Int
 
     enum CodingKeys: String, CodingKey {
         case path
         case parentPath = "parent_path"
         case allowedRoots = "allowed_roots"
         case entries
+        case omittedEntries = "omitted_entries"
     }
 
     public init(
         path: String,
         parentPath: String? = nil,
         allowedRoots: [String] = [],
-        entries: [RemoteHostDirectoryEntry] = []
+        entries: [RemoteHostDirectoryEntry] = [],
+        omittedEntries: Int = 0
     ) {
         self.path = path
         self.parentPath = parentPath
         self.allowedRoots = allowedRoots
         self.entries = entries
+        self.omittedEntries = omittedEntries
     }
 }
 

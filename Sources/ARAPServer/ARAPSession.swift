@@ -314,6 +314,10 @@ public actor ARAPSession {
     private var isGuest: Bool = false
     private var negotiatedVersion: ARAPVersion?
     private var serverChallenge: Data?
+    /// Challenges sent again because the client asked with AUTH_RETRY.
+    private var authChallengesSent = 0
+    private static let maxAuthRetries = 10
+    private var zoneListSent = false
     private var assignment: ARAPNodeAssignment?
     private var connectSpeed: UInt32?
     private let connectedAt = Date()
@@ -770,12 +774,21 @@ public actor ARAPSession {
         case .authRequest(let msg):
             // State 0x0f -> 0x10 (FUN_1000bff8, FUN_10008c10)
             guard phase == .authenticating, let challenge = serverChallenge else { return }
+            // One answer per challenge: a second try needs a new one (AUTH_RETRY).
+            serverChallenge = nil
             await processAuthRequest(msg, serverChallenge: challenge)
 
         case .authRetry(let msg):
             // State 0x11 -> 0x0f on retry (0) or teardown on cancel (1) (FUN_1000908c)
             guard phase == .authenticating else { return }
             if msg.result == 0 {
+                // Challenges are queued until the client acknowledges them, so limit how many it can ask for.
+                authChallengesSent += 1
+                guard authChallengesSent <= Self.maxAuthRetries else {
+                    sessionLogger.info("ARAP session \(id) asked for too many login challenges; disconnecting")
+                    await finishSession(sendDisconnect: true)
+                    return
+                }
                 await sendFreshAuthChallenge()
             } else {
                 await finishSession(sendDisconnect: true)
@@ -790,6 +803,10 @@ public actor ARAPSession {
                 await finishSession(sendDisconnect: true)
                 return
             }
+            // The session becomes active when the client acknowledges the last part, so a client that repeats
+            // STARTINFOFROMREMOTE before that would queue the whole list again.
+            guard !zoneListSent else { return }
+            zoneListSent = true
             await sendZoneList(for: assignment)
 
         case .tickle:

@@ -318,6 +318,28 @@ struct MacZipArchiveTests {
         }
     }
 
+    @Test("A directory with fewer entries than announced is refused, and unknown methods can be skipped")
+    func incompleteArchives() throws {
+        var short = try MacZipArchive.encode([MacZipEntry(pathComponents: ["a"], dataFork: Data("a".utf8))])
+        // Entry counts in the end-of-central-directory record, at offsets 8 and 10 of the last 22 bytes.
+        short[short.count - 14] = 9
+        short[short.count - 12] = 9
+        #expect(throws: ClassicMacArchiveError.self) { _ = try MacZipArchive.parse(short) }
+
+        // Two files, the first with an unknown method in its local and central header.
+        var mixed = try MacZipArchive.encode([
+            MacZipEntry(pathComponents: ["odd"], dataFork: Data("odd".utf8)),
+            MacZipEntry(pathComponents: ["fine"], dataFork: Data("fine".utf8)),
+        ], compress: false)
+        mixed[8] = 99
+        let central = try #require(mixed.range(of: Data([0x50, 0x4B, 0x01, 0x02])))
+        mixed[central.lowerBound + 10] = 99
+        #expect(throws: ClassicMacArchiveError.self) { _ = try MacZipArchive.parse(mixed) }
+        let archive = try MacZipArchive.parse(mixed, skippingUnsupported: true)
+        #expect(archive.entries.map(\.pathComponents) == [["fine"]])
+        #expect(archive.skippedEntries == ["odd"])
+    }
+
     // MARK: - macOS Native ditto / unzip Interop Tests
 
     #if os(macOS)

@@ -144,7 +144,7 @@ public actor TunneledAFPTransport: AFPTransport {
                     guard let self else { break }
                     await self.handleIncoming(raw)
                 }
-                await self?.failAllPending("AFP tunnel closed.")
+                await self?.channelEnded(ch)
             }
         }
         _ = try await call { .connect(reqID: $0) }
@@ -229,6 +229,13 @@ public actor TunneledAFPTransport: AFPTransport {
 
     private func failOne(_ id: UInt64, error: any Error) {
         pending.removeValue(forKey: id)?.resume(throwing: error)
+    }
+
+    /// Fails the requests that wait for `ended`. After a reconnect the waiting requests belong to the
+    /// new channel, and the end of the old one says nothing about them.
+    private func channelEnded(_ ended: BinaryTunnelChannel) {
+        guard channel === ended else { return }
+        failAllPending("AFP tunnel closed.")
     }
 
     private func failAllPending(_ message: String) {

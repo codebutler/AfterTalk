@@ -848,6 +848,14 @@ struct StuffItTests {
         let expectedDyn = Data((String(repeating: "XY", count: 36) + String(repeating: "Y", count: 67)).utf8)
         let dynResult = try StuffItDecompressor.decompress(dynStream, method: 13, uncompressedLength: expectedDyn.count)
         #expect(dynResult == expectedDyn)
+
+        // Data without a single match has no offset symbols, so every length in that table is "unused".
+        var literalWriter = BitWriterLSB()
+        writeDynamicLengths(&literalWriter, dynLitLens)
+        writeDynamicLengths(&literalWriter, [Int](repeating: 0, count: 10))
+        for symbol in [88, 89, 320] { literalWriter.writeBits(dynLitCodes[symbol].code, count: dynLitCodes[symbol].len) }
+        let literals = try StuffItDecompressor.decompress(Data([0x08]) + literalWriter.flush(), method: 13, uncompressedLength: 2)
+        #expect(literals == Data("XY".utf8))
     }
 
     @Test("StuffIt reports clear descriptive errors for encrypted entries, unknown methods, and StuffIt X")

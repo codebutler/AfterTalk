@@ -276,9 +276,16 @@ struct TimbuktuProtocolTests {
             #expect(info.protocolVersion == 0x0020)
             #expect(info.authMethod == .scrambledPassword)
 
+            // This host's scrambled password can be read by anyone on the network, so it must be asked for.
+            await #expect(throws: TimbuktuError.reversiblePasswordRequired) {
+                _ = try await TimbuktuClient.captureScreenshot(
+                    provider: host, credentials: .registeredUser(username: "classic", password: "mac755"), timeout: .seconds(15)
+                )
+            }
+
             let shot = try await TimbuktuClient.captureScreenshot(
                 provider: host,
-                credentials: .registeredUser(username: "classic", password: "mac755"),
+                credentials: .registeredUser(username: "classic", password: "mac755", allowReversible: true),
                 timeout: .seconds(15),
                 settleDuration: .milliseconds(20)
             )

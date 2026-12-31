@@ -7,7 +7,9 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/aft</string>
+        <!-- launchd runs this as root, so only root may be able to replace it. Homebrew makes
+             /usr/local/bin writable for its user on Intel Macs. -->
+        <string>/Library/PrivilegedHelperTools/AfterTalk/aft</string>
         <string>daemon</string>
         <string>run</string>
         <string>--config</string>

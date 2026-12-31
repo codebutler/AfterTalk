@@ -34,7 +34,8 @@ struct CleartextPasswordPrompt {
 }
 
 /// Caution alert for a server whose only shared login method is `Cleartxt Passwrd`
-/// (*Inside AppleTalk, 2nd Ed.*, Ch. 13, user authentication methods). Cancel is the default.
+/// (*Inside AppleTalk, 2nd Ed.*, Ch. 13, user authentication methods), or an old Timbuktu host that takes only
+/// reversible passwords (`docs/reverse-engineering/11-timbuktu.md` §4.1). Cancel is the default.
 @MainActor
 struct CleartextPasswordAlert: Screen {
     let state: AppState
@@ -43,7 +44,7 @@ struct CleartextPasswordAlert: Screen {
         if let prompt = state.cleartextPasswordPrompt {
             CautionAlert(
                 windowID: AfterTalkWindowID.cleartextPassword,
-                message: "This server accepts passwords only unencrypted. Anyone on the network could read yours.",
+                message: "This server accepts passwords only in a form others can read. Anyone on the network could read yours.",
                 detail: prompt.serverName,
                 actionTitle: "Connect",
                 onFocused: { state._focusedWindow = .cleartextPassword },

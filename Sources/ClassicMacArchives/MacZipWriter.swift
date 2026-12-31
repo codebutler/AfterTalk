@@ -85,12 +85,25 @@ public struct MacZipWriter {
         bytesWritten += Int64(bytes.count)
     }
 
-    /// Turn one entry into its physical records. A path that was already written is dropped, and
+    /// Turn one entry into its physical records. A folder that was already written is dropped, a
+    /// file whose path is taken gets a number, and
     /// each `__MACOSX` parent folder is produced once per archive.
     mutating func expand(_ entry: MacZipEntry) throws -> (regular: [ZipRecord], sidecars: [ZipRecord]) {
         var records: [ZipRecord] = []
         var sidecarRecords: [ZipRecord] = []
-        let cleanComponents = try MacZipArchive.validateEncodeComponents(entry.pathComponents)
+        var cleanComponents = try MacZipArchive.validateEncodeComponents(entry.pathComponents)
+        // Two Mac files can end up with one path here, for example when a character is replaced. Keep both.
+        if !entry.isDirectory, emittedRegularPaths.contains(cleanComponents.joined(separator: "/")) {
+            let name = cleanComponents.removeLast()
+            let dot = name.lastIndex(of: ".").flatMap { $0 == name.startIndex ? nil : $0 } ?? name.endIndex
+            var number = 2
+            var candidate: String
+            repeat {
+                candidate = "\(name[..<dot]) \(number)\(name[dot...])"
+                number += 1
+            } while emittedRegularPaths.contains((cleanComponents + [candidate]).joined(separator: "/"))
+            cleanComponents.append(candidate)
+        }
         let basePath = cleanComponents.joined(separator: "/")
         let zipName = entry.isDirectory ? "\(basePath)/" : basePath
 

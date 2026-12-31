@@ -103,6 +103,8 @@ public struct VirtualLaserWriterState: Sendable {
 
     /// Longest console snippet, far above anything typed by hand.
     private static let maxSnippetBytes = 64 * 1024
+    private static let maxOperandStack = 500
+    private static let maxSnippetOutputBytes = 256 * 1024
 
     /// Whether `source` is short, ends with an operator, and consists only of PostScript literals,
     /// built-in operators and names it defines itself (PLRM 2nd Ed. §3.2.2).
@@ -260,6 +262,14 @@ public struct VirtualLaserWriterState: Sendable {
 
         var idx = 0
         while idx < tokens.count {
+            // A LaserWriter's operand stack holds 500 objects (PLRM 2nd Ed., Appendix B). The output is limited too,
+            // because every `pstack` prints the whole stack again.
+            if stack.count > Self.maxOperandStack {
+                return output + "%%[ Error: stackoverflow; OffendingCommand: \(tokens[idx - 1]) ]%%\r"
+            }
+            if output.utf8.count > Self.maxSnippetOutputBytes {
+                return output + "%%[ Error: limitcheck; OffendingCommand: \(tokens[idx - 1]) ]%%\r"
+            }
             let tok = tokens[idx]
             idx += 1
 
@@ -435,7 +445,9 @@ public struct VirtualLaserWriterState: Sendable {
 
     /// Minimal PostScript lexer handling comments (`%...`), nested literal strings `(...)`,
     /// literal names `/foo`, braces, and whitespace-delimited tokens.
-    private func tokenizePostScript(_ source: String) -> [String] {
+    private func tokenizePostScript(_ text: String) -> [String] {
+        // Scalars, not characters: Swift sees CR LF as one character that equals neither.
+        let source = text.unicodeScalars
         var tokens: [String] = []
         var idx = source.startIndex
 

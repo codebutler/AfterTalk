@@ -163,11 +163,10 @@ public enum AppleDouble {
 
                 let numEntries = try UInt16(parsingBigEndian: &input)
 
-                var finderInfo: Data?
-                var resourceFork: Data?
-                var dates: FileDates?
-
-                // Parse entry descriptors - gracefully handle truncated data
+                // Note where the known entries are and copy each once at the end. A small file can hold 65,535
+                // descriptors that all cover the whole file. The first entry with an ID counts.
+                var found: [UInt32: (offset: Int, length: Int)] = [:]
+                let known: Set<UInt32> = [Self.entryFinderInfo, Self.entryResourceFork, Self.entryFileDatesInfo]
                 for _ in 0..<numEntries {
                     // Try to parse entry descriptor, break if truncated
                     guard let entryID = try? UInt32(parsingBigEndian: &input),
@@ -175,25 +174,21 @@ public enum AppleDouble {
                           let entryLength = try? UInt32(parsingBigEndian: &input) else {
                         break  // Truncated entry descriptor, stop parsing entries
                     }
-
-                    guard let entryData = data.safeSubdata(
-                        offset: Int(clamping: entryOffset),
-                        length: Int(clamping: entryLength)
-                    ) else {
+                    let offset = Int(clamping: entryOffset)
+                    let length = Int(clamping: entryLength)
+                    guard known.contains(entryID), found[entryID] == nil,
+                          offset <= data.count, length <= data.count - offset else {
                         continue
                     }
-
-                    switch entryID {
-                    case Self.entryFinderInfo:
-                        finderInfo = entryData
-                    case Self.entryResourceFork:
-                        resourceFork = entryData
-                    case Self.entryFileDatesInfo:
-                        dates = FileDates.parse(entryData)
-                    default:
-                        break
-                    }
+                    found[entryID] = (offset, length)
                 }
+
+                func entry(_ id: UInt32) -> Data? {
+                    found[id].flatMap { data.safeSubdata(offset: $0.offset, length: $0.length) }
+                }
+                let finderInfo = entry(Self.entryFinderInfo)
+                let resourceFork = entry(Self.entryResourceFork)
+                let dates = entry(Self.entryFileDatesInfo).flatMap { FileDates.parse($0) }
 
                 return ParsedData(finderInfo: finderInfo, resourceFork: resourceFork, dates: dates)
             }

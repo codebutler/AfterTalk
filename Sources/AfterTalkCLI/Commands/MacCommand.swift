@@ -1025,7 +1025,7 @@ enum MacCommandHelpers {
     static func writeClassicMacFile(_ file: ClassicMacFile, to url: URL) throws {
         try file.dataFork.write(to: url, options: .atomic)
         if !file.resourceFork.isEmpty {
-            try? MetadataWriter.writeResourceFork(file.resourceFork, to: url)
+            try MetadataWriter.writeResourceFork(file.resourceFork, to: url)
         }
         let fi = file.finderInfo
         if fi.fileType.value != 0 || fi.creator.value != 0 || fi.finderFlags.rawValue != 0 {

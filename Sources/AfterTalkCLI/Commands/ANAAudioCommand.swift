@@ -359,7 +359,7 @@ extension ANACommand {
                     sampleRateHz: stats.0.sampleRateHz
                 )
                 try wavBytes.write(to: URL(fileURLWithPath: expanded))
-                print("Saved received Talk audio (\(stats.1.count) samples) to \(expanded).")
+                printLine("Saved received Talk audio (\(stats.1.count) samples) to \(expanded).")
             }
 
             let s = stats.0

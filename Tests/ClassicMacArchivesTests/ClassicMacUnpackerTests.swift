@@ -517,6 +517,25 @@ struct ClassicMacUnpackerTests {
         #expect(result.layers.count == 1)
     }
 
+    @Test("One damaged file in an archive does not lose the others")
+    func damagedEntryIsSkipped() throws {
+        var archive = Self.buildStuffItClassic(entries: [
+            (name: "a", isDirStart: false, isDirEnd: false, file: ClassicMacFile(filename: "a", dataFork: Data("first".utf8))),
+            (name: "b", isDirStart: false, isDirEnd: false, file: ClassicMacFile(filename: "b", dataFork: Data("second".utf8))),
+        ])
+        archive[archive.count - 1] ^= 0xFF
+        let result = try ClassicMacUnpacker.unpack(dataFork: archive, filename: "Two.sit")
+        #expect(result.flattenedFiles.map(\.file.filename) == ["a"])
+        #expect(result.warnings.count == 1 && result.warnings[0].contains("'b'"))
+
+        // With nothing left to extract, the reason is the error.
+        var single = Self.buildStuffItClassic(entries: [
+            (name: "a", isDirStart: false, isDirEnd: false, file: ClassicMacFile(filename: "a", dataFork: Data("first".utf8))),
+        ])
+        single[single.count - 1] ^= 0xFF
+        #expect(throws: ClassicMacArchiveError.self) { _ = try ClassicMacUnpacker.unpack(dataFork: single, filename: "One.sit") }
+    }
+
     /// Overwrites big-endian words of the `'bcem'` resource made by ``buildNDIFResourceFork``.
     private static func patchBcem(_ rsrc: Data, _ words: [Int: UInt32]) -> Data {
         var out = rsrc

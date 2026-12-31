@@ -778,13 +778,14 @@ public actor AFPSession {
         )
     }
 
-    /// Set file type and creator codes
+    /// Sets the type and creator codes, and keeps the rest of the Finder information (label, flags and
+    /// icon position; *Inside Macintosh: Macintosh Toolbox Essentials*, p. 7-47, `FInfo`).
     public func setTypeCreator(_ path: String, in directoryID: UInt32? = nil, type: String, creator: String) async throws {
         guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
             throw AFPSessionError.noVolumeOpen
         }
 
-        var info = FinderInfo()
+        var info = try await getFileInfo(path, in: directoryID).finderInfo ?? FinderInfo()
         info.fileType = FourCharCode(type)
         info.creator = FourCharCode(creator)
 

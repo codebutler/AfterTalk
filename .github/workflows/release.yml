@@ -24,6 +24,12 @@ on:
         default: true
         type: boolean
 
+# One release at a time: releases share the update feeds and the APT and pacman indexes. Dry runs share nothing.
+concurrency:
+  group: ${{ (github.event_name == 'push' || inputs.dry_run == false) && 'release' || format('release-dry-run-{0}', github.run_id) }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   prepare:
     name: Prepare release metadata
@@ -41,6 +47,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$EVENT_NAME" = "push" ]; then
             tag="$REF_NAME"
@@ -58,7 +65,26 @@ jobs:
             fi
           fi
 
+          # A release that exists may only be rebuilt from its own commit. An unknown tag gives 422, and
+          # is created on this commit later.
+          if [ "$dry_run" = "false" ]; then
+            if tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/tags/${tag}" --jq .sha 2>lookup-error)"; then
+              if [ "$tagged" != "$GITHUB_SHA" ]; then
+                echo "::error::${tag} exists on ${tagged}, but this run builds ${GITHUB_SHA}. Run the workflow on the tag."
+                exit 1
+              fi
+            elif ! grep -qE 'HTTP (404|422)' lookup-error; then
+              cat lookup-error >&2
+              exit 1
+            fi
+          fi
+
           version="${tag#v}"
+          # The version becomes part of file names and package metadata.
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'${tag}' is not a version such as v1.2.0 or v1.2.0-beta.1."
+            exit 1
+          fi
           prerelease="false"
           case "$version" in
             *-*) prerelease="true" ;;
@@ -442,9 +468,10 @@ jobs:
       - name: Build & package Linux desktop and headless CLI artifacts (.tar.gz & .deb)
         env:
           CAN_UPLOAD_SYMBOLS: ${{ steps.sentry.outputs.can_upload }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           args=(
-            --version "${{ needs.prepare.outputs.version }}"
+            --version "$VERSION"
             --arch "${{ matrix.arch }}"
             --out-dir dist/linux
           )
@@ -564,9 +591,11 @@ jobs:
             ${{ runner.os }}-swift-6.4.4-wasm-embed-v1-
 
       - name: Build, shrink, verify, and version AfterTalkEmbed.wasm
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           ./scripts/package-wasm.sh \
-            --version "${{ needs.prepare.outputs.version }}" \
+            --version "$VERSION" \
             --out-dir dist/wasm
 
       - name: Upload WebAssembly release artifact

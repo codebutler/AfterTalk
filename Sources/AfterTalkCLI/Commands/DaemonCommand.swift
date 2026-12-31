@@ -768,6 +768,9 @@ struct DaemonCommand: AsyncParsableCommand {
                     for e in listing.entries {
                         print("  \(e.isDirectory ? "[DIR] " : "[FILE]") \(e.name)")
                     }
+                    if listing.omittedEntries > 0 {
+                        print("  (\(listing.omittedEntries) more items are not shown)")
+                    }
                 case .error(_, let msg):
                     throw ValidationError(msg)
                 default:

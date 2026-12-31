@@ -42,7 +42,33 @@ struct PrintLimitsTests {
         #expect(String(decoding: reply, as: UTF8.self).contains(program.hasPrefix("Smith") ? "undefined" : "syntaxerror"))
     }
 
+    @Test("A console program cannot fill the memory", .timeLimit(.minutes(1)))
+    func consoleLimits() {
+        func reply(_ program: String) -> String {
+            var state = VirtualLaserWriterState()
+            return String(decoding: state.handleUtilityPayload(Data(program.utf8)), as: UTF8.self)
+        }
+        #expect(reply(String(repeating: "1 ", count: 501) + "pstack").contains("stackoverflow"))
+        let flood = reply(String(repeating: "1 ", count: 400) + String(repeating: "pstack ", count: 5_000))
+        #expect(flood.contains("limitcheck"))
+        #expect(flood.utf8.count < 300_000)
+        // Windows and Unix line ends separate words like a CR does.
+        #expect(reply("3\r\n4\r\nadd =\r\n").contains("7"))
+    }
+
     // MARK: - Output names
+
+    @Test("A long title in a script with long encodings gives a valid file name")
+    func longTitle() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AfterTalkPrintNames-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}" // one character, 25 bytes
+        let url = try PrintOutputBackend.process(
+            data: Data("%!PS".utf8), title: String(repeating: family, count: 64), receivedAt: Date(),
+            mode: .saveRaw(directory: directory), printerType: .laserWriter
+        ).outputURL
+        #expect(try #require(url).lastPathComponent.utf8.count <= 255)
+    }
 
     @Test("Jobs with one title finishing in the same second all keep their own file", arguments: [
         ClassicPrinterType.laserWriter, .imageWriterII,
@@ -101,6 +127,39 @@ struct PrintLimitsTests {
         #expect(budget.isExhausted)
     }
 
+    @Test("A job that draws far more than its pages hold is ended")
+    func drawingWork() {
+        var budget = RasterJobBudget(limits: RasterJobLimits(maxPages: 100, maxTotalPixels: .max))
+        let isReserved = budget.reservePage(width: 1_000, height: 1_000)
+        #expect(isReserved)
+        // Ten passes over the page are fine.
+        for _ in 0..<10 { _ = budget.chargeWork(1_000_000) }
+        #expect(!budget.isExhausted)
+        for _ in 0..<60 { _ = budget.chargeWork(1_000_000) }
+        #expect(budget.isExhausted)
+        let isAccepted = budget.chargeWork(1)
+        #expect(!isAccepted)
+    }
+
+    @Test("Text ends its lines with CR, and long text goes on on the next page")
+    func macText() {
+        let decoder = StyleWriterDecoder()
+        let one = decoder.decode(Data("one\rtwo\rthree".utf8)).pages
+        let same = decoder.decode(Data("one\ntwo\nthree".utf8)).pages
+        #expect(one.count == 1 && one[0].rgba == same[0].rgba)
+        let crlf = decoder.decode(Data("one\r\ntwo\r\nthree".utf8)).pages
+        #expect(crlf.count == 1 && crlf[0].rgba == one[0].rgba)
+        // One paragraph without any line end.
+        #expect(decoder.decode(Data(String(repeating: "word ", count: 4_000).utf8)).pages.count > 1)
+    }
+
+    @Test("PCL3 data that contains a QuickDraw tag by chance is still PCL3")
+    func tagInsidePCL3() {
+        var job = VintagePrinterEncoder.encodeTextForDeskWriter(String(repeating: "Hello ", count: 50))
+        job.append(contentsOf: Array("\u{1B}*b4WText".utf8))
+        #expect(StyleWriterDecoder().decode(job).detectedFormat == .pcl3Raster)
+    }
+
     // MARK: - Document formats
 
     @Test("Binary files are refused instead of printed as text", arguments: [
@@ -126,6 +185,18 @@ struct PrintLimitsTests {
     }
 
     // MARK: - LPR
+
+    @Test("A control file cannot ask for thousands of prints")
+    func lprDirectiveLimit() {
+        func actions(copies: Int) -> [LPRSessionAction] {
+            let control = Data(("Hmac\nPann\n" + String(repeating: "ldfA001mac\n", count: copies)).utf8)
+            var session = LPRSessionStateMachine()
+            _ = session.feed(Data([0x02] + Array("lp\n".utf8)))
+            return session.feed(Data([0x02] + Array("\(control.count) cfA001mac\n".utf8)) + control + Data([0]))
+        }
+        #expect(!actions(copies: 1_000).contains(.sendNak))
+        #expect(actions(copies: 1_001).suffix(2) == [.sendNak, .closeConnection])
+    }
 
     @Test("The LPR size limit covers all files of a connection")
     func lprConnectionLimit() {

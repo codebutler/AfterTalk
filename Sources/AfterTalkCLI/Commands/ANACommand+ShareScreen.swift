@@ -189,7 +189,7 @@ extension ANACommand {
                             queueDepth: 3
                         )
                         let captureStream = try await ANAHostScreenCapture.startStream(configuration: captureConfig)
-                        print("Capture backend: \(captureStream.backend)")
+                        printLine("Capture backend: \(captureStream.backend)")
                         try await share.stream(from: captureStream, duration: boundedDuration)
                     }
                 } catch is CancellationError {
@@ -210,14 +210,14 @@ extension ANACommand {
 
         private func printCaptureSources() async throws {
             let sources = try await ANAHostScreenCapture.listCaptureSources()
-            print("Capture backend: \(sources.backend)")
-            print("Permission granted: \(sources.permissionGranted ? "yes" : "no")")
+            printLine("Capture backend: \(sources.backend)")
+            printLine("Permission granted: \(sources.permissionGranted ? "yes" : "no")")
             if !sources.permissionGranted {
                 print("Note: Grant Screen Recording permission in System Settings > Privacy & Security > Screen Recording to list windows and stream live displays.")
             }
 
             print("")
-            print("Displays (\(sources.displays.count)):")
+            printLine("Displays (\(sources.displays.count)):")
             if sources.displays.isEmpty {
                 print("  (none detected)")
             } else {
@@ -225,17 +225,17 @@ extension ANACommand {
                     let dims = (d.width > 0 && d.height > 0) ? "\(d.width)x\(d.height) @(\(d.x),\(d.y))" : "dimensions unknown"
                     let native = d.nativeID.isEmpty ? "" : " [id=\(d.nativeID)]"
                     let primary = d.isPrimary ? " *" : ""
-                    print("  [\(d.index)] \(d.name) — \(dims)\(native)\(primary)")
+                    printLine("  [\(d.index)] \(d.name) — \(dims)\(native)\(primary)")
                 }
             }
 
             print("")
-            print("Windows (\(sources.windows.count)):")
+            printLine("Windows (\(sources.windows.count)):")
             if sources.windows.isEmpty {
                 print("  (none detected)")
             } else {
                 for w in sources.windows {
-                    print("  [\(w.id)] \(w.displayName) (\(w.width)x\(w.height) @\(w.x),\(w.y))")
+                    printLine("  [\(w.id)] \(w.displayName) (\(w.width)x\(w.height) @\(w.x),\(w.y))")
                 }
             }
         }

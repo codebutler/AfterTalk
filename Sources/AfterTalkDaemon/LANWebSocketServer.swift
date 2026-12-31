@@ -635,21 +635,7 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
                 let fh = try await ChunkedFileTransfer.runFileIO { try FileHandle(forReadingFrom: resolved) }
                 defer { try? fh.close() }
                 headSent = true
-                try await channel.writeAndFlush(HTTPServerResponsePart.head(respHead)).get()
-                // Never more than Content-Length, even when the file grows meanwhile.
-                var remaining = totalSize
-                while remaining > 0 {
-                    let count = Int(min(remaining, 65_536))
-                    let chunk = try await ChunkedFileTransfer.runFileIO { try fh.read(upToCount: count) ?? Data() }
-                    guard !chunk.isEmpty else {
-                        throw DaemonError.operationFailed("The file became shorter during the download.")
-                    }
-                    remaining -= UInt64(chunk.count)
-                    var buf = channel.allocator.buffer(capacity: chunk.count)
-                    buf.writeBytes(chunk)
-                    try await channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(buf))).get()
-                }
-                try await channel.writeAndFlush(HTTPServerResponsePart.end(nil)).get()
+                try await sendFile(fh, byteCount: totalSize, head: respHead, channel: channel)
                 try? await channel.close().get()
             } catch where headSent {
                 // Too late for an error status. Closing early shows the client that the body is
@@ -674,20 +660,58 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
             if !rel.contains("..") {
                 let candidate = assetsDir.appendingPathComponent(rel).standardizedFileURL
                 let baseStd = assetsDir.standardizedFileURL.path
-                if candidate.path.hasPrefix(baseStd),
-                   let data = try? Data(contentsOf: candidate) {
-                    await writeSimpleResponse(
-                        channel: channel,
-                        status: .ok,
-                        contentType: mimeType(for: candidate.pathExtension),
-                        body: data
+                let opened = try? await ChunkedFileTransfer.runFileIO {
+                    guard candidate.path.hasPrefix(baseStd + "/") else { throw DaemonError.unauthorized(rel) }
+                    return (try ChunkedFileTransfer.regularFileSize(at: candidate), try FileHandle(forReadingFrom: candidate))
+                }
+                if let (size, file) = opened {
+                    defer { try? file.close() }
+                    var headers = HTTPHeaders()
+                    headers.add(name: "Content-Type", value: mimeType(for: candidate.pathExtension))
+                    headers.add(name: "Content-Length", value: String(size))
+                    headers.add(name: "Connection", value: "close")
+                    // On failure the early close shows that the body is incomplete (RFC 9112 section 8).
+                    try? await sendFile(
+                        file, byteCount: size, head: HTTPResponseHead(version: .http1_1, status: .ok, headers: headers),
+                        channel: channel
                     )
+                    try? await channel.close().get()
                     return
                 }
             }
         }
 
         await writeJSONError(channel: channel, status: .notFound, message: "Not found: \(pathOnly)")
+    }
+
+    /// Longest time a client may take to accept 64 KiB of a response.
+    private static let writeTimeout: TimeAmount = .seconds(60)
+
+    /// Sends `head` and `byteCount` bytes of `file`, never more than one piece ahead of the client.
+    /// Closes the connection of a client that stops reading, which would hold the file open for good.
+    private static func sendFile(
+        _ file: FileHandle, byteCount: UInt64, head: HTTPResponseHead, channel: any Channel
+    ) async throws {
+        func send(_ part: HTTPServerResponsePart) async throws {
+            let timer = channel.eventLoop.scheduleTask(in: writeTimeout) { channel.close(promise: nil) }
+            defer { timer.cancel() }
+            try await channel.writeAndFlush(part).get()
+        }
+        try await send(.head(head))
+        // Never more than Content-Length, even when the file grows meanwhile.
+        var remaining = byteCount
+        while remaining > 0 {
+            let count = Int(min(remaining, 65_536))
+            let chunk = try await ChunkedFileTransfer.runFileIO { try file.read(upToCount: count) ?? Data() }
+            guard !chunk.isEmpty else {
+                throw DaemonError.operationFailed("The file became shorter during the download.")
+            }
+            remaining -= UInt64(chunk.count)
+            var buffer = channel.allocator.buffer(capacity: chunk.count)
+            buffer.writeBytes(chunk)
+            try await send(.body(.byteBuffer(buffer)))
+        }
+        try await send(.end(nil))
     }
 
     /// Handles `PUT /api/v1/transfers/{id}`: checks everything the headers say before it stores

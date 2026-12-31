@@ -43,7 +43,7 @@ Stop the printers, set **Destination** to **Forward to CUPS Printer** and choose
 
 AfterTalk’s built-in **AirPrint / IPP 2.0 Bridge** advertises physical AppleTalk printers over Bonjour (`_ipp._tcp` + `_universal._sub._ipp._tcp`) so iOS, iPadOS, macOS, Linux, and Windows devices discover them automatically with no drivers or CUPS setup required.
 
-Incoming AirPrint jobs (`image/urf` Apple Raster, `image/pwg-raster`, `application/pdf`, `application/postscript`, `text/plain`, `image/png`, and `image/jpeg`) are decoded natively in AfterTalk and converted on the fly into the vintage printer’s wire format:
+Incoming AirPrint jobs (`image/urf` Apple Raster, `image/pwg-raster`, `application/pdf`, `application/postscript`, `text/plain`, `image/png`, and, on macOS, `image/jpeg`) are decoded natively in AfterTalk and converted on the fly into the vintage printer’s wire format:
 
 - **LaserWriter:** PostScript (DSC 2.0 Level 1/2)
 - **ImageWriter II / ImageWriter LQ:** 8-pin / 24-pin bitmap or 4-color ribbon dithered commands

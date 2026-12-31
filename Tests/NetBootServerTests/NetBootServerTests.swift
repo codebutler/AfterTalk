@@ -671,6 +671,17 @@ struct BOOTPAndBSDPWireTests {
         let combinedBSDP = try BSDPOptions.parse(try #require(reparsed.optionValue(.vendorSpecificInformation)))
         #expect(combinedBSDP.bootImageList == expectedEntries)
 
+        // A client that takes 576 bytes at most gets fewer images, and the default one first.
+        var small = listReq
+        small.options.append(DHCPRawOption(code: .maxMessageSize, value: Data([0x02, 0x40])))
+        let smallReply = try #require(responder.handleRequest(small) { _, _ in
+            NetBootShadowReplyInfo(shadowFileRelativePath: "client/shadow.img", machineName: "Mac")
+        })
+        #expect(smallReply.packet.encode().count <= 576 - 28)
+        let smallList = try BSDPOptions.parse(try #require(smallReply.packet.optionValue(.vendorSpecificInformation))).bootImageList
+        #expect(smallList.first == expectedEntries.first)
+        #expect((2..<15).contains(smallList.count))
+
         // Also verify BOOTPPacket.encode() splits a single manually constructed >255B Option 43 TLV on sub-option boundaries
         let manualPacket = BOOTPPacket(
             op: .bootReply,
