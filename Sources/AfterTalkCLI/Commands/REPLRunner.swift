@@ -344,8 +344,8 @@ enum ErrorHelpers {
                 // These are unrecoverable - session is broken
                 return false
 
-            case .readOnlyMode:
-                // User tried a write operation in read-only mode - recoverable
+            case .nameNotSupported, .readOnlyMode:
+                // A name that the server can't have, or a write in read-only mode - recoverable
                 return true
             }
         }

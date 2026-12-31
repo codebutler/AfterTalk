@@ -215,6 +215,29 @@ public enum MacSoundDecoder {
     /// resource headers (10 minutes at 48 kHz = 28,800,000 frames).
     public static let maxDecodedFrames: Int = 48_000 * 600
 
+    /// Decodes the `snd ` resources of a resource fork, by ID. Resources that aren't sounds are left out.
+    ///
+    /// Any number of resources can share the same data, so a small file can hold sounds that need gigabytes once
+    /// decoded. This stops at `maxTotalSamples`, which a fork of 4 MB can't reach without sharing.
+    public static func decodeAll(
+        inResourceFork fork: Data, maxTotalSamples: Int = maxDecodedFrames
+    ) -> [(id: Int16, name: String?, decoded: DecodedMacSound)] {
+        var remaining = maxTotalSamples
+        var sounds: [(id: Int16, name: String?, decoded: DecodedMacSound)] = []
+        let resources = (ResourceFork.parse(fork) ?? [])
+            .filter { $0.type.stringValue == "snd " }
+            .sorted { $0.id < $1.id }
+        for resource in resources {
+            guard remaining > 0, !Task.isCancelled else { break }
+            guard let decoded = decode(resource.data) else { continue }
+            // A resource that is almost empty still takes some time.
+            remaining -= max(decoded.pcm16.count, 1_024)
+            guard remaining >= 0 || sounds.isEmpty else { break }
+            sounds.append((resource.id, resource.name, decoded))
+        }
+        return sounds
+    }
+
     /// Bit 15 of `SndCommand.cmd` indicating `param2` is a resource-relative byte offset
     /// (*Inside Macintosh: Sound*, Chapter 2, "Sound Commands").
     private static let dataOffsetFlag: UInt16 = 0x8000
@@ -673,16 +696,17 @@ public enum MacSoundDecoder {
                     let (s4, s5) = states[ch].decode6(b & 7, is2Bit: false)
                     outSamples = [s0, s1, s2, s3, s4, s5]
                 } else {
-                    // 2 bytes -> 6 codes (3-bit, 2-bit, 3-bit each) -> 6 direct samples.
+                    // 2 bytes -> 6 codes (3-bit, 2-bit, 3-bit each) -> 6 direct samples. Unlike in MACE 6:1, the
+                    // first code of a byte is in its lowest bits (FFmpeg `mace3_decode_frame`).
                     let b0 = Int(payload.byte(at: srcOffset) ?? 0)
                     let b1 = Int(payload.byte(at: srcOffset + 1) ?? 0)
                     srcOffset += 2
-                    outSamples[0] = states[ch].decode3((b0 >> 5) & 7, is2Bit: false)
+                    outSamples[0] = states[ch].decode3(b0 & 7, is2Bit: false)
                     outSamples[1] = states[ch].decode3((b0 >> 3) & 3, is2Bit: true)
-                    outSamples[2] = states[ch].decode3(b0 & 7, is2Bit: false)
-                    outSamples[3] = states[ch].decode3((b1 >> 5) & 7, is2Bit: false)
+                    outSamples[2] = states[ch].decode3((b0 >> 5) & 7, is2Bit: false)
+                    outSamples[3] = states[ch].decode3(b1 & 7, is2Bit: false)
                     outSamples[4] = states[ch].decode3((b1 >> 3) & 3, is2Bit: true)
-                    outSamples[5] = states[ch].decode3(b1 & 7, is2Bit: false)
+                    outSamples[5] = states[ch].decode3((b1 >> 5) & 7, is2Bit: false)
                 }
 
                 for i in 0..<6 {

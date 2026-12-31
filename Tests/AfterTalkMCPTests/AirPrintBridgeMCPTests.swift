@@ -36,6 +36,8 @@ struct AirPrintBridgeMCPTests {
                     "type": .string("imagewriter"),
                     "color": .bool(true),
                 ]),
+                .object(["name": .string("Upstairs"), "address": .string("65280.50.251")]),
+                .object(["name": .string("Downstairs"), "address": .string(" ")]),
             ]),
         ]
 
@@ -44,10 +46,14 @@ struct AirPrintBridgeMCPTests {
         #expect(parsed.config.port == 0)
         #expect(parsed.config.enableBonjour == false)
         #expect(parsed.config.zone == "Design")
-        #expect(parsed.config.activePrinters.count == 2)
+        #expect(parsed.config.activePrinters.count == 4)
         #expect(parsed.config.activePrinters[0].id == "studio-laserwriter")
         #expect(parsed.config.activePrinters[1].printerType == .imageWriterII)
         #expect(parsed.config.activePrinters[1].colorSupported == true)
+        // Without a target the address is used, not the name that people see.
+        #expect(parsed.config.activePrinters[2].displayName == "Upstairs")
+        #expect(parsed.config.activePrinters[2].appleTalkTarget == "65280.50.251")
+        #expect(parsed.config.activePrinters[3].appleTalkTarget == "Downstairs")
     }
 
     @Test("StandaloneMCPBackend starts, inspects, lists printers/jobs, and stops airprint_bridge cleanly")

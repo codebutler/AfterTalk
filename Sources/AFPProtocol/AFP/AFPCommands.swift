@@ -182,14 +182,14 @@ public struct AFPCommandBuilder {
 
     /// Write a short name (up to 31 chars, MacRoman)
     /// This is the HFS filename limit
-    mutating func writeShortName(_ name: String) {
+    mutating func writeShortName(_ name: String) throws {
         // Handle empty pathname specially - don't sanitize (which would convert to "Untitled")
         if name.isEmpty {
             writeUInt8(0)  // Empty string: just length byte 0
             return
         }
         let sanitized = name.asMacFilename(forHFSPlus: false)
-        let encoded = MacRomanCodec.encodeWithReplacement(sanitized)
+        guard let encoded = MacRomanCodec.encode(sanitized) else { throw AFPError.nameNotSupported(name) }
         let length = min(encoded.count, 31)
         writeUInt8(UInt8(length))
         data.append(encoded.prefix(length))
@@ -202,21 +202,29 @@ public struct AFPCommandBuilder {
     /// - Type `2` (`kFPLongName`, *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-17): `type(1) | len(1) | MacRoman`
     /// - Type `3` (`kFPUTF8Name`, *Apple Filing Protocol Reference* AFP 3.0+, "Pathname"):
     ///   `type(1)=0x03 | TextEncodingHint(4)=0x08000103 | len(2 BE) | NFD UTF-8 bytes`
-    mutating func writePathname(_ path: String, type: PathnameType = .shortName) {
+    ///
+    /// Throws if the path doesn't fit the type. A replaced or cut name would name another file, which
+    /// the command would then open, overwrite or delete.
+    mutating func writePathname(_ path: String, type: PathnameType = .shortName) throws {
         writeUInt8(type.rawValue)
 
         switch type {
         case .shortName:
-            writeShortName(path)
+            try writeShortName(path)
         case .longName:
             // Long name: up to 255 chars, MacRoman
-            writePascalString(path)
+            guard let encoded = MacRomanCodec.encode(path), let length = UInt8(exactly: encoded.count) else {
+                throw AFPError.nameNotSupported(path)
+            }
+            writeUInt8(length)
+            writeData(encoded)
         case .utf8Name:
             // AFP 3.0+ UTF-8 pathname: 4-byte TextEncodingHint (Mac OS UTF-8 = 0x08000103)
             // + 2-byte big-endian byte length + NFD-normalized UTF-8 bytes.
             writeUInt32(0x0800_0103)
-            let utf8Bytes = Array(UnicodeCanonicalNormalizer.toNFD(path).utf8.prefix(Int(UInt16.max)))
-            writeUInt16(UInt16(utf8Bytes.count))
+            let utf8Bytes = Array(UnicodeCanonicalNormalizer.toNFD(path).utf8)
+            guard let length = UInt16(exactly: utf8Bytes.count) else { throw AFPError.nameNotSupported(path) }
+            writeUInt16(length)
             writeBytes(utf8Bytes)
         }
     }
@@ -604,7 +612,7 @@ extension AFPCommandBuilder {
                           startIndex: UInt16 = 1,
                           maxReplySize: UInt16 = AFPConstants.enumerateMaxReplySize,
                           path: String = "",
-                          pathType: PathnameType = .longName) -> Data {
+                          pathType: PathnameType = .longName) throws -> Data {
         var cmd = AFPCommandBuilder(command: .enumerate)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
@@ -613,7 +621,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(reqCount)
         cmd.writeUInt16(startIndex)
         cmd.writeUInt16(maxReplySize)
-        cmd.writePathname(path, type: pathType)
+        try cmd.writePathname(path, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -628,7 +636,7 @@ extension AFPCommandBuilder {
                              startIndex: UInt16 = 1,
                              maxReplySize: UInt16 = AFPConstants.enumerateMaxReplySize,
                              path: String = "",
-                             pathType: PathnameType = .utf8Name) -> Data {
+                             pathType: PathnameType = .utf8Name) throws -> Data {
         var cmd = AFPCommandBuilder(command: .enumerateExt)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
@@ -637,7 +645,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(reqCount)
         cmd.writeUInt16(startIndex)
         cmd.writeUInt16(maxReplySize)
-        cmd.writePathname(path, type: pathType)
+        try cmd.writePathname(path, type: pathType)
         return cmd.build()
     }
 
@@ -651,7 +659,7 @@ extension AFPCommandBuilder {
                               startIndex: Int32 = 1,
                               maxReplySize: Int32 = 65_536,
                               path: String = "",
-                              pathType: PathnameType = .utf8Name) -> Data {
+                              pathType: PathnameType = .utf8Name) throws -> Data {
         var cmd = AFPCommandBuilder(command: .enumerateExt2)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
@@ -660,7 +668,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(reqCount)
         cmd.writeInt32(startIndex)
         cmd.writeInt32(maxReplySize)
-        cmd.writePathname(path, type: pathType)
+        try cmd.writePathname(path, type: pathType)
         return cmd.build()
     }
 
@@ -670,13 +678,13 @@ extension AFPCommandBuilder {
                                   fileBitmap: FileBitmap,
                                   directoryBitmap: FileBitmap,
                                   path: String,
-                                  pathType: PathnameType = .longName) -> Data {
+                                  pathType: PathnameType = .longName) throws -> Data {
         var cmd = AFPCommandBuilder(command: .getFileDirParams)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
         cmd.writeUInt16(fileBitmap.rawValue)
         cmd.writeUInt16(directoryBitmap.rawValue)
-        cmd.writePathname(path, type: pathType)
+        try cmd.writePathname(path, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -685,11 +693,11 @@ extension AFPCommandBuilder {
     static func createDirectory(volumeID: UInt16,
                                  directoryID: UInt32,
                                  name: String,
-                                 pathType: PathnameType = .longName) -> Data {
+                                 pathType: PathnameType = .longName) throws -> Data {
         var cmd = AFPCommandBuilder(command: .createDir)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(name, type: pathType)
+        try cmd.writePathname(name, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -702,12 +710,12 @@ extension AFPCommandBuilder {
                            directoryID: UInt32,
                            name: String,
                            softCreate: Bool = true,
-                           pathType: PathnameType = .longName) -> Data {
+                           pathType: PathnameType = .longName) throws -> Data {
         var cmd = AFPCommandBuilder(commandRaw: .createFile)
         cmd.writeUInt8(softCreate ? 0x00 : 0x80)  // Flag: 0x00=soft create, 0x80=hard create
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(name, type: pathType)
+        try cmd.writePathname(name, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -716,11 +724,11 @@ extension AFPCommandBuilder {
     static func delete(volumeID: UInt16,
                        directoryID: UInt32,
                        path: String,
-                       pathType: PathnameType = .longName) -> Data {
+                       pathType: PathnameType = .longName) throws -> Data {
         var cmd = AFPCommandBuilder(command: .delete)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(path, type: pathType)
+        try cmd.writePathname(path, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -730,12 +738,12 @@ extension AFPCommandBuilder {
                        directoryID: UInt32,
                        oldPath: String,
                        newName: String,
-                       pathType: PathnameType = .longName) -> Data {
+                       pathType: PathnameType = .longName) throws -> Data {
         var cmd = AFPCommandBuilder(command: .rename)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(oldPath, type: pathType)
-        cmd.writePathname(newName, type: pathType)
+        try cmd.writePathname(oldPath, type: pathType)
+        try cmd.writePathname(newName, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -747,14 +755,14 @@ extension AFPCommandBuilder {
                               sourcePath: String,
                               destPath: String = "",
                               newName: String,
-                              pathType: PathnameType = .longName) -> Data {
+                              pathType: PathnameType = .longName) throws -> Data {
         var cmd = AFPCommandBuilder(command: .moveAndRename)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(sourceDirectoryID)
         cmd.writeUInt32(destDirectoryID)
-        cmd.writePathname(sourcePath, type: pathType)
-        cmd.writePathname(destPath, type: pathType)
-        cmd.writePathname(newName, type: pathType)
+        try cmd.writePathname(sourcePath, type: pathType)
+        try cmd.writePathname(destPath, type: pathType)
+        try cmd.writePathname(newName, type: pathType)
         cmd.padToEven()
         return cmd.build()
     }
@@ -769,12 +777,12 @@ extension AFPCommandBuilder {
                                   modificationDate: Date? = nil,
                                   backupDate: Date? = nil,
                                   finderInfo: Data? = nil,
-                                  pathType: PathnameType = .longName) -> Data {
+                                  pathType: PathnameType = .longName) throws -> Data {
         var cmd = AFPCommandBuilder(command: .setFileDirParams)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
         cmd.writeUInt16(bitmap.rawValue)
-        cmd.writePathname(path, type: pathType)
+        try cmd.writePathname(path, type: pathType)
         cmd.padToEven()
 
         // Write parameters in bitmap order (bits 0, 1 = attributes, parentDirID not writable)
@@ -805,12 +813,12 @@ extension AFPCommandBuilder {
                               isDirectory: Bool,
                               attributes: AFPFileInfo.FileAttributes,
                               set: Bool,
-                              pathType: PathnameType = .longName) -> Data {
+                              pathType: PathnameType = .longName) throws -> Data {
         var cmd = AFPCommandBuilder(command: isDirectory ? .setDirParams : .setFileParams)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
         cmd.writeUInt16(FileBitmap.attributes.rawValue)
-        cmd.writePathname(path, type: pathType)
+        try cmd.writePathname(path, type: pathType)
         cmd.padToEven()
         let mask = attributes.rawValue & ~AFPFileInfo.FileAttributes.setClear.rawValue
         let wireValue: UInt16 = set ? (mask | AFPFileInfo.FileAttributes.setClear.rawValue) : mask
@@ -827,7 +835,7 @@ extension AFPCommandBuilder {
                           path: String,
                           resourceFork: Bool = false,
                           accessMode: ForkAccessMode,
-                          pathType: PathnameType = .longName) -> Data {
+                          pathType: PathnameType = .longName) throws -> Data {
         var cmd = AFPCommandBuilder(commandRaw: .openFork)
 
         var flags: UInt8 = 0
@@ -845,7 +853,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(forkBitmap)
 
         cmd.writeUInt16(accessMode.rawValue)
-        cmd.writePathname(path, type: pathType)
+        try cmd.writePathname(path, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -1051,13 +1059,13 @@ extension AFPCommandBuilder {
         creator: Utilities.FourCharCode,
         applTag: UInt32,
         path: String
-    ) -> Data {
+    ) throws -> Data {
         var cmd = AFPCommandBuilder(command: .addAPPL)
         cmd.writeUInt16(dtRefNum)
         cmd.writeUInt32(directoryID)
         cmd.writeData(creator.data)
         cmd.writeUInt32(applTag)
-        cmd.writePathname(path, type: .longName)
+        try cmd.writePathname(path, type: .longName)
         return cmd.build()
     }
 
@@ -1067,12 +1075,12 @@ extension AFPCommandBuilder {
         directoryID: UInt32,
         creator: Utilities.FourCharCode,
         path: String
-    ) -> Data {
+    ) throws -> Data {
         var cmd = AFPCommandBuilder(command: .removeAPPL)
         cmd.writeUInt16(dtRefNum)
         cmd.writeUInt32(directoryID)
         cmd.writeData(creator.data)
-        cmd.writePathname(path, type: .longName)
+        try cmd.writePathname(path, type: .longName)
         return cmd.build()
     }
 
@@ -1099,11 +1107,11 @@ extension AFPCommandBuilder {
         directoryID: UInt32,
         path: String,
         comment: String
-    ) -> Data {
+    ) throws -> Data {
         var cmd = AFPCommandBuilder(command: .addComment)
         cmd.writeUInt16(dtRefNum)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(path, type: .longName)
+        try cmd.writePathname(path, type: .longName)
         cmd.padToEven()
         let encoded = MacRomanCodec.encodeWithReplacement(comment).prefix(199)
         cmd.writeUInt8(UInt8(encoded.count))
@@ -1116,11 +1124,11 @@ extension AFPCommandBuilder {
         dtRefNum: UInt16,
         directoryID: UInt32,
         path: String
-    ) -> Data {
+    ) throws -> Data {
         var cmd = AFPCommandBuilder(command: .removeComment)
         cmd.writeUInt16(dtRefNum)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(path, type: .longName)
+        try cmd.writePathname(path, type: .longName)
         return cmd.build()
     }
 
@@ -1130,11 +1138,11 @@ extension AFPCommandBuilder {
         dtRefNum: UInt16,
         directoryID: UInt32,
         path: String
-    ) -> Data {
+    ) throws -> Data {
         var cmd = AFPCommandBuilder(command: .getComment)
         cmd.writeUInt16(dtRefNum)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(path, type: .longName)
+        try cmd.writePathname(path, type: .longName)
         return cmd.build()
     }
 }

@@ -365,8 +365,12 @@ final class OpsDriver: @unchecked Sendable {
         return try #require(EmbedRecord(decoding: response))
     }
 
-    func connect(_ server: AppleTalkAddress) async throws -> UInt32 {
-        let r = try await call(.clientConnect) { $0.u16(server.network); $0.u8(server.node); $0.u8(server.socket) }
+    /// `timeout`: milliseconds without a packet from the server after which the session is lost.
+    func connect(_ server: AppleTalkAddress, timeout: UInt32? = nil) async throws -> UInt32 {
+        let r = try await call(.clientConnect) {
+            $0.u16(server.network); $0.u8(server.node); $0.u8(server.socket)
+            if let timeout { $0.u32(timeout / 4); $0.u32(timeout) }
+        }
         try #require(r.status == 0)
         var reader = RecordReader(r.payload)
         return try reader.u32()
@@ -951,7 +955,7 @@ struct EmbedClientOpsTests {
         await alpha.stop()
     }
 
-    @Test("A server that stops answering fails its request with -5; another session keeps working", .timeLimit(.minutes(1)))
+    @Test("A server that goes silent loses its session and fails its request; another session keeps working", .timeLimit(.minutes(1)))
     func hungServer() async throws {
         let lan = VirtualEthernet()
         let alpha = try await ConfiguredServer.start(on: lan, last: 1, name: "Alpha", volumes: [TreeVolume(name: "Shared", volumeID: 1)])
@@ -960,7 +964,7 @@ struct EmbedClientOpsTests {
         let beta = try await ConfiguredServer.start(on: lan, last: 2, name: "Beta", volumes: [betaVolume])
         let c = OpsDriver(lan: lan, last: 3)
         defer { c.station.close() }
-        let hA = try await c.connect(alpha.address)
+        let hA = try await c.connect(alpha.address, timeout: 6000)
         let hB = try await c.connect(beta.address)
         for handle in [hA, hB] { #expect(try await c.login(handle, 0) == 0) }
         let volA = try await c.openVolume(hA, "Shared")
@@ -975,8 +979,9 @@ struct EmbedClientOpsTests {
         #expect(info.status == 0)
         #expect(ContinuousClock.now - quick < .seconds(3))
         let result = try await hung
-        #expect(result.status == EmbedStatus.timedOut.rawValue)
-        #expect(ContinuousClock.now - started > .seconds(5))
+        // Commands are retried for as long as the session lives (Inside AppleTalk, 2nd Ed., Ch. 11).
+        #expect(result.status == EmbedStatus.sessionLost.rawValue)
+        #expect(ContinuousClock.now - started > .seconds(4))
         alpha.gate.open = true
         await alpha.stop()
         await beta.stop()

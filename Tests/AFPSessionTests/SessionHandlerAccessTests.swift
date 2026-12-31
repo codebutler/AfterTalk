@@ -35,10 +35,10 @@ actor ScriptedSession: AFPServerSession {
 
 @Suite("AFP session handler access rules")
 struct SessionHandlerAccessTests {
-    private func run(_ volumes: [any AFPServerVolume], _ script: (ScriptedSession) async -> Void) async -> [Int32] {
+    private func run(_ volumes: [any AFPServerVolume], _ script: (ScriptedSession) async throws -> Void) async rethrows -> [Int32] {
         let session = ScriptedSession()
         await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
-        await script(session)
+        try await script(session)
         let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: volumes,
             volumeAccess: Dictionary(uniqueKeysWithValues: volumes.map { ($0.volumeID, AFPVolumeAccess(guestReadOnly: false)) }))
         await handler.run()
@@ -48,13 +48,13 @@ struct SessionHandlerAccessTests {
     @Test("A fork opened read-only rejects FPWrite and FPSetForkParms")
     func readOnlyFork() async throws {
         let volume = MemoryVolume(name: "Shared", volumeID: 1, files: ["Read Me": Data("hello".utf8)])
-        let codes = await run([volume]) { session in
+        let codes = try await run([volume]) { session in
             await session.add(AFPCommandBuilder.openVolume(name: "Shared"))
-            await session.add(AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "Read Me", accessMode: .read))
+            await session.add(try AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "Read Me", accessMode: .read))
             // Fork refs start at 1.
             await session.add(AFPCommandBuilder.write(forkRefNum: 1, offset: 0, length: 3), writeData: Data("bad".utf8))
             await session.add(AFPCommandBuilder.setForkParams(forkRefNum: 1, dataForkLength: 0))
-            await session.add(AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "Read Me", accessMode: .readWrite))
+            await session.add(try AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "Read Me", accessMode: .readWrite))
             await session.add(AFPCommandBuilder.write(forkRefNum: 2, offset: 0, length: 3), writeData: Data("new".utf8))
         }
         #expect(codes == [0, 0, 0, AFPResultCode.accessDenied.rawValue, AFPResultCode.accessDenied.rawValue, 0, 0])
@@ -64,14 +64,14 @@ struct SessionHandlerAccessTests {
     @Test("A read-only volume rejects every mutation")
     func readOnlyVolume() async throws {
         let volume = MemoryVolume(name: "Locked", volumeID: 1, files: ["Read Me": Data("hello".utf8)], readOnly: true)
-        let codes = await run([volume]) { session in
+        let codes = try await run([volume]) { session in
             await session.add(AFPCommandBuilder.openVolume(name: "Locked"))
-            await session.add(AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "Read Me", accessMode: .readWrite))
-            await session.add(AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "New"))
-            await session.add(AFPCommandBuilder.createDirectory(volumeID: 1, directoryID: 2, name: "Dir"))
-            await session.add(AFPCommandBuilder.delete(volumeID: 1, directoryID: 2, path: "Read Me"))
-            await session.add(AFPCommandBuilder.rename(volumeID: 1, directoryID: 2, oldPath: "Read Me", newName: "X"))
-            await session.add(AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "Read Me", accessMode: .readOnly))
+            await session.add(try AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "Read Me", accessMode: .readWrite))
+            await session.add(try AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "New"))
+            await session.add(try AFPCommandBuilder.createDirectory(volumeID: 1, directoryID: 2, name: "Dir"))
+            await session.add(try AFPCommandBuilder.delete(volumeID: 1, directoryID: 2, path: "Read Me"))
+            await session.add(try AFPCommandBuilder.rename(volumeID: 1, directoryID: 2, oldPath: "Read Me", newName: "X"))
+            await session.add(try AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "Read Me", accessMode: .readOnly))
         }
         let locked = AFPResultCode.volLocked.rawValue
         #expect(codes == [0, 0, locked, locked, locked, locked, locked, 0])

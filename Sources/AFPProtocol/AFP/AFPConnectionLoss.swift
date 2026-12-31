@@ -63,7 +63,7 @@ public enum AFPConnectionLoss {
                     || lower.contains("not connected")
                     || lower.contains("broken pipe")
                     || lower.contains("connection reset")
-            case .authenticationFailed, .cleartextPasswordRequired, .unsupportedVersion, .unsupportedUAM, .readOnlyMode:
+            case .authenticationFailed, .cleartextPasswordRequired, .unsupportedVersion, .unsupportedUAM, .readOnlyMode, .nameNotSupported:
                 return false
             }
         }

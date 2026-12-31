@@ -42,6 +42,9 @@ public struct AFPFuseConfiguration: Sendable {
     /// Bounded retry and exponential backoff policy used when `credentials != nil`.
     public let reconnectPolicy: AFPFuseReconnectPolicy
 
+    /// How many items are remembered, besides those that the kernel still refers to.
+    public let maxCachedItems: Int
+
     /// Creates a FUSE mount configuration for an open AFP volume.
     public init(
         volumeID: UInt16,
@@ -52,8 +55,10 @@ public struct AFPFuseConfiguration: Sendable {
         entryTimeoutSeconds: UInt64 = 1,
         attrTimeoutSeconds: UInt64 = 1,
         credentials: AFPFuseReconnectCredentials? = nil,
-        reconnectPolicy: AFPFuseReconnectPolicy = .default
+        reconnectPolicy: AFPFuseReconnectPolicy = .default,
+        maxCachedItems: Int = AFPFuseItemCache.defaultMaxEntries
     ) {
+        self.maxCachedItems = maxCachedItems
         self.volumeID = volumeID
         self.volumeName = volumeName
         self.readOnly = readOnly
@@ -81,7 +86,7 @@ public actor AFPFuseFileSystem {
     public let config: AFPFuseConfiguration
     private let logger = Logger(label: "com.codebutler.aftertalk.fuse")
 
-    private var cache = AFPFuseItemCache()
+    private var cache: AFPFuseItemCache
     private var currentVolumeID: UInt16
     private var reconnectGeneration: UInt64 = 0
     private var needsReconnect: Bool = false
@@ -148,6 +153,7 @@ public actor AFPFuseFileSystem {
         self.client = client
         self.config = config
         self.currentVolumeID = config.volumeID
+        self.cache = AFPFuseItemCache(maxEntries: config.maxCachedItems)
         self.reconnectController = AFPFuseReconnectController<UInt16>(
             policy: config.reconnectPolicy,
             sleep: reconnectSleep
@@ -278,8 +284,11 @@ public actor AFPFuseFileSystem {
         case .write:
             return await handleWrite(header: header, payload: payload)
 
-        case .flush, .fsync:
-            return await handleFlush(header: header, payload: payload)
+        case .flush:
+            return await handleFlush(header: header, fh: FuseFlushIn.decode(from: payload)?.fh)
+
+        case .fsync:
+            return await handleFlush(header: header, fh: FuseFsyncIn.decode(from: payload)?.fh)
 
         case .fsyncdir:
             return FuseOutHeader.encodeSuccess(unique: header.unique)
@@ -455,7 +464,7 @@ public actor AFPFuseFileSystem {
             directoryID: parentID,
             path: afpName,
             resourceFork: false,
-            accessMode: descriptor.writable ? .readWrite : .readOnly
+            accessMode: Self.accessMode(writable: descriptor.writable)
         )
         // Guard against actor reentrancy: only cache the new fork binding if `FUSE_RELEASE`
         // did not close `fh` and no newer reconnect generation superseded `openGen` while suspended.
@@ -463,6 +472,12 @@ public actor AFPFuseFileSystem {
             openForks[fh] = OpenForkBinding(forkRefNum: forkRef, generation: openGen)
         }
         return forkRef
+    }
+
+    /// How a file is opened on the server. POSIX programs don't lock each other out by opening a
+    /// file, so no deny modes are asked for (*Inside AppleTalk, 2nd Ed.*, Ch. 13, FPOpenFork).
+    private static func accessMode(writable: Bool) -> ForkAccessMode {
+        writable ? .readWrite : .read
     }
 
     // MARK: - INIT
@@ -577,6 +592,11 @@ public actor AFPFuseFileSystem {
 
     // MARK: - SETATTR
 
+    /// AFP 3.0 has FPWriteExt and FPSetForkParms with 64-bit lengths. Older servers have no forks past 2^31 - 1 bytes.
+    private func maximumForkLength() async -> Int64 {
+        await client.afpVersion >= .afp30 ? .max : Int64(Int32.max)
+    }
+
     private func handleSetattr(header: FuseInHeader, payload: Data) async -> Data {
         guard !config.readOnly else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .erofs)
@@ -594,7 +614,9 @@ public actor AFPFuseFileSystem {
                 guard !item.isDirectory else {
                     return FuseOutHeader.encodeError(unique: header.unique, errno: .eisdir)
                 }
-                let newSize = Int64(req.size)
+                guard let newSize = Int64(exactly: req.size), newSize <= (await maximumForkLength()) else {
+                    return FuseOutHeader.encodeError(unique: header.unique, errno: .efbig)
+                }
                 if (req.valid & FuseProtocolConstants.fattrFH) != 0,
                    let openDesc = openFileDescriptors[req.fh],
                    openDesc.writable {
@@ -828,7 +850,7 @@ public actor AFPFuseFileSystem {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .erofs)
         }
 
-        let afpMode: ForkAccessMode = wantsWrite ? .readWrite : .readOnly
+        let afpMode = Self.accessMode(writable: wantsWrite)
         let wantsTrunc = wantsWrite && (req.flags & FuseProtocolConstants.oTrunc) != 0
         do {
             let (forkRef, openGen): (UInt16, UInt64) = try await performWithReconnect(.safeToRepeat) {
@@ -968,8 +990,8 @@ public actor AFPFuseFileSystem {
         guard descriptor.writable else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .ebadf)
         }
-        guard req.offset <= UInt64(Int32.max),
-              req.offset + UInt64(req.data.count) <= UInt64(Int32.max) else {
+        let limit = await maximumForkLength()
+        guard let offset = Int64(exactly: req.offset), offset <= limit - Int64(req.data.count) else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .efbig)
         }
 
@@ -977,7 +999,7 @@ public actor AFPFuseFileSystem {
             let written: Int = try await performWithReconnect(.mustNotRepeat) {
                 let forkRef = try await ensureValidFork(for: req.fh, requireWrite: true)
                 let generation = reconnectGeneration
-                try await writeAll(req.data, forkRefNum: forkRef, offset: Int(req.offset))
+                try await writeAll(req.data, forkRefNum: forkRef, offset: offset)
                 if openFileDescriptors[req.fh]?.unflushedGeneration == nil {
                     openFileDescriptors[req.fh]?.unflushedGeneration = generation
                 }
@@ -986,7 +1008,7 @@ public actor AFPFuseFileSystem {
 
             // Keep cached data fork length fresh for immediate getattr
             if var item = cache.get(fuseNodeID: descriptor.fuseNodeID) {
-                let newEnd = Int64(req.offset) + Int64(written)
+                let newEnd = offset + Int64(written)
                 if newEnd > item.dataForkLength {
                     item.dataForkLength = newEnd
                     item.modificationDate = Date()
@@ -1001,22 +1023,23 @@ public actor AFPFuseFileSystem {
         }
     }
 
-    private func handleFlush(header: FuseInHeader, payload: Data) async -> Data {
-        guard let req = FuseFlushIn.decode(from: payload) else {
-            return FuseOutHeader.encodeSuccess(unique: header.unique)
+    /// Handles FLUSH, sent for every `close(2)`, and FSYNC. `fh` is `nil` if the request was too short.
+    private func handleFlush(header: FuseInHeader, fh: UInt64?) async -> Data {
+        guard let fh else {
+            return FuseOutHeader.encodeError(unique: header.unique, errno: .einval)
         }
-        guard let descriptor = openFileDescriptors[req.fh], descriptor.writable else {
+        guard let descriptor = openFileDescriptors[fh], descriptor.writable else {
             return FuseOutHeader.encodeSuccess(unique: header.unique)
         }
         // Like fsync(2) on Linux, a loss is reported once, to the first flush or close after it.
-        openFileDescriptors[req.fh]?.unflushedGeneration = nil
+        openFileDescriptors[fh]?.unflushedGeneration = nil
         // FPWrite only promises that the server has the bytes, FPFlushFork that they are on disk
         // (Inside AppleTalk, 2nd Ed., Ch. 13). The session that took these bytes ended before a
         // flush, perhaps because the server went down, so nobody knows whether they were kept.
         if let written = descriptor.unflushedGeneration, written != reconnectGeneration || needsReconnect {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .eio)
         }
-        guard let binding = openForks[req.fh],
+        guard let binding = openForks[fh],
               binding.generation == reconnectGeneration else {
             return FuseOutHeader.encodeSuccess(unique: header.unique)
         }
@@ -1284,7 +1307,7 @@ public actor AFPFuseFileSystem {
                         directoryID: item.parentDirectoryID,
                         path: item.name,
                         resourceFork: true,
-                        accessMode: .readOnly
+                        accessMode: .read
                     )
                     do {
                         let length = Int32(clamping: item.resourceForkLength)
@@ -1435,23 +1458,9 @@ public actor AFPFuseFileSystem {
     /// FPWrite returns `LastWritten`, the offset just past the last byte that the server took
     /// (*Inside AppleTalk, 2nd Ed.*, Ch. 13, FPWrite). Mac OS 8/9 File Sharing takes 4,608 of
     /// the 4,624 bytes that one ASP write can carry, so the next write starts at that offset.
-    private func writeAll(_ data: Data, forkRefNum: UInt16, offset: Int) async throws {
-        let bytes = Data(data)
-        let maxChunk = max(512, await client.maximumWriteSize)
-        var written = 0
-        while written < bytes.count {
-            let end = min(written + maxChunk, bytes.count)
-            let last = try await client.write(
-                forkRefNum: forkRefNum,
-                offset: Int32(offset + written),
-                data: bytes.subdata(in: written..<end)
-            )
-            let position = Int(last) - offset
-            guard position > written, position <= end else {
-                throw AFPError.protocolError("FPWrite at \(offset + written) returned offset \(last)")
-            }
-            written = position
-        }
+    /// `writeExt` does that, and uses FPWriteExt on AFP 3.0 and later.
+    private func writeAll(_ data: Data, forkRefNum: UInt16, offset: Int64) async throws {
+        _ = try await client.writeExt(forkRefNum: forkRefNum, offset: offset, data: data)
     }
 
     /// Renames or moves an item within the volume.
@@ -1518,6 +1527,13 @@ public actor AFPFuseFileSystem {
     /// an entry that is sent.
     private func makeEntryOut(for item: AFPFuseItem) -> FuseEntryOut {
         cache.addKernelLookup(item.fuseNodeID)
+        // A long folder listing can push its own first entries out of the cache before they are
+        // sent. The kernel uses their node IDs without LOOKUP. If the name now belongs to another
+        // item, this one is gone from the server.
+        if cache.get(fuseNodeID: item.fuseNodeID) == nil,
+           cache.get(parentAFPDirID: item.parentDirectoryID, name: item.name) == nil {
+            cache.upsert(item)
+        }
         return makeEntry(for: item)
     }
 
@@ -1562,9 +1578,11 @@ public actor AFPFuseFileSystem {
         )
     }
 
+    /// Seconds since 1970 as `fuse_attr` carries them: a signed `time64_t` in an unsigned field.
+    /// Classic Mac dates start in 1904, AFP dates in 1931.
     private func unixTimestamp(_ date: Date?) -> UInt64 {
-        guard let date else { return 0 }
-        return UInt64(max(0, Int64(date.timeIntervalSince1970)))
+        guard let date, let seconds = Int64(exactly: date.timeIntervalSince1970.rounded(.down)) else { return 0 }
+        return UInt64(bitPattern: seconds)
     }
 
     /// Classic Mac AFP names allow `/` (path separator is `:`), whereas POSIX uses `/`.
@@ -1595,6 +1613,8 @@ public actor AFPFuseFileSystem {
         }
         if let afpErr = error as? AFPError {
             switch afpErr {
+            case .nameNotSupported:
+                return FuseOutHeader.encodeError(unique: unique, errno: .eilseq)
             case .readOnlyMode:
                 return FuseOutHeader.encodeError(unique: unique, errno: .erofs)
             case .afpError(let code, _):

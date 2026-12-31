@@ -645,6 +645,9 @@ public final class RemoteGIFRecordingSession: @unchecked Sendable {
     private var encoder: AnimatedGIFEncoder?
     private var previousFrameTimestamp: TimeInterval?
     private var queuedFrame: (rgba: Data, width: Int, height: Int, timestamp: TimeInterval)?
+    /// The newest frame that came too soon after ``queuedFrame``. If the picture then stays still, this is how it
+    /// looks, so it is recorded with the next frame or at the end.
+    private var throttledFrame: (rgba: Data, width: Int, height: Int, timestamp: TimeInterval)?
     private var isCancelled = false
     private var isFinished = false
     private var reachedLimit = false
@@ -663,8 +666,8 @@ public final class RemoteGIFRecordingSession: @unchecked Sendable {
     /// Submits an RGBA8888 framebuffer snapshot for asynchronous GIF encoding.
     ///
     /// Returns immediately without blocking the caller. Frames arriving faster than
-    /// `limits.minFrameInterval` are throttled cleanly; when the previous frame's delay
-    /// is computed, it reflects the real elapsed time between frames.
+    /// `limits.minFrameInterval` replace each other, and the last one is recorded once the interval has passed.
+    /// Each frame's delay reflects the real elapsed time between frames.
     public func submitFrame(
         rgba: Data,
         width: Int,
@@ -707,11 +710,13 @@ public final class RemoteGIFRecordingSession: @unchecked Sendable {
         queue.async { [self] in
             self.isCancelled = true
             self.queuedFrame = nil
+            self.throttledFrame = nil
             self.encoder = nil
         }
         #else
         isCancelled = true
         queuedFrame = nil
+        throttledFrame = nil
         encoder = nil
         #endif
     }
@@ -738,8 +743,25 @@ public final class RemoteGIFRecordingSession: @unchecked Sendable {
 
         // Enforce frame rate throttle.
         if let prevTS = previousFrameTimestamp, timestamp - prevTS < limits.minFrameInterval {
+            throttledFrame = (rgba: rgba, width: width, height: height, timestamp: timestamp)
             return nil
         }
+        if let prevTS = previousFrameTimestamp, let throttled = throttledFrame {
+            throttledFrame = nil
+            // Shown from the end of the interval, unless this frame comes too soon after that.
+            let shownAt = prevTS + limits.minFrameInterval
+            if timestamp - shownAt >= limits.minFrameInterval {
+                _ = recordFrame(rgba: throttled.rgba, width: width, height: height, timestamp: shownAt)
+                guard !reachedLimit, let current = encoder else { return nil }
+                enc = current
+            }
+        }
+        return recordFrame(rgba: rgba, width: width, height: height, timestamp: timestamp)
+    }
+
+    /// Writes the queued frame with the time until `timestamp`, and queues the new one.
+    private func recordFrame(rgba: Data, width: Int, height: Int, timestamp: TimeInterval) -> RemoteGIFRecordingStats? {
+        guard var enc = encoder else { return nil }
 
         // Flush the previously queued frame using the actual elapsed delta to this new frame.
         if let prev = queuedFrame {
@@ -773,6 +795,13 @@ public final class RemoteGIFRecordingSession: @unchecked Sendable {
     private func finalizeOnQueue(endTimestamp: TimeInterval) -> Data? {
         guard !isCancelled, !isFinished else { return nil }
         isFinished = true
+        if let prevTS = previousFrameTimestamp, let throttled = throttledFrame, !reachedLimit {
+            throttledFrame = nil
+            _ = recordFrame(
+                rgba: throttled.rgba, width: throttled.width, height: throttled.height,
+                timestamp: prevTS + limits.minFrameInterval
+            )
+        }
         guard var enc = encoder else { return nil }
 
         if let last = queuedFrame {

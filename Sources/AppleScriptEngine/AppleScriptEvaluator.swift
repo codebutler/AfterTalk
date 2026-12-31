@@ -109,6 +109,8 @@ private final class ExecutionContext {
     /// Script Variables and Properties"). Keys are lowercased names.
     private struct HandlerScope {
         var variables: [String: AppleScriptValue]
+        /// Names declared `local`, which are variables even before they have a value.
+        var locals: Set<String> = []
         /// Names declared `global`, which bypass `variables`.
         var globals: Set<String>
     }
@@ -121,6 +123,8 @@ private final class ExecutionContext {
     private var handlers: [String: Handler] = [:]
     /// Names declared `global` at the top level so far. Handlers that follow the declaration see them.
     private var scriptGlobals: Set<String> = []
+    /// Names declared `local` outside of handlers.
+    private var scriptLocals: Set<String> = []
     private var targetStack: [ActiveTarget] = []
     private var lastResult: AppleScriptValue = .null
     private(set) var logs: [String] = []
@@ -128,6 +132,7 @@ private final class ExecutionContext {
     private var loadedDictionaries: [AETEDictionary] = []
     private var callDepth: Int = 0
     private var eventCounter: Int = 0
+    private var lastPause = ContinuousClock.now
 
     init(transport: (any AppleScriptSessionTransport)?, defaultTarget: AppleScriptTargetSpec?) {
         self.transport = transport
@@ -232,7 +237,7 @@ private final class ExecutionContext {
                 if let handlerBody {
                     let asErr = (error as? AppleScriptError) ?? .runtimeError(message: error.localizedDescription)
                     if let msgVar {
-                        setVariable(msgVar, value: .string(asErr.localizedDescription))
+                        setVariable(msgVar, value: .string(asErr.message))
                     }
                     if let numVar {
                         setVariable(numVar, value: .integer(Int64(asErr.errorNumber)))
@@ -248,11 +253,15 @@ private final class ExecutionContext {
             // Top-level declarations were collected before execution; variables there are global anyway.
             if !localScopes.isEmpty {
                 localScopes[localScopes.count - 1].globals.formUnion(names.map { $0.lowercased() })
+                localScopes[localScopes.count - 1].locals.subtract(names.map { $0.lowercased() })
             }
 
         case .localDeclaration(let names, _):
             if !localScopes.isEmpty {
                 localScopes[localScopes.count - 1].globals.subtract(names.map { $0.lowercased() })
+                localScopes[localScopes.count - 1].locals.formUnion(names.map { $0.lowercased() })
+            } else {
+                scriptLocals.formUnion(names.map { $0.lowercased() })
             }
 
         case .returnStatement(let expr, _):
@@ -381,8 +390,10 @@ private final class ExecutionContext {
             }
             let containerDesc: PPCToolbox.AEDesc
             if case .objectRef(let refNode, let loc) = objExpr {
-                let spec = try await buildObjectSpecifier(refNode, resolver: parent.resolver, baseContainer: parent.container, at: loc)
-                containerDesc = .objectSpecifier(spec)
+                containerDesc = try await buildContainerDesc(
+                    try await evaluatingContainer(of: refNode),
+                    resolver: parent.resolver, baseContainer: parent.container, at: loc
+                )
             } else {
                 let evaluated = try await evalExpression(objExpr)
                 containerDesc = evaluated.toAEDesc(termResolver: parent.resolver)
@@ -415,7 +426,7 @@ private final class ExecutionContext {
             switch kind {
             case .forever:
                 while true {
-                    try checkNotCancelled()
+                    try await checkLoopCancelled()
                     try await executeStatements(body)
                 }
 
@@ -430,14 +441,14 @@ private final class ExecutionContext {
                 }
                 if count > 0 {
                     for _ in 0..<count {
-                        try checkNotCancelled()
+                        try await checkLoopCancelled()
                         try await executeStatements(body)
                     }
                 }
 
             case .whileCondition(let condExpr):
                 while true {
-                    try checkNotCancelled()
+                    try await checkLoopCancelled()
                     let cond = try await evalExpression(condExpr)
                     guard try cond.requireBoolean(at: loc) else { break }
                     try await executeStatements(body)
@@ -445,7 +456,7 @@ private final class ExecutionContext {
 
             case .untilCondition(let condExpr):
                 while true {
-                    try checkNotCancelled()
+                    try await checkLoopCancelled()
                     let cond = try await evalExpression(condExpr)
                     if try cond.requireBoolean(at: loc) { break }
                     try await executeStatements(body)
@@ -476,7 +487,7 @@ private final class ExecutionContext {
                 }
                 var i = start
                 while (step > 0 && i <= stop) || (step < 0 && i >= stop) {
-                    try checkNotCancelled()
+                    try await checkLoopCancelled()
                     setVariable(variable, value: .integer(i))
                     try await executeStatements(body)
                     // Past the Int64 range there is no further value that could still be in bounds.
@@ -493,7 +504,7 @@ private final class ExecutionContext {
                 default: items = [seqVal]
                 }
                 for item in items {
-                    try checkNotCancelled()
+                    try await checkLoopCancelled()
                     setVariable(variable, value: item)
                     try await executeStatements(body)
                 }
@@ -532,6 +543,13 @@ private final class ExecutionContext {
     ) async throws {
         switch lvalue {
         case .variable(let name):
+            // Inside `tell`, a word from the application's dictionary is the application's property, unless the
+            // script uses it as a variable. Reading it works the same way (``evalIdentifier``).
+            if let target = targetStack.last, !isVariable(name),
+               target.resolver.resolvePropertyCode(named: name.lowercased()) != nil {
+                try await assign(value: value, to: .objectReference(.property(name: name.lowercased(), of: .root)), at: loc)
+                return
+            }
             setVariable(name, value: value)
 
         case .listElement(let listVar, let indexExpr):
@@ -586,7 +604,10 @@ private final class ExecutionContext {
                     location: loc
                 )
             }
-            let objSpec = try await buildObjectSpecifier(refNode, resolver: target.resolver, baseContainer: target.container, at: loc)
+            let objSpec = try await buildObjectSpecifier(
+                try await evaluatingContainer(of: refNode),
+                resolver: target.resolver, baseContainer: target.container, at: loc
+            )
             let setEvent = PPCToolbox.AppleEvent(
                 eventClass: AEConstants.classCore,
                 eventID: AEConstants.eventSetData,
@@ -611,6 +632,7 @@ private final class ExecutionContext {
         case .boolean(let b): return .boolean(b)
         case .null: return .null
         case .missingValue: return .missingValue
+        case .evaluated(let value): return value
 
         case .list(let items):
             var out: [AppleScriptValue] = []
@@ -668,15 +690,12 @@ private final class ExecutionContext {
         case .objectRef(let refNode, let loc):
             return try await evalObjectRef(refNode, resolveRemoteObjects: resolveRemoteObjects, at: loc)
 
-        case .getExpr(let inner, let loc):
+        case .getExpr(let inner, _):
             let val = try await evalExpression(inner, resolveRemoteObjects: false)
             if case .objectSpecifier(let spec) = val, let target = targetStack.last {
                 return try await sendGetData(spec, to: target)
             }
-            if case .objectRef = inner {
-                return try await evalExpression(inner, resolveRemoteObjects: true)
-            }
-            _ = loc
+            // Anything else was found locally. It must not be evaluated again: `f()` in `get item 1 of f()` runs once.
             return val
 
         case .countExpr(let elementClass, let targetExpr, let loc):
@@ -874,8 +893,16 @@ private final class ExecutionContext {
         case .isNotIn:
             return .boolean(!evalContains(haystack: rhs, needle: lhs))
         case .startsWith:
+            if case .list(let items) = lhs {
+                let start = Self.elements(of: rhs)
+                return .boolean(Self.sublist(start, isAt: 0, of: items.elements))
+            }
             return .boolean(lhs.stringValue.lowercased().hasPrefix(rhs.stringValue.lowercased()))
         case .endsWith:
+            if case .list(let items) = lhs {
+                let end = Self.elements(of: rhs)
+                return .boolean(Self.sublist(end, isAt: items.count - end.count, of: items.elements))
+            }
             return .boolean(lhs.stringValue.lowercased().hasSuffix(rhs.stringValue.lowercased()))
 
         case .logicalAnd, .logicalOr:
@@ -907,6 +934,8 @@ private final class ExecutionContext {
         return .real(doubleOp(a, b))
     }
 
+    /// Applies `&` (*AppleScript Language Guide*, Ch. 6, "Concatenation"): the result is text only if the left
+    /// operand is text; two records make a record; anything else makes a list.
     private func concatenate(_ lhs: AppleScriptValue, _ rhs: AppleScriptValue) -> AppleScriptValue {
         switch (lhs, rhs) {
         case (.list(let a), .list(let b)):
@@ -923,9 +952,23 @@ private final class ExecutionContext {
                 merged.append(pair)
             }
             return .record(AppleScriptRecord(merged))
-        default:
+        case (.string, _), (.null, _), (.missingValue, .string):
             return .string(lhs.stringValue + rhs.stringValue)
+        default:
+            return .list(AppleScriptList([lhs] + Self.elements(of: rhs)))
         }
+    }
+
+    /// The items of a list, or a value as the only item of one.
+    private static func elements(of value: AppleScriptValue) -> [AppleScriptValue] {
+        if case .list(let items) = value { return items.elements }
+        return [value]
+    }
+
+    /// Whether `part` is found in `items` from position `start` on.
+    private static func sublist(_ part: [AppleScriptValue], isAt start: Int, of items: [AppleScriptValue]) -> Bool {
+        guard start >= 0, part.count <= items.count - start else { return false }
+        return part.indices.allSatisfy { AppleScriptValue.appleScriptEquals(items[start + $0], part[$0]) }
     }
 
     private func evalContains(haystack: AppleScriptValue, needle: AppleScriptValue) -> Bool {
@@ -933,7 +976,14 @@ private final class ExecutionContext {
         case .string(let s):
             return s.lowercased().contains(needle.stringValue.lowercased())
         case .list(let items):
-            return items.contains { AppleScriptValue.appleScriptEquals($0, needle) }
+            // A list contains another one if its items appear in it in a row (*AppleScript Language Guide*,
+            // Ch. 6, "Contains, Is Contained By").
+            let part = Self.elements(of: needle)
+            guard part.count <= items.count else { return false }
+            return (0...(items.count - part.count)).contains { Self.sublist(part, isAt: $0, of: items.elements) }
+        case .record(let fields):
+            guard case .record(let part) = needle else { return false }
+            return AppleScriptValue.recordContains(fields, part)
         default:
             return false
         }
@@ -972,6 +1022,7 @@ private final class ExecutionContext {
             frame[paramName.lowercased()] = idx < evaluatedArgs.count ? evaluatedArgs[idx] : .null
         }
 
+        try await checkLoopCancelled()
         callDepth += 1
         // A parameter hides a script-wide variable of the same name.
         localScopes.append(HandlerScope(variables: frame, globals: handler.globals.subtracting(frame.keys)))
@@ -1003,6 +1054,7 @@ private final class ExecutionContext {
         resolveRemoteObjects: Bool,
         at loc: AppleScriptSourceLocation
     ) async throws -> AppleScriptValue {
+        let node = try await evaluatingContainer(of: node)
         // 1. Check if this objectRef targets a local AppleScript value (list, string, record)
         if let localVal = try await tryEvalLocalObjectRef(node, at: loc) {
             return localVal
@@ -1021,6 +1073,39 @@ private final class ExecutionContext {
             return try await sendGetData(spec, to: target)
         }
         return .objectSpecifier(spec)
+    }
+
+    /// Runs the expression that a reference starts from, such as `f()` in `item 1 of f()`, and returns the
+    /// reference with the result in its place.
+    ///
+    /// The result decides whether the reference is resolved here or by the application, and either way the
+    /// expression must run only once. Names stay as they are, because a name can be a property of the application.
+    private func evaluatingContainer(of node: ObjectRefNode) async throws -> ObjectRefNode {
+        switch node {
+        case .root:
+            return node
+        case .containerExpr(let expr):
+            switch expr {
+            case .handlerCall, .command, .getExpr, .countExpr, .existsExpr, .unary, .binary, .coerce:
+                return .containerExpr(.evaluated(try await evalExpression(expr)))
+            default:
+                return node
+            }
+        case .property(let name, let inner):
+            return .property(name: name, of: try await evaluatingContainer(of: inner))
+        case .elementIndex(let cls, let index, let inner):
+            return .elementIndex(className: cls, index: index, of: try await evaluatingContainer(of: inner))
+        case .elementOrdinal(let cls, let ordinal, let inner):
+            return .elementOrdinal(className: cls, ordinal: ordinal, of: try await evaluatingContainer(of: inner))
+        case .elementName(let cls, let name, let inner):
+            return .elementName(className: cls, name: name, of: try await evaluatingContainer(of: inner))
+        case .elementID(let cls, let id, let inner):
+            return .elementID(className: cls, id: id, of: try await evaluatingContainer(of: inner))
+        case .elementRange(let cls, let from, let to, let inner):
+            return .elementRange(className: cls, from: from, to: to, of: try await evaluatingContainer(of: inner))
+        case .filtered(let base, let predicate):
+            return .filtered(base: try await evaluatingContainer(of: base), predicate: predicate)
+        }
     }
 
     /// Evaluate local list/string/record accesses (`item 1 of myList`, `first item of myList`,
@@ -1076,7 +1161,7 @@ private final class ExecutionContext {
                     return .string(words[z])
                 }
                 if c == "paragraph" || c == "paragraphs" || c == "line" || c == "lines" {
-                    let paras = s.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).map(String.init)
+                    let paras = Self.paragraphs(of: s).map(String.init)
                     let z = try resolveAppleScriptIndex(rawIdx, count: paras.count, at: loc)
                     return .string(paras[z])
                 }
@@ -1096,7 +1181,7 @@ private final class ExecutionContext {
                 if c == "word" || c == "words" {
                     elements = s.split(whereSeparator: \.isWhitespace).map { .string(String($0)) }
                 } else if c == "paragraph" || c == "paragraphs" || c == "line" || c == "lines" {
-                    elements = s.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).map { .string(String($0)) }
+                    elements = Self.paragraphs(of: s).map { .string(String($0)) }
                 } else {
                     elements = s.map { .string(String($0)) }
                 }
@@ -1146,6 +1231,10 @@ private final class ExecutionContext {
         case .containerExpr(let expr):
             if case .identifier(let name, _) = expr {
                 guard let val = lookupVariable(name) else { return nil }
+                if case .objectSpecifier = val { return nil }
+                return val
+            }
+            if case .evaluated(let val) = expr {
                 if case .objectSpecifier = val { return nil }
                 return val
             }
@@ -1356,6 +1445,10 @@ private final class ExecutionContext {
             let val = try await evalExpression(expr, resolveRemoteObjects: false)
             return val.toAEDesc(termResolver: resolver)
         }
+        // An item of a list of this script: the application gets the item, not a reference into the list.
+        if let item = try await tryEvalLocalObjectRef(node, at: loc) {
+            return item.toAEDesc(termResolver: resolver)
+        }
         let spec = try await buildObjectSpecifier(node, resolver: resolver, baseContainer: baseContainer, at: loc)
         return .objectSpecifier(spec)
     }
@@ -1407,8 +1500,9 @@ private final class ExecutionContext {
             let val = try await evalExpression(expr)
             return val.toAEDesc(termResolver: resolver)
         case .objectRef(let refNode, _):
-            let spec = try await buildObjectSpecifier(refNode, resolver: resolver, baseContainer: exmnRoot, at: loc)
-            return .objectSpecifier(spec)
+            return try await buildContainerDesc(
+                try await evaluatingContainer(of: refNode), resolver: resolver, baseContainer: exmnRoot, at: loc
+            )
         default:
             let val = try await evalExpression(expr)
             return val.toAEDesc(termResolver: resolver)
@@ -1433,6 +1527,15 @@ private final class ExecutionContext {
                 guard let target = targetStack.last else {
                     throw AppleScriptError.runtimeError(message: "count requires an active `tell` block.", location: loc)
                 }
+                // A filter or range selects some of the elements. The event has no place for that, only for a
+                // container and a class, so get the elements and count them here.
+                if spec.keyForm == AEConstants.formTest || spec.keyForm == AEConstants.formRange {
+                    switch try await sendGetData(spec, to: target) {
+                    case .list(let found): return .integer(Int64(found.count))
+                    case .null, .missingValue: return .integer(0)
+                    default: return .integer(1)
+                    }
+                }
                 // `count of every disk` -> send `core`/`cnte` with `'----' = container`, `'kocl' = desiredClass`
                 var params: [AERecordField] = [
                     AERecordField(keyword: AEConstants.keyDirectObject, value: spec.container),
@@ -1440,6 +1543,13 @@ private final class ExecutionContext {
                 ]
                 if spec.keyForm == AEConstants.formPropertyID {
                     params = [AERecordField(keyword: AEConstants.keyDirectObject, value: .objectSpecifier(spec))]
+                } else if spec.keyForm != AEConstants.formAbsolutePosition
+                            || spec.keyData != .raw(type: AEConstants.typeAbsoluteOrdinal, data: AEConstants.ordinalAll.data) {
+                    // One object, such as `count of folder "Docs"`: count the items inside it.
+                    params = [
+                        AERecordField(keyword: AEConstants.keyDirectObject, value: .objectSpecifier(spec)),
+                        AERecordField(keyword: AEConstants.keyAEObjectClass, value: .type(AEConstants.classItem)),
+                    ]
                 }
                 let ev = PPCToolbox.AppleEvent(eventClass: AEConstants.classCore, eventID: AEConstants.eventCountElements, parameters: params)
                 return try await dispatchAppleEvent(ev, to: target, expectReply: true)
@@ -1448,7 +1558,24 @@ private final class ExecutionContext {
             }
         }
 
-        // 2. `count <class> of <container>` -> `core`/`cnte`
+        // 2. `count items of myList`, `count words of f()`: a value of this script
+        var targetExpr = targetExpr
+        if case .objectRef(let node, let refLoc) = targetExpr {
+            targetExpr = .objectRef(try await evaluatingContainer(of: node), location: refLoc)
+        } else if case .containerExpr(let evaluated) = try await evaluatingContainer(of: .containerExpr(targetExpr)) {
+            targetExpr = evaluated
+        }
+        let localTarget: AppleScriptValue? = if case .objectRef(let node, _) = targetExpr {
+            try await tryEvalLocalObjectRef(node, at: loc)
+        } else {
+            try await tryEvalLocalContainer(.containerExpr(targetExpr), at: loc)
+        }
+        if let elementClass, let localTarget,
+           let found = Self.countElements(elementClass.lowercased(), of: localTarget) {
+            return .integer(Int64(found))
+        }
+
+        // 3. `count <class> of <container>` -> `core`/`cnte`
         guard let target = targetStack.last else {
             throw AppleScriptError.runtimeError(message: "count <class> requires an active `tell` block.", location: loc)
         }
@@ -1459,8 +1586,9 @@ private final class ExecutionContext {
         if case .objectRef(.root, _) = targetExpr {
             containerDesc = target.container
         } else if case .objectRef(let refNode, _) = targetExpr {
-            let spec = try await buildObjectSpecifier(refNode, resolver: target.resolver, baseContainer: target.container, at: loc)
-            containerDesc = .objectSpecifier(spec)
+            containerDesc = try await buildContainerDesc(
+                refNode, resolver: target.resolver, baseContainer: target.container, at: loc
+            )
         } else {
             let v = try await evalExpression(targetExpr, resolveRemoteObjects: false)
             containerDesc = v.toAEDesc(termResolver: target.resolver)
@@ -1474,6 +1602,31 @@ private final class ExecutionContext {
             ]
         )
         return try await dispatchAppleEvent(ev, to: target, expectReply: true)
+    }
+
+    /// The lines of `text`, which end with a return, a linefeed, or both (Swift reads the pair as one character).
+    private static func paragraphs(of text: String) -> [Substring] {
+        text.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
+    }
+
+    /// How many elements of a class a local value has, or `nil` if values of its kind have no such elements.
+    private static func countElements(_ elementClass: String, of value: AppleScriptValue) -> Int? {
+        switch (value, elementClass) {
+        case (.list(let items), "item"), (.list(let items), "items"):
+            return items.count
+        case (.record(let fields), "item"), (.record(let fields), "items"):
+            return fields.count
+        case (.string(let text), "item"), (.string(let text), "items"),
+             (.string(let text), "character"), (.string(let text), "characters"):
+            return text.count
+        case (.string(let text), "word"), (.string(let text), "words"):
+            return text.split(whereSeparator: \.isWhitespace).count
+        case (.string(let text), "paragraph"), (.string(let text), "paragraphs"),
+             (.string(let text), "line"), (.string(let text), "lines"):
+            return paragraphs(of: text).count
+        default:
+            return nil
+        }
     }
 
     private func evalExists(
@@ -1584,7 +1737,15 @@ private final class ExecutionContext {
             detail: paramsSummary
         )
 
-        let reply = try await transport.sendAppleEvent(event, to: target.spec, expectReply: expectReply)
+        let reply: PPCToolbox.AppleEvent?
+        do {
+            reply = try await transport.sendAppleEvent(event, to: target.spec, expectReply: expectReply)
+        } catch PPCError.timedOut {
+            // errAETimeout, so that a script can tell it from other errors (*Inside Macintosh: IAC*, Ch. 4).
+            throw AppleScriptError.appleEventError(
+                code: -1712, message: "AppleEvent timed out.", target: target.spec.displayLabel
+            )
+        }
         guard let reply else {
             recordEvent(
                 kind: .appleEventReply,
@@ -1648,6 +1809,14 @@ private final class ExecutionContext {
         return globalVars[key]
     }
 
+    /// Whether the script itself uses `name`: it has a value or was declared.
+    private func isVariable(_ name: String) -> Bool {
+        let key = name.lowercased()
+        if lookupVariable(name) != nil || scriptGlobals.contains(key) { return true }
+        guard let scope = localScopes.last else { return scriptLocals.contains(key) }
+        return scope.globals.contains(key) || scope.locals.contains(key)
+    }
+
     private func setVariable(_ name: String, value: AppleScriptValue) {
         let key = name.lowercased()
         if let scope = localScopes.last, !scope.globals.contains(key) {
@@ -1707,6 +1876,25 @@ private final class ExecutionContext {
 
     private func twoDigit(_ n: Int) -> String {
         n < 10 ? "0\(n)" : "\(n)"
+    }
+
+    /// Called for every pass of a loop and every handler call: ends a stopped script, and lets other tasks run
+    /// now and then.
+    ///
+    /// In the browser there is a single thread. A loop that never waits would freeze the page, and the click on
+    /// Stop would never arrive. There the script sleeps, because the host runs all ready tasks before it goes
+    /// back to the page, and a task that only yields is ready again at once.
+    private func checkLoopCancelled() async throws {
+        try checkNotCancelled()
+        let now = ContinuousClock.now
+        guard now - lastPause >= .milliseconds(20) else { return }
+        #if os(WASI)
+        try await Task.sleep(for: .milliseconds(1))
+        #else
+        await Task.yield()
+        #endif
+        lastPause = .now
+        try checkNotCancelled()
     }
 
     private func checkNotCancelled() throws {

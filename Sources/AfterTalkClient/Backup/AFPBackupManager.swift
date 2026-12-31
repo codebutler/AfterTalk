@@ -135,7 +135,9 @@ public actor AFPBackupManager {
             }
         }
 
+        var job = job
         if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
+            job.sourceChangedAt = jobs[idx].source == job.source ? jobs[idx].sourceChangedAt : Date()
             jobs[idx] = job
         } else {
             jobs.append(job)
@@ -269,38 +271,46 @@ public actor AFPBackupManager {
             guard runningTasks[job.id] == nil else { continue }
             guard let cadence = job.interval.intervalSeconds else { continue }
 
-            let snaps = snapshotCache[job.id] ?? []
-            let lastSuccess = snaps.first(where: { $0.status.countsAsSuccess })?.completedAt
+            let lastSuccess = job.lastSuccess(in: snapshotCache[job.id] ?? [])
             let isDue: Bool
             if let lastSuccess {
                 isDue = now.timeIntervalSince(lastSuccess) >= cadence
             } else {
-                // Never backed up yet -> due immediately when scheduler runs.
+                // This source was never backed up -> due immediately when scheduler runs.
                 isDue = true
             }
 
             if let retry = retries[job.id], now < retry.notBefore { continue }
 
             if isDue {
+                // A run can take longer than the wait after it, so that wait begins when the run ends.
+                let clock = ContinuousClock()
+                let began = clock.now
+                var ended: Date { now.addingTimeInterval(began.duration(to: clock.now) / .seconds(1)) }
                 do {
                     let manifest = try await runBackupNow(jobID: job.id)
                     if manifest.status.countsAsSuccess {
                         retries.removeValue(forKey: job.id)
+                    } else if manifest.status == .cancelled {
+                        waitForNextTurn(jobID: job.id, cadence: cadence, now: ended)
                     } else {
-                        delayRetry(jobID: job.id, cadence: cadence, now: now)
+                        delayRetry(jobID: job.id, cadence: cadence, now: ended)
                     }
                 } catch is CancellationError {
-                    // Cancelled by the user, who does not want it back a minute later. When the scheduler itself
-                    // stops, the job stays due.
-                    if !Task.isCancelled {
-                        retries[job.id] = (failures: 0, notBefore: now.addingTimeInterval(cadence))
-                    }
+                    waitForNextTurn(jobID: job.id, cadence: cadence, now: ended)
                 } catch {
-                    delayRetry(jobID: job.id, cadence: cadence, now: now)
+                    delayRetry(jobID: job.id, cadence: cadence, now: ended)
                     logger.warning("Scheduled backup failed for '\(job.name)': \(error.localizedDescription)")
                 }
             }
         }
+    }
+
+    /// After a run that the user cancelled, who does not want it back a minute later. When the scheduler itself
+    /// stops, the job stays due.
+    private func waitForNextTurn(jobID: String, cadence: Double, now: Date) {
+        guard !Task.isCancelled else { return }
+        retries[jobID] = (failures: 0, notBefore: now.addingTimeInterval(cadence))
     }
 
     /// Waits longer after each failed run, up to an hour, so a Mac that is switched off is not
@@ -449,6 +459,10 @@ public actor AFPBackupManager {
         guard let running = runningTasks.removeValue(forKey: jobID) else { return }
         running.task.cancel()
         activeProgress.removeValue(forKey: jobID)
+        // Also for a run that the user started by hand while the job was due: the next poll would start it again.
+        if let cadence = jobs.first(where: { $0.id == jobID })?.interval.intervalSeconds {
+            waitForNextTurn(jobID: jobID, cadence: cadence, now: Date())
+        }
         notifyObserver()
     }
 

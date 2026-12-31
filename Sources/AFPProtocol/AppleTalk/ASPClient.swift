@@ -64,6 +64,10 @@ public actor ASPClient {
     private let timing: ASPSessionTiming
     private var lossHandler: (@Sendable (ASPSessionLoss) -> Void)?
     private var sessionGeneration: UInt64 = 0
+    /// Whether the session is over. Command and Write retry without end while it lives (Inside AppleTalk, 2nd Ed.,
+    /// Ch. 11): a server may need a minute to spin up a disc. The session maintenance timer ends them when the
+    /// server is gone.
+    private var sessionEnded = false
 
     public init(
         dispatcher: AppleTalkPacketDispatcher, serverSLS: AppleTalkAddress, sourceSocket: UInt8,
@@ -122,6 +126,7 @@ public actor ASPClient {
         sessionID = parsed.sessionID
         serverSSS = openedSSS
         sequenceCounter.reset()
+        sessionEnded = false
 
         // Tell dispatcher our session ID and the SSS so background handlers
         // accept session requests only from the server that owns the session.
@@ -216,7 +221,15 @@ public actor ASPClient {
         lossHandler = handler
     }
 
+    /// Ends the commands that wait for a reply, at their next retry, and refuses new ones.
+    func markSessionEnded() {
+        sessionEnded = true
+    }
+
+    private func isSessionOpen() -> Bool { !sessionEnded }
+
     func reportLoss(_ loss: ASPSessionLoss) {
+        sessionEnded = true
         tickleTask?.cancel()
         tickleTask = nil
         let handler = lossHandler
@@ -226,6 +239,7 @@ public actor ASPClient {
 
     /// Stop tickling without telling the server (the session is gone).
     func abandon() {
+        sessionEnded = true
         sessionGeneration &+= 1
         tickleTask?.cancel()
         tickleTask = nil
@@ -279,6 +293,7 @@ public actor ASPClient {
         // Serialize commands - ASP processes one at a time
         await acquireCommandSlot()
         defer { releaseCommandSlot() }
+        guard !sessionEnded else { throw AFPError.notConnected }
 
         let seq = sequenceCounter.next()
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
@@ -290,7 +305,10 @@ public actor ASPClient {
         // FPChangePassword carry passwords or values derived from them.
         logger.trace("  AFP command block: \(commandBlock.count) bytes")
 
-        let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: commandBlock, exactlyOnce: true)
+        let response = try await atpClient.sendRequest(
+            destination: serverSSS, userBytes: userBytes, payload: commandBlock, exactlyOnce: true,
+            retryPolicy: .unlimited, isStillWanted: { [weak self] in await self?.isSessionOpen() ?? false }
+        )
         logger.debug("command response: resultCode=0x\(response.userBytes.hex(8)), payload=\(response.payload.count) bytes")
         return ASPCommandResponse(resultCode: response.userBytes, payload: response.payload)
     }
@@ -306,6 +324,7 @@ public actor ASPClient {
         // Serialize commands - ASP processes one at a time
         await acquireCommandSlot()
         defer { releaseCommandSlot() }
+        guard !sessionEnded else { throw AFPError.notConnected }
 
         let seq = sequenceCounter.next()
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
@@ -317,7 +336,10 @@ public actor ASPClient {
         logger.debug("sendCommandWithInlineData: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq)")
         logger.debug("  payload: \(inlinePayload.count) bytes")
 
-        let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: inlinePayload, exactlyOnce: true)
+        let response = try await atpClient.sendRequest(
+            destination: serverSSS, userBytes: userBytes, payload: inlinePayload, exactlyOnce: true,
+            retryPolicy: .unlimited, isStillWanted: { [weak self] in await self?.isSessionOpen() ?? false }
+        )
         logger.debug("inline command response: resultCode=0x\(response.userBytes.hex(8)), payload=\(response.payload.count) bytes")
         return ASPCommandResponse(resultCode: response.userBytes, payload: response.payload)
     }
@@ -332,7 +354,7 @@ public actor ASPClient {
     func sendCommandWithWriteData(
         _ commandBlock: Data,
         writeData: Data,
-        retryPolicy: ATPRetryPolicy = .default
+        retryPolicy: ATPRetryPolicy = .unlimited
     ) async throws -> ASPWriteResponse {
         guard let serverSSS else {
             throw AFPError.protocolError("ASP session not open")
@@ -341,6 +363,7 @@ public actor ASPClient {
         // Serialize commands - ASP processes one at a time
         await acquireCommandSlot()
         defer { releaseCommandSlot() }
+        guard !sessionEnded else { throw AFPError.notConnected }
 
         let sequence = sequenceCounter.next()
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
@@ -375,7 +398,7 @@ public actor ASPClient {
     func sendWriteNoCBSize(
         _ commandBlock: Data,
         writeData: Data,
-        retryPolicy: ATPRetryPolicy = .default
+        retryPolicy: ATPRetryPolicy = .unlimited
     ) async throws -> ASPWriteResponse {
         try await sendWrite(commandBlock, writeData: writeData, retryPolicy: retryPolicy)
     }
@@ -386,7 +409,7 @@ public actor ASPClient {
     func sendWrite(
         _ commandBlock: Data,
         writeData: Data,
-        retryPolicy: ATPRetryPolicy = .default
+        retryPolicy: ATPRetryPolicy = .unlimited
     ) async throws -> ASPWriteResponse {
         guard let serverSSS else {
             throw AFPError.protocolError("ASP session not open")
@@ -395,6 +418,7 @@ public actor ASPClient {
         // Serialize commands - ASP processes one at a time
         await acquireCommandSlot()
         defer { releaseCommandSlot() }
+        guard !sessionEnded else { throw AFPError.notConnected }
 
         let sequence = sequenceCounter.next()
         // Use ASPPacketBuilder for user bytes and raw command block payload (no 2-byte CBSize prefix)
@@ -593,7 +617,8 @@ private extension ASPClient {
                             case .resendRequested, .timedOut:
                                 // The dispatcher stopped or dropped the transaction: no reply can
                                 // come, and `waitForTransaction` would return at once forever.
-                                guard await self.dispatcher.isTransactionPending(transactionID) else {
+                                guard await self.dispatcher.isTransactionPending(transactionID),
+                                      await self.isSessionOpen() else {
                                     throw AFPError.notConnected
                                 }
                                 // The caller gave up. Cancellation also ended the WriteContinue
@@ -617,7 +642,7 @@ private extension ASPClient {
                     }
 
                     wanted = await self.dispatcher.missingBitmap(for: transactionID) ?? wanted
-                    self.logger.warning("ASPWrite ATP timeout after \(timeout.fixed(1))s (attempt \(attempt + 1)/\(retryPolicy.totalAttempts)), TID=0x\(transactionID.hex(4))")
+                    self.logger.warning("ASPWrite ATP timeout after \(timeout.fixed(1))s (attempt \(attempt + 1)), TID=0x\(transactionID.hex(4))")
                     await self.dispatcher.deliveryFailed(to: serverSSS)
                 }
 

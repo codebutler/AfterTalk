@@ -499,7 +499,7 @@ Verified directly from authentic Classic Mac OS **ANA 4.0.3 Client** (`Network A
 #### Opcode `0x0033` Audio Data Datagram (`<= 0x0200` = 512 Bytes Raw Payload)
 - **No sub-header or sequence prefix:** Immediately after the 4-byte NetCommander header (`[0x00, 0x33, lenHi, lenLo]`), bytes `+4..` contain raw audio samples/frames directly:
   - **`compressionID == 0` (`'NONE'`):** Uncompressed 8-bit unsigned mono PCM (`0x80` = silence); 512 B ≈ 23.2 ms @ 22,050 Hz.
-  - **`compressionID == 3` (`'MAC3'`):** MACE 3:1 mono frames (`2` bytes per 6 samples; `numFrames = payloadLength / 2`); 512 B = 256 frames = 1,536 samples ≈ 69.7 ms @ 22,050 Hz.
+  - **`compressionID == 3` (`'MAC3'`):** MACE 3:1 mono frames (`2` bytes per 6 samples; `numFrames = payloadLength / 2`; the first 3-bit code of each byte is in its lowest bits, the opposite of MACE 6:1); 512 B = 256 frames = 1,536 samples ≈ 69.7 ms @ 22,050 Hz.
   - **`compressionID == 4` (`'MAC6'`):** MACE 6:1 mono frames (`1` byte per 6 samples; `numFrames = payloadLength`); 512 B = 512 frames = 3,072 samples ≈ 139.3 ms @ 22,050 Hz.
 
 ---

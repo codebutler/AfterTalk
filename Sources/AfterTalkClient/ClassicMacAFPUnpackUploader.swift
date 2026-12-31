@@ -276,6 +276,32 @@ public enum ClassicMacAFPUnpackUploader {
         }
 
         try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: remoteName)
+        do {
+            try await fillFile(
+                file, remoteName: remoteName, client: client, volumeID: volumeID, directoryID: directoryID,
+                clearHasBeenInitedOnAPPL: clearHasBeenInitedOnAPPL, totalBytes: totalBytes, doneBytes: &doneBytes,
+                onProgress: onProgress)
+        } catch {
+            // Half a file is worse than none. A cancelled task can't send requests, so another one does.
+            await Task {
+                try? await client.delete(volumeID: volumeID, directoryID: directoryID, path: remoteName)
+            }.value
+            throw error
+        }
+    }
+
+    /// Writes both forks, then the Finder info, dates and lock bits of a file that was just created.
+    private static func fillFile(
+        _ file: ClassicMacFile,
+        remoteName: String,
+        client: AFPClient,
+        volumeID: UInt16,
+        directoryID: UInt32,
+        clearHasBeenInitedOnAPPL: Bool,
+        totalBytes: Int64,
+        doneBytes: inout Int64,
+        onProgress: (@Sendable (String, Int64, Int64) -> Void)?
+    ) async throws {
         let chunkSize = max(1, await client.maximumWriteSize)
 
         // Write data fork first, then resource fork, respecting AFP server maximum write quantum.
@@ -310,7 +336,7 @@ public enum ClassicMacAFPUnpackUploader {
                 try await client.flushFork(forkRef)
                 try? await client.closeFork(forkRef)
             } catch {
-                try? await client.closeFork(forkRef)
+                await Task { try? await client.closeFork(forkRef) }.value
                 throw error
             }
         }

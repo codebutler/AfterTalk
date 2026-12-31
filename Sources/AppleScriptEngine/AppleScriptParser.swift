@@ -367,7 +367,7 @@ public struct AppleScriptParser: Sendable {
             // A bare variable first: as a longer expression, `i of myList` is the property `i`.
             let forms: [(inout Self) throws -> AppleScriptExpr] = [
                 { try $0.parseSimpleIndex() },
-                { try $0.parseAdditive() },
+                { try $0.parseAsCoercion(stopAtTo: false, stopAtPrepositions: false) },
             ]
             for parsesIndex in forms {
                 advance() // item
@@ -777,13 +777,32 @@ public struct AppleScriptParser: Sendable {
     }
 
     private mutating func parseComparison(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
-        var left = try parseConcatenation(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        var left = try parseAsCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
 
         while let op = matchComparisonOperator() {
             try countOperator()
             let loc = current.location
-            let right = try parseConcatenation(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            let right = try parseAsCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
             left = .binary(op: op, left: left, right: right, location: loc)
+        }
+        return left
+    }
+
+    /// Parse `<expression> as <type>`.
+    ///
+    /// `as` binds less tightly than arithmetic and `&`, and more tightly than comparisons (*AppleScript
+    /// Language Guide*, Ch. 6, "Operator Precedence"): `7 / 2 as integer` rounds the quotient. An operator
+    /// after the type name applies to the converted value.
+    private mutating func parseAsCoercion(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
+        var left = try parseConcatenation(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        while !stopAtPrepositions {
+            let loc = current.location
+            guard matchWord("as") else { break }
+            guard case .word(let typeWord) = current.kind else { break }
+            advance()
+            try countOperator()
+            left = .coerce(expr: left, typeName: typeWord.lowercased(), location: loc)
+            left = try parseConcatenation(startingWith: left, stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
         }
         return left
     }
@@ -850,8 +869,11 @@ public struct AppleScriptParser: Sendable {
         return nil
     }
 
-    private mutating func parseConcatenation(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
-        var left = try parseAdditive(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+    /// - Parameter first: An operand that was parsed already; the operators after it are parsed.
+    private mutating func parseConcatenation(
+        startingWith first: AppleScriptExpr? = nil, stopAtTo: Bool, stopAtPrepositions: Bool
+    ) throws -> AppleScriptExpr {
+        var left = try parseAdditive(startingWith: first, stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
         while current.kind == .ampersand {
             try countOperator()
             let loc = current.location
@@ -862,8 +884,10 @@ public struct AppleScriptParser: Sendable {
         return left
     }
 
-    private mutating func parseAdditive(stopAtTo: Bool = false, stopAtPrepositions: Bool = false) throws -> AppleScriptExpr {
-        var left = try parseMultiplicative(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+    private mutating func parseAdditive(
+        startingWith first: AppleScriptExpr? = nil, stopAtTo: Bool = false, stopAtPrepositions: Bool = false
+    ) throws -> AppleScriptExpr {
+        var left = try parseMultiplicative(startingWith: first, stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
         while true {
             let loc = current.location
             if current.kind == .plus || current.kind == .minus { try countOperator() }
@@ -882,8 +906,10 @@ public struct AppleScriptParser: Sendable {
         return left
     }
 
-    private mutating func parseMultiplicative(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
-        var left = try parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+    private mutating func parseMultiplicative(
+        startingWith first: AppleScriptExpr? = nil, stopAtTo: Bool, stopAtPrepositions: Bool
+    ) throws -> AppleScriptExpr {
+        var left = try parsePower(startingWith: first, stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
         while true {
             let loc = current.location
             if current.kind == .star {
@@ -911,8 +937,10 @@ public struct AppleScriptParser: Sendable {
         return left
     }
 
-    private mutating func parsePower(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
-        let base = try parseUnary(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+    private mutating func parsePower(
+        startingWith first: AppleScriptExpr? = nil, stopAtTo: Bool, stopAtPrepositions: Bool
+    ) throws -> AppleScriptExpr {
+        let base = try first ?? parseUnary(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
         if current.kind == .caret {
             let loc = current.location
             advance()
@@ -940,14 +968,7 @@ public struct AppleScriptParser: Sendable {
             }
             return .unary(op: .logicalNot, operand: operand, location: loc)
         }
-        var expr = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
-        if !stopAtPrepositions, matchWord("as") {
-            if case .word(let typeWord) = current.kind {
-                advance()
-                expr = .coerce(expr: expr, typeName: typeWord.lowercased(), location: loc)
-            }
-        }
-        return expr
+        return try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
     }
 
     private mutating func parseCoercion(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
@@ -1277,14 +1298,14 @@ public struct AppleScriptParser: Sendable {
             advance()
             return inner
         }
-        let left = try parseAdditive()
+        let left = try parseAsCoercion(stopAtTo: false, stopAtPrepositions: false)
         guard let op = matchComparisonOperator() else {
             throw AppleScriptError.parseError(
                 message: "Expected comparison operator inside 'whose' clause",
                 location: current.location
             )
         }
-        let right = try parseAdditive()
+        let right = try parseAsCoercion(stopAtTo: false, stopAtPrepositions: false)
         if op == .notEqual {
             return .logicalNot(.comparison(left: left, op: .equal, right: right))
         }

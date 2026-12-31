@@ -137,6 +137,7 @@ struct ANACopyAndQuitTests {
             packetIndex: 0,
             maxPacketIndex: 0,
             item: item,
+            macName: item.name,
             directoryDepth: 2
         )
         let wire = ANACopyWireCodec.encodeMetadataPacket(meta, extended: false, includeChecksum: true)
@@ -377,6 +378,24 @@ struct ANACopyAndQuitTests {
         let copied = await agent.snapshotLog().copiedTransfers.flatMap(\.items)
         #expect(Set(copied.map(\.name)) == ["File 1", "File 2", "File 3", "File 4"])
         #expect(copied.allSatisfy { $0.dataFork.count == 9_000 && Set($0.dataFork).count == 1 })
+    }
+
+    @Test("Files with long names in one folder all arrive under names that a Mac can store")
+    func longNames() async throws {
+        let agent = ANAMockClientAgent(
+            configuration: ANAMockClientAgent.Configuration(computerName: "Mac", password: "xyzzy", authProfile: .classicANA4)
+        )
+        let port = try await agent.startUDP(bindHost: "127.0.0.1", port: 0)
+        defer { Task { await agent.stop() } }
+        let session = try await ANAClient.connectUDP(host: "127.0.0.1", port: port, name: "Mac", password: "xyzzy")
+        defer { Task { await session.disconnect() } }
+        let folder = ANACopyItem(directoryName: "Reports", children: (1...3).map {
+            ANACopyItem(name: "Quarterly report for the board of directors \($0).txt", dataFork: Data([UInt8($0)]))
+        })
+        _ = try await session.copyItem(folder, to: .desktop)
+        let files = try #require(await agent.snapshotLog().copiedTransfers.first?.items.first?.children)
+        #expect(Set(files.map(\.name)).count == 3)
+        #expect(files.allSatisfy { $0.name.count == 31 && $0.name.hasSuffix(".txt") })
     }
 
     @Test func conflictPolicyCancelAskAndReplace() async throws {

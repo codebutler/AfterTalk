@@ -99,6 +99,15 @@ public enum BinHex4 {
     /// - Throws: ``ClassicMacArchiveError/invalidFormat(_:)``, ``ClassicMacArchiveError/truncatedData(_:)``,
     ///   or ``ClassicMacArchiveError/checksumMismatch(context:expected:actual:)``.
     public static func decode(_ data: Data, maxDecodedBytes: Int = defaultMaxDecodedBytes) throws -> ClassicMacFile {
+        var expandedBytes = 0
+        return try decode(data, maxDecodedBytes: maxDecodedBytes, expandedBytes: &expandedBytes)
+    }
+
+    /// ``decode(_:maxDecodedBytes:)`` that also reports how much data the run-length encoding expanded to.
+    ///
+    /// - Parameter expandedBytes: Set even when decoding fails afterwards, for example on a wrong checksum,
+    ///   so that a caller can count the work a damaged file caused. An upper bound if the expansion itself fails.
+    static func decode(_ data: Data, maxDecodedBytes: Int, expandedBytes: inout Int) throws -> ClassicMacFile {
         // 1. Locate preamble marker and advance to end of preamble line (RFC 1741 Section 3).
         let marker = Array("(This file must be converted with BinHex".utf8)
         guard let markerStart = findSubsequence(marker, in: data) else {
@@ -158,7 +167,10 @@ public enum BinHex4 {
         }
 
         // 3. Expand Layer-2 0x90 run-length encoding within the configured memory budget.
+        // Each 3-byte `B 0x90 N` sequence yields at most 255 bytes, so 128 per input byte is never too low.
+        expandedBytes = min(maxDecodedBytes, rawStream.count.multipliedReportingOverflow(by: 128).overflow ? Int.max : rawStream.count * 128)
         let unpacked = try decodeRLE90(rawStream, maxDecodedBytes: maxDecodedBytes)
+        expandedBytes = unpacked.count
 
         // 4. Parse Layer-1 header and verify header CRC-16-CCITT.
         guard unpacked.count >= 2 else {

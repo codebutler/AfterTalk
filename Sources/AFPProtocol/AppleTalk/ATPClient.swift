@@ -52,6 +52,9 @@ actor ATPClient {
     /// attempt times out the transaction ends, unless `onLateResponse` is
     /// given: then a response still completing within `lateResponseWindow`
     /// goes to it (after TRel for XO).
+    ///
+    /// With ``ATPRetryPolicy/unlimited``, `isStillWanted` is asked after each timeout, and `false` ends the request
+    /// with `AFPError.notConnected`; so does cancelling the task, with `CancellationError`.
     func sendRequest(
         destination: AppleTalkAddress,
         userBytes: UInt32,
@@ -59,6 +62,7 @@ actor ATPClient {
         exactlyOnce: Bool = true,
         bitmap: UInt8 = ATPPacketBuilder.bitmapAll,
         retryPolicy: ATPRetryPolicy = .default,
+        isStillWanted: @Sendable () async -> Bool = { true },
         lateResponseWindow: Duration = .zero,
         onLateResponse: (@Sendable (ATPResponse) async -> Void)? = nil
     ) async throws -> ATPResponse {
@@ -121,7 +125,16 @@ actor ATPClient {
             }
 
             wanted = await dispatcher.missingBitmap(for: transactionID) ?? wanted
-            logger.warning("ATP timeout after \(timeout.fixed(1))s (attempt \(attempt + 1)/\(retryPolicy.totalAttempts)), TID=0x\(transactionID.hex(4)) still wants bitmap 0x\(wanted.hex(2)) of 0x\(bitmap.hex(2))")
+            if retryPolicy.isUnlimited {
+                // A stopped dispatcher drops the transaction, and waiting for it returns at once.
+                let pending = await dispatcher.isTransactionPending(transactionID)
+                let wantedStill = await isStillWanted()
+                guard pending, wantedStill, !Task.isCancelled else {
+                    await dispatcher.endTransaction(transactionID)
+                    throw pending && wantedStill ? CancellationError() : AFPError.notConnected
+                }
+            }
+            logger.warning("ATP timeout after \(timeout.fixed(1))s (attempt \(attempt + 1)), TID=0x\(transactionID.hex(4)) still wants bitmap 0x\(wanted.hex(2)) of 0x\(bitmap.hex(2))")
             // The responder may have a new hardware address (a restarted
             // Mac on the same node): verify the mapping before retrying.
             await dispatcher.deliveryFailed(to: destination)

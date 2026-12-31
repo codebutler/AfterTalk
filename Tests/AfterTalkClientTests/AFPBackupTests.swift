@@ -901,3 +901,193 @@ private actor DroppingTransport: AFPTransport {
         try await inner.sendAFPWrite(commandData, writeData: writeData)
     }
 }
+
+extension AFPBackupTests {
+    private func job(
+        port: UInt16, destination: URL, interval: AFPBackupScheduleInterval = .hourly
+    ) -> AFPBackupJobConfig {
+        AFPBackupJobConfig(
+            id: "job", name: "Job",
+            transport: AFPBackupTransportConfig(transportType: "tcp", host: "127.0.0.1", port: port),
+            isGuest: true, volumeName: "Macintosh HD", destinationPath: destination.path, interval: interval, enabled: true
+        )
+    }
+
+    @Test("A real ._ file and the resource fork of its namesake get different places", arguments: [false, true])
+    func appleDoubleNamesDontCollide(sidecarFirst: Bool) {
+        let names = sidecarFirst ? ["._Letter", "Letter"] : ["Letter", "._Letter"]
+        for folder in [[], ["Docs"]] as [[String]] {
+            var plan = AFPBackupEngine.LocalPathPlan(directories: folder.isEmpty ? [] : [folder])
+            let paths = names.map { plan.addFile($0, in: folder) }
+            // Where each file goes, and where its resource fork goes on a disk without extended attributes.
+            let places = paths.flatMap { path in
+                [path, MetadataWriter.appleDoubleURL(for: URL(fileURLWithPath: "/" + path)).path.dropFirst().description]
+            }
+            #expect(Set(places).count == 4)
+            #expect(paths[0] == (folder + [names[0]]).joined(separator: "/"))
+        }
+    }
+
+    @Test("File sizes that a server makes up can't overflow the totals")
+    func hugeSizes() {
+        #expect(Int64.max.saturatingAdd(1) == .max)
+        #expect(Int64.min.saturatingAdd(-1) == .min)
+        #expect(Int64(-5).saturatingAdd(3) == -2)
+        let record = AFPBackupFileRecord(
+            relativePath: "A", remotePath: "A", dataForkLength: .max, resourceForkLength: .max,
+            modificationTimestamp: nil, creationTimestamp: nil, finderInfoHex: nil, fileType: nil, fileCreator: nil,
+            action: .copied, bytesTransferred: 0
+        )
+        #expect(record.totalForkBytes == .max)
+    }
+
+    #if os(Linux)
+    /// The files are sparse: /dev/shm allows sizes that no real disk has.
+    @Test("A backup of files with impossible sizes fails and does not crash")
+    func hugeFiles() async throws {
+        let root = URL(fileURLWithPath: "/dev/shm/aft-huge-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["A", "B"] {
+            let file = root.appendingPathComponent(name)
+            _ = FileManager.default.createFile(atPath: file.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: file)
+            // A kernel or container may refuse sizes like this; then there is nothing to test.
+            guard (try? handle.truncate(atOffset: 5_000_000_000_000_000_000)) != nil else { return }
+            try handle.close()
+        }
+        let destination = try makeTempDir("huge-dst")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let volume = LocalFilesystemVolume(name: "Macintosh HD", volumeID: 1, rootPath: root, readOnly: true)
+        let server = try await AFPServerCore(
+            config: AFPServerConfig(
+                serverName: "Huge", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
+                advertisedTCPAddresses: ["127.0.0.1"], enableBonjour: false, supportedVersions: ["AFP3.1"],
+                supportedUAMs: ["No User Authent"], allowGuest: true
+            ),
+            volumes: [volume]
+        )
+        let task = Task<Void, Never> { _ = try? await server.start() }
+        await server.waitUntilListening()
+        let boundPort = await server.boundTCPPort
+        let port = try #require(boundPort)
+        let session = try await openGuestSession(port: port)
+        let manifest = try await AFPBackupEngine.runBackup(
+            session: session, config: job(port: port, destination: destination), dryRun: true
+        )
+        #expect(manifest.totalLogicalBytes == .max)
+        #expect(manifest.bytesTransferred == .max)
+        await session.disconnect()
+        await server.stop()
+        task.cancel()
+    }
+    #endif
+
+    @Test("A run that is cancelled while it copies waits for its next turn", arguments: [false, true])
+    func cancelledWhileCopying(startedByHand: Bool) async throws {
+        let root = try makeTempDir("src"), destination = try makeTempDir("dst")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        try Data(repeating: 1, count: 4_000_000).write(to: root.appendingPathComponent("Big"))
+        let (server, task, port) = try await startLoopbackAFPServer(volumeRoot: root)
+        let opened = AttemptCounter()
+        let manager = AFPBackupManager(sessionOpener: { _, _ in
+            await opened.increment()
+            let session = AFPSession(
+                config: AFPSessionConfig(transport: .tcp(host: "127.0.0.1", port: port), readOnly: true),
+                transport: SlowTransport(port: port)
+            )
+            try await session.connect()
+            try await session.loginGuest()
+            return session
+        })
+        _ = try await manager.upsertJob(job(port: port, destination: destination))
+        let start = Date()
+        let run = Task {
+            if startedByHand {
+                _ = try? await manager.runBackupNow(jobID: "job")
+            } else {
+                await manager.runDueJobsIfNeeded(now: start)
+            }
+        }
+        while await (manager.snapshot().jobs.first?.activeProgress?.bytesTransferred ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await manager.cancelBackup(jobID: "job")
+        await run.value
+        await manager.runDueJobsIfNeeded(now: start + 61)
+        #expect(await opened.count == 1)
+        await server.stop()
+        task.cancel()
+    }
+
+    @Test("A snapshot that does not say what it holds counts until the target changes")
+    func snapshotWithoutSource() {
+        var config = job(port: 548, destination: FileManager.default.temporaryDirectory)
+        let snapshot = AFPBackupSnapshotManifest(
+            id: "a", jobID: "job", jobName: "", serverName: "", volumeName: "", remoteSubpath: "/",
+            contentSubdirectory: "", snapshotPath: "", previousSnapshotID: nil, startedAt: Date(), completedAt: Date(),
+            durationSeconds: 0, status: .completed, filesCopied: 0, filesSkipped: 0, directoriesCreated: 0,
+            bytesTransferred: 0, totalLogicalBytes: 0, errors: [], entries: [])
+        #expect(config.lastSuccess(in: [snapshot]) != nil)
+        config.sourceChangedAt = Date()
+        #expect(config.lastSuccess(in: [snapshot]) == nil)
+    }
+
+    @Test("A backup that is changed to another server is due at once")
+    func changedSourceIsDue() async throws {
+        let root = try makeTempDir("src"), destination = try makeTempDir("dst")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        try Data("a".utf8).write(to: root.appendingPathComponent("A"))
+        let (server, task, port) = try await startLoopbackAFPServer(volumeRoot: root)
+        let opened = AttemptCounter()
+        let session: @Sendable () async throws -> AFPSession = { try await openGuestSession(port: port) }
+        let manager = AFPBackupManager(sessionOpener: { _, _ in
+            await opened.increment()
+            return try await session()
+        })
+        var config = job(port: port, destination: destination, interval: .weekly)
+        _ = try await manager.upsertJob(config)
+        await manager.runDueJobsIfNeeded()
+        #expect(await manager.snapshot().jobs.first?.health == .healthy)
+
+        // Any other change leaves it alone.
+        config.name = "Renamed"
+        _ = try await manager.upsertJob(config)
+        await manager.runDueJobsIfNeeded()
+        #expect(await opened.count == 1)
+
+        config.transport.host = "192.0.2.7"
+        _ = try await manager.upsertJob(config)
+        #expect(await manager.snapshot().jobs.first?.health == .neverBackedUp)
+        await manager.runDueJobsIfNeeded()
+        #expect(await opened.count == 2)
+        #expect(await manager.snapshot().jobs.first?.health == .healthy)
+        await server.stop()
+        task.cancel()
+    }
+}
+
+/// A TCP transport on which each FPRead takes a while.
+private actor SlowTransport: AFPTransport {
+    private let inner: DSITransport
+
+    init(port: UInt16) { inner = DSITransport(host: "127.0.0.1", port: port) }
+
+    func connect() async throws { try await inner.connect() }
+    func disconnect() async { await inner.disconnect() }
+    func getServerStatus() async throws -> Data { try await inner.getServerStatus() }
+    func openSession() async throws { try await inner.openSession() }
+    func sendAFPCommand(_ commandData: Data) async throws -> Data {
+        if commandData.first == 27 { try await Task.sleep(for: .milliseconds(50)) }
+        return try await inner.sendAFPCommand(commandData)
+    }
+    func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
+        try await inner.sendAFPWrite(commandData, writeData: writeData)
+    }
+}

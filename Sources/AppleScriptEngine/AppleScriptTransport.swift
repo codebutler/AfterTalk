@@ -279,22 +279,40 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
         // Route Mac OS 9 eppc:// URLs over TCP port 3031 (native SwiftNIO or injected WASI virtual TCP).
         if rawMachine.lowercased().hasPrefix("eppc://") {
             let client = try await getOrOpenEPPCSession(for: key, eppcURLString: rawMachine)
-            return try await client.sendAppleEvent(
+            do {
+                return try await client.sendAppleEvent(
+                    event,
+                    expectReply: expectReply,
+                    throwOnReplyError: false,
+                    replyTimeout: defaultTarget.replyTimeout
+                )
+            } catch {
+                // Errors in a reply are not thrown here, so this session has failed: a timeout closes it, and the
+                // application may have quit. Forget it, so that the script's next event opens a new one.
+                if eppcSessions[key] === client { eppcSessions[key] = nil }
+                await client.close()
+                throw error
+            }
+        }
+
+        // Route Classic AppleTalk ADSP targets via PPCClient.
+        let session = try await getOrOpenADSPSession(for: key, machine: rawMachine)
+        do {
+            return try await session.sendAppleEvent(
                 event,
                 expectReply: expectReply,
                 throwOnReplyError: false,
                 replyTimeout: defaultTarget.replyTimeout
             )
+        } catch {
+            // As above.
+            if let failed = adspSessions[key], failed.session === session {
+                adspSessions[key] = nil
+                await session.end()
+                await failed.io.close()
+            }
+            throw error
         }
-
-        // Route Classic AppleTalk ADSP targets via PPCClient.
-        let session = try await getOrOpenADSPSession(for: key, machine: rawMachine)
-        return try await session.sendAppleEvent(
-            event,
-            expectReply: expectReply,
-            throwOnReplyError: false,
-            replyTimeout: defaultTarget.replyTimeout
-        )
     }
 
     public func closeAll() async {

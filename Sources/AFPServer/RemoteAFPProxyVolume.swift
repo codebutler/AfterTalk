@@ -536,6 +536,9 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// p. 13-14: IDs 1 to 16 are reserved), so these stay clear of theirs. Classic Mac OS keeps
     /// directory IDs in a signed long, so they stay positive.
     private var nextOwnDirID: UInt32 = 0x3000_0000
+    /// The real names of listed items that AFP 2.x clients get under a `#ID` name
+    /// (``AFPLongNameMangler``), by the item's ID and with its folder's ID.
+    private var realNames: [UInt32: (directoryID: UInt32, name: String)] = [:]
     /// When the server last answered, to notice a connection that was dropped while idle.
     private var lastUpstreamReply: ContinuousClock.Instant?
 
@@ -837,7 +840,35 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         } else {
             info.nodeID = localFileID(for: info.nodeID)
         }
+        if AFPLongNameMangler.mangledName(for: info.name, nodeID: info.nodeID, encoding: macEncoding) != info.name {
+            let parent = info.parentDirectoryID >= 2 ? info.parentDirectoryID : directoryID
+            realNames[info.nodeID] = (parent, info.name)
+        }
         return info
+    }
+
+    /// The server's name for `name`, which may be the `#ID` form that an AFP 2.x client got for a
+    /// name it can't show. Any other name is returned unchanged, also one that only looks like such a form:
+    /// a file that has exactly this name comes first, as in ``LocalFilesystemVolume``.
+    private func realName(of name: String, in directoryID: UInt32) async throws -> String {
+        guard let nodeID = AFPLongNameMangler.mangledCNID(from: name, encoding: macEncoding) else { return name }
+        if realNames[nodeID] == nil {
+            // The client can know the name from before a restart. Listing the folder finds it again.
+            _ = try await enumerate(directoryID: directoryID, path: "")
+        }
+        guard let known = realNames[nodeID], known.directoryID == directoryID,
+              macEncoding.equal(
+                AFPLongNameMangler.mangledName(for: known.name, nodeID: nodeID, encoding: macEncoding), name
+              ) else { return name }
+        do {
+            let found = try await withUpstream { client, volID in
+                let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
+                return try await client.getFileDirParams(volumeID: volID, directoryID: upDir, path: name)
+            }
+            // The server may resolve `#ID` names itself, and then reports the real name.
+            if macEncoding.equal(found.name, name) { return name }
+        } catch let error as AFPVolumeError where error.resultCode == AFPResultCode.objectNotFound.rawValue {}
+        return known.name
     }
 
     // MARK: - AFPServerVolume Protocol Implementation
@@ -872,6 +903,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// on AFP 3.x, or `FPEnumerate` on AFP 2.x), preserving UTF-8 names, 32-byte FinderInfo,
     /// both fork lengths, timestamps, attributes, and node IDs.
     public func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
+        let path = try await realName(of: path, in: directoryID)
         let rawItems = try await withUpstream { client, volID in
             let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
             return try await client.enumerate(volumeID: volID, directoryID: upDir, path: path)
@@ -883,6 +915,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// Retrieve file or directory parameters from the upstream server (`FPGetFileDirParms`, `0x22`;
     /// *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-83–13-88).
     public func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
+        let path = try await realName(of: path, in: directoryID)
         let item = try await withUpstream { client, volID in
             let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
             return try await client.getFileDirParams(volumeID: volID, directoryID: upDir, path: path)
@@ -926,6 +959,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-71–13-72).
     public func delete(directoryID: UInt32, path: String) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
+        let path = try await realName(of: path, in: directoryID)
         try await withUpstream(.mustNotRepeat) { client, volID in
             let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
             try await client.delete(volumeID: volID, directoryID: upDir, path: path)
@@ -943,6 +977,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-130–13-131).
     public func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
+        let oldPath = try await realName(of: oldPath, in: directoryID)
         try await withUpstream(.mustNotRepeat) { client, volID in
             let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
             try await client.rename(volumeID: volID, directoryID: upDir, oldPath: oldPath, newName: newName)
@@ -962,6 +997,10 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-114–13-116).
     public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
+        let clientPath = path
+        let path = try await realName(of: clientPath, in: directoryID)
+        // Dragging an item to another folder sends its `#ID` name as the new name too.
+        let newName = path != clientPath && newName.map({ macEncoding.equal($0, clientPath) }) == true ? nil : newName
         try await withUpstream(.mustNotRepeat) { client, volID in
             let srcDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
             let dstDir = try await self.resolveUpstreamDirID(destinationID, client: client, upstreamVolID: volID)
@@ -995,6 +1034,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// pp. 13-132–13-139).
     public func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
+        let path = try await realName(of: path, in: directoryID)
 
         let finderInfo: FinderInfo? = (params.bitmap & SettableFileDirParams.finderInfoBit != 0 && params.finderInfo.count == 32)
             ? FinderInfo(data: params.finderInfo, isDirectory: false)
@@ -1056,6 +1096,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         if isReadOnly && wantsWrite {
             throw AFPVolumeError.volLocked
         }
+        let path = try await realName(of: path, in: directoryID)
         // Normalize access mode: strip write/deny-write bits on read-only volumes, and default to .read if 0.
         let effectiveRaw: UInt16
         if isReadOnly {
@@ -1274,6 +1315,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
                 return AFPVolumeError.volLocked
             case .authenticationFailed(let msg):
                 return AFPVolumeError(.userNotAuth, msg)
+            case .nameNotSupported:
+                return AFPVolumeError(.paramErr, afpErr.localizedDescription)
             default:
                 return AFPVolumeError(.miscErr, afpErr.localizedDescription)
             }
@@ -1292,7 +1335,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             switch afpErr {
             case .notConnected, .connectionFailed:
                 return true
-            case .afpError, .authenticationFailed, .unsupportedVersion,
+            case .afpError, .authenticationFailed, .unsupportedVersion, .nameNotSupported,
                  .unsupportedUAM, .protocolError, .readOnlyMode, .cleartextPasswordRequired:
                 return false
             }

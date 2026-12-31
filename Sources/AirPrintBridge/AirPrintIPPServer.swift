@@ -415,7 +415,7 @@ public actor AirPrintIPPServer {
         if method == .GET || method == .HEAD {
             // Serve a minimal valid PNG icon for `printer-icons` URIs (PWG 5100.14 §5.2).
             if cleanPath.lowercased().hasSuffix("/icon.png") {
-                let png = method == .HEAD ? Data() : Self.minimalPrinterIconPNG
+                let png = method == .HEAD ? Data() : Self.printerIconPNG
                 return HTTPResponsePayload(status: .ok, contentType: "image/png", body: png)
             }
             let html = buildAdminHTML(path: cleanPath, host: hostForURL)
@@ -553,13 +553,19 @@ public actor AirPrintIPPServer {
         }
 
         // Resolve target bridged printer from URL path `/printers/<slug>`, `printer-uri`, or default.
-        guard let printer = resolveTargetPrinter(path: path, request: request) else {
+        guard var printer = resolveTargetPrinter(path: path, request: request) else {
             return IPPMessage.response(
                 version: replyVersion,
                 status: .clientErrorNotFound,
                 requestID: request.requestID,
                 statusMessage: "Target printer not found for path '\(path)'"
             )
+        }
+
+        // A job stays on the printer it was created on, whatever address the client uses for it (RFC 8011 §4.3.1).
+        if allowsJobURI, let jobID = resolveJobID(from: request), let job = jobs[jobID],
+           let jobPrinter = configuration.printers.first(where: { $0.enabled && $0.id == job.printerSlug }) {
+            printer = jobPrinter
         }
 
         let printerURI = "ipp://\(hostForURI)/\(printer.resourcePath)"
@@ -1023,7 +1029,7 @@ public actor AirPrintIPPServer {
         printerURI: String,
         remoteAddress: String
     ) async -> IPPMessage {
-        guard let jobID = resolveJobID(from: request), var job = jobs[jobID] else {
+        guard let jobID = resolveJobID(from: request), var job = jobs[jobID], job.printerSlug == printer.id else {
             return IPPMessage.response(
                 version: replyVersion,
                 status: .clientErrorNotFound,
@@ -1115,7 +1121,7 @@ public actor AirPrintIPPServer {
         printerURI: String,
         remoteAddress: String
     ) async -> IPPMessage {
-        guard let jobID = resolveJobID(from: request), var job = jobs[jobID] else {
+        guard let jobID = resolveJobID(from: request), var job = jobs[jobID], job.printerSlug == printer.id else {
             return IPPMessage.response(
                 version: replyVersion,
                 status: .clientErrorNotFound,
@@ -1625,18 +1631,22 @@ public actor AirPrintIPPServer {
         )
     }
 
-    /// Minimal valid 1x1 gray PNG served at `/printers/<slug>/icon.png` for PWG 5100.14 `printer-icons`.
-    private static let minimalPrinterIconPNG = Data([
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-        0x08, 0x00, 0x00, 0x00, 0x00, 0x3A, 0x7E, 0x9B,
-        0x55, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
-        0x54, 0x78, 0x9C, 0x63, 0xB8, 0x00, 0x00, 0x00,
-        0x82, 0x00, 0x81, 0x7D, 0x5F, 0x3C, 0x13, 0x00,
-        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
-        0x42, 0x60, 0x82,
-    ])
+    /// A small drawing of a printer, served at `/printers/<slug>/icon.png` for PWG 5100.14 `printer-icons`.
+    private static let printerIconPNG: Data = {
+        var icon = RasterPage(width: 128, height: 128, dpiX: 72, dpiY: 72)
+        func fill(_ xs: Range<Int>, _ ys: Range<Int>, _ gray: UInt8) {
+            for y in ys {
+                for x in xs { icon.setPixel(x: x, y: y, color: RasterColor(r: gray, g: gray, b: gray)) }
+            }
+        }
+        fill(34..<94, 14..<52, 0) // paper
+        fill(36..<92, 16..<52, 255)
+        fill(12..<116, 50..<104, 0) // case
+        fill(14..<114, 52..<102, 204)
+        fill(28..<100, 84..<90, 0) // slot
+        fill(100..<108, 60..<66, 102) // lamp
+        return RasterPageEncoder.encodePNG(icon)
+    }()
 
     private func isSupportedMime(_ mime: String) -> Bool {
         let base = mime.split(separator: ";").first.map(String.init) ?? mime
