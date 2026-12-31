@@ -907,7 +907,7 @@ struct MacCommand: AsyncParsableCommand {
                     let namePart = part.name.isEmpty ? "" : " \"\(part.name.sanitizedForDisplay())\""
                     let text = stack.resolvedText(for: part, on: activeCard, background: activeBg)
                     let textPreview = text.isEmpty ? "" : " -> \"\(text.replacingOccurrences(of: "\n", with: "\\n").prefix(60))\""
-                    print("  [\(scope) \(kind) #\(part.id)]\(namePart) \(part.style.label) (\(part.rect.left),\(part.rect.top),\(part.rect.right),\(part.rect.bottom))\(textPreview)")
+                    printLine("  [\(scope) \(kind) #\(part.id)]\(namePart) \(part.style.label) (\(part.rect.left),\(part.rect.top),\(part.rect.right),\(part.rect.bottom))\(textPreview)")
                 }
 
                 if let exportPng, !exportPng.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -926,7 +926,7 @@ struct MacCommand: AsyncParsableCommand {
 
             if scripts {
                 print("")
-                print(stack.exportAllScriptsText(stackName: url.lastPathComponent))
+                printText(stack.exportAllScriptsText(stackName: url.lastPathComponent))
             }
 
             if let exportScripts, !exportScripts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1025,6 +1025,10 @@ enum MacCommandHelpers {
 
     static func writeClassicMacFile(_ file: ClassicMacFile, to url: URL) throws {
         try file.dataFork.write(to: url, options: .atomic)
+        #if !os(macOS)
+        // On macOS the resource fork went with the file that was replaced. Here it is in a file of its own.
+        try MetadataPreserver.removeSidecar(at: url.path)
+        #endif
         if !file.resourceFork.isEmpty {
             try MetadataWriter.writeResourceFork(file.resourceFork, to: url)
         }
@@ -1095,7 +1099,7 @@ enum MacCommandHelpers {
     }
 
     static func formatFourCC(_ code: Utilities.FourCharCode) -> String {
-        code.value == 0 ? "----" : code.stringValue
+        code.value == 0 ? "----" : code.stringValue.sanitizedForDisplay()
     }
 
     static func printClassicMacFileSummary(_ file: ClassicMacFile) {
@@ -1175,7 +1179,7 @@ enum MacCommandHelpers {
             allResources: allResources,
             pairedDataFork: pairedDataFork
         ) {
-            print(MacResourceDecoder.formatText(for: decoded))
+            printText(MacResourceDecoder.formatText(for: decoded))
             return
         }
         print(MacResourceDecoder.formatHexDump(data, limit: data.count))

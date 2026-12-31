@@ -128,6 +128,14 @@ public enum MetadataPreserver {
         return rsrc
     }
 
+    /// Delete the sidecar of a file that has been replaced, so that the new file does not get the old one's
+    /// resource fork and Finder information. A `._` file that is not AppleDouble is not ours and stays.
+    public static func removeSidecar(at path: String) throws {
+        let sidecar = appleDoubleURL(for: path)
+        guard let data = try? Data(contentsOf: sidecar), AppleDouble.parse(data) != nil else { return }
+        try FileManager.default.removeItem(at: sidecar)
+    }
+
     /// Store a resource fork in the file's sidecar. Without `finderInfo`, the sidecar keeps what it has.
     public static func writeResourceFork(_ resourceFork: Data, at path: String, finderInfo: FinderInfo?) throws {
         try updateSidecar(at: path) { existing in

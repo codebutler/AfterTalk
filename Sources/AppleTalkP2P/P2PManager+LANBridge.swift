@@ -45,6 +45,10 @@ extension P2PManager {
         if oldUserRouter === router {
             if router != nil {
                 await attachBridgedSessions()
+            } else {
+                // The user's router failed to start. `prepareForUserRouterStart()` has stopped the
+                // automatic bridge for it.
+                await reconcileAutoLANBridge()
             }
             return
         }

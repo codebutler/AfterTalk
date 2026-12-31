@@ -58,9 +58,11 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
     /// Enable rootless ICMP echo proxy in `UserspaceNATEngine` for PPP clients.
     public var pppEnableICMPProxy: Bool
     /// Ports on this computer that PPP clients may reach through the gateway address besides
-    /// ``NATHostServices/standard``, over TCP and UDP. Needed when AfterTalk serves something,
-    /// such as Retro Proxy, on a port other than its default.
+    /// ``NATHostServices/standard``, over TCP and UDP.
     public var pppAdditionalHostPorts: [UInt16]
+    /// The same for ports on which AfterTalk itself serves something over TCP, such as Retro Proxy
+    /// on a port other than its default.
+    public var pppServiceTCPPorts: [UInt16]
 
     // MARK: Limits
 
@@ -93,6 +95,7 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         pppMRU: UInt16 = Defaults.pppMRU,
         pppEnableICMPProxy: Bool = Defaults.pppEnableICMPProxy,
         pppAdditionalHostPorts: [UInt16] = [],
+        pppServiceTCPPorts: [UInt16] = [],
         maxSessions: Int = Defaults.maxSessions,
         loginTimeoutSeconds: UInt32 = Defaults.loginTimeoutSeconds
     ) {
@@ -121,6 +124,7 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         self.pppMRU = max(PPPConstants.minimumMRU, pppMRU)
         self.pppEnableICMPProxy = pppEnableICMPProxy
         self.pppAdditionalHostPorts = pppAdditionalHostPorts
+        self.pppServiceTCPPorts = pppServiceTCPPorts
     }
 
     /// Canonical single-source-of-truth defaults shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
@@ -184,7 +188,8 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         pppAuthMode: PPPAuthMode = Defaults.pppAuthMode,
         pppMRU: UInt16 = Defaults.pppMRU,
         pppEnableICMPProxy: Bool = Defaults.pppEnableICMPProxy,
-        pppAdditionalHostPorts: [UInt16] = []
+        pppAdditionalHostPorts: [UInt16] = [],
+        pppServiceTCPPorts: [UInt16] = []
     ) throws -> ARAPServerConfiguration {
         let trimmedSerial = serialDevicePath?.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveSerial: String? = (trimmedSerial?.isEmpty ?? true) ? nil : trimmedSerial
@@ -308,7 +313,8 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
             pppAuthMode: pppAuthMode,
             pppMRU: pppMRU,
             pppEnableICMPProxy: pppEnableICMPProxy,
-            pppAdditionalHostPorts: pppAdditionalHostPorts
+            pppAdditionalHostPorts: pppAdditionalHostPorts,
+            pppServiceTCPPorts: pppServiceTCPPorts
         )
         try configuration.validateAuthentication()
         return configuration

@@ -13,6 +13,7 @@
 public import Foundation
 import Dispatch
 import Crypto
+import Utilities
 
 /// Result metadata for a completed chunked file upload or download.
 public struct ChunkedTransferSummary: Codable, Equatable, Sendable {
@@ -55,24 +56,15 @@ public enum ChunkedFileTransfer {
         guard !expanded.isEmpty else {
             throw DaemonError.invalidArgument("File transfer path must not be empty.")
         }
-        // `resolvingSymlinksInPath` leaves components that do not exist as they are, so this
-        // also works for a new file. The last component must be resolved too: a link inside an
-        // allowed folder could otherwise point anywhere.
-        let url = URL(fileURLWithPath: expanded).standardizedFileURL
-        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-        var resolved = parent.appendingPathComponent(url.lastPathComponent)
-        if let link = try? FileManager.default.destinationOfSymbolicLink(atPath: resolved.path) {
-            let target = (link.hasPrefix("/") ? URL(fileURLWithPath: link) : parent.appendingPathComponent(link))
-                .standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
-            // A dangling link resolves to itself. Writing through it would create its target.
-            guard FileManager.default.fileExists(atPath: target.path) else {
-                throw DaemonError.unauthorized("Transfer path '\(resolved.path)' is a broken symbolic link.")
-            }
-            resolved = target
+        // The last component must be resolved too: a link inside an allowed folder could otherwise
+        // point anywhere.
+        let resolved = URL(fileURLWithPath: expanded).resolvingExistingSymlinks
+        guard !resolved.isSymbolicLinkItself else {
+            throw DaemonError.unauthorized("Transfer path '\(resolved.path)' is a broken symbolic link.")
         }
 
         let isAllowed = RemoteHostPathBrowser.effectiveAllowedRoots(for: config).contains { root in
-            contains(root: URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path, resolved.path)
+            contains(root: URL(fileURLWithPath: root).resolvingExistingSymlinks.path, resolved.path)
         }
         guard isAllowed else {
             throw DaemonError.unauthorized("Transfer path '\(resolved.path)' is outside the daemon's allowed browse roots.")
@@ -139,7 +131,7 @@ public enum ChunkedFileTransfer {
                 urls.append(URL(fileURLWithPath: DaemonConfigStore.expandPath(custom)))
             }
         }
-        return urls.map { $0.resolvingSymlinksInPath().standardizedFileURL.path }
+        return urls.map { $0.resolvingExistingSymlinks.path }
     }
 
     /// Whether `path` is `root` or lies below it.

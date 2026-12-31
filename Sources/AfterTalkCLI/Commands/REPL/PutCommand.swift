@@ -6,6 +6,7 @@
 import ArgumentParser
 import Foundation
 import AFPProtocol
+import AfterTalkClient
 import ClassicMacArchives
 import Shared
 import Utilities
@@ -151,19 +152,36 @@ struct Put: AsyncParsableCommand {
         var dirRecordMap: [[String]: (parentID: UInt32, name: String)] = [:]
         var dirMetaToRestore: [(components: [String], finderInfo: FinderInfo?, creationDate: Date?, modificationDate: Date?)] = []
 
+        // Different names can become the same once they are cut to 31 characters, so each folder keeps
+        // track of its names. What is in the folder already counts too.
+        var usedNames: [UInt32: Set<String>] = [:]
+
+        func namesInUse(in directoryID: UInt32) async throws -> Set<String> {
+            if let known = usedNames[directoryID] { return known }
+            let items = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
+            return Set(items.map { $0.name.lowercased() })
+        }
+
         func ensureRemoteDir(_ components: [String]) async throws -> UInt32 {
             if let existing = dirIDMap[components] { return existing }
             let parentComps = Array(components.dropLast())
             let parentID = try await ensureRemoteDir(parentComps)
             let rawSeg = components.last ?? "Folder"
-            let cleanName = MacRomanCodec.sanitizeFilename(rawSeg, forHFSPlus: false)
+            var used = try await namesInUse(in: parentID)
+            var cleanName = MacRomanCodec.sanitizeFilename(rawSeg, forHFSPlus: false)
+            let isFromThisArchive = dirRecordMap.values.contains {
+                $0.parentID == parentID && $0.name.lowercased() == cleanName.lowercased()
+            }
             let resolvedID: UInt32
-            if let info = try? await client.getFileDirParams(volumeID: volumeID, directoryID: parentID, path: cleanName),
+            // A folder that was there before the upload is filled; one made for another entry is not.
+            if !isFromThisArchive, let info = try? await client.getFileDirParams(volumeID: volumeID, directoryID: parentID, path: cleanName),
                info.isDirectory {
                 resolvedID = info.nodeID
             } else {
+                cleanName = ClassicMacAFPUnpackUploader.uniqueRemoteName(base: rawSeg, usedLowercased: &used)
                 resolvedID = try await client.createDirectory(volumeID: volumeID, directoryID: parentID, name: cleanName)
             }
+            usedNames[parentID] = used
             dirIDMap[components] = resolvedID
             dirRecordMap[components] = (parentID: parentID, name: cleanName)
             return resolvedID
@@ -189,7 +207,9 @@ struct Put: AsyncParsableCommand {
                 }
             } else {
                 let parentID = try await ensureRemoteDir(Array(entry.pathComponents.dropLast()))
-                let remoteFileName = MacRomanCodec.sanitizeFilename(entry.name, forHFSPlus: false)
+                var used = try await namesInUse(in: parentID)
+                let remoteFileName = ClassicMacAFPUnpackUploader.uniqueRemoteName(base: entry.name, usedLowercased: &used)
+                usedNames[parentID] = used
                 try await client.createFile(volumeID: volumeID, directoryID: parentID, name: remoteFileName)
 
                 for (isRes, forkData) in [(false, entry.dataFork), (true, entry.resourceFork)] where !forkData.isEmpty {

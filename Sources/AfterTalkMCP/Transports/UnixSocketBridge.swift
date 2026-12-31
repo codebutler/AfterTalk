@@ -105,68 +105,6 @@ private final class OnceFlag: @unchecked Sendable {
     }
 }
 
-/// Counts JSON-RPC requests that ``UnixSocketStdioProxy`` has forwarded and that have no reply yet.
-///
-/// The app ends an MCP session as soon as its input ends, so the proxy keeps the socket open until
-/// the replies are in. Messages are newline-delimited JSON-RPC 2.0 objects or batch arrays
-/// (Model Context Protocol, "Transports", stdio).
-private final class OutstandingReplies: @unchecked Sendable {
-    private let lock = NSLock()
-    private var pending: Set<String> = []
-    private var requestBytes = Data()
-    private var replyBytes = Data()
-    private var inputEnded = false
-
-    /// Notes bytes sent to the app.
-    func sent(_ bytes: Data) {
-        lock.withLock {
-            for message in Self.takeMessages(from: &requestBytes, adding: bytes) {
-                // `subscriptions/listen` stays open for the whole session and has no reply to wait for.
-                if let method = message["method"] as? String, method != "subscriptions/listen",
-                   let id = message["id"] {
-                    pending.insert("\(id)")
-                }
-            }
-        }
-    }
-
-    /// Notes bytes received from the app. Returns true when input has ended and nothing is outstanding.
-    func received(_ bytes: Data) -> Bool {
-        lock.withLock {
-            for message in Self.takeMessages(from: &replyBytes, adding: bytes) {
-                if message["method"] == nil, let id = message["id"] {
-                    pending.remove("\(id)")
-                }
-            }
-            return inputEnded && pending.isEmpty
-        }
-    }
-
-    /// Notes the end of input. Returns true when nothing is outstanding.
-    func endInput() -> Bool {
-        lock.withLock {
-            inputEnded = true
-            return pending.isEmpty
-        }
-    }
-
-    private static func takeMessages(from buffer: inout Data, adding bytes: Data) -> [[String: Any]] {
-        buffer.append(bytes)
-        guard bytes.contains(0x0A) else { return [] }
-        var messages: [[String: Any]] = []
-        while let newline = buffer.firstIndex(of: 0x0A) {
-            let json = try? JSONSerialization.jsonObject(with: Data(buffer[buffer.startIndex..<newline]))
-            if let object = json as? [String: Any] {
-                messages.append(object)
-            } else if let batch = json as? [[String: Any]] {
-                messages += batch
-            }
-            buffer = Data(buffer[buffer.index(after: newline)...])
-        }
-        return messages
-    }
-}
-
 /// Mutable newline-framing state confined strictly to a `UnixSocketTransport`'s serial I/O queue.
 private final class UnixSocketReaderState: @unchecked Sendable {
     var buffer = Data()
@@ -721,9 +659,6 @@ public enum UnixSocketStdioProxy {
         try await runIfAvailable(socketPath: socketPath, input: STDIN_FILENO, output: STDOUT_FILENO)
     }
 
-    /// Longest wait for outstanding replies after `input` ends.
-    private static let replyDrainSeconds = 30
-
     /// ``runIfAvailable(socketPath:)`` with explicit descriptors, which the caller keeps ownership of.
     static func runIfAvailable(socketPath: String, input: Int32, output: Int32) async throws -> Bool {
         let preamble = MCPBridgePreamble(
@@ -793,7 +728,7 @@ public enum UnixSocketStdioProxy {
                         if replies.endInput() { break }
                         // The reader below finishes once the last reply is through.
                         DispatchQueue.global(qos: .utility).asyncAfter(
-                            deadline: .now() + .seconds(Self.replyDrainSeconds),
+                            deadline: .now() + .seconds(OutstandingReplies.drainSeconds),
                             execute: finishOnce
                         )
                         return
