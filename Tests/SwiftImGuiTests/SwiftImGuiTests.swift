@@ -1405,6 +1405,39 @@ struct NativeWindowManagerLifecycleTests {
     }
 }
 
+@Suite("Platinum group box layout", .serialized)
+@MainActor
+struct PlatinumGroupBoxLayoutTests {
+    @Test("A list sized with chromeHeight fills its pane without making the pane scroll", arguments: ["Registered Tools", ""])
+    func filledPaneDoesNotScroll(title: String) {
+        withHeadlessImGuiContext {
+            var scrollMax: Float = -1
+            var unusedHeight: Float = -1
+            // ImGui works out a window's scroll range from the previous frame's content.
+            for _ in 0..<3 {
+                runHeadlessFrame {
+                    Window("Group Box Layout", size: ImVec2(500, 400)) {
+                        Text("Above the box")
+                        let boxTop = UI.cursorPos.y
+                        let avail = UI.contentRegionAvail.y
+                        PlatinumGroupBox(title, width: 400) {
+                            Child("##list", size: ImVec2(380, avail - PlatinumGroupBox.chromeHeight(titled: !title.isEmpty))) {
+                                Text("Row")
+                            }
+                        }
+                        let _ = {
+                            unusedHeight = boxTop + avail - ImGui.GetItemRectMax().y + ImGui.GetWindowPos().y
+                            scrollMax = ImGui.GetScrollMaxY()
+                        }()
+                    }
+                }
+            }
+            #expect(scrollMax == 0)
+            #expect(abs(unusedHeight) < 0.5)
+        }
+    }
+}
+
 @Suite("SystemTray")
 struct SystemTrayTests {
     @Test("TrayIcon validates RGBA buffer dimensions")
