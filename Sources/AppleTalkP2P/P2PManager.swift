@@ -87,6 +87,8 @@ public enum P2PNotificationEvent: Equatable, Sendable {
     case peerConnected(peerID: String, displayName: String, relayed: Bool)
     case peerDisconnected(peerID: String, displayName: String)
     case peerRevoked(peerID: String, displayName: String)
+    /// A peer this side wants to reach is on another protocol version.
+    case peerIncompatible(peerID: String, displayName: String, problem: P2PVersionProblem)
     case snapshotChanged
 }
 
@@ -379,6 +381,8 @@ public actor P2PManager {
     private var directoryCards: [String: DirectoryPeerCard] = [:]
     private var activeSessions: [String: ActivePeerSession] = [:]
     private var publicGuests: [String: PublicGuest] = [:]
+    private var versionTracker = P2PVersionTracker()
+    private var versionNoticeLimiter = P2PVersionNoticeLimiter()
     private var linkFailures: [String: LinkFailure] = [:]
     /// Digests of signals already handled, per peer, with the time each may be forgotten.
     private var handledSignals: [String: [Data: ContinuousClock.Instant]] = [:]
@@ -1182,6 +1186,7 @@ public actor P2PManager {
         inviteToken: String? = nil,
         viaDirectory: Bool = true
     ) async throws -> PendingTrustRequest {
+        try requireSameVersion(peerID: peerID.lowercased())
         let req = trustStore.recordOutgoingRequest(
             peerID: peerID,
             encryptionPublicKeyHex: encryptionPublicKeyHex,
@@ -1210,6 +1215,7 @@ public actor P2PManager {
     /// Connect immediately to a Public directory peer as a restricted guest (no trust approval required).
     public func connectPublicGuest(peerID: String) async throws {
         let key = peerID.lowercased()
+        try requireSameVersion(peerID: key)
         guard let card = directoryCards[key], card.isPublicOpen else {
             throw P2PIdentityError.invalidPeerCode("Peer is not advertising Public access.")
         }
@@ -1468,7 +1474,7 @@ public actor P2PManager {
                           pendingWebRTCTransports[key]?.answered == false else { continue }
                 }
                 await offerAgain(to: key, after: linkFailures[key] ?? LinkFailure(nextAttempt: now))
-            case .offline, .natBlockedTurnNeeded:
+            case .offline, .natBlockedTurnNeeded, .incompatible:
                 let failure = linkFailures[key] ?? LinkFailure(nextAttempt: now + grace)
                 if now < failure.nextAttempt {
                     linkFailures[key] = failure
@@ -1546,6 +1552,9 @@ public actor P2PManager {
         }
         for (pid, pending) in pendingWebRTCTransports where states[pid] == nil {
             states[pid] = await pending.transport.connectionState()
+        }
+        for (pid, problem) in versionTracker.problems where states[pid]?.isConnected != true {
+            states[pid] = .incompatible(problem)
         }
 
         let now = Date()
@@ -1660,6 +1669,7 @@ public actor P2PManager {
         let dirCard = card.toDirectoryPeerCard(seenAt: Date())
         let isNewPeer = (directoryCards[dirCard.peerID] == nil)
         directoryCards[dirCard.peerID] = dirCard
+        recordPeerVersion(card.version, peerID: dirCard.peerID)
         if directoryCards.count > Self.directoryMaxEntries {
             let sorted = directoryCards.values.sorted { $0.seenAt > $1.seenAt }
             directoryCards = Dictionary(uniqueKeysWithValues: sorted.prefix(Self.directoryMaxEntries).map { ($0.peerID, $0) })
@@ -1686,7 +1696,7 @@ public actor P2PManager {
         // Update lastSeen for trusted peers and initiate connection if offline
         if let trusted = trustStore.trustedPeer(for: dirCard.peerID) {
             trustStore.touchLastSeen(peerID: trusted.peerID, displayName: dirCard.displayName, zoneName: dirCard.zoneName)
-            if activeSessions[trusted.peerID] == nil {
+            if activeSessions[trusted.peerID] == nil, dirCard.versionProblem == nil {
                 await launchPeerConnection(
                     peerID: trusted.peerID,
                     encryptionPublicKeyHex: trusted.encryptionPublicKeyHex,
@@ -1701,14 +1711,26 @@ public actor P2PManager {
     private func handleInboxEvent(_ content: String) async {
         guard let sealed = Data(base64Encoded: content),
               let plaintext = try? identity.unseal(sealed),
-              let msg = try? JSONDecoder().decode(SignedInboxMessage.self, from: plaintext) else {
+              let envelope = try? JSONDecoder().decode(P2PInboxEnvelope.self, from: plaintext),
+              envelope.fromPeerID != identity.peerID, !trustStore.isBlocked(envelope.fromPeerID) else {
             return
         }
-        guard msg.fromPeerID != identity.peerID else { return }
+        if envelope.kind == P2PVersionNotice.kind {
+            await handleVersionNotice(plaintext)
+            return
+        }
+        guard envelope.version == P2PProtocol.version else {
+            // Unauthenticated: answer it, but believe nothing it says.
+            if let encHex = envelope.fromEncryptionPublicKeyHex {
+                await sendVersionNotice(to: envelope.fromPeerID, encryptionPublicKeyHex: encHex, peerVersion: envelope.version)
+            }
+            return
+        }
+        guard let msg = try? JSONDecoder().decode(SignedInboxMessage.self, from: plaintext) else { return }
         guard msg.verify(recipientPeerID: identity.peerID, minRequestPowDifficulty: min(config.powDifficulty, 8)) else {
             return
         }
-        guard !trustStore.isBlocked(msg.fromPeerID) else { return }
+        recordPeerVersion(msg.version, peerID: msg.fromPeerID)
         // Handle each message once (§3.4). A `public_hello` is short-lived and never stored, so
         // memory is enough for it.
         if msg.kind == .publicHello {
@@ -1832,6 +1854,66 @@ public actor P2PManager {
         }
     }
 
+    // MARK: - Protocol Version Check (`docs/P2P_PROTOCOL.md` §3.0)
+
+    /// Records the version a peer proved to have, and reports a mismatch once if this side wants
+    /// to reach the peer.
+    private func recordPeerVersion(_ version: Int, peerID: String) {
+        let trusted = trustStore.trustedPeer(for: peerID)
+        let request = trustStore.outgoingRequests.first { $0.peerID == peerID }
+        guard version != P2PProtocol.version else {
+            versionTracker.forget(peerID: peerID)
+            return
+        }
+        guard trusted != nil || request != nil || publicGuests[peerID]?.isInbound == false,
+              let problem = versionTracker.record(version: version, peerID: peerID) else { return }
+        let name = trusted?.displayName ?? request?.displayName ?? directoryCards[peerID]?.displayName
+            ?? NodeIdentity.fingerprint(forPeerID: peerID)
+        notifCont.yield(.peerIncompatible(peerID: peerID, displayName: name, problem: problem))
+        notifCont.yield(.snapshotChanged)
+    }
+
+    /// Called before each attempt to reach a peer. Refuses one that is listed with another
+    /// version, and lets an earlier answer from an unlisted one be reported again.
+    private func requireSameVersion(peerID: String) throws {
+        if let problem = directoryCards[peerID]?.versionProblem {
+            throw P2PIdentityError.incompatibleVersion(problem)
+        }
+        versionTracker.forget(peerID: peerID)
+    }
+
+    /// Learns from a peer's notice that it could not read a message of ours.
+    private func handleVersionNotice(_ plaintext: Data) async {
+        guard let notice = try? JSONDecoder().decode(P2PVersionNotice.self, from: plaintext),
+              notice.verify(recipientPeerID: identity.peerID),
+              notice.version != P2PProtocol.version,
+              // A relay may deliver a notice again; it must not end a later visit.
+              markSignalHandled(Data(notice.signatureHex.lowercased().utf8), from: notice.fromPeerID) else { return }
+        recordPeerVersion(notice.version, peerID: notice.fromPeerID)
+        // A visit to a Public peer ends here. Requests and trust stay: the peer may update.
+        if publicGuests[notice.fromPeerID]?.isInbound == false {
+            await disconnectPeerImmediately(peerID: notice.fromPeerID)
+        }
+    }
+
+    /// Tells a peer on another version why its message had no effect.
+    private func sendVersionNotice(to peerID: String, encryptionPublicKeyHex: String, peerVersion: Int) async {
+        guard Data(canonicalPeerID: peerID) != nil,
+              let encryptionKey = Data(p2pHexString: encryptionPublicKeyHex), encryptionKey.count == 32,
+              versionNoticeLimiter.allows(peerID: peerID, peerVersion: peerVersion) else { return }
+        do {
+            let notice = try P2PVersionNotice(identity: identity, recipientPeerID: peerID)
+            let sealed = try NodeIdentity.seal(
+                plaintext: JSONEncoder().encode(notice), toRecipientEncryptionKey: encryptionKey
+            )
+            try await signaling.publish(
+                topicTag: TrysteroTopics.inboxTag(for: peerID), content: sealed.base64EncodedString(), ephemeral: true
+            )
+        } catch {
+            p2pLogger.warning("Failed to send a version notice to \(peerID.prefix(12)): \(error.localizedDescription)")
+        }
+    }
+
     /// Remembers a signal or hello from `peerID`.
     /// - Returns: false if it was handled before.
     private func markSignalHandled(_ identifier: Data, from peerID: String) -> Bool {
@@ -1876,6 +1958,13 @@ public actor P2PManager {
               // Every signal is sealed with a new AES-GCM nonce, so the same ciphertext twice is
               // a replay. The base64 text itself is not unique.
               markSignalHandled(sealed, from: peerID) else {
+            return
+        }
+        recordPeerVersion(signal.version, peerID: signal.fromPeerID)
+        guard signal.version == P2PProtocol.version else {
+            await sendVersionNotice(
+                to: signal.fromPeerID, encryptionPublicKeyHex: encryptionPublicKeyHex, peerVersion: signal.version
+            )
             return
         }
         p2pLogger.debug("Pairwise signal \(signal.kind.rawValue) nonce=\(signal.sessionNonce) from \(peerID.prefix(12))")
@@ -2695,6 +2784,10 @@ public struct WASIIncomingInboxMessage: Sendable, Equatable {
     public let inviteToken: String?
     /// The sender says it found this node in the public Directory.
     public let viaDirectory: Bool
+    /// The version the peer is on, for `other_version` and `unsupported_version`.
+    public let protocolVersion: Int
+    /// For `other_version`: the message was pairwise encrypted, so it is from `fromPeerID`.
+    public let isAuthenticated: Bool
 
     public init(
         kind: String,
@@ -2704,8 +2797,12 @@ public struct WASIIncomingInboxMessage: Sendable, Equatable {
         zoneName: String,
         note: String = "",
         inviteToken: String? = nil,
-        viaDirectory: Bool = false
+        viaDirectory: Bool = false,
+        protocolVersion: Int = P2PProtocol.version,
+        isAuthenticated: Bool = false
     ) {
+        self.protocolVersion = protocolVersion
+        self.isAuthenticated = isAuthenticated
         self.viaDirectory = viaDirectory
         self.kind = kind
         self.fromPeerID = fromPeerID.lowercased()
@@ -2954,6 +3051,10 @@ public actor P2PManager {
     private var preSessionDDP: [String: [Data]] = [:]
     private var preSessionControl: [String: [Data]] = [:]
     private var nostrDirectoryCards: [String: DirectoryPeerCard] = [:]
+    private var versionTracker = P2PVersionTracker()
+    private var versionNoticeLimiter = P2PVersionNoticeLimiter()
+    /// Public peers the user chose to visit since the start.
+    private var visitedPeerIDs: Set<String> = []
     private var nostrRelayStatuses: [SignalingRelayStatus] = []
     private var broadcastChannelReady = true
     private var webrtcReady = true
@@ -3390,7 +3491,13 @@ public actor P2PManager {
         for card in directoryPeers where card.peerID != identity.peerID && !trustStore.isBlocked(card.peerID) {
             nextDir[card.peerID] = card
         }
+        // Every snapshot repeats the cards received so far. Only a new one says something about the
+        // peer's version now; an old one must not undo a version notice that came after it.
+        let newCards = nextDir.values.filter { nostrDirectoryCards[$0.peerID] != $0 }
         self.nostrDirectoryCards = nextDir
+        for card in newCards {
+            recordPeerVersion(card.protocolVersion, peerID: card.peerID)
+        }
 
         let previousIDs = Set(browserPeers.keys)
         var nextMap: [String: WASIBrowserPeerInfo] = [:]
@@ -3398,6 +3505,9 @@ public actor P2PManager {
             nextMap[p.peerID] = p
         }
         browserPeers = nextMap
+        for peer in nextMap.values where peer.transport == "webrtc" {
+            versionTracker.forget(peerID: peer.peerID)
+        }
 
         // Tear down disconnected peers first so network alias ranges free cleanly.
         for oldID in previousIDs where nextMap[oldID] == nil {
@@ -3435,9 +3545,62 @@ public actor P2PManager {
         notifContinuation.yield(.snapshotChanged)
     }
 
-    /// Processes a verified, unsealed incoming Nostr Trust Inbox message pushed from JS.
+    // MARK: - Protocol Version Check (`docs/P2P_PROTOCOL.md` §3.0)
+
+    /// Records the version a peer proved to have, and reports a mismatch once if this side wants
+    /// to reach the peer.
+    private func recordPeerVersion(_ version: Int, peerID: String) {
+        let trusted = trustStore.trustedPeer(for: peerID)
+        let request = trustStore.outgoingRequests.first { $0.peerID == peerID }
+        guard version != P2PProtocol.version else {
+            versionTracker.forget(peerID: peerID)
+            return
+        }
+        guard trusted != nil || request != nil || visitedPeerIDs.contains(peerID),
+              let problem = versionTracker.record(version: version, peerID: peerID) else { return }
+        let name = trusted?.displayName ?? request?.displayName ?? nostrDirectoryCards[peerID]?.displayName
+            ?? NodeIdentity.fingerprint(forPeerID: peerID)
+        notifContinuation.yield(.peerIncompatible(peerID: peerID, displayName: name, problem: problem))
+        notifContinuation.yield(.snapshotChanged)
+    }
+
+    /// Called before each attempt to reach a peer. Refuses one that is listed with another
+    /// version, and lets an earlier answer from an unlisted one be reported again.
+    private func requireSameVersion(peerID: String) throws {
+        if let problem = nostrDirectoryCards[peerID]?.versionProblem {
+            throw P2PIdentityError.incompatibleVersion(problem)
+        }
+        versionTracker.forget(peerID: peerID)
+    }
+
+    /// Processes an unsealed incoming Nostr Trust Inbox message pushed from JS. It is verified,
+    /// except for `other_version`.
     public func applyBrowserInboxMessage(_ msg: WASIIncomingInboxMessage) async {
-        guard isRunning, msg.fromPeerID != identity.peerID else { return }
+        guard isRunning, msg.fromPeerID != identity.peerID, !trustStore.isBlocked(msg.fromPeerID) else { return }
+        switch msg.kind {
+        case "other_version":
+            if msg.isAuthenticated {
+                recordPeerVersion(msg.protocolVersion, peerID: msg.fromPeerID)
+            }
+            if versionNoticeLimiter.allows(peerID: msg.fromPeerID, peerVersion: msg.protocolVersion) {
+                emitAction([
+                    "action": "send_version_notice",
+                    "peerID": msg.fromPeerID,
+                    "encryptionPublicKeyHex": msg.fromEncryptionPublicKeyHex,
+                ])
+            }
+            return
+        case "unsupported_version":
+            recordPeerVersion(msg.protocolVersion, peerID: msg.fromPeerID)
+            // A visit to a Public peer ends here. Requests and trust stay: the peer may update.
+            if visitedPeerIDs.contains(msg.fromPeerID), trustStore.trustedPeer(for: msg.fromPeerID) == nil {
+                emitAction(["action": "disconnect_peer", "peerID": msg.fromPeerID])
+            }
+            return
+        default:
+            recordPeerVersion(P2PProtocol.version, peerID: msg.fromPeerID)
+        }
+
         switch msg.kind {
         case "trust_request":
             let outcome = trustStore.recordIncomingRequest(
@@ -3552,6 +3715,7 @@ public actor P2PManager {
         inviteToken: String? = nil,
         viaDirectory: Bool = true
     ) throws -> PendingTrustRequest {
+        try requireSameVersion(peerID: peerID.lowercased())
         let req = trustStore.recordOutgoingRequest(
             peerID: peerID,
             encryptionPublicKeyHex: encryptionPublicKeyHex,
@@ -3589,7 +3753,9 @@ public actor P2PManager {
         guard !trimmed.isEmpty else {
             throw P2PIdentityError.invalidPeerCode("Enter an AfterTalk peer code (aft1...) or invite link.")
         }
-        if trimmed.hasPrefix("aftertalk-offer:") || trimmed.hasPrefix("aftertalk-answer:") {
+        if let pairingCode = P2PManualPairingCode(trimmed) {
+            // The browser reads the code later and cannot report back to this call.
+            try pairingCode.checkVersion()
             Self.browserHooks?.onAcceptSignal(trimmed)
             let req = trustStore.recordOutgoingRequest(
                 peerID: trimmed,
@@ -3632,9 +3798,11 @@ public actor P2PManager {
 
     public func connectPublicGuest(peerID: String) throws {
         let key = peerID.lowercased()
+        try requireSameVersion(peerID: key)
         guard let card = nostrDirectoryCards[key], card.isPublicOpen else {
             throw P2PIdentityError.invalidPeerCode("Peer is not advertising Public access.")
         }
+        visitedPeerIDs.insert(key)
         emitAction([
             "action": "connect_public_guest",
             "peerID": key,
@@ -3833,6 +4001,10 @@ public actor P2PManager {
                     services: ["AppleShare"]
                 )
             }
+        }
+
+        for (pid, problem) in versionTracker.problems where connStates[pid]?.isConnected != true {
+            connStates[pid] = .incompatible(problem)
         }
 
         if let autoRouter = autoManagedRouter {

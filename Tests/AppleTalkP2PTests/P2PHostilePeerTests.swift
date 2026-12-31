@@ -310,7 +310,7 @@ struct P2PHostileSignalingTests {
             #expect(try make(kind, invite: invite, pow: 8).verify(recipientPeerID: bob.peerID, minRequestPowDifficulty: 8, now: now))
             #expect(try !make(kind, invite: invite).verify(recipientPeerID: bob.peerID, minRequestPowDifficulty: 30, now: now))
         }
-        // Text moved from one field to the next, and version 1.
+        // Text moved from one field to the next, and another version.
         var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any])
         json["displayName"] = "AZ"
         json["zoneName"] = ""
@@ -352,8 +352,8 @@ struct P2PHostileSignalingTests {
             kind: .trustRequest, identity: alice, recipientPeerID: bob.peerID, displayName: "Alice é", zoneName: "Zone",
             note: "a|b", inviteToken: "tok", viaDirectory: true, powDifficulty: 8, now: now
         )
-        #expect(message.powNonce == 241)
-        let signature = "027ec7b5962d29d67281a98ab8a80131e57af8ba2fd0a87966721ac154878853ad84972de0cb9937efa74e3dc98d1693053456df1d8b9f5fb190733752a5b906"
+        #expect(message.powNonce == 441)
+        let signature = "595efd3c947c576c564193d2817417960550b6998cb8ebe68163dc417aced78d5f32155ded1be13932d8c14d44abc814c36d31446b32c04255b8da9370908b06"
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any]
         var fromBrowser = try #require(json)
         fromBrowser["signatureHex"] = signature

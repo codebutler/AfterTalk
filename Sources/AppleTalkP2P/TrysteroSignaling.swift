@@ -50,7 +50,11 @@ extension TrysteroTopics {
 // MARK: - Signed Signaling Payloads
 
 /// Public presence card published on the Directory topic (NEVER contains IP addresses or SDP).
+///
+/// Its fields and signed bytes are frozen (`docs/P2P_PROTOCOL.md` §3.0, §3.3): peers on another
+/// protocol version are listed too, so that the user can be told why they cannot be reached.
 public struct SignedDirectoryCard: Codable, Equatable, Sendable {
+    /// The sender's ``P2PProtocol/version``.
     public let version: Int
     public let peerID: String
     public let encryptionPublicKeyHex: String
@@ -71,9 +75,10 @@ public struct SignedDirectoryCard: Codable, Equatable, Sendable {
         accessMode: String,
         services: [String],
         powDifficulty: Int = 12,
+        version: Int = P2PProtocol.version,
         now: Date = Date()
     ) throws {
-        self.version = 1
+        self.version = version
         self.peerID = identity.peerID
         self.encryptionPublicKeyHex = identity.encryptionPublicKey.p2pHexString
         self.displayName = String(displayName.prefix(48))
@@ -83,7 +88,7 @@ public struct SignedDirectoryCard: Codable, Equatable, Sendable {
         self.services = services
         self.timestamp = Int64(now.timeIntervalSince1970)
         let canonical = Self.canonicalBytes(
-            version: 1, peerID: identity.peerID, encHex: self.encryptionPublicKeyHex,
+            version: version, peerID: identity.peerID, encHex: self.encryptionPublicKeyHex,
             displayName: self.displayName, zoneName: self.zoneName, note: self.note,
             accessMode: accessMode, services: services, timestamp: self.timestamp
         )
@@ -93,8 +98,9 @@ public struct SignedDirectoryCard: Codable, Equatable, Sendable {
         self.signatureHex = try identity.sign(signedData).p2pHexString
     }
 
+    /// Checks age, proof of work and signature. Accepts every protocol version.
     public func verify(minPowDifficulty: Int = 0, maxAgeSeconds: Int64 = 300, now: Date = Date()) -> Bool {
-        guard version == 1,
+        guard version > 0,
               let pub = Data(canonicalPeerID: peerID),
               let enc = Data(p2pHexString: encryptionPublicKeyHex), enc.count == 32,
               let sig = Data(p2pHexString: signatureHex), sig.count == 64 else {
@@ -127,6 +133,7 @@ public struct SignedDirectoryCard: Codable, Equatable, Sendable {
             note: note,
             accessMode: accessMode,
             services: services,
+            protocolVersion: version,
             seenAt: seenAt
         )
     }
@@ -152,19 +159,17 @@ public enum TrustInboxKind: String, Codable, Sendable {
     case publicHello = "public_hello"
 }
 
-/// A signed Trust Inbox message (`docs/P2P_PROTOCOL.md` §3.4), wire version 2.
+/// A signed Trust Inbox message (`docs/P2P_PROTOCOL.md` §3.4).
 ///
-/// Version 1 did not name the recipient, so whoever received a message could seal it again to
-/// somebody else, who would take it as sent by the original author. Version 1 messages are not
-/// accepted.
+/// It names the recipient, so that whoever receives a message cannot seal it again to somebody
+/// else, who would take it as sent to them by the original author.
 public struct SignedInboxMessage: Codable, Equatable, Sendable {
-    /// Wire version written and accepted.
-    public static let currentVersion = 2
     /// How long relays keep Trust Requests and replies for a peer that is offline.
     public static let retentionSeconds: Int64 = 7 * 24 * 3600
     /// Accepted clock difference; also the lifetime of a `public_hello`, which is never stored.
     public static let clockToleranceSeconds: Int64 = 300
 
+    /// The sender's ``P2PProtocol/version``. Only this side's own is accepted.
     public let version: Int
     public let kind: TrustInboxKind
     public let fromPeerID: String
@@ -194,7 +199,7 @@ public struct SignedInboxMessage: Codable, Equatable, Sendable {
         powDifficulty: Int = 12,
         now: Date = Date()
     ) throws {
-        self.version = Self.currentVersion
+        self.version = P2PProtocol.version
         self.kind = kind
         self.fromPeerID = identity.peerID
         self.toPeerID = recipientPeerID.lowercased()
@@ -227,7 +232,7 @@ public struct SignedInboxMessage: Codable, Equatable, Sendable {
 
     /// Checks recipient, age, proof of work and signature.
     public func verify(recipientPeerID: String, minRequestPowDifficulty: Int = 0, now: Date = Date()) -> Bool {
-        guard version == Self.currentVersion,
+        guard version == P2PProtocol.version,
               toPeerID == recipientPeerID.lowercased(),
               let pub = Data(canonicalPeerID: fromPeerID),
               let enc = Data(p2pHexString: fromEncryptionPublicKeyHex), enc.count == 32,
@@ -261,7 +266,7 @@ public struct SignedInboxMessage: Codable, Equatable, Sendable {
         inviteToken: String?, viaDirectory: Bool, timestamp: Int64
     ) -> Data {
         let fields = [
-            "aftertalk.inbox", "\(currentVersion)", kind.rawValue,
+            "aftertalk.inbox", "\(P2PProtocol.version)", kind.rawValue,
             fromPeerID.lowercased(), toPeerID.lowercased(), encHex.lowercased(),
             displayName, zoneName, note, inviteToken ?? "", viaDirectory ? "directory" : "", "\(timestamp)",
         ]
@@ -285,6 +290,9 @@ public struct PairwiseSignalMessage: Codable, Equatable, Sendable {
         case bye = "bye"
     }
 
+    /// The sender's ``P2PProtocol/version``. Trusted peers connect without an inbox message, so
+    /// this is where they notice a difference (`docs/P2P_PROTOCOL.md` §3.5).
+    public let version: Int
     public let kind: Kind
     public let fromPeerID: String
     public let sessionNonce: String
@@ -304,8 +312,10 @@ public struct PairwiseSignalMessage: Codable, Equatable, Sendable {
         sdp: String? = nil,
         candidate: String? = nil,
         mid: String? = nil,
+        version: Int = P2PProtocol.version,
         now: Date = Date()
     ) {
+        self.version = version
         self.kind = kind
         self.fromPeerID = fromPeerID.lowercased()
         self.sessionNonce = sessionNonce
@@ -317,12 +327,21 @@ public struct PairwiseSignalMessage: Codable, Equatable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.kind = try c.decode(Kind.self, forKey: .kind)
+        // Peers from before the shared version number send none.
+        self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         self.fromPeerID = try c.decode(String.self, forKey: .fromPeerID).lowercased()
-        self.sessionNonce = try c.decode(String.self, forKey: .sessionNonce)
-        self.sdp = try c.decodeIfPresent(String.self, forKey: .sdp)
-        self.candidate = try c.decodeIfPresent(String.self, forKey: .candidate)
-        self.mid = try c.decodeIfPresent(String.self, forKey: .mid)
+        if version == P2PProtocol.version {
+            self.kind = try c.decode(Kind.self, forKey: .kind)
+            self.sessionNonce = try c.decode(String.self, forKey: .sessionNonce)
+        } else {
+            // Only the version, sender and timestamp of another version's signal are read (§3.0);
+            // the rest may have changed. `handlePairwiseEvent` goes no further with it.
+            self.kind = (try? c.decode(Kind.self, forKey: .kind)) ?? .bye
+            self.sessionNonce = (try? c.decode(String.self, forKey: .sessionNonce)) ?? ""
+        }
+        self.sdp = try? c.decodeIfPresent(String.self, forKey: .sdp)
+        self.candidate = try? c.decodeIfPresent(String.self, forKey: .candidate)
+        self.mid = try? c.decodeIfPresent(String.self, forKey: .mid)
         self.timestamp = try c.decode(Int64.self, forKey: .timestamp)
     }
 

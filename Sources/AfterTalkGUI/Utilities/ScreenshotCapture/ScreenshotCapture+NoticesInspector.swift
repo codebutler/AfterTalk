@@ -257,6 +257,17 @@ extension ScreenshotCapture {
             await waitFrames(250)
         }
 
+        // 4b2. Directory Peer on another protocol version: Connect is disabled and says why
+        if let outdated = appState.p2pService.snapshot.directoryPeers.first(where: { $0.versionProblem != nil }) {
+            appState.p2pService.detailDirectoryPeerID = outdated.peerID
+            appState.p2pService.showDirectoryDetailModal = true
+            await waitFrames(350)
+            await snap("04b2-peers-directory-incompatible.png", in: outputDir, focusedOnly: false)
+            NativeWindowManager.shared.dismissAllModals()
+            appState.p2pService.showDirectoryDetailModal = false
+            await waitFrames(250)
+        }
+
         // 4c. Create Invite Link modal
         appState.p2pService.openCreateInviteModal()
         await waitFrames(350)
