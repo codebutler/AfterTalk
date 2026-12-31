@@ -92,6 +92,103 @@ extension AppState {
         return nil
     }
 
+    /// The open windows by their titles, for the Window menu.
+    var openWindows: [(title: String, id: String)] {
+        let utilities: [(isOpen: Bool, title: String, id: String)] = [
+            (showSetupWizard, "AfterTalk Setup Assistant", AfterTalkWindowID.setupWizard),
+            (showMainWindow, "AfterTalk", AfterTalkWindowID.main),
+            (login.server != nil, "Connect to Server", AfterTalkWindowID.login),
+            (volumeSelectState != nil, "Select Volume", AfterTalkWindowID.volumeSelect),
+            (showSettings, "Settings", AfterTalkWindowID.settings),
+            (showCustomizeToolbar, "Customize Toolbar", AfterTalkWindowID.customizeToolbar),
+            (showAppleShareActivity, "AppleShare Activity", AfterTalkWindowID.appleShareActivity),
+            (showBackupActivity, "Backup Activity", AfterTalkWindowID.backupActivity),
+            (showPrinters, "Printing Activity", AfterTalkWindowID.printers),
+            (showLaserWriterUtility, "LaserWriter Utility", AfterTalkWindowID.laserWriterUtility),
+            (showMountedVolumes, "Mounted Volumes", AfterTalkWindowID.mountedVolumes),
+            (showAppleTalkTools, "AppleTalk Tools", AfterTalkWindowID.appleTalkTools),
+            (showP2PActivity, "Peers Activity", AfterTalkWindowID.p2pActivity),
+            (showRouterActivity, "Router Activity", AfterTalkWindowID.routerActivity),
+            (showRetroProxyLog, "Proxy Activity", AfterTalkWindowID.retroProxyLog),
+            (showTimeActivity, "Time Activity", AfterTalkWindowID.timeActivity),
+            (showNetBootActivity, "NetBoot Activity", AfterTalkWindowID.netBootActivity),
+            (showARAPActivity, "Dial-In Activity", AfterTalkWindowID.arapActivity),
+            (showMCPActivity, "MCP Activity", AfterTalkWindowID.mcpActivity),
+            (showMCPAgentInstructions, "Agent Setup Instructions", AfterTalkWindowID.mcpAgentInstructions),
+            (showProgramLinking, "Program Linking", AfterTalkWindowID.programLinking),
+            (showScriptEditor, "Script Editor", AfterTalkWindowID.scriptEditor),
+            (showHelperMonitor, "Helper Monitor", AfterTalkWindowID.helperMonitor),
+        ]
+        var windows = utilities.filter(\.isOpen).map { (title: $0.title, id: $0.id) }
+        windows += anaService.remoteWindows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
+        windows += anaService.chatWindows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
+        windows += timbuktuService.remoteWindows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
+        for session in browserSessions where session.isOpen {
+            windows.append(("\(session.windowTitle) — \(session.serverName)", "###browser_\(session.id)"))
+            if session.showTextViewer {
+                windows.append(("\(session.textViewerFileName) — Quick Look", "###textviewer_\(session.id)"))
+            }
+            if session.showResourceViewer {
+                windows.append(("\(session.resourceViewerFileName) — Resources", "###rsrcviewer_\(session.id)"))
+            }
+        }
+        for disk in diskImageSessions where disk.isOpen {
+            windows.append(("\(disk.windowTitle) (Disk Image)", "###diskimage_\(disk.id)"))
+            if disk.showContentViewer {
+                windows.append(("\(disk.contentViewerFileName) — Quick Look", "###dimg_text_\(disk.id)"))
+            }
+            if disk.showResourceViewer {
+                windows.append(("\(disk.resourceViewerFileName) — Resources", "###dimg_rsrc_\(disk.id)"))
+            }
+        }
+        for entry in getInfoWindows where entry.isOpen {
+            windows.append(("\(entry.item.name) Info", "###getinfo_\(entry.windowID)"))
+        }
+        return windows
+    }
+
+    /// The ID of the focused window, for the windows that `openWindows` lists.
+    var focusedWindowID: String? {
+        switch _focusedWindow {
+        case .setupWizard: AfterTalkWindowID.setupWizard
+        case .mainWindow: AfterTalkWindowID.main
+        case .login: AfterTalkWindowID.login
+        case .volumeSelect: AfterTalkWindowID.volumeSelect
+        case .settings: AfterTalkWindowID.settings
+        case .customizeToolbar: AfterTalkWindowID.customizeToolbar
+        case .appleShareActivity: AfterTalkWindowID.appleShareActivity
+        case .backupActivity: AfterTalkWindowID.backupActivity
+        case .printers: AfterTalkWindowID.printers
+        case .laserWriterUtility: AfterTalkWindowID.laserWriterUtility
+        case .mountedVolumes: AfterTalkWindowID.mountedVolumes
+        case .appleTalkTools: AfterTalkWindowID.appleTalkTools
+        case .p2pActivity: AfterTalkWindowID.p2pActivity
+        case .routerActivity: AfterTalkWindowID.routerActivity
+        case .retroProxyLog: AfterTalkWindowID.retroProxyLog
+        case .timeActivity: AfterTalkWindowID.timeActivity
+        case .netBootActivity: AfterTalkWindowID.netBootActivity
+        case .arapActivity: AfterTalkWindowID.arapActivity
+        case .mcpActivity: AfterTalkWindowID.mcpActivity
+        case .mcpAgentInstructions: AfterTalkWindowID.mcpAgentInstructions
+        case .programLinking: AfterTalkWindowID.programLinking
+        case .scriptEditor: AfterTalkWindowID.scriptEditor
+        case .helperMonitor: AfterTalkWindowID.helperMonitor
+        case .anaRemoteScreen(let window): window.windowID
+        case .anaTextChat(let window): window.windowID
+        case .timbuktuRemoteScreen(let window): window.windowID
+        case .browser(let session): "###browser_\(session.id)"
+        case .textViewer(let session): "###textviewer_\(session.id)"
+        case .resourceViewer(let session): "###rsrcviewer_\(session.id)"
+        case .diskImage(let disk): "###diskimage_\(disk.id)"
+        case .diskImageContentViewer(let disk): "###dimg_text_\(disk.id)"
+        case .diskImageResourceViewer(let disk): "###dimg_rsrc_\(disk.id)"
+        case .getInfo(let entry): "###getinfo_\(entry.windowID)"
+        case .networkMapInspector, .serverAddress, .changePassword, .connectionInfo, .errorAlert,
+             .cleartextPassword, .closeDuringTransfer, .widgetGallery, .about, .updateDialog, nil:
+            nil
+        }
+    }
+
     /// Returns the focused browser session or the first open browser (for explicit "Use Current Server" actions).
     var activeBrowserSession: BrowserSession? {
         if let s = focusedSession { return s }
@@ -120,7 +217,7 @@ extension AppState {
         for session in sessions { session.isOpen = false }
     }
 
-    /// Whether AfterTalk may quit now. While files are being transferred, this opens the alert and returns
+    /// Whether AfterTalk may quit now. While files are being transferred or a service runs, this opens the alert and returns
     /// `false`; choosing Quit there quits again and is not asked twice.
     func confirmQuit() -> Bool {
         if isQuitConfirmed {
@@ -129,7 +226,9 @@ extension AppState {
         }
         let open = browserSessions.filter(\.isOpen)
         guard !skipQuitConfirmationForRelaunch,
-              let prompt = CloseDuringTransferPrompt(closing: open, isQuitting: true) else { return true }
+              let prompt = CloseDuringTransferPrompt(
+                  quittingWith: open, services: activeBackgroundServiceNames
+              ) else { return true }
         closeDuringTransferPrompt = prompt
         Application.activate()
         SetWindowFocus.now(AfterTalkWindowID.closeDuringTransfer)

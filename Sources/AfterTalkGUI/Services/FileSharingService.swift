@@ -81,7 +81,10 @@ final class FileSharingService {
     var pendingStop: Task<Void, Never>?
 
     @State var serverName: String = Host.current().localizedName ?? AFPServerConfig.Defaults.serverName
+    /// A persisted picker choice distinct from the empty (automatic) interface.
+    static let tcpOnlyInterface = "TCP/IP Only"
     @State var selectedInterface: String = ""
+    var isTCPOnly: Bool { selectedInterface == Self.tcpOnlyInterface }
     @State var networkNumber: String = "\(AFPServerConfig.Defaults.network)"
     @State var localNode: String = "1"
     @State var enableTCP: Bool = AFPServerConfig.Defaults.enableTCP
@@ -163,8 +166,11 @@ final class FileSharingService {
     /// Called when the levels set for single peers have moved to a share's new name.
     var onPeerOverridesMoved: (() -> Void)?
 
-    init() {
-        loadPersistedConfig()
+    private let persistsSettings: Bool
+
+    init(persistsSettings: Bool = true) {
+        self.persistsSettings = persistsSettings
+        if persistsSettings { loadPersistedConfig() }
     }
 
     /// Keep the account password in the Keychain (or the encrypted vault on Linux), never in preferences.
@@ -176,6 +182,7 @@ final class FileSharingService {
     }
 
     func persistConfig() {
+        guard persistsSettings else { return }
         persistPassword()
         Self.settings.save(self)
     }
@@ -869,7 +876,8 @@ final class FileSharingService {
         allowEphemeralPort: Bool = false
     ) {
         guard !isRunning, !isStarting else { return }
-        runOptions = (enableAppleTalk, allowEphemeralPort)
+        let useInterface = enableAppleTalk && !isTCPOnly
+        runOptions = (useInterface, allowEphemeralPort)
         errorMessage = ""
         broadcastFeedback = ""
 
@@ -881,10 +889,10 @@ final class FileSharingService {
         let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
         let interfaceName: String
         let useAppleTalk: Bool
-        if enableAppleTalk && !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
+        if useInterface && !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
             interfaceName = selectedInterface
             useAppleTalk = true
-        } else if enableAppleTalk, let first = validInterfaces.first {
+        } else if useInterface, let first = validInterfaces.first {
             interfaceName = first
             selectedInterface = first
             useAppleTalk = true

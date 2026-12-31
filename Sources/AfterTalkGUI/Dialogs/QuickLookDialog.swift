@@ -74,7 +74,7 @@ struct QuickLookDialog: Screen {
     private static let stepperX: Float = 28
     private static let stepperSegWidth: Float = 19
     private static let stepperHeight: Float = 19
-    private static let stepperTotalWidth: Float = stepperSegWidth * 2 - 1 // 37pt sharing 1px center divider
+    private static let stepperTotalWidth: Float = stepperSegWidth * 2
     private static let headerButtonHeight: Float = 19
     private static let infoLabels = [
         "Size:", "Forks:", "Type / Creator:", "Where:", "Modified:"
@@ -188,11 +188,11 @@ struct QuickLookDialog: Screen {
 
         case .fallbackInfo(let info):
             let item = info.item
-            let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+            let labelFont = FieldLabel.font
             let valueFont = AppFonts.genevaList ?? AppFonts.geneva
             let widestLabel = Self.infoLabels.map { UI.calcTextSize($0, font: labelFont).x }.max() ?? 90
             let leftPad: Float = 28
-            let valueX = leftPad + widestLabel + 10
+            let valueX = leftPad + widestLabel + 8
 
             var values: [String] = []
             if item.isDirectory {
@@ -579,7 +579,6 @@ struct QuickLookDialog: Screen {
         let h = Self.headerHeight
         let isActive = PlatinumIsWindowActive()
         let barBgCol = PlatinumGetTitleBarBgU32(isActive)
-        let isDark = UI.isDarkMode
 
         // 1. Authentic WDEF 64 horizontal Platinum titlebar stripes across the entire top strip
         let _ = {
@@ -625,60 +624,25 @@ struct QuickLookDialog: Screen {
             }
         }()
 
-        // 3. Fused [◀|▶] Classic Mac Platinum segmented bevel group (shared 1px center divider, zero gap)
+        // 3. Previous and next item
         if showSteppers {
-            let canPrev = position?.canStepPrevious ?? false
-            let canNext = position?.canStepNext ?? false
-            let segX = Self.stepperX
             let segY = floorf((h - Self.stepperHeight) * 0.5)
-            let segW = Self.stepperSegWidth
-            let segH = Self.stepperHeight
-            let totalW = Self.stepperTotalWidth
-
-            // Interactive hit boxes (zero gap; right half shares the 1px divider) + fused bevel draw
-            let _ = {
-                if let dl = ImGui.GetWindowDrawList() {
-                    dl.pointee.AddRectFilled(
-                        ImVec2(winPos.x + segX - 4, winPos.y + 3),
-                        ImVec2(winPos.x + segX + totalW + 4, winPos.y + h - 3),
-                        barBgCol, 0, 0
-                    )
-                }
-
-                ImGui.SetCursorPos(ImVec2(segX, segY))
-                let prevClicked = ImGui.InvisibleButton("##ql_prev", ImVec2(segW, segH)) && canPrev
-                let prevHovered = ImGui.IsItemHovered(0) && canPrev
-                let prevPressed = ImGui.IsItemActive() && prevHovered
-
-                ImGui.SetCursorPos(ImVec2(segX + segW - 1, segY))
-                let nextClicked = ImGui.InvisibleButton("##ql_next", ImVec2(segW, segH)) && canNext
-                let nextHovered = ImGui.IsItemHovered(0) && canNext
-                let nextPressed = ImGui.IsItemActive() && nextHovered
-
-                if let dl = ImGui.GetWindowDrawList() {
-                    Self.drawFusedStepperGroup(
-                        dl: dl,
-                        x0: winPos.x + segX,
-                        y0: winPos.y + segY,
-                        segW: segW,
-                        segH: segH,
-                        canPrev: canPrev,
-                        prevHovered: prevHovered,
-                        prevPressed: prevPressed,
-                        canNext: canNext,
-                        nextHovered: nextHovered,
-                        nextPressed: nextPressed,
-                        isDark: isDark
-                    )
-                }
-
-                if prevClicked {
+            DrawList(.window) { dl in
+                dl.pointee.AddRectFilled(
+                    ImVec2(winPos.x + Self.stepperX - 4, winPos.y + 3),
+                    ImVec2(winPos.x + Self.stepperX + Self.stepperTotalWidth + 4, winPos.y + h - 3),
+                    barBgCol, 0, 0
+                )
+            }
+            SetCursorPos(ImVec2(Self.stepperX, segY))
+            SegmentedControl("##ql_step", segmentSize: ImVec2(Self.stepperSegWidth, Self.stepperHeight), segments: [
+                SegmentedControl.Segment(.arrowLeft, enabled: position?.canStepPrevious ?? false) {
                     actions.onStepSelection(-1)
-                }
-                if nextClicked {
+                },
+                SegmentedControl.Segment(.arrowRight, enabled: position?.canStepNext ?? false) {
                     actions.onStepSelection(1)
-                }
-            }()
+                },
+            ])
         }
 
         // 4. Single-line filename centered in the open stripe span,
@@ -781,81 +745,6 @@ struct QuickLookDialog: Screen {
             }
             let _ = { ImGui.PopStyleVar(1) }()
         }
-    }
-
-    /// Renders Prev (`◀`) and Next (`▶`) fused into one compact Classic Mac OS 9 Platinum
-    /// segmented bevel control with a shared 1px center divider and pixel-drawn triangles.
-    private static func drawFusedStepperGroup(
-        dl: UnsafeMutablePointer<ImDrawList>,
-        x0: Float,
-        y0: Float,
-        segW: Float,
-        segH: Float,
-        canPrev: Bool,
-        prevHovered: Bool,
-        prevPressed: Bool,
-        canNext: Bool,
-        nextHovered: Bool,
-        nextPressed: Bool,
-        isDark: Bool
-    ) {
-        let bx0 = floorf(x0)
-        let by0 = floorf(y0)
-        let midX = bx0 + segW - 1
-        let bx1 = bx0 + segW * 2 - 1
-        let by1 = by0 + segH
-
-        let borderCol: ImU32 = isDark ? IM_COL32(0x08, 0x08, 0x0A, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF)
-        let enabledArrowCol: ImU32 = isDark ? IM_COL32(0xEC, 0xEC, 0xF2, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF)
-        let disabledArrowCol: ImU32 = isDark ? IM_COL32(0x66, 0x66, 0x70, 0xFF) : IM_COL32(0x88, 0x88, 0x88, 0xFF)
-
-        func drawHalf(minX: Float, maxX: Float, enabled: Bool, hovered: Bool, pressed: Bool, pointLeft: Bool) {
-            let fillCol: ImU32
-            let hiCol: ImU32
-            let shCol: ImU32
-            if pressed {
-                fillCol = isDark ? IM_COL32(0x20, 0x20, 0x26, 0xFF) : IM_COL32(0xB4, 0xB4, 0xB4, 0xFF)
-                hiCol   = isDark ? IM_COL32(0x14, 0x14, 0x18, 0xFF) : IM_COL32(0x77, 0x77, 0x77, 0xFF)
-                shCol   = isDark ? IM_COL32(0x3C, 0x3C, 0x46, 0xFF) : IM_COL32(0xE8, 0xE8, 0xE8, 0xFF)
-            } else if hovered {
-                fillCol = isDark ? IM_COL32(0x46, 0x46, 0x52, 0xFF) : IM_COL32(0xE8, 0xE8, 0xE8, 0xFF)
-                hiCol   = isDark ? IM_COL32(0x5E, 0x5E, 0x6B, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-                shCol   = isDark ? IM_COL32(0x1D, 0x1D, 0x22, 0xFF) : IM_COL32(0x88, 0x88, 0x88, 0xFF)
-            } else {
-                fillCol = isDark ? IM_COL32(0x3A, 0x3A, 0x43, 0xFF) : IM_COL32(0xDD, 0xDD, 0xDD, 0xFF)
-                hiCol   = isDark ? IM_COL32(0x52, 0x52, 0x5E, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-                shCol   = isDark ? IM_COL32(0x1B, 0x1B, 0x20, 0xFF) : IM_COL32(0x99, 0x99, 0x99, 0xFF)
-            }
-
-            dl.pointee.AddRectFilled(ImVec2(minX, by0 + 1), ImVec2(maxX, by1 - 1), fillCol, 0, 0)
-            // Top & left 1px inner bevel
-            dl.pointee.AddRectFilled(ImVec2(minX, by0 + 1), ImVec2(maxX, by0 + 2), hiCol, 0, 0)
-            dl.pointee.AddRectFilled(ImVec2(minX, by0 + 1), ImVec2(minX + 1, by1 - 1), hiCol, 0, 0)
-            // Bottom & right 1px inner bevel
-            dl.pointee.AddRectFilled(ImVec2(minX, by1 - 2), ImVec2(maxX, by1 - 1), shCol, 0, 0)
-            dl.pointee.AddRectFilled(ImVec2(maxX - 1, by0 + 1), ImVec2(maxX, by1 - 1), shCol, 0, 0)
-
-            // Crisp 4x7 pixel-drawn Classic Mac triangle centered inside the segment
-            let cx = floorf((minX + maxX) * 0.5) + (pressed ? 1 : 0)
-            let cy = floorf((by0 + by1) * 0.5) + (pressed ? 1 : 0)
-            let arrowCol = enabled ? enabledArrowCol : disabledArrowCol
-            for colIdx in 0..<4 {
-                let halfH = Float(colIdx)
-                let px = pointLeft ? (cx - 2 + Float(colIdx)) : (cx + 1 - Float(colIdx))
-                dl.pointee.AddRectFilled(
-                    ImVec2(px, cy - halfH),
-                    ImVec2(px + 1, cy + halfH + 1),
-                    arrowCol, 0, 0
-                )
-            }
-        }
-
-        drawHalf(minX: bx0 + 1, maxX: midX, enabled: canPrev, hovered: prevHovered, pressed: prevPressed, pointLeft: true)
-        drawHalf(minX: midX + 1, maxX: bx1 - 1, enabled: canNext, hovered: nextHovered, pressed: nextPressed, pointLeft: false)
-
-        // Crisp 1px outer border & shared 1px center divider
-        dl.pointee.AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1), borderCol, 0, 0, 1.0)
-        dl.pointee.AddRectFilled(ImVec2(midX, by0 + 1), ImVec2(midX + 1, by1 - 1), borderCol, 0, 0)
     }
 
     // MARK: - Pure Preview Body
@@ -1137,12 +1026,11 @@ struct QuickLookDialog: Screen {
     @UIBuilder private func renderFallbackInfoCard(_ info: QuickLookFallbackInfo, width: Float, height: Float) -> Void {
         Child("##ql_fallback_pane", size: ImVec2(width, height), childFlags: 0) { [self] in
             let item = info.item
-            let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
-            let valueFont = AppFonts.genevaList ?? AppFonts.geneva
+            let labelFont = FieldLabel.font
             let widestLabel = Self.infoLabels.map { UI.calcTextSize($0, font: labelFont).x }.max() ?? 90
             let leftPad: Float = 28
             let labelRightX = leftPad + widestLabel
-            let valueX = labelRightX + 10
+            let valueX = labelRightX + 8
             let cardH: Float = item.isDirectory ? 136 : 186
             let topY: Float = max(18, floorf((height - cardH) * 0.44))
 
@@ -1172,14 +1060,19 @@ struct QuickLookDialog: Screen {
 
             if item.isDirectory {
                 let countStr = item.offspringCount == 1 ? "1 item" : "\(item.offspringCount) items"
-                infoRow("Size:", countStr,
-                        labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+                LabelValueRow("Size:", countStr, labelRightX: labelRightX)
             } else {
                 let totalBytes = item.totalForkLength
-                infoRow("Size:", "\(Formatters.formatSize(totalBytes)) (\(Formatters.formatNumber(totalBytes)) bytes)",
-                        labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
-                infoRow("Forks:", "Data \(Formatters.formatSize(item.dataForkLength)), Resource \(Formatters.formatSize(item.resourceForkLength))",
-                        labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+                LabelValueRow(
+                    "Size:",
+                    "\(Formatters.formatSize(totalBytes)) (\(Formatters.formatNumber(totalBytes)) bytes)",
+                    labelRightX: labelRightX
+                )
+                LabelValueRow(
+                    "Forks:",
+                    "Data \(Formatters.formatSize(item.dataForkLength)), Resource \(Formatters.formatSize(item.resourceForkLength))",
+                    labelRightX: labelRightX
+                )
 
                 let tcStr: String = {
                     guard let fi = item.finderInfo,
@@ -1190,18 +1083,15 @@ struct QuickLookDialog: Screen {
                     let c = fi.creator.value != 0 ? "'\(fi.creator.stringValue)'" : "—"
                     return "\(t) / \(c)"
                 }()
-                infoRow("Type / Creator:", tcStr,
-                        labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+                LabelValueRow("Type / Creator:", tcStr, labelRightX: labelRightX)
             }
 
             if !info.wherePath.isEmpty {
-                infoRow("Where:", info.wherePath,
-                        labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+                LabelValueRow("Where:", info.wherePath, labelRightX: labelRightX)
             }
 
             if let modified = item.modificationDate {
-                infoRow("Modified:", Formatters.formatDate(modified),
-                        labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+                LabelValueRow("Modified:", Formatters.formatDate(modified), labelRightX: labelRightX)
             }
 
             if let note = info.note, !note.isEmpty {
@@ -1221,25 +1111,6 @@ struct QuickLookDialog: Screen {
         case .resolver(let fn):
             let resolved = fn(item, size)
             Image(textureID: resolved.textureID, size: ImVec2(size, size), tintColor: resolved.tint)
-        }
-    }
-
-    @UIBuilder private func infoRow(
-        _ label: String,
-        _ value: String,
-        labelRightX: Float,
-        valueX: Float,
-        labelFont: UnsafeMutablePointer<ImFont>?,
-        valueFont: UnsafeMutablePointer<ImFont>?
-    ) -> Void {
-        let w = UI.calcTextSize(label, font: labelFont).x
-        SetCursorPosX(max(12, labelRightX - w))
-        WithFont(labelFont) {
-            Text(label)
-        }
-        SameLine(offsetFromStartX: valueX)
-        WithFont(valueFont) {
-            TextWrapped(value)
         }
     }
 }

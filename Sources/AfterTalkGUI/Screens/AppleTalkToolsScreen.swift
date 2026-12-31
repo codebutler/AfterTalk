@@ -742,9 +742,10 @@ struct AppleTalkToolsScreen: Screen {
             Spacing()
             GenevaScope { [self] in
                 if !resolver.resolvedAddress.isEmpty {
-                    PlatinumKeyValueRow(label: "AppleTalk Address:", value: resolver.resolvedAddress, labelRightX: 118)
+                    let labelX = UI.cursorPos.x + 118
+                    LabelValueRow("AppleTalk Address:", resolver.resolvedAddress, labelRightX: labelX)
                     if !resolver.resolvedMAC.isEmpty {
-                        PlatinumKeyValueRow(label: "Hardware MAC:", value: resolver.resolvedMAC, labelRightX: 118)
+                        LabelValueRow("Hardware MAC:", resolver.resolvedMAC, labelRightX: labelX)
                     }
                 } else if !resolver.errorMessage.isEmpty {
                     ErrorText(resolver.errorMessage)

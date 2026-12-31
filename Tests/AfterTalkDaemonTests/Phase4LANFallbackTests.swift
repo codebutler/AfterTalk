@@ -17,6 +17,15 @@ import AppleTalkP2P
 @Suite("Phase 4 LAN Fallback & Mount Forwarding Tests")
 struct Phase4LANFallbackTests {
 
+    @Test("An unavailable LAN endpoint fails the certificate probe without leaking a promise")
+    func unavailableEndpoint() async {
+        await #expect(throws: (any Error).self) {
+            _ = try await LANWebSocketClientConnector.probeServerCertificateInfo(
+                webSocketURL: "wss://127.0.0.1:0/ws", timeoutSeconds: 1
+            )
+        }
+    }
+
     @Test("SelfSignedTLSIdentity persists across restarts with stable SHA-256 fingerprint")
     func selfSignedTLSIdentityPersistence() throws {
         let dir = FileManager.default.temporaryDirectory

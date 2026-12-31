@@ -735,6 +735,8 @@ public enum LANWebSocketClientConnector {
         do {
             channel = try await bootstrap.connect(host: host, port: port).get()
         } catch {
+            // A refused TCP connection never installs the close handler below.
+            summaryPromise.fail(error)
             try? await group.shutdownGracefully()
             throw error
         }
@@ -865,6 +867,7 @@ public enum LANWebSocketClientConnector {
         do {
             rawChannel = try await bootstrap.connect(host: host, port: port).get()
         } catch {
+            upgradePromise.fail(error)
             try? await group.shutdownGracefully()
             throw error
         }
@@ -882,6 +885,9 @@ public enum LANWebSocketClientConnector {
         do {
             upgraded = try await upgradePromise.futureResult.get()
             timeoutTask.cancel()
+            // The user may have dismissed the dialog during the TLS upgrade.
+            // Stop before beginning the single-use invite handshake.
+            try Task.checkCancellation()
         } catch {
             timeoutTask.cancel()
             try? await rawChannel.close().get()

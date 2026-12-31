@@ -31,6 +31,61 @@ struct OneWayTests {
             allowedFiles: ["Tooltip.swift", "NativeWindowManager.swift"],
             useInstead: "the .tooltip(_:) modifier, or Tooltip.show(_:at:) for something drawn on a Canvas"
         ),
+        Rule(
+            element: "Window or dialog",
+            banned: ["ImGui.Begin(", "BeginPopupModal", "ImGuiWindowFlags_NoResize"],
+            allowedFiles: ["Window.swift", "Popups.swift", "NativeWindowManager.swift"],
+            useInstead: "Window(_:style:), or PopupModal inside a window"
+        ),
+        Rule(
+            element: "Alert",
+            banned: ["NSAlert"],
+            allowedFiles: [],
+            useInstead: "Alert, shown by AlertWindow or AlertModal"
+        ),
+        Rule(
+            element: "List with columns",
+            banned: ["BeginTable(", " Table("],
+            allowedFiles: ["Tables.swift", "PlatinumLists.swift"],
+            useInstead: "ListTable"
+        ),
+        Rule(
+            element: "Text field",
+            banned: ["ImGui.InputText"],
+            allowedFiles: ["InputText.swift", "CodeEditor.swift"],
+            useInstead: "InputText or InputTextMultiline, with hint: for the gray text"
+        ),
+        Rule(
+            element: "Button",
+            banned: ["ImGui.Button(", "ImGui.SmallButton(", "ImGui.ArrowButton("],
+            allowedFiles: ["Buttons.swift"],
+            useInstead: "Button, DialogButton, PlatinumBevelButton or SegmentedControl"
+        ),
+        Rule(
+            element: "Status dot",
+            banned: ["AddCircleFilled"],
+            // These draw round controls and shapes of old Mac documents.
+            allowedFiles: ["HyperCardQuickLookView.swift", "ResourceViewerPreviews.swift"],
+            useInstead: "StatusDot, or StatusDot.draw on a Canvas"
+        ),
+        Rule(
+            element: "Menu",
+            banned: ["BeginMainMenuBar", "BeginMenuBar", "BeginMenu(", "ImGui.MenuItem("],
+            allowedFiles: ["MenuBar.swift", "Menus.swift"],
+            useInstead: "AppMenuBar for the menu bar, Menu and MenuItem for a menu in a window"
+        ),
+        Rule(
+            element: "Tabs",
+            banned: ["BeginTabBar"],
+            allowedFiles: ["Tabs.swift"],
+            useInstead: "PlatinumTabView"
+        ),
+        Rule(
+            element: "Packed color",
+            banned: ["<< 24"],
+            allowedFiles: ["Colors.swift"],
+            useInstead: "IM_COL32, or UI.blendedU32 to mix two colors"
+        ),
     ]
 
     private static let sources: [(path: String, text: String)] = {

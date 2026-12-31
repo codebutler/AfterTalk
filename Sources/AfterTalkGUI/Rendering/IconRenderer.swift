@@ -44,8 +44,3 @@ enum IconRenderer {
         return (texID, tint)
     }
 }
-
-// Helper to create ImU32 color values
-func IM_COL32(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8) -> ImU32 {
-    return ImU32(r) | (ImU32(g) << 8) | (ImU32(b) << 16) | (ImU32(a) << 24)
-}

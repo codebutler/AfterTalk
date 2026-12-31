@@ -176,6 +176,12 @@ extension ScreenshotCapture {
             SetWindowFocus.now(AfterTalkWindowID.addRemoteHost)
             await waitFrames(350)
             await snap("host-switcher-advanced-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.remoteHost.keyDraft = ""
+            appState.remoteHost.lanURLDraft = "wss://studio.example:8749/ws"
+            appState.remoteHost.pairingStatus = "Paired with studio.example:8749. Controls still apply to this computer."
+            await waitFrames(350)
+            await snap("host-paired-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.remoteHost.pairingStatus = ""
             appState.remoteHost.showAddHost = false
             appState.remoteHost.showAdvancedLAN = false
             appState.remoteHost.keyDraft = ""

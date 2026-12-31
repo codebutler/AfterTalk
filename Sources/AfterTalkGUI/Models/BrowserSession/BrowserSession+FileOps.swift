@@ -258,6 +258,11 @@ extension BrowserSession {
         try Task.checkCancellation()
 
         if item.isDirectory {
+            // Finder may have changed the folder's icon, window or dates since
+            // the browser listed it. Read them by ID before creating the copy.
+            let folder = try await srcClient.getFileDirParams(
+                volumeID: srcVolID, directoryID: item.nodeID, path: ""
+            )
             // List before creating: the new folder must never be part of what is copied.
             let children = try await srcClient.enumerate(volumeID: srcVolID, directoryID: item.nodeID)
             let newDirID = try await dstClient.createDirectory(
@@ -278,7 +283,7 @@ extension BrowserSession {
                 )
             }
             // Last, because each new item changes the folder's modification date.
-            await copyFinderInfo(of: item, to: destName, client: dstClient, volumeID: dstVolID, directoryID: dstDirID, unsaved: &unsaved)
+            await copyFinderInfo(of: folder, to: destName, client: dstClient, volumeID: dstVolID, directoryID: dstDirID, unsaved: &unsaved)
             return
         }
 

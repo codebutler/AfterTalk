@@ -144,6 +144,15 @@ enum LocalNaming {
         }
     }
 
+    /// The path of a new item in the archive folder `folder`, numbered when another item already has it.
+    /// Items selected in different folders can share a name, and Macs compare names without case.
+    static func uniquePath(for name: String, in folder: [String], taken: inout Set<String>) -> [String] {
+        func key(_ name: String) -> String { (folder + [name]).joined(separator: "/").lowercased() }
+        let free = uniqueName(for: name) { taken.contains(key($0)) }
+        taken.insert(key(free))
+        return folder + [free]
+    }
+
     /// `uniqueName(for:exists:)` against the contents of `directory`, broken links included.
     ///
     /// Pass `withMetadata` when the caller then stores Mac metadata with the file. Off macOS that
