@@ -508,6 +508,16 @@ private final class ExecutionContext {
             setVariable(name, value: value)
 
         case .listElement(let listVar, let indexExpr):
+            if lookupVariable(listVar) == nil, !targetStack.isEmpty {
+                // Not a variable of this script: a property of the application, such as `selection`.
+                let container = ObjectRefNode.property(name: listVar, of: .root)
+                try await assign(
+                    value: value,
+                    to: .objectReference(.elementIndex(className: "item", index: indexExpr, of: container)),
+                    at: loc
+                )
+                return
+            }
             guard case .list(var arr)? = lookupVariable(listVar) else {
                 throw AppleScriptError.runtimeError(
                     message: "Variable '\(listVar)' is not a list.",
@@ -711,6 +721,35 @@ private final class ExecutionContext {
 
     // MARK: - Binary Operators
 
+    /// Operands of `div` and `mod`: exact integers, or reals as soon as one of them is a real.
+    /// Rounding a real operand first would make `7.5 div 2` four instead of three.
+    private enum DivisionOperands {
+        case integers(Int64, Int64)
+        case reals(Double, Double)
+
+        init?(_ lhs: AppleScriptValue, _ rhs: AppleScriptValue) {
+            func exact(_ value: AppleScriptValue) -> Int64? {
+                if case .real = value { return nil }
+                return value.asInteger
+            }
+            if let a = exact(lhs), let b = exact(rhs) {
+                self = .integers(a, b)
+            } else if let a = lhs.asDouble ?? lhs.asInteger.map(Double.init),
+                      let b = rhs.asDouble ?? rhs.asInteger.map(Double.init) {
+                self = .reals(a, b)
+            } else {
+                return nil
+            }
+        }
+
+        var isDivisionByZero: Bool {
+            switch self {
+            case .integers(_, let b): return b == 0
+            case .reals(_, let b): return b == 0
+            }
+        }
+    }
+
     private func evalBinary(
         op: AppleScriptBinaryOp,
         leftExpr: AppleScriptExpr,
@@ -750,21 +789,30 @@ private final class ExecutionContext {
             }
             return .real(a / b)
         case .intDivide:
-            guard let a = lhs.asInteger, let b = rhs.asInteger else {
+            guard let operands = DivisionOperands(lhs, rhs) else {
                 throw AppleScriptError.runtimeError(message: "'div' requires numeric operands.", number: -1700, location: loc)
             }
-            guard b != 0 else {
+            guard !operands.isDivisionByZero else {
                 throw AppleScriptError.runtimeError(message: "Can't divide by zero.", number: -2701, location: loc)
+            }
+            guard case .integers(let a, let b) = operands else {
+                guard case .reals(let a, let b) = operands else { return .null }
+                let quotient = (a / b).rounded(.towardZero)
+                return Int64(exactly: quotient).map { .integer($0) } ?? .real(quotient)
             }
             // Int64.min div -1 is the one quotient outside the Int64 range.
             let (quotient, overflow) = a.dividedReportingOverflow(by: b)
             return overflow ? .real(Double(a) / Double(b)) : .integer(quotient)
         case .modulo:
-            guard let a = lhs.asInteger, let b = rhs.asInteger else {
+            guard let operands = DivisionOperands(lhs, rhs) else {
                 throw AppleScriptError.runtimeError(message: "'mod' requires numeric operands.", number: -1700, location: loc)
             }
-            guard b != 0 else {
+            guard !operands.isDivisionByZero else {
                 throw AppleScriptError.runtimeError(message: "Can't divide by zero.", number: -2701, location: loc)
+            }
+            guard case .integers(let a, let b) = operands else {
+                guard case .reals(let a, let b) = operands else { return .null }
+                return .real(a.truncatingRemainder(dividingBy: b))
             }
             // Every remainder by -1 is 0, but `Int64.min % -1` traps because its quotient overflows.
             return .integer(b == -1 ? 0 : a % b)
