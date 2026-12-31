@@ -488,7 +488,9 @@ public struct HFSVolume: Sendable {
     }
 
     private func child(named name: String, of directoryID: UInt32) -> HFSCatalogItem? {
-        contents(ofDirectoryID: directoryID).first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        // `caseInsensitiveCompare` is not available in the browser build.
+        let name = name.lowercased()
+        return contents(ofDirectoryID: directoryID).first { $0.name.lowercased() == name }
     }
 
     /// Look up a single catalog item by its Catalog Node ID (`CNID`).
