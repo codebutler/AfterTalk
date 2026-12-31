@@ -106,12 +106,11 @@ public struct PAPServerConfiguration: Sendable, Equatable {
         return result
     }
 
-    /// The names table entries for this printer: one per advertised type.
-    func nbpNames(socket: UInt8) -> [NBPRegisteredName] {
+    /// The names of this printer's listening socket: one per advertised type (`PAPRegName`, *Inside
+    /// AppleTalk, 2nd Ed.*, Ch. 10 p. 10-20).
+    var nbpNames: [NBPName] {
         let object = NBPNameMatcher.fitted(printerName)
-        return allAdvertisedNBPTypes.map {
-            NBPRegisteredName(object: object, type: $0, zone: zone, socket: socket)
-        }
+        return allAdvertisedNBPTypes.map { NBPName(object: object, type: $0, zone: zone) }
     }
 }
 
@@ -292,260 +291,70 @@ public struct PAPArbitrationStateMachine: Sendable {
     }
 }
 
-// MARK: - Standalone Socket Multiplexer (for AppleTalkDatagramIO mode)
+// MARK: - Connections on the listening socket
 
-/// Shares one datagram link between the listening socket and the connection sockets of a print server.
-internal final class PAPSocketMux: @unchecked Sendable {
-    private let io: any AppleTalkDatagramIO
-    private let lock = PAPServerLock()
-    private var queues: [UInt8: AsyncStream<AppleTalkDatagram>.Continuation] = [:]
-    /// Per-ConnID connection streams sharing a single fixed socket (e.g., `XPCDDPDatagramIO`
-    /// where the helper binds only `SLS` and cannot transmit/receive on dynamic sockets).
-    private var sharedQueues: [UInt8: AsyncStream<AppleTalkDatagram>.Continuation] = [:]
-    private var reservedSockets: Set<UInt8> = []
-    private var nextDynamic: UInt8 = 128
+/// One connection of a print server whose transport has a single socket (`XPCDDPDatagramIO`, where the
+/// macOS helper binds only that one). The listening socket is then the connection's socket too, and the
+/// server sorts what arrives there by ConnID.
+private final class PAPSharedSocketIO: AppleTalkDatagramIO, AppleTalkDirectReplying {
+    private let socket: any AppleTalkServerSocket
+    private let queue = DatagramQueue(capacity: 256)
 
-    init(io: any AppleTalkDatagramIO) {
-        self.io = io
-    }
+    init(socket: any AppleTalkServerSocket) { self.socket = socket }
 
-    /// Open a connection stream multiplexed on a single shared socket (`slsSocket`) keyed by
-    /// `connID` (used when `io.isSingleSocketBound == true` such as `XPCDDPDatagramIO`).
-    func openSharedSocket(_ socket: UInt8, connID: UInt8) -> (socket: UInt8, io: PAPMuxedSocketIO)? {
-        lock.withLock {
-            guard sharedQueues[connID] == nil else { return nil }
-            let (stream, cont) = AsyncStream.makeStream(of: AppleTalkDatagram.self)
-            sharedQueues[connID] = cont
-            let muxIO = PAPMuxedSocketIO(
-                parentIO: io,
-                socketNumber: socket,
-                stream: stream,
-                onClose: { [weak self] in self?.releaseShared(connID) }
-            )
-            return (socket, muxIO)
-        }
-    }
-
-    func routeShared(_ datagram: AppleTalkDatagram, connID: UInt8?, isRelease: Bool) -> Bool {
-        let targets: [AsyncStream<AppleTalkDatagram>.Continuation] = lock.withLock {
-            if isRelease {
-                return Array(sharedQueues.values)
-            }
-            if let connID, let cont = sharedQueues[connID] {
-                return [cont]
-            }
-            return []
-        }
-        guard !targets.isEmpty else { return false }
-        for cont in targets {
-            cont.yield(datagram)
-        }
-        return true
-    }
-
-    func releaseShared(_ connID: UInt8) {
-        let cont: AsyncStream<AppleTalkDatagram>.Continuation? = lock.withLock {
-            sharedQueues.removeValue(forKey: connID)
-        }
-        cont?.finish()
-    }
-
-    func bindFixedSocket(_ socket: UInt8) -> PAPMuxedSocketIO {
-        lock.withLock {
-            reservedSockets.insert(socket)
-            let (stream, cont) = AsyncStream.makeStream(of: AppleTalkDatagram.self)
-            queues[socket] = cont
-            return PAPMuxedSocketIO(
-                parentIO: io,
-                socketNumber: socket,
-                stream: stream,
-                onClose: { [weak self] in self?.release(socket) }
-            )
-        }
-    }
-
-    func openDynamicSocket(excluding reserved: UInt8) -> (socket: UInt8, io: PAPMuxedSocketIO)? {
-        openDynamicSocket(excludingSet: [reserved])
-    }
-
-    func openDynamicSocket(excludingSet extraReserved: Set<UInt8>) -> (socket: UInt8, io: PAPMuxedSocketIO)? {
-        lock.withLock {
-            let range = 128...254
-            let count = range.count
-            for step in 0..<count {
-                let offset = (Int(nextDynamic) - 128 + step) % count
-                let candidate = UInt8(128 + offset)
-                if !extraReserved.contains(candidate) && !reservedSockets.contains(candidate) && queues[candidate] == nil {
-                    nextDynamic = UInt8(128 + ((offset + 1) % count))
-                    let (stream, cont) = AsyncStream.makeStream(of: AppleTalkDatagram.self)
-                    queues[candidate] = cont
-                    let muxIO = PAPMuxedSocketIO(
-                        parentIO: io,
-                        socketNumber: candidate,
-                        stream: stream,
-                        onClose: { [weak self] in self?.release(candidate) }
-                    )
-                    return (candidate, muxIO)
-                }
-            }
-            return nil
-        }
-    }
-
-    func route(_ datagram: AppleTalkDatagram) -> Bool {
-        let cont: AsyncStream<AppleTalkDatagram>.Continuation? = lock.withLock {
-            queues[datagram.destinationSocket]
-        }
-        guard let cont else { return false }
-        cont.yield(datagram)
-        return true
-    }
-
-    func release(_ socket: UInt8) {
-        let cont: AsyncStream<AppleTalkDatagram>.Continuation? = lock.withLock {
-            reservedSockets.remove(socket)
-            return queues.removeValue(forKey: socket)
-        }
-        cont?.finish()
-    }
-
-    func closeAll() {
-        let all: [AsyncStream<AppleTalkDatagram>.Continuation] = lock.withLock {
-            let values = Array(queues.values) + Array(sharedQueues.values)
-            queues.removeAll()
-            sharedQueues.removeAll()
-            reservedSockets.removeAll()
-            return values
-        }
-        for cont in all {
-            cont.finish()
-        }
-    }
-}
-
-/// One socket of a ``PAPSocketMux``, used like a link of its own.
-internal final class PAPMuxedSocketIO: AppleTalkDatagramIO, AppleTalkDirectReplying, @unchecked Sendable {
-    private let parentIO: any AppleTalkDatagramIO
-    let socketNumber: UInt8
-    private var iterator: AsyncStream<AppleTalkDatagram>.AsyncIterator
-    private let onClose: @Sendable () -> Void
-    private let lock = PAPServerLock()
-    private var closed = false
-
-    init(
-        parentIO: any AppleTalkDatagramIO,
-        socketNumber: UInt8,
-        stream: AsyncStream<AppleTalkDatagram>,
-        onClose: @escaping @Sendable () -> Void
-    ) {
-        self.parentIO = parentIO
-        self.socketNumber = socketNumber
-        self.iterator = stream.makeAsyncIterator()
-        self.onClose = onClose
-    }
+    var isClosed: Bool { queue.isClosed }
+    func deliver(_ datagram: AppleTalkDatagram) { queue.push(datagram) }
 
     func open(interface: String, promiscuous: Bool) async throws {}
-
-    func close() async {
-        let shouldNotify: Bool = lock.withLock {
-            guard !closed else { return false }
-            closed = true
-            return true
-        }
-        if shouldNotify {
-            onClose()
-        }
-    }
-
     func setLocalAddress(network: UInt16, node: UInt8) async throws {}
 
-    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
-        if lock.withLock({ closed }) { throw AppleTalkIOError.deviceClosed }
-        try await parentIO.sendDDP(destination: destination, sourceSocket: socketNumber, protocolType: protocolType, payload: payload)
+    /// Ends this connection only: the socket stays open for the others.
+    func close() async { queue.close() }
+
+    func sendDDP(
+        destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data
+    ) async throws {
+        guard !isClosed else { throw AppleTalkIOError.deviceClosed }
+        try await socket.sendDDP(
+            destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload
+        )
     }
 
-    func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {
-        if lock.withLock({ closed }) { throw AppleTalkIOError.deviceClosed }
-        try await parentIO.sendDDPBatch(destination: destination, sourceSocket: socketNumber, protocolType: protocolType, payloads: payloads)
+    func sendDDPBatch(
+        destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]
+    ) async throws {
+        guard !isClosed else { throw AppleTalkIOError.deviceClosed }
+        try await socket.sendDDPBatch(
+            destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payloads: payloads
+        )
     }
 
     func sendDDPReplies(
         destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
     ) async throws {
-        if lock.withLock({ closed }) { throw AppleTalkIOError.deviceClosed }
-        // Inside AppleTalk, 2nd Ed., Ch. 10 pp. 10-8–10-12: `Status`/`OpenConnReply` MUST leave
-        // from `SLS` and `Data`/`CloseConnReply` MUST leave from `Rs`. Never forward to a
-        // multi-socket `AppleTalkDirectReplying.sendDDPReplies` (which takes no `sourceSocket`
-        // parameter and would drop `self.socketNumber`); use `LocalAppleTalkService.sendDDP`
-        // with explicit `sourceSocket` or `sendDDPBatch` unless `parentIO` is single-socket bound.
-        if let local = parentIO as? LocalAppleTalkService, let mac = hardwareAddress {
-            for payload in payloads {
-                try await local.sendDDP(
-                    destination: destination,
-                    sourceSocket: socketNumber,
-                    protocolType: protocolType,
-                    payload: payload,
-                    replyingTo: mac
-                )
-            }
-        } else if parentIO.isSingleSocketBound,
-                  let direct = parentIO as? any AppleTalkDirectReplying,
-                  hardwareAddress != nil {
-            try await direct.sendDDPReplies(
-                destination: destination,
-                protocolType: protocolType,
-                payloads: payloads,
-                replyingTo: hardwareAddress
-            )
-        } else {
-            try await parentIO.sendDDPBatch(
-                destination: destination,
-                sourceSocket: socketNumber,
-                protocolType: protocolType,
-                payloads: payloads
-            )
-        }
+        guard !isClosed else { throw AppleTalkIOError.deviceClosed }
+        try await socket.sendDDPReplies(
+            destination: destination, protocolType: protocolType, payloads: payloads, replyingTo: hardwareAddress
+        )
     }
 
-    func readDDP() async throws -> AppleTalkDatagram? {
-        if lock.withLock({ closed }) { throw AppleTalkIOError.deviceClosed }
-        guard let next = await iterator.next() else {
-            throw AppleTalkIOError.deviceClosed
-        }
-        return next
-    }
-}
-
-private final class PAPServerLock: @unchecked Sendable {
-    #if os(WASI)
-    func withLock<T>(_ body: () throws -> T) rethrows -> T { try body() }
-    #else
-    private let lock = NSLock()
-    func withLock<T>(_ body: () throws -> T) rethrows -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return try body()
-    }
-    #endif
+    func readDDP() async throws -> AppleTalkDatagram? { try await queue.pop() }
 }
 
 // MARK: - PAP Server
 
 /// Virtual LaserWriter / PAP server actor.
 ///
-/// Can run either on a shared `AppleTalkNode` (registering NBP on the node's NIS and
-/// allocating per-connection `Rs` sockets directly from the node) OR standalone over any
-/// `AppleTalkDatagramIO` (`LocalAppleTalkService`, `XPCDDPDatagramIO`, `LToUDPService`, `AURPTunnelService`).
+/// Its sockets come from an `AppleTalkNode`, or from an ``AppleTalkSocketHost`` over any other transport
+/// (`LocalAppleTalkService`, `XPCDDPDatagramIO`, `LToUDPService`, `AURPTunnelService`). It listens on
+/// one (SLS) and opens another for each connection (Rs), as in *Inside AppleTalk, 2nd Ed.*, Ch. 10.
 public actor PAPServer {
-    private enum Mode {
-        case node(AppleTalkNode)
-        case standalone(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
-        /// Multiplexed under a `PAPMultiPrinterServer` sharing one `AppleTalkDatagramIO` and `PAPSocketMux`.
-        case multiplexed(slsIO: any AppleTalkDatagramIO, slsAddress: AppleTalkAddress, sharedMux: PAPSocketMux)
-    }
-
     public let configuration: PAPServerConfiguration
-    private let mode: Mode
+    private let source: any AppleTalkSocketSource
+    /// The host that this server made for its own transport, and starts and stops.
+    private let ownHost: AppleTalkSocketHost?
+    /// The listening socket to ask for, or `nil` for a free one.
+    private let listeningSocket: UInt8?
     private var virtualLaserWriter: VirtualLaserWriterState
     private var queryResponder: PostScriptQueryResponder {
         PostScriptQueryResponder(profile: virtualLaserWriter.effectiveProfile)
@@ -555,10 +364,9 @@ public actor PAPServer {
     private var arbitration: PAPArbitrationStateMachine
     private var arbitrationTask: Task<Void, Never>?
 
-    private var slsIO: (any AppleTalkDatagramIO)?
-    private var slsAddress: AppleTalkAddress?
-    private var learnedLocalZone: String?
-    private var standaloneMux: PAPSocketMux?
+    private var listener: (any AppleTalkServerSocket)?
+    /// Connections by ConnID, on a transport that has only the listening socket.
+    private var sharedConnections: [UInt8: PAPSharedSocketIO] = [:]
     private var activeConnections: [UUID: PAPConnection] = [:]
     private var activeJobTasks: [UUID: Task<Void, Never>] = [:]
     private let deliveries = PrintJobDeliveries()
@@ -571,23 +379,19 @@ public actor PAPServer {
     private var isRunning = false
     private var readerTask: Task<Void, Never>?
 
-    /// Create a PAP server running on an `AppleTalkNode`.
+    /// A server on a free socket of `node`.
     public init(
         node: AppleTalkNode,
         configuration: PAPServerConfiguration = PAPServerConfiguration(),
         onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)? = nil
     ) {
-        self.mode = .node(node)
-        self.configuration = configuration
-        self.virtualLaserWriter = VirtualLaserWriterState(
-            profile: configuration.printerProfile,
-            printerName: configuration.printerName
-        )
-        self.onJobReceived = onJobReceived
-        self.arbitration = PAPArbitrationStateMachine(maxConcurrentJobs: configuration.maxConcurrentJobs)
+        self.init(source: node, listeningSocket: nil, configuration: configuration, onJobReceived: onJobReceived)
     }
 
-    /// Create a standalone PAP server running over an `AppleTalkDatagramIO`.
+    /// A server that has a transport for itself.
+    /// - Parameters:
+    ///   - localAddress: Use this address instead of acquiring one.
+    ///   - ownsIO: Open and close `io` with the server. Otherwise it is open already.
     public init(
         io: any AppleTalkDatagramIO,
         interface: String,
@@ -596,26 +400,27 @@ public actor PAPServer {
         configuration: PAPServerConfiguration = PAPServerConfiguration(),
         onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)? = nil
     ) {
-        self.mode = .standalone(io: io, interface: interface, preferredAddress: localAddress, ownsIO: ownsIO)
-        self.configuration = configuration
-        self.virtualLaserWriter = VirtualLaserWriterState(
-            profile: configuration.printerProfile,
-            printerName: configuration.printerName
+        var options = AppleTalkSocketHost.Options(ownsTransport: ownsIO, address: localAddress)
+        options.probeSocket = configuration.slsSocket
+        options.routerProbeTimeout = .seconds(1)
+        let host = AppleTalkSocketHost(io: io, interface: interface, options: options)
+        self.init(
+            source: host, ownHost: host, listeningSocket: configuration.slsSocket,
+            configuration: configuration, onJobReceived: onJobReceived
         )
-        self.onJobReceived = onJobReceived
-        self.arbitration = PAPArbitrationStateMachine(maxConcurrentJobs: configuration.maxConcurrentJobs)
     }
 
-    /// Internal initializer used by ``PAPMultiPrinterServer`` when multiplexing multiple virtual
-    /// printers over one shared standalone `AppleTalkDatagramIO` and ``PAPSocketMux``.
-    internal init(
-        multiplexedSLSIO: any AppleTalkDatagramIO,
-        slsAddress: AppleTalkAddress,
-        sharedMux: PAPSocketMux,
+    /// A server that shares `source` with others, for ``PAPMultiPrinterServer``.
+    init(
+        source: any AppleTalkSocketSource,
+        ownHost: AppleTalkSocketHost? = nil,
+        listeningSocket: UInt8?,
         configuration: PAPServerConfiguration,
         onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)?
     ) {
-        self.mode = .multiplexed(slsIO: multiplexedSLSIO, slsAddress: slsAddress, sharedMux: sharedMux)
+        self.source = source
+        self.ownHost = ownHost
+        self.listeningSocket = listeningSocket
         self.configuration = configuration
         self.virtualLaserWriter = VirtualLaserWriterState(
             profile: configuration.printerProfile,
@@ -625,8 +430,9 @@ public actor PAPServer {
         self.arbitration = PAPArbitrationStateMachine(maxConcurrentJobs: configuration.maxConcurrentJobs)
     }
 
-    /// The bound SLS address (`net.node.socket`), once started.
-    public var listeningAddress: AppleTalkAddress? { slsAddress }
+    /// The address of the listening socket (SLS) now, once started. It changes when the transport learns
+    /// its network number.
+    public var listeningAddress: AppleTalkAddress? { listener?.boundAddress }
 
     /// Current arbitration state (`Blocked` / `Waiting` / `Arbitration` / `Unblocked`).
     public var serverState: PAPServerState { arbitration.state }
@@ -680,9 +486,7 @@ public actor PAPServer {
     /// and begin accepting `SendStatus` and `OpenConn` requests.
     @discardableResult
     public func start() async throws -> AppleTalkAddress {
-        guard !isRunning else {
-            return slsAddress ?? AppleTalkAddress(network: 0, node: 0, socket: configuration.slsSocket)
-        }
+        if isRunning, let listener { return listener.boundAddress }
         guard !isStarting else {
             throw PAPError.alreadyConnected
         }
@@ -695,84 +499,37 @@ public actor PAPServer {
             }
         }
 
-        switch mode {
-        case .node(let node):
-            let socket = try await node.openSocket()
-            guard lifecycleGeneration == gen else {
-                await socket.close()
-                throw CancellationError()
-            }
-            let fittedName = NBPNameMatcher.fitted(configuration.printerName)
-            // Inside AppleTalk Ch. 10 p. 10-20 (`PAPRegName`): register canonical NBP type and any aliases.
-            do {
-                for nbpType in configuration.allAdvertisedNBPTypes {
-                    try socket.registerNBPName(
-                        object: fittedName,
-                        type: nbpType,
-                        zone: configuration.zone
-                    )
-                }
-            } catch {
-                await socket.close()
-                throw error
-            }
-            self.slsIO = socket
-            self.slsAddress = socket.address
-
-        case .standalone(let io, let interface, let preferredAddress, let ownsIO):
-            if ownsIO {
-                try await io.open(interface: interface, promiscuous: true)
-            }
-            guard lifecycleGeneration == gen else {
-                if ownsIO { await io.close() }
-                throw CancellationError()
-            }
-            let acquired: AppleTalkAddress
-            do {
-                if let preferred = preferredAddress {
-                    try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-                    acquired = preferred
-                } else {
-                    let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: interface,
-                        io: io,
-                        replySocket: configuration.slsSocket,
-                        fetchZoneList: false,
-                        probeTimeout: .milliseconds(1000)
-                    )
-                    acquired = addr
-                    self.learnedLocalZone = discovery.myZone
-                }
-            } catch {
-                if ownsIO { await io.close() }
-                throw error
-            }
-            guard lifecycleGeneration == gen else {
-                if ownsIO { await io.close() }
-                throw CancellationError()
-            }
-            self.slsIO = io
-            self.slsAddress = AppleTalkAddress(
-                network: acquired.network,
-                node: acquired.node,
-                socket: configuration.slsSocket
-            )
-            self.standaloneMux = PAPSocketMux(io: io)
-
-        case .multiplexed(let muxedSLSIO, let boundAddr, _):
-            self.slsIO = muxedSLSIO
-            self.slsAddress = boundAddr
+        try await ownHost?.start()
+        // After a `stop()` meanwhile, the host is stopped already and may be in use by a later start.
+        guard lifecycleGeneration == gen else { throw CancellationError() }
+        let socket: any AppleTalkServerSocket
+        do {
+            socket = try await source.bindSocket(listeningSocket)
+        } catch {
+            if lifecycleGeneration == gen { await ownHost?.stop() }
+            throw error
+        }
+        guard lifecycleGeneration == gen else {
+            await socket.close()
+            throw CancellationError()
+        }
+        do {
+            try socket.replaceNBPNames(configuration.nbpNames)
+        } catch {
+            await socket.close()
+            await ownHost?.stop()
+            throw error
         }
 
+        listener = socket
         isRunning = true
         arbitration.openJobSlots(configuration.maxConcurrentJobs)
 
         readerTask = Task { [weak self] in
-            guard let self else { return }
-            await self.runSLSLoop()
+            await self?.runSLSLoop(socket)
         }
 
-        let bound = slsAddress!
+        let bound = socket.boundAddress
         papServerLogger.info(
             "PAPServer '\(configuration.printerName):\(configuration.nbpType)@\(configuration.zone)' listening on \(bound.network).\(bound.node).\(bound.socket)"
         )
@@ -785,7 +542,10 @@ public actor PAPServer {
     public func stop() async {
         lifecycleGeneration &+= 1
         isStarting = false
-        guard isRunning || slsIO != nil else { return }
+        guard isRunning else {
+            await ownHost?.stop() // Ends a start that is still going on.
+            return
+        }
         isRunning = false
 
         arbitrationTask?.cancel()
@@ -812,89 +572,34 @@ public actor PAPServer {
         }
         await deliveries.finishAll()
 
-        standaloneMux?.closeAll()
-        standaloneMux = nil
-
-        switch mode {
-        case .node, .multiplexed:
-            await slsIO?.close()
-        case .standalone(_, _, _, let ownsIO):
-            if ownsIO {
-                await slsIO?.close()
-            }
-        }
-        slsIO = nil
-        slsAddress = nil
+        await listener?.close()
+        listener = nil
+        sharedConnections.removeAll()
+        await ownHost?.stop()
     }
 
     // MARK: - SLS Loop
 
-    private func runSLSLoop() async {
-        guard let io = slsIO else { return }
-        while !Task.isCancelled && isRunning {
-            do {
-                if let datagram = try await io.readDDP() {
-                    await handleIncomingDatagram(datagram)
-                } else {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
-            } catch is CancellationError {
-                break
-            } catch AppleTalkIOError.deviceClosed {
-                break
-            } catch {
-                if isRunning {
-                    papServerLogger.debug("PAPServer read error: \(error)")
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
-            }
+    private func runSLSLoop(_ socket: any AppleTalkServerSocket) async {
+        // A read fails only when the socket or its transport is closed.
+        while !Task.isCancelled, isRunning, let datagram = try? await socket.readDDP() {
+            await handleIncomingDatagram(datagram)
         }
     }
 
     private func handleIncomingDatagram(_ datagram: AppleTalkDatagram) async {
-        guard let slsAddr = slsAddress else { return }
+        guard datagram.protocolType == PAPConstants.ddpProtocolType,
+              let header = ATPHeader(data: datagram.payload) else { return }
 
-        // In standalone mode, filter out foreign/echo frames, handle NBP LkUp/FwdReq, and route Rs packets
-        if let mux = standaloneMux {
-            let isNBPLookupForLocalNet = datagram.destinationNode == 0x00
-                && (datagram.destinationNet == slsAddr.network || datagram.destinationNet == 0)
-                && datagram.protocolType == DDPConstants.protocolNBP
-                && datagram.destinationSocket == NBPConstants.nisSocket
-            let isForUs = datagram.destinationNode == slsAddr.node
-                || datagram.destinationNode == 0xFF
-                || isNBPLookupForLocalNet
-            guard isForUs else { return }
-            let isOwnEcho = datagram.sourceNode == slsAddr.node
-                && (datagram.sourceNet == slsAddr.network || datagram.sourceNet == 0)
-            if isOwnEcho { return }
-
-            if datagram.protocolType == DDPConstants.protocolNBP,
-               datagram.destinationSocket == NBPConstants.nisSocket {
-                await slsIO?.answerNBPLookup(
-                    datagram, at: slsAddr, localZone: learnedLocalZone,
-                    names: configuration.nbpNames(socket: slsAddr.socket)
-                )
-                return
-            }
-            if datagram.destinationSocket != slsAddr.socket {
-                _ = mux.route(datagram)
-                return
-            }
-        }
-
-        guard datagram.protocolType == PAPConstants.ddpProtocolType else { return }
-        guard let header = ATPHeader(data: datagram.payload) else { return }
-
-        // On single-socket-bound transports (`XPCDDPDatagramIO`), active PAP connections share
-        // `SLS` as their `Rs` socket; route non-SLS session packets (`SendData`, `Data`, `Tickle`,
-        // `CloseConn`, `CloseConnReply`, and ATP `TRel`) to the matching ConnID stream.
-        if let mux = standaloneMux {
+        // With a single socket, everything for the connections arrives here too: all but `SendStatus` and
+        // `OpenConn`. A release (ATP `TRel`) does not name its connection, so each one gets it.
+        if source.hasSingleSocket {
             if header.isRelease {
-                _ = mux.routeShared(datagram, connID: nil, isRelease: true)
+                sharedConnections.values.forEach { $0.deliver(datagram) }
                 return
             }
-            if let fn = header.papFunction, fn != .sendStatus && fn != .openConn {
-                _ = mux.routeShared(datagram, connID: header.connID, isRelease: false)
+            if let function = header.papFunction, function != .sendStatus && function != .openConn {
+                sharedConnections[header.connID]?.deliver(datagram)
                 return
             }
         }
@@ -1011,32 +716,7 @@ public actor PAPServer {
             return
         }
 
-        let allocated: (socket: UInt8, io: any AppleTalkDatagramIO)?
-        switch mode {
-        case .node(let node):
-            if let sock = try? await node.openSocket() {
-                allocated = (sock.number, sock)
-            } else {
-                allocated = nil
-            }
-        case .standalone(let io, _, _, _):
-            if let mux = standaloneMux, let slsSock = slsAddress?.socket {
-                if io.isSingleSocketBound {
-                    // Single-socket-bound transports (e.g., `XPCDDPDatagramIO`) cannot bind or
-                    // transmit from arbitrary dynamic sockets; reuse `slsSock` as `Rs` keyed by
-                    // `connID` so OpenConnReply advertises a reachable server socket.
-                    allocated = mux.openSharedSocket(slsSock, connID: candidate.request.connID)
-                } else {
-                    allocated = mux.openDynamicSocket(excluding: slsSock)
-                }
-            } else {
-                allocated = nil
-            }
-        case .multiplexed(_, let slsAddr, let sharedMux):
-            allocated = sharedMux.openDynamicSocket(excluding: slsAddr.socket)
-        }
-
-        guard let (rsSocket, connIO) = allocated else {
+        guard let (rsSocket, connIO) = await openConnectionSocket(connID: candidate.request.connID) else {
             removeAccepting()
             arbitration.jobCompleted()
             await sendOpenConnReply(to: candidate, serverSocket: 0, result: .printerBusy)
@@ -1097,6 +777,20 @@ public actor PAPServer {
         activeJobTasks[jobID] = task
     }
 
+    /// The socket for a new connection (Rs): one of its own, or a share of the listening socket where
+    /// the transport has no other.
+    private func openConnectionSocket(connID: UInt8) async -> (number: UInt8, io: any AppleTalkDatagramIO)? {
+        guard source.hasSingleSocket else {
+            guard let socket = try? await source.bindSocket(nil) else { return nil }
+            return (socket.boundAddress.socket, socket)
+        }
+        sharedConnections = sharedConnections.filter { !$0.value.isClosed }
+        guard let listener, sharedConnections[connID] == nil else { return nil }
+        let shared = PAPSharedSocketIO(socket: listener)
+        sharedConnections[connID] = shared
+        return (listener.boundAddress.socket, shared)
+    }
+
     private func sendOpenConnReply(
         to candidate: PAPArbitrationCandidate,
         serverSocket: UInt8,
@@ -1128,9 +822,8 @@ public actor PAPServer {
     }
 
     private func sendSLSPacket(_ payload: Data, to destination: AppleTalkAddress, replyingTo mac: [UInt8]?) async {
-        guard let io = slsIO, let slsSock = slsAddress?.socket else { return }
-        try? await io.sendReply(
-            [payload], to: destination, from: slsSock, protocolType: DDPConstants.protocolATP, replyingTo: mac
+        try? await listener?.sendDDPReplies(
+            destination: destination, protocolType: DDPConstants.protocolATP, payloads: [payload], replyingTo: mac
         )
     }
 

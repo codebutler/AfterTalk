@@ -52,7 +52,9 @@ public actor ADSPListener {
     public nonisolated let localSocket: UInt8
 
     /// Full local AppleTalk internet socket address, if known (e.g., bound `AppleTalkSocket`).
-    public nonisolated let localAddress: AppleTalkAddress?
+    public nonisolated var localAddress: AppleTalkAddress? {
+        (io as? any AppleTalkBoundSocketIO)?.boundAddress
+    }
 
     /// Default configuration applied to accepted connections.
     public nonisolated let configuration: ADSPConfiguration
@@ -124,7 +126,6 @@ public actor ADSPListener {
         let listener = ADSPListener(
             io: boundSocket,
             localSocket: boundSocket.number,
-            localAddress: boundSocket.address,
             ownsIO: true,
             configuration: configuration,
             maxConnections: maxConns,
@@ -148,7 +149,6 @@ public actor ADSPListener {
         let listener = ADSPListener(
             io: io,
             localSocket: io.boundAddress.socket,
-            localAddress: io.boundAddress,
             ownsIO: ownsIO,
             configuration: configuration,
             maxConnections: maxConns,
@@ -173,7 +173,6 @@ public actor ADSPListener {
         let listener = ADSPListener(
             io: io,
             localSocket: localSocket,
-            localAddress: nil,
             ownsIO: ownsIO,
             configuration: configuration,
             maxConnections: maxConns,
@@ -187,7 +186,6 @@ public actor ADSPListener {
     private init(
         io: any AppleTalkDatagramIO,
         localSocket: UInt8,
-        localAddress: AppleTalkAddress?,
         ownsIO: Bool,
         configuration: ADSPConfiguration,
         maxConnections: Int,
@@ -196,7 +194,6 @@ public actor ADSPListener {
     ) {
         self.io = io
         self.localSocket = localSocket
-        self.localAddress = localAddress
         self.ownsIO = ownsIO
         self.configuration = configuration
         self.maxConnections = maxConnections
