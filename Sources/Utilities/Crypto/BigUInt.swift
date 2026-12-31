@@ -1,8 +1,9 @@
 // BigUInt.swift
-// AFPProtocol
+// Utilities
 //
 // Pure-Swift arbitrary-precision unsigned integer with Montgomery modular
-// exponentiation for AFP Diffie-Hellman UAMs (DHX2 and DHCAST128).
+// exponentiation for the AFP Diffie-Hellman UAMs (DHX2 and DHCAST128) and the Apple Remote
+// Desktop 1.2 "DHEX" login.
 // Zero external dependencies; compatible with macOS, Linux, and WASI.
 
 #if os(WASI)
@@ -13,7 +14,6 @@ public import Foundation
 #if canImport(CBigIntMath)
 import CBigIntMath
 #endif
-import Utilities
 
 /// Arbitrary-precision unsigned integer stored in little-endian 64-bit limbs.
 public struct BigUInt: Sendable, Equatable, Comparable {

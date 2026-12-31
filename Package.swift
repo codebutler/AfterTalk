@@ -84,7 +84,6 @@ var packageTargets: [Target] = [
             "Shared",
             "Utilities",
             "AppleTalkCore",
-            "CBigIntMath",
             .product(name: "BinaryParsing", package: "swift-binary-parsing"),
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -110,7 +109,6 @@ var packageTargets: [Target] = [
         dependencies: [
             "AppleTalkCore",
             "Utilities",
-            "CBigIntMath",
             .product(name: "Logging", package: "swift-log"),
         ]
     ),
@@ -277,6 +275,7 @@ var packageTargets: [Target] = [
     .target(
         name: "Utilities",
         dependencies: [
+            "CBigIntMath",
             .product(name: "BinaryParsing", package: "swift-binary-parsing"),
         ],
         swiftSettings: [

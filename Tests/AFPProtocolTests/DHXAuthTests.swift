@@ -120,6 +120,29 @@ struct BigUIntTests {
         #expect(ma.bigEndianBytes(paddedTo: 256).count == 256)
     }
 
+    /// Values computed with Python's `pow`: DHCAST128 (128-bit) and DHX2 (1024-bit).
+    @Test("Known answers for the AFP Diffie-Hellman groups")
+    func diffieHellmanKnownAnswers() {
+        let p128 = BigUInt(bigEndianBytes: DHXConstants.dhcast128PrimeBytes)
+        let g = BigUInt(DHXConstants.dhcast128Generator)
+        let exponent = BigUInt(bigEndianBytes: hexBytes("1234567890ABCDEF1122334455667788"))
+        #expect(toHex(g.modularPow(exponent, modulus: p128).bigEndianBytes(paddedTo: 16))
+            == "9fbde84245a794d70b7a2326939cc44c")
+        // A result shorter than the modulus keeps its leading zeros when padded, and only then.
+        let short = g.modularPow(BigUInt(635), modulus: p128)
+        #expect(toHex(short.bigEndianBytes(paddedTo: 16)) == "003939472bc36ca6e63a13aa4e222905")
+        #expect(toHex(short.minimalBigEndianBytes()) == "3939472bc36ca6e63a13aa4e222905")
+
+        let p1024 = BigUInt(bigEndianBytes: rfc2409Prime1024)
+        let ra = BigUInt(bigEndianBytes: Array(repeating: 0x5A, count: 128))
+        #expect(toHex(BigUInt(2).modularPow(ra, modulus: p1024).bigEndianBytes(paddedTo: 128)) == """
+            16b7fff8d04e6a9fe2a07659d1efd29c34096cf2562145a88c20ad5421db8926\
+            87e36b5803a2d5f758ab3303fd86c21e177e6f1f1996d473376d49c63a29c2d2\
+            2ffbbbcde1d5c13481f96b7d30916ff18c2911563acabc834dc98fefb24a9c75\
+            3cf519ef27e456269f9f72b4410a7e71a9a896a06d871d4a4c620d3ccfc66da1
+            """)
+    }
+
     @Test("Big-endian byte padding preserves leading zeros")
     func bigEndianPadding() {
         let v = BigUInt(0x0102)
