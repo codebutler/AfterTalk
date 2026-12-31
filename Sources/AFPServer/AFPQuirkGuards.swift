@@ -30,8 +30,8 @@ public import Utilities
 /// on vintage Macintosh clients (`Netatalk #3038`).
 ///
 /// - ``none``: Default. 32-bit `BytesFree`/`BytesTotal` clamp safely to `Int32.max` (~2 GiB − 1)
-///   for System 7 signed `LongInt` compatibility, while AFP 2.2+/3.x 64-bit `ExtBytesFree`/
-///   `ExtBytesTotal` report true 64-bit host capacity.
+///   for System 7 signed `LongInt` compatibility, while the 64-bit `ExtBytesFree`/
+///   `ExtBytesTotal` report true host capacity (to AFP 2.2/2.3 clients, free space only).
 /// - ``cap2GB``: Caps BOTH 32-bit AND 64-bit `BytesFree`/`BytesTotal` to `Int32.max`
 ///   (`0x7FFF_FFFF` = 2,147,483,647 bytes) for System 7.0–7.1 and vintage installers that
 ///   reject volumes reporting >= 2 GiB free.

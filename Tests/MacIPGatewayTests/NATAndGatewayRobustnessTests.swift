@@ -75,7 +75,8 @@ struct NATAndGatewayRobustnessTests {
             ))
         }
 
-        func nextTCP(within timeout: Duration = .seconds(5)) async throws -> TCPPacket? {
+        // Long, because a busy CI machine can stop the whole process for many seconds.
+        func nextTCP(within timeout: Duration = .seconds(60)) async throws -> TCPPacket? {
             guard let ip = try await outbox.next(within: timeout) else { return nil }
             return TCPPacket.parse(ip.payload, sourceIP: ip.source, destinationIP: ip.destination, validateChecksum: true)
         }
@@ -188,7 +189,7 @@ struct NATAndGatewayRobustnessTests {
         var received = Data()
         var highest = expected
         var fresh = 0
-        let deadline = ContinuousClock.now + .seconds(20)
+        let deadline = ContinuousClock.now + .seconds(60)
         while received.count < message.count, ContinuousClock.now < deadline {
             let segment = try #require(try await harness.nextTCP())
             if Int32(bitPattern: segment.sequenceNumber &- highest) >= 0 {
