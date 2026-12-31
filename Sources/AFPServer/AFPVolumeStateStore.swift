@@ -275,6 +275,8 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.codebutler.aftertalk.volume.state", qos: .utility)
     /// The first ID not covered by the record on disk. Only the volume's queue touches it.
     private(set) var reservedEnd: UInt32 = 0
+    /// ``finish(_:next:)`` ran, so the files may belong to another server now. Only ``queue`` touches it.
+    private var finished = false
 
     /// The per-user place for volume state, shared by the command line, the daemon and the
     /// desktop app so a folder keeps its IDs whichever of them shares it.
@@ -476,22 +478,30 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
     // MARK: - Saving
 
     /// Replaces the saved state; returns how long it took. Runs on the store's queue, so writes
-    /// happen in the order they were asked for.
+    /// happen in the order they were asked for. A save that comes after ``finish(_:next:)`` is
+    /// older than what that saved, and does nothing.
     func write(_ state: AFPVolumeState) async throws -> Duration {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Duration, any Error>) in
-            queue.async { done.resume(with: Result { try self.writeContents(state) }) }
+            queue.async { done.resume(with: Result { self.finished ? .zero : try self.writeContents(state) }) }
         }
     }
 
     /// The last save of a normal stop: the state, then the exact next ID, so the unused rest of
     /// the block is not lost. If the state cannot be saved the record stays as after a crash.
+    ///
+    /// Either way another server can open the store as soon as this returns. The lock is given up
+    /// here and not left to `deinit`: the block below still holds the store when the caller goes
+    /// on, and on a busy machine the next server came first and found the store in use.
     func finish(_ state: AFPVolumeState, next: UInt32) async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
             queue.async {
-                done.resume(with: Result {
+                let result = Result {
                     _ = try self.writeContents(state)
                     try self.writeRecord(next: next, clean: true)
-                })
+                }
+                self.finished = true
+                _ = flock(self.recordFD, LOCK_UN)
+                done.resume(with: result)
             }
         }
     }
