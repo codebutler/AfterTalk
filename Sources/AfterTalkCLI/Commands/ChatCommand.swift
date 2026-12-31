@@ -256,8 +256,11 @@ private func show(_ line: ChatLine) {
 
 /// Prints a line without C's output buffer. `fflush(nil)` would flush all files, and wait for ever for
 /// standard input, which belongs to the thread that waits for the next message.
+///
+/// A line that cannot be written, as on a full disk, is lost: the room matters more than its log.
+/// `write(_:)` without `contentsOf` would end the program.
 private func printAtOnce(_ line: String) {
-    FileHandle.standardOutput.write(Data((line.sanitizedForDisplay() + "\n").utf8))
+    try? FileHandle.standardOutput.write(contentsOf: Data((line.sanitizedForDisplay() + "\n").utf8))
 }
 
 private func complain(_ error: any Error) {
