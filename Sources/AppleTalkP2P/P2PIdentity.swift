@@ -728,6 +728,11 @@ public struct NodeIdentity: Sendable, Equatable {
         hostInjectedIdentity ?? NodeIdentity(peerID: Data((0..<32).map { _ in UInt8.random(in: 0...255) }).p2pHexString)
     }
 
+    /// The page's JavaScript keeps the keys, so there is nothing Swift could store.
+    public func save() throws {
+        throw P2PIdentityError.unavailableOnWASI("Saving a P2P identity requires the native desktop app.")
+    }
+
     public func exportEncryptedBackup(passphrase: String) throws -> Data {
         throw P2PIdentityError.unavailableOnWASI("Encrypted identity backup export requires the native desktop app.")
     }

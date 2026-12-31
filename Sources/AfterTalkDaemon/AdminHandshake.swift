@@ -20,7 +20,7 @@
 
 #if !os(WASI)
 
-public import Foundation
+import Foundation
 import AppleTalkP2P
 import Crypto
 import HybridCrypto

@@ -23,7 +23,7 @@
 
 #if !os(WASI)
 
-public import Foundation
+import Foundation
 import Crypto
 import HybridCrypto
 import Logging
