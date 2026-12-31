@@ -204,6 +204,11 @@ html[data-theme="dark"] :is(.mac-close-box, .mac-zoom-box, .mac-collapse-box) {
 html[data-theme="dark"] :is(.mac-close-box, .mac-zoom-box, .mac-collapse-box):active {
   --widget-row: 3;
 }
+/* As in Mac OS 8/9, only the active window shows its titlebar widgets. They keep
+   their space, and a click there goes to the titlebar, which activates the window. */
+.mac-window:not(.is-active) :is(.mac-close-box, .mac-zoom-box, .mac-collapse-box) {
+  visibility: hidden;
+}
 .mac-window.is-collapsed > :not(.mac-titlebar) {
   display: none;
 }

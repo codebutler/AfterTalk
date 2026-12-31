@@ -479,10 +479,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             p2p.persistPreferences()
         }
 
-        if let vis = requestedVisibility {
-            await mgr.setVisibility(vis)
-        }
-        await mgr.updateConfig { cfg in
+        await mgr.updateConfig(announce: requestedVisibility != nil) { cfg in
+            if let vis = requestedVisibility { cfg.visibility = vis }
             if let name = params["display_name"]?.stringValue { cfg.displayName = name }
             if let zone = params["zone"]?.stringValue { cfg.zoneName = zone }
             if let note = params["note"]?.stringValue { cfg.note = note }
