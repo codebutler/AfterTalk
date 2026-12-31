@@ -565,7 +565,7 @@ struct P2PCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Optional local directory to share over AppleTalk AFP P2P (path or Name=path, repeatable)")
         var share: [String] = []
 
-        @Option(name: .long, help: "Optional ephemeral 64-hex Ed25519 seed (skips ~/.config/aftertalk persistence)")
+        @Option(name: .long, help: "Optional ephemeral 64-hex identity seed (skips ~/.config/aftertalk persistence)")
         var seedHex: String?
 
         @Option(name: .long, help: "Optional NIP-13 PoW difficulty (default: 12)")
@@ -723,7 +723,6 @@ struct P2PCommand: AsyncParsableCommand {
                 var readyPayload: [String: Any] = [
                     "event": "ready",
                     "peerID": identity.peerID,
-                    "encryptionPublicKeyHex": identity.encryptionPublicKey.p2pHexString,
                     "peerCode": identity.peerCode,
                     "fingerprint": identity.fingerprint,
                     "virtualNetwork": Int(identity.defaultVirtualNetwork),

@@ -8,6 +8,7 @@ import AFPServer
 import AppleTalkCore
 import AppleTalkRouter
 import Foundation
+import HybridCrypto
 import Logging
 #if canImport(Network)
 import Network
@@ -17,7 +18,6 @@ extension P2PManager {
     struct PeerSession {
         let peerID: String
         let displayName: String
-        let encryptionPublicKeyHex: String
         let isPublicGuest: Bool
         let sessionNonce: String
         let linkFanout: PeerChannelLinkFanout
@@ -52,7 +52,7 @@ extension P2PManager {
 
     /// A peer connected, or connecting, without mutual trust.
     struct PublicGuest {
-        let encryptionPublicKeyHex: String
+        let keys: NodePublicKeys
         let displayName: String
         /// True for a peer that sent us `public_hello`, false for one we chose to visit.
         let isInbound: Bool
@@ -68,7 +68,9 @@ extension P2PManager {
         let nonce: String
         let transport: WebRTCDataChannelTransport
         let isOfferer: Bool
-        var localOfferSDP: String?
+        /// The own offer, once made, and the one-time key whose public half it holds.
+        var offer: PairwiseSignal.Signed?
+        var offerKey: XWingPrivateKey?
         var answered: Bool
         /// Unix time, by the peer's clock, of its answer to our offer.
         var answerTimestamp: Int64?
@@ -83,7 +85,10 @@ extension P2PManager {
         let router: AppleTalkRouter
     }
 
-    static let directoryTTLSeconds: TimeInterval = 180
+    /// Three times the interval between a peer's cards.
+    static let directoryTTLSeconds: TimeInterval = 540
+    /// How often the own key card is published again.
+    static let keyCardInterval: Duration = .seconds(3600)
     static let directoryMaxEntries = 500
     /// Most guests served at once while visibility is Public.
     static let maxInboundGuests = 16
@@ -121,7 +126,7 @@ extension P2PManager {
         guard isRunning, lifecycleGeneration == gen else { return }
 
         // Subscribe to public Directory (so user can browse Directory tab anytime)
-        await subscribeOnce(topicTag: TrysteroTopics.directoryTopicHash, since: Int64(Date().timeIntervalSince1970) - 180)
+        await subscribeOnce(topicTag: TrysteroTopics.directoryTopicHash, since: Int64(Date().timeIntervalSince1970 - Self.directoryTTLSeconds))
         guard isRunning, lifecycleGeneration == gen else { return }
 
         // Subscribe to pairwise topics for every existing Trusted Peer
@@ -145,15 +150,22 @@ extension P2PManager {
         await reconcileAutoLANBridge()
         guard isRunning, lifecycleGeneration == gen else { return }
 
+        // Publish the own keys, and look for those that waiting Trust Requests need.
+        await publishKeyCardIfNeeded()
+        for request in trustStore.outgoingRequests where request.sentAt == nil {
+            try? await signalTrustRequest(request)
+            guard isRunning, lifecycleGeneration == gen else { return }
+        }
+
         // Publish initial presence if Discoverable/Public, and kick off trusted peer handshakes
         await publishPresenceIfVisible()
         guard isRunning, lifecycleGeneration == gen else { return }
         for peer in trustStore.trustedPeers {
-            await launchPeerConnection(peerID: peer.peerID, encryptionPublicKeyHex: peer.encryptionPublicKeyHex, displayName: peer.displayName, isPublicGuest: false)
+            await launchPeerConnection(peerID: peer.peerID, displayName: peer.displayName, isPublicGuest: false)
             guard isRunning, lifecycleGeneration == gen else { return }
         }
 
-        // Periodic presence heartbeat (60s) + directory TTL pruning + connection state refresh
+        // Periodic presence heartbeat (180s) + directory TTL pruning + connection state refresh
         heartbeatTask?.cancel()
         heartbeatTask = Task { [weak self] in
             var tick = 0
@@ -161,7 +173,7 @@ extension P2PManager {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled, let self else { break }
                 tick += 1
-                await self.periodicMaintenance(publishPresence: tick % 12 == 0)
+                await self.periodicMaintenance(publishPresence: tick % 36 == 0)
             }
         }
 
@@ -208,6 +220,9 @@ extension P2PManager {
         publicGuests.removeAll()
         linkFailures.removeAll()
         subscribedTopics.removeAll()
+        keyRequests.removeAll()
+        lastKeyCardPublishAt = nil
+        keyCardRelayCount = 0
         await signaling.stop()
         // Wait for cancelled background tasks (especially any in-flight `handleSignalingEvent`)
         // to unwind completely, then sweep any router port that might have been registered mid-unwind.

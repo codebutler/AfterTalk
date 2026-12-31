@@ -12,7 +12,6 @@ public import Foundation
 /// (`NostrRelayPool` + `RTCPeerConnection` DataChannel + optional `BroadcastChannel`).
 public struct WASIBrowserPeerInfo: Sendable, Equatable {
     public let peerID: String
-    public let encryptionPublicKeyHex: String
     public let displayName: String
     public let zoneName: String
     public let transport: String
@@ -23,7 +22,6 @@ public struct WASIBrowserPeerInfo: Sendable, Equatable {
 
     public init(
         peerID: String,
-        encryptionPublicKeyHex: String = "",
         displayName: String,
         zoneName: String,
         transport: String,
@@ -33,7 +31,6 @@ public struct WASIBrowserPeerInfo: Sendable, Equatable {
         rxFrames: Int = 0
     ) {
         self.peerID = peerID.lowercased()
-        self.encryptionPublicKeyHex = encryptionPublicKeyHex.lowercased()
         self.displayName = displayName
         self.zoneName = zoneName
         self.transport = transport
@@ -48,7 +45,6 @@ public struct WASIBrowserPeerInfo: Sendable, Equatable {
 public struct WASIIncomingInboxMessage: Sendable, Equatable {
     public let kind: String
     public let fromPeerID: String
-    public let fromEncryptionPublicKeyHex: String
     public let displayName: String
     public let zoneName: String
     public let note: String
@@ -57,27 +53,26 @@ public struct WASIIncomingInboxMessage: Sendable, Equatable {
     public let viaDirectory: Bool
     /// The version the peer is on, for `other_version` and `unsupported_version`.
     public let protocolVersion: Int
-    /// For `other_version`: the message was pairwise encrypted, so it is from `fromPeerID`.
-    public let isAuthenticated: Bool
+    /// For `other_version`: whether the message was sent just now. Relays keep messages for a week,
+    /// and an old one says nothing about the peer's version now.
+    public let isFresh: Bool
 
     public init(
         kind: String,
         fromPeerID: String,
-        fromEncryptionPublicKeyHex: String,
         displayName: String,
         zoneName: String,
         note: String = "",
         inviteToken: String? = nil,
         viaDirectory: Bool = false,
         protocolVersion: Int = P2PProtocol.version,
-        isAuthenticated: Bool = false
+        isFresh: Bool = false
     ) {
         self.protocolVersion = protocolVersion
-        self.isAuthenticated = isAuthenticated
+        self.isFresh = isFresh
         self.viaDirectory = viaDirectory
         self.kind = kind
         self.fromPeerID = fromPeerID.lowercased()
-        self.fromEncryptionPublicKeyHex = fromEncryptionPublicKeyHex.lowercased()
         self.displayName = displayName
         self.zoneName = zoneName
         self.note = note
@@ -95,7 +90,7 @@ struct P2PBrowserBridgeUnavailable: LocalizedError {
 /// into `AppleTalkRouter` + `P2PRouterPort` with zero `#if os(WASI)` inside
 /// `AfterTalkGUI/Services/P2PService.swift` (`docs/P2P_PROTOCOL.md` §4.3, §7.2).
 public struct WASIP2PBridgeHooks: Sendable {
-    public let onStart: @Sendable (String, String, String, String, [String], [String], [(peerID: String, encPubHex: String, displayName: String)]) -> Void
+    public let onStart: @Sendable (String, String, String, String, [String], [String], [(peerID: String, displayName: String)]) -> Void
     public let onStop: @Sendable () -> Void
     public let onUpdateConfig: @Sendable (String, String, String, String, [String], [String]) -> Void
     public let onAcceptSignal: @Sendable (String) -> Void
@@ -111,7 +106,7 @@ public struct WASIP2PBridgeHooks: Sendable {
     public let makeAutoBridgeRouter: (@Sendable (AppleTalkRouterConfig) async throws -> P2PAutoBridgeRouter)?
 
     public init(
-        onStart: @escaping @Sendable (String, String, String, String, [String], [String], [(peerID: String, encPubHex: String, displayName: String)]) -> Void,
+        onStart: @escaping @Sendable (String, String, String, String, [String], [String], [(peerID: String, displayName: String)]) -> Void,
         onStop: @escaping @Sendable () -> Void,
         onUpdateConfig: @escaping @Sendable (String, String, String, String, [String], [String]) -> Void,
         onAcceptSignal: @escaping @Sendable (String) -> Void,

@@ -9,7 +9,7 @@ public import Foundation
 
 public enum TrysteroTopics {
     public static let appID = "aftertalk.v1"
-    public static let directoryTopicSeed = "aftertalk.directory.v1"
+    public static let directoryTopicSeed = "aftertalk.directory.v2"
 
     /// Default redundant public Nostr relays matching Trystero's Nostr strategy.
     public static let defaultRelays: [String] = [
@@ -26,7 +26,7 @@ public enum TrysteroTopics {
 
 // MARK: - Trust Inbox
 
-/// Encrypted Trust Inbox message types sealed with X25519 to the recipient's encryption key.
+/// Kinds of Trust Inbox messages, which are sealed to the recipient's keys.
 public enum TrustInboxKind: String, Codable, Sendable {
     case trustRequest = "trust_request"
     case trustAccepted = "trust_accepted"

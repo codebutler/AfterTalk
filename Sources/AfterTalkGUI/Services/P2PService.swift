@@ -723,7 +723,6 @@ final class P2PService {
             do {
                 _ = try await mgr.sendTrustRequest(
                     peerID: card.peerID,
-                    encryptionPublicKeyHex: card.encryptionPublicKeyHex,
                     displayName: card.displayName,
                     zoneName: card.zoneName,
                     note: noteToSend
@@ -806,7 +805,6 @@ final class P2PService {
             var trusted = snapshot.trustedPeers
             trusted.insert(TrustedPeerRecord(
                 peerID: req.peerID,
-                encryptionPublicKeyHex: req.encryptionPublicKeyHex,
                 displayName: req.displayName,
                 zoneName: req.zoneName,
                 note: req.note,
@@ -1132,7 +1130,6 @@ final class P2PService {
 
         let alice = TrustedPeerRecord(
             peerID: aliceID,
-            encryptionPublicKeyHex: aliceID,
             displayName: "Alice's Mac",
             zoneName: "Alice's Lab",
             note: "Quadra 800 + LaserWriter 16/600",
@@ -1141,7 +1138,6 @@ final class P2PService {
         )
         let bob = TrustedPeerRecord(
             peerID: bobID,
-            encryptionPublicKeyHex: bobID,
             displayName: "Bob's PowerMac",
             zoneName: "Bob's Den",
             note: "PowerMac 7500/100",
@@ -1150,7 +1146,6 @@ final class P2PService {
         )
         let retro = TrustedPeerRecord(
             peerID: retroID,
-            encryptionPublicKeyHex: retroID,
             displayName: "RetroClub Archive",
             zoneName: "PDX Retro",
             note: "Community Classic Mac software mirror",
@@ -1160,7 +1155,6 @@ final class P2PService {
         let req1 = PendingTrustRequest(
             direction: .incoming,
             peerID: daveID,
-            encryptionPublicKeyHex: daveID,
             displayName: "Dave's SE/30",
             zoneName: "Dave's Study",
             note: "Hey! Met on 68kMLA — want to swap System 7 fonts?",
@@ -1169,7 +1163,6 @@ final class P2PService {
         let req2 = PendingTrustRequest(
             direction: .incoming,
             peerID: eveID,
-            encryptionPublicKeyHex: eveID,
             displayName: "Maya's Color Classic",
             zoneName: "Maya's Desk",
             note: "Testing my BlueSCSI Wi-Fi bridge with AfterTalk!",
@@ -1177,10 +1170,10 @@ final class P2PService {
         )
 
         let dirCards: [DirectoryPeerCard] = [
-            DirectoryPeerCard(peerID: dir1ID, encryptionPublicKeyHex: dir1ID, displayName: "Classic Software Mirror", zoneName: "Public Archive", note: "Read-only System 7 & Mac OS 9 freeware", accessMode: "public", services: ["AppleShare"], protocolVersion: P2PProtocol.version - 1),
-            DirectoryPeerCard(peerID: dir2ID, encryptionPublicKeyHex: dir2ID, displayName: "Kira's IIci", zoneName: "Tokyo 68k", note: "Macintosh IIci + ImageWriter II", accessMode: "approval", services: ["AppleShare", "LaserWriter"]),
-            DirectoryPeerCard(peerID: daveID, encryptionPublicKeyHex: daveID, displayName: "Dave's SE/30", zoneName: "Dave's Study", note: "68kMLA font & HyperCard stacks", accessMode: "approval", services: ["AppleShare"]),
-            DirectoryPeerCard(peerID: retroID, encryptionPublicKeyHex: retroID, displayName: "RetroClub Archive", zoneName: "PDX Retro", note: "Open community AppleTalk zone", accessMode: "public", services: ["AppleShare", "LaserWriter"]),
+            DirectoryPeerCard(peerID: dir1ID, displayName: "Classic Software Mirror", zoneName: "Public Archive", note: "Read-only System 7 & Mac OS 9 freeware", accessMode: "public", services: ["AppleShare"], protocolVersion: P2PProtocol.version - 1),
+            DirectoryPeerCard(peerID: dir2ID, displayName: "Kira's IIci", zoneName: "Tokyo 68k", note: "Macintosh IIci + ImageWriter II", accessMode: "approval", services: ["AppleShare", "LaserWriter"]),
+            DirectoryPeerCard(peerID: daveID, displayName: "Dave's SE/30", zoneName: "Dave's Study", note: "68kMLA font & HyperCard stacks", accessMode: "approval", services: ["AppleShare"]),
+            DirectoryPeerCard(peerID: retroID, displayName: "RetroClub Archive", zoneName: "PDX Retro", note: "Open community AppleTalk zone", accessMode: "public", services: ["AppleShare", "LaserWriter"]),
         ]
 
         let states: [String: PeerConnectionState] = [

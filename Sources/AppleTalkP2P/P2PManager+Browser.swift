@@ -214,7 +214,7 @@ extension P2PManager {
         guard isRunning else { return }
 
         let trusted = trustStore.trustedPeers.map {
-            (peerID: $0.peerID, encPubHex: $0.encryptionPublicKeyHex, displayName: $0.displayName)
+            (peerID: $0.peerID, displayName: $0.displayName)
         }
         Self.browserHooks?.onStart(
             config.displayName,
@@ -390,18 +390,20 @@ extension P2PManager {
 
     // MARK: - Trust Signaling (used by `P2PManager+Trust.swift`)
 
-    /// Processes an unsealed incoming Nostr Trust Inbox message pushed from JS. It is verified,
-    /// except for `other_version`.
+    /// Processes an unsealed incoming Nostr Trust Inbox message pushed from JS. JS has verified
+    /// it.
     public func applyBrowserInboxMessage(_ msg: WASIIncomingInboxMessage) async {
         guard isRunning, msg.fromPeerID != identity.peerID, !trustStore.isBlocked(msg.fromPeerID) else { return }
         switch msg.kind {
         case "other_version":
-            if msg.isAuthenticated {
-                recordPeerVersion(msg.protocolVersion, peerID: msg.fromPeerID)
+            if msg.isFresh { recordPeerVersion(msg.protocolVersion, peerID: msg.fromPeerID) }
+            if versionNoticeLimiter.allows(peerID: msg.fromPeerID, peerVersion: msg.protocolVersion) {
+                emitAction(["action": "send_version_notice", "peerID": msg.fromPeerID])
             }
-            await answerOtherVersion(
-                msg.protocolVersion, from: msg.fromPeerID, encryptionPublicKeyHex: msg.fromEncryptionPublicKeyHex
-            )
+        case "trust_request_sent":
+            // Not from the peer: the page has found its keys and sent our request.
+            trustStore.setRequestSent(true, peerID: msg.fromPeerID)
+            notifCont.yield(.snapshotChanged)
         case "unsupported_version":
             await handleVersionNotice(version: msg.protocolVersion, from: msg.fromPeerID)
         default:
@@ -410,7 +412,6 @@ extension P2PManager {
             await handleTrustMessage(IncomingTrustMessage(
                 kind: kind,
                 fromPeerID: msg.fromPeerID,
-                fromEncryptionPublicKeyHex: msg.fromEncryptionPublicKeyHex,
                 displayName: msg.displayName,
                 zoneName: msg.zoneName,
                 note: msg.note,
@@ -432,7 +433,6 @@ extension P2PManager {
         Self.browserHooks?.onAcceptSignal(reference)
         let request = trustStore.recordOutgoingRequest(
             peerID: reference,
-            encryptionPublicKeyHex: reference,
             displayName: "WebRTC Peer",
             zoneName: config.zoneName,
             note: note,
@@ -442,11 +442,10 @@ extension P2PManager {
         return request
     }
 
-    func signalTrustRequest(_ request: PendingTrustRequest, viaDirectory: Bool) async throws {
+    func signalTrustRequest(_ request: PendingTrustRequest) async throws {
         var action = [
             "action": "send_trust_request",
             "peerID": request.peerID,
-            "encryptionPublicKeyHex": request.encryptionPublicKeyHex,
             "displayName": request.displayName,
             "zoneName": request.zoneName,
             "note": request.note,
@@ -454,7 +453,7 @@ extension P2PManager {
         if let inviteToken = request.inviteToken, !inviteToken.isEmpty {
             action["inviteToken"] = inviteToken
         }
-        if viaDirectory {
+        if request.viaDirectory {
             action["viaDirectory"] = "true"
         }
         emitAction(action)
@@ -476,7 +475,6 @@ extension P2PManager {
         emitAction([
             "action": "connect_public_guest",
             "peerID": card.peerID,
-            "encryptionPublicKeyHex": card.encryptionPublicKeyHex,
             "displayName": card.displayName,
             "zoneName": card.zoneName,
         ])
@@ -487,7 +485,6 @@ extension P2PManager {
         emitAction([
             "action": "accept_public_guest",
             "peerID": hello.fromPeerID,
-            "encryptionPublicKeyHex": hello.fromEncryptionPublicKeyHex,
             "displayName": hello.displayName.isEmpty ? "Guest" : hello.displayName,
             "zoneName": hello.zoneName,
         ])
@@ -495,11 +492,7 @@ extension P2PManager {
     }
 
     func cutOff(peerID key: String, revoked: TrustedPeerRecord?) async {
-        emitAction([
-            "action": "revoke_peer",
-            "peerID": key,
-            "encryptionPublicKeyHex": revoked?.encryptionPublicKeyHex ?? "",
-        ])
+        emitAction(["action": "revoke_peer", "peerID": key, "notify": revoked == nil ? "false" : "true"])
         await dropSession(peerID: key)
     }
 
@@ -524,14 +517,6 @@ extension P2PManager {
 
     func isVisiting(_ peerID: String) -> Bool {
         visitedPeerIDs.contains(peerID)
-    }
-
-    func sendVersionNotice(to peerID: String, encryptionPublicKeyHex: String) async {
-        emitAction([
-            "action": "send_version_notice",
-            "peerID": peerID,
-            "encryptionPublicKeyHex": encryptionPublicKeyHex,
-        ])
     }
 
     public func restartAllTransports() async {
@@ -591,7 +576,6 @@ extension P2PManager {
             if mergedDir[peer.peerID] == nil {
                 mergedDir[peer.peerID] = DirectoryPeerCard(
                     peerID: peer.peerID,
-                    encryptionPublicKeyHex: peer.encryptionPublicKeyHex.isEmpty ? peer.peerID : peer.encryptionPublicKeyHex,
                     displayName: peer.displayName,
                     zoneName: peer.zoneName,
                     note: peer.transport == "webrtc" ? "WebRTC DataChannel Peer" : "Same-Browser Tab Peer",
@@ -859,7 +843,6 @@ extension P2PManager {
         emitAction([
             "action": action,
             "peerID": peer.peerID,
-            "encryptionPublicKeyHex": peer.encryptionPublicKeyHex,
             "displayName": peer.displayName,
         ])
     }

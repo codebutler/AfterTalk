@@ -12,7 +12,6 @@ public import Foundation
 struct IncomingTrustMessage: Sendable {
     let kind: TrustInboxKind
     let fromPeerID: String
-    let fromEncryptionPublicKeyHex: String
     let displayName: String
     let zoneName: String
     let note: String
@@ -32,7 +31,7 @@ enum PeerLinkStart {
 
 // Signaling the build provides, in `P2PManager+Signaling.swift` and `P2PManager+Browser.swift`:
 //
-// - `signalTrustRequest(_:viaDirectory:)`   sends a Trust Request
+// - `signalTrustRequest(_:)`                 sends a Trust Request, once the peer's keys are known
 // - `signalApproval(of:link:)`              sends `trust_accepted`, and connects if asked to
 // - `openTrustedLink(to:)`                  connects to a trusted peer in the background
 // - `visitPublicPeer(_:)`                   sends `public_hello` and connects as a guest
@@ -41,7 +40,6 @@ enum PeerLinkStart {
 // - `endSession(peerID:)`                   ends the session at once, without a message
 // - `sayGoodbye(to:)`                       tells a peer that the disconnect is deliberate
 // - `applyBridging(for:)`                   attaches or detaches the peer's router port
-// - `sendVersionNotice(to:encryptionPublicKeyHex:)`
 // - `isVisiting(_:)`                        whether the user chose to visit this Public peer
 
 extension P2PManager {
@@ -79,28 +77,26 @@ extension P2PManager {
             throw P2PIdentityError.invalidPeerCode("Cannot add your own peer code.")
         }
         let card = directoryCards[parsed.peerID]
-        guard let encryptionKeyHex = parsed.encryptionPublicKey?.p2pHexString ?? card?.encryptionPublicKeyHex else {
-            throw P2PIdentityError.invalidPeerCode("Peer code must include encryption key (use full aft1... code or Directory entry).")
+        guard parsed.isPeerCode || card != nil else {
+            throw P2PIdentityError.invalidPeerCode("This peer is not in the Directory. Use its peer code (aft1...).")
         }
         return try await sendTrustRequest(
             peerID: parsed.peerID,
-            encryptionPublicKeyHex: encryptionKeyHex,
             displayName: parsed.displayNameHint ?? card?.displayName ?? NodeIdentity.fingerprint(forPeerID: parsed.peerID),
             zoneName: card?.zoneName ?? "",
             note: note,
             permissions: permissions,
             inviteToken: parsed.inviteToken,
-            // A bare peer ID only works for peers listed in the Directory.
-            viaDirectory: parsed.encryptionPublicKey == nil
+            viaDirectory: !parsed.isPeerCode
         )
     }
 
-    /// Sends a Trust Request to a peer known by its keys. `viaDirectory` tells the recipient that
-    /// it was picked from the public Directory, which `.codesAndInvitesOnly` nodes refuse.
+    /// Sends a Trust Request to a peer known by its ID, or as soon as its keys are found. The
+    /// request's `sentAt` tells which. `viaDirectory` tells the recipient that it was picked from the
+    /// public Directory, which `.codesAndInvitesOnly` nodes refuse.
     @discardableResult
     public func sendTrustRequest(
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         zoneName: String = "",
         note: String = "",
@@ -111,16 +107,16 @@ extension P2PManager {
         try requireSameVersion(peerID: peerID.lowercased())
         let request = trustStore.recordOutgoingRequest(
             peerID: peerID,
-            encryptionPublicKeyHex: encryptionPublicKeyHex,
             displayName: displayName,
             zoneName: zoneName,
             note: note,
             permissions: permissions,
-            inviteToken: inviteToken
+            inviteToken: inviteToken,
+            viaDirectory: viaDirectory
         )
-        try await signalTrustRequest(request, viaDirectory: viaDirectory)
+        try await signalTrustRequest(request)
         notifCont.yield(.snapshotChanged)
-        return request
+        return trustStore.outgoingRequests.first { $0.peerID == request.peerID } ?? request
     }
 
     /// Connects to a Public Directory peer as a restricted guest; no approval is needed.
@@ -258,7 +254,6 @@ extension P2PManager {
         case .trustAccepted:
             guard let peer = trustStore.markOutgoingAccepted(
                 peerID: message.fromPeerID,
-                encryptionPublicKeyHex: message.fromEncryptionPublicKeyHex,
                 displayName: message.displayName,
                 zoneName: message.zoneName
             ) else { return }
@@ -287,7 +282,6 @@ extension P2PManager {
     private func handleTrustRequest(_ message: IncomingTrustMessage) async {
         let outcome = trustStore.recordIncomingRequest(
             peerID: message.fromPeerID,
-            encryptionPublicKeyHex: message.fromEncryptionPublicKeyHex,
             displayName: message.displayName,
             zoneName: message.zoneName,
             note: message.note,
@@ -346,12 +340,5 @@ extension P2PManager {
         if isVisiting(peerID), !trustStore.isTrusted(peerID) {
             await endSession(peerID: peerID)
         }
-    }
-
-    /// Tells a peer on another version why its message had no effect, within limits.
-    func answerOtherVersion(_ version: Int, from peerID: String, encryptionPublicKeyHex: String) async {
-        guard Data(canonicalPeerID: peerID) != nil,
-              versionNoticeLimiter.allows(peerID: peerID, peerVersion: version) else { return }
-        await sendVersionNotice(to: peerID, encryptionPublicKeyHex: encryptionPublicKeyHex)
     }
 }

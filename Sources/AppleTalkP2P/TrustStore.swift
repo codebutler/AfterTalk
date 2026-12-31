@@ -7,6 +7,9 @@
 public import Foundation
 public import AFPServer
 public import AppleTalkRouter
+#if !os(WASI)
+public import HybridCrypto
+#endif
 import Logging
 import Utilities
 
@@ -142,10 +145,8 @@ public enum PeerConnectionState: Equatable, Sendable {
 
 public struct TrustedPeerRecord: Identifiable, Codable, Equatable, Sendable {
     public var id: String { peerID }
-    /// Lowercase 64-char hex Ed25519 public key.
+    /// 64 lowercase hex digits, see `NodeIdentity.peerID`.
     public let peerID: String
-    /// Lowercase 64-char hex X25519 encryption public key (for sealed signaling & pairwise ECDH).
-    public var encryptionPublicKeyHex: String
     public var displayName: String
     public var zoneName: String
     public var note: String
@@ -159,7 +160,6 @@ public struct TrustedPeerRecord: Identifiable, Codable, Equatable, Sendable {
 
     public init(
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         zoneName: String = "",
         note: String = "",
@@ -169,7 +169,6 @@ public struct TrustedPeerRecord: Identifiable, Codable, Equatable, Sendable {
         lastSeenAt: Date? = nil
     ) {
         self.peerID = peerID.lowercased()
-        self.encryptionPublicKeyHex = encryptionPublicKeyHex.lowercased()
         self.displayName = displayName
         self.zoneName = zoneName
         self.note = note
@@ -189,36 +188,39 @@ public struct PendingTrustRequest: Identifiable, Codable, Equatable, Sendable {
     public var id: String { "\(direction.rawValue):\(peerID)" }
     public let direction: TrustRequestDirection
     public let peerID: String
-    public var encryptionPublicKeyHex: String
     public var displayName: String
     public var zoneName: String
     public var note: String
     public var requestedAt: Date
     public var draftPermissions: PeerPermissions
     public var inviteToken: String?
+    /// When an outgoing request was sent. Nil while it waits for the peer's keys or for a relay.
+    public var sentAt: Date?
+    /// Whether the peer of an outgoing request was picked from the public Directory.
+    public var viaDirectory: Bool
 
     public var fingerprint: String { NodeIdentity.fingerprint(forPeerID: peerID) }
 
     public init(
         direction: TrustRequestDirection,
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         zoneName: String = "",
         note: String = "",
         requestedAt: Date = Date(),
         draftPermissions: PeerPermissions = .defaultTrusted,
-        inviteToken: String? = nil
+        inviteToken: String? = nil,
+        viaDirectory: Bool = false
     ) {
         self.direction = direction
         self.peerID = peerID.lowercased()
-        self.encryptionPublicKeyHex = encryptionPublicKeyHex.lowercased()
         self.displayName = displayName
         self.zoneName = zoneName
         self.note = note
         self.requestedAt = requestedAt
         self.draftPermissions = draftPermissions
         self.inviteToken = inviteToken
+        self.viaDirectory = viaDirectory
     }
 }
 
@@ -268,7 +270,6 @@ public struct OneTimeInviteToken: Identifiable, Codable, Equatable, Sendable {
 public struct DirectoryPeerCard: Identifiable, Codable, Equatable, Sendable {
     public var id: String { peerID }
     public let peerID: String
-    public let encryptionPublicKeyHex: String
     public let displayName: String
     public let zoneName: String
     public let note: String
@@ -286,7 +287,6 @@ public struct DirectoryPeerCard: Identifiable, Codable, Equatable, Sendable {
 
     public init(
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         zoneName: String,
         note: String = "",
@@ -296,7 +296,6 @@ public struct DirectoryPeerCard: Identifiable, Codable, Equatable, Sendable {
         seenAt: Date = Date()
     ) {
         self.peerID = peerID.lowercased()
-        self.encryptionPublicKeyHex = encryptionPublicKeyHex.lowercased()
         self.displayName = displayName
         self.zoneName = zoneName
         self.note = note
@@ -320,7 +319,9 @@ public enum IncomingRequestDisposition: Equatable, Sendable {
 
 public final class TrustStore: @unchecked Sendable {
     private struct PersistedState: Codable {
-        var version: Int = 1
+        static let currentVersion = 2
+
+        var version: Int = Self.currentVersion
         var trustedPeers: [TrustedPeerRecord] = []
         var pendingRequests: [PendingTrustRequest] = []
         var blockedPeers: [BlockedPeerRecord] = []
@@ -328,12 +329,15 @@ public final class TrustStore: @unchecked Sendable {
         var ignoredCooldownUntil: [String: Date] = [:]
         /// Newest inbox message handled per sender.
         var inboxMarks: [String: InboxMark] = [:]
+        /// Public keys (`NodePublicKeys.bundle`) of trusted and requested peers. Empty in the
+        /// browser, where the page's JavaScript keeps them.
+        var peerKeys: [String: Data] = [:]
     }
 
-    /// The newest `timestamp` handled from one sender, with the signatures seen at that second.
+    /// The newest `timestamp` handled from one sender, with the digests of the messages of that second.
     private struct InboxMark: Codable {
         var timestamp: Int64
-        var signatures: [String]
+        var digests: [String]
     }
 
     /// Most requests waiting for a decision. When it is reached the oldest one is dropped.
@@ -344,6 +348,12 @@ public final class TrustStore: @unchecked Sendable {
     private let lock = NSLock()
     private let storageURL: URL?
     private var state = PersistedState()
+    #if !os(WASI)
+    /// Public keys of known peers. Those of trusted and requested peers are also in `state`.
+    private var knownKeys: [String: NodePublicKeys] = [:]
+    /// Most keys remembered of peers that are neither trusted nor requested.
+    static let maxStrangerKeys = 1000
+    #endif
     private var loadError: String?
     private var saveError: String?
 
@@ -437,17 +447,17 @@ public final class TrustStore: @unchecked Sendable {
     /// `trust_revoked` must not undo a later approval.
     ///
     /// - Returns: false if the message was handled before or is older than the last handled one.
-    public func markInboxMessageHandled(peerID: String, timestamp: Int64, signatureHex: String) -> Bool {
+    public func markInboxMessageHandled(peerID: String, timestamp: Int64, digest: Data) -> Bool {
         let key = peerID.lowercased()
-        let signature = signatureHex.lowercased()
+        let digest = digest.p2pHexString
         return lock.withLock {
             var marks = state.inboxMarks
             if let mark = marks[key], timestamp <= mark.timestamp {
-                guard timestamp == mark.timestamp, !mark.signatures.contains(signature),
-                      mark.signatures.count < 16 else { return false }
-                marks[key]?.signatures.append(signature)
+                guard timestamp == mark.timestamp, !mark.digests.contains(digest),
+                      mark.digests.count < 16 else { return false }
+                marks[key]?.digests.append(digest)
             } else {
-                marks[key] = InboxMark(timestamp: timestamp, signatures: [signature])
+                marks[key] = InboxMark(timestamp: timestamp, digests: [digest])
             }
             if marks.count > Self.maxInboxMarks {
                 // Forget the oldest strangers first. Known peers stay.
@@ -463,16 +473,54 @@ public final class TrustStore: @unchecked Sendable {
         }
     }
 
+    #if !os(WASI)
+    // MARK: - Public Keys
+
+    /// The keys of a peer, if they are known. They always match its peer ID.
+    public func publicKeys(for peerID: String) -> NodePublicKeys? {
+        lock.withLock { knownKeys[peerID.lowercased()] }
+    }
+
+    /// Remembers the keys of a peer. They are saved for as long as the peer is trusted or requested.
+    public func rememberKeys(_ keys: NodePublicKeys) {
+        lock.withLock {
+            guard knownKeys.updateValue(keys, forKey: keys.peerID) == nil else { return }
+            let contacts = contactIDsLocked()
+            if contacts.contains(keys.peerID) {
+                persistLocked()
+            } else if knownKeys.count > contacts.count + Self.maxStrangerKeys,
+                      let stranger = knownKeys.keys.first(where: { $0 != keys.peerID && !contacts.contains($0) }) {
+                knownKeys.removeValue(forKey: stranger)
+            }
+        }
+    }
+
+    private func contactIDsLocked() -> Set<String> {
+        Set(state.trustedPeers.map(\.peerID) + state.pendingRequests.map(\.peerID))
+    }
+    #endif
+
     // MARK: - Trust Request Lifecycle
+
+    /// Records whether an outgoing request was sent, or still waits for the peer's keys or a relay.
+    func setRequestSent(_ sent: Bool, peerID: String) {
+        let key = peerID.lowercased()
+        lock.withLock {
+            guard let index = state.pendingRequests.firstIndex(where: { $0.peerID == key && $0.direction == .outgoing })
+            else { return }
+            state.pendingRequests[index].sentAt = sent ? Date() : nil
+            persistLocked()
+        }
+    }
 
     public func recordOutgoingRequest(
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         zoneName: String = "",
         note: String = "",
         permissions: PeerPermissions = .defaultTrusted,
-        inviteToken: String? = nil
+        inviteToken: String? = nil,
+        viaDirectory: Bool = false
     ) -> PendingTrustRequest {
         let key = peerID.lowercased()
         return lock.withLock {
@@ -480,13 +528,13 @@ public final class TrustStore: @unchecked Sendable {
             let req = PendingTrustRequest(
                 direction: .outgoing,
                 peerID: key,
-                encryptionPublicKeyHex: encryptionPublicKeyHex,
                 displayName: displayName,
                 zoneName: zoneName,
                 note: note,
                 requestedAt: Date(),
                 draftPermissions: permissions,
-                inviteToken: inviteToken
+                inviteToken: inviteToken,
+                viaDirectory: viaDirectory
             )
             state.pendingRequests.insert(req, at: 0)
             persistLocked()
@@ -509,7 +557,6 @@ public final class TrustStore: @unchecked Sendable {
     ///   such requests are ignored under `.codesAndInvitesOnly`.
     public func recordIncomingRequest(
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         zoneName: String,
         note: String,
@@ -538,7 +585,6 @@ public final class TrustStore: @unchecked Sendable {
                 state.pendingRequests.removeAll { $0.peerID == key }
                 let peer = TrustedPeerRecord(
                     peerID: key,
-                    encryptionPublicKeyHex: encryptionPublicKeyHex,
                     displayName: displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: key) : displayName,
                     zoneName: zoneName,
                     note: note,
@@ -557,7 +603,6 @@ public final class TrustStore: @unchecked Sendable {
                 let outgoing = state.pendingRequests.remove(at: outIdx)
                 let peer = TrustedPeerRecord(
                     peerID: key,
-                    encryptionPublicKeyHex: encryptionPublicKeyHex,
                     displayName: displayName.isEmpty ? outgoing.displayName : displayName,
                     zoneName: zoneName.isEmpty ? outgoing.zoneName : zoneName,
                     note: note,
@@ -583,7 +628,6 @@ public final class TrustStore: @unchecked Sendable {
                 updated.displayName = displayName.isEmpty ? updated.displayName : displayName
                 updated.zoneName = zoneName.isEmpty ? updated.zoneName : zoneName
                 updated.note = note.isEmpty ? updated.note : note
-                updated.encryptionPublicKeyHex = encryptionPublicKeyHex.lowercased()
                 state.pendingRequests[existingIdx] = updated
                 persistLocked()
                 return .queued(updated)
@@ -592,7 +636,6 @@ public final class TrustStore: @unchecked Sendable {
             let req = PendingTrustRequest(
                 direction: .incoming,
                 peerID: key,
-                encryptionPublicKeyHex: encryptionPublicKeyHex,
                 displayName: displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: key) : displayName,
                 zoneName: zoneName,
                 note: note,
@@ -628,7 +671,6 @@ public final class TrustStore: @unchecked Sendable {
             state.ignoredCooldownUntil.removeValue(forKey: key)
             let record = TrustedPeerRecord(
                 peerID: key,
-                encryptionPublicKeyHex: req.encryptionPublicKeyHex,
                 displayName: req.displayName,
                 zoneName: req.zoneName,
                 note: req.note,
@@ -647,7 +689,6 @@ public final class TrustStore: @unchecked Sendable {
     @discardableResult
     public func markOutgoingAccepted(
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         zoneName: String
     ) -> TrustedPeerRecord? {
@@ -662,7 +703,6 @@ public final class TrustStore: @unchecked Sendable {
             let req = state.pendingRequests.remove(at: idx)
             let record = TrustedPeerRecord(
                 peerID: key,
-                encryptionPublicKeyHex: encryptionPublicKeyHex.isEmpty ? req.encryptionPublicKeyHex : encryptionPublicKeyHex,
                 displayName: displayName.isEmpty ? req.displayName : displayName,
                 zoneName: zoneName.isEmpty ? req.zoneName : zoneName,
                 note: req.note,
@@ -785,10 +825,21 @@ public final class TrustStore: @unchecked Sendable {
 
     // MARK: - Persistence
 
+    private struct OtherVersion: LocalizedError {
+        var errorDescription: String? { "it is from another version of AfterTalk" }
+    }
+
     private func load() {
         guard let url = storageURL, FileManager.default.fileExists(atPath: url.path) else { return }
         do {
-            state = try JSONDecoder().decode(PersistedState.self, from: Data(contentsOf: url))
+            let loaded = try JSONDecoder().decode(PersistedState.self, from: Data(contentsOf: url))
+            guard loaded.version == PersistedState.currentVersion else { throw OtherVersion() }
+            state = loaded
+            #if !os(WASI)
+            knownKeys = state.peerKeys.reduce(into: [:]) { known, entry in
+                if let keys = NodePublicKeys(bundle: entry.value), keys.peerID == entry.key { known[entry.key] = keys }
+            }
+            #endif
         } catch {
             // Keep the damaged file: the next save would otherwise destroy the blocklist and
             // the trusted peers for good.
@@ -802,6 +853,10 @@ public final class TrustStore: @unchecked Sendable {
 
     private func persistLocked() {
         guard let url = storageURL else { return }
+        #if !os(WASI)
+        let contacts = contactIDsLocked()
+        state.peerKeys = knownKeys.filter { contacts.contains($0.key) }.mapValues(\.bundle)
+        #endif
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {

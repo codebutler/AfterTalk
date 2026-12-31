@@ -24,6 +24,8 @@ public import Foundation
 import Dispatch
 import Logging
 internal import CLibDataChannel
+import Crypto
+public import HybridCrypto
 
 private let webrtcLogger = Logger(label: "com.codebutler.aftertalk.p2p.webrtc")
 
@@ -84,6 +86,11 @@ private final class InboundBudget: @unchecked Sendable {
     }
 
     /// `base` with each message released as it is read.
+    /// Releases part of a message that stays queued.
+    func release(bytes byteCount: Int) {
+        lock.withLock { bytes -= byteCount }
+    }
+
     func releasing(_ base: AsyncStream<Data>) -> AsyncStream<Data> {
         AsyncStream(unfolding: {
             // All iterators of an `AsyncStream` read the same queue.
@@ -301,7 +308,39 @@ private func rtcOnDCMessage(dc: Int32, message: UnsafePointer<CChar>?, size: Int
         return
     }
     let data = Data(bytes: message, count: byteCount)
-    box.enqueue { $0.handleDataChannelMessage(dc: dc, data: data) }
+    box.enqueue { await $0.handleDataChannelMessage(dc: dc, data: data) }
+}
+
+// MARK: - Own Encryption
+
+/// Encrypts one channel's outgoing messages. Used only on `rtcOpsQueue`, right before each message is
+/// sent, so that the order of the records is the order of sending.
+private final class ChannelSealer: @unchecked Sendable {
+    private var sealer: RecordSealer
+
+    init(key: SymmetricKey) {
+        sealer = RecordSealer(key: key)
+    }
+
+    func seal(_ message: Data) throws -> Data {
+        try sealer.seal(message)
+    }
+}
+
+/// The keys of the `"ddp"` and `"ctrl"` channels (`docs/P2P_PROTOCOL.md` §4.4).
+private struct ChannelSecurity {
+    let ddpSealer: ChannelSealer
+    let ctrlSealer: ChannelSealer
+    var ddpOpener: RecordOpener
+    var ctrlOpener: RecordOpener
+
+    init(_ secrets: SessionSecrets, as side: SessionSecrets.Sender) {
+        ddpSealer = ChannelSealer(key: secrets.key(channel: "ddp", sender: side))
+        ctrlSealer = ChannelSealer(key: secrets.key(channel: "ctrl", sender: side))
+        // Datagrams may be lost or overtake each other; control messages may not.
+        ddpOpener = RecordOpener(key: secrets.key(channel: "ddp", sender: side.opposite), order: .window)
+        ctrlOpener = RecordOpener(key: secrets.key(channel: "ctrl", sender: side.opposite), order: .strict)
+    }
 }
 
 // MARK: - WebRTCDataChannelTransport
@@ -358,6 +397,8 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     private var detectedRelayedPath = false
     private var state: PeerConnectionState = .connecting
     private var isClosed = false
+    /// Nil until the peers have agreed on keys. Until then `"ddp"` and `"ctrl"` carry nothing.
+    private var security: ChannelSecurity?
 
     private var pendingOutgoingDDP: [Data] = []
     private var pendingOutgoingCtrl: [Data] = []
@@ -723,6 +764,15 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         }
     }
 
+    /// Encrypts the `"ddp"` and `"ctrl"` channels with the secrets that offer and answer agreed on
+    /// (`docs/P2P_PROTOCOL.md` §4.4), inside the DTLS of WebRTC, whose key exchange is classical.
+    ///
+    /// Call it once, before the connection can be up. The `"admin"` channel has its own encryption.
+    public func secure(with secrets: SessionSecrets, as side: SessionSecrets.Sender) {
+        guard security == nil else { return }
+        security = ChannelSecurity(secrets, as: side)
+    }
+
     // MARK: - PeerChannelLink Conformance
 
     public func connectionState() async -> PeerConnectionState {
@@ -739,7 +789,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             }
             throw PeerTransportError.handshakeTimeout
         }
-        try await sendBinary(payload, on: ddpDC)
+        try await sendBinary(payload, on: ddpDC, sealer: securedChannels().ddpSealer)
     }
 
     public func sendControl(_ payload: Data) async throws {
@@ -751,7 +801,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             }
             throw PeerTransportError.handshakeTimeout
         }
-        try await sendBinary(payload, on: ctrlDC)
+        try await sendBinary(payload, on: ctrlDC, sealer: securedChannels().ctrlSealer)
     }
 
     public func sendAdmin(_ payload: Data) async throws {
@@ -948,13 +998,13 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             let queued = pendingOutgoingDDP
             pendingOutgoingDDP.removeAll()
             for pkt in queued {
-                try? await sendBinary(pkt, on: dc)
+                try? await sendBinary(pkt, on: dc, sealer: securedChannels().ddpSealer)
             }
         } else if dc == ctrlDC {
             // The channel counts as open only once the queue is empty, so that a message sent
             // meanwhile joins the queue instead of overtaking it.
             while !pendingOutgoingCtrl.isEmpty {
-                try? await sendBinary(pendingOutgoingCtrl.removeFirst(), on: dc)
+                try? await sendBinary(pendingOutgoingCtrl.removeFirst(), on: dc, sealer: securedChannels().ctrlSealer)
             }
             ctrlOpen = !isClosed && dc == ctrlDC
         } else if dc == adminDC {
@@ -984,16 +1034,27 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         webrtcLogger.warning("WebRTC DataChannel \(dc) error for peer \(peerID.prefix(12)): \(message)")
     }
 
-    fileprivate func handleDataChannelMessage(dc: Int32, data: Data) {
+    fileprivate func handleDataChannelMessage(dc: Int32, data: Data) async {
         guard !isClosed else { return }
         if dc == ctrlDC {
-            ctrlContinuation.yield(data)
+            guard let message = try? security?.ctrlOpener.open(data) else {
+                // The channel is reliable and in order, so this is no accident.
+                webrtcLogger.warning("Closing the connection to peer \(peerID.prefix(12)): a control message was altered")
+                await close()
+                return
+            }
+            // Reading the stream releases only the bytes of the message.
+            inboundBudget.release(bytes: data.count - message.count)
+            ctrlContinuation.yield(message)
         } else if dc == adminDC {
             adminContinuation.yield(data)
         } else {
             // The `"ddp"` stream drops its oldest datagrams instead of waiting for its reader.
             inboundBudget.release(data.count)
-            if dc == ddpDC, data.count <= Self.maxDatagramBytes { ddpContinuation.yield(data) }
+            if dc == ddpDC, data.count <= Self.maxDatagramBytes + SecureRecord.overhead,
+               let datagram = try? security?.ddpOpener.open(data) {
+                ddpContinuation.yield(datagram)
+            }
         }
     }
 
@@ -1004,9 +1065,15 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
     // MARK: - Helpers
 
-    private func sendBinary(_ payload: Data, on dc: Int32) async throws {
-        let count = payload.count
+    private func securedChannels() throws -> ChannelSecurity {
+        guard let security else { throw PeerTransportError.closed }
+        return security
+    }
+
+    private func sendBinary(_ message: Data, on dc: Int32, sealer: ChannelSealer? = nil) async throws {
         let err: Int32 = try await runOnRTCQueue {
+            let payload = try sealer?.seal(message) ?? message
+            let count = payload.count
             if count == 0 {
                 var zero: CChar = 0
                 return rtcSendMessage(dc, &zero, 0)

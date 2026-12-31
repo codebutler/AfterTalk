@@ -328,7 +328,6 @@ extension ScreenshotCapture {
 
         let aliceRecord = TrustedPeerRecord(
             peerID: "alice-peer-01",
-            encryptionPublicKeyHex: String(repeating: "a", count: 64),
             displayName: "Alice's MacBook Pro",
             zoneName: "Alice Lab"
         )
@@ -347,7 +346,6 @@ extension ScreenshotCapture {
         if includeRelayedPeer {
             trustedPeers.append(TrustedPeerRecord(
                 peerID: "bob-peer-02",
-                encryptionPublicKeyHex: String(repeating: "b", count: 64),
                 displayName: "Bob's iMac",
                 zoneName: "Bob Studio"
             ))

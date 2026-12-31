@@ -6,6 +6,7 @@
 #if !os(WASI)
 import Crypto
 import Foundation
+import HybridCrypto
 import Logging
 
 extension P2PManager {
@@ -26,57 +27,84 @@ extension P2PManager {
             return
         }
 
-        // 3. Pairwise signaling topic (Trusted Peer or active Public Guest)
-        for peer in trustStore.trustedPeers {
-            if event.topicTag == TrysteroTopics.pairwiseTopicHash(identity.peerID, peer.peerID) {
-                await handlePairwiseEvent(
-                    peerID: peer.peerID,
-                    encryptionPublicKeyHex: peer.encryptionPublicKeyHex,
-                    displayName: peer.displayName,
-                    isPublicGuest: false,
-                    content: event.content
-                )
-                return
-            }
+        // 3. The keys of a peer that was asked for
+        if let peerID = keyRequests[event.topicTag] {
+            await handleKeyCard(event.content, of: peerID, topicTag: event.topicTag)
+            return
         }
 
-        for session in activeSessions.values where session.isPublicGuest {
-            if event.topicTag == TrysteroTopics.pairwiseTopicHash(identity.peerID, session.peerID) {
-                await handlePairwiseEvent(
-                    peerID: session.peerID,
-                    encryptionPublicKeyHex: session.encryptionPublicKeyHex,
-                    displayName: session.displayName,
-                    isPublicGuest: true,
-                    content: event.content
-                )
-                return
-            }
+        // 4. Pairwise signaling topic of a Trusted Peer or a guest
+        func isFrom(_ peerID: String) -> Bool {
+            event.topicTag == TrysteroTopics.pairwiseTopicHash(identity.peerID, peerID)
         }
-
-        for (guestPeerID, info) in publicGuests where activeSessions[guestPeerID] == nil {
-            if event.topicTag == TrysteroTopics.pairwiseTopicHash(identity.peerID, guestPeerID) {
-                await handlePairwiseEvent(
-                    peerID: guestPeerID,
-                    encryptionPublicKeyHex: info.encryptionPublicKeyHex,
-                    displayName: info.displayName,
-                    isPublicGuest: true,
-                    content: event.content
-                )
-                return
-            }
+        if let peer = trustStore.trustedPeers.first(where: { isFrom($0.peerID) }) {
+            await handlePairwiseEvent(
+                peerID: peer.peerID, displayName: peer.displayName, isPublicGuest: false, content: event.content
+            )
+        } else if let (guestID, guest) = publicGuests.first(where: { isFrom($0.key) }) {
+            await handlePairwiseEvent(
+                peerID: guestID, displayName: guest.displayName, isPublicGuest: true, content: event.content
+            )
         }
     }
 
-    func handleDirectoryEvent(_ content: String) async {
-        guard let data = content.data(using: .utf8),
-              let card = try? JSONDecoder().decode(SignedDirectoryCard.self, from: data) else {
-            return
-        }
-        guard card.peerID != identity.peerID else { return }
-        guard !trustStore.isBlocked(card.peerID) else { return }
-        guard card.verify(minPowDifficulty: min(config.powDifficulty, 8), maxAgeSeconds: 300) else { return }
+    // MARK: - Peer Keys (`docs/P2P_PROTOCOL.md` §3.2.1)
 
-        let dirCard = card.toDirectoryPeerCard(seenAt: Date())
+    /// The keys of a peer, if they are known.
+    func publicKeys(of peerID: String) -> NodePublicKeys? {
+        publicGuests[peerID]?.keys ?? trustStore.publicKeys(for: peerID)
+    }
+
+    /// Looks for the keys of a peer known only by its peer code. Relays store them, and also deliver
+    /// them once the peer publishes them later.
+    func requestKeys(of peerID: String) async {
+        let topic = TrysteroTopics.keyCardTag(for: peerID)
+        keyRequests[topic] = peerID
+        await subscribeOnce(topicTag: topic, since: nil)
+    }
+
+    private func handleKeyCard(_ content: String, of peerID: String, topicTag: String) async {
+        // Anybody can publish to the topic, but only the right keys have the peer's ID.
+        guard let id = Data(canonicalPeerID: peerID), let keys = KeyCard.open(content, id: id) else { return }
+        keyRequests[topicTag] = nil
+        if subscribedTopics.remove(topicTag) != nil { await signaling.unsubscribe(topicTag: topicTag) }
+        trustStore.rememberKeys(keys)
+        await sendWaitingRequests()
+        if let peer = trustStore.trustedPeer(for: peerID), activeSessions[peerID] == nil {
+            await openTrustedLink(to: peer)
+        }
+        notifCont.yield(.snapshotChanged)
+    }
+
+    /// Publishes this node's own keys, encrypted under its peer ID, whenever a relay may not have
+    /// them: after a connection, and now and then because relays forget.
+    func publishKeyCardIfNeeded() async {
+        let relays = await signaling.connectedRelayCount()
+        let hasNewRelay = relays > keyCardRelayCount
+        keyCardRelayCount = relays
+        let now = ContinuousClock.now
+        let isDue = lastKeyCardPublishAt.map { now - $0 >= Self.keyCardInterval } ?? true
+        guard relays > 0, hasNewRelay || isDue else { return }
+        lastKeyCardPublishAt = now
+        do {
+            try await signaling.publishReplacing(
+                topicTag: TrysteroTopics.keyCardTag(for: identity.peerID),
+                content: KeyCard.seal(identity.keys.publicKeys),
+                nostrSecret: NodeKeys.deriveSecret("nostr-key-card", from: identity.seed)
+            )
+        } catch {
+            p2pLogger.warning("Failed to publish the key card: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Directory
+
+    func handleDirectoryEvent(_ content: String) async {
+        guard let (card, sender) = DirectoryCard.open(content, minPowDifficulty: min(config.powDifficulty, 8)),
+              sender.peerID != identity.peerID, !trustStore.isBlocked(sender.peerID) else { return }
+        trustStore.rememberKeys(sender)
+
+        let dirCard = card.directoryPeerCard(of: sender)
         let isNewPeer = (directoryCards[dirCard.peerID] == nil)
         directoryCards[dirCard.peerID] = dirCard
         recordPeerVersion(card.version, peerID: dirCard.peerID)
@@ -109,7 +137,6 @@ extension P2PManager {
             if activeSessions[trusted.peerID] == nil, dirCard.versionProblem == nil {
                 await launchPeerConnection(
                     peerID: trusted.peerID,
-                    encryptionPublicKeyHex: trusted.encryptionPublicKeyHex,
                     displayName: trusted.displayName,
                     isPublicGuest: false
                 )
@@ -119,77 +146,86 @@ extension P2PManager {
     }
 
     func handleInboxEvent(_ content: String) async {
-        guard let sealed = Data(base64Encoded: content),
-              let plaintext = try? identity.unseal(sealed),
-              let envelope = try? JSONDecoder().decode(P2PInboxEnvelope.self, from: plaintext),
-              envelope.fromPeerID != identity.peerID, !trustStore.isBlocked(envelope.fromPeerID) else {
-            return
-        }
-        if envelope.kind == P2PVersionNotice.kind {
-            guard let notice = try? JSONDecoder().decode(P2PVersionNotice.self, from: plaintext),
-                  notice.verify(recipientPeerID: identity.peerID),
-                  notice.version != P2PProtocol.version,
+        guard let (message, sender, digest) = InboxMessage.open(
+            content, recipient: identity, minPowDifficulty: min(config.powDifficulty, 8)
+        ) else { return }
+        let peerID = sender.peerID
+        guard peerID != identity.peerID, !trustStore.isBlocked(peerID) else { return }
+
+        if message.kind == InboxMessage.versionNotice {
+            guard message.version != P2PProtocol.version,
                   // A relay may deliver a notice again; it must not end a later visit.
-                  markSignalHandled(Data(notice.signatureHex.lowercased().utf8), from: notice.fromPeerID) else { return }
-            await handleVersionNotice(version: notice.version, from: notice.fromPeerID)
+                  markSignalHandled(digest, from: peerID) else { return }
+            await handleVersionNotice(version: message.version, from: peerID)
             return
         }
-        guard envelope.version == P2PProtocol.version else {
-            // Unauthenticated: answer it, but believe nothing it says.
-            if let encHex = envelope.fromEncryptionPublicKeyHex {
-                await answerOtherVersion(envelope.version, from: envelope.fromPeerID, encryptionPublicKeyHex: encHex)
-            }
+        guard message.version == P2PProtocol.version, let kind = TrustInboxKind(rawValue: message.kind) else {
+            // Relays keep messages for a week. An old one says nothing about the peer's version now.
+            if message.isFresh() { recordPeerVersion(message.version, peerID: peerID) }
+            await answerOtherVersion(message.version, from: sender)
             return
         }
-        guard let msg = try? JSONDecoder().decode(SignedInboxMessage.self, from: plaintext) else { return }
-        guard msg.verify(recipientPeerID: identity.peerID, minRequestPowDifficulty: min(config.powDifficulty, 8)) else {
-            return
-        }
-        recordPeerVersion(msg.version, peerID: msg.fromPeerID)
         // Handle each message once (§3.4). A `public_hello` is short-lived and never stored, so
         // memory is enough for it.
-        if msg.kind == .publicHello {
-            guard markSignalHandled(Data(msg.signatureHex.lowercased().utf8), from: msg.fromPeerID) else { return }
-        } else {
-            guard trustStore.markInboxMessageHandled(
-                peerID: msg.fromPeerID,
-                timestamp: msg.timestamp,
-                signatureHex: msg.signatureHex
-            ) else { return }
-        }
+        guard message.isStored
+                ? trustStore.markInboxMessageHandled(peerID: peerID, timestamp: message.timestamp, digest: digest)
+                : markSignalHandled(digest, from: peerID) else { return }
+        if message.isFresh() { recordPeerVersion(message.version, peerID: peerID) }
+        trustStore.rememberKeys(sender)
 
         await handleTrustMessage(IncomingTrustMessage(
-            kind: msg.kind,
-            fromPeerID: msg.fromPeerID,
-            fromEncryptionPublicKeyHex: msg.fromEncryptionPublicKeyHex,
-            displayName: msg.displayName,
-            zoneName: msg.zoneName,
-            note: msg.note,
-            inviteToken: msg.inviteToken,
-            viaDirectory: msg.viaDirectory == true
+            kind: kind,
+            fromPeerID: peerID,
+            displayName: message.displayName,
+            zoneName: message.zoneName,
+            note: message.note,
+            inviteToken: message.inviteToken,
+            viaDirectory: message.viaDirectory
         ))
     }
 
     // MARK: - Trust Signaling (used by `P2PManager+Trust.swift`)
 
-    func signalTrustRequest(_ request: PendingTrustRequest, viaDirectory: Bool) async throws {
+    func signalTrustRequest(_ request: PendingTrustRequest) async throws {
         // The approval leads to a pairwise offer, so listen for it now.
         await subscribePairwise(with: request.peerID)
-        try await sendSealedInboxMessage(
-            kind: .trustRequest,
-            toPeerID: request.peerID,
-            encryptionPublicKeyHex: request.encryptionPublicKeyHex,
-            note: request.note,
-            inviteToken: request.inviteToken,
-            viaDirectory: viaDirectory
-        )
+        guard let keys = publicKeys(of: request.peerID) else {
+            await requestKeys(of: request.peerID)
+            return
+        }
+        try await sendTrustRequest(request, to: keys)
+    }
+
+    private func sendTrustRequest(_ request: PendingTrustRequest, to keys: NodePublicKeys) async throws {
+        // Without a relay it would be lost.
+        guard await signaling.connectedRelayCount() > 0 else { return }
+        trustStore.setRequestSent(true, peerID: request.peerID)
+        do {
+            try await sendInboxMessage(
+                InboxMessage(
+                    kind: TrustInboxKind.trustRequest.rawValue, displayName: config.displayName,
+                    zoneName: config.zoneName, note: request.note, inviteToken: request.inviteToken,
+                    viaDirectory: request.viaDirectory
+                ),
+                to: keys
+            )
+        } catch {
+            trustStore.setRequestSent(false, peerID: request.peerID)
+            throw error
+        }
+    }
+
+    /// Sends the Trust Requests that waited for the peer's keys or for a relay.
+    func sendWaitingRequests() async {
+        for request in trustStore.outgoingRequests where request.sentAt == nil {
+            guard let keys = publicKeys(of: request.peerID) else { continue }
+            try? await sendTrustRequest(request, to: keys)
+        }
     }
 
     func signalApproval(of peer: TrustedPeerRecord, link: PeerLinkStart) async {
         await subscribePairwise(with: peer.peerID)
-        try? await sendSealedInboxMessage(
-            kind: .trustAccepted, toPeerID: peer.peerID, encryptionPublicKeyHex: peer.encryptionPublicKeyHex
-        )
+        try? await sendInboxMessage(kind: .trustAccepted, to: peer.peerID)
         switch link {
         case .none:
             break
@@ -198,7 +234,6 @@ extension P2PManager {
         case .waitForOffer:
             await initiatePeerConnection(
                 peerID: peer.peerID,
-                encryptionPublicKeyHex: peer.encryptionPublicKeyHex,
                 displayName: peer.displayName,
                 isPublicGuest: false
             )
@@ -209,25 +244,18 @@ extension P2PManager {
         await subscribePairwise(with: peer.peerID)
         await launchPeerConnection(
             peerID: peer.peerID,
-            encryptionPublicKeyHex: peer.encryptionPublicKeyHex,
             displayName: peer.displayName,
             isPublicGuest: false
         )
     }
 
     func visitPublicPeer(_ card: DirectoryPeerCard) async throws {
-        publicGuests[card.peerID] = PublicGuest(
-            encryptionPublicKeyHex: card.encryptionPublicKeyHex,
-            displayName: card.displayName,
-            isInbound: false
-        )
+        guard let keys = trustStore.publicKeys(for: card.peerID) else { throw P2PIdentityError.missingPeerKeys }
+        publicGuests[card.peerID] = PublicGuest(keys: keys, displayName: card.displayName, isInbound: false)
         await subscribePairwise(with: card.peerID)
-        try await sendSealedInboxMessage(
-            kind: .publicHello, toPeerID: card.peerID, encryptionPublicKeyHex: card.encryptionPublicKeyHex
-        )
+        try await sendInboxMessage(kind: .publicHello, to: card.peerID)
         await initiatePeerConnection(
             peerID: card.peerID,
-            encryptionPublicKeyHex: card.encryptionPublicKeyHex,
             displayName: card.displayName,
             isPublicGuest: true
         )
@@ -235,21 +263,17 @@ extension P2PManager {
 
     func admitGuest(_ hello: IncomingTrustMessage) async {
         let key = hello.fromPeerID
+        guard let keys = trustStore.publicKeys(for: key) else { return }
         guard publicGuests[key] != nil
                 || publicGuests.values.count(where: \.isInbound) < Self.maxInboundGuests else {
             p2pLogger.info("Refusing guest \(key.prefix(12)): \(Self.maxInboundGuests) guests are connected")
             return
         }
         let guestName = hello.displayName.isEmpty ? "Guest" : hello.displayName
-        publicGuests[key] = PublicGuest(
-            encryptionPublicKeyHex: hello.fromEncryptionPublicKeyHex,
-            displayName: guestName,
-            isInbound: true
-        )
+        publicGuests[key] = PublicGuest(keys: keys, displayName: guestName, isInbound: true)
         await subscribePairwise(with: key)
         await launchPeerConnection(
             peerID: key,
-            encryptionPublicKeyHex: hello.fromEncryptionPublicKeyHex,
             displayName: guestName,
             isPublicGuest: true
         )
@@ -258,10 +282,8 @@ extension P2PManager {
 
     func cutOff(peerID key: String, revoked: TrustedPeerRecord?) async {
         await endSession(peerID: key)
-        if let revoked {
-            try? await sendSealedInboxMessage(
-                kind: .trustRevoked, toPeerID: key, encryptionPublicKeyHex: revoked.encryptionPublicKeyHex
-            )
+        if revoked != nil {
+            try? await sendInboxMessage(kind: .trustRevoked, to: key)
         }
     }
 
@@ -269,9 +291,7 @@ extension P2PManager {
         guard inMemoryPeerNetwork == nil, let session = activeSessions[key] else { return }
         // The peer would otherwise try to reconnect.
         await publishSignal(
-            PairwiseSignalMessage(kind: .bye, fromPeerID: identity.peerID, sessionNonce: session.sessionNonce),
-            to: key,
-            encryptionPublicKeyHex: session.encryptionPublicKeyHex
+            PairwiseSignal(kind: .bye, sessionNonce: session.sessionNonce), to: key
         )
     }
 
@@ -279,14 +299,13 @@ extension P2PManager {
         publicGuests[peerID]?.isInbound == false
     }
 
-    func sendVersionNotice(to peerID: String, encryptionPublicKeyHex: String) async {
+    /// Tells a peer on another version why its message had no effect, within limits.
+    private func answerOtherVersion(_ version: Int, from sender: NodePublicKeys) async {
+        guard versionNoticeLimiter.allows(peerID: sender.peerID, peerVersion: version) else { return }
         do {
-            let notice = try P2PVersionNotice(identity: identity, recipientPeerID: peerID)
-            try await publishSealed(
-                notice, toPeerID: peerID, encryptionPublicKeyHex: encryptionPublicKeyHex, ephemeral: true
-            )
+            try await sendInboxMessage(InboxMessage(kind: InboxMessage.versionNotice), to: sender)
         } catch {
-            p2pLogger.warning("Failed to send a version notice to \(peerID.prefix(12)): \(error.localizedDescription)")
+            p2pLogger.warning("Failed to send a version notice to \(sender.peerID.prefix(12)): \(error.localizedDescription)")
         }
     }
 
@@ -300,60 +319,57 @@ extension P2PManager {
         let digest = Data(SHA256.hash(data: identifier))
         guard handled[digest] == nil, handled.count < Self.maxHandledSignalsPerPeer else { return false }
         // A signal dated up to the tolerance ahead stays acceptable for twice the tolerance.
-        handled[digest] = now + .seconds(2 * PairwiseSignalMessage.maxAgeSeconds)
+        handled[digest] = now + .seconds(2 * p2pClockToleranceSeconds)
         handledSignals[peerID] = handled
         return true
     }
 
-    func publishSignal(
-        _ signal: PairwiseSignalMessage,
-        to peerID: String,
-        encryptionPublicKeyHex: String
-    ) async {
-        guard let theirEnc = Data(p2pHexString: encryptionPublicKeyHex),
-              let pairKey = try? identity.derivePairwiseKey(peerEncryptionPublicKey: theirEnc),
-              let encrypted = try? signal.encrypt(with: pairKey) else { return }
+    /// Signs a signal and publishes it.
+    /// - Returns: the signed signal, or nil if the peer's keys are not known.
+    @discardableResult
+    func publishSignal(_ signal: PairwiseSignal, to peerID: String) async -> PairwiseSignal.Signed? {
+        guard let keys = publicKeys(of: peerID), let signed = try? signal.signed(by: identity, to: keys) else {
+            return nil
+        }
+        await publishSignal(signed, to: peerID)
+        return signed
+    }
+
+    /// Publishes a signal that was signed before.
+    func publishSignal(_ signed: PairwiseSignal.Signed, to peerID: String) async {
+        guard let keys = publicKeys(of: peerID), let content = try? signed.content(to: keys) else { return }
         try? await signaling.publish(
-            topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peerID),
-            content: encrypted,
-            ephemeral: true
+            topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peerID), content: content, ephemeral: true
         )
     }
 
     func handlePairwiseEvent(
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         isPublicGuest: Bool,
         content: String
     ) async {
-        guard let theirEncPub = Data(p2pHexString: encryptionPublicKeyHex),
-              let pairKey = try? identity.derivePairwiseKey(peerEncryptionPublicKey: theirEncPub),
-              let signal = try? PairwiseSignalMessage.decrypt(content, with: pairKey),
-              signal.fromPeerID == peerID.lowercased(),
-              signal.isFresh(),
+        guard let keys = publicKeys(of: peerID),
+              let (signal, signalHash) = PairwiseSignal.open(content, recipient: identity, sender: keys),
               let sealed = Data(base64Encoded: content),
-              // Every signal is sealed with a new AES-GCM nonce, so the same ciphertext twice is
-              // a replay. The base64 text itself is not unique.
+              // Every signal is sealed anew, so the same ciphertext twice is a replay. The base64
+              // text itself is not unique.
               markSignalHandled(sealed, from: peerID) else {
             return
         }
-        recordPeerVersion(signal.version, peerID: signal.fromPeerID)
+        recordPeerVersion(signal.version, peerID: peerID)
         guard signal.version == P2PProtocol.version else {
-            await answerOtherVersion(
-                signal.version, from: signal.fromPeerID, encryptionPublicKeyHex: encryptionPublicKeyHex
-            )
+            await answerOtherVersion(signal.version, from: keys)
             return
         }
         p2pLogger.debug("Pairwise signal \(signal.kind.rawValue) nonce=\(signal.sessionNonce) from \(peerID.prefix(12))")
 
         switch signal.kind {
-        case .offer, .iceRestart:
+        case .offer:
             if inMemoryPeerNetwork != nil {
                 if activeSessions[peerID] == nil {
                     await establishInMemorySession(
                         peerID: peerID,
-                        encryptionPublicKeyHex: encryptionPublicKeyHex,
                         displayName: displayName,
                         isPublicGuest: isPublicGuest,
                         sessionNonce: signal.sessionNonce
@@ -362,8 +378,8 @@ extension P2PManager {
                 return
             }
 
-            guard let remoteSDP = signal.sdp, !remoteSDP.isEmpty else {
-                p2pLogger.debug("Ignoring pairwise offer without SDP from \(peerID.prefix(12))")
+            guard let remoteSDP = signal.sdp, !remoteSDP.isEmpty, let remoteKey = signal.keyExchange else {
+                p2pLogger.debug("Ignoring incomplete pairwise offer from \(peerID.prefix(12))")
                 return
             }
 
@@ -386,20 +402,13 @@ extension P2PManager {
                             // The peer was offline when this offer was made.
                             await replaceLink(
                                 peerID: peerID,
-                                encryptionPublicKeyHex: encryptionPublicKeyHex,
                                 displayName: displayName,
                                 isPublicGuest: isPublicGuest
                             )
                             return
                         }
-                        if let myOffer = existing.localOfferSDP {
-                            let reOffer = PairwiseSignalMessage(
-                                kind: .offer,
-                                fromPeerID: identity.peerID,
-                                sessionNonce: existing.nonce,
-                                sdp: myOffer
-                            )
-                            await publishSignal(reOffer, to: peerID, encryptionPublicKeyHex: encryptionPublicKeyHex)
+                        if let myOffer = existing.offer {
+                            await publishSignal(myOffer, to: peerID)
                         }
                         // Ignore polite peer's offer while our impolite offer is ready or still gathering ICE.
                         return
@@ -424,7 +433,6 @@ extension P2PManager {
                 nonce: signal.sessionNonce,
                 transport: transport,
                 isOfferer: false,
-                localOfferSDP: nil,
                 answered: true
             )
 
@@ -433,10 +441,11 @@ extension P2PManager {
             Task {
                 await self.answerOffer(
                     remoteSDP,
+                    remoteKey: remoteKey,
+                    offerHash: signalHash,
                     sessionNonce: signal.sessionNonce,
                     transport: transport,
                     peerID: peerID,
-                    encryptionPublicKeyHex: encryptionPublicKeyHex,
                     displayName: displayName,
                     isPublicGuest: isPublicGuest
                 )
@@ -447,7 +456,6 @@ extension P2PManager {
                 if activeSessions[peerID] == nil {
                     await establishInMemorySession(
                         peerID: peerID,
-                        encryptionPublicKeyHex: encryptionPublicKeyHex,
                         displayName: displayName,
                         isPublicGuest: isPublicGuest,
                         sessionNonce: signal.sessionNonce
@@ -460,23 +468,23 @@ extension P2PManager {
                   var existing = pendingWebRTCTransports[peerID],
                   existing.nonce == signal.sessionNonce,
                   existing.isOfferer,
-                  !existing.answered else {
+                  !existing.answered,
+                  let offer = existing.offer, let offerKey = existing.offerKey,
+                  signal.offerHash == offer.hash,
+                  let ciphertext = signal.keyExchange,
+                  let sharedSecret = try? offerKey.decapsulate(ciphertext) else {
                 return
             }
             existing.answered = true
             existing.answerTimestamp = signal.timestamp
             pendingWebRTCTransports[peerID] = existing
             do {
+                await existing.transport.secure(with: P2PKeyAgreement.secrets(
+                    sharedSecret: sharedSecret, offerHash: offer.hash, answerHash: signalHash
+                ), as: .initiator)
                 try await existing.transport.applyAnswerSDP(remoteSDP)
             } catch {
                 p2pLogger.warning("Failed to apply WebRTC answer from \(peerID.prefix(12)): \(error.localizedDescription)")
-            }
-
-        case .candidate:
-            if let cand = signal.candidate, let mid = signal.mid,
-               let existing = pendingWebRTCTransports[peerID],
-               existing.nonce == signal.sessionNonce {
-                await existing.transport.addRemoteCandidate(candidate: cand, mid: mid)
             }
 
         case .bye:
@@ -491,10 +499,11 @@ extension P2PManager {
     /// Answers a peer's offer on a transport already registered as pending.
     func answerOffer(
         _ remoteSDP: String,
+        remoteKey: Data,
+        offerHash: Data,
         sessionNonce: String,
         transport: WebRTCDataChannelTransport,
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         isPublicGuest: Bool
     ) async {
@@ -513,13 +522,17 @@ extension P2PManager {
                 }
                 return
             }
-            let reply = PairwiseSignalMessage(
-                kind: .answer,
-                fromPeerID: identity.peerID,
-                sessionNonce: sessionNonce,
-                sdp: answerSDP
-            )
-            await publishSignal(reply, to: peerID, encryptionPublicKeyHex: encryptionPublicKeyHex)
+            guard let keys = publicKeys(of: peerID) else { throw P2PIdentityError.missingPeerKeys }
+            let (ciphertext, sharedSecret) = try XWing.encapsulate(to: remoteKey)
+            let answer = try PairwiseSignal(
+                kind: .answer, sessionNonce: sessionNonce, sdp: answerSDP,
+                keyExchange: ciphertext, offerHash: offerHash
+            ).signed(by: identity, to: keys)
+            // Before the answer is out: the peer may send as soon as it has it.
+            await transport.secure(with: P2PKeyAgreement.secrets(
+                sharedSecret: sharedSecret, offerHash: offerHash, answerHash: answer.hash
+            ), as: .responder)
+            await publishSignal(answer, to: peerID)
             guard isRunning,
                   !trustStore.isBlocked(peerID),
                   (isPublicGuest || trustStore.trustedPeer(for: peerID) != nil),
@@ -532,7 +545,6 @@ extension P2PManager {
             }
             await activateSession(
                 peerID: peerID,
-                encryptionPublicKeyHex: encryptionPublicKeyHex,
                 displayName: displayName,
                 isPublicGuest: isPublicGuest,
                 sessionNonce: sessionNonce,
@@ -567,19 +579,14 @@ extension P2PManager {
         lastPresencePublishAt = Date()
         let mode = config.visibility == .publicOpen ? "public" : "approval"
         do {
-            let card = try SignedDirectoryCard(
-                identity: identity,
+            let content = try DirectoryCard(
                 displayName: config.displayName,
                 zoneName: config.zoneName,
                 note: config.note,
                 accessMode: mode,
-                services: config.advertisedServices,
-                powDifficulty: config.powDifficulty
-            )
-            let data = try JSONEncoder().encode(card)
-            if let str = String(data: data, encoding: .utf8) {
-                try await signaling.publish(topicTag: TrysteroTopics.directoryTopicHash, content: str, ephemeral: true)
-            }
+                services: config.advertisedServices
+            ).content(signedBy: identity, powDifficulty: config.powDifficulty)
+            try await signaling.publish(topicTag: TrysteroTopics.directoryTopicHash, content: content, ephemeral: true)
         } catch {
             p2pLogger.warning("Failed to publish directory presence: \(error.localizedDescription)")
         }
@@ -590,42 +597,18 @@ extension P2PManager {
         await subscribeOnce(topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peerID), since: nil)
     }
 
-    func sendSealedInboxMessage(
-        kind: TrustInboxKind,
-        toPeerID: String,
-        encryptionPublicKeyHex: String,
-        note: String = "",
-        inviteToken: String? = nil,
-        viaDirectory: Bool = false
-    ) async throws {
-        let message = try SignedInboxMessage(
-            kind: kind,
-            identity: identity,
-            recipientPeerID: toPeerID,
-            displayName: config.displayName,
-            zoneName: config.zoneName,
-            note: note,
-            inviteToken: inviteToken,
-            viaDirectory: viaDirectory,
-            powDifficulty: config.powDifficulty
-        )
-        // Relays keep requests and replies for peers that are offline; a hello is for now only.
-        try await publishSealed(
-            message, toPeerID: toPeerID, encryptionPublicKeyHex: encryptionPublicKeyHex,
-            ephemeral: kind == .publicHello
+    private func sendInboxMessage(kind: TrustInboxKind, to peerID: String) async throws {
+        guard let keys = publicKeys(of: peerID) else { throw P2PIdentityError.missingPeerKeys }
+        try await sendInboxMessage(
+            InboxMessage(kind: kind.rawValue, displayName: config.displayName, zoneName: config.zoneName), to: keys
         )
     }
 
-    /// Seals a message to a peer's encryption key and publishes it to that peer's inbox.
-    private func publishSealed(
-        _ message: some Encodable, toPeerID: String, encryptionPublicKeyHex: String, ephemeral: Bool
-    ) async throws {
-        guard let key = Data(p2pHexString: encryptionPublicKeyHex), key.count == 32 else {
-            throw P2PIdentityError.invalidKeyLength
-        }
-        let sealed = try NodeIdentity.seal(plaintext: JSONEncoder().encode(message), toRecipientEncryptionKey: key)
+    private func sendInboxMessage(_ message: InboxMessage, to recipient: NodePublicKeys) async throws {
         try await signaling.publish(
-            topicTag: TrysteroTopics.inboxTag(for: toPeerID), content: sealed.base64EncodedString(), ephemeral: ephemeral
+            topicTag: TrysteroTopics.inboxTag(for: recipient.peerID),
+            content: message.content(from: identity, to: recipient, powDifficulty: config.powDifficulty),
+            ephemeral: !message.isStored
         )
     }
 
@@ -634,6 +617,8 @@ extension P2PManager {
         directoryCards = directoryCards.filter { now.timeIntervalSince($0.value.seenAt) <= Self.directoryTTLSeconds }
         let instant = ContinuousClock.now
         handledSignals = handledSignals.filter { _, signals in signals.values.contains { $0 > instant } }
+        await publishKeyCardIfNeeded()
+        await sendWaitingRequests()
         await recoverLinks()
         if publishPresence {
             await publishPresenceIfVisible()

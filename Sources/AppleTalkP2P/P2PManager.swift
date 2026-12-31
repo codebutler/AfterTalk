@@ -142,6 +142,11 @@ public actor P2PManager {
     /// router instance even while `attachPort` or `activateSession` is still suspended.
     var trackedRouterPorts: [String: TrackedRouterPort] = [:]
     var subscribedTopics: Set<String> = []
+    /// Peers whose keys are being looked for, by the topic of their key card.
+    var keyRequests: [String: String] = [:]
+    var lastKeyCardPublishAt: ContinuousClock.Instant?
+    /// Relays connected when that was last checked.
+    var keyCardRelayCount = 0
     /// Bumped on every start and stop, see `SessionGeneration`.
     var lifecycleGeneration: UInt64 = 0
     var eventLoopTask: Task<Void, Never>?
