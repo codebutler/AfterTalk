@@ -79,6 +79,16 @@ private actor InProcessAFPTransport: AFPTransport {
 
     func setWriteLimit(_ limit: Int) { writeLimit = limit }
 
+    /// Which of the coming uses of an AFP command the server refuses, counted from 1.
+    private var failures: [UInt8: Set<Int>] = [:]
+    private var uses: [UInt8: Int] = [:]
+    var failuresLeft: Int { failures.values.reduce(0) { $0 + $1.count } }
+
+    func fail(_ command: UInt8, occurrences: Set<Int>) {
+        failures[command] = occurrences
+        uses[command] = 0
+    }
+
     init(volume: any AFPServerVolume, serverName: String = "FuseTestMac", version: String = "AFPVersion 2.1") {
         self.version = version
         let session = InProcessServerSession()
@@ -148,6 +158,12 @@ private actor InProcessAFPTransport: AFPTransport {
             throw AFPError.protocolError("Empty AFP command")
         }
         log.append(code)
+        if failures[code] != nil {
+            uses[code, default: 0] += 1
+            if failures[code]?.remove(uses[code] ?? 0) != nil {
+                throw AFPError.afpError(code: AFPResultCode.accessDenied.rawValue)
+            }
+        }
         await session.enqueue(AFPIncomingCommand(commandCode: code, payload: commandData, writeData: writeData))
         await handler.runPending()
         guard let resp = await session.popResponse() else {
@@ -1118,6 +1134,92 @@ struct MountedVolumeTests {
         var missing = 0
         for node in nodes where try await rig.request(.getattr, node: node, Data(count: 16)).error != 0 { missing += 1 }
         #expect(missing == 0)
+        await rig.tearDown()
+    }
+}
+
+@Suite("Replacing a file by renaming another one over it")
+struct ReplaceByRenameTests {
+    /// AFP command codes (Inside AppleTalk, 2nd Ed., Ch. 13).
+    private static let moveAndRename: UInt8 = 23, rename: UInt8 = 28, delete: UInt8 = 8
+
+    /// The names and contents of the volume, without what the server keeps for itself.
+    private func files(_ rig: TestFuseRig) throws -> [String: String] {
+        var result: [String: String] = [:]
+        for path in try FileManager.default.subpathsOfDirectory(atPath: rig.tempDir.path)
+        where !path.split(separator: "/").contains(where: { $0.hasPrefix(".") }) {
+            var isDirectory: ObjCBool = false
+            let file = rig.tempDir.appendingPathComponent(path)
+            _ = FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory)
+            if !isDirectory.boolValue { result[path] = String(decoding: try Data(contentsOf: file), as: UTF8.self) }
+        }
+        return result
+    }
+
+    private func rig() async throws -> TestFuseRig {
+        let rig = try await TestFuseRig.create()
+        for folder in ["Here", "There", "Here/Sub", "There/Sub"] {
+            try FileManager.default.createDirectory(
+                at: rig.tempDir.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        try Data("old".utf8).write(to: rig.tempDir.appendingPathComponent("Here/Letter"))
+        try Data("new".utf8).write(to: rig.tempDir.appendingPathComponent("Here/Draft"))
+        try Data("far".utf8).write(to: rig.tempDir.appendingPathComponent("There/Draft"))
+        return rig
+    }
+
+    private func move(_ rig: TestFuseRig, _ name: String, from: String, to newName: String) async throws -> Int32 {
+        var payload = Data()
+        payload.appendLE64(try await rig.lookup("Here").node)
+        payload.append(cStringPayload(name, newName))
+        return try await rig.request(.rename, node: try await rig.lookup(from).node, payload).error
+    }
+
+    @Test("It takes the name and leaves no temporary file", arguments: ["Here", "There"])
+    func replaces(from: String) async throws {
+        let rig = try await rig()
+        var expected = try files(rig)
+        #expect(try await move(rig, "Draft", from: from, to: "Letter") == 0)
+        expected["Here/Letter"] = expected.removeValue(forKey: "\(from)/Draft")
+        #expect(try files(rig) == expected)
+        await rig.tearDown()
+    }
+
+    @Test("When a step fails, both files keep their names and contents", arguments: [
+        ("Here", rename, 1), ("Here", rename, 2), ("Here", delete, 1),
+        ("There", rename, 1), ("There", moveAndRename, 1), ("There", delete, 1),
+    ])
+    func failedStep(from: String, command: UInt8, occurrence: Int) async throws {
+        let rig = try await rig()
+        let before = try files(rig)
+        await rig.transport.fail(command, occurrences: [occurrence])
+        #expect(try await move(rig, "Draft", from: from, to: "Letter") != 0)
+        #expect(await rig.transport.failuresLeft == 0)
+        #expect(try files(rig) == before)
+        await rig.tearDown()
+    }
+
+    @Test("When even the way back fails, the old file is still there under its temporary name")
+    func failedRestore() async throws {
+        let rig = try await rig()
+        await rig.transport.fail(Self.rename, occurrences: [2, 3])
+        #expect(try await move(rig, "Draft", from: "Here", to: "Letter") != 0)
+        let after = try files(rig)
+        #expect(after["Here/Draft"] == "new")
+        #expect(after["Here/Letter"] == nil)
+        #expect(after.first { $0.key.hasPrefix("Here/AfterTalk-") && $0.key.hasSuffix(".tmp") }?.value == "old")
+        await rig.tearDown()
+    }
+
+    @Test("A folder is replaced only when it is empty", arguments: [true, false])
+    func folders(isEmpty: Bool) async throws {
+        let rig = try await rig()
+        if !isEmpty { try Data("kept".utf8).write(to: rig.tempDir.appendingPathComponent("Here/Sub/Inside")) }
+        try Data("moved".utf8).write(to: rig.tempDir.appendingPathComponent("There/Sub/Other"))
+        var expected = try files(rig)
+        #expect((try await move(rig, "Sub", from: "There", to: "Sub") == 0) == isEmpty)
+        if isEmpty { expected["Here/Sub/Other"] = expected.removeValue(forKey: "There/Sub/Other") }
+        #expect(try files(rig) == expected)
         await rig.tearDown()
     }
 }
