@@ -93,6 +93,27 @@ struct TimedDatagramQueueTests {
         #expect(try await other?.sourceSocket == 5)
     }
 
+    @Test("Closing ends every wait, and what is queued is dropped unless it is to be kept")
+    func close() async throws {
+        let queue = DatagramQueue(capacity: 8, sleep: ManualSleep().sleep)
+        let endless = Task { try await queue.pop() }
+        let timed = Task { try await queue.pop(waitingAtMost: .seconds(1)) }
+        #expect(await eventually { queue.waitingReaders == 2 })
+        queue.close()
+        await #expect(throws: AppleTalkIOError.deviceClosed) { _ = try await endless.value }
+        await #expect(throws: AppleTalkIOError.deviceClosed) { _ = try await timed.value }
+        queue.push(datagram(1))
+        #expect(queue.count == 0)
+
+        for keeps in [true, false] {
+            let queue = DatagramQueue(capacity: 8)
+            queue.push(datagram(1))
+            queue.close(keepingQueued: keeps)
+            if keeps { #expect(try await queue.pop().sourceSocket == 1) }
+            await #expect(throws: AppleTalkIOError.deviceClosed) { try await queue.pop() }
+        }
+    }
+
     @Test("A full queue drops the oldest or the newest, as asked")
     func overflow() {
         let cases: [(DatagramQueue.OverflowPolicy, [UInt8])] = [(.dropOldest, [2, 3]), (.dropNewest, [1, 2])]
@@ -104,6 +125,47 @@ struct TimedDatagramQueueTests {
             #expect(queue.dropped == 1)
             #expect(queue.popQueued() == nil)
         }
+    }
+}
+
+@Suite("Inbox of a client that asks several questions", .timeLimit(.minutes(1)))
+struct DatagramInboxTests {
+    /// A transport whose read cannot be broken off, like that of the macOS helper.
+    private final class StubbornIO: AppleTalkDatagramIO, @unchecked Sendable {
+        let queue = DatagramQueue(capacity: 8)
+        func open(interface: String, promiscuous: Bool) async throws {}
+        func close() async { queue.close() }
+        func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+        func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {}
+        func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
+        func readDDP() async throws -> AppleTalkDatagram? { try await Task { try await self.queue.pop() }.value }
+    }
+
+    @Test("Deadlines and cancellation end a wait, whatever the transport does, and lose nothing")
+    func waits() async throws {
+        let io = StubbornIO()
+        let inbox = AppleTalkDatagramInbox(io: io)
+        await inbox.start()
+        #expect(await inbox.next(until: .now + .milliseconds(20)) == nil)
+        let cancelled = Task { await inbox.next(until: .now + .seconds(50)) }
+        try await Task.sleep(for: .milliseconds(20))
+        cancelled.cancel()
+        #expect(await cancelled.value == nil)
+
+        io.queue.push(datagram(1))
+        #expect(await inbox.next(until: .now + .seconds(50))?.sourceSocket == 1)
+        #expect(io.queue.waitingReaders <= 1)
+
+        // The end of the transport: what came before can still be read, even after the deadline.
+        io.queue.push(datagram(2))
+        io.queue.push(datagram(3))
+        // Waiting again means that it has handed over both.
+        #expect(await eventually { io.queue.count == 0 && io.queue.waitingReaders == 1 })
+        await io.close()
+        await inbox.stopAndWait()
+        #expect(await inbox.next(until: .now - .seconds(1))?.sourceSocket == 2)
+        #expect(inbox.drainBuffered().map(\.sourceSocket) == [3])
+        #expect(await inbox.next(until: .now + .seconds(50)) == nil)
     }
 }
 
@@ -205,6 +267,74 @@ struct LLAPNodeProberTests {
         #expect(await eventually { clock.pending.count == 2 })
         for _ in 0..<2 { #expect(await clock.finish(.milliseconds(20))) }
         #expect(try await second.value == 50)
+    }
+}
+
+@Suite("LocalTalk station")
+struct LocalTalkStationTests {
+    private static let elsewhere = AppleTalkAddress(network: 200, node: 55, socket: 9)
+
+    private func router(node: UInt8, zone: String?) -> AppleTalkRouterInfo {
+        AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: 100, node: node, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 100, end: 100), isExtended: false, defaultZone: zone
+        )
+    }
+
+    /// RTMP Data from node 254 of network 100.
+    private static let routerData = LLAPFrame.fromDDP(
+        destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
+        source: AppleTalkAddress(network: 100, node: 254, socket: RTMPConstants.socket),
+        nextHopNode: 0xFF, protocolType: RTMPConstants.dataProtocolType,
+        payload: Data([0, 100, 8, 254, 0, 0, RTMPConstants.version])
+    )
+
+    @Test("A silent router is no longer used, and its zone is not passed on to the next one")
+    func routerAges() {
+        var station = LocalTalkStation()
+        station.claim(node: 33)
+        station.setRouter(router(node: 253, zone: "Old"), lifetime: .zero)
+        #expect(station.activeRouter == nil)
+        #expect(station.nextHopNode(for: Self.elsewhere) == 55)
+        #expect(station.address?.network == 100)
+
+        #expect(station.receive(Self.routerData) != nil)
+        #expect(station.activeRouter == router(node: 254, zone: nil))
+        #expect(station.nextHopNode(for: Self.elsewhere) == 254)
+    }
+
+    @Test("RTMP Data keeps the zone of a router that was not lost")
+    func zoneStays() {
+        var station = LocalTalkStation()
+        station.claim(node: 33)
+        station.setRouter(router(node: 254, zone: "Office"), lifetime: nil)
+        #expect(station.receive(Self.routerData) != nil)
+        #expect(station.activeRouter?.defaultZone == "Office")
+        station.setRouter(nil, lifetime: nil)
+        #expect(station.nextHopNode(for: Self.elsewhere) == 55)
+    }
+
+    @Test("Without a node ID, a station learns from broadcasts but delivers nothing")
+    func beforeNodeID() {
+        var station = LocalTalkStation()
+        #expect(station.receive(Self.routerData) == nil)
+        station.claim(node: 33)
+        #expect(station.address == AppleTalkAddress(network: 100, node: 33, socket: 0))
+    }
+
+    @Test("Packets for another node that the adapter claims are delivered")
+    func claimedNodes() {
+        var station = LocalTalkStation()
+        station.claim(node: 33)
+        let destination = AppleTalkAddress(network: 0, node: 77, socket: 9)
+        for short in [true, false] {
+            let frame = LLAPFrame.fromDDP(
+                destination: destination, source: AppleTalkAddress(network: 0, node: 41, socket: 9),
+                nextHopNode: 77, protocolType: 3, payload: Data([1]), preferShortDDP: short
+            )
+            #expect(station.receive(frame) == nil)
+            #expect(station.receive(frame, isClaimed: { $0 == 77 })?.destinationNode == 77)
+        }
     }
 }
 

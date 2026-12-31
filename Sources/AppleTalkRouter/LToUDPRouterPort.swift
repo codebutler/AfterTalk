@@ -112,7 +112,7 @@ public actor LToUDPRouterPort: RouterPort {
 
         do {
             let acquiredNode = try await prober.acquire { [weak self] node in
-                try await self?.transmitENQ(node)
+                try await self?.transmit(LLAPFrame.enq(node: node))
             }
             guard isOpen, openGeneration == gen else {
                 throw CancellationError()
@@ -144,35 +144,7 @@ public actor LToUDPRouterPort: RouterPort {
 
     public func sendDDP(_ datagram: DDPDatagram, target: RouterPortDeliveryTarget) async throws {
         guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
-        let ddpBytes = DDPHelper.buildLongHeader(
-            destination: datagram.destination,
-            source: datagram.source,
-            protocolType: datagram.protocolType,
-            payload: datagram.payload,
-            hopCount: datagram.hopCount,
-            checksum: datagram.checksum
-        )
-
-        let dstNode: UInt8
-        switch target {
-        case .broadcast, .phase1Broadcast, .zoneMulticast:
-            dstNode = 0xFF
-        case .directLink(let bytes):
-            dstNode = bytes.first ?? 0xFF
-        case .phase1DirectLink(_, let node):
-            dstNode = node
-        case .unicast(let nextHop):
-            dstNode = nextHop.node == 0 ? 0xFF : nextHop.node
-        }
-
-        let packet = LToUDPPacket(
-            senderID: senderID,
-            destinationNode: dstNode,
-            sourceNode: address.node,
-            lapType: LToUDPConstants.lapDDPLong,
-            payload: ddpBytes
-        )
-        try await transmitRaw(packet.encode())
+        try await transmit(.routed(datagram, to: target, from: address.node))
     }
 
     public func close() async {
@@ -202,14 +174,8 @@ public actor LToUDPRouterPort: RouterPort {
         }
     }
 
-    /// Probe for `node`: a `lapENQ` from and to it (*Inside AppleTalk*, Ch. 1 p. 1-10).
-    private func transmitENQ(_ node: UInt8) async throws {
-        try await transmitRaw(LToUDPPacket(
-            senderID: senderID,
-            destinationNode: node,
-            sourceNode: node,
-            lapType: LToUDPConstants.lapENQ
-        ).encode())
+    private func transmit(_ frame: LLAPFrame) async throws {
+        try await transmitRaw(LToUDPPacket(senderID: senderID, frame: frame).encode())
     }
 
     private func handleRawPacket(
@@ -217,64 +183,18 @@ public actor LToUDPRouterPort: RouterPort {
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void
     ) async {
         guard let pkt = LToUDPPacket.decode(raw), pkt.senderID != senderID else { return }
-        if prober.isCollision(lapType: pkt.lapType, destination: pkt.destinationNode, source: pkt.sourceNode) {
+        let frame = pkt.frame
+        if prober.isCollision(lapType: frame.lapType, destination: frame.destinationNode, source: frame.sourceNode) {
             return
         }
 
-        switch pkt.lapType {
-        case LToUDPConstants.lapENQ:
-            if address.node != 0 && pkt.destinationNode == address.node {
-                let ack = LToUDPPacket(
-                    senderID: senderID,
-                    destinationNode: address.node,
-                    sourceNode: address.node,
-                    lapType: LToUDPConstants.lapACK
-                ).encode()
-                try? await transmitRaw(ack)
+        if frame.lapType == LToUDPConstants.lapENQ {
+            // Defend our node ID. No firmware does it for us, as with TashTalk.
+            if address.node != 0 && frame.destinationNode == address.node {
+                try? await transmit(LLAPFrame.ack(node: address.node))
             }
-
-        case LToUDPConstants.lapDDPShort, LToUDPConstants.lapDDPLong:
-            guard address.node != 0 else { return }
-            if pkt.destinationNode != address.node && pkt.destinationNode != 0xFF {
-                // Third-party unicast LLAP/DDP frame between two other nodes on the shared
-                // LToUDP multicast bus (*Inside AppleTalk, 2nd Ed.* Ch. 1 p. 1-5, Ch. 4 pp. 4-6–4-8):
-                // Record the direct `(src -> dst)` peer flow without forwarding or counting as Hub traffic.
-                if let trackedInterface {
-                    LLAPTrafficObserver.recordThirdPartyFlow(
-                        lapType: pkt.lapType, destination: pkt.destinationNode, source: pkt.sourceNode,
-                        payload: pkt.payload, network: address.network, node: address.node,
-                        interface: trackedInterface
-                    )
-                }
-                return
-            }
-            guard let parsed = DDPHelper.parse(pkt.payload, lapType: pkt.lapType) else { return }
-
-            let ddp: DDPDatagram
-            if pkt.lapType == LToUDPConstants.lapDDPShort {
-                ddp = DDPDatagram(
-                    source: AppleTalkAddress(network: address.network, node: pkt.sourceNode, socket: parsed.source.socket),
-                    destination: AppleTalkAddress(network: address.network, node: pkt.destinationNode, socket: parsed.destination.socket),
-                    protocolType: parsed.protocolType,
-                    payload: parsed.payload,
-                    hopCount: 0,
-                    checksum: 0,
-                    isShortHeader: true
-                )
-            } else {
-                ddp = parsed
-            }
-
-            let incoming = IncomingRouterPacket(
-                portID: id,
-                datagram: ddp,
-                sourceLinkAddress: [pkt.sourceNode],
-                wasBroadcastOrMulticast: pkt.destinationNode == 0xFF
-            )
-            onPacket(incoming)
-
-        default:
-            break
+        } else if let packet = frame.incomingPacket(portID: id, address: address, interface: trackedInterface) {
+            onPacket(packet)
         }
     }
 }

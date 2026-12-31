@@ -428,7 +428,7 @@ struct TashTalkTests {
 
         // 1. Short DDP A -> B
         let shortPayload = Data("ShortDDP over TashTalk".utf8)
-        try await nodeA.sendShortDDP(
+        try await nodeA.sendDDP(
             destination: AppleTalkAddress(network: 0, node: addrB.node, socket: 0x40),
             sourceSocket: 0x30,
             protocolType: DDPConstants.protocolATP,
@@ -441,7 +441,7 @@ struct TashTalkTests {
 
         // 2. Long DDP B -> A
         let longPayload = Data("LongDDP over TashTalk".utf8)
-        try await nodeB.sendLongDDP(
+        try await nodeB.sendDDP(
             destination: AppleTalkAddress(network: 0, node: addrA.node, socket: 0x31),
             sourceSocket: 0x41,
             protocolType: DDPConstants.protocolATP,

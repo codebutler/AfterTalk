@@ -40,24 +40,18 @@ extension FileSharingService {
         effectiveReadOnly: Bool,
         guestAllowed: Bool
     ) async -> UInt16 {
-        let serverVol: any AFPServerVolume
         do {
-            serverVol = try AFPVolumeFactory.makeVolume(
+            let share = try AFPVolumeFactory.makeShare(
                 from: vol,
                 volumeID: vid,
-                forceReadOnly: effectiveReadOnly,
-                remotePassword: vol.isRemoteAFP ? resolveProxyPassword(for: vol.id) : nil
+                allowGuest: guestAllowed,
+                serverReadOnly: effectiveReadOnly,
+                remotePassword: resolveProxyPassword(for: vol)
             )
+            await core.addVolume(share.volume, access: share.access)
         } catch {
             errorMessage = PlatinumForm.friendlyError(error)
-            return vid
         }
-        let access = AFPVolumeAccess(
-            guestAllowed: guestAllowed,
-            guestReadOnly: effectiveReadOnly || vol.isDiskImage || vol.guestReadOnly,
-            p2pAudience: vol.p2pAudience
-        )
-        await core.addVolume(serverVol, access: access)
         return vid
     }
 
@@ -79,20 +73,20 @@ extension FileSharingService {
         var nextVolID: UInt16 = 1
         for vol in volumes {
             let effectiveRO = effectiveReadOnly(for: vol)
-            let createdVol: any AFPServerVolume
             do {
-                createdVol = try AFPVolumeFactory.makeVolume(
+                let share = try AFPVolumeFactory.makeShare(
                     from: vol,
                     volumeID: nextVolID,
-                    forceReadOnly: effectiveRO,
-                    remotePassword: vol.isRemoteAFP ? resolveProxyPassword(for: vol.id) : nil
+                    allowGuest: allowGuest,
+                    serverReadOnly: effectiveRO,
+                    remotePassword: resolveProxyPassword(for: vol)
                 )
+                serverVolumes.append(share.volume)
+                volumeAccess[nextVolID] = share.access
             } catch {
                 errorMessage = PlatinumForm.friendlyError(error)
                 return
             }
-            serverVolumes.append(createdVol)
-            volumeAccess[nextVolID] = access(for: vol)
             volMetaByID[nextVolID] = (vol.name, vol.p2pAudience, effectiveRO)
             assignedIDs[vol.id] = nextVolID
             nextVolID += 1

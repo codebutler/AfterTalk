@@ -91,7 +91,7 @@ struct SharedConfigAndParityTests {
         #expect(parsed.volumes.count == 2)
         #expect(parsed.volumes[0].isTimeMachineTarget == true)
         #expect(parsed.volumes[0].quotaMegabytes == 512_000)
-        #expect(parsed.volumes[1].readOnly == true)
+        #expect(parsed.volumes[1].isReadOnly == true)
         #expect(parsed.volumes[1].isTimeMachineTarget == false)
         #expect(parsed.volumes[1].quotaMegabytes == nil)
     }
@@ -841,7 +841,7 @@ struct SharedConfigAndParityTests {
         ])
         #expect(parsed.volumes.count == 3)
         #expect(parsed.volumes[0].isDiskImage == true)
-        #expect(parsed.volumes[0].readOnly == true)
+        #expect(parsed.volumes[0].isReadOnly == true)
         #expect(parsed.volumes[0].isTimeMachineTarget == false)
         #expect(parsed.volumes[0].quotaMegabytes == nil)
         #expect(parsed.volumes[1].isDiskImage == true)
