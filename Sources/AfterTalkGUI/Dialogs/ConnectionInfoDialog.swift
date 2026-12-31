@@ -47,11 +47,10 @@ struct ConnectionInfoDialog: Screen {
     @UIBuilder var body: Void {
         let session = entry.session
         let notices = entry.noticeState
-        let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+        let labelFont = FieldLabel.font
         let valueFont = AppFonts.genevaList ?? AppFonts.geneva
         let widestLabel = Self.infoLabels.map { UI.calcTextSize($0, font: labelFont).x }.max() ?? 72
         let labelRightX = PlatinumForm.windowPadX + widestLabel + 4
-        let valueX = labelRightX + 8
 
         Window("\(session.volumeName) Info###conninfo_\(entry.windowID)",
                style: .fitted,
@@ -84,30 +83,28 @@ struct ConnectionInfoDialog: Screen {
             Dummy(size: ImVec2(0, 4))
 
             // Connection & Volume metadata (right-aligned Charcoal labels + black Geneva values)
-            infoRow("Server:", session.serverName.isEmpty ? "Unknown" : session.serverName,
-                    labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+            LabelValueRow(
+                "Server:",
+                session.serverName.isEmpty ? "Unknown" : session.serverName,
+                labelRightX: labelRightX
+            )
             if !notices.machineType.isEmpty && notices.machineType != "Unknown" {
-                infoRow("Machine:", notices.machineType,
-                        labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+                LabelValueRow("Machine:", notices.machineType, labelRightX: labelRightX)
             }
             if !notices.afpVersionString.isEmpty {
-                infoRow("Protocol:", notices.afpVersionString,
-                        labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+                LabelValueRow("Protocol:", notices.afpVersionString, labelRightX: labelRightX)
             }
             let volDisplay = session.isReadOnly ? "\(session.volumeName) (Read-Only)" : session.volumeName
-            infoRow("Volume:", volDisplay,
-                    labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+            LabelValueRow("Volume:", volDisplay, labelRightX: labelRightX)
 
             if let volInfo = session.volumeInfo, volInfo.totalBytes > 0 {
                 let totalStr = Formatters.formatSize(Int64(clamping: volInfo.totalBytes))
                 let freeStr = Formatters.formatSize(Int64(clamping: volInfo.freeBytes))
-                infoRow("Capacity:", "\(totalStr) total, \(freeStr) available",
-                        labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+                LabelValueRow("Capacity:", "\(totalStr) total, \(freeStr) available", labelRightX: labelRightX)
             }
 
             let statusText = notices.activeShutdown?.headline() ?? "Connected"
-            infoRow("Status:", statusText,
-                    labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+            LabelValueRow("Status:", statusText, labelRightX: labelRightX)
 
             Dummy(size: ImVec2(0, 6))
             Separator()
@@ -206,33 +203,6 @@ struct ConnectionInfoDialog: Screen {
             }
 
             Dummy(size: ImVec2(0, 4))
-        }
-    }
-
-    @UIBuilder private func rightAlignedLabel(
-        _ label: String,
-        rightX: Float,
-        font: UnsafeMutablePointer<ImFont>?
-    ) -> Void {
-        let width = UI.calcTextSize(label, font: font).x
-        SetCursorPosX(max(PlatinumForm.windowPadX, rightX - width))
-        WithFont(font) {
-            Text(label)
-        }
-    }
-
-    @UIBuilder private func infoRow(
-        _ label: String,
-        _ value: String,
-        labelRightX: Float,
-        valueX: Float,
-        labelFont: UnsafeMutablePointer<ImFont>?,
-        valueFont: UnsafeMutablePointer<ImFont>?
-    ) -> Void {
-        rightAlignedLabel(label, rightX: labelRightX, font: labelFont)
-        SameLine(offsetFromStartX: valueX)
-        WithFont(valueFont) {
-            TextWrapped(value)
         }
     }
 }

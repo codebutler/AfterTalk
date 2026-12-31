@@ -119,7 +119,8 @@ struct AppleTalkRouterEndToEndTests {
             replySocket: 0x20,
             fetchZoneList: true,
             probeTimeout: .seconds(2),
-            queryTimeout: .seconds(2)
+            // Returns as soon as the router answers. A CI machine can stall for longer than 2 seconds.
+            queryTimeout: .seconds(30)
         )
         #expect((100...105).contains(clientAddr.network))
         #expect(discovery.myZone == "Engineering")

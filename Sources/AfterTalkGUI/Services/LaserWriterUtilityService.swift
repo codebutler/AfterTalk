@@ -147,25 +147,25 @@ final class LaserWriterUtilityService {
     private static func color(for kind: PostScriptTokenKind, darkMode: Bool) -> ImU32 {
         if darkMode {
             switch kind {
-            case .comment:         return CodeEditorSpan.packColor(r: 0x7A, g: 0xB8, b: 0x8E) // Soft sage green
-            case .errorDiagnostic: return CodeEditorSpan.packColor(r: 0xFF, g: 0x6B, b: 0x6B) // Bright error coral
-            case .string:          return CodeEditorSpan.packColor(r: 0xFF, g: 0x85, b: 0x7A) // Warm coral
-            case .name:            return CodeEditorSpan.packColor(r: 0x56, g: 0xD4, b: 0xE8) // Bright sky cyan
-            case .number:          return CodeEditorSpan.packColor(r: 0x7D, g: 0xE2, b: 0xB8) // Mint emerald
-            case .operator:        return CodeEditorSpan.packColor(r: 0x8B, g: 0xAE, b: 0xFF) // Crisp periwinkle indigo
-            case .delimiter:       return CodeEditorSpan.packColor(r: 0xA6, g: 0xAA, b: 0xBB) // Cool silver
-            case .plain:           return CodeEditorSpan.packColor(r: 0xEC, g: 0xEC, b: 0xF2) // Crisp off-white
+            case .comment:         return IM_COL32(0x7A, 0xB8, 0x8E) // Soft sage green
+            case .errorDiagnostic: return IM_COL32(0xFF, 0x6B, 0x6B) // Bright error coral
+            case .string:          return IM_COL32(0xFF, 0x85, 0x7A) // Warm coral
+            case .name:            return IM_COL32(0x56, 0xD4, 0xE8) // Bright sky cyan
+            case .number:          return IM_COL32(0x7D, 0xE2, 0xB8) // Mint emerald
+            case .operator:        return IM_COL32(0x8B, 0xAE, 0xFF) // Crisp periwinkle indigo
+            case .delimiter:       return IM_COL32(0xA6, 0xAA, 0xBB) // Cool silver
+            case .plain:           return IM_COL32(0xEC, 0xEC, 0xF2) // Crisp off-white
             }
         } else {
             switch kind {
-            case .comment:         return CodeEditorSpan.packColor(r: 0x2F, g: 0x6F, b: 0x4E) // Muted forest slate-green
-            case .errorDiagnostic: return CodeEditorSpan.packColor(r: 0xB8, g: 0x1C, b: 0x1C) // Deep crimson error
-            case .string:          return CodeEditorSpan.packColor(r: 0xA3, g: 0x15, b: 0x15) // Warm crimson
-            case .name:            return CodeEditorSpan.packColor(r: 0x00, g: 0x5A, b: 0x8D) // Platinum royal blue
-            case .number:          return CodeEditorSpan.packColor(r: 0x09, g: 0x69, b: 0x5B) // Deep emerald teal
-            case .operator:        return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0xA8) // Classic Script Editor indigo
-            case .delimiter:       return CodeEditorSpan.packColor(r: 0x4A, g: 0x4A, b: 0x52) // Crisp slate
-            case .plain:           return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0x00) // Black
+            case .comment:         return IM_COL32(0x2F, 0x6F, 0x4E) // Muted forest slate-green
+            case .errorDiagnostic: return IM_COL32(0xB8, 0x1C, 0x1C) // Deep crimson error
+            case .string:          return IM_COL32(0xA3, 0x15, 0x15) // Warm crimson
+            case .name:            return IM_COL32(0x00, 0x5A, 0x8D) // Platinum royal blue
+            case .number:          return IM_COL32(0x09, 0x69, 0x5B) // Deep emerald teal
+            case .operator:        return IM_COL32(0x00, 0x00, 0xA8) // Classic Script Editor indigo
+            case .delimiter:       return IM_COL32(0x4A, 0x4A, 0x52) // Crisp slate
+            case .plain:           return IM_COL32(0x00, 0x00, 0x00) // Black
             }
         }
     }

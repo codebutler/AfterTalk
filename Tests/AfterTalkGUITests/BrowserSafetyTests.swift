@@ -4,10 +4,46 @@
 import Foundation
 import Testing
 import AFPProtocol
+import ClassicMacArchives
 @testable import AfterTalkGUI
 
 @Suite("Finder window safety helpers")
 struct BrowserSafetyTests {
+    @Test("Same-named folders stay apart in a Mac .zip")
+    func sameNamedFolders() throws {
+        var taken: Set<String> = []
+        var archive = Data()
+        var writer = MacZipWriter { archive.append($0) }
+        for (folder, file) in [("Assets", "A.txt"), ("assets", "B.txt")] {
+            let path = LocalNaming.uniquePath(for: folder, in: [], taken: &taken)
+            try writer.append(MacZipEntry(pathComponents: path, isDirectory: true))
+            let inside = LocalNaming.uniquePath(for: file, in: path, taken: &taken)
+            try writer.append(MacZipEntry(pathComponents: inside, isDirectory: false, dataFork: Data(file.utf8)))
+        }
+        try writer.finish()
+        let files = try MacZipArchive.parse(archive).entries.filter { !$0.isDirectory }.map { $0.pathComponents }
+        #expect(Set(files) == [["Assets", "A.txt"], ["assets 2", "B.txt"]])
+    }
+
+    @Test("A browser download keeps resource forks")
+    func downloadFormat() {
+        func file(fork: Int64) -> AFPFileInfo {
+            var info = item(1, parent: 2)
+            info.resourceForkLength = fork
+            return info
+        }
+        let folder = item(3, parent: 2, folder: true)
+        func format(_ items: [AFPFileInfo]) -> BrowserSession.DownloadFormat {
+            BrowserSession.downloadFormat(for: items, inBrowser: true)
+        }
+        #expect(format([file(fork: 0)]) == .file)
+        #expect(format([file(fork: 9)]) == .macBinary)
+        #expect(format([folder]) == .macZip)
+        #expect(format([file(fork: 9), file(fork: 0)]) == .macZip)
+        #expect(BrowserSession.downloadFormat(for: [folder], inBrowser: false) == .folder)
+        #expect(BrowserSession.downloadFormat(for: [file(fork: 9)], inBrowser: false) == .file)
+    }
+
     private func item(_ id: UInt32, parent: UInt32, folder: Bool = false) -> AFPFileInfo {
         AFPFileInfo(nodeID: id, parentDirectoryID: parent, isDirectory: folder, name: "item \(id)")
     }
