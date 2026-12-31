@@ -333,6 +333,26 @@ public enum AdminPairingAuthority {
         ))
     }
 
+    /// Proof that an offer comes from somebody who holds an invite: the pairing proof with
+    /// `SHA-256("aftertalk.admin-offer.v3" || SDP)` in place of the transcript hash.
+    static func offerProof(secretHash: Data, clientID: Data, daemonID: Data, sdp: String) -> Data {
+        let offerHash = Data(SHA256.hash(data: Data("aftertalk.admin-offer.v3".utf8) + Data(sdp.utf8)))
+        return pairingProof(secretHash: secretHash, clientID: clientID, daemonID: daemonID, transcriptHash: offerHash)
+    }
+
+    /// Whether `proof` is the ``offerProof(secretHash:clientID:daemonID:sdp:)`` of an invite that is open.
+    static func isOfferProof(
+        _ proof: Data, clientID: Data, daemonID: Data, sdp: String, in config: DaemonConfig, now: Date = Date()
+    ) -> Bool {
+        config.remoteManagement.enabled && config.remoteManagement.pendingInvites.contains { invite in
+            guard !invite.isExpired(at: now),
+                  let secretHash = Data(p2pHexString: invite.secretHashHex), secretHash.count == 32 else { return false }
+            return constantTimeEqual(
+                offerProof(secretHash: secretHash, clientID: clientID, daemonID: daemonID, sdp: sdp), proof
+            )
+        }
+    }
+
     public static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }

@@ -46,11 +46,11 @@ SERVER_NAME = "AfterTalk"
 VOLUME_NAME = "AfterTalk Shared"
 PRINTER_NAME = "AfterTalk LaserWriter"
 
-# Peer identities found by trial so that both friends advertise AppleTalk network 12511
-# (`NodeIdentity.defaultVirtualNetwork` hashes the public key) and one of them needs an alias.
+# Peer identities found by trial so that both friends advertise AppleTalk network 62256
+# (`NodeIdentity.defaultVirtualNetwork` hashes the peer ID) and one of them needs an alias.
 FRIENDS = {
-    "Bob": "e24e11787de370252be17ade26ac788a0adf4790bcd187e398a0fd283db73ad5",
-    "Carol": "7551dbef435dac8c7d553f7b483281b8ddef052446505d6f608e610acfe02826",
+    "Bob": "92ac965f4d3b53b2ae2ba54cbaeb9587ed1465c9d0c9387b796442f739abc44a",
+    "Carol": "d4116e5d04d6e12b97b26f7e5053db8f7099410948781ad431722f6a476fb8a5",
 }
 
 # The tests run as root, so their files stay out of /tmp, where any user could plant some first.

@@ -99,6 +99,10 @@ struct AdminSignal: Codable, Sendable {
     let sdp: String
     /// Answer: the hash of the offer that it belongs to.
     let offerHash: Data?
+    /// Offer of a client that has not paired yet:
+    /// ``AdminPairingAuthority/offerProof(secretHash:clientID:daemonID:sdp:)``. Without it the daemon
+    /// spends no session on a stranger, who could otherwise keep real clients out.
+    let inviteProof: Data?
     /// Unix time in seconds.
     let timestamp: Int64
 
@@ -107,14 +111,16 @@ struct AdminSignal: Codable, Sendable {
         case kind
         case sdp
         case offerHash = "offer_hash"
+        case inviteProof = "invite_proof"
         case timestamp
     }
 
-    init(kind: Kind, sdp: String, offerHash: Data? = nil, now: Date = Date()) {
+    init(kind: Kind, sdp: String, offerHash: Data? = nil, inviteProof: Data? = nil, now: Date = Date()) {
         version = Self.currentVersion
         self.kind = kind
         self.sdp = sdp
         self.offerHash = offerHash
+        self.inviteProof = inviteProof
         timestamp = Int64(now.timeIntervalSince1970)
     }
 
@@ -147,25 +153,18 @@ struct AdminSignal: Codable, Sendable {
 }
 
 /// Remembers offers until they are too old to be accepted, so that a repeated one does not take up a
-/// session.
+/// session. Only offers of paired clients and of those with an invite get here.
 struct AdminOfferLog {
-    /// Offers of clients without authorization that are remembered at once. When there are more, new
-    /// ones are refused rather than old ones forgotten.
-    private static let maximumUnauthorized = 1024
     /// An offer may be dated in the future by the tolerance and is accepted for as long after that.
     private static let lifetime: Duration = .seconds(2 * P2PClock.toleranceSeconds + 1)
 
-    private var entries: [Data: (expiry: ContinuousClock.Instant, isAuthorized: Bool)] = [:]
+    private var expiries: [Data: ContinuousClock.Instant] = [:]
 
-    /// Records an offer. Returns false if it was recorded before, or if there is no room for it.
-    /// Paired clients always have room: anybody else can make up as many offers as they like.
-    mutating func record(_ hash: Data, isAuthorized: Bool, now: ContinuousClock.Instant = .now) -> Bool {
-        entries = entries.filter { $0.value.expiry > now }
-        guard entries[hash] == nil,
-              isAuthorized || entries.values.count(where: { !$0.isAuthorized }) < Self.maximumUnauthorized else {
-            return false
-        }
-        entries[hash] = (now + Self.lifetime, isAuthorized)
+    /// Records an offer. Returns false if it was recorded before.
+    mutating func record(_ hash: Data, now: ContinuousClock.Instant = .now) -> Bool {
+        expiries = expiries.filter { $0.value > now }
+        guard expiries[hash] == nil else { return false }
+        expiries[hash] = now + Self.lifetime
         return true
     }
 }
@@ -189,15 +188,10 @@ public actor P2PAdminSignalingServer {
     private var offers = AdminOfferLog()
     private var activeTransports: [String: WebRTCDataChannelTransport] = [:]
     private var sessionTasks: [String: Task<Void, Never>] = [:]
-    /// Sessions whose offer came from a client that is not authorised, so it can only pair.
-    private var unauthorizedSessions: Set<String> = []
     private var isStopped = false
 
     /// Most concurrent WebRTC sessions. Each one gathers ICE candidates and holds sockets.
     private static let maximumSessions = 32
-    /// Most of those that clients without authorization may use. Anyone can sign an offer with
-    /// fresh keys, so these must not take the slots of paired admins.
-    private static let maximumUnauthorizedSessions = 4
 
     public init(
         dispatcher: RemoteAdminDispatcher,
@@ -221,6 +215,11 @@ public actor P2PAdminSignalingServer {
         await pool.start()
         let topic = P2PAdminSignalingConfig.topicTag(daemonPeerIDHex: daemonIdentity.peerID)
         await pool.subscribe(topicTag: topic, since: Int64(Date().timeIntervalSince1970) - 10)
+        // `stop()` may have run meanwhile.
+        guard !isStopped else {
+            await pool.stop()
+            return
+        }
         p2pAdminLogger.info("P2P admin signaling listening on \(relayURLs.joined(separator: ", ")) (topic \(topic.prefix(12)))")
 
         let identity = daemonIdentity
@@ -275,24 +274,23 @@ public actor P2PAdminSignalingServer {
     private func handleIncomingOffer(
         _ offer: AdminSignal, from sender: NodePublicKeys, hash: Data, topic: String
     ) async {
-        // The signature proves that the sender holds these keys, so its role can be looked up. An
-        // unknown client is only useful for pairing, which needs an open invite.
-        let isAuthorized = await dispatcher.roleForPeer(sender.peerID) != nil
-        if !isAuthorized {
-            guard await dispatcher.hasPendingInvite() else {
-                p2pAdminLogger.info("Ignored a WebRTC offer from an unknown client: no invite is open.")
+        // The signature proves that the sender holds these keys, so its role can be looked up. Anyone
+        // can make up keys, so an unknown client has to show that it has an invite.
+        if await dispatcher.roleForPeer(sender.peerID) == nil {
+            guard let proof = offer.inviteProof,
+                  await dispatcher.holdsInvite(
+                      proof, clientID: sender.id, daemonID: daemonIdentity.keys.publicKeys.id, sdp: offer.sdp
+                  ) else {
+                p2pAdminLogger.info("Ignored a WebRTC offer from an unknown client without an open invite.")
                 return
             }
         }
-        guard !isStopped,
-              activeTransports.count < Self.maximumSessions,
-              isAuthorized || unauthorizedSessions.count < Self.maximumUnauthorizedSessions else {
+        guard !isStopped, activeTransports.count < Self.maximumSessions else {
             p2pAdminLogger.warning("Ignored a WebRTC offer: too many admin connections are open.")
             return
         }
-        guard offers.record(hash, isAuthorized: isAuthorized) else { return }
+        guard offers.record(hash) else { return }
         let sessionID = hash.p2pHexString
-        if !isAuthorized { unauthorizedSessions.insert(sessionID) }
 
         let rtc = WebRTCDataChannelTransport(
             localPeerID: daemonIdentity.peerID,
@@ -342,7 +340,6 @@ public actor P2PAdminSignalingServer {
     private func finishSession(sessionID: String, rtc: WebRTCDataChannelTransport) async {
         activeTransports.removeValue(forKey: sessionID)
         sessionTasks.removeValue(forKey: sessionID)
-        unauthorizedSessions.remove(sessionID)
         await rtc.close()
     }
 }
@@ -424,9 +421,17 @@ public enum P2PAdminSignalingClient {
         do {
             let offerSDP = try await rtc.createOfferSDP(gatherTimeoutMs: 2500, includeAdminChannel: true)
 
+            var inviteProof: Data?
+            if case .pairingKey(let key, _) = credential {
+                inviteProof = AdminPairingAuthority.offerProof(
+                    secretHash: Data(SHA256.hash(data: key.oneTimeSecret)),
+                    clientID: clientIdentity.keys.publicKeys.id, daemonID: daemonID, sdp: offerSDP
+                )
+            }
+
             let hasDaemonKeys = NIOLockedValueBox(false)
             let answerSDP: String = try await withThrowingTaskGroup(of: String.self) { group in
-                group.addTask {
+                group.addTask { [inviteProof] in
                     var daemon: NodePublicKeys?
                     var offerHash: Data?
                     for await event in pool.events {
@@ -437,7 +442,8 @@ public enum P2PAdminSignalingClient {
                                   let keys = KeyCard.open(event.content, id: daemonID) else { continue }
                             daemon = keys
                             hasDaemonKeys.withLockedValue { $0 = true }
-                            let offer = try AdminSignal(kind: .offer, sdp: offerSDP).content(from: clientIdentity, to: keys)
+                            let offer = try AdminSignal(kind: .offer, sdp: offerSDP, inviteProof: inviteProof)
+                                .content(from: clientIdentity, to: keys)
                             offerHash = offer.hash
                             try await pool.publish(topicTag: topic, content: offer.content, ephemeral: true)
                             continue

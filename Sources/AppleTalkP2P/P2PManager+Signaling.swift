@@ -465,6 +465,8 @@ extension P2PManager {
             }
             existing.answered = true
             existing.answerTimestamp = signal.timestamp
+            // Needed only once. Without it, a later leak does not open this connection's traffic.
+            existing.offerKey = nil
             pendingWebRTCTransports[peerID] = existing
             do {
                 await existing.transport.secure(with: P2PKeyAgreement.secrets(
@@ -473,6 +475,8 @@ extension P2PManager {
                 try await existing.transport.applyAnswerSDP(remoteSDP)
             } catch {
                 p2pLogger.warning("Failed to apply WebRTC answer from \(peerID.prefix(12)): \(error.localizedDescription)")
+                // Shows the link as down, so that `recoverLinks` makes a new one.
+                await existing.transport.close()
             }
 
         case .bye:

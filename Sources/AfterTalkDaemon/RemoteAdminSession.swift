@@ -250,11 +250,12 @@ public actor RemoteAdminDispatcher {
         return currentRole(of: session.peerID) == session.role
     }
 
-    /// Whether an unknown client could currently pair.
-    func hasPendingInvite() async -> Bool {
+    /// Whether `proof` shows that an unknown client has an invite that is open, so that it could pair.
+    func holdsInvite(_ proof: Data, clientID: Data, daemonID: Data, sdp: String) async -> Bool {
         await syncRemoteManagementFromDisk()
-        guard configSnapshot.remoteManagement.enabled else { return false }
-        return configSnapshot.remoteManagement.pendingInvites.contains { !$0.isExpired(at: Date()) }
+        return AdminPairingAuthority.isOfferProof(
+            proof, clientID: clientID, daemonID: daemonID, sdp: sdp, in: configSnapshot
+        )
     }
 
     /// Ends every session whose key was revoked or given another role, and all of them once Remote

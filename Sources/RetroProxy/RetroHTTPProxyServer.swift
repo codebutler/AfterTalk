@@ -11,8 +11,8 @@
 
 public import Foundation
 import Logging
-import HybridCrypto
 #if !os(WASI)
+import HybridCrypto
 import NIOCore
 import NIOPosix
 import NIOSSL

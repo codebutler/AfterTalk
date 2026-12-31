@@ -9,7 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  NodePublicKeys, SecureChannel, SessionSecrets, base64ToBytes, bytesToHex, hexToBytes, hybridSign, hybridVerify,
+  NodePublicKeys, SecureChannel, SessionSecrets, base64ToBytes, bytesToBase64, bytesToHex, concatBytes, hexToBytes, hkdf, hybridSign, hybridVerify,
   nodeKeysFromSeed, openKeyCard, openSealedFrame, parseSignedMessage, sealFrame, sealKeyCard, sha256, signMessage, utf8,
   verifyMessage, xwing,
 } from './crypto/hybrid.mjs';
@@ -88,6 +88,17 @@ test('only the recipient opens a sealed message, and a key card only matches its
   assert.equal((await openKeyCard(card, alice.publicKeys.peerID)).peerID, alice.publicKeys.peerID);
   assert.equal(await openKeyCard(card, bob.publicKeys.peerID), null);
   assert.ok(base64ToBytes(card).length > 3200);
+  // Whoever knows Alice's ID can encrypt other keys under it.
+  const key = await crypto.subtle.importKey(
+    'raw', hkdf(sha256, alice.publicKeys.id, utf8('aftertalk.key-card.v2'), utf8('content'), 32), 'AES-GCM', false, ['encrypt'],
+  );
+  const forge = async (keys) => {
+    const iv = new Uint8Array(12);
+    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, keys.bundle));
+    return openKeyCard(bytesToBase64(concatBytes(iv, sealed)), alice.publicKeys.peerID);
+  };
+  assert.equal((await forge(alice.publicKeys)).peerID, alice.publicKeys.peerID);
+  assert.equal(await forge(bob.publicKeys), null);
   assert.throws(() => new NodePublicKeys(new Uint8Array(10)));
 });
 
@@ -117,10 +128,19 @@ test('a reliable channel keeps the order of calls and fails for good on a repeat
   assert.equal(errors.length, 1);
 });
 
+test('a reliable channel fails when a record is missing', async () => {
+  const { sender, receiver, records, received, errors } = channelPair(true);
+  for (const message of ['0', '1', '2']) await sender.send(utf8(message));
+  await receiver.handleRecord(records[0]);
+  await receiver.handleRecord(records[2]);
+  assert.deepEqual(received, ['0']);
+  assert.equal(errors.length, 1);
+});
+
 test('a datagram channel accepts records in any order, but none twice', async () => {
   const { sender, receiver, records, received, errors } = channelPair(false);
   for (let i = 0; i < 1100; i++) await sender.send(utf8(String(i)));
-  for (const i of [5, 3, 3, 5, 1026, 2, 3, 4, 4, 1030, 1026, 1027]) await receiver.handleRecord(records[i]);
+  for (const i of [5, 3, 3, 5, 1026, 1, 2, 3, 4, 4, 1030, 1026, 1027]) await receiver.handleRecord(records[i]);
   assert.deepEqual(received, ['5', '3', '1026', '4', '1030', '1027']);
   const damaged = records[1028].slice();
   damaged[20] ^= 1;

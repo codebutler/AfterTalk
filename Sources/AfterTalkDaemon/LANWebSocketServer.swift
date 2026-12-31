@@ -132,7 +132,9 @@ public actor LANWebSocketServer {
                         let (frameStream, frameCont) = AsyncStream.makeStream(of: Data.self)
                         let budget = AdminInboundBudget()
                         let wsHandler = LANWebSocketInboundHandler(continuation: frameCont, budget: budget)
-                        return ch.pipeline.addHandler(wsHandler).map {
+                        return ch.pipeline.addHandlers([UnauthenticatedByteLimit(budget: budget)], position: .first).flatMap {
+                            ch.pipeline.addHandler(wsHandler)
+                        }.map {
                             let transport = WebSocketAdminFrameTransport(
                                 channel: ch,
                                 incomingFrames: frameStream,
@@ -546,6 +548,26 @@ final class WebSocketAdminFrameTransport: AdminFrameTransport, @unchecked Sendab
         if let ownedGroup {
             try? await ownedGroup.shutdownGracefully()
         }
+    }
+}
+
+/// Closes a connection that sends too much before it has authenticated. It stands before the
+/// WebSocket decoder, which collects a whole frame of up to 16 MiB before it passes it on.
+private final class UnauthenticatedByteLimit: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+
+    private let budget: AdminInboundBudget
+
+    init(budget: AdminInboundBudget) {
+        self.budget = budget
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard budget.admitUnframed(unwrapInboundIn(data).readableBytes) else {
+            context.close(promise: nil)
+            return
+        }
+        context.fireChannelRead(data)
     }
 }
 

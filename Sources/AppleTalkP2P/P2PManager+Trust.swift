@@ -153,6 +153,10 @@ extension P2PManager {
 
     public func cancelOutgoingRequest(peerID: String) {
         trustStore.cancelOutgoingRequest(peerID: peerID)
+        #if os(WASI)
+        // The page may still hold it until it has the peer's keys.
+        emitAction(["action": "cancel_request", "peerID": peerID.lowercased()])
+        #endif
         notifCont.yield(.snapshotChanged)
     }
 

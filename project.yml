@@ -397,6 +397,7 @@ targets:
         HEADER_SEARCH_PATHS:
           - "$(inherited)"
           - "$(SRCROOT)/Sources/CPostQuantum/include"
+          - "$(OBJROOT)/../../SourcePackages/checkouts/swift-nio-ssl/Sources/CNIOBoringSSL/include"
     dependencies:
       # Its BoringSSL copy (CNIOBoringSSL) has the algorithms.
       - package: swift-nio-ssl

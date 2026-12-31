@@ -664,6 +664,11 @@ struct P2PLinkAndGuestTests {
         let answer = try await link.acceptOfferAndCreateAnswerSDP(#require(offer.sdp), gatherTimeoutMs: 1200)
         let otherOffer = try await other.createOfferSDP(gatherTimeoutMs: 1200)
         let (ciphertext, secret) = try XWing.encapsulate(to: #require(offer.keyExchange))
+        // An answer to some other offer must not count.
+        try await send(PairwiseSignal(
+            kind: .answer, sessionNonce: offer.sessionNonce, sdp: answer, keyExchange: ciphertext,
+            offerHash: Data(count: 32), now: answered
+        ))
         let answerHash = try await send(PairwiseSignal(
             kind: .answer, sessionNonce: offer.sessionNonce, sdp: answer, keyExchange: ciphertext, offerHash: offerHash,
             now: answered

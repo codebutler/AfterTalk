@@ -476,6 +476,8 @@ final class AdminInboundBudget: @unchecked Sendable {
     private let lock = NSLock()
     private var limit: Int
     private var queued = 0
+    /// Bytes that arrived before the peer authenticated; nil afterwards.
+    private var unauthenticatedBytes: Int? = 0
 
     init(limit: Int = handshakeLimit) {
         self.limit = limit
@@ -498,9 +500,22 @@ final class AdminInboundBudget: @unchecked Sendable {
         lock.withLock { queued = max(0, queued - byteCount) }
     }
 
+    /// Counts bytes as they arrive, before anything puts them together to frames. Returns `false`
+    /// when a peer that has not authenticated has sent more than the handshake can need.
+    func admitUnframed(_ byteCount: Int) -> Bool {
+        lock.withLock {
+            guard let received = unauthenticatedBytes else { return true }
+            unauthenticatedBytes = received + byteCount
+            return received + byteCount <= 2 * Self.handshakeLimit
+        }
+    }
+
     /// Raises the limit once the peer has authenticated.
     func sessionAuthenticated() {
-        lock.withLock { limit = Self.sessionLimit }
+        lock.withLock {
+            limit = Self.sessionLimit
+            unauthenticatedBytes = nil
+        }
     }
 }
 

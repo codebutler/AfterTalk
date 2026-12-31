@@ -244,7 +244,9 @@ export class BrowserAdminTransport {
 
         const sendOffer = async (keys) => {
           daemonKeys = keys;
-          const offer = await sealAdminSignal({ kind: 'admin_offer', sdp: offerSDP }, identity.keys, keys);
+          const offer = await sealAdminSignal(
+            { kind: 'admin_offer', sdp: offerSDP, oneTimeSecret: credential.oneTimeSecret }, identity.keys, keys,
+          );
           offerHash = offer.hash;
           offerFrame = buildSignedNostrEvent({
             secretKey32: randomBytes(32), kind: 20000, topicTag, content: offer.content,

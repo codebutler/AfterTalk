@@ -79,6 +79,17 @@ struct SealedMessageTests {
         #expect(KeyCard.open(card, id: alice.publicKeys.id) == alice.publicKeys)
         #expect(KeyCard.open(card, id: bob.publicKeys.id) == nil)
         #expect(KeyCard.open("?", id: alice.publicKeys.id) == nil)
+        // Whoever knows Alice's ID can encrypt other keys under it.
+        let key = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: alice.publicKeys.id), salt: Data("aftertalk.key-card.v2".utf8),
+            info: Data("content".utf8), outputByteCount: 32
+        )
+        func forge(_ keys: NodePublicKeys) throws -> NodePublicKeys? {
+            let box = try #require(AES.GCM.seal(keys.bundle, using: key).combined)
+            return KeyCard.open(box.base64EncodedString(), id: alice.publicKeys.id)
+        }
+        #expect(try forge(alice.publicKeys) == alice.publicKeys)
+        #expect(try forge(bob.publicKeys) == nil)
     }
 }
 

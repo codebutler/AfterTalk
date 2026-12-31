@@ -493,7 +493,7 @@ export class BrowserP2PBridge {
     // 2. Real Nostr Relay Pool (ZERO Wisp!)
     const nowSec = Math.floor(Date.now() / 1000);
     this.nostrPool.subscribe(inboxTag(this.identity.peerID), nowSec - 7 * 24 * 3600);
-    this.nostrPool.subscribe(DIRECTORY_TOPIC_HASH, nowSec - 180);
+    this.nostrPool.subscribe(DIRECTORY_TOPIC_HASH, nowSec - DIRECTORY_TTL_MS / 1000);
     for (const [pid] of this._pairwisePeers.entries()) {
       this.nostrPool.subscribe(pairwiseTopicHash(this.identity.peerID, pid), null);
     }
@@ -511,6 +511,7 @@ export class BrowserP2PBridge {
       this._pruneUnconnectedGuests();
       this._pruneHandledSignals();
       this._relaysChanged();
+      this._replaceUnansweredOffers();
     }, 5000);
     this._pruneTimer.unref?.();
 
@@ -642,9 +643,12 @@ export class BrowserP2PBridge {
     this.nostrPool.subscribe(topic, null);
   }
 
+  /** @returns {boolean} whether the keys had been asked for */
   _stopRequestingKeys(peerID) {
     const topic = keyCardTag(peerID);
-    if (this._keyRequests.delete(topic)) this.nostrPool.unsubscribe(topic);
+    if (!this._keyRequests.delete(topic)) return false;
+    this.nostrPool.unsubscribe(topic);
+    return true;
   }
 
   async _handleKeyCard(peerID, content) {
@@ -652,6 +656,10 @@ export class BrowserP2PBridge {
     const keys = await openKeyCard(content, peerID);
     if (!keys || !this._keyRequests.has(keyCardTag(peerID))) return;
     this._rememberKeys(keys);
+  }
+
+  /** Does what had to wait for a peer's keys. */
+  async _continueWithKeys(peerID) {
     const waiting = this._waitingActions.get(peerID);
     if (waiting) {
       await this.handleAction(waiting);
@@ -661,7 +669,10 @@ export class BrowserP2PBridge {
     if (info) await this.initiateWebRTCConnection(peerID, info.displayName, info.isPublicGuest);
   }
 
-  /** Keeps the keys of a peer, which must have been checked against its ID. */
+  /**
+   * Keeps the keys of a peer, which must have been checked against its ID. They can come from a key
+   * card, a Directory card or an inbox message.
+   */
   _rememberKeys(keys) {
     const isNew = !this._knownKeys.delete(keys.peerID);
     this._knownKeys.set(keys.peerID, keys);
@@ -669,8 +680,8 @@ export class BrowserP2PBridge {
       const oldest = Array.from(this._knownKeys.keys()).find((peerID) => !this._pairwisePeers.has(peerID));
       if (oldest) this._knownKeys.delete(oldest);
     }
-    this._stopRequestingKeys(keys.peerID);
     if (isNew) this._savePeerKeys();
+    if (this._stopRequestingKeys(keys.peerID)) this._continueWithKeys(keys.peerID).catch(() => {});
   }
 
   _loadPeerKeys() {
@@ -737,7 +748,7 @@ export class BrowserP2PBridge {
 
     switch (actionObj.action) {
       case 'send_trust_request': {
-        this._registerPairwisePeer(peerID, displayName, false);
+        // The peer may connect only after it has accepted, when `connect_trusted` registers it.
         if (!this._canSendNow(peerID, actionObj)) return;
         const sentCount = await this._sendInboxMessage('trust_request', peerID, {
           note: actionObj.note || '',
@@ -746,6 +757,12 @@ export class BrowserP2PBridge {
         });
         if (sentCount > 0) this._deliverInboxMessage({ kind: 'trust_request_sent', fromPeerID: peerID });
         else this._waitingActions.set(peerID, actionObj);
+        break;
+      }
+      case 'cancel_request': {
+        if (this._waitingActions.get(peerID)?.action !== 'send_trust_request') break;
+        this._waitingActions.delete(peerID);
+        if (!this._pairwisePeers.has(peerID)) this._stopRequestingKeys(peerID);
         break;
       }
       case 'connect_public_guest': {
@@ -880,11 +897,13 @@ export class BrowserP2PBridge {
       this._inboxMarks.set(msg.fromPeerID, { timestamp: msg.timestamp, digests: [digest] });
     }
     if (this._inboxMarks.size > MAX_INBOX_MARKS) {
-      // Marks older than the relays' retention protect nothing any more; then the oldest goes.
+      // Marks older than the relays' retention protect nothing any more; then the oldest goes, but
+      // that of a trusted peer last: strangers can send as many messages as they like.
+      const isTrusted = (peerID) => this._pairwisePeers.get(peerID)?.isPublicGuest === false;
       const expired = Math.floor(Date.now() / 1000) - INBOX_RETENTION_SECONDS;
       const byAge = Array.from(this._inboxMarks.entries())
         .filter(([peerID]) => peerID !== msg.fromPeerID)
-        .sort((a, b) => a[1].timestamp - b[1].timestamp);
+        .sort((a, b) => isTrusted(a[0]) - isTrusted(b[0]) || a[1].timestamp - b[1].timestamp);
       byAge.forEach(([peerID, { timestamp }], i) => {
         if (i === 0 || timestamp < expired) this._inboxMarks.delete(peerID);
       });
@@ -1045,7 +1064,7 @@ export class BrowserP2PBridge {
       // Verify session wasn't superseded while gathering ICE
       if (this._webrtcSessions.get(key) !== session) return;
       session.offer = offer;
-      await this._publishSignal(key, offer);
+      session.offerReachedRelay = await this._publishSignal(key, offer);
     } catch (err) {
       if (this._webrtcSessions.get(key) === session) {
         this._webrtcSessions.delete(key);
@@ -1070,6 +1089,7 @@ export class BrowserP2PBridge {
       /** The signed offer of this side, and the one-time key pair it announced. */
       offer: null,
       offerKey: null,
+      offerReachedRelay: false,
       /** One `SecureChannel` for each DataChannel, once both sides have agreed on the keys. */
       secure: null,
       pc: new this._RTCPeerConnection({ iceServers: this.iceServers }),
@@ -1241,14 +1261,35 @@ export class BrowserP2PBridge {
     this._secureSession(session, connectionSecrets(sharedSecret, session.offer.hash, answerHash));
     try {
       await session.pc.setRemoteDescription({ type: 'answer', sdp });
-    } catch {}
+    } catch {
+      this._linkLost(session);
+      return false;
+    }
     return true;
   }
 
-  /** Seals a signed signal and publishes it. */
+  /**
+   * Makes a new offer to trusted peers that did not answer the last one: at once when no relay got
+   * it, and otherwise when it is too old, with growing pauses. Relays do not store offers.
+   */
+  _replaceUnansweredOffers() {
+    if (this.nostrPool.connectedRelayCount() === 0) return;
+    for (const session of Array.from(this._webrtcSessions.values())) {
+      if (!session.isOfferer || session.answered || !session.offer || session.isPublicGuest) continue;
+      if (!session.offerReachedRelay) {
+        this._webrtcSessions.delete(session.peerID);
+        this._closeWebRTCSession(session);
+        this.initiateWebRTCConnection(session.peerID, session.displayName, false).catch(() => {});
+      } else if (Date.now() - session.createdAtMs > OFFER_LIFETIME_MS) {
+        this._linkLost(session);
+      }
+    }
+  }
+
+  /** Seals a signed signal and publishes it. Resolves with whether a relay got it. */
   async _publishSignal(peerID, signed) {
     const content = await sealPairwiseSignal(signed, this._knownKeys.get(peerID));
-    this.nostrPool.publish(pairwiseTopicHash(this.identity.peerID, peerID), content, true);
+    return this.nostrPool.publish(pairwiseTopicHash(this.identity.peerID, peerID), content, true).sentCount > 0;
   }
 
   /** Ends a session whose connection failed or was tampered with. Trusted links are offered again. */

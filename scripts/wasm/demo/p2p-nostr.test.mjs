@@ -606,11 +606,97 @@ test('a request to a peer known only by its code waits for its key card and for 
   assert.equal(received[0].fromPeerID, alice.peerID);
   assert.deepEqual(got, ['trust_request_sent']);
   assert.equal(bridge._keyRequests.size, 0);
+  // Bob has not accepted, so he must not be able to connect, not even as a guest.
+  assert.equal(bridge._pairwisePeers.size, 0);
+  await bridge.handleAction({ action: 'connect_trusted', peerID: bob.peerID });
   other.stop();
   bridge.stop();
 
   // The keys of a trusted peer survive a restart.
   assert.ok(makeBridge(alice, MockNostrWebSocket, { storage })._knownKeys.has(bob.peerID));
+});
+
+test('a cancelled request is not sent when the keys arrive', async () => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const [alice, bob] = [1, 2].map(seededIdentity);
+  const got = [];
+  const bridge = makeBridge(alice, MockNostrWebSocket, { onInboxMessage: (m) => got.push(m.kind) });
+  bridge.start();
+  await until(() => bridge.nostrPool.connectedRelayCount() > 0);
+  await bridge.handleAction({ action: 'send_trust_request', peerID: bob.peerID });
+  assert.equal(bridge._keyRequests.size, 1);
+  await bridge.handleAction({ action: 'cancel_request', peerID: bob.peerID });
+  assert.equal(bridge._keyRequests.size, 0);
+  bridge._rememberKeys(bob.keys.publicKeys);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(got, []);
+  bridge.stop();
+});
+
+test('a request made without a relay goes out once one connects', async () => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const [alice, bob] = [1, 2].map(seededIdentity);
+  const got = [];
+  const bridge = makeBridge(alice, MockNostrWebSocket, { onInboxMessage: (m) => got.push(m.kind) });
+  bridge._rememberKeys(bob.keys.publicKeys);
+  bridge.start();
+  await bridge.handleAction({ action: 'send_trust_request', peerID: bob.peerID });
+  assert.deepEqual(got, []);
+  await until(() => got.length > 0);
+  assert.deepEqual(got, ['trust_request_sent']);
+  bridge.stop();
+});
+
+test('a trusted link starts when the keys come with another message than the key card', async () => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const [alice, bob] = [1, 2].map(seededIdentity);
+  const bridge = makeBridge(alice, MockNostrWebSocket, { storage: null, RTCPeerConnectionImpl: createMockRTCClass() });
+  bridge.start();
+  await bridge.handleAction({ action: 'connect_trusted', peerID: bob.peerID });
+  assert.equal(bridge._webrtcSessions.size, 0);
+  bridge._handleDirectoryCardEvent(await createDirectoryCard({
+    identity: bob, displayName: 'B', zoneName: 'Z', note: '', accessMode: 'approval', services: [], powDifficulty: 4,
+  }));
+  await until(() => bridge._webrtcSessions.size > 0);
+  assert.ok(bridge._webrtcSessions.has(bob.peerID));
+  bridge.stop();
+});
+
+test('an offer that no relay got, or nobody answered, is replaced', async () => {
+  const peer = seededIdentity(1);
+  const { bridge, session } = makePairedBridge(seededIdentity(2), peer);
+  await until(() => bridge.nostrPool.connectedRelayCount() > 0);
+  const { publish } = bridge.nostrPool;
+  bridge.nostrPool.publish = () => ({ sentCount: 0 });
+  await bridge.initiateWebRTCConnection(peer.peerID, 'P', false);
+  const first = session();
+  assert.equal(first.offerReachedRelay, false);
+  bridge.nostrPool.publish = publish;
+  bridge._replaceUnansweredOffers();
+  await until(() => session()?.offer);
+  assert.notEqual(session(), first);
+  await until(() => session().offerReachedRelay);
+  assert.equal(session().offerReachedRelay, true);
+
+  const second = session();
+  bridge._replaceUnansweredOffers();
+  assert.equal(session(), second, 'a new offer gets its time');
+  second.createdAtMs -= 61_000;
+  bridge._replaceUnansweredOffers();
+  assert.equal(session(), undefined);
+  assert.equal(bridge._reconnects.get(peer.peerID).attempts, 1);
+  bridge.stop();
+});
+
+test('strangers cannot make the page forget what a trusted peer sent', () => {
+  const peer = seededIdentity(1);
+  const { bridge } = makePairedBridge(seededIdentity(2), peer);
+  const now = seconds();
+  assert.equal(bridge._markInboxMessageHandled({ fromPeerID: peer.peerID, timestamp: now - 100 }, 'a'), true);
+  for (let i = 0; i < 2100; i++) bridge._markInboxMessageHandled({ fromPeerID: `stranger ${i}`, timestamp: now }, 'b');
+  assert.ok(bridge._inboxMarks.size <= 2000);
+  assert.equal(bridge._markInboxMessageHandled({ fromPeerID: peer.peerID, timestamp: now - 100 }, 'a'), false);
+  bridge.stop();
 });
 
 test('altered and repeated records on the wire change nothing, or end the link', async () => {

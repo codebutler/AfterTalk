@@ -245,7 +245,7 @@ All `#t` topic tags are lowercase 64-char SHA-256 hex digests:
 | **Personal Trust Inbox** | `SHA256("aftertalk.inbox.v2:" + peerID.lowercased())` | `now - 604800` (7 days, for offline delivery) |
 | **Pairwise Signaling** | `SHA256("aftertalk.pair.v2:" + min(a, b) + ":" + max(a, b))` (lowercase hex `peerID`s) | omitted (live ephemeral signals) |
 | **Key Card** (§3.2.1) | `SHA256("aftertalk.keycard.v2:" + peerID.lowercased())` | omitted |
-| **Remote Admin** (§10.2) | `SHA256("aftertalk.admin.v2:" + daemonPeerID)` | omitted |
+| **Remote Admin** (§10.2) | `SHA256("aftertalk.admin.v2:" + daemonPeerID)` | a few seconds ago |
 
 ### 3.2 Signed & Sealed Messages (`SignedMessage`, `SealedMessage`)
 
@@ -983,7 +983,13 @@ frame 3 signature = sign(client, "aftertalk.admin-client.v2", transcript || pair
 SDP offers and answers are signed and sealed messages (§3.2, label `aftertalk.admin-signal.v2`) in kind `20000` events on the topic `SHA256("aftertalk.admin.v2:" + daemonPeerID)`. The client gets the daemon's keys from its key card (§3.2.1). An offer brings the client's keys. The payload:
 
 ```json
-{ "version": 3, "kind": "admin_offer", "sdp": "v=0…", "timestamp": 1735387200 }
+{ "version": 3, "kind": "admin_offer", "sdp": "v=0…", "invite_proof": "<Base64>", "timestamp": 1735387200 }
 ```
 
-An answer has `kind` = `admin_answer` and `offer_hash`, the Base64 of the offer's `SHA256(signed)`. Answers to another offer are ignored, and so is every message that is more than 300 seconds off or was handled before. The daemon answers unknown keys only while an invite is open, and the keys that signed the offer are the only ones that may complete the handshake.
+An answer has `kind` = `admin_answer` and `offer_hash`, the Base64 of the offer's `SHA256(signed)`. Answers to another offer are ignored, and so is every message that is more than 300 seconds off or was handled before. A client that has not paired yet adds `invite_proof`:
+
+```
+invite_proof = HMAC-SHA256(SHA256(oneTimeSecret), clientID || daemonID || SHA256("aftertalk.admin-offer.v3" || sdp))
+```
+
+The daemon ignores offers from unknown keys without the proof of an open invite. Strangers can therefore not use up its connections. The keys that signed the offer are the only ones that may complete the handshake.

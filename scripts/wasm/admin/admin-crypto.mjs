@@ -125,6 +125,11 @@ export function pairingProof(oneTimeSecret, clientID, daemonID, transcriptHash) 
   return hmac(sha256, sha256(oneTimeSecret), concatBytes(clientID, daemonID, transcriptHash));
 }
 
+/** Shows that an offer comes from somebody who holds an invite. The daemon ignores other strangers. */
+export function offerProof(oneTimeSecret, clientID, daemonID, sdp) {
+  return pairingProof(oneTimeSecret, clientID, daemonID, sha256(utf8(`aftertalk.admin-offer.v3${sdp}`)));
+}
+
 /** The client's side of the admin handshake, without the transport that carries its frames. */
 export class ClientHandshake {
   constructor({ identity, daemonPeerID, oneTimeSecret = null, clientLabel = '' }) {
@@ -218,18 +223,23 @@ export function adminTopicTag(daemonPeerID) {
 }
 
 /**
- * Signs and seals an offer (`admin_offer`, client to daemon) or an answer (`admin_answer`).
+ * Signs and seals an offer (`admin_offer`, client to daemon) or an answer (`admin_answer`). The first
+ * offer to a host needs the one-time secret of its admin key.
  *
  * @returns {Promise<{content: string, hash: Uint8Array}>} `hash` names the message; an answer
  *   carries that of its offer
  */
-export async function sealAdminSignal({ kind, sdp, offerHash = null, nowSeconds = Date.now() / 1000 }, keys, recipient) {
+export async function sealAdminSignal(
+  { kind, sdp, offerHash = null, oneTimeSecret = null, nowSeconds = Date.now() / 1000 }, keys, recipient,
+) {
+  const inviteProof = oneTimeSecret && offerProof(oneTimeSecret, keys.publicKeys.id, recipient.id, sdp);
   const { frame, signedBytes } = await signMessage({
     payload: utf8(JSON.stringify({
       version: SIGNAL_VERSION,
       kind,
       sdp,
       ...(offerHash ? { offer_hash: bytesToBase64(offerHash) } : {}),
+      ...(inviteProof ? { invite_proof: bytesToBase64(inviteProof) } : {}),
       timestamp: Math.trunc(nowSeconds),
     })),
     label: SIGNAL_LABEL,
@@ -267,6 +277,7 @@ export async function openAdminSignal(content, keys, sender = null, { nowSeconds
     kind: signal.kind,
     sdp: signal.sdp,
     offerHash: base64ToBytes(signal.offer_hash),
+    inviteProof: base64ToBytes(signal.invite_proof),
     hash: sha256(verified.signedBytes),
     sender: verified.senderKeys,
   };

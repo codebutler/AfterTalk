@@ -12,6 +12,7 @@ import {
   adminTopicTag,
   challengeMessage,
   handshakeTranscriptHash,
+  offerProof,
   loadOrCreateBrowserIdentity,
   makeAdminPairingKey,
   openAdminSignal,
@@ -154,6 +155,7 @@ test('the handshake hashes the same bytes as the native build', () => {
   const transcriptHash = handshakeTranscriptHash(filled(3, 1), filled(4, 2));
   assert.equal(bytesToHex(transcriptHash), '828ed49193e64e895d9a7f3c242fd420d3e105ea56602e061c693edd643fe6e6');
   assert.equal(bytesToHex(pairingProof(secret, filled(32, 3), filled(32, 4), transcriptHash)), '89fe002406ae54fe0c7a5944eeb6996524bfb729e6e71de8b98a3781674c233a');
+  assert.equal(bytesToHex(offerProof(secret, filled(32, 3), filled(32, 4), 'v=0')), '97f2147d5f4d8f5ba7074e0a487effc2ad10834fd6d3e7c65b394869934b3ce8');
   assert.equal(adminTopicTag('ab'.repeat(32)), 'c6fbfef32a221bd138dca757f7b8686ea5c27b66bacdfd8085dabbfd3a0e57fc');
 });
 
@@ -224,7 +226,15 @@ test('offers and answers open only for their recipient, from the right sender, i
   assert.equal(opened.sdp, 'offer');
   assert.equal(opened.sender.peerID, client.peerID);
   assert.deepEqual(opened.hash, offer.hash);
+  assert.equal(opened.inviteProof, null);
   assert.equal(await openAdminSignal(offer.content, strangerKeys), null);
+  const pairing = await sealAdminSignal(
+    { kind: 'admin_offer', sdp: 'offer', oneTimeSecret: secret }, clientKeys, daemonKeys.publicKeys,
+  );
+  assert.deepEqual(
+    (await openAdminSignal(pairing.content, daemonKeys)).inviteProof,
+    offerProof(secret, clientKeys.publicKeys.id, daemonKeys.publicKeys.id, 'offer'),
+  );
 
   const answer = { kind: 'admin_answer', sdp: 'answer', offerHash: offer.hash };
   const genuine = await sealAdminSignal(answer, daemonKeys, clientKeys.publicKeys);

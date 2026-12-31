@@ -69,6 +69,9 @@ struct AdminHandshakeVectorTests {
             secretHash: Data(SHA256.hash(data: filled(32, 5))), clientID: filled(32, 3), daemonID: filled(32, 4),
             transcriptHash: transcriptHash
         ).p2pHexString == "89fe002406ae54fe0c7a5944eeb6996524bfb729e6e71de8b98a3781674c233a")
+        #expect(AdminPairingAuthority.offerProof(
+            secretHash: Data(SHA256.hash(data: filled(32, 5))), clientID: filled(32, 3), daemonID: filled(32, 4), sdp: "v=0"
+        ).p2pHexString == "97f2147d5f4d8f5ba7074e0a487effc2ad10834fd6d3e7c65b394869934b3ce8")
         #expect(P2PAdminSignalingConfig.topicTag(daemonPeerIDHex: String(repeating: "ab", count: 32))
             == "c6fbfef32a221bd138dca757f7b8686ea5c27b66bacdfd8085dabbfd3a0e57fc")
     }
@@ -513,22 +516,38 @@ struct RemoteAdminHandshakeTests {
         #expect(AdminSignal.open(huge, recipient: daemon, now: now) == nil)
     }
 
-    @Test("An offer counts once, and strangers cannot push out what paired clients sent")
+    @Test("An unknown client has to show that it holds an open invite")
+    func offerProof() throws {
+        let daemon = try NodeIdentity(), client = Data(repeating: 3, count: 32)
+        let daemonID = daemon.keys.publicKeys.id
+        var config = DaemonConfig(hostName: "Pi")
+        let (key, invite, _) = try AdminPairingAuthority.generateInvite(daemonIdentity: daemon, hostName: "Pi")
+        func isAccepted(_ secret: Data, client signer: Data = client, sdp: String = "v=0", now: Date = Date()) -> Bool {
+            AdminPairingAuthority.isOfferProof(
+                AdminPairingAuthority.offerProof(
+                    secretHash: Data(SHA256.hash(data: secret)), clientID: signer, daemonID: daemonID, sdp: sdp
+                ), clientID: client, daemonID: daemonID, sdp: "v=0", in: config, now: now
+            )
+        }
+        #expect(!isAccepted(key.oneTimeSecret))
+        config.remoteManagement.pendingInvites = [invite]
+        #expect(isAccepted(key.oneTimeSecret))
+        #expect(!isAccepted(Data(count: 32)))
+        #expect(!isAccepted(key.oneTimeSecret, client: Data(count: 32)))
+        #expect(!isAccepted(key.oneTimeSecret, sdp: "v=1"))
+        #expect(!isAccepted(key.oneTimeSecret, now: invite.expiresAt + 1))
+        config.remoteManagement.enabled = false
+        #expect(!isAccepted(key.oneTimeSecret))
+    }
+
+    @Test("An offer counts once")
     func offerLog() {
         var log = AdminOfferLog()
         let start = ContinuousClock.now
-        func hash(_ number: Int) -> Data { Data("\(number)".utf8) }
-        func record(_ hash: Data, isAuthorized: Bool, after seconds: Int = 0) -> Bool {
-            log.record(hash, isAuthorized: isAuthorized, now: start + .seconds(seconds))
+        let results = [(1, 0), (1, 600), (2, 600), (1, 602)].map { offer, seconds in
+            log.record(Data([UInt8(offer)]), now: start + .seconds(seconds))
         }
-        let paired = hash(-1)
-        #expect(record(paired, isAuthorized: true))
-        #expect(!record(paired, isAuthorized: true))
-        let accepted = (0..<5000).count { record(hash($0), isAuthorized: false) }
-        #expect(accepted == 1024)
-        #expect(!record(paired, isAuthorized: true, after: 600))
-        #expect(record(hash(-2), isAuthorized: true, after: 600))
-        #expect(record(hash(9999), isAuthorized: false, after: 602))
+        #expect(results == [true, false, true, true])
     }
 }
 
@@ -772,6 +791,35 @@ struct RemoteAdminAssetTests {
         for path in ["/admin/missing.js", "/admin/", "/admin/%2e%2e/admin-private/secret.txt"] {
             #expect(try await get(path).1.statusCode == 404, "\(path)")
         }
+        await server.stop()
+    }
+
+    @Test("A client that has not signed in cannot make the daemon collect a large WebSocket frame")
+    func largeUnauthenticatedFrame() async throws {
+        let config = DaemonConfig(hostName: "Frames")
+        let identity = try NodeIdentity()
+        let server = LANWebSocketServer(
+            dispatcher: RemoteAdminDispatcher(
+                supervisor: DaemonSupervisor(config: config), daemonIdentity: identity, config: config
+            ),
+            daemonIdentity: identity,
+            config: RemoteLANFallbackConfig(enabled: true, bindHost: "127.0.0.1", port: 0, tlsMode: .behindReverseProxy)
+        )
+        let info = try await server.start()
+        let port = try #require(URL(string: info.httpBaseURL)?.port)
+        let client = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .connect(host: "127.0.0.1", port: port).get()
+        try await client.writeAndFlush(ByteBuffer(string: "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))
+        // RFC 6455 section 5.2: a final binary frame of 8 MiB with a mask of zeros, never completed.
+        var frame = ByteBuffer(bytes: [0x82, 0xFF])
+        frame.writeInteger(UInt64(8 << 20))
+        frame.writeInteger(UInt32(0))
+        frame.writeRepeatingByte(0, count: 200_000)
+        try? await client.writeAndFlush(frame)
+        // The time limit of the handshake would end the connection only after 15 seconds.
+        let start = ContinuousClock.now
+        try await client.closeFuture.get()
+        #expect(ContinuousClock.now - start < .seconds(10))
         await server.stop()
     }
 
