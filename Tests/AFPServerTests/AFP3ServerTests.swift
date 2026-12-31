@@ -20,6 +20,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 import AppleTalkCore
@@ -29,45 +30,6 @@ import Utilities
 struct AFP3ServerTests {
 
     // MARK: - Test Helpers
-
-    private actor StubSession: AFPServerSession {
-        nonisolated let sessionID: UInt8 = 1
-        nonisolated let clientDescription: String
-        nonisolated let sessionOrigin: AFPSessionOrigin
-        nonisolated let supportsAFP3: Bool
-        nonisolated let maxReplyQuantum: Int
-        private var queue: [AFPIncomingCommand] = []
-        private(set) var responses: [AFPServerResponse] = []
-
-        init(
-            clientDescription: String = "afp3-test",
-            origin: AFPSessionOrigin = .localLAN,
-            supportsAFP3: Bool = true,
-            maxReplyQuantum: Int = 131_072
-        ) {
-            self.clientDescription = clientDescription
-            self.sessionOrigin = origin
-            self.supportsAFP3 = supportsAFP3
-            self.maxReplyQuantum = maxReplyQuantum
-        }
-
-        func enqueue(_ payload: Data, writeData: Data? = nil) {
-            queue.append(AFPIncomingCommand(commandCode: payload[0], payload: payload, writeData: writeData))
-        }
-
-        func receiveCommand() async throws -> AFPIncomingCommand {
-            guard !queue.isEmpty else { throw CancellationError() }
-            return queue.removeFirst()
-        }
-
-        func sendResponse(_ response: AFPServerResponse) async throws {
-            responses.append(response)
-        }
-
-        func requestWriteData(bufferSize: Int) async throws -> Data { Data() }
-        func sendAttention(_ flags: UInt16) async throws {}
-        func close() async {}
-    }
 
     /// Lightweight sparse 64-bit in-memory volume for testing >2 GB / >4 GB offsets and capacities
     /// without allocating multi-gigabyte files on disk.
@@ -234,13 +196,6 @@ struct AFP3ServerTests {
         }
 
         func close() async throws {}
-    }
-
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-afp3-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
     }
 
     private func send(

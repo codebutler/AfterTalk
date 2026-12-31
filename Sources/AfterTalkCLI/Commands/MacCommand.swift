@@ -1050,12 +1050,15 @@ enum MacCommandHelpers {
         return cleaned
     }
 
+    /// True when `fileURL` is `directory` or something below it. Both must start from the same base path.
+    ///
+    /// This compares the paths as written. `standardizedFileURL` is no help: on macOS it shortens
+    /// `/private/var` to `/var` only for a path that exists, so a file that is still to be written
+    /// looked as if it were outside its folder.
     static func isInsideDirectory(_ fileURL: URL, directory: URL) -> Bool {
-        let dirPath = directory.standardizedFileURL.path
-        let filePath = fileURL.standardizedFileURL.path
-        if filePath == dirPath { return true }
-        let prefix = dirPath.hasSuffix("/") ? dirPath : (dirPath + "/")
-        return filePath.hasPrefix(prefix)
+        let base = directory.pathComponents
+        let path = fileURL.pathComponents
+        return path.starts(with: base) && !path.dropFirst(base.count).contains("..")
     }
 
     static func romanVersion(_ version: MacBinaryVersion) -> String {

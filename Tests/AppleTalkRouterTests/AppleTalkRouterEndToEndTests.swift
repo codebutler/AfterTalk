@@ -2,7 +2,7 @@
 // AppleTalkRouterTests
 //
 // End-to-end multi-port AppleTalkRouter tests using deterministic in-memory
-// switches (`RouterTestSwitch`), `LToUDPPacketBus`, and `AURPLoopbackWireLink`
+// switches (`VirtualEthernet`), `LToUDPPacketBus`, and `AURPLoopbackWireLink`
 // (zero root privileges required):
 // 1. Two EtherTalk segments bridged by real `AppleTalkRouter` with real `AFPServerCore`
 //    & `AFPClient` file read across zones (RTMP, ZIP GetNetInfo/GetZoneList, NBP BrRq->LkUp).
@@ -14,47 +14,11 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPServer
 @testable import AFPProtocol
 @testable import AppleTalkCore
 @testable import AppleTalkRouter
-
-/// In-memory Ethernet L2 switch routing frames between `QueuedFrameDevice` ports.
-internal final class RouterTestSwitch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ports: [(mac: [UInt8], deliver: @Sendable (Data) -> Void)] = []
-    private var taps: [@Sendable (Data) -> Void] = []
-
-    func tap(_ observe: @escaping @Sendable (Data) -> Void) {
-        lock.withLock { taps.append(observe) }
-    }
-
-    func add(mac: [UInt8], deliver: @escaping @Sendable (Data) -> Void) {
-        lock.withLock { ports.append((mac, deliver)) }
-    }
-
-    func attachDevice(mac: [UInt8]) -> QueuedFrameDevice {
-        let dev = QueuedFrameDevice { [weak self] frame in
-            self?.forward(frame, from: mac)
-        }
-        add(mac: mac) { dev.deliver($0) }
-        return dev
-    }
-
-    func forward(_ frame: Data, from source: [UInt8]) {
-        guard frame.count >= 14 else { return }
-        let destination = Array(frame.prefix(6))
-        let multicast = (destination[0] & 0x01) != 0
-        let (targets, observers) = lock.withLock {
-            (
-                ports.filter { $0.mac != source && (multicast || $0.mac == destination) },
-                taps
-            )
-        }
-        for observe in observers { observe(frame) }
-        for port in targets { port.deliver(frame) }
-    }
-}
 
 @Suite("AppleTalk Router End-to-End Tests", .timeLimit(.minutes(2)))
 struct AppleTalkRouterEndToEndTests {
@@ -63,8 +27,8 @@ struct AppleTalkRouterEndToEndTests {
 
     @Test("Two EtherTalk segments bridged by real AppleTalkRouter: ZIP, NBP BrRq->LkUp, and AFP file read")
     func twoSegmentRealRouterAFPFileRead() async throws {
-        let lanEng = RouterTestSwitch()
-        let lanMedia = RouterTestSwitch()
+        let lanEng = VirtualEthernet()
+        let lanMedia = VirtualEthernet()
 
         let cfgEng = RouterPortConfig(
             id: "ethEng",
@@ -87,8 +51,8 @@ struct AppleTalkRouterEndToEndTests {
 
         let macEng: [UInt8] = [0x02, 0xAA, 0x01, 0x00, 0x00, 0x01]
         let macMedia: [UInt8] = [0x02, 0xAA, 0x02, 0x00, 0x00, 0x01]
-        let devEng = lanEng.attachDevice(mac: macEng)
-        let devMedia = lanMedia.attachDevice(mac: macMedia)
+        let devEng = lanEng.attach(mac: macEng)
+        let devMedia = lanMedia.attach(mac: macMedia)
         defer {
             devEng.close()
             devMedia.close()
@@ -113,7 +77,7 @@ struct AppleTalkRouterEndToEndTests {
         try expectedContents.write(to: tempRoot.appendingPathComponent("Routed.txt"))
 
         let serverMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x02, 0x10]
-        let serverDev = lanMedia.attachDevice(mac: serverMac)
+        let serverDev = lanMedia.attach(mac: serverMac)
         defer { serverDev.close() }
         let serverService = LocalAppleTalkService(device: serverDev, mac: serverMac)
 
@@ -145,7 +109,7 @@ struct AppleTalkRouterEndToEndTests {
 
         // Client on Net 100 ("Engineering") discovers router, zones, and MediaMac via NBP BrRq
         let clientDiscMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x01, 0x20]
-        let clientDiscDev = lanEng.attachDevice(mac: clientDiscMac)
+        let clientDiscDev = lanEng.attach(mac: clientDiscMac)
         defer { clientDiscDev.close() }
         let discService = LocalAppleTalkService(device: clientDiscDev, mac: clientDiscMac)
 
@@ -194,7 +158,7 @@ struct AppleTalkRouterEndToEndTests {
 
         // Real AFPClient connects across the router and reads Routed.txt
         let afpClientMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x01, 0x21]
-        let afpClientDev = lanEng.attachDevice(mac: afpClientMac)
+        let afpClientDev = lanEng.attach(mac: afpClientMac)
         defer { afpClientDev.close() }
 
         let transport = AppleTalkTransport(
@@ -231,9 +195,9 @@ struct AppleTalkRouterEndToEndTests {
 
     @Test("Two-router chain: non-seed port discovery, RTMP + ZIP propagation, and NBP BrRq -> FwdReq -> LkUp")
     func twoRouterChainAndNBPFwdReq() async throws {
-        let lanAlpha = RouterTestSwitch()
-        let lanBackbone = RouterTestSwitch()
-        let lanGamma = RouterTestSwitch()
+        let lanAlpha = VirtualEthernet()
+        let lanBackbone = VirtualEthernet()
+        let lanGamma = VirtualEthernet()
 
         // Router 1 seeds Alpha (100-105) and Backbone (150-155)
         let r1AlphaCfg = RouterPortConfig(
@@ -246,8 +210,8 @@ struct AppleTalkRouterEndToEndTests {
         )
         let r1AlphaMac: [UInt8] = [0x02, 0xB1, 0x01, 0, 0, 1]
         let r1BackMac: [UInt8] = [0x02, 0xB1, 0x02, 0, 0, 1]
-        let r1AlphaDev = lanAlpha.attachDevice(mac: r1AlphaMac)
-        let r1BackDev = lanBackbone.attachDevice(mac: r1BackMac)
+        let r1AlphaDev = lanAlpha.attach(mac: r1AlphaMac)
+        let r1BackDev = lanBackbone.attach(mac: r1BackMac)
         defer { r1AlphaDev.close(); r1BackDev.close() }
 
         let router1 = AppleTalkRouter(
@@ -272,8 +236,8 @@ struct AppleTalkRouterEndToEndTests {
         )
         let r2BackMac: [UInt8] = [0x02, 0xB2, 0x01, 0, 0, 2]
         let r2GammaMac: [UInt8] = [0x02, 0xB2, 0x02, 0, 0, 1]
-        let r2BackDev = lanBackbone.attachDevice(mac: r2BackMac)
-        let r2GammaDev = lanGamma.attachDevice(mac: r2GammaMac)
+        let r2BackDev = lanBackbone.attach(mac: r2BackMac)
+        let r2GammaDev = lanGamma.attach(mac: r2GammaMac)
         defer { r2BackDev.close(); r2GammaDev.close() }
 
         let router2 = AppleTalkRouter(
@@ -324,7 +288,7 @@ struct AppleTalkRouterEndToEndTests {
 
         // Start a station on Gamma (Net 200) that responds to NBP LkUp with LkUp-Reply
         let gammaServerMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x03, 0x10]
-        let gammaServerDev = lanGamma.attachDevice(mac: gammaServerMac)
+        let gammaServerDev = lanGamma.attach(mac: gammaServerMac)
         defer { gammaServerDev.close() }
         let gammaServerIO = LocalAppleTalkService(device: gammaServerDev, mac: gammaServerMac)
         let (gammaAddr, gammaDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
@@ -357,7 +321,7 @@ struct AppleTalkRouterEndToEndTests {
 
         // Client on Alpha (Net 100) discovers all 3 zones and finds GammaBox across 2 routers!
         let alphaClientMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x01, 0x30]
-        let alphaClientDev = lanAlpha.attachDevice(mac: alphaClientMac)
+        let alphaClientDev = lanAlpha.attach(mac: alphaClientMac)
         defer { alphaClientDev.close() }
         let alphaClientIO = LocalAppleTalkService(device: alphaClientDev, mac: alphaClientMac)
 
@@ -390,9 +354,9 @@ struct AppleTalkRouterEndToEndTests {
 
     @Test("Hop count increments on forward, delivers hop 15 on directly connected net, and drops hop 15 to next IR (Ch. 4 p. 4-17, Ch. 5 Fig. 5-7)")
     func hopCountIncrementAndDropAt15() async throws {
-        let lanA = RouterTestSwitch()
-        let lanB = RouterTestSwitch()
-        let lanC = RouterTestSwitch()
+        let lanA = VirtualEthernet()
+        let lanB = VirtualEthernet()
+        let lanC = VirtualEthernet()
 
         let cfgA = RouterPortConfig(
             id: "a", kind: .etherTalk, interface: "a", seedMode: .seed,
@@ -414,10 +378,10 @@ struct AppleTalkRouterEndToEndTests {
         let macB1: [UInt8] = [0x02, 0xCC, 0x02, 0, 0, 1]
         let macB2: [UInt8] = [0x02, 0xCC, 0x02, 0, 0, 2]
         let macC: [UInt8] = [0x02, 0xCC, 0x03, 0, 0, 1]
-        let devA = lanA.attachDevice(mac: macA)
-        let devB1 = lanB.attachDevice(mac: macB1)
-        let devB2 = lanB.attachDevice(mac: macB2)
-        let devC = lanC.attachDevice(mac: macC)
+        let devA = lanA.attach(mac: macA)
+        let devB1 = lanB.attach(mac: macB1)
+        let devB2 = lanB.attach(mac: macB2)
+        let devC = lanC.attach(mac: macC)
         defer { devA.close(); devB1.close(); devB2.close(); devC.close() }
 
         let router1 = AppleTalkRouter(
@@ -495,7 +459,7 @@ struct AppleTalkRouterEndToEndTests {
 
     @Test("Bridge EtherTalk and LToUDP segments with ZIP discovery and cross-link DDP echo")
     func etherTalkToLToUDPBridging() async throws {
-        let lanEth = RouterTestSwitch()
+        let lanEth = VirtualEthernet()
         let ltoBus = LToUDPPacketBus()
 
         let cfgEth = RouterPortConfig(
@@ -508,7 +472,7 @@ struct AppleTalkRouterEndToEndTests {
         )
 
         let ethMac: [UInt8] = [0x02, 0xDD, 0x01, 0, 0, 1]
-        let ethDev = lanEth.attachDevice(mac: ethMac)
+        let ethDev = lanEth.attach(mac: ethMac)
         defer { ethDev.close() }
 
         let router = AppleTalkRouter(
@@ -523,7 +487,7 @@ struct AppleTalkRouterEndToEndTests {
 
         // Attach an EtherTalk echo station on Net 100 ("EtherZone")
         let ethPeerMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x01, 0x55]
-        let ethPeerDev = lanEth.attachDevice(mac: ethPeerMac)
+        let ethPeerDev = lanEth.attach(mac: ethPeerMac)
         defer { ethPeerDev.close() }
         let ethPeerIO = LocalAppleTalkService(device: ethPeerDev, mac: ethPeerMac)
         let (ethPeerAddr, ethDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
@@ -605,8 +569,8 @@ struct AppleTalkRouterEndToEndTests {
 
     @Test("Bridge two AppleTalkRouters across an RFC 1504 AURP tunnel")
     func aurpTunnelBridging() async throws {
-        let lanWest = RouterTestSwitch()
-        let lanEast = RouterTestSwitch()
+        let lanWest = VirtualEthernet()
+        let lanEast = VirtualEthernet()
         let (linkWest, linkEast) = AURPLoopbackWireLink.makePair(
             diA: .ipv4(10, 1, 0, 1),
             diB: .ipv4(10, 2, 0, 1)
@@ -626,8 +590,8 @@ struct AppleTalkRouterEndToEndTests {
 
         let westMac: [UInt8] = [0x02, 0xEE, 0x01, 0, 0, 1]
         let eastMac: [UInt8] = [0x02, 0xEE, 0x02, 0, 0, 1]
-        let westDev = lanWest.attachDevice(mac: westMac)
-        let eastDev = lanEast.attachDevice(mac: eastMac)
+        let westDev = lanWest.attach(mac: westMac)
+        let eastDev = lanEast.attach(mac: eastMac)
         defer { westDev.close(); eastDev.close() }
 
         let routerEast = AppleTalkRouter(
@@ -667,7 +631,7 @@ struct AppleTalkRouterEndToEndTests {
         // Verify East router answers West station's AEP echo routed across the AURP tunnel!
         // First make East know West's route too by attaching a listener on East that echoes AEP
         let eastHostMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x0E, 0x10]
-        let eastHostDev = lanEast.attachDevice(mac: eastHostMac)
+        let eastHostDev = lanEast.attach(mac: eastHostMac)
         defer { eastHostDev.close() }
 
         let receivedLock = NSLock()
@@ -681,7 +645,7 @@ struct AppleTalkRouterEndToEndTests {
         }
 
         let westClientMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x0A, 0x10]
-        let westClientDev = lanWest.attachDevice(mac: westClientMac)
+        let westClientDev = lanWest.attach(mac: westClientMac)
         defer { westClientDev.close() }
         let westClientIO = LocalAppleTalkService(device: westClientDev, mac: westClientMac)
         let (_, westDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
@@ -714,13 +678,13 @@ struct AppleTalkRouterEndToEndTests {
     @Test("Soft-seed port seeds when alone and adopts existing router when one is present")
     func softSeedFallbackAndAdoption() async throws {
         // Case A: Soft-seed alone -> asserts configured seed range & zone after probe timeout
-        let lanAlone = RouterTestSwitch()
+        let lanAlone = VirtualEthernet()
         let aloneCfg = RouterPortConfig(
             id: "soft-alone", kind: .etherTalk, interface: "soft-alone", seedMode: .softSeed,
             networkRange: AppleTalkNetworkRange(start: 400, end: 405), zones: ["FallbackZone"], preferredNode: 1
         )
         let aloneMac: [UInt8] = [0x02, 0xF1, 0x01, 0, 0, 1]
-        let aloneDev = lanAlone.attachDevice(mac: aloneMac)
+        let aloneDev = lanAlone.attach(mac: aloneMac)
         defer { aloneDev.close() }
 
         let routerAlone = AppleTalkRouter(
@@ -749,7 +713,7 @@ struct AppleTalkRouterEndToEndTests {
             networkRange: AppleTalkNetworkRange(start: 900, end: 905), zones: ["ConflictZone"], preferredNode: 2
         )
         let joinMac: [UInt8] = [0x02, 0xF2, 0x01, 0, 0, 2]
-        let joinDev = lanAlone.attachDevice(mac: joinMac)
+        let joinDev = lanAlone.attach(mac: joinMac)
         defer { joinDev.close() }
 
         let routerJoin = AppleTalkRouter(
@@ -787,7 +751,7 @@ struct AppleTalkRouterEndToEndTests {
 
     @Test("EtherTalk and TashTalk Phase 1 LocalTalk ports bridge RTMP, ZIP, and cross-zone DDP/AEP traffic")
     func etherTalkToTashTalkBridging() async throws {
-        let lanEth = RouterTestSwitch()
+        let lanEth = VirtualEthernet()
         let ttBus = VirtualTashTalkBus()
 
         let cfgEth = RouterPortConfig(
@@ -810,7 +774,7 @@ struct AppleTalkRouterEndToEndTests {
         )
 
         let ethMac: [UInt8] = [0x02, 0xCC, 0x01, 0, 0, 1]
-        let ethDev = lanEth.attachDevice(mac: ethMac)
+        let ethDev = lanEth.attach(mac: ethMac)
         defer { ethDev.close() }
         let routerTTStream = ttBus.attachPort(name: "router-tashtalk")
 
@@ -858,7 +822,7 @@ struct AppleTalkRouterEndToEndTests {
 
         // EtherTalk workstation on Net 100 discovers router and sends AEP Ping to Classic Mac on Net 300!
         let ethClientMac: [UInt8] = [0x02, 0xCC, 0x01, 0, 0, 0x42]
-        let ethClientDev = lanEth.attachDevice(mac: ethClientMac)
+        let ethClientDev = lanEth.attach(mac: ethClientMac)
         defer { ethClientDev.close() }
         let ethClientService = LocalAppleTalkService(device: ethClientDev, mac: ethClientMac)
         try await ethClientService.open(interface: "ethEng", promiscuous: true)
@@ -913,7 +877,7 @@ struct AppleTalkRouterEndToEndTests {
 
     @Test("Share AfterTalk zone across soft-seed EtherTalk, LToUDP, and TashTalk with bidirectional NBP discovery")
     func sharedAfterTalkZoneAcrossEtherTalkLToUDPAndTashTalk() async throws {
-        let lanEth = RouterTestSwitch()
+        let lanEth = VirtualEthernet()
         let ltoBus = LToUDPPacketBus()
         let ttBus = VirtualTashTalkBus()
 
@@ -946,7 +910,7 @@ struct AppleTalkRouterEndToEndTests {
         )
 
         let ethMac: [UInt8] = [0x02, 0xAF, 0x01, 0, 0, 1]
-        let ethDev = lanEth.attachDevice(mac: ethMac)
+        let ethDev = lanEth.attach(mac: ethMac)
         defer { ethDev.close() }
         let routerTTStream = ttBus.attachPort(name: "router-tt-shared")
 
@@ -989,7 +953,7 @@ struct AppleTalkRouterEndToEndTests {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let ethServerMac: [UInt8] = [0x02, 0xAF, 0x01, 0, 0, 0x10]
-        let ethServerDev = lanEth.attachDevice(mac: ethServerMac)
+        let ethServerDev = lanEth.attach(mac: ethServerMac)
         defer { ethServerDev.close() }
         let ethServerService = LocalAppleTalkService(device: ethServerDev, mac: ethServerMac)
         let (ethServerAddr, ethServerDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
@@ -1098,7 +1062,7 @@ struct AppleTalkRouterEndToEndTests {
 
         // 4. EtherTalk client on Net 100 queries zone "AfterTalk" and finds both EtherMac and ClassicSE!
         let ethClientMac: [UInt8] = [0x02, 0xAF, 0x01, 0, 0, 0x20]
-        let ethClientDev = lanEth.attachDevice(mac: ethClientMac)
+        let ethClientDev = lanEth.attach(mac: ethClientMac)
         defer { ethClientDev.close() }
         let ethClientService = LocalAppleTalkService(device: ethClientDev, mac: ethClientMac)
         let (ethClientAddr, ethClientDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
@@ -1241,9 +1205,9 @@ struct AppleTalkRouterEndToEndTests {
         //   - AURP East A (`aurp-a`): bridged to remote Router A (net 400-405, zone "AURPZoneA")
         //   - AURP East B (`aurp-b`): bridged to remote Router B (net 500-505, zone "AURPZoneB")
 
-        let lanLocal = RouterTestSwitch()
-        let lanAurpA = RouterTestSwitch()
-        let lanAurpB = RouterTestSwitch()
+        let lanLocal = VirtualEthernet()
+        let lanAurpA = VirtualEthernet()
+        let lanAurpB = VirtualEthernet()
 
         let (linkHubToAurpA, linkAurpAToHub) = AURPLoopbackWireLink.makePair(
             diA: .ipv4(10, 0, 0, 1),
@@ -1261,7 +1225,7 @@ struct AppleTalkRouterEndToEndTests {
         )
         let aurpATunnelCfg = RouterPortConfig(id: "aurp-a-to-hub", kind: .aurp, interface: "10.0.0.1:387", seedMode: .nonSeed)
         let aurpAMac: [UInt8] = [0x02, 0xAA, 0x01, 0, 0, 1]
-        let aurpADev = lanAurpA.attachDevice(mac: aurpAMac)
+        let aurpADev = lanAurpA.attach(mac: aurpAMac)
         defer { aurpADev.close() }
         let routerAurpA = AppleTalkRouter(
             config: AppleTalkRouterConfig(ports: [aurpAEthCfg, aurpATunnelCfg]),
@@ -1280,7 +1244,7 @@ struct AppleTalkRouterEndToEndTests {
         )
         let aurpBTunnelCfg = RouterPortConfig(id: "aurp-b-to-hub", kind: .aurp, interface: "10.0.0.1:387", seedMode: .nonSeed)
         let aurpBMac: [UInt8] = [0x02, 0xBB, 0x01, 0, 0, 1]
-        let aurpBDev = lanAurpB.attachDevice(mac: aurpBMac)
+        let aurpBDev = lanAurpB.attach(mac: aurpBMac)
         defer { aurpBDev.close() }
         let routerAurpB = AppleTalkRouter(
             config: AppleTalkRouterConfig(ports: [aurpBEthCfg, aurpBTunnelCfg]),
@@ -1298,7 +1262,7 @@ struct AppleTalkRouterEndToEndTests {
         let hubAurpACfg = RouterPortConfig(id: "aurp-a", kind: .aurp, interface: "10.1.0.1:387", seedMode: .nonSeed)
         let hubAurpBCfg = RouterPortConfig(id: "aurp-b", kind: .aurp, interface: "10.2.0.1:387", seedMode: .nonSeed)
         let hubMac: [UInt8] = [0x02, 0xCC, 0x01, 0, 0, 1]
-        let hubDev = lanLocal.attachDevice(mac: hubMac)
+        let hubDev = lanLocal.attach(mac: hubMac)
         defer { hubDev.close() }
 
         let routerHub = AppleTalkRouter(
@@ -1435,7 +1399,7 @@ struct AppleTalkRouterEndToEndTests {
 
         // 2e. Local EtherTalk LAN -> Peer A (allowLocalLANBridge == true) AND Local EtherTalk LAN -> AURP A MUST SUCCEED
         let localClientMac: [UInt8] = [0x02, 0xCC, 0x00, 0, 0, 0x42]
-        let localClientDev = lanLocal.attachDevice(mac: localClientMac)
+        let localClientDev = lanLocal.attach(mac: localClientMac)
         defer { localClientDev.close() }
         let localClientIO = LocalAppleTalkService(device: localClientDev, mac: localClientMac)
         let (_, _) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
@@ -1459,7 +1423,7 @@ struct AppleTalkRouterEndToEndTests {
 
         // 2f. AURP B -> Local EtherTalk LAN MUST SUCCEED
         let aurpBClientMac: [UInt8] = [0x02, 0xBB, 0x00, 0, 0, 0x20]
-        let aurpBClientDev = lanAurpB.attachDevice(mac: aurpBClientMac)
+        let aurpBClientDev = lanAurpB.attach(mac: aurpBClientMac)
         defer { aurpBClientDev.close() }
         let aurpBClientIO = LocalAppleTalkService(device: aurpBClientDev, mac: aurpBClientMac)
         let (_, _) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
@@ -1539,13 +1503,13 @@ struct AppleTalkRouterEndToEndTests {
 
     @Test("RFC 1504 exportRoutesAndZones increments hop count by +1 and drops routes reaching >= 15 for AURP while restricting P2P to directly connected segments")
     func exportRoutesIncrementsHopCountAndDropsHopLimit() async throws {
-        let lan = RouterTestSwitch()
+        let lan = VirtualEthernet()
         let localEthCfg = RouterPortConfig(
             id: "local-eth", kind: .etherTalk, interface: "local-eth", seedMode: .seed,
             networkRange: AppleTalkNetworkRange(start: 100, end: 105), zones: ["LocalLAN"], preferredNode: 1
         )
         let hubMac: [UInt8] = [0x02, 0xDD, 0x01, 0, 0, 1]
-        let hubDev = lan.attachDevice(mac: hubMac)
+        let hubDev = lan.attach(mac: hubMac)
         defer { hubDev.close() }
 
         let router = AppleTalkRouter(
@@ -1653,7 +1617,7 @@ struct AppleTalkRouterEndToEndTests {
         //   - P2P Trusted Peer `p2p-peer`: net 200-200, zone "PeerZone", allowLocalLANBridge = true
         //   - Auxiliary AURP port `aurp-peer`: verifies RFC 1504 multi-hop export & aging ND updates stay intact
 
-        let lanEn0 = RouterTestSwitch()
+        let lanEn0 = VirtualEthernet()
         let en0Cfg = RouterPortConfig(
             id: "en0",
             kind: .etherTalk,
@@ -1667,9 +1631,9 @@ struct AppleTalkRouterEndToEndTests {
         let airMac: [UInt8] = [0x02, 0xAA, 0x10, 0, 0, 0x42]
         let localMacAddr: [UInt8] = [0x02, 0xAA, 0x10, 0, 0, 0x07]
 
-        let hubDev = lanEn0.attachDevice(mac: hubMac)
-        let airDev = lanEn0.attachDevice(mac: airMac)
-        let localMacDev = lanEn0.attachDevice(mac: localMacAddr)
+        let hubDev = lanEn0.attach(mac: hubMac)
+        let airDev = lanEn0.attach(mac: airMac)
+        let localMacDev = lanEn0.attach(mac: localMacAddr)
         defer {
             hubDev.close()
             airDev.close()

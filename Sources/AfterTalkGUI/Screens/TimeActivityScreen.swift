@@ -78,7 +78,7 @@ struct TimeActivityScreen: Screen {
                     headerControl = .starting { [self] in timeServer.stop() }
                 } else {
                     headerTitle = "Network Time Server is off."
-                    headerSubtitle = "Start the time server here or in Settings → Time."
+                    headerSubtitle = "Start the time server here or in Settings > Time."
                     let validTimeLord = !timeServer.enableTimeLord || !timeInterfaces.isEmpty
                     let effectiveSNTP = PlatformBridge.supportsSNTP && timeServer.enableSNTP
                     let validSNTP = !effectiveSNTP || timeServer.parsedSNTPPort != nil

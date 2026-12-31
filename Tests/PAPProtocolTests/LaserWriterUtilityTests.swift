@@ -12,43 +12,13 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleTalkCore
 @testable import ClassicMacArchives
 @testable import PAPProtocol
 @testable import Utilities
 
 // MARK: - In-Process Virtual Ethernet Hub
-
-private final class UtilityTestHub: @unchecked Sendable {
-    private let lock = NSLock()
-    private var nextID = 0
-    private var devices: [(id: Int, device: QueuedFrameDevice)] = []
-
-    func attach() -> QueuedFrameDevice {
-        let myID = lock.withLock {
-            nextID += 1
-            return nextID
-        }
-        let device = QueuedFrameDevice { [weak self] frame in
-            guard let self else { return }
-            let targets: [QueuedFrameDevice] = self.lock.withLock {
-                self.devices.compactMap { $0.id == myID ? nil : $0.device }
-            }
-            for target in targets {
-                target.deliver(frame)
-            }
-        }
-        lock.withLock { devices.append((myID, device)) }
-        return device
-    }
-
-    func closeAll() {
-        let all = lock.withLock { devices.map(\.device) }
-        for dev in all {
-            dev.close()
-        }
-    }
-}
 
 /// Helper to build a minimal valid Classic Mac resource fork containing `'POST'` resources.
 private func makeTestResourceFork(postChunks: [(id: Int16, typeByte: UInt8, payload: Data)]) -> Data {
@@ -368,7 +338,7 @@ struct LaserWriterUtilityLoopbackTests {
 
     @Test("Full LaserWriter Utility session over AppleTalk PAP: info, fonts, startup-page, rename, font download, exec")
     func fullUtilityLoopbackOverPAP() async throws {
-        let hub = UtilityTestHub()
+        let hub = VirtualEthernet()
         defer { hub.closeAll() }
 
         let fastTiming = PAPTiming(

@@ -186,4 +186,24 @@ struct MountPlatformSupportTests {
             ["xdg-open", "https://github.com/codebutler/AfterTalk"]
         )
     }
+
+    @Test("Keychain and LocalTalk over UDP are only offered where they exist")
+    func platformSpecificPasswordAndUDPLabels() {
+        let mac = MountPlatformLabels(platform: .macOS)
+        let linux = MountPlatformLabels(platform: .linux)
+        let web = MountPlatformLabels(platform: .web)
+
+        #expect(mac.savePasswordLabel == "Add to Keychain")
+        #expect(linux.savePasswordLabel == "Remember password")
+        #expect(web.savePasswordLabel == nil)
+        for saved in [false, true] {
+            #expect(mac.storedPasswordHint(hasSavedPassword: saved).contains("Keychain"))
+            #expect(!linux.storedPasswordHint(hasSavedPassword: saved).contains("Keychain"))
+            #expect(web.storedPasswordHint(hasSavedPassword: saved) == "Not saved in the browser")
+        }
+
+        #expect(mac.supportsLToUDP)
+        #expect(linux.supportsLToUDP)
+        #expect(!web.supportsLToUDP)
+    }
 }

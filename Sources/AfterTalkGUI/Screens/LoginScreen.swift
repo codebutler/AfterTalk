@@ -3,6 +3,7 @@
 //
 // Classic Mac OS 9 AFP login dialog (Guest / Registered User + Keychain)
 
+import AfterTalkClient
 import SwiftImGui
 import CImGui
 import AFPProtocol
@@ -99,9 +100,11 @@ struct LoginScreen: Screen {
                     }
                 }
 
-                Spacing()
-                SetCursorPosX(indentX)
-                Checkbox("Add to Keychain", value: state.$savePassword)
+                if let savePasswordLabel = state.mountLabels.savePasswordLabel {
+                    Spacing()
+                    SetCursorPosX(indentX)
+                    Checkbox(savePasswordLabel, value: state.$savePassword)
+                }
             }
 
             if !state.loginStatusNote.isEmpty {

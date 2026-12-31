@@ -9,47 +9,13 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPServer
 @testable import AFPProtocol
 import AFPSession
 @testable import AppleTalkCore
 import AfterTalkEmbedKit
 import Shared
-
-/// A switch whose ports are closures, so a raw node and an embed station
-/// can share a segment.
-final class ClosureSwitch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ports: [(mac: [UInt8], deliver: @Sendable (Data) -> Void)] = []
-    private var taps: [@Sendable (Data) -> Void] = []
-
-    /// Sees every frame, whatever its destination.
-    func tap(_ observe: @escaping @Sendable (Data) -> Void) {
-        lock.withLock { taps.append(observe) }
-    }
-
-    func add(mac: [UInt8], deliver: @escaping @Sendable (Data) -> Void) {
-        lock.withLock { ports.append((mac, deliver)) }
-    }
-
-    func forward(_ frame: Data, from source: [UInt8]) {
-        guard frame.count >= 14 else { return }
-        let destination = Array(frame.prefix(6))
-        let multicast = destination[0] & 0x01 != 0
-        let (targets, observers) = lock.withLock { (ports.filter { $0.mac != source && (multicast || $0.mac == destination) }, taps) }
-        for observe in observers { observe(frame) }
-        for port in targets { port.deliver(frame) }
-    }
-
-    func node(_ last: UInt8) -> AppleTalkNode {
-        let mac: [UInt8] = [0x02, 0, 0, 0, 1, last]
-        let device = QueuedFrameDevice { [weak self] frame in self?.forward(frame, from: mac) }
-        add(mac: mac) { device.deliver($0) }
-        var limits = AppleTalkNode.Limits()
-        limits.aarpProbeIntervalSeconds = 0.005
-        return AppleTalkNode(device: device, mac: mac, limits: limits)
-    }
-}
 
 /// An AFP server on its node's socket 250.
 struct NodeServer {
@@ -220,7 +186,7 @@ struct ConcurrentSessionTests {
 
     @Test("Server + lookups + four sessions (two to one server, one to itself) at once")
     func concurrentRoles() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let big = self.big
         let alpha = try await step("start Alpha") { try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": big]) }
         let beta = try await step("start Beta") { try await NodeServer.start(lan.node(2), name: "Beta", files: ["B": Data("beta".utf8)]) }
@@ -289,7 +255,7 @@ struct ConcurrentSessionTests {
 
     @Test("A server stopping closes its sessions (CloseSess); others are unaffected")
     func serverCloseIsSessionLoss() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
         let beta = try await NodeServer.start(lan.node(2), name: "Beta", files: ["B": Data("b".utf8)])
         let cNode = lan.node(3)
@@ -308,7 +274,7 @@ struct ConcurrentSessionTests {
 
     @Test("Silence past the maintenance timeout loses the session; forged tickles from a third station don't extend it")
     func silenceTimesOut() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         // Per Inside AppleTalk Ch. 11 p. 11-9 & .XPP (0xaa0..0xae2), inbound Tickles produce NO
         // ATP TResp; each peer's periodic outbound Tickle keeps the OTHER peer's maintenance timer
         // alive. Give the server matching 150ms tickle cadence for this 1s maintenance timeout test.
@@ -345,7 +311,7 @@ struct ConcurrentSessionTests {
 
     @Test("A forged CloseSess from a third station leaves the session open")
     func forgedCloseSessIsIgnored() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
         let cNode = lan.node(3), dNode = lan.node(4)
         defer { [alpha.node, cNode, dNode].forEach { $0.close() } }
@@ -388,14 +354,14 @@ struct ConcurrentSessionTests {
 
     @Test("Forged frames claiming the client's address don't move the session's traffic")
     func forgedSourceFramesDoNotRedirectASession() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": big])
         let cNode = lan.node(3)
         defer { [alpha.node, cNode].forEach { $0.close() } }
         let client = try await NodeClient.open(on: cNode, to: alpha.address)
         let c = try #require(cNode.address)
         let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
-        let alphaMac: [UInt8] = [0x02, 0, 0, 0, 1, 1]
+        let alphaMac: [UInt8] = [0x02, 0, 0, 0, 0, 1]
         let toD = LossProbe()  // reused as a thread-safe counter of ATP frames at D
         let dsReply = LossProbe()  // the reply to D's own GetStatus
         lan.add(mac: macD) { frame in
@@ -436,16 +402,16 @@ struct ConcurrentSessionTests {
 
     @Test("Session traffic is bound to the workstation's hardware address: forged commands, replays and OpenSess from another MAC get nothing")
     func sessionsAreBoundToTheirHardwareAddress() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let big = self.big
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": big])
         let cNode = lan.node(3)
         defer { [alpha.node, cNode].forEach { $0.close() } }
         let client = try await NodeClient.open(on: cNode, to: alpha.address)
         let c = try #require(cNode.address)
-        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        let macC: [UInt8] = [0x02, 0, 0, 0, 0, 3]
         let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
-        let alphaMac: [UInt8] = [0x02, 0, 0, 0, 1, 1]
+        let alphaMac: [UInt8] = [0x02, 0, 0, 0, 0, 1]
         // C's last ASP command as it went on the wire (its ATP part).
         let sniffed = FrameLog()
         lan.tap { frame in
@@ -499,7 +465,7 @@ struct ConcurrentSessionTests {
 
     /// A station that answers AARP Requests for `address` with `mac`, as a
     /// forger would (or a Mac would for its own address).
-    static func answerAARP(on lan: ClosureSwitch, for address: AppleTalkAddress, as mac: [UInt8], while active: FrameLog? = nil) {
+    static func answerAARP(on lan: VirtualEthernet, for address: AppleTalkAddress, as mac: [UInt8], while active: FrameLog? = nil) {
         lan.tap { frame in
             if let active, active.last == nil { return }
             let bytes = [UInt8](frame)
@@ -519,14 +485,14 @@ struct ConcurrentSessionTests {
     }
 
     static func openSessFrame(from mac: [UInt8], claiming address: AppleTalkAddress, to server: AppleTalkAddress, tid: UInt16) -> Data {
-        forgedFrame(src: mac, dst: [0x02, 0, 0, 0, 1, 1], from: (address.network, address.node, 0x80),
+        forgedFrame(src: mac, dst: [0x02, 0, 0, 0, 0, 1], from: (address.network, address.node, 0x80),
                     to: (server.network, server.node, server.socket), type: 3,
                     payload: [0x60, 0x01, UInt8(tid >> 8), UInt8(tid & 0xFF), 4, 0x80, 0x01, 0x00])
     }
 
     @Test("Binding verification fails closed: no answer or conflicting answers are refused")
     func bindingVerificationFailsClosed() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
         let cNode = lan.node(3)
         defer { [alpha.node, cNode].forEach { $0.close() } }
@@ -577,13 +543,13 @@ struct ConcurrentSessionTests {
 
     @Test("Resolutions never create trust; a forger answering one too gets nothing and its OpenSess is refused")
     func trustNeedsAFullUncontestedWindow() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: [:])
         let cNode = lan.node(3)
         defer { [alpha.node, cNode].forEach { $0.close() } }
         _ = try await cNode.start()
         let c = try #require(cNode.address)
-        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        let macC: [UInt8] = [0x02, 0, 0, 0, 0, 3]
         let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
         let service = alpha.node.service
         // A resolution (sending) never creates trust, even uncontested.
@@ -604,7 +570,7 @@ struct ConcurrentSessionTests {
         _ = await service.linkTarget(for: e)
         try await Task.sleep(for: .milliseconds(450))
         #expect(await !service.isTrustedBinding(e, expected: macD))
-        #expect(await !service.isTrustedBinding(e, expected: [0x02, 0, 0, 0, 1, 5]))
+        #expect(await !service.isTrustedBinding(e, expected: [0x02, 0, 0, 0, 0, 5]))
         // So D's OpenSess for E's address is verified afresh, and refused.
         let atD = FrameLog()
         lan.add(mac: macD) { frame in
@@ -623,13 +589,13 @@ struct ConcurrentSessionTests {
 
     @Test("A live trusted MAC is never replaced: refused while the owner answers or is silent, a gleaned packet changes nothing; accepted after age-out")
     func suspectKeepsTrustedMac() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: [:])
         let cNode = lan.node(3)
         defer { [alpha.node, cNode].forEach { $0.close() } }
         _ = try await cNode.start()
         let c = try #require(cNode.address)
-        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        let macC: [UInt8] = [0x02, 0, 0, 0, 0, 3]
         let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
         let service = alpha.node.service
         #expect(await service.verifyBinding(c, expected: macC))
@@ -660,7 +626,7 @@ struct ConcurrentSessionTests {
         #expect(await service.trustedHardwareAddress(for: c) == macC)
         // A data packet from D's MAC claiming C's address (gleaned at most)
         // never displaces it either.
-        lan.forward(forgedFrame(src: macD, dst: [0x02, 0, 0, 0, 1, 1], from: (c.network, c.node, 0x80),
+        lan.forward(forgedFrame(src: macD, dst: [0x02, 0, 0, 0, 0, 1], from: (c.network, c.node, 0x80),
                                 to: (alpha.address.network, alpha.address.node, 4), type: 4, payload: [1, 9]), from: macD)
         try await Task.sleep(for: .milliseconds(50))
         #expect(await service.trustedHardwareAddress(for: c) == macC)
@@ -675,13 +641,13 @@ struct ConcurrentSessionTests {
 
     @Test("A flood of mapping-table entries never evicts a live trusted binding; the untrusted table stays capped")
     func trustedBindingsSurviveTablePressure() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
         let cNode = lan.node(3)
         defer { [alpha.node, cNode].forEach { $0.close() } }
         let client = try await NodeClient.open(on: cNode, to: alpha.address)
         let c = try #require(cNode.address)
-        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        let macC: [UInt8] = [0x02, 0, 0, 0, 0, 3]
         let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
         let service = alpha.node.service
         #expect(await service.trustedHardwareAddress(for: c) == macC)
@@ -755,7 +721,7 @@ struct ConcurrentSessionTests {
 
     @Test("A session's binding is pinned while it lives and unpinned when it ends")
     func sessionPinsItsBinding() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
         let cNode = lan.node(3)
         defer { [alpha.node, cNode].forEach { $0.close() } }
@@ -777,13 +743,13 @@ struct ConcurrentSessionTests {
 
     @Test("A clean session close does not free the binding early")
     func cleanCloseKeepsBinding() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
         let cNode = lan.node(3)
         defer { [alpha.node, cNode].forEach { $0.close() } }
         let client = try await NodeClient.open(on: cNode, to: alpha.address)
         let c = try #require(cNode.address)
-        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        let macC: [UInt8] = [0x02, 0, 0, 0, 0, 3]
         let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
         #expect(await alpha.node.service.trustedHardwareAddress(for: c) == macC)
         await client.close()  // FPLogout + CloseSess from the bound MAC
@@ -802,12 +768,12 @@ struct ConcurrentSessionTests {
 
     @Test("A flood of forged OpenSess from many MACs cannot keep a genuine client out; one MAC holds one slot")
     func verificationQueueIsFair() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
         let cNode = lan.node(3)
         defer { [alpha.node, cNode].forEach { $0.close() } }
         let a = alpha.address
-        let alphaMac: [UInt8] = [0x02, 0, 0, 0, 1, 1]
+        let alphaMac: [UInt8] = [0x02, 0, 0, 0, 0, 1]
         let aarpRequests = LossProbe()
         lan.tap { frame in
             let bytes = [UInt8](frame)
@@ -852,11 +818,11 @@ struct ConcurrentSessionTests {
 
     @Test("The client takes the OpenSess reply only from the hardware address it sent the request to")
     func clientIgnoresForgedOpenSessReply() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("alpha".utf8)])
         let cNode = lan.node(3)
         defer { [alpha.node, cNode].forEach { $0.close() } }
-        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        let macC: [UInt8] = [0x02, 0, 0, 0, 0, 3]
         let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
         let a = alpha.address
         // D sees C's OpenSess and answers first, posing as Alpha.
@@ -922,7 +888,7 @@ struct ConcurrentSessionTests {
 
     @Test("A forged CloseSess sent to the server for a client's session is ignored")
     func forgedCloseSessToServerIsIgnored() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
         let cNode = lan.node(3), dNode = lan.node(4)
         defer { [alpha.node, cNode, dNode].forEach { $0.close() } }
@@ -948,7 +914,7 @@ final class StationDriver: @unchecked Sendable {
     private let lock = NSLock()
     private var events: [EmbedRecord] = []
 
-    init(lan: ClosureSwitch, last: UInt8, options: EmbedStation.Options = .init()) {
+    init(lan: VirtualEthernet, last: UInt8, options: EmbedStation.Options = .init()) {
         let mac: [UInt8] = [0x02, 0, 0, 0, 2, last]
         let box = StationBox()
         station = EmbedStation(mac: mac, host: EmbedHost(
@@ -991,7 +957,7 @@ enum EmbedTestError: Error { case noResponse }
 @Suite("Embed station session handles", .timeLimit(.minutes(1)))
 struct EmbedSessionHandleTests {
     @Test func handlesLossAndStaleHandles() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("alpha".utf8)])
         let beta = try await NodeServer.start(lan.node(2), name: "Beta", files: ["B": Data("beta".utf8)])
         defer { alpha.node.close(); beta.node.close() }
@@ -1053,7 +1019,7 @@ struct EmbedSessionHandleTests {
     }
 
     @Test func serverAndClientOnOneStation() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("alpha".utf8)])
         defer { alpha.node.close() }
         let c = StationDriver(lan: lan, last: 3)

@@ -5,6 +5,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 import AFPSession
 import Shared
 @testable import AFPServer
@@ -564,7 +565,7 @@ struct ATPCompletionTests {
 
     @Test("A failed login ends the attempt: disconnect sends CloseSess and the server holds no session")
     func failedLoginThenDisconnect() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
         let cNode = lan.node(3)
         defer { [alpha.node, cNode].forEach { $0.close() } }

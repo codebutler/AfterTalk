@@ -58,7 +58,7 @@ struct P2PActivityScreen: Screen {
                     headerControl = .starting { [self] in p2p.stop() }
                 } else {
                     headerTitle = "Peer Sharing is off."
-                    headerSubtitle = "Start Peer Sharing here or in Settings → Peers."
+                    headerSubtitle = "Start Peer Sharing here or in Settings > Peers."
                     headerControl = .stopped(canStart: true) { [self] in
                         p2p.start()
                     }

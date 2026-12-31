@@ -82,7 +82,7 @@ struct NetBootActivityScreen: Screen {
                     headerControl = .starting { [self] in netBoot.stop() }
                 } else {
                     headerTitle = "NetBoot Server is off."
-                    headerSubtitle = "Start the NetBoot server here or in Settings → NetBoot."
+                    headerSubtitle = "Start the NetBoot server here or in Settings > NetBoot."
                     headerControl = .stopped(canStart: netBoot.canStart) { [self] in
                         let interfaces = appState.printSharingInterfaces
                         let iface = netBoot.apple2Interface.isEmpty ? appState.selectedInterfaceName : netBoot.apple2Interface

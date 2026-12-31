@@ -2,6 +2,7 @@
 // Targeted regression tests for AppleTalkRouter and AURPRouterPort audit fixes.
 
 import Testing
+import TestSupport
 import Foundation
 import AppleTalkCore
 @testable import AppleTalkRouter
@@ -11,8 +12,8 @@ struct RouterProtocolAuditTests {
 
     @Test("AppleTalkRouter.deliverLocally replies with addressed port's source address for AEP and ATP ZIP")
     func deliverLocallyUsesEffectivePortAddress() async throws {
-        let lanA = RouterTestSwitch()
-        let lanB = RouterTestSwitch()
+        let lanA = VirtualEthernet()
+        let lanB = VirtualEthernet()
 
         let cfgA = RouterPortConfig(
             id: "a", kind: .etherTalk, interface: "a", seedMode: .seed,
@@ -24,8 +25,8 @@ struct RouterProtocolAuditTests {
         )
         let macA: [UInt8] = [0x02, 0xAA, 0x01, 0, 0, 1]
         let macB: [UInt8] = [0x02, 0xAA, 0x02, 0, 0, 2]
-        let devA = lanA.attachDevice(mac: macA)
-        let devB = lanB.attachDevice(mac: macB)
+        let devA = lanA.attach(mac: macA)
+        let devB = lanB.attach(mac: macB)
         defer { devA.close(); devB.close() }
 
         let router = AppleTalkRouter(

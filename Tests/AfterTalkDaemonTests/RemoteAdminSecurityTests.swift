@@ -18,6 +18,7 @@ import NIOCore
 import NIOPosix
 import Shared
 import Testing
+import TestSupport
 @testable import AfterTalkDaemon
 
 @Suite("Remote admin: hostile and sensitive values")
@@ -51,13 +52,6 @@ struct RemoteAdminValueTests {
         #expect(item.rawPayload.count == packet.rawPayload.count)
         #expect(item.summary.contains("alice"))
     }
-}
-
-private func makeTempDir() throws -> URL {
-    let dir = FileManager.default.temporaryDirectory
-        .appendingPathComponent("aftertalk-admin-sec-\(UUID().uuidString)", isDirectory: true)
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    return dir.resolvingSymlinksInPath()
 }
 
 /// Two connected in-memory transports. `sent` records what the first one sent.

@@ -13,6 +13,7 @@
 #if !os(WASI)
 
 import Testing
+import TestSupport
 import Foundation
 import Utilities
 @testable import AFPServer
@@ -21,13 +22,6 @@ import Utilities
 
 @Suite("Issue #219: Live Shared Folders & P2P Guest Bypass Tests", .timeLimit(.minutes(1)))
 struct LiveSharedFoldersAndP2PAuthTests {
-
-    private func makeTempDir(_ label: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-live219-\(label)-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     /// Minimal in-memory `AFPServerSession` for deterministic session-origin unit testing.
     private final class OriginScriptedSession: AFPServerSession, @unchecked Sendable {
