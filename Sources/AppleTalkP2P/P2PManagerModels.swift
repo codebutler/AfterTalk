@@ -52,7 +52,7 @@ public struct P2PNodeConfig: Equatable, Sendable {
         self.note = note
         self.visibility = visibility
         self.privacyPolicy = privacyPolicy
-        self.relays = relays.isEmpty ? TrysteroTopics.defaultRelays : relays
+        self.relays = TrysteroTopics.effectiveRelays(relays)
         self.turnServer = turnServer
         self.advertisedServices = advertisedServices
         self.powDifficulty = powDifficulty
