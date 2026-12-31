@@ -16,6 +16,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleNetworkAssistant
 import AppleTalkCore
 import Utilities
