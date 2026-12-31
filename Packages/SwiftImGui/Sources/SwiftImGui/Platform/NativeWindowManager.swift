@@ -177,7 +177,6 @@ public struct ActivePopupState {
     public let isCombo: Bool
     public var minWidth: Float
     public var maxHeight: Float
-    public var openedThisFrame: Bool = true
 }
 
 /// Queued overlay rendered after all top-level windows finish their frames (avoids nested ImGui context switches).
@@ -265,7 +264,6 @@ public final class NativeWindowManager {
         var appliedInitialPos: Bool = false
         var appliedOnceSize: Bool = false
         var needsSettlePass: Bool = true
-        var closeRequestedByUser: Bool = false
 
         init(handle: NativeWindowHandle) {
             self.handle = handle

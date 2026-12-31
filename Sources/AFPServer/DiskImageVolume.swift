@@ -42,7 +42,7 @@ import Utilities
 /// ``AFPServerCore/updateVolume`` can rename an advertised disk image volume without
 /// tearing down open sessions while keeping `isReadOnly == true` immutable.
 private final class DiskImageNameBox: @unchecked Sendable {
-    private let lock = ServerLock()
+    private let lock = PlatformLock()
     private var _name: String
 
     init(name: String) {

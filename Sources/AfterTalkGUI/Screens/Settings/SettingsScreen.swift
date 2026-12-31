@@ -68,9 +68,6 @@ struct SettingsScreen: Screen {
     private let navRowHeight: Float = 24
     private let headerHeight: Float = ServiceHeaderBar.height
 
-    /// Default detail-body width before scrollbar adjustment (actual panes receive exact `width`).
-    let defaultPaneWidth: Float = 672
-
     private enum NavRow {
         case sectionHeader(String)
         case pane(SettingsPane)

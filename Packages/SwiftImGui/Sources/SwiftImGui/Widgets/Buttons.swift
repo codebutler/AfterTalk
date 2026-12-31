@@ -372,8 +372,6 @@ public struct PlatinumBevelButton: UIComponent {
 
     /// Standard height (in logical points) for compact Control-Strip-style labeled bevel buttons.
     public static let compactHeight: Float = 28
-    /// Outer bevel frame thickness (in logical points) for small CDEF 2 bevel buttons (`variant = 0`).
-    public static let compactBevelInset: Float = 2
     /// Exact symmetric horizontal inset (in logical points) from each outer edge to content
     /// (`4pt` clear interior margin inside the `2pt` bevel on both left and right sides).
     public static let compactSidePadding: Float = 6

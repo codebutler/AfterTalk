@@ -441,7 +441,7 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
 /// ``AFPServerCore/updateVolume`` calls can rename or toggle read-only / legacy capacity
 /// caps without restarting the server or dropping the upstream TCP/DSI session.
 private final class RemoteAFPProxyMetadataBox: @unchecked Sendable {
-    private let lock = ServerLock()
+    private let lock = PlatformLock()
     private var _name: String
     private var _isReadOnly: Bool
     private var _legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
