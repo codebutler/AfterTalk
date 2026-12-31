@@ -156,6 +156,7 @@ public actor LPRServer {
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
     private var serverChannel: (any Channel)?
     private var activeChannels: [ObjectIdentifier: any Channel] = [:]
+    fileprivate let deliveries = PrintJobDeliveries()
 
     /// Create an LPR server actor with the given configuration and optional job delivery callback.
     public init(
@@ -242,6 +243,8 @@ public actor LPRServer {
     }
 
     /// Stop listening, close all active client connections, and gracefully shut down NIO.
+    ///
+    /// Returns once jobs that had arrived completely are delivered.
     public func stop() async {
         lifecycleGeneration &+= 1
         isStarting = false
@@ -262,6 +265,7 @@ public actor LPRServer {
             eventLoopGroup = nil
             try? await group.shutdownGracefully()
         }
+        await deliveries.finishAll()
         boundPort = 0
         lprServerLogger.info("LPRServer stopped")
     }
@@ -544,7 +548,7 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
             case .emitJob(let rawJob):
                 let srv = self.server
                 let peer = self.peerAddress
-                pendingDeliveries.append(Task {
+                pendingDeliveries.append(srv.deliveries.start {
                     await srv.deliverJob(rawJob, peerAddress: peer)
                 })
 

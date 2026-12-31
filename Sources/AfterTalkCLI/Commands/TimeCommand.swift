@@ -102,6 +102,7 @@ struct TimeCommand: AsyncParsableCommand {
             }
 
             var activeTimeLord: TimeLordServer?
+            let shutdown = ShutdownSignal()
             var activeTimeLordIO: (any AppleTalkDatagramIO)?
             var activeSNTP: SNTPServer?
 
@@ -181,7 +182,7 @@ struct TimeCommand: AsyncParsableCommand {
                 fflush(nil)
 
                 await CLIServerTelemetry.withHeartbeat {
-                    await waitForShutdownSignal()
+                    await shutdown.wait()
                 }
                 print("\nShutting down Network Time Server...")
                 fflush(nil)
@@ -338,45 +339,5 @@ struct TimeCommand: AsyncParsableCommand {
                 throw error
             }
         }
-    }
-}
-
-private func waitForShutdownSignal() async {
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-        let sigIntSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-        let sigTermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-        signal(SIGINT, SIG_IGN)
-        signal(SIGTERM, SIG_IGN)
-
-        let state = TimeShutdownResumeOnce(continuation: continuation, sources: [sigIntSource, sigTermSource])
-        sigIntSource.setEventHandler { state.resume() }
-        sigTermSource.setEventHandler { state.resume() }
-        sigIntSource.resume()
-        sigTermSource.resume()
-    }
-}
-
-private final class TimeShutdownResumeOnce: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Void, Never>?
-    private var sources: [any DispatchSourceSignal]
-
-    init(continuation: CheckedContinuation<Void, Never>, sources: [any DispatchSourceSignal]) {
-        self.continuation = continuation
-        self.sources = sources
-    }
-
-    func resume() {
-        let cont: CheckedContinuation<Void, Never>?
-        let srcs: [any DispatchSourceSignal]
-        lock.lock()
-        cont = continuation
-        continuation = nil
-        srcs = sources
-        sources = []
-        lock.unlock()
-
-        for src in srcs { src.cancel() }
-        cont?.resume()
     }
 }

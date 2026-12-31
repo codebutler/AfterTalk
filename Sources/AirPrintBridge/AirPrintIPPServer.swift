@@ -273,6 +273,8 @@ public actor AirPrintIPPServer {
     public var activePrinters: [AirPrintBridgedPrinterConfig] { orderedPrinters }
 
     private var isStarting = false
+    /// Set by ``finishAcceptedJobs()``: documents are refused from then on.
+    private var isFinishing = false
     private var lifecycleGeneration: UInt64 = 0
 
     /// Start listening for HTTP/1.1 IPP 2.0 requests and return the bound TCP port.
@@ -322,6 +324,7 @@ public actor AirPrintIPPServer {
             let actualPort = UInt16(channel.localAddress?.port ?? Int(configuration.port))
             self.eventLoopGroup = group
             self.serverChannel = channel
+            self.isFinishing = false
             self._boundPort = actualPort
             logger.info("AirPrint IPP 2.0 server listening on \(configuration.bindHost):\(actualPort) (\(orderedPrinters.count) printer(s))")
             return actualPort
@@ -340,6 +343,22 @@ public actor AirPrintIPPServer {
         } catch {
             try? await group.shutdownGracefully()
             throw AirPrintServerError.bindFailed(error.localizedDescription)
+        }
+    }
+
+    /// Number of jobs accepted from clients that are being printed or wait for their printer.
+    public var unprintedJobCount: Int {
+        activeJobByPrinter.count + pendingQueueByPrinter.values.reduce(0) { $0 + $1.count }
+    }
+
+    /// Refuses new documents and returns once the accepted ones are printed or have failed.
+    ///
+    /// Clients got `successful-ok` for these jobs, which exist only in memory, so ``stop()`` would
+    /// lose them. Clients can still ask for the state of their jobs meanwhile.
+    public func finishAcceptedJobs() async {
+        isFinishing = true
+        while unprintedJobCount > 0, serverChannel != nil, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 
@@ -1453,6 +1472,15 @@ public actor AirPrintIPPServer {
         request: IPPMessage,
         replyVersion: IPPVersion
     ) -> IPPMessage? {
+        // RFC 8011 Appendix B.1.5.7: the printer takes no jobs, for example while shutting down.
+        if isFinishing {
+            return IPPMessage.response(
+                version: replyVersion,
+                status: .serverErrorNotAcceptingJobs,
+                requestID: request.requestID,
+                statusMessage: "The printer is shutting down"
+            )
+        }
         let unfinished = jobs.values.filter { !$0.state.isTerminal }
         let queuedBytes = unfinished.reduce(0) { $0 + $1.documentData.count }
         guard queuedBytes + byteCount > maxQueuedDocumentBytes
