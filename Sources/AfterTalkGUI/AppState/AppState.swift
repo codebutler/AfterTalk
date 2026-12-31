@@ -579,14 +579,15 @@ final class AppState {
         return nil
     }
 
-    func completeSetupWizard() {
+    /// - Parameter startsLocalServices: False when only a remote host was set up.
+    func completeSetupWizard(startsLocalServices: Bool = true) {
         hasCompletedSetupWizard = true
         UserDefaults.standard.set(true, forKey: Self.hasCompletedSetupWizardDefaultsKey)
         showSetupWizard = false
         if case .setupWizard = _focusedWindow {
             _focusedWindow = nil
         }
-        startServicesHeldForSetup()
+        if startsLocalServices { startServicesHeldForSetup() }
         openChooserWindow()
     }
 

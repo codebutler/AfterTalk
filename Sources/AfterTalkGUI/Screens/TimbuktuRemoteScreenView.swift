@@ -369,7 +369,7 @@ struct TimbuktuRemoteScreenView: Screen {
         guard !window.showFlashNoteModal else { return }
 
         let baseMods = currentModifiers()
-        let typed = UI.charactersToForward
+        let typed = UI.charactersToForward(exceptCommandShift: "ors")
         for scalar in typed.unicodeScalars {
             let (code, charByte, shiftMod) = TimbuktuADBKeyMap.lookup(scalar)
             let mods = baseMods.union(shiftMod)

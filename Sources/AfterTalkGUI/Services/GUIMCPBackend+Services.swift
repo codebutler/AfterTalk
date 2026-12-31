@@ -105,7 +105,18 @@ extension GUIMCPBackend {
         // with settings of its own runs beside the app's. The packet monitor has nothing to save.
         let hasOwnSettings = !cfg.isEmpty || lowerKind == "lpr"
         if hasOwnSettings && guiID != "gui:packet_monitor" && guiID != "gui:backup" {
+            // Status and stop requests with such an ID go to the app's service.
+            if let serviceID, resolveGUIServiceID(serviceID) != nil {
+                throw AfterTalkMCPError.invalidArgument(
+                    "The service ID '\(serviceID)' belongs to a service of the app. Choose another ID."
+                )
+            }
             return try await standalone.startService(kind: kind, config: config, serviceID: serviceID)
+        }
+
+        // The app's service must not take over the ID of one that runs beside it, which could then not be stopped.
+        if let serviceID, (try? await standalone.serviceStatus(serviceID: serviceID)) != nil {
+            throw AfterTalkMCPError.invalidArgument("The service ID '\(serviceID)' is in use. Choose another ID.")
         }
 
         let alreadyRunning = await MainActor.run { () -> Bool in

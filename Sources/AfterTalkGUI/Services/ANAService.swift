@@ -135,8 +135,8 @@ final class ANARemoteScreenWindow: Identifiable {
     var wasLeftMouseDown: Bool = false
     /// Observing has ended, because the window was closed or the connection was lost.
     var isDisconnected: Bool = false
-    /// Type the clipboard as soon as the first picture is there.
-    var typesClipboardWhenReady: Bool = false
+    /// Text to type as soon as the first picture is there.
+    var textToTypeWhenReady: String?
 
     /// Per-window modal state (Send Message, Lock Curtain, Inventory, Copy Items, Quit Apps).
     @State var showSendMessageModal: Bool = false
@@ -303,8 +303,9 @@ final class ANAService {
     @State var copyItemsCustomPathDraft: String = "Macintosh HD:"
     @State var copyItemsConflictMode: Int32 = 0
     @State var copyItemsUnwrapArchives: Bool = true
-    /// The Mac to type the clipboard on once the user has logged in.
-    private var pendingTypingMachineID: String?
+    /// The Mac to type the clipboard on once the user has logged in, and the text. It is read when the
+    /// user asks, because the clipboard may hold something else by then.
+    private var pendingTyping: (machineID: String, text: String)?
     /// The Mac of each copy that is running or waiting for its turn.
     @State var copyingMachineIDs: [String] = []
     var copyItemsInProgress: Bool { !copyingMachineIDs.isEmpty }
@@ -600,15 +601,16 @@ final class ANAService {
 
     /// Opens a Control window, after a login if needed, and types the clipboard once the first picture is there.
     func openRemoteScreenTypingClipboard(for machine: ANALabMachine, useHelper: Bool) {
+        let text = PlatformBridge.readClipboardText() ?? ""
         openRemoteScreen(for: machine, controlMode: true, useHelper: useHelper)
         guard let window = remoteWindows.first(where: { $0.machineID == machine.id && $0.isOpen }) else {
-            pendingTypingMachineID = machine.id
+            pendingTyping = (machine.id, text)
             return
         }
         if isDemoMode {
-            typeClipboard(to: window)
+            type(text, to: window)
         } else {
-            window.typesClipboardWhenReady = true
+            window.textToTypeWhenReady = text
         }
     }
 
@@ -1028,13 +1030,17 @@ final class ANAService {
     /// keystrokes (opcode `0x20`), providing a universal clipboard push fallback for Classic Macs
     /// without Program Linking or Timbuktu Service 4.
     func typeClipboard(to window: ANARemoteScreenWindow) {
+        type(PlatformBridge.readClipboardText() ?? "", to: window)
+    }
+
+    private func type(_ text: String, to window: ANARemoteScreenWindow) {
         guard window.isControlMode && !window.isScreenLocked else {
             window.clipboardStatusText = window.isScreenLocked
                 ? "Unlock screen to type clipboard"
                 : "Switch to Control mode to type clipboard"
             return
         }
-        guard let text = PlatformBridge.readClipboardText(), !text.isEmpty else {
+        guard !text.isEmpty else {
             window.clipboardStatusText = "Host clipboard has no text"
             return
         }
@@ -1339,7 +1345,7 @@ final class ANAService {
     }
 
     func promptPassword(for machine: ANALabMachine, action: PendingAuthAction) {
-        pendingTypingMachineID = nil
+        pendingTyping = nil
         pendingAuthMachineID = machine.id
         pendingAuthAction = action
         usernameDraft = machine.sessionUsername
@@ -1469,8 +1475,10 @@ final class ANAService {
     private func startLiveRemoteScreen(for machine: ANALabMachine, controlMode: Bool) {
         guard let session = machine.activeSession else { return }
         let win = ANARemoteScreenWindow(machine: machine, controlMode: controlMode)
-        win.typesClipboardWhenReady = controlMode && pendingTypingMachineID == machine.id
-        pendingTypingMachineID = nil
+        if controlMode, let pendingTyping, pendingTyping.machineID == machine.id {
+            win.textToTypeWhenReady = pendingTyping.text
+        }
+        pendingTyping = nil
         remoteWindows.append(win)
         SetWindowFocus.now(win.windowID)
 
@@ -1489,9 +1497,9 @@ final class ANAService {
                         ? "Screen Locked"
                         : (win.isControlMode ? "Controlling" : "Observing")
                     machine.updateThumbnail(from: frame.framebuffer)
-                    if win.typesClipboardWhenReady {
-                        win.typesClipboardWhenReady = false
-                        self?.typeClipboard(to: win)
+                    if let text = win.textToTypeWhenReady {
+                        win.textToTypeWhenReady = nil
+                        self?.type(text, to: win)
                     }
                 }
             } catch {

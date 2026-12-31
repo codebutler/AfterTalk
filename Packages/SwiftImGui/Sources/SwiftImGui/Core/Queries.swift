@@ -488,7 +488,8 @@ public enum UI {
 
     /// Characters for a controlled computer: what was typed this frame, and with Command, Control or
     /// Option held, which type no text, the characters on the keys that were pressed.
-    public static var charactersToForward: String {
+    /// - Parameter localKeys: Letters that this app handles itself with Command and Shift.
+    public static func charactersToForward(exceptCommandShift localKeys: String) -> String {
         let io = ImGui.GetIO()
         guard !io.pointee.WantTextInput else { return "" }
         let held = heldModifiers
@@ -498,9 +499,10 @@ public enum UI {
             let typed = queuedCharacters
             if !typed.isEmpty { return typed }
         }
+        let isLocalChord = held == [.command, .shift]
         var result = ""
         for (index, character) in "abcdefghijklmnopqrstuvwxyz".enumerated()
-        where ImGui.IsKeyPressed(ImGuiKey(ImGuiKey_A.rawValue + Int32(index)), true) {
+        where !(isLocalChord && localKeys.contains(character)) && ImGui.IsKeyPressed(ImGuiKey(ImGuiKey_A.rawValue + Int32(index)), true) {
             result += held.contains(.shift) ? character.uppercased() : String(character)
         }
         for (index, character) in "0123456789".enumerated()

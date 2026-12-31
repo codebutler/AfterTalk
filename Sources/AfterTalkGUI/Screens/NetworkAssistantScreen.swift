@@ -785,7 +785,7 @@ struct ANARemoteScreenView: Screen {
         let mods = currentModifiers()
 
         // Forward printable typed characters mapped to Classic Mac ADB virtual keycodes.
-        let typed = UI.charactersToForward
+        let typed = UI.charactersToForward(exceptCommandShift: "ors")
         if !typed.isEmpty {
             let encoded = MacRomanCodec.encodeWithReplacement(typed)
             for byte in encoded {

@@ -127,10 +127,6 @@ struct ChooserBodyView: Screen {
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
             .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
         }
-
-        // Classic Mac OS 9 Network Assistant & Timbuktu modals
-        ANAActionModals(appState: state)
-        TimbuktuActionModals(appState: state)
     }
 
     // MARK: - Left Column (Classic Chooser Icon Well + Optional AppleTalk Zones List)

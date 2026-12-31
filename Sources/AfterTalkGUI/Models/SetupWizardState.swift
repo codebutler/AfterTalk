@@ -711,7 +711,7 @@ final class SetupWizardState {
                 urlString: appState.remoteHost.lanURLDraft,
                 adminKey: appState.remoteHost.keyDraft,
                 onConnected: { [weak appState] in
-                    appState?.completeSetupWizard()
+                    appState?.completeSetupWizard(startsLocalServices: false)
                 }
             )
             return
@@ -722,7 +722,7 @@ final class SetupWizardState {
             connected = false
         }
         if connected {
-            appState.completeSetupWizard()
+            appState.completeSetupWizard(startsLocalServices: false)
         }
     }
 }

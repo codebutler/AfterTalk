@@ -172,7 +172,8 @@ final class TimbuktuService {
     @State var flashNoteErrorText: String = ""
 
     /// The host to type the clipboard on once its Control window is connected.
-    private var pendingTypingHostID: String?
+    /// The text is read when the user asks, not once connected: the clipboard may hold something else by then.
+    private var pendingTyping: (hostID: String, text: String)?
 
     /// Asks whether the named host may have the password in a form others on the network can read.
     /// Without an answer (no UI) the password is not sent.
@@ -254,7 +255,7 @@ final class TimbuktuService {
 
     /// - Parameter typingClipboard: Type the clipboard as soon as the host is connected.
     func promptAndOpenRemoteScreen(for entry: TimbuktuHostEntry, controlMode: Bool, typingClipboard: Bool = false) {
-        pendingTypingHostID = typingClipboard ? entry.id : nil
+        pendingTyping = typingClipboard ? (entry.id, PlatformBridge.readClipboardText() ?? "") : nil
         if isDemoMode {
             openDemoRemoteScreen(for: entry, controlMode: controlMode)
             return
@@ -339,8 +340,8 @@ final class TimbuktuService {
         let win = TimbuktuRemoteScreenWindow(entry: entry, controlMode: controlMode)
         remoteWindows.append(win)
         entry.statusText = controlMode ? "Controlling" : "Observing"
-        let typesClipboard = controlMode && pendingTypingHostID == entry.id
-        pendingTypingHostID = nil
+        let textToType = controlMode && pendingTyping?.hostID == entry.id ? pendingTyping?.text : nil
+        pendingTyping = nil
 
         let endpoint = entry.endpoint
         win.pumpTask = Task { [weak self, weak win] in
@@ -364,8 +365,8 @@ final class TimbuktuService {
                 try Task.checkCancellation()
                 win?.session = live
                 win?.statusText = controlMode ? "Controlling" : "Observing"
-                if typesClipboard, let win {
-                    self.typeClipboard(to: win)
+                if let textToType, let win {
+                    self.type(textToType, to: win)
                 }
 
                 for await frame in await live.frames() {
@@ -484,7 +485,10 @@ final class TimbuktuService {
         let reason = "The FlashNote was not sent. \(error.localizedDescription)"
         if let window, window.isOpen {
             window.connectionErrorText = reason
-            if window.flashNoteDraft.isEmpty { window.flashNoteDraft = message }
+            if window.flashNoteDraft.isEmpty {
+                window.flashNoteDraft = message
+                window.showFlashNoteModal = true
+            }
             return
         }
         flashNoteHostID = entry.id
@@ -609,11 +613,15 @@ final class TimbuktuService {
     /// Fallback for System 6 or older Timbuktu hosts without Service 4: types the host text
     /// clipboard directly into the active Control session as Classic Mac ADB keystrokes.
     func typeClipboard(to window: TimbuktuRemoteScreenWindow) {
+        type(PlatformBridge.readClipboardText() ?? "", to: window)
+    }
+
+    private func type(_ text: String, to window: TimbuktuRemoteScreenWindow) {
         guard window.isControlMode else {
             window.clipboardStatusText = "Switch to Control mode to type clipboard"
             return
         }
-        guard let text = PlatformBridge.readClipboardText(), !text.isEmpty else {
+        guard !text.isEmpty else {
             window.clipboardStatusText = "Host clipboard has no text"
             return
         }

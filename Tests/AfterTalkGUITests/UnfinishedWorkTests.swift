@@ -198,7 +198,17 @@ struct UnfinishedWorkTests {
             #expect(app.fileSharingService.volumes.map(\.name) == ["Mine"])
             #expect(!app.fileSharingService.isRunning && !app.fileSharingService.isStarting)
             #expect(UserDefaults.standard.data(forKey: FileSharingService.settings.key) == saved)
+            // Without settings it would be the app's service, which must not take over the agent's ID.
+            await #expect(throws: AfterTalkMCPError.self) {
+                try await backend.startService(kind: "afp_server", config: nil, serviceID: "agent")
+            }
             _ = try await backend.stopService(serviceID: "agent", graceSeconds: nil, message: nil)
+            await #expect(throws: AfterTalkMCPError.self) {
+                try await backend.startService(
+                    kind: "afp_server", config: ["server_name": .string("Agent")], serviceID: "gui:file_sharing"
+                )
+            }
+            #expect(!app.fileSharingService.isRunning && !app.fileSharingService.isStarting)
 
             // A session number that no session can have is an error, not a crash.
             await #expect(throws: AfterTalkMCPError.self) {
