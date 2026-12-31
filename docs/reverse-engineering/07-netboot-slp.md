@@ -126,6 +126,15 @@ Decompiling `LANDisk_922.pef` (extracted from the 4 MB LZSS ROM parcel of `Mac O
 5. **TFTP `OACK` (`blksize` / `tsize` / `timeout`) Behavior:**
    - TFTP transfer of `Mac OS ROM` (`2.79 MB`–`3.79 MB`) is performed by Apple New World Open Firmware BootROM (prior to executing `<CHRP-BOOT>`). Open Firmware requests `octet` mode with `blksize` (typically `1432`–`1468`, or plain RFC 1350 512B without options on early BootROMs) and `tsize="0"`. AfterTalk's `TFTPWire.swift` / `TFTPServer.swift` (`OACK` -> `ACK(0)` when options present, immediate `DATA(1)` when absent, `blksize` clamped to `1468`, decimal `tsize`, exact `timeout` echo, ephemeral TID sockets, leading `/` normalization, space-preserving paths) matches Open Firmware requirements.
 
+### 2.5 A TCP Checksum of `0xFFFF` Stops the Start-up Code (Live Finding)
+When a computed TCP checksum is zero, Linux writes it as `0xFFFF` in packets whose checksum it adds in software (`CSUM_MANGLED_0`). Both values mean zero in one's complement arithmetic (RFC 1624, section 3), so a receiver that adds up the segment accepts either.
+
+The network start-up code in `Mac OS ROM` does not. In QEMU (`mac99`, `sungem`), it answered 8 of 8 segments sent with `0x0000`, but treated the same segments with `0xFFFF` like ones with a wrong checksum. Linux then repeats the identical packet, so the Mac waits for ever at the start-up picture and the server drops the session after about two minutes. This can happen once in about 65,000 packets, and a start needs thousands.
+
+- **Not affected:** Open Transport in a running Mac OS 8.1 (Basilisk II over Ethernet) accepted both values.
+- **Not known:** whether real Macs are affected. A network card that computes the checksum itself may write `0x0000`.
+- **AfterTalk:** the server's data and answers are correct, and a program cannot choose a TCP checksum. `scripts/vm-lab/live_netboot_test.py` rewrites the value on the emulated network with an `nft` rule.
+
 ---
 
 ## 3. Mac OS 9.2.2 SLPv1/v2 Network Browser — Verified Wire Format & Runtime Behavior

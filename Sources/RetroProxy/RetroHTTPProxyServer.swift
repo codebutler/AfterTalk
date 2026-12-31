@@ -115,10 +115,10 @@ public actor RetroHTTPProxyServer {
     /// from HTTP→HTTPS redirects and from downgraded `https://host[:port]/...` links in
     /// HTML/CSS/Location headers, including explicit non-80 TLS ports like `:8443`).
     private var httpsAuthorities: Set<HTTPSAuthorityKey> = []
-    /// Hosts that recently took no HTTPS connection, or answered over HTTPS by sending the client back to HTTP, and
-    /// until when that is believed. Without this, every request to a host that ignores port 443 would first wait
-    /// for the connect timeout.
-    private var plainHTTPHosts: [String: ContinuousClock.Instant] = [:]
+    /// Hosts that recently took no HTTPS connection, and pages whose HTTPS site sent the client back to HTTP, with
+    /// the time until which that is believed. Without this, every request to a host that ignores port 443 would
+    /// first wait for the connect timeout.
+    private var plainHTTPTargets: [String: ContinuousClock.Instant] = [:]
     private static let plainHTTPMemory = Duration.seconds(600)
 
     /// Name of this proxy in `Via` headers (RFC 9110 §7.6.3). It is random so that only this
@@ -299,16 +299,20 @@ public actor RetroHTTPProxyServer {
         httpsAuthorities.contains(HTTPSAuthorityKey(host: host, port: port))
     }
 
-    private func rememberPlainHTTPHost(_ host: String) {
-        if plainHTTPHosts.count >= 4096 { plainHTTPHosts.removeAll(keepingCapacity: true) }
-        plainHTTPHosts[host.lowercased()] = .now + Self.plainHTTPMemory
+    /// - Parameter target: A lowercase host that takes no HTTPS connections, or the absolute URL of a single page
+    ///   that its HTTPS site sends back to HTTP. The other pages of that site are still fetched over HTTPS.
+    private func rememberPlainHTTP(_ target: String) {
+        if plainHTTPTargets.count >= 4096 { plainHTTPTargets.removeAll(keepingCapacity: true) }
+        plainHTTPTargets[target] = .now + Self.plainHTTPMemory
     }
 
-    private func isPlainHTTPHost(_ host: String) -> Bool {
-        guard let until = plainHTTPHosts[host.lowercased()] else { return false }
-        if until > .now { return true }
-        plainHTTPHosts[host.lowercased()] = nil
-        return false
+    private func isPlainHTTP(_ endpoint: HTTPTargetEndpoint) -> Bool {
+        [endpoint.host.lowercased(), endpoint.absoluteURLString].contains { target in
+            guard let until = plainHTTPTargets[target] else { return false }
+            if until > .now { return true }
+            plainHTTPTargets[target] = nil
+            return false
+        }
     }
 
     // MARK: - Core Proxy Pipeline
@@ -390,7 +394,7 @@ public actor RetroHTTPProxyServer {
                   originalEndpoint.port == limits.httpPort &&
                   cfg.upgradeHTTPToHTTPS &&
                   !HTTPTargetEndpoint.isLocalOrPrivateHost(originalEndpoint.host),
-                  !isPlainHTTPHost(originalEndpoint.host) {
+                  !isPlainHTTP(originalEndpoint) {
             // Optimistically try HTTPS on port 443 for public hosts; fall back to plaintext
             // port 80 if no HTTPS connection can be made. Local/private origins (127.0.0.1, 10.0.2.2, 192.168.x.x,
             // localhost, *.local) fetch plain HTTP directly without stalling on port 443 while
@@ -442,7 +446,7 @@ public actor RetroHTTPProxyServer {
                         maxBodyBytes: cfg.maxBodyBytes,
                         eventLoopGroup: eventLoopGroup
                     )
-                    if failure == .connection { rememberPlainHTTPHost(originalEndpoint.host) }
+                    if failure == .connection { rememberPlainHTTP(originalEndpoint.host.lowercased()) }
                 } else {
                     throw error
                 }
@@ -477,7 +481,7 @@ public actor RetroHTTPProxyServer {
                     resolvedRedirect.pathAndQuery == originalEndpoint.pathAndQuery
 
                 if isSameHostHTTPSUpgrade || isWaybackRedirect || isReturnToHTTP {
-                    if isReturnToHTTP { rememberPlainHTTPHost(originalEndpoint.host) }
+                    if isReturnToHTTP { rememberPlainHTTP(originalEndpoint.absoluteURLString) }
                     if isSameHostHTTPSUpgrade {
                         rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: currentEndpoint.port))
                         if resolvedRedirect.port != 443 {

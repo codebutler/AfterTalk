@@ -219,8 +219,9 @@ public struct StyleWriterDecoder: Sendable {
             func newLine() throws {
                 x = marginX
                 y += lineHeight
-                if y + lineHeight > pageH - marginY && page.hasInk {
-                    try commitPage()
+                if y + lineHeight > pageH - marginY {
+                    // A page of blank lines is not printed, but the text after it starts at the top again.
+                    if page.hasInk { try commitPage() }
                     y = marginY
                 }
             }
