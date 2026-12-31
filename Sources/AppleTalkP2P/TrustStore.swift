@@ -332,6 +332,9 @@ public final class TrustStore: @unchecked Sendable {
         /// Public keys (`NodePublicKeys.bundle`) of trusted and requested peers. Empty in the
         /// browser, where the page's JavaScript keeps them.
         var peerKeys: [String: Data] = [:]
+        /// The approval or revocation that a peer has not been sent yet, by peer ID (``TrustInboxKind``).
+        /// Nil in files written before this existed.
+        var unsentNotices: [String: String]?
     }
 
     /// The newest `timestamp` handled from one sender, with the digests of the messages of that second.
@@ -340,7 +343,7 @@ public final class TrustStore: @unchecked Sendable {
         var digests: [String]
     }
 
-    /// Most requests waiting for a decision. When it is reached the oldest one is dropped.
+    /// Most requests waiting for a decision. When it is reached one is dropped.
     static let maxPendingIncomingRequests = 100
     /// Most senders remembered for replay detection.
     private static let maxInboxMarks = 2000
@@ -503,8 +506,35 @@ public final class TrustStore: @unchecked Sendable {
 
     private func contactIDsLocked() -> Set<String> {
         Set(state.trustedPeers.map(\.peerID) + state.pendingRequests.map(\.peerID))
+            .union(state.unsentNotices?.keys.map { $0 } ?? [])
     }
     #endif
+
+    // MARK: - Approvals and Revocations That Wait for a Relay
+
+    /// The peers that still have to be told of an approval (`trust_accepted`) or a revocation
+    /// (`trust_revoked`). Saved, so that it also happens after a restart.
+    var unsentNotices: [String: TrustInboxKind] {
+        lock.withLock { (state.unsentNotices ?? [:]).compactMapValues(TrustInboxKind.init(rawValue:)) }
+    }
+
+    /// Notes what to tell `peerID`. A later decision replaces an earlier one that was not sent.
+    func addUnsentNotice(_ kind: TrustInboxKind, peerID: String) {
+        change {
+            state.unsentNotices = (state.unsentNotices ?? [:]).merging([peerID.lowercased(): kind.rawValue]) { $1 }
+            persistLocked()
+        }
+    }
+
+    /// Forgets a notice that was sent, unless another decision replaced it meanwhile.
+    func removeUnsentNotice(_ kind: TrustInboxKind, peerID: String) {
+        let key = peerID.lowercased()
+        change {
+            guard state.unsentNotices?[key] == kind.rawValue else { return }
+            state.unsentNotices?[key] = nil
+            persistLocked()
+        }
+    }
 
     // MARK: - Trust Request Lifecycle
 
@@ -665,15 +695,28 @@ public final class TrustStore: @unchecked Sendable {
                 draftPermissions: .defaultTrusted,
                 inviteToken: inviteToken.flatMap { $0.utf8.count <= 128 ? $0 : nil }
             )
-            // Newest first, so the last incoming entry is the oldest.
             if state.pendingRequests.count(where: { $0.direction == .incoming }) >= Self.maxPendingIncomingRequests,
-               let oldest = state.pendingRequests.lastIndex(where: { $0.direction == .incoming }) {
-                state.pendingRequests.remove(at: oldest)
+               let index = mostCrowdedIncomingLocked() {
+                state.pendingRequests.remove(at: index)
             }
             state.pendingRequests.insert(req, at: 0)
             persistLocked()
             return .queued(req)
         }
+    }
+
+    /// The incoming request that followed the one before it most closely. New identities cost nothing, so
+    /// one sender can fill the list. Its requests arrive together, and dropping one of those instead of the
+    /// oldest keeps the requests of others.
+    private func mostCrowdedIncomingLocked() -> Int? {
+        // Newest first.
+        let incoming = state.pendingRequests.indices.filter { state.pendingRequests[$0].direction == .incoming }
+        return zip(incoming, incoming.dropFirst()).min { first, second in
+            func gap(_ pair: (Int, Int)) -> TimeInterval {
+                state.pendingRequests[pair.0].requestedAt.timeIntervalSince(state.pendingRequests[pair.1].requestedAt)
+            }
+            return gap(first) < gap(second)
+        }?.0
     }
 
     @discardableResult
@@ -723,12 +766,18 @@ public final class TrustStore: @unchecked Sendable {
         let key = peerID.lowercased()
         return change {
             if let existing = state.trustedPeers.first(where: { $0.peerID == key }) {
+                // Both sides may have approved. A request of ours that is still open is answered as well.
+                if state.pendingRequests.contains(where: { $0.peerID == key }) {
+                    state.pendingRequests.removeAll { $0.peerID == key }
+                    persistLocked()
+                }
                 return existing
             }
             guard let idx = state.pendingRequests.firstIndex(where: { $0.peerID == key && $0.direction == .outgoing }) else {
                 return nil
             }
             let req = state.pendingRequests.remove(at: idx)
+            state.unsentNotices?[key] = nil
             // The peer may have asked as well. Its request is settled now.
             state.pendingRequests.removeAll { $0.peerID == key }
             let record = TrustedPeerRecord(

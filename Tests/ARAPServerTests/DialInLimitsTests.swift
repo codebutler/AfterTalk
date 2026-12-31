@@ -10,6 +10,7 @@ import Testing
 import AppleTalkCore
 import AppleTalkRouter
 import MacIPGateway
+import Utilities
 #if !os(WASI)
 import NIOCore
 import NIOPosix
@@ -272,6 +273,55 @@ struct DialInLimitsTests {
         #expect(try await proposedAuthentication(policy: ARAPAuthPolicy(), mode: .auto) == nil)
         #expect(try await proposedAuthentication(policy: ARAPAuthPolicy(allowGuest: true, users: [user]), mode: .auto) == .chapMD5)
         #expect(try await proposedAuthentication(policy: ARAPAuthPolicy(users: [user]), mode: .none) == .chapMD5)
+    }
+
+    /// Dials in over PPP with PAP and returns whether the login was accepted.
+    private func logIn(password: String, throttle: LoginThrottle, caller: String) async throws -> Bool {
+        let (serverEnd, clientEnd) = VirtualSerialEndpoint.makePair(label: caller)
+        let session = PPPSession(
+            stream: serverEnd,
+            configuration: PPPSessionConfiguration(
+                authPolicy: ARAPAuthPolicy(users: [ARAPUserAccount(username: "alice", password: "pw")]),
+                authMode: .pap, modemMode: .directRawMNP4
+            ),
+            networkBridge: MockPPPNetworkBridge(),
+            loginThrottle: throttle
+        )
+        let peer = TestPPPClientPeer(endpoint: clientEnd)
+        try await peer.open()
+        try await session.start()
+        try await peer.sendFrame(
+            protocolID: PPPProtocol.lcp,
+            information: PPPControlPacket(code: .configureRequest, identifier: 1, data: Data()).encode()
+        )
+        while let frame = await peer.nextFrame() {
+            if frame.protocolID == PPPProtocol.pap, let answer = PAPPacket.decode(frame.information) {
+                await session.stop(sendTerminate: false)
+                if case .authenticateAck = answer { return true }
+                return false
+            }
+            guard let packet = PPPControlPacket.decode(frame.information), packet.code == .configureRequest else { continue }
+            try await peer.sendFrame(
+                protocolID: PPPProtocol.lcp,
+                information: PPPControlPacket(code: .configureAck, identifier: packet.identifier, data: packet.data).encode()
+            )
+            try await peer.sendFrame(
+                protocolID: PPPProtocol.pap,
+                information: PAPPacket.authenticateRequest(identifier: 1, peerID: "alice", password: password).encode()
+            )
+        }
+        return false
+    }
+
+    @Test("A caller that keeps guessing passwords is locked out over new connections, others are not", .timeLimit(.minutes(1)))
+    func loginThrottle() async throws {
+        let throttle = LoginThrottle()
+        #expect(try await logIn(password: "pw", throttle: throttle, caller: "a"))
+        for _ in 0..<LoginThrottle.maxFailuresPerClient {
+            #expect(try await !logIn(password: "guess", throttle: throttle, caller: "a"))
+        }
+        #expect(try await !logIn(password: "pw", throttle: throttle, caller: "a"))
+        #expect(try await logIn(password: "pw", throttle: throttle, caller: "b"))
     }
 
     // MARK: - PPP keepalive

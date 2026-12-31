@@ -105,6 +105,34 @@ struct NostrRelayPoolTests {
         #expect(await manager.directoryCards.isEmpty)
     }
 
+    @Test("The path and query of a relay's address reach it as they were written")
+    func requestTarget() async throws {
+        let (targets, reported) = AsyncStream.makeStream(of: String.self)
+        let relay = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                let upgrader = NIOWebSocketServerUpgrader(
+                    shouldUpgrade: { channel, head in
+                        reported.yield(head.uri)
+                        return channel.eventLoop.makeSucceededFuture(HTTPHeaders())
+                    },
+                    upgradePipelineHandler: { channel, _ in channel.eventLoop.makeSucceededVoidFuture() }
+                )
+                return channel.pipeline.configureHTTPServerPipeline(
+                    withServerUpgrade: (upgraders: [upgrader], completionHandler: { _ in })
+                )
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let port = try #require(relay.localAddress?.port)
+        for target in ["/v1/in%20box?token=a%26b", "/"] {
+            let pool = NostrRelayPool(relayURLs: ["ws://127.0.0.1:\(port)\(target)"])
+            await pool.start()
+            var received = targets.makeAsyncIterator()
+            #expect(await received.next() == target)
+            await pool.stop()
+        }
+        try await relay.close().get()
+    }
+
     /// A relay's port that accepts the connection and then says nothing.
     @Test("The connection to a relay that never finishes the handshake is closed")
     func stalledHandshake() async throws {

@@ -223,6 +223,13 @@ extension P2PManager {
         for request in trustStore.outgoingRequests where request.sentAt == nil {
             try? await signalTrustRequest(request)
         }
+        for (peerID, kind) in trustStore.unsentNotices {
+            if let peer = trustStore.trustedPeer(for: peerID) {
+                if kind == .trustAccepted { emitAction("approve_request", for: peer) }
+            } else {
+                emitAction(["action": "revoke_peer", "peerID": peerID, "notify": "true"])
+            }
+        }
 
         notifCont.yield(.snapshotChanged)
     }
@@ -402,6 +409,11 @@ extension P2PManager {
             // Not from the peer: the page has found its keys and sent our request.
             trustStore.setRequestSent(true, peerID: msg.fromPeerID)
             notifCont.yield(.snapshotChanged)
+        case "trust_accepted_sent", "trust_revoked_sent":
+            // From the page as well.
+            trustStore.removeUnsentNotice(
+                msg.kind == "trust_accepted_sent" ? .trustAccepted : .trustRevoked, peerID: msg.fromPeerID
+            )
         case "unsupported_version":
             await handleVersionNotice(version: msg.protocolVersion, from: msg.fromPeerID)
         default:
@@ -461,6 +473,8 @@ extension P2PManager {
 
     /// The page sends `trust_accepted` and connects, whatever `link` says; it keeps a link that is up.
     func signalApproval(of peer: TrustedPeerRecord, link _: PeerLinkStart) async {
+        // The page waits for a relay and the peer's keys if it has to, and reports when it is sent.
+        trustStore.addUnsentNotice(.trustAccepted, peerID: peer.peerID)
         emitAction("approve_request", for: peer)
         await syncSessionBridging(for: peer.peerID)
     }
@@ -492,6 +506,7 @@ extension P2PManager {
     }
 
     func cutOff(peerID key: String, revoked: TrustedPeerRecord?) async {
+        if revoked != nil { trustStore.addUnsentNotice(.trustRevoked, peerID: key) }
         emitAction(["action": "revoke_peer", "peerID": key, "notify": revoked == nil ? "false" : "true"])
         await dropSession(peerID: key)
     }

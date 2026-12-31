@@ -92,6 +92,9 @@ struct TFTPWireTests {
         #expect(TFTPPathValidator.sanitizeRelativeComponents("MacOS9\\Mac OS ROM") == nil)
         #expect(TFTPPathValidator.sanitizeRelativeComponents("Mac\0ROM") == nil)
         #expect(TFTPPathValidator.sanitizeRelativeComponents("C:boot.bin") == nil)
+        // A combining mark after "/" or ":" does not hide it: the file system still sees the plain character.
+        #expect(TFTPPathValidator.sanitizeRelativeComponents("a/../\u{301}b") == nil)
+        #expect(TFTPPathValidator.sanitizeRelativeComponents("C:\u{301}boot.bin") == nil)
 
         // Symlink escape containment check
         let tmpBase = FileManager.default.temporaryDirectory

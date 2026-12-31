@@ -472,7 +472,7 @@ final class AFPServerSharedState: @unchecked Sendable {
     /// the prior session immediately after verifying same-user ownership.
     private var disconnectSessionHandler: (@Sendable (UInt32) async -> Void)?
     let byteRangeLocks = AFPByteRangeLockTable()
-    let loginThrottle = AFPLoginThrottle()
+    let loginThrottle = LoginThrottle()
 
     init(
         users: [AFPServerUser]? = nil,

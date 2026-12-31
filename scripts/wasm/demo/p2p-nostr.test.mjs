@@ -647,6 +647,32 @@ test('a request made without a relay goes out once one connects', async () => {
   bridge.stop();
 });
 
+test('an approval and a revocation made without a relay go out once one connects', async () => {
+  for (const [action, kind] of [['approve_request', 'trust_accepted'], ['revoke_peer', 'trust_revoked']]) {
+    const { MockNostrWebSocket } = createMockNostrRelayFactory();
+    const [alice, bob] = [1, 2].map(seededIdentity);
+    const [got, received] = [[], []];
+    const other = makeBridge(bob, MockNostrWebSocket, { onInboxMessage: (m) => received.push(m.kind) });
+    other.start();
+    await until(() => other.nostrPool.connectedRelayCount() > 0);
+    const bridge = makeBridge(alice, MockNostrWebSocket, {
+      RTCPeerConnectionImpl: createMockRTCClass(), onInboxMessage: (m) => got.push(m.kind),
+    });
+    bridge._rememberKeys(bob.keys.publicKeys);
+    bridge.start();
+    await bridge.handleAction({ action, peerID: bob.peerID, displayName: 'Bob', notify: 'true' });
+    assert.deepEqual(got, []);
+    await until(() => received.length > 0);
+    assert.deepEqual(received, [kind]);
+    await until(() => got.length > 0);
+    assert.deepEqual(got, [`${kind}_sent`]);
+    assert.equal(bridge._waitingActions.size, 0);
+    assert.equal(bridge._pairwisePeers.has(bob.peerID), action === 'approve_request');
+    bridge.stop();
+    other.stop();
+  }
+});
+
 test('a trusted link starts when the keys come with another message than the key card', async () => {
   const { MockNostrWebSocket } = createMockNostrRelayFactory();
   const [alice, bob] = [1, 2].map(seededIdentity);

@@ -701,7 +701,10 @@ public actor NostrRelayPool: SignalingTransport {
         )
         let useTLS = (scheme == "wss")
         let port = url.port ?? (useTLS ? 443 : 80)
-        let path = url.path.isEmpty ? "/" : url.path
+        // The request target as it was written, with its query (RFC 6455 §3 and §4.1, RFC 3986 §2.1).
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: true)
+        let encodedPath = components?.percentEncodedPath ?? ""
+        let path = (encodedPath.isEmpty ? "/" : encodedPath) + (components?.percentEncodedQuery.map { "?\($0)" } ?? "")
 
         let wsPromise = group.next().makePromise(of: (any Channel).self)
         // Kept so that a connection whose WebSocket upgrade fails or stalls is closed, not leaked.

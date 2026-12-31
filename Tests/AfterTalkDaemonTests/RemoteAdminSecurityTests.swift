@@ -212,6 +212,51 @@ struct RemoteAdminHandshakeTests {
         _ = await session.value
     }
 
+    /// A connection as seen by the dispatcher, which notes when it is closed.
+    private func open(
+        _ count: Int, from origin: RemoteAdminDispatcher.HandshakeOrigin, at rig: Rig, closed: FrameLog
+    ) async -> [UUID] {
+        var ids: [UUID] = []
+        for number in 0..<count {
+            ids.append(await rig.dispatcher.beginHandshake(from: origin) { await closed.append(Data("\(origin) \(number)".utf8)) })
+        }
+        return ids
+    }
+
+    @Test("Connections that never sign in make room for new ones, first from the address that has most")
+    func idleHandshakes() async throws {
+        let rig = try Rig()
+        let closed = FrameLog()
+        _ = await open(3, from: .network("192.0.2.9"), at: rig, closed: closed)
+        // More than one address may have.
+        _ = await open(20, from: .network("192.0.2.1"), at: rig, closed: closed)
+        // More than there are places.
+        for host in 10..<40 { _ = await open(1, from: .network("192.0.2.\(host)"), at: rig, closed: closed) }
+        _ = await open(1, from: .p2p, at: rig, closed: closed)
+        _ = await open(1, from: .local, at: rig, closed: closed)
+        for _ in 0..<200 where await closed.frames.count < 21 { try await Task.sleep(for: .milliseconds(10)) }
+        let names = await closed.frames.map { String(decoding: $0, as: UTF8.self) }
+        #expect(names.count == 21)
+        #expect(names.count { $0.contains("192.0.2.1\"") } >= 18)
+        #expect(!names.contains { $0.contains("p2p") || $0.contains("local") })
+    }
+
+    @Test("One idle client over the network does not keep others out", .timeLimit(.minutes(1)))
+    func idleHandshakesOverP2P() async throws {
+        let client = try NodeIdentity()
+        let rig = try Rig(authorized: [(client, .admin)])
+        let idle = (0..<40).map { _ in TransportPair() }
+        let waiting = idle.map { rig.serve($0.daemon) }
+        try await Task.sleep(for: .milliseconds(200))
+        let pair = TransportPair()
+        let session = rig.serve(pair.daemon, requiring: client.peerID)
+        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID)
+        await rpc.close()
+        _ = await session.value
+        for pair in idle { await pair.client.close() }
+        for task in waiting { _ = await task.value }
+    }
+
     @Test("A folder listing is limited in size, and an answer that cannot be sent becomes an error")
     func largeAnswers() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("aft-browse-\(UUID().uuidString)")
@@ -692,7 +737,7 @@ struct AdminTunnelTests {
         let target: [String: DaemonValue] = ["host": .string("127.0.0.1"), "port": .int(9)]
         let cases: [(BinaryTunnelChannelKind, [String: DaemonValue])] = [
             (.afp, target.merging(["mode": .string("raw_dsi")]) { $1 }),
-            (.ddp, [:]), (.timbuktu, target), (.eppc, target), (.anaUDP, target),
+            (.afp, target), (.ddp, [:]), (.timbuktu, target), (.eppc, target), (.anaUDP, target),
         ]
         for (kind, params) in cases {
             do {
@@ -719,24 +764,6 @@ struct AdminTunnelTests {
         await pair.client.closeAll()
         await pair.daemon.closeAll()
         await supervisor.shutdown()
-    }
-
-    @Test("A read_only AFP tunnel passes reads and stops writes")
-    func readOnlyAFPCommands() {
-        // FPOpenFork: command, flag, volume (2), directory (4), bitmap (2), access mode (2), path.
-        func openFork(mode: UInt8) -> Data {
-            Data([26, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, mode, 2, 1, 0x41])
-        }
-        #expect(ReadOnlyAFPCommands.permits(openFork(mode: 1)))
-        #expect(!ReadOnlyAFPCommands.permits(openFork(mode: 2)))
-        #expect(!ReadOnlyAFPCommands.permits(openFork(mode: 3)))
-        #expect(!ReadOnlyAFPCommands.permits(Data([26, 0])))
-        for code: UInt8 in [9, 17, 18, 27, 34] { #expect(ReadOnlyAFPCommands.permits(Data([code, 0]))) }
-        // Create, delete, rename, move, write, set parameters, change password, unknown.
-        for code: UInt8 in [5, 6, 7, 8, 23, 28, 29, 30, 31, 32, 33, 35, 36, 42, 50, 53, 56, 57, 61, 200] {
-            #expect(!ReadOnlyAFPCommands.permits(Data([code, 0])), "\(code)")
-        }
-        #expect(!ReadOnlyAFPCommands.permits(Data()))
     }
 
     @Test("Credit is granted when data is read, and a peer that ignores the window is cut off")

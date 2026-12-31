@@ -723,6 +723,15 @@ export class BrowserP2PBridge {
     return this.nostrPool.publish(inboxTag(peerID), content, !isStoredKind(kind)).sentCount;
   }
 
+  /** Sends an approval or revocation, and reports that to the WASI `P2PManager`. `action` runs again if no relay got it. */
+  async _sendTrustNotice(kind, peerID, action) {
+    if (await this._sendInboxMessage(kind, peerID) > 0) {
+      this._deliverInboxMessage({ kind: `${kind}_sent`, fromPeerID: peerID });
+    } else {
+      this._waitingActions.set(peerID, action);
+    }
+  }
+
   /**
    * Whether an inbox message can go to the peer now. If not, `action` runs again once the peer's
    * keys are known and a relay is connected.
@@ -790,20 +799,22 @@ export class BrowserP2PBridge {
       case 'approve_request': {
         this._registerPairwisePeer(peerID, displayName, false);
         if (!this._canSendNow(peerID, actionObj)) return;
-        await this._sendInboxMessage('trust_accepted', peerID);
+        await this._sendTrustNotice('trust_accepted', peerID, actionObj);
         await this.initiateWebRTCConnection(peerID, displayName, false);
         break;
       }
       case 'connect_trusted': {
+        // Trusted again, so a revocation that was not sent yet no longer holds.
+        if (this._waitingActions.get(peerID)?.action === 'revoke_peer') this._waitingActions.delete(peerID);
         this._registerPairwisePeer(peerID, displayName, false);
         await this.initiateWebRTCConnection(peerID, displayName, false);
         break;
       }
       case 'revoke_peer': {
-        this._waitingActions.delete(peerID);
         this.disconnectWebRTCPeer(peerID, true);
-        if (String(actionObj.notify) === 'true') await this._sendInboxMessage('trust_revoked', peerID);
         this._unregisterPairwisePeer(peerID);
+        if (String(actionObj.notify) !== 'true' || !this._canSendNow(peerID, actionObj)) return;
+        await this._sendTrustNotice('trust_revoked', peerID, actionObj);
         break;
       }
       case 'send_version_notice': {

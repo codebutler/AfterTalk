@@ -29,6 +29,9 @@ public protocol AdminFrameTransport: Sendable {
     func frameConsumed(byteCount: Int)
     /// Tells the transport that the peer has authenticated.
     func sessionAuthenticated()
+    /// The IP address of the other side, or nil on the local socket and over P2P. An IPv6 address stands
+    /// for its /64 network, because one computer can use all of that (RFC 4291 §2.5.4).
+    var remoteAddress: String? { get }
 }
 
 extension AdminFrameTransport {
@@ -36,6 +39,18 @@ extension AdminFrameTransport {
     public var maximumFrameByteCount: Int { 16 * 1024 * 1024 }
     public func frameConsumed(byteCount: Int) {}
     public func sessionAuthenticated() {}
+    public var remoteAddress: String? { nil }
+}
+
+extension SocketAddress {
+    /// See ``AdminFrameTransport/remoteAddress``.
+    var adminClientAddress: String? {
+        guard case .v6(let address) = self else { return ipAddress }
+        let network = withUnsafeBytes(of: address.address.sin6_addr) { Array($0.prefix(8)) }
+        // An IPv4 address on an IPv6 socket (`::ffff:a.b.c.d`, §2.5.5.2) and `::1` are not in such a network.
+        guard network.contains(where: { $0 != 0 }) else { return ipAddress }
+        return Data(network).map { String(format: "%02x", $0) }.joined()
+    }
 }
 
 /// Adapts any ``PeerChannelLink`` (such as `WebRTCDataChannelTransport` or
@@ -69,6 +84,13 @@ public struct PeerAdminChannelAdapter: AdminFrameTransport, Sendable {
 /// Lists directories on the remote daemon host for the `Choose Folder on <Host>`
 /// Platinum modal, enforcing `remoteManagement.allowedBrowseRoots` when configured.
 public enum RemoteHostPathBrowser {
+
+    /// Whether the configuration names folders that every admin key may see.
+    static func hasConfiguredRoots(_ config: DaemonConfig) -> Bool {
+        config.remoteManagement.allowedBrowseRoots.contains {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
 
     /// Resolves effective allowed browse roots (configured roots, or home + `/` fallback).
     public static func effectiveAllowedRoots(for config: DaemonConfig) -> [String] {
@@ -175,7 +197,7 @@ public actor RemoteAdminDispatcher {
     private var configRevision: UInt64 = 0
     /// Authenticated sessions, so that revoking a key can end them.
     private var sessions: [UUID: LiveSession] = [:]
-    private var pendingHandshakes = 0
+    private var pendingHandshakes: [PendingHandshake] = []
     private var revocationWatchdog: Task<Void, Never>?
     private let revocationCheckInterval: Duration
     private let logger = Logger(label: "com.codebutler.aftertalk.daemon.admin")
@@ -209,20 +231,63 @@ public actor RemoteAdminDispatcher {
         let close: @Sendable () async -> Void
     }
 
-    /// Most connections that may be in the handshake at once.
+    /// Where a connection that has not authenticated yet comes from. Each kind has its own places, so that
+    /// connections over the network cannot keep out those over P2P, or over the local socket.
+    enum HandshakeOrigin: Hashable {
+        /// The control socket of this computer.
+        case local
+        /// An IP address.
+        case network(String)
+        case p2p
+    }
+
+    private struct PendingHandshake {
+        let id: UUID
+        let origin: HandshakeOrigin
+        let close: @Sendable () async -> Void
+
+        var isFromNetwork: Bool {
+            if case .network = origin { true } else { false }
+        }
+    }
+
+    /// Most connections of one kind that may be in the handshake at once.
     private static let maximumPendingHandshakes = 32
+    /// Most of them from one network address.
+    private static let maximumPendingHandshakesPerAddress = 8
     /// Most authenticated sessions at once.
     private static let maximumSessions = 64
 
-    /// Reserves a slot for a connection that has not authenticated yet.
-    func beginHandshake() -> Bool {
-        guard pendingHandshakes < Self.maximumPendingHandshakes else { return false }
-        pendingHandshakes += 1
-        return true
+    /// Makes a place for a connection that has not authenticated yet. When all are taken, the oldest
+    /// connection of the address that holds the most is closed: a client that means to sign in needs a
+    /// moment, and one that only holds its place must not keep others out.
+    ///
+    /// - Returns: What to pass to ``endHandshake(_:)``.
+    func beginHandshake(from origin: HandshakeOrigin, close: @escaping @Sendable () async -> Void) -> UUID {
+        let new = PendingHandshake(id: UUID(), origin: origin, close: close)
+        // Oldest first.
+        let sameKind = pendingHandshakes.filter { $0.isFromNetwork == new.isFromNetwork && (new.isFromNetwork || $0.origin == origin) }
+        let sameOrigin = sameKind.filter { $0.origin == origin }
+        let surplus: PendingHandshake?
+        if new.isFromNetwork, sameOrigin.count >= Self.maximumPendingHandshakesPerAddress {
+            surplus = sameOrigin.first
+        } else if sameKind.count >= Self.maximumPendingHandshakes {
+            let counts = Dictionary(grouping: sameKind, by: \.origin).mapValues(\.count)
+            let most = counts.values.max()
+            surplus = sameKind.first { counts[$0.origin] == most }
+        } else {
+            surplus = nil
+        }
+        if let surplus {
+            endHandshake(surplus.id)
+            Task { await surplus.close() }
+        }
+        pendingHandshakes.append(new)
+        return new.id
     }
 
-    func endHandshake() {
-        pendingHandshakes -= 1
+    func endHandshake(_ id: UUID) {
+        pendingHandshakes.removeAll { $0.id == id }
     }
 
     /// Records an authenticated session. Returns `nil` when too many are open.
@@ -487,6 +552,13 @@ public actor RemoteAdminDispatcher {
                 return .value(val)
 
             case .browseHostPath(let path):
+                // As for downloads (`ChunkedFileTransfer.validateDownloadPath`).
+                guard role == .admin || RemoteHostPathBrowser.hasConfiguredRoots(configSnapshot) else {
+                    return .error(
+                        code: "unauthorized",
+                        message: "Browsing folders requires the 'admin' role unless 'allowed_browse_roots' is set in the daemon configuration."
+                    )
+                }
                 let listing = try RemoteHostPathBrowser.browse(path: path, config: configSnapshot)
                 return .hostDirectory(listing)
 
@@ -811,10 +883,14 @@ public actor LocalAdminControlServer {
         handshakeTimeout: Duration = .seconds(15),
         onOpenTunnelChannel: TunnelOpenHandler?
     ) async {
-        guard await dispatcher.beginHandshake() else {
-            await transport.close()
-            return
+        let origin: RemoteAdminDispatcher.HandshakeOrigin = if requiredClientID != nil {
+            .p2p
+        } else if let address = transport.remoteAddress {
+            .network(address)
+        } else {
+            .local
         }
+        let handshakeID = await dispatcher.beginHandshake(from: origin) { await transport.close() }
         let watchdog = Task {
             try? await Task.sleep(for: handshakeTimeout)
             if !Task.isCancelled { await transport.close() }
@@ -831,10 +907,10 @@ public actor LocalAdminControlServer {
                 requiredClientID: requiredClientID
             )
             watchdog.cancel()
-            await dispatcher.endHandshake()
+            await dispatcher.endHandshake(handshakeID)
         } catch {
             watchdog.cancel()
-            await dispatcher.endHandshake()
+            await dispatcher.endHandshake(handshakeID)
             await transport.close()
             return
         }
@@ -1061,6 +1137,7 @@ private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecke
 }
 
 private final class NIOAdminFrameTransport: AdminFrameTransport, @unchecked Sendable {
+    var remoteAddress: String? { channel.remoteAddress?.adminClientAddress }
     private let channel: any Channel
     let incomingFrames: AsyncStream<Data>
     private let budget: AdminInboundBudget?

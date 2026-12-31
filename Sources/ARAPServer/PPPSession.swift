@@ -15,6 +15,7 @@ public import Foundation
 import Logging
 public import AppleTalkCore
 public import MacIPGateway
+public import Utilities
 
 private let pppLogger = Logger(label: "com.codebutler.aftertalk.ppp.session")
 
@@ -254,6 +255,8 @@ public actor PPPSession {
     private var assignedIP: IPv4Address?
     private var assignment: PPPIPAssignment?
     private var connectSpeed: UInt32?
+    /// Failed logins of this caller over all its sessions.
+    private let loginThrottle: LoginThrottle
     /// When the call began to count: once the line is up and the user is in. Until then, when this session was
     /// made, which on a serial port may be hours before anyone calls.
     private var connectedAt = Date()
@@ -333,6 +336,7 @@ public actor PPPSession {
         configuration: PPPSessionConfiguration = PPPSessionConfiguration(),
         networkBridge: (any PPPNetworkBridge)? = nil,
         initialConnectSpeed: UInt32? = nil,
+        loginThrottle: LoginThrottle = LoginThrottle(),
         onUpdate: (@Sendable (ARAPClientSnapshot) -> Void)? = nil,
         onEnded: (@Sendable (String) -> Void)? = nil
     ) {
@@ -343,6 +347,7 @@ public actor PPPSession {
         self.onUpdate = onUpdate
         self.onEnded = onEnded
         self.connectSpeed = initialConnectSpeed
+        self.loginThrottle = loginThrottle
         self.modem = ATModemResponder(
             mode: configuration.modemMode,
             advertisedBaudRate: configuration.baudRate,
@@ -951,9 +956,10 @@ public actor PPPSession {
         }
 
         let trimmedUser = peerID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isLockedOut = loginThrottle.isLockedOut(stream.callerKey)
         let authenticated: Bool
         if let account = configuration.authPolicy.account(forUsername: trimmedUser),
-           account.password == password {
+           account.password == password, !isLockedOut {
             username = account.username
             isGuest = false
             authenticated = true
@@ -971,6 +977,7 @@ public actor PPPSession {
             await sendPAPAck(identifier: reqID)
             await beginIPCP()
         } else {
+            loginThrottle.failed(stream.callerKey)
             let nak = PAPPacket.authenticateNak(
                 identifier: reqID,
                 message: "Invalid username or password."
@@ -1024,14 +1031,14 @@ public actor PPPSession {
         let account = configuration.authPolicy.account(forUsername: trimmedUser)
         let isGuestLogin = account == nil && configuration.authPolicy.allowGuest
             && (trimmedUser.isEmpty || trimmedUser.caseInsensitiveCompare("guest") == .orderedSame)
-        if isGuestLogin || account.map({ account in
-           CHAPMD5.verify(
-               response: respValue,
-               identifier: chapChallengeID,
-               secret: account.password,
-               challenge: chapChallengeValue
-           )
-        }) == true {
+        // Checked for an unknown name as well, so that the time it takes says nothing.
+        let matches = CHAPMD5.verify(
+            response: respValue,
+            identifier: chapChallengeID,
+            secret: account?.password ?? "",
+            challenge: chapChallengeValue
+        )
+        if isGuestLogin || (account != nil && matches && !loginThrottle.isLockedOut(stream.callerKey)) {
             username = account?.username ?? "Guest"
             isGuest = isGuestLogin
             authCompleted = true
@@ -1039,6 +1046,7 @@ public actor PPPSession {
             await sendCHAPSuccess(identifier: respID)
             await beginIPCP()
         } else {
+            loginThrottle.failed(stream.callerKey)
             let failure = CHAPPacket.failure(
                 identifier: respID,
                 message: "Authentication failed."
