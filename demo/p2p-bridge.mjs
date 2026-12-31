@@ -24,6 +24,7 @@ import {
   base64ToBytes,
   createSignedDirectoryCard,
   createSignedInboxMessage,
+  createVersionNotice,
   decryptPairwiseSignal,
   defaultBrowserDisplayName,
   defaultVirtualNetwork,
@@ -40,6 +41,8 @@ import {
   sha256,
   unsealSignedInboxMessage,
   verifySignedDirectoryCard,
+  P2P_PROTOCOL_VERSION,
+  VERSION_NOTICE_KIND,
   bytesToHex,
 } from './p2p-crypto.mjs';
 import { NostrRelayPool } from './p2p-nostr.mjs';
@@ -469,7 +472,9 @@ export class BrowserP2PBridge {
 
     // 1. Same-browser multi-tab BroadcastChannel (optional offline shortcut)
     if (this._BroadcastChannel) {
-      const channelName = `aftertalk-demo-p2p-v1:${this.roomName}`;
+      // Named after the protocol version (§3.0), so that a tab still running another version is not
+      // linked here. It appears in the Directory as incompatible instead.
+      const channelName = `aftertalk-demo-p2p-v${P2P_PROTOCOL_VERSION}:${this.roomName}`;
       this._channel = new this._BroadcastChannel(channelName);
       this._channel.onmessage = (ev) => this._handleBroadcastMessage(ev?.data);
       this._broadcastHello(true);
@@ -701,6 +706,12 @@ export class BrowserP2PBridge {
         this._unregisterPairwisePeer(peerID);
         break;
       }
+      case 'send_version_notice': {
+        if (!peerID || !encHex) return;
+        const notice = createVersionNotice({ identity: this.identity, recipientPeerID: peerID });
+        this.nostrPool.publish(inboxTag(peerID), await sealSignedInboxMessage(notice, encHex), true);
+        break;
+      }
       case 'disconnect_peer': {
         if (!peerID) return;
         // Tell the peer this is deliberate; it would otherwise try to reconnect.
@@ -877,6 +888,7 @@ export class BrowserP2PBridge {
       note: card.note || '',
       accessMode: card.accessMode || 'approval',
       services: Array.isArray(card.services) ? card.services : [],
+      protocolVersion: card.version,
       timestamp: card.timestamp,
       seenAtMs: Date.now(),
     });
@@ -906,6 +918,13 @@ export class BrowserP2PBridge {
       minRequestPowDifficulty: Math.min(this.powDifficulty, 8),
     });
     if (!msg || msg.fromPeerID === this.identity.peerID) return;
+    // A relay may deliver a notice again; it must not end a later visit.
+    if (msg.kind === VERSION_NOTICE_KIND
+        && !this._markSignalHandled(msg.fromPeerID, textEncoder.encode(msg.signatureHex.toLowerCase()))) return;
+    if (msg.kind === VERSION_NOTICE_KIND || msg.kind === 'other_version') {
+      this._reportOtherVersion(msg.kind, msg.fromPeerID, msg.fromEncryptionPublicKeyHex, msg.version, false);
+      return;
+    }
     if (!this._markInboxMessageHandled(msg)) return;
 
     // Deliver into WASI `P2PManager` (or JS test listener)
@@ -913,6 +932,25 @@ export class BrowserP2PBridge {
       this.onInboxMessage?.(msg);
     } catch {}
     this._emitEvent({ type: 'inbox_message', message: msg, snapshot: this.snapshot() });
+  }
+
+  /**
+   * Hands contact with a peer on another protocol version (§3.0) to WASI `P2PManager`, which knows
+   * whom the user wants to reach, tells them, and decides whether to answer.
+   */
+  _reportOtherVersion(kind, fromPeerID, encryptionPublicKeyHex, version, isAuthenticated) {
+    if (version === P2P_PROTOCOL_VERSION) return;
+    const message = {
+      kind,
+      fromPeerID,
+      fromEncryptionPublicKeyHex: encryptionPublicKeyHex ?? '',
+      protocolVersion: version,
+      isAuthenticated,
+    };
+    try {
+      this.onInboxMessage?.(message);
+    } catch {}
+    this._emitEvent({ type: 'other_version', message, snapshot: this.snapshot() });
   }
 
   // -------------------------------------------------------------------------
@@ -990,6 +1028,12 @@ export class BrowserP2PBridge {
         || Math.abs(Math.floor(Date.now() / 1000) - signal.timestamp) > SIGNAL_MAX_AGE_SECONDS) return;
     // Every signal is sealed with a new AES-GCM nonce, so the same ciphertext twice is a replay.
     if (!this._markSignalHandled(peerInfo.peerID, base64ToBytes(content))) return;
+    // Peers from before the shared version number send none.
+    const version = Number.isSafeInteger(signal.version) ? signal.version : 1;
+    if (version !== P2P_PROTOCOL_VERSION) {
+      this._reportOtherVersion('other_version', peerInfo.peerID, peerInfo.encryptionPublicKeyHex, version, true);
+      return;
+    }
 
     const key = peerInfo.peerID;
     const kind = signal.kind;
@@ -1122,7 +1166,7 @@ export class BrowserP2PBridge {
 
   async _publishPairwiseSignal(peerID, peerEncPubHex, signalObj) {
     const pairKey = derivePairwiseKey(this.identity, peerEncPubHex);
-    const enc = await encryptPairwiseSignal(signalObj, pairKey);
+    const enc = await encryptPairwiseSignal({ version: P2P_PROTOCOL_VERSION, ...signalObj }, pairKey);
     this.nostrPool.publish(pairwiseTopicHash(this.identity.peerID, peerID), enc, true);
   }
 
@@ -1426,6 +1470,7 @@ export class BrowserP2PBridge {
     await this._waitForIceGathering(pc, iceTimeoutMs);
 
     const code = encodeSignalCode(OFFER_PREFIX, {
+      version: P2P_PROTOCOL_VERSION,
       offerId,
       peerId: this.peerId,
       displayName: this.displayName,
@@ -1444,6 +1489,9 @@ export class BrowserP2PBridge {
     const decoded = decodeSignalCode(signalCode);
     if (!decoded) {
       throw new Error('Invalid AfterTalk WebRTC offer/answer code');
+    }
+    if (decoded.version !== P2P_PROTOCOL_VERSION) {
+      throw new Error('This code is from another version of AfterTalk. Both sides need the same version.');
     }
     if (!this.running) this.start();
 
@@ -1483,6 +1531,7 @@ export class BrowserP2PBridge {
       await this._waitForIceGathering(pc, iceTimeoutMs);
 
       const answerCode = encodeSignalCode(ANSWER_PREFIX, {
+        version: P2P_PROTOCOL_VERSION,
         offerId: pending.id,
         peerId: this.peerId,
         displayName: this.displayName,

@@ -1125,6 +1125,17 @@ export function isInitiator(localPeerID, remotePeerID) {
   return String(localPeerID).toLowerCase() > String(remotePeerID).toLowerCase();
 }
 
+/**
+ * The one version number of the AfterTalk P2P protocol, `P2PProtocol.version` in Swift. Peers work
+ * together only if theirs are equal. `docs/P2P_PROTOCOL.md` §3.0 says when to raise it, and which
+ * formats must never change because they tell the versions apart.
+ */
+export const P2P_PROTOCOL_VERSION = 3;
+
+function isProtocolVersion(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
 function directoryCanonicalBytes(card) {
   const sortedServices = [...(card.services || [])].sort().join(',');
   const joined = [
@@ -1153,10 +1164,11 @@ export function createSignedDirectoryCard({
   accessMode = 'public',
   services = ['AppleShare'],
   powDifficulty = 12,
+  version = P2P_PROTOCOL_VERSION,
   nowSeconds = Math.floor(Date.now() / 1000),
 }) {
   const card = {
-    version: 1,
+    version,
     peerID: identity.peerID,
     encryptionPublicKeyHex: identity.encryptionPublicKeyHex,
     displayName: String(displayName || '').slice(0, 48),
@@ -1175,8 +1187,9 @@ export function createSignedDirectoryCard({
   return card;
 }
 
+/** Checks age, proof of work and signature. Accepts every protocol version. */
 export function verifySignedDirectoryCard(card, { minPowDifficulty = 0, maxAgeSeconds = 300, nowSeconds = Math.floor(Date.now() / 1000) } = {}) {
-  if (!card || card.version !== 1) return false;
+  if (!card || !isProtocolVersion(card.version)) return false;
   // `Math.abs(NaN) > max` is false, so a missing or non-numeric timestamp must fail here.
   if (!Number.isSafeInteger(card.timestamp)) return false;
   const pub = canonicalPeerIDToBytes(card.peerID);
@@ -1201,21 +1214,29 @@ function canonicalPeerIDToBytes(hex) {
   return bytes && bytes.byteLength === 32 && bytesToHex(bytes) === hex ? bytes : null;
 }
 
-/** Wire version of `SignedInboxMessage` written and accepted (`docs/P2P_PROTOCOL.md` §3.4). */
-export const INBOX_MESSAGE_VERSION = 2;
 /** How long relays keep Trust Requests and replies for a peer that is offline. */
 export const INBOX_RETENTION_SECONDS = 7 * 24 * 3600;
 /** Accepted clock difference; also the lifetime of a `public_hello` and of a pairwise signal. */
 export const SIGNAL_MAX_AGE_SECONDS = 300;
+
+const INBOX_KINDS = new Set(['trust_request', 'trust_accepted', 'trust_revoked', 'public_hello']);
 
 /** Messages a stranger can send unasked carry proof of work, with or without an invite token. */
 function inboxKindRequiresPoW(kind) {
   return kind === 'trust_request' || kind === 'public_hello';
 }
 
-/** The signed bytes: every field as `<UTF-8 length in decimal>:<bytes>`. */
+/** Every field as `<UTF-8 length in decimal>:<bytes>`. */
+function lengthPrefixedBytes(fields) {
+  return concatBytes(...fields.flatMap((field) => {
+    const bytes = utf8(field);
+    return [utf8(`${bytes.byteLength}:`), bytes];
+  }));
+}
+
+/** The signed bytes of an inbox message. */
 function inboxCanonicalBytes(msg) {
-  const fields = [
+  return lengthPrefixedBytes([
     'aftertalk.inbox',
     String(msg.version),
     String(msg.kind),
@@ -1228,11 +1249,45 @@ function inboxCanonicalBytes(msg) {
     String(msg.inviteToken ?? ''),
     msg.viaDirectory === true ? 'directory' : '',
     String(msg.timestamp),
-  ];
-  return concatBytes(...fields.flatMap((field) => {
-    const bytes = utf8(field);
-    return [utf8(`${bytes.byteLength}:`), bytes];
-  }));
+  ]);
+}
+
+/** Reserved `kind` of the reply to a message in another protocol version. */
+export const VERSION_NOTICE_KIND = 'unsupported_version';
+
+function versionNoticeBytes(notice) {
+  return lengthPrefixedBytes([
+    'aftertalk.version', String(notice.version), notice.fromPeerID, notice.toPeerID, String(notice.timestamp),
+  ]);
+}
+
+/** Creates a `P2PVersionNotice` matching Swift (§3.4.1). Its format is the same in every version. */
+export function createVersionNotice({
+  identity,
+  recipientPeerID,
+  version = P2P_PROTOCOL_VERSION,
+  nowSeconds = Math.floor(Date.now() / 1000),
+}) {
+  const notice = {
+    kind: VERSION_NOTICE_KIND,
+    version,
+    fromPeerID: identity.peerID,
+    toPeerID: String(recipientPeerID).toLowerCase(),
+    timestamp: Math.trunc(nowSeconds),
+    signatureHex: '',
+  };
+  notice.signatureHex = bytesToHex(identity.sign(versionNoticeBytes(notice)));
+  return notice;
+}
+
+/** Checks recipient, age and signature. */
+export function verifyVersionNotice(notice, { recipientPeerID, nowSeconds = Math.floor(Date.now() / 1000) }) {
+  if (notice?.kind !== VERSION_NOTICE_KIND || !isProtocolVersion(notice.version)) return false;
+  if (notice.toPeerID !== recipientPeerID.toLowerCase() || !Number.isSafeInteger(notice.timestamp)) return false;
+  if (Math.abs(Math.trunc(nowSeconds) - notice.timestamp) > SIGNAL_MAX_AGE_SECONDS) return false;
+  const pub = canonicalPeerIDToBytes(notice.fromPeerID);
+  const sig = hexToBytes(notice.signatureHex);
+  return Boolean(pub && sig?.byteLength === 64) && ed25519Verify(sig, versionNoticeBytes(notice), pub);
 }
 
 /**
@@ -1251,7 +1306,7 @@ export function createSignedInboxMessage({
   nowSeconds = Math.floor(Date.now() / 1000),
 }) {
   const msg = {
-    version: INBOX_MESSAGE_VERSION,
+    version: P2P_PROTOCOL_VERSION,
     kind,
     fromPeerID: identity.peerID,
     toPeerID: String(recipientPeerID).toLowerCase(),
@@ -1278,7 +1333,7 @@ export function verifySignedInboxMessage(msg, {
   minRequestPowDifficulty = 0,
   nowSeconds = Math.floor(Date.now() / 1000),
 } = {}) {
-  if (!msg || msg.version !== INBOX_MESSAGE_VERSION || typeof msg.kind !== 'string') return false;
+  if (!msg || msg.version !== P2P_PROTOCOL_VERSION || !INBOX_KINDS.has(msg.kind)) return false;
   if (typeof recipientPeerID !== 'string' || msg.toPeerID !== recipientPeerID.toLowerCase()) return false;
   if (!Number.isSafeInteger(msg.timestamp)) return false;
   const age = Math.trunc(nowSeconds) - msg.timestamp;
@@ -1304,14 +1359,32 @@ export async function sealSignedInboxMessage(msgObj, recipientEncPubHex) {
   return bytesToBase64(sealed);
 }
 
+/**
+ * Opens a sealed inbox message of any protocol version.
+ *
+ * @returns {Promise<object|null>} a verified message or version notice of this version's format; or
+ *   `{ kind: 'other_version', ... }` with the unauthenticated envelope of a message in another
+ *   version; or null.
+ */
 export async function unsealSignedInboxMessage(base64Content, identity, opts = {}) {
   const raw = base64ToBytes(base64Content);
   if (!raw) return null;
   try {
     const plaintext = await unsealInboxBox(raw, identity);
     const msg = JSON.parse(textDecoder.decode(plaintext));
-    if (!verifySignedInboxMessage(msg, { ...opts, recipientPeerID: identity.peerID })) return null;
-    return msg;
+    const verifyOpts = { ...opts, recipientPeerID: identity.peerID };
+    if (msg?.kind === VERSION_NOTICE_KIND) return verifyVersionNotice(msg, verifyOpts) ? msg : null;
+    if (isProtocolVersion(msg?.version) && msg.version !== P2P_PROTOCOL_VERSION) {
+      const enc = hexToBytes(msg.fromEncryptionPublicKeyHex);
+      if (!canonicalPeerIDToBytes(msg.fromPeerID) || enc?.byteLength !== 32) return null;
+      return {
+        kind: 'other_version',
+        version: msg.version,
+        fromPeerID: msg.fromPeerID,
+        fromEncryptionPublicKeyHex: bytesToHex(enc),
+      };
+    }
+    return verifySignedInboxMessage(msg, verifyOpts) ? msg : null;
   } catch {
     return null;
   }
