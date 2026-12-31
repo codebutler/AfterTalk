@@ -595,6 +595,30 @@ struct CrashReportingTests {
     // MARK: - PendingCrashUploader End-to-End Loopback HTTP Tests
 
     #if !os(WASI)
+    @Test("Uploading the reports listed at launch leaves a report written afterwards alone")
+    func uploaderIgnoresReportsWrittenAfterLaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aft-crash-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Both files are truncated, as a report is while the signal handler is still writing it.
+        let earlier = directory.appendingPathComponent("crash-1-1-0.crash")
+        try Data("partial".utf8).write(to: earlier)
+        let listed = PendingCrashUploader.pendingCrashFiles(in: directory)
+        let later = directory.appendingPathComponent("crash-2-2-0.crash")
+        try Data("partial".utf8).write(to: later)
+
+        let uploader = PendingCrashUploader(
+            crashDirectory: directory,
+            dsn: try SentryDSN(parsing: "https://key@example.invalid/1"),
+            environment: "test",
+            transport: StubEnvelopeTransport(statusCode: 200)
+        )
+        let summary = await uploader.uploadPendingCrashes(files: listed)
+        #expect(summary.deletedCorrupt == 1)
+        #expect(!FileManager.default.fileExists(atPath: earlier.path))
+        #expect(FileManager.default.fileExists(atPath: later.path))
+    }
+
     @Test("PendingCrashUploader uploads scrubbed Sentry Envelope over HTTP, cleans expired/corrupt files, and removes uploaded files")
     func pendingCrashUploaderEndToEnd() async throws {
         let tempDir = FileManager.default.temporaryDirectory

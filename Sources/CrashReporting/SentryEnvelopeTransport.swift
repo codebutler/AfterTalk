@@ -280,7 +280,7 @@ private final class NIOSentryEnvelopeHandler: ChannelInboundHandler, @unchecked 
 
 // MARK: - Pending Crash Uploader (Linux Next-Launch Processor)
 
-/// Summary returned by ``PendingCrashUploader/uploadPendingCrashes(now:)``.
+/// Summary returned by ``PendingCrashUploader/uploadPendingCrashes(now:files:)``.
 public struct PendingCrashUploadSummary: Sendable, Equatable {
     public let uploaded: Int
     public let deletedExpired: Int
@@ -350,27 +350,35 @@ public actor PendingCrashUploader {
         }
     }
 
-    /// Scans `crashDirectory` for `*.crash` files, scrubs and uploads valid ones, and cleans up
-    /// uploaded, expired, corrupt, or retry-exhausted files.
+    /// Lists the `*.crash` files in `crashDirectory` right now, oldest name first.
+    ///
+    /// ``CrashReportingService`` calls this before it installs the signal handler, so the list
+    /// holds only reports from earlier crashes and never one the current process is writing.
+    public static func pendingCrashFiles(in crashDirectory: URL) -> [URL] {
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: crashDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        return entries
+            .filter { $0.pathExtension == "crash" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// Scrubs and uploads valid `*.crash` files, and cleans up uploaded, expired, corrupt, or
+    /// retry-exhausted ones.
+    ///
+    /// - Parameters:
+    ///   - now: Reference time for age-based expiration.
+    ///   - files: The files to process, from ``pendingCrashFiles(in:)``. `nil` scans
+    ///     `crashDirectory` at the time of the call.
     @discardableResult
-    public func uploadPendingCrashes(now: Date = Date()) async -> PendingCrashUploadSummary {
+    public func uploadPendingCrashes(now: Date = Date(), files: [URL]? = nil) async -> PendingCrashUploadSummary {
         guard let transport else {
             return PendingCrashUploadSummary()
         }
 
-        let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(
-            at: crashDirectory,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return PendingCrashUploadSummary()
-        }
-
-        let crashFiles = entries
-            .filter { $0.pathExtension == "crash" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            .prefix(maxFilesPerRun)
+        let crashFiles = (files ?? Self.pendingCrashFiles(in: crashDirectory)).prefix(maxFilesPerRun)
 
         var uploaded = 0
         var deletedExpired = 0
