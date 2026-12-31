@@ -611,7 +611,9 @@ struct AURPTests {
             peerHost: "10.0.0.9",
             handshakeTimeout: .seconds(5),
             tickleInterval: .milliseconds(50),
-            lastHeardTimeout: .milliseconds(250),
+            // Must outlast `open` and the checks after it: the peer never answers a Tickle, so on a
+            // stalled runner a short timeout drops the connection before they run.
+            lastHeardTimeout: .seconds(2),
             riReqMaxRetries: 3,
             riReqRetryInterval: .milliseconds(100),
             link: cLink
@@ -621,8 +623,8 @@ struct AURPTests {
         #expect(await retryingPeer.learnedRoutes().map(\.rangeStart) == [77])
         #expect(await retryingPeer.isPeerConnected == true)
 
-        // Wait for LastHeard dead-peer timeout (250 ms) while peer ignores Tickles.
-        let lastHeardDeadline = ContinuousClock.now + .seconds(3)
+        // Wait for the LastHeard dead-peer timeout while the peer ignores Tickles.
+        let lastHeardDeadline = ContinuousClock.now + .seconds(15)
         while await retryingPeer.isPeerConnected && ContinuousClock.now < lastHeardDeadline {
             try await Task.sleep(for: .milliseconds(20))
         }

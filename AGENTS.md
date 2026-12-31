@@ -232,6 +232,27 @@ chore: prune stale screenshot fixtures
    - Keep Direct LAN WebSocket (`wss://`) **completely hidden from Browser `/admin/`** (browsers block `ws://` via Mixed Content on HTTPS origins and reject self-signed `wss://` with no JS certificate-pinning API; Browser `/admin/` is P2P WebRTC only). On native macOS/Linux, use automatic **TOFU** (`TrustCertificateDialog` with `View Certificate...`), never manual TLS fingerprint entry.
    - Simplify admin pairing copy to `"Admin Key:"` (accepting pasted `aftertalk://admin/...` deep links silently).
 
+### One way to make each UI element
+**IMPORTANT**: Each element below has one shared implementation, which owns its look and behavior. Use it, and change it there when it needs to look or act differently. **NEVER** draw a second version. `Tests/AfterTalkGUITests/OneWayTests.swift` fails the build for other ways to make them.
+
+| Element | Use | Owns |
+|---------|-----|------|
+| Tooltip | `.tooltip("...")` on a widget, `Tooltip.show(_:at:)` for something drawn on a `Canvas` | Pale yellow style, padding, maximum width and wrapping, placement, and no tooltips in a window without focus |
+| Window, dialog | `Window(style:)`; `PopupModal` for a dialog inside a window | Title bar, close box, 12pt dialog padding, fixed or resizable size |
+| Alert (question, warning, error) | `Alert`, shown by `AlertWindow` or `AlertModal` | Icon, button order, Cancel as the default next to a risky action |
+| Dialog buttons | `DialogButtonBar` with `DialogButton`s | Spacing, default ring, Return and Escape |
+| Toolbar button, segmented switch, stepper | `PlatinumBevelButton`, `SegmentedControl` | Bevels, pressed and disabled looks, icon, arrow and menu |
+| List with columns | `ListTable` with `ListTableRow` | Header, sorting, row height, selection and stripes |
+| Text field | `InputText`, `InputTextMultiline`, with `hint:` for the gray text | Well, focus ring, placeholder |
+| Label and value | `FieldLabel`, `LabelValueRow` | Small Charcoal label, right-aligned, Geneva value |
+| Error under a field | `ErrorText` | Small Stop icon with black Geneva text |
+| Status light | `StatusDot`, or `StatusDot.draw` on a `Canvas` | Pixel shape and colors |
+| Menu bar | `Screens/AppMenuBar.swift`, once for the Mac and the web demo | Items, shortcuts, check marks, what is enabled |
+| Menu in a window | `Menu` and `MenuItem` | Highlight, separators, submenus |
+| Tabs | `PlatinumTabView` | Tab shape and pane |
+| Text cut to a width | `TextFit` | The ellipsis, at the end or in the middle |
+| Color as one number | `IM_COL32`; `UI.blendedU32` to mix two | Byte order |
+
 ### Linux GUI & Headless Wayland Testing (Sway)
 To build `AfterTalkGUI` on Linux and verify native Wayland multi-window (`SDL_VIDEODRIVER=wayland`, `xdg_shell`, zero-config Sway auto-floating for fixed-size windows, overflowing `xdg_popup` menus, and a live `grim` compositor screenshot):
 
@@ -713,6 +734,7 @@ func Icon(...) { IconRenderer.drawIcon(...) }
 | `ImGui.SetWindowFocus` | `SetWindowFocus(name)` |
 | `ImGui.PushStyleColor/Pop` | `.styleColor(idx, color)` modifier |
 | `ImGui.PushStyleVar/Pop` | `.styleVar(idx, val)` modifier |
+| `ImGui.BeginTooltip` / `SetTooltip` | `.tooltip(string)` modifier (or `Tooltip.show` on a `Canvas`) |
 | Custom hit testing | `TapArea(id, size:) { }.onTap { }.onDoubleTap { }` |
 | `ImGui.Combo` | `Combo(id, currentItem: $binding, items:)` |
 

@@ -718,14 +718,7 @@ public struct PlatinumBevelButton: UIComponent {
         }
 
         if let tooltip, hovered && !popupOpen {
-            if isNativeMultiWindow {
-                NativeWindowManager.shared.enqueueTooltip(anchor: ImVec2(pos.x, pos.y + buttonSize.y + 4)) {
-                    ImGui.TextUnformatted(tooltip, nil)
-                }
-            } else if ImGui.BeginTooltip() {
-                ImGui.TextUnformatted(tooltip, nil)
-                ImGui.EndTooltip()
-            }
+            Tooltip.show(tooltip, at: .below(min: pos, max: ImVec2(pos.x + buttonSize.x, pos.y + buttonSize.y)))
         }
 
         if let menuContent {
