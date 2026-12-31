@@ -674,13 +674,13 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         self.externallyOccupiedRanges = provider
     }
 
-    /// Installs the check for sockets of this node that a printer listens on. Only peers with
-    /// `allowPrinting` reach those, whatever protocol the printer uses: PAP, or ADSP for a StyleWriter.
+    /// Installs the check for sockets of this node that a printer uses, also for a connection
+    /// that is open. Only peers with `allowPrinting` reach those, whatever protocol the printer uses: PAP, or ADSP for a StyleWriter.
     func setPrinterSocketCheck(_ check: (@Sendable (UInt8) -> Bool)?) {
         isPrinterSocket = check
     }
 
-    /// Whether a printer listens on `socket` of this node and the peer may not print.
+    /// Whether a printer uses `socket` of this node and the peer may not print.
     func isClosedToPeer(_ peerID: String, socket: UInt8) -> Bool {
         peers[peerID]?.policy.allowPrinting != true && isPrinterSocket?(socket) == true
     }

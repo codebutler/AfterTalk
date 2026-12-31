@@ -33,7 +33,7 @@ extension P2PManager {
         )
         appleTalkNode = node
         await datagramService.setPrinterSocketCheck { [weak node] socket in
-            node?.hasName(on: socket, withType: P2PPacketPolicyFilter.isClassicPrinterNBPEntityType) ?? false
+            node?.isPrinterSocket(socket) ?? false
         }
         try await node.start()
         // The file server may still be starting, and the node does not wait for it.

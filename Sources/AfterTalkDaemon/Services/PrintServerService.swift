@@ -20,8 +20,10 @@ final class PrintServerService: ManagedService {
     private let config: PrintServerServiceConfiguration
     private let outputMode: String
     private let jobs: DaemonPrintJobRecorder
-    /// Nil without PAP.
+    /// The printers on the local AppleTalk network. Nil without PAP.
     private let boundPrinters: [PAPBoundPrinter]?
+    /// Whether the printers are for trusted peers only, without a local AppleTalk network.
+    private let isPeersOnly: Bool
     private let lprPort: UInt16?
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
@@ -38,12 +40,10 @@ final class PrintServerService: ManagedService {
         restartSettings = ["enable_pap": .bool(parsed.enablePAP), "enable_lpr": .bool(config.enableLPR)]
 
         let printers = parsed.enablePAP ? config.buildPAPConfigurations() : []
+        isPeersOnly = parsed.transportSpec?.isPeersOnly ?? false
         if printers.isEmpty {
             boundPrinters = nil
         } else {
-            let network = try await start.openAppleTalk(
-                parsed.transportSpec, socket: printers[0].slsSocket, isServerNode: true, parts: &parts
-            )
             let options = config.processingOptions
             let receive: @Sendable (PAPReceivedJob) async -> Void = { job in
                 let title = job.metadata.title ?? "Untitled"
@@ -57,12 +57,19 @@ final class PrintServerService: ManagedService {
                 }
                 jobs.record(title: title, source: source, byteCount: job.data.count, outputDetail: detail)
             }
-            let server = PAPMultiPrinterServer(
-                io: network.io, interface: network.interface, ownsIO: false,
-                configurations: printers, onJobReceived: receive
-            )
-            parts.add { await server.stop() }
-            boundPrinters = try await server.start()
+            if isPeersOnly {
+                boundPrinters = []
+            } else {
+                let network = try await start.openAppleTalk(
+                    parsed.transportSpec, socket: printers[0].slsSocket, isServerNode: true, parts: &parts
+                )
+                let server = PAPMultiPrinterServer(
+                    io: network.io, interface: network.interface, ownsIO: false,
+                    configurations: printers, onJobReceived: receive
+                )
+                parts.add { await server.stop() }
+                boundPrinters = try await server.start()
+            }
             let node = start.peers.node
             let peers = Task {
                 await PAPMultiPrinterServer.servePeers(through: node, configurations: printers, onJobReceived: receive)
@@ -107,6 +114,7 @@ final class PrintServerService: ManagedService {
             config: config,
             outputMode: outputMode,
             boundPrinters: boundPrinters,
+            isPeersOnly: isPeersOnly,
             lprPort: lprPort,
             jobs: jobs.list(),
             serviceID: id

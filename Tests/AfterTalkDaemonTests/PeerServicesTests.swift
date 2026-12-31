@@ -48,7 +48,7 @@ struct PeerServicesTests {
             try Data("hello".utf8).write(to: folder.appendingPathComponent("File"))
         }
 
-        func start(_ kind: String) async throws {
+        func start(_ kind: String, printTransport: DaemonValue? = nil) async throws {
             let config: [String: DaemonValue] = switch kind {
             case "afp_server": [
                 "server_name": .string("Files"), "enable_appletalk": .bool(false), "enable_tcp": .bool(true),
@@ -64,7 +64,8 @@ struct PeerServicesTests {
             case "print_server": [
                 "printer_name": .string("Paper"), "output_dir": .string(folder.path), "enable_lpr": .bool(false),
                 "printer_types": .array([.string("imageWriterII"), .string("styleWriter")]),
-                "transport": .object(["type": .string("ethertalk"), "interface": .string("udp://127.0.0.1:\(hub.port)")]),
+                "transport": printTransport
+                    ?? .object(["type": .string("ethertalk"), "interface": .string("udp://127.0.0.1:\(hub.port)")]),
             ]
             default: [:]
             }
@@ -183,7 +184,22 @@ struct PeerServicesTests {
             return found["AFPServer"] != nil && found["ColorStyleWriter2400"] != nil
         }
 
+        // The peer opens a connection to the printer (PAP OpenConn, Inside AppleTalk, 2nd Ed., Ch. 10
+        // Fig. 10-4), which gets a socket of its own.
+        let node = try await pair.daemonPeers.startAppleTalkNode()
+        let socketsBefore = node.boundSockets
+        let client = try await pair.peer.startAppleTalkNode().openSocket()
+        try await client.sendDDP(
+            destination: try #require(found["ImageWriter"]), sourceSocket: client.number,
+            protocolType: DDPConstants.protocolATP,
+            payload: Data([0x60, 1, 0, 1, 77, 1, 0, 0, client.number, 8, 0, 0])
+        )
+        try await Self.poll("the printer opens a socket") { node.boundSockets.count > socketsBefore.count }
+        let jobSocket = try #require(node.boundSockets.first { !socketsBefore.contains($0) })
+        #expect(await !pair.daemonPeers.datagramService.isClosedToPeer(pair.peerID, socket: jobSocket))
+
         await pair.daemonPeers.updatePeerPermissions(peerID: pair.peerID) { $0.allowPrinting = false }
+        #expect(await pair.daemonPeers.datagramService.isClosedToPeer(pair.peerID, socket: jobSocket), "the open job ends too")
         #expect(try await pair.lookUp().keys.sorted() == ["AFPServer"])
         // The peer still knows the addresses. PAP and ADSP (StyleWriter) alike get no answer.
         for type in ["ImageWriter", "ColorStyleWriter2400"] {
@@ -196,6 +212,51 @@ struct PeerServicesTests {
         await pair.daemonPeers.updatePeerPermissions(peerID: pair.peerID) { $0.allowAppleShare = false }
         #expect(try await pair.lookUp().isEmpty)
         await pair.stop()
+    }
+
+    @Test("Printers for peers only need no local AppleTalk network")
+    func printersForPeersOnly() async throws {
+        let pair = try await Pair()
+        try await pair.start("print_server", printTransport: .object(["type": .string("p2p")]))
+        try await pair.start("p2p")
+        try await pair.connect(PeerPermissions(allowAppleShare: false, allowPrinting: true))
+        try await Self.poll("the peer finds the printer") { try await pair.lookUp()["ImageWriter"] != nil }
+        let status = try await pair.supervisor.serviceStatus(serviceID: "print_server").objectValue?["config"]?.objectValue
+        #expect(status?["pap_enabled"] == .bool(true))
+        #expect(status?["peers_only"] == .bool(true))
+        #expect(status?["bound_printers"] == .array([]))
+        await pair.stop()
+    }
+
+    @Test("A file server that stops with a warning is no longer offered to peers")
+    func gracefulStop() async throws {
+        let pair = try await Pair()
+        for kind in ["p2p", "afp_server"] { try await pair.start(kind) }
+        try await pair.connect(PeerPermissions(allowAppleShare: true, allowPrinting: false))
+        try await Self.poll("the peer finds the server") { try await pair.lookUp()["AFPServer"] != nil }
+        _ = try await pair.supervisor.stopService(serviceID: "afp_server", graceSeconds: 1, message: "Bye")
+        #expect(await pair.daemonPeers.attachedAFPServer == nil)
+        #expect(try await pair.lookUp().isEmpty)
+        await pair.stop()
+    }
+
+    @Test("A slow refresh of the peers' access does not undo a later one")
+    func accessRefreshOrder() async {
+        let registry = LiveVolumeMetaRegistry()
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        let (began, begin) = AsyncStream.makeStream(of: Void.self)
+        let slow = Task {
+            await registry.refresh {
+                begin.finish()
+                for await _ in gate {}
+                return [1: (name: "Folder", defaultAudience: .trustedReadWrite, isReadOnly: false)]
+            }
+        }
+        for await _ in began {}
+        await registry.refresh { [1: (name: "Folder", defaultAudience: .localLANOnly, isReadOnly: false)] }
+        open.finish()
+        await slow.value
+        #expect(registry.lookup(volumeID: 1)?.defaultAudience == .localLANOnly)
     }
 }
 

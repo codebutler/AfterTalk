@@ -309,7 +309,8 @@ extension NBPBrowseService {
             while let datagram = try? await socket.readDDP(), self.generation == gen {
                 guard datagram.protocolType == DDPConstants.protocolNBP else { continue }
                 for tuple in NBPParser.parseLookupReply(datagram.payload)
-                    where tuple.type == "AFPServer" || ClassicPrinterType.from(nbpType: tuple.type) != nil {
+                    // The Chooser prints with PAP, which the Color StyleWriters (GrayShare on ADSP) don't speak.
+                    where tuple.type == "AFPServer" || ClassicPrinterType.from(nbpType: tuple.type)?.transport == .pap {
                     let zone = tuple.zone == "*" ? selectedZone : tuple.zone
                     let address = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
                     guard let peer = PeerAppleTalkNode.owner?(address) else { continue }

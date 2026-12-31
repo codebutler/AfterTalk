@@ -79,6 +79,10 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
         )
     }
 
+    /// Whether this names the links to trusted peers (``PeerAppleTalkNode``) instead of a network of this
+    /// computer. Only the print server can run on those alone.
+    var isPeersOnly: Bool { type?.lowercased() == PeerAppleTalkNode.interface }
+
     #if !os(WASI)
     /// Decodes like ``decode(from:)`` but fails on a field of the wrong type and on a port or node
     /// number that does not fit, where `decode(from:)` ignores it and the service would run on the

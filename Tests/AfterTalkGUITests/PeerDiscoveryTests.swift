@@ -50,6 +50,7 @@ struct PeerDiscoveryTests {
         let printer = try await bob.startAppleTalkNode().openSocket()
         try printer.registerNBPName(object: "Bob's Printer", type: "LaserWriter", zone: "*")
         try printer.registerNBPName(object: "Bob's Mac", type: "Workstation", zone: "*")
+        try printer.registerNBPName(object: "Bob's Printer", type: "ColorStyleWriter2400", zone: "*")
 
         let browser = NBPBrowseService()
         browser.selectedZone = "Far Away"
@@ -67,9 +68,14 @@ struct PeerDiscoveryTests {
         try await poll("the server and the printer are listed") { !browser.afpServers.isEmpty && !browser.laserWriters.isEmpty }
         #expect(browser.afpServers.map(\.object) == ["Bob's Mac"])
         #expect(browser.laserWriters.map(\.object) == ["Bob's Printer"])
-        #expect(browser.allEntries.count == 2, "The Chooser has no use for the rest")
+        #expect(browser.allEntries.count == 2, "The Chooser cannot print to a StyleWriter and has no use for a Workstation")
         #expect(browser.afpServers.first?.interface == PeerAppleTalkNode.interface(ofPeer: bobID.peerID))
         #expect(browser.afpServers.first?.network == bobID.defaultVirtualNetwork)
+
+        // Bob may do nothing here, so its answers only reach a dynamic socket. Printing prefers a static one.
+        let printing = try PeerAppleTalkNode.openSocket(preferring: 0x25)
+        #expect(AppleTalkNode.dynamicSockets.contains(printing.number))
+        printing.closeNow()
 
         // A connection opened for Bob sends to nobody else.
         let bobsAddress = AppleTalkAddress(network: bobID.defaultVirtualNetwork, node: bobID.defaultVirtualNode, socket: 250)

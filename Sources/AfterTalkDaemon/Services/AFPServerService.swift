@@ -223,9 +223,11 @@ final class AFPServerService: WarningService {
 
     /// A volume that `audiences` does not list yet is hidden from peers.
     private static func update(_ audiences: LiveVolumeMetaRegistry, from server: AFPServerCore) async {
-        audiences.reset(Dictionary(uniqueKeysWithValues: await server.activeVolumes().map {
-            ($0.volumeID, (name: $0.name, defaultAudience: $0.access.p2pAudience, isReadOnly: $0.isReadOnly))
-        }))
+        await audiences.refresh {
+            Dictionary(uniqueKeysWithValues: await server.activeVolumes().map {
+                ($0.volumeID, (name: $0.name, defaultAudience: $0.access.p2pAudience, isReadOnly: $0.isReadOnly))
+            })
+        }
     }
 }
 

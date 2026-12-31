@@ -57,11 +57,6 @@ struct NBPNameTable: Sendable {
         self = changed
     }
 
-    /// Whether a registered name on `socket` has a type that `matches`.
-    func hasName(on socket: UInt8, withType matches: (String) -> Bool) -> Bool {
-        names.contains { $0.socket == socket && matches($0.type) }
-    }
-
     /// Lets `source` answer lookups too, besides the registered names. `nil` ends that.
     mutating func setSource(_ source: NBPNameSource?, socket: UInt8) {
         sources[socket] = source

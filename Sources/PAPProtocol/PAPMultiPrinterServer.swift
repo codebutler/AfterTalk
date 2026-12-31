@@ -252,7 +252,9 @@ public actor PAPMultiPrinterServer {
                     source: host, listeningSocket: configuration.slsSocket, configuration: grayShare, onJobReceived: onJob
                 )
             case .sharedHost(let host):
-                GrayShareServer(source: host, listeningSocket: nil, configuration: grayShare, onJobReceived: onJob)
+                GrayShareServer(
+                    source: host.printerSockets, listeningSocket: nil, configuration: grayShare, onJobReceived: onJob
+                )
             case .perPrinter(let interface, let makeIO):
                 GrayShareServer(
                     io: makeIO(configuration.slsSocket), interface: interface, configuration: grayShare, onJobReceived: onJob
@@ -268,7 +270,10 @@ public actor PAPMultiPrinterServer {
                 configuration: configuration, onJobReceived: onJobReceived
             )
         case .sharedHost(let host):
-            PAPServer(source: host, listeningSocket: nil, configuration: configuration, onJobReceived: onJobReceived)
+            PAPServer(
+                source: host.printerSockets, listeningSocket: nil,
+                configuration: configuration, onJobReceived: onJobReceived
+            )
         case .perPrinter(let interface, let makeIO):
             PAPServer(
                 io: makeIO(configuration.slsSocket), interface: interface,
