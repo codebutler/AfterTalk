@@ -13,7 +13,7 @@ Every cryptographic derivation, Nostr event envelope, JSON schema, WebRTC DataCh
 | **Bridge, Control Channel & Filter** | `Sources/AppleTalkP2P/P2PAppleTalkBridge.swift` | `Sources/AppleTalkP2P/P2PAppleTalkBridge.swift` (compiled into WASI), `scripts/wasm/demo/p2p-bridge.mjs` |
 | **Low-Latency DDP Priority Queue** | `Sources/AppleTalkP2P/P2PGameModeScheduler.swift` | `Sources/AppleTalkP2P/P2PGameModeScheduler.swift` (compiled into WASI) |
 | **Network Number Remapping** | `Sources/AppleTalkP2P/NetworkNumberRemapper.swift` | `Sources/AppleTalkP2P/NetworkNumberRemapper.swift` (compiled into WASI) |
-| **Orchestration & WASI Bridge** | `Sources/AppleTalkP2P/P2PManager.swift` | `Sources/AppleTalkP2P/P2PManager.swift` (`#if os(WASI)`), `Sources/AfterTalkGUI/WASI/WASIVNetBridge.swift`, `Sources/AfterTalkGUI/WASI/WASIVirtualEnvironment.swift`, `scripts/wasm/demo/aftertalk-host.mjs` |
+| **Orchestration & WASI Bridge** | `Sources/AppleTalkP2P/P2PManager.swift`, `P2PManager+Trust.swift`, `P2PManager+LANBridge.swift` (both builds), `P2PManager+Signaling.swift`, `P2PManager+Links.swift` | the same shared files, `Sources/AppleTalkP2P/P2PManager+Browser.swift`, `Sources/AfterTalkGUI/WASI/WASIVNetBridge.swift`, `Sources/AfterTalkGUI/WASI/WASIVirtualEnvironment.swift`, `scripts/wasm/demo/aftertalk-host.mjs` |
 | **Router Exterior Port & Isolation** | `Sources/AppleTalkRouter/AppleTalkRouter.swift`, `Sources/AppleTalkRouter/RouterConfiguration.swift` | `Sources/AppleTalkRouter/AppleTalkRouter.swift`, `Sources/AppleTalkRouter/EtherTalkRouterPort.swift` (safe `.softSeed` `wasm0` bridge) |
 | **Golden Vectors & Interop Tests** | `Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift`, `Tests/AppleTalkP2PTests/LiveP2PIntegrationTests.swift`, `Tests/AppleTalkP2PTests/P2PWebDemoWasm0BridgeTests.swift` | `scripts/wasm/demo/p2p-crypto.test.mjs`, `scripts/wasm/demo/p2p-nostr.test.mjs`, `scripts/wasm/demo/p2p-bridge.test.mjs`, `scripts/wasm/demo/verify-p2p-interop.mjs` |
 
@@ -426,7 +426,7 @@ Peer clocks must agree to within five minutes, as for Directory cards.
 
 #### Glare Resolution (Simultaneous Offer Tie-Breaker)
 
-When both peers send an `"offer"` simultaneously, both native Swift (`P2PManager.swift`) and browser JS (`p2p-bridge.mjs`) apply the deterministic **Perfect Negotiation polite/impolite** rule (`TrysteroTopics.isInitiator`):
+When both peers send an `"offer"` simultaneously, both native Swift (`P2PManager+Signaling.swift`) and browser JS (`p2p-bridge.mjs`) apply the deterministic **Perfect Negotiation polite/impolite** rule (`TrysteroTopics.isInitiator`):
 
 ```text
 isInitiator(localPeerID, remotePeerID) := localPeerID.lowercased() > remotePeerID.lowercased()
@@ -434,6 +434,7 @@ isInitiator(localPeerID, remotePeerID) := localPeerID.lowercased() > remotePeerI
 
 - **Impolite peer (`isInitiator == true`, lexicographically higher `peerID`):** Keeps its pending offer/PeerConnection, ignores the polite peer's offer, and re-publishes its own `localOfferSDP` if ICE gathering has already completed.
 - **Polite peer (`isInitiator == false`, lexicographically lower `peerID`):** Closes its superseded pending `PeerConnection`, removes any stale session, accepts the initiator's SDP offer, gathers ICE, and publishes `"answer"` with the initiator's `sessionNonce`.
+- **Late offers:** Relays do not keep the order of events, so the polite peer's superseded offer can arrive after its answer. The offerer ignores an offer whose `timestamp` is not later than that of the answer it has accepted from the same peer.
 
 ---
 

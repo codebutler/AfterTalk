@@ -602,6 +602,56 @@ struct P2PLinkAndGuestTests {
         await transport.close()
     }
 
+    @Test("An offer that arrives after the peer's answer does not end the link")
+    func lateOffer() async throws {
+        let pair = [try identity(105), try identity(106)]
+        let nodeIsFirst = TrysteroTopics.isInitiator(localPeerID: pair[0].peerID, remotePeerID: pair[1].peerID)
+        let host = pair[nodeIsFirst ? 0 : 1], peer = pair[nodeIsFirst ? 1 : 0]
+        let topic = TrysteroTopics.pairwiseTopicHash(host.peerID, peer.peerID)
+        let key = try peer.derivePairwiseKey(peerEncryptionPublicKey: host.encryptionPublicKey)
+        let hub = InMemorySignalingHub()
+        let signaling = RecordingSignaling(await hub.makeClient())
+        let node = manager(host, store: store(trusting: peer), signaling: signaling)
+        await node.start()
+        let sender = await hub.makeClient()
+        await sender.start()
+        @Sendable func sent(_ kind: PairwiseSignalMessage.Kind) -> [PairwiseSignalMessage] {
+            signaling.contents(topic).compactMap { try? PairwiseSignalMessage.decrypt($0, with: key) }
+                .filter { $0.kind == kind }
+        }
+        func send(_ kind: PairwiseSignalMessage.Kind, _ nonce: String, sdp: String, at date: Date) async throws {
+            let signal = PairwiseSignalMessage(
+                kind: kind, fromPeerID: peer.peerID, sessionNonce: nonce, sdp: sdp, now: date
+            )
+            try await sender.publish(topicTag: topic, content: signal.encrypt(with: key), ephemeral: true)
+        }
+
+        #expect(await poll { !sent(.offer).isEmpty })
+        let offer = try #require(sent(.offer).first)
+        let link = WebRTCDataChannelTransport(
+            localPeerID: peer.peerID, remotePeerID: host.peerID, sessionNonce: offer.sessionNonce,
+            enableSTUN: false, bindAddress: "127.0.0.1"
+        )
+        let other = WebRTCDataChannelTransport(
+            localPeerID: peer.peerID, remotePeerID: host.peerID, sessionNonce: "other",
+            enableSTUN: false, bindAddress: "127.0.0.1"
+        )
+        let answered = Date()
+        let answer = try await link.acceptOfferAndCreateAnswerSDP(#require(offer.sdp), gatherTimeoutMs: 1200)
+        let otherOffer = try await other.createOfferSDP(gatherTimeoutMs: 1200)
+        try await send(.answer, offer.sessionNonce, sdp: answer, at: answered)
+        try await send(.offer, "late", sdp: otherOffer, at: answered)
+        #expect(await poll { await node.snapshot().connectionStates[peer.peerID]?.isConnected == true })
+        // Signals are handled in order, so the late one is done with once this one is answered.
+        try await send(.offer, "newer", sdp: otherOffer, at: answered.addingTimeInterval(2))
+        #expect(await poll { !sent(.answer).isEmpty })
+        #expect(sent(.answer).map(\.sessionNonce) == ["newer"])
+        await node.stop()
+        await sender.stop()
+        await link.close()
+        await other.close()
+    }
+
     @Test("Guests are limited, expire without a connection, and leave when Public ends")
     func guestLimit() async throws {
         let hub = InMemorySignalingHub()
