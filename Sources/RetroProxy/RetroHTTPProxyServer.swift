@@ -450,8 +450,9 @@ public actor RetroHTTPProxyServer {
                         allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
                         // The client asked for plain HTTP, and many old sites answer on port 443
                         // with a certificate for another name. But a bad certificate may also
-                        // come from an attacker, so send nothing that identifies the user.
-                        stripCredentials: stripCredentials || failure == .tls,
+                        // come from an attacker, and so may a closed or reset connection, so send
+                        // nothing that identifies the user.
+                        stripCredentials: stripCredentials || failure != .connection,
                         timeoutSeconds: cfg.connectTimeoutSeconds,
                         maxBodyBytes: cfg.maxBodyBytes,
                         eventLoopGroup: eventLoopGroup
@@ -488,7 +489,9 @@ public actor RetroHTTPProxyServer {
                     let archived = WaybackURLRewriter.unwrapWaybackURL(resolvedRedirect.pathAndQuery)
                     if !archived.hasPrefix("/"),
                        !Self.isSameArchivedPage(archived, as: originalEndpoint.absoluteURLString) {
-                        upstreamResponse.setHeader("Location", value: archived)
+                        // Requests have no fragment, so the endpoint lost it (RFC 9110 section 10.2.2).
+                        let fragment = archived.contains("#") ? "" : rawLocation.drop { $0 != "#" }
+                        upstreamResponse.setHeader("Location", value: archived + fragment)
                         break
                     }
                 }

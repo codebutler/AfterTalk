@@ -371,6 +371,33 @@ struct AURPPeerSessionTests {
         await next.close()
     }
 
+    @Test("A passive link keeps its peer when another link is configured for the same address")
+    func passiveAndConfiguredPeer() async throws {
+        let port = try Self.freeUDPPort()
+        let peers = try [LoopbackPeer(), LoopbackPeer()]
+        let passive = AURPUDPWireLink(peerHost: "*", localPort: port)
+        let configured = AURPUDPWireLink(peerHost: "127.0.0.1", peerPort: peers[1].port, localPort: port)
+        let (toPassive, passiveContinuation) = AsyncStream<Data>.makeStream()
+        let (toConfigured, configuredContinuation) = AsyncStream<Data>.makeStream()
+        _ = try await passive.open { passiveContinuation.yield($0) }
+        let request = AURPPacket.routing(
+            destinationDI: .null, sourceDI: .ipv4(127, 0, 0, 1),
+            connectionID: 7, sequenceNumber: 0, flags: .allSUI,
+            command: .openReq(version: AURPConstants.aurpVersion, options: [])
+        ).encode()
+        peers[0].send(request, to: port)
+        var atPassive = toPassive.makeAsyncIterator(), atConfigured = toConfigured.makeAsyncIterator()
+        #expect(await atPassive.next() == request)
+
+        _ = try await configured.open { configuredContinuation.yield($0) }
+        peers[0].send(Data([1]), to: port)
+        peers[1].send(Data([2]), to: port)
+        #expect(await atPassive.next() == Data([1]))
+        #expect(await atConfigured.next() == Data([2]))
+        await passive.close()
+        await configured.close()
+    }
+
     @Test("A port that another program uses is not taken from it")
     func portOfAnotherProgram() async throws {
         let other = try LoopbackPeer(address: "0.0.0.0")

@@ -137,18 +137,18 @@ struct NATAndGatewayRobustnessTests {
         let start = synAck.sequenceNumber &+ 1
         var expected = start
         await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected)
-        var segments = 0
+        var received = 0
         while Int(expected &- start) < total {
             let segment = try #require(try await harness.nextTCP())
             guard !segment.payload.isEmpty else { continue }
-            segments += 1
+            received += segment.payload.count
             #expect(segment.sequenceNumber == expected)
             // As a 9,600 bps modem would: ten bits for each byte.
             try await Task.sleep(for: .milliseconds((segment.payload.count + 40) * 10_000 / 9_600))
             if segment.sequenceNumber == expected { expected &+= UInt32(segment.payload.count) }
             await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected)
         }
-        #expect(segments == (total + 535) / 536)
+        #expect(received == total)
         await harness.nat.stop()
         try await server.close()
     }

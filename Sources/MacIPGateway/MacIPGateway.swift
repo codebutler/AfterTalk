@@ -722,13 +722,18 @@ public actor MacIPGateway {
     }
 
     private func sendNBPLookupForIP(_ ip: IPv4Address) async {
-        guard let gwAddr = gatewayAddress, let io = gatewayIO else { return }
+        guard gatewayAddress != nil else { return }
         let now = Date()
         if let last = lastNBPLookupSent[ip], now.timeIntervalSince(last) < 1.0 {
             return
         }
         lastNBPLookupSent[ip] = now
+        await sendNBPLookup(for: ip, to: AppleTalkAddress(network: 0, node: 0xFF, socket: 0), zone: configuration.zone)
+    }
 
+    /// Asks the station at `target`, or all on this cable, whether it has the address `ip`.
+    private func sendNBPLookup(for ip: IPv4Address, to target: AppleTalkAddress, zone: String) async {
+        guard let gwAddr = gatewayAddress, let io = gatewayIO else { return }
         let nbpID = nextNBPID
         nextNBPID &+= 1
         if nextNBPID == 0 { nextNBPID = 1 }
@@ -736,13 +741,12 @@ public actor MacIPGateway {
         let packet = NBPBuilder.lookupPacket(
             object: ip.description,
             type: MacIPConstants.nbpAddressType,
-            zone: configuration.zone,
+            zone: zone,
             id: nbpID,
             address: gwAddr
         )
-        let broadcast = AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket)
         try? await io.sendDDP(
-            destination: broadcast,
+            destination: AppleTalkAddress(network: target.network, node: target.node, socket: NBPConstants.nisSocket),
             sourceSocket: gwAddr.socket,
             protocolType: DDPConstants.protocolNBP,
             payload: packet
@@ -773,6 +777,10 @@ public actor MacIPGateway {
         for _ in 0..<3 {
             lastNBPLookupSent[ip] = nil
             await sendNBPLookupForIP(ip)
+            // The broadcast stays on this cable, and the Mac may be behind a router. A lookup can
+            // go straight to a node's names information socket (Inside AppleTalk, 2nd Ed., Ch. 7,
+            // p. 7-9); "*" stands for whatever zone it is in.
+            if let holder = leases.formerHolder(of: ip) { await sendNBPLookup(for: ip, to: holder, zone: "*") }
             for _ in 0..<8 {
                 try? await Task.sleep(for: .milliseconds(50))
                 if leases.isActiveClientIP(ip) { return true }

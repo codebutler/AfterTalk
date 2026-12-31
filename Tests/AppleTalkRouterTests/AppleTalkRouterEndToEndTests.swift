@@ -548,7 +548,7 @@ struct AppleTalkRouterEndToEndTests {
 
         // Verify AppleTalkRouter recorded both directions of the cross-fabric unicast flow
         // (LocalTalk client <-> EtherTalk peer) for live Network Map Node A -> Node B pulses!
-        let routedFlows = await router.routedFlowSnapshot()
+        var routedFlows = await router.routedFlowSnapshot()
         let reqFlow = AppleTalkFlowKey(
             source: AppleTalkPeerKey(network: ltoAddr.network, node: ltoAddr.node),
             destination: AppleTalkPeerKey(network: ethPeerAddr.network, node: ethPeerAddr.node)
@@ -557,6 +557,11 @@ struct AppleTalkRouterEndToEndTests {
             source: AppleTalkPeerKey(network: ethPeerAddr.network, node: ethPeerAddr.node),
             destination: AppleTalkPeerKey(network: ltoAddr.network, node: ltoAddr.node)
         )
+        // The router counts a datagram after sending it, so the client can have the reply first.
+        while routedFlows.peerFlows[repFlow] == nil, ContinuousClock.now < echoDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+            routedFlows = await router.routedFlowSnapshot()
+        }
         #expect((routedFlows.peerFlows[reqFlow] ?? 0) >= 1)
         #expect((routedFlows.peerFlows[repFlow] ?? 0) >= 1)
         #expect(routedFlows.rxPackets == 0)

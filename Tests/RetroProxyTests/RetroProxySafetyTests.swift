@@ -273,22 +273,26 @@ struct RetroProxyAccessControlTests {
         }
     }
 
-    private func get(_ url: String, through port: UInt16) async throws -> String {
+    private func get(_ url: String, headers: String = "", through port: UInt16) async throws -> String {
         let promise = MultiThreadedEventLoopGroup.singleton.next().makePromise(of: String.self)
         let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .channelInitializer { $0.pipeline.addHandler(Collector(promise: promise)) }
             .connect(host: "127.0.0.1", port: Int(port)).get()
-        try await channel.writeAndFlush(ByteBuffer(string: "GET \(url) HTTP/1.0\r\n\r\n"))
+        try await channel.writeAndFlush(ByteBuffer(string: "GET \(url) HTTP/1.0\r\n\(headers)\r\n"))
         return try await promise.futureResult.get()
     }
 
     @Test("An archived redirect to another address reaches the browser, one to another date does not")
     func archivedRedirects() async throws {
+        @Sendable func host(in request: String) -> Substring {
+            request.split(separator: "\r\n").first { $0.lowercased().hasPrefix("host: ") }?.dropFirst(6) ?? ""
+        }
         let archive = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .childChannelInitializer { $0.pipeline.addHandler(Scripted { request in
                 switch request.split(separator: " ")[1] {
                 case "/web/19991231id_/http://site.example/dir":
-                    "HTTP/1.0 302 Found\r\nLocation: /web/19991231id_/http://site.example/dir/\r\nContent-Length: 0\r\n\r\n"
+                    // An absolute address with a fragment, which the browser needs too.
+                    "HTTP/1.0 302 Found\r\nLocation: http://\(host(in: request))/web/19991231id_/http://site.example/dir/#part\r\nContent-Length: 0\r\n\r\n"
                 case "/web/19991231id_/http://site.example/dir/":
                     "HTTP/1.0 302 Found\r\nLocation: /web/19990101id_/http://www.site.example:80/dir/\r\nContent-Length: 0\r\n\r\n"
                 default:
@@ -305,7 +309,7 @@ struct RetroProxyAccessControlTests {
 
         let redirect = try await get("http://site.example/dir", through: port)
         #expect(redirect.hasPrefix("HTTP/1.0 302"))
-        #expect(redirect.contains("Location: http://site.example/dir/\r\n"))
+        #expect(redirect.contains("Location: http://site.example/dir/#part\r\n"))
         let page = try await get("http://site.example/dir/", through: port)
         #expect(page.hasPrefix("HTTP/1.0 200"))
         #expect(page.contains("page.html"))
@@ -316,8 +320,8 @@ struct RetroProxyAccessControlTests {
     @Test("A site whose HTTPS port resets connections is fetched over HTTP")
     func resetHTTPSPort() async throws {
         let site = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .childChannelInitializer { $0.pipeline.addHandler(Scripted { _ in
-                "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nplain site"
+            .childChannelInitializer { $0.pipeline.addHandler(Scripted { request in
+                "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nplain site\(request.contains("secret") ? ", cookie" : "")"
             }) }
             .bind(host: "127.0.0.1", port: 0).get()
         let resetting = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
@@ -335,7 +339,9 @@ struct RetroProxyAccessControlTests {
             limits: .init(httpPort: httpPort, httpsPort: UInt16(resetting.localAddress!.port!))
         )
         let port = try await proxy.start()
-        #expect(try await get("http://2130706433:\(httpPort)/", through: port).contains("plain site"))
+        let answer = try await get("http://2130706433:\(httpPort)/", headers: "Cookie: id=secret\r\n", through: port)
+        #expect(answer.contains("plain site"))
+        #expect(!answer.contains("cookie")) // An attacker may have reset the connection.
         await proxy.stop()
         try await site.close()
         try await resetting.close()

@@ -1311,6 +1311,21 @@ struct MacIPGatewayLinkTests {
         #expect(leases.assignDynamic(for: mac(12), now: later)?.ipAddress == IPv4Address(192, 168, 199, 10))
     }
 
+    @Test("A pool of millions of addresses is not searched for every Mac", .timeLimit(.minutes(1)))
+    func largePool() throws {
+        var leases = MacIPLeaseManager(
+            subnet: try #require(IPv4Subnet(cidr: "10.0.0.0/8")),
+            poolRange: IPv4Address(10, 0, 0, 2)...IPv4Address(10, 255, 255, 254)
+        )
+        let start = ContinuousClock.now
+        for node in UInt8(1)...100 {
+            let mac = AppleTalkAddress(network: 1, node: node, socket: 72)
+            #expect(leases.addressToVerify(for: mac) == nil)
+            #expect(leases.assignDynamic(for: mac)?.ipAddress == IPv4Address(10, 0, 0, 1 + node))
+        }
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
     @Test("An idle Mac keeps its address as long as it answers for it", arguments: [true, false])
     func idleMacKeepsAddress(answers: Bool) async throws {
         let bus = LToUDPPacketBus()
@@ -1354,7 +1369,9 @@ struct MacIPGatewayLinkTests {
 
         let answering = Task {
             while answers, !Task.isCancelled {
+                // Only what is sent to this Mac itself, as if it were behind a router.
                 guard let datagram = try await idle.readDDP(), datagram.protocolType == DDPConstants.protocolNBP,
+                      datagram.destinationNode == idleNode.node,
                       let lookup = NBPParser.parseLookupRequest(datagram.payload), lookup.tuple.object == address.description
                 else { continue }
                 try await idle.sendDDP(

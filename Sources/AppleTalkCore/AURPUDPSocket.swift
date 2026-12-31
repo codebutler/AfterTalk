@@ -209,14 +209,14 @@ final class AURPUDPSocket: @unchecked Sendable {
     private func receiver(of data: Data, from sender: sockaddr_in) -> AURPUDPEndpoint? {
         let endpoints = lock.withLock { self.endpoints }
         let sameHost = endpoints.filter { $0.configuredPeer?.sin_addr.s_addr == sender.sin_addr.s_addr }
-        if !sameHost.isEmpty {
-            // A router without the right to use port 387 sends from another port than it is
-            // configured with, so the port only decides between several peers at one address.
-            if sameHost.count == 1 { return sameHost[0] }
-            return sameHost.first { $0.configuredPeer?.sin_port == sender.sin_port }
+        if let exact = sameHost.first(where: { $0.configuredPeer?.sin_port == sender.sin_port })
+            ?? endpoints.first(where: { $0.hasLearned(sender) }) {
+            return exact
         }
-        return endpoints.first { $0.hasLearned(sender) }
-            ?? endpoints.first { $0.learn(sender, from: data) }
+        // A router without the right to use port 387 sends from another port than it is configured
+        // with. Among several peers at one address, that one cannot be told from the others.
+        if !sameHost.isEmpty { return sameHost.count == 1 ? sameHost[0] : nil }
+        return endpoints.first { $0.learn(sender, from: data) }
     }
 
     /// Sends one packet to `peer`.

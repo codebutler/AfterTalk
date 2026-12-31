@@ -193,9 +193,22 @@ public struct MacIPLeaseManager: Sendable {
         let free = (poolStart.rawValue...poolEnd.rawValue).lazy
             .map { IPv4Address(rawValue: $0) }
             .filter { $0 != gatewayIP && subnet.isUsableHost($0) && leasesByIP[$0] == nil }
-        return free.first { formerLeases[$0].map { Self.sameNode($0.appleTalkAddress, client) } ?? false }
+        // Look through the former leases, not the pool, which can have millions of addresses.
+        let former = formerLeases.values.filter {
+            leasesByIP[$0.ipAddress] == nil && $0.ipAddress != gatewayIP && subnet.isUsableHost($0.ipAddress)
+                && (poolStart...poolEnd).contains($0.ipAddress)
+        }
+        func isOlder(_ lhs: MacIPLease, _ rhs: MacIPLease) -> Bool {
+            (lhs.lastSeen, lhs.ipAddress) < (rhs.lastSeen, rhs.ipAddress)
+        }
+        return former.filter { Self.sameNode($0.appleTalkAddress, client) }.max(by: isOlder)?.ipAddress
             ?? free.first { formerLeases[$0] == nil }
-            ?? free.min { (formerLeases[$0]?.lastSeen ?? .distantPast) < (formerLeases[$1]?.lastSeen ?? .distantPast) }
+            ?? former.min(by: isOlder)?.ipAddress
+    }
+
+    /// The Mac that had `ip` until its lease ran out.
+    public func formerHolder(of ip: IPv4Address) -> AppleTalkAddress? {
+        formerLeases[ip]?.appleTalkAddress
     }
 
     /// The address that ``assignDynamic(for:linkSource:now:)`` would give to `client`, if another

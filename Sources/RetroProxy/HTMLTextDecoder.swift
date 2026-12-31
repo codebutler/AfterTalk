@@ -246,9 +246,10 @@ public enum HTMLTextDecoder {
         return result
     }
 
-    /// ISO-2022-JP switches between ASCII and JIS X 0208 with escape sequences (RFC 1468).
+    /// ISO-2022-JP switches between ASCII, JIS X 0201 Roman and JIS X 0208 with escape sequences
+    /// (RFC 1468).
     private static func shiftJIS(fromISO2022 bytes: [UInt8]) -> [UInt8] {
-        enum Mode { case ascii, katakana, kanji }
+        enum Mode { case ascii, roman, katakana, kanji }
         var mode = Mode.ascii
         var result: [UInt8] = []
         result.reserveCapacity(bytes.count)
@@ -257,7 +258,8 @@ public enum HTMLTextDecoder {
             let byte = bytes[index]
             if byte == 0x1B, index + 2 < bytes.count {
                 switch (bytes[index + 1], bytes[index + 2]) {
-                case (0x28, 0x42), (0x28, 0x4A): mode = .ascii // ESC ( B, ESC ( J
+                case (0x28, 0x42): mode = .ascii // ESC ( B
+                case (0x28, 0x4A): mode = .roman // ESC ( J
                 case (0x28, 0x49): mode = .katakana // ESC ( I
                 case (0x24, 0x40), (0x24, 0x42): mode = .kanji // ESC $ @, ESC $ B
                 default:
@@ -273,7 +275,13 @@ public enum HTMLTextDecoder {
                 result.append(byte + 0x80)
                 index += 1
             } else {
-                result.append(byte)
+                // Roman has a yen sign and an overline where ASCII has a backslash and a tilde.
+                // Shift_JIS only has them full-width.
+                switch (mode, byte) {
+                case (.roman, 0x5C): result += [0x81, 0x8F]
+                case (.roman, 0x7E): result += [0x81, 0x50]
+                default: result.append(byte)
+                }
                 index += 1
             }
         }
