@@ -125,6 +125,10 @@ public final class CrashReportingService: @unchecked Sendable {
         return .started(backend: .sentryCocoa)
         #elseif os(Linux)
         let crashDir = config.cacheDirectoryURL ?? CrashReportingConfig.defaultCrashCacheDirectory(environment: environment)
+        // List earlier reports before installing the handler. The upload below runs in the
+        // background, and if it scanned the directory itself it could pick up a report this
+        // process is still writing, see a truncated file, and delete it as corrupt.
+        let pendingFiles = PendingCrashUploader.pendingCrashFiles(in: crashDir)
         installLinuxSignalHandler(config: config, crashDir: crashDir)
         isStarted = true
         activeBackend = .linuxSignalHandler
@@ -141,7 +145,7 @@ public final class CrashReportingService: @unchecked Sendable {
             transport: linuxUploadTransport
         )
         Task.detached(priority: .background) {
-            _ = await uploader.uploadPendingCrashes()
+            _ = await uploader.uploadPendingCrashes(files: pendingFiles)
         }
         logger.debug("Crash reporting started via Linux POSIX signal handler (component=\(config.component.rawValue))")
         return .started(backend: .linuxSignalHandler)

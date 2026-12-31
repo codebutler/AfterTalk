@@ -98,9 +98,20 @@ public actor AppleTalkPacketDispatcher {
     /// Called once when the server closes our session (CloseSess to the WSS).
     private var peerCloseHandler: (@Sendable () -> Void)?
 
+    /// Waits out one ATP retry timer (*Inside AppleTalk, 2nd Ed.* Ch. 9). Throws when cancelled,
+    /// which is how a partial `TResp` or a completed transaction stops a running timer.
+    typealias RetryTimerSleep = @Sendable (_ nanoseconds: UInt64) async throws -> Void
+    private let retryTimerSleep: RetryTimerSleep
+
     public init(io: any AppleTalkDatagramIO, sourceSocket: UInt8) {
+        self.init(io: io, sourceSocket: sourceSocket, retryTimerSleep: { try await Task.sleep(nanoseconds: $0) })
+    }
+
+    /// Lets tests control the ATP retry timer, so that they do not depend on real time.
+    init(io: any AppleTalkDatagramIO, sourceSocket: UInt8, retryTimerSleep: @escaping RetryTimerSleep) {
         self.io = io
         self.sourceSocket = sourceSocket
+        self.retryTimerSleep = retryTimerSleep
     }
 
     public func setLocalNode(_ node: UInt8) {
@@ -418,9 +429,9 @@ public actor AppleTalkPacketDispatcher {
         waiterTokens[transactionID] = token
         waiterTimeouts[transactionID] = timeoutSeconds
         let clampedNanos = UInt64(max(0.0, timeoutSeconds) * 1_000_000_000)
-        timeoutTasks[transactionID] = Task { [weak self] in
+        timeoutTasks[transactionID] = Task { [weak self, retryTimerSleep] in
             do {
-                try await Task.sleep(nanoseconds: clampedNanos)
+                try await retryTimerSleep(clampedNanos)
             } catch {
                 return
             }
