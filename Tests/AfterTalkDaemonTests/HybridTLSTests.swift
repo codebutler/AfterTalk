@@ -26,6 +26,11 @@ struct HybridTLSTests {
             }
             func errorCaught(context: ChannelHandlerContext, error: any Error) {}
         }
+        // With the system's trust roots, NIOSSL on macOS asks the Security framework, which answers on
+        // another thread. An EmbeddedChannel only works on its own. The certificate is not the subject here.
+        var client = client, server = server
+        client.trustRoots = .certificates([])
+        server.trustRoots = .certificates([])
         let clientDone = Completion(), serverDone = Completion()
         let clientChannel = EmbeddedChannel(), serverChannel = EmbeddedChannel()
         try clientChannel.pipeline.syncOperations.addHandlers([
