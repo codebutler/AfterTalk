@@ -238,7 +238,8 @@ extension AppState {
 
         // Prefer an already-open ANA Control/Observe window, or open ANA Control mode
         if let machine = host.flatMap({ anaMachine(for: $0) }) {
-            if let existing = anaService.remoteWindows.first(where: { $0.machineID == machine.id && $0.isOpen }) {
+            if let existing = anaService.remoteWindows.first(where: { $0.machineID == machine.id && $0.isOpen }),
+               machine.activeSession != nil || anaService.isDemoMode {
                 if !existing.isControlMode {
                     existing.isControlMode = true
                 }
@@ -249,34 +250,21 @@ extension AppState {
             }
             let iface = machine.endpoint.interface
             let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
-            anaService.openRemoteScreen(for: machine, controlMode: true, useHelper: useXPC)
-            if let win = anaService.remoteWindows.first(where: { $0.machineID == machine.id && $0.isOpen }) {
-                anaService.typeClipboard(to: win)
-                networkMapState.clipboardStatusText = win.clipboardStatusText
-            } else {
-                networkMapState.clipboardStatusText = "Opening Control session to type clipboard..."
-            }
+            anaService.openRemoteScreenTypingClipboard(for: machine, useHelper: useXPC)
+            networkMapState.clipboardStatusText = "Opening Control session to type clipboard..."
             return
         }
 
         // Fallback to Timbuktu Pro Remote Control keystroke typing
         if let tbEntry = host.flatMap({ timbuktuHost(for: $0) }) {
             if let existing = timbuktuService.remoteWindows.first(where: { $0.hostID == tbEntry.id && $0.isOpen }) {
-                if existing.isControlMode {
-                    SetWindowFocus.now(existing.windowID)
-                    timbuktuService.typeClipboard(to: existing)
-                    networkMapState.clipboardStatusText = existing.clipboardStatusText
-                    return
-                }
+                SetWindowFocus.now(existing.windowID)
+                timbuktuService.typeClipboard(to: existing)
+                networkMapState.clipboardStatusText = existing.clipboardStatusText
+                return
             }
-            timbuktuService.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
-            if let win = timbuktuService.remoteWindows.first(where: { $0.hostID == tbEntry.id && $0.isOpen }),
-               win.isControlMode {
-                timbuktuService.typeClipboard(to: win)
-                networkMapState.clipboardStatusText = win.clipboardStatusText
-            } else {
-                networkMapState.clipboardStatusText = "Opening Timbuktu Control session..."
-            }
+            timbuktuService.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true, typingClipboard: true)
+            networkMapState.clipboardStatusText = "Opening Timbuktu Control session..."
             return
         }
 

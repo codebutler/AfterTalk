@@ -60,6 +60,13 @@ public struct ZoneInformationTable: Sendable {
         entriesByStart[start]
     }
 
+    /// The table with only the networks that start at one of `networkStarts`.
+    public func restricted(to networkStarts: Set<UInt16>) -> ZoneInformationTable {
+        var result = self
+        result.entriesByStart = entriesByStart.filter { networkStarts.contains($0.key) }
+        return result
+    }
+
     /// Install a complete zone list (e.g. from a seeded local port or AURP `ZI-Rsp`).
     public mutating func setCompleteZones(
         for range: AppleTalkNetworkRange,

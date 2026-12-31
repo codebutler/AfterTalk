@@ -124,6 +124,8 @@ public actor P2PManager {
     let autoBridgeSoftSeedTimeout: Duration
 
     var lastPresencePublishAt: Date = .distantPast
+    /// Changes of the relay settings that are not in effect yet. The Directory card waits for them.
+    var relayChangesInProgress = 0
     var pendingPresenceReplyTask: Task<Void, Never>?
     var publicGuests: [String: PublicGuest] = [:]
     var linkFailures: [String: LinkFailure] = [:]
@@ -202,13 +204,18 @@ public actor P2PManager {
     public func updateConfig(announce: Bool = false, _ mutate: @Sendable (inout P2PNodeConfig) -> Void) async {
         let old = config
         mutate(&config)
+        let new = config
+        #if !os(WASI)
+        // Set before the first `await`, so that no announcement with the new settings goes to the old relays.
+        if new.relays != old.relays { relayChangesInProgress += 1 }
+        #endif
         if config.zoneName != old.zoneName {
             await datagramService.setLocalZone(resolvedLocalZoneName())
             for session in activeSessions.values where session.routerPort == nil {
                 await sendStandaloneControlAnnouncement(on: session.linkFanout)
             }
         }
-        await configChanged(from: old, announce: announce)
+        await configChanged(from: old, to: new, announce: announce)
         if config.autoLANBridge != old.autoLANBridge || config.zoneName != old.zoneName {
             await reconcileAutoLANBridge()
         } else {
@@ -220,7 +227,7 @@ public actor P2PManager {
     public func setVisibility(_ visibility: PeerVisibility) async {
         let old = config
         config.visibility = visibility
-        await configChanged(from: old, announce: true)
+        await configChanged(from: old, to: config, announce: true)
         notifCont.yield(.snapshotChanged)
     }
 

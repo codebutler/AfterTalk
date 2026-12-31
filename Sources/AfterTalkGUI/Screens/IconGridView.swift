@@ -245,7 +245,9 @@ struct IconGridView: Screen {
             }
             renderMarquee()
             renderCrossWindowDropHighlight()
-            let _ = handleDragEnd(offsetH: bounds.offsetH, offsetV: bounds.offsetV, originScreen: originScreen)
+            let _ = handleDragEnd(
+                positions: positions, offsetH: bounds.offsetH, offsetV: bounds.offsetV, originScreen: originScreen
+            )
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
@@ -459,7 +461,7 @@ struct IconGridView: Screen {
             let mousePos = UI.mousePos
             guard hitTestIconCell(mousePos: mousePos, cellScreenPos: cellScreenPos, item: item) else {
                 let io = UI.io
-                if io.pointee.KeySuper || io.pointee.KeyShift {
+                if UI.isMultiSelectKeyDown || io.pointee.KeyShift {
                     session.preMarqueeSelection = session.selectedNodeIDs
                 } else {
                     session.selectedNodeIDs.removeAll()
@@ -477,12 +479,12 @@ struct IconGridView: Screen {
                let anchorIdx = session.items.firstIndex(where: { $0.nodeID == anchorID }) {
                 let lo = min(anchorIdx, i)
                 let hi = max(anchorIdx, i)
-                var ids: Set<UInt32> = io.pointee.KeySuper ? session.selectedNodeIDs : []
+                var ids: Set<UInt32> = UI.isMultiSelectKeyDown ? session.selectedNodeIDs : []
                 for idx in lo...hi {
                     ids.insert(session.items[idx].nodeID)
                 }
                 session.selectedNodeIDs = ids
-            } else if io.pointee.KeySuper {
+            } else if UI.isMultiSelectKeyDown {
                 if session.selectedNodeIDs.contains(item.nodeID) {
                     session.selectedNodeIDs.remove(item.nodeID)
                 } else {
@@ -532,7 +534,7 @@ struct IconGridView: Screen {
         else { return }
 
         let io = UI.io
-        if io.pointee.KeySuper || io.pointee.KeyShift {
+        if UI.isMultiSelectKeyDown || io.pointee.KeyShift {
             session.preMarqueeSelection = session.selectedNodeIDs
         } else {
             session.selectedNodeIDs.removeAll()
@@ -666,9 +668,11 @@ struct IconGridView: Screen {
         saveIconPositions(indices: indicesToSave)
     }
 
-    private func handleDragEnd(offsetH: Float, offsetV: Float, originScreen: ImVec2) {
+    /// - Parameter positions: Where the icons were drawn, which for items without a Finder position
+    ///   differs from the stored one.
+    private func handleDragEnd(positions: [ImVec2], offsetH: Float, offsetV: Float, originScreen: ImVec2) {
         let dragIdx = session.draggingIndex
-        guard dragIdx >= 0, dragIdx < session.items.count else { return }
+        guard dragIdx >= 0, dragIdx < session.items.count, positions.count == session.items.count else { return }
         guard !UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue)) else { return }
 
         let mousePos = UI.mousePos
@@ -684,17 +688,16 @@ struct IconGridView: Screen {
             return
         }
 
-        let anchorPos = session.items[dragIdx].finderInfo?.location ?? (v: 0, h: 0)
-        let anchorLocalX = Float(anchorPos.h) - offsetH
-        let anchorLocalY = Float(anchorPos.v) - offsetV
+        let anchorLocalX = positions[dragIdx].x - offsetH
+        let anchorLocalY = positions[dragIdx].y - offsetV
         let deltaX = (mousePos.x - originScreen.x - session.dragOffset.x) - anchorLocalX
         let deltaY = (mousePos.y - originScreen.y - session.dragOffset.y) - anchorLocalY
 
         var indicesToSave: [Int] = []
         for j in 0..<session.items.count where session.selectedNodeIDs.contains(session.items[j].nodeID) {
             var fi = session.items[j].finderInfo ?? FinderInfo(isDirectory: session.items[j].isDirectory)
-            let newH = max(0, Float(fi.location.h) + deltaX)
-            let newV = max(0, Float(fi.location.v) + deltaY)
+            let newH = max(0, positions[j].x + deltaX)
+            let newV = max(0, positions[j].y + deltaY)
             fi.location = (v: BrowserSession.clampInt16(newV), h: BrowserSession.clampInt16(newH))
             session.items[j].finderInfo = fi
             indicesToSave.append(j)

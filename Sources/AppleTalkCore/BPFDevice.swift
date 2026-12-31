@@ -17,6 +17,8 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
 
     private let lock = NIOLock()
     private var fd: Int32 = -1
+    /// Owns and closes the device.
+    private let readWaiter: DescriptorReadWaiter
     private var pendingFrames: [Data] = []
     private(set) var bufferLength: Int = 0
     private(set) var interfaceName: String
@@ -29,7 +31,9 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
 
     public init(interfaceName: String, promiscuous: Bool = true, enableSNAPFilter: Bool = true) throws {
         self.interfaceName = interfaceName
-        self.fd = try BPFDevice.openBPFDevice()
+        let opened = try BPFDevice.openBPFDevice()
+        self.fd = opened
+        self.readWaiter = DescriptorReadWaiter(descriptor: opened, label: "com.codebutler.aftertalk.bpf.wait")
         do {
             try configureInterface(interfaceName)
             try configureImmediateMode()
@@ -53,15 +57,17 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
     }
 
     public func close() {
-        let fdToClose: Int32 = lock.withLock {
-            let current = fd
+        lock.withLock {
             fd = -1
             pendingFrames.removeAll()
-            return current
         }
-        if fdToClose >= 0 {
-            _ = Darwin.close(fdToClose)
-        }
+        readWaiter.close()
+    }
+
+    /// Reads never block, so a reader that found nothing waits here until a frame arrives.
+    public func waitForFrames(until deadline: ContinuousClock.Instant?) async throws -> Bool {
+        if lock.withLock({ !pendingFrames.isEmpty }) { return true }
+        return try await readWaiter.wait(until: deadline)
     }
 
     /// Read a single frame (non-blocking). Returns nil if no data available.

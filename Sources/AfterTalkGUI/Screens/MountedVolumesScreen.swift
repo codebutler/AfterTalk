@@ -118,11 +118,11 @@ struct MountedVolumesScreen: Screen {
                             Text(vol.serverHost).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                             TableNextColumn()
-                            let freeStr = vol.totalBytes > 0 ? Formatters.formatSize(Int64(vol.freeBytes)) : "—"
+                            let freeStr = vol.totalBytes > 0 ? Formatters.formatSize(Int64(clamping: vol.freeBytes)) : "—"
                             rightAlignedCellText(freeStr, color: textCol)
 
                             TableNextColumn()
-                            let totalStr = vol.totalBytes > 0 ? Formatters.formatSize(Int64(vol.totalBytes)) : "—"
+                            let totalStr = vol.totalBytes > 0 ? Formatters.formatSize(Int64(clamping: vol.totalBytes)) : "—"
                             rightAlignedCellText(totalStr, color: textCol)
                         }
                     }

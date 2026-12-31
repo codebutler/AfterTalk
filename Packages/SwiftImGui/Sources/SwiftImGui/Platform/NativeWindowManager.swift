@@ -1056,6 +1056,11 @@ public final class NativeWindowManager {
         }
     }
 
+    /// Whether the overlay being rendered is a menu or combo popup, not a modal dialog.
+    public var isRenderingPopup: Bool {
+        currentRenderingOverlayKey.map { activePopups[$0] != nil } ?? false
+    }
+
     private func restoreFocusToParent(_ parentKey: String) {
         if windows[parentKey] != nil {
             pendingFocusKey = parentKey

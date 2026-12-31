@@ -15,6 +15,11 @@
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+// Where the local filesystem keeps the parts of a Classic Mac file beside its data fork, as
+// `WASIVFSVolume.swift` and macOS do.
+const FINDER_INFO_XATTR = 'com.apple.FinderInfo';
+const RESOURCE_FORK_XATTR = 'com.apple.ResourceFork';
+
 function makeFsError(code, message) {
   const err = new Error(message);
   err.code = code;
@@ -174,13 +179,35 @@ export function createWasiVfsBackend(wasi) {
       if (st.type === 'dir') throw makeFsError('EISDIR', `Is a directory: ${norm}`);
       return wasi.readFile(norm) || new Uint8Array(0);
     },
-    async writeFile(subPath, bytes) {
+    async writeFile(subPath, bytes, macMetadata = null) {
       const norm = normalizePath(subPath);
       wasi.writeFile(norm, bytes);
+      if (!macMetadata) return;
+      for (const [name, value] of [
+        [FINDER_INFO_XATTR, macMetadata.finderInfo],
+        [RESOURCE_FORK_XATTR, macMetadata.resourceFork],
+      ]) {
+        if (value?.byteLength > 0) {
+          if (!wasi.setXattr(norm, name, value)) throw makeFsError('EIO', `Failed to set '${name}' on '${norm}'`);
+        } else {
+          wasi.removeXattr(norm, name);
+        }
+      }
+    },
+    /** Finder information and resource fork of a file, for a copy that keeps them. */
+    async readMacMetadata(subPath) {
+      const norm = normalizePath(subPath);
+      return {
+        finderInfo: wasi.getXattr(norm, FINDER_INFO_XATTR) || new Uint8Array(0),
+        resourceFork: wasi.getXattr(norm, RESOURCE_FORK_XATTR) || new Uint8Array(0),
+      };
     },
     async mkdir(subPath, opts = {}) {
       const norm = normalizePath(subPath);
       wasi.mkdir(norm, opts);
+      if (opts.finderInfo?.byteLength > 0 && !wasi.setXattr(norm, FINDER_INFO_XATTR, opts.finderInfo)) {
+        throw makeFsError('EIO', `Failed to set '${FINDER_INFO_XATTR}' on '${norm}'`);
+      }
     },
     async remove(subPath, opts = {}) {
       const norm = normalizePath(subPath);
@@ -312,8 +339,47 @@ export async function createAFPMountBackend({
     if (volumeReadOnly) throw makeFsError('EROFS', `Read-only AFP volume: '${resolvedVolume}'`);
   };
 
+  /** Reads a whole fork (`data` or `resource`) in parts of at most 512 KB. */
+  async function readFork(norm, fork) {
+    const chunks = [];
+    let offset = 0;
+    let total = null;
+    while (true) {
+      const res = parseMCPResult(
+        await invoke('afp_read_file', {
+          session_id: sessionId,
+          volume: resolvedVolume,
+          path: norm,
+          fork,
+          encoding: 'base64',
+          offset,
+          length: 512 * 1024,
+        }),
+        'afp_read_file',
+      );
+      const part = base64ToBytes(res.content || '');
+      chunks.push(part);
+      offset += part.byteLength;
+      if (typeof res.total_bytes === 'number') total = res.total_bytes;
+      if (part.byteLength === 0 || total === null || offset >= total) break;
+    }
+    if (total !== null && offset < total) {
+      throw makeFsError('EIO', `Only ${offset} of ${total} bytes of '${norm}' could be read.`);
+    }
+
+    if (chunks.length === 1) return chunks[0];
+    const combined = new Uint8Array(offset);
+    let pos = 0;
+    for (const c of chunks) {
+      combined.set(c, pos);
+      pos += c.byteLength;
+    }
+    return combined;
+  }
+
   function mapEntry(raw) {
     return {
+      nodeID: Number(raw?.node_id || 0),
       name: String(raw?.name || ''),
       type: raw?.is_directory ? 'dir' : 'file',
       size: Number(raw?.data_fork_length || 0),
@@ -368,7 +434,7 @@ export async function createAFPMountBackend({
       }
     },
 
-    async list(subPath) {
+    async list(subPath, { includeHidden = false } = {}) {
       assertOpen();
       const norm = normalizePath(subPath);
       const res = parseMCPResult(
@@ -376,7 +442,7 @@ export async function createAFPMountBackend({
           session_id: sessionId,
           volume: resolvedVolume,
           path: norm,
-          include_hidden: false,
+          include_hidden: includeHidden,
         }),
         'afp_ls',
       );
@@ -388,59 +454,44 @@ export async function createAFPMountBackend({
       const norm = normalizePath(subPath);
       if (norm === '/') throw makeFsError('EISDIR', `Is a directory: ${norm}`);
 
-      const chunks = [];
-      let offset = 0;
-      let total = null;
-      const maxChunk = 512 * 1024;
-
-      while (true) {
-        const res = parseMCPResult(
-          await invoke('afp_read_file', {
-            session_id: sessionId,
-            volume: resolvedVolume,
-            path: norm,
-            encoding: 'base64',
-            offset,
-            length: maxChunk,
-          }),
-          'afp_read_file',
-        );
-        const part = base64ToBytes(res.content || '');
-        chunks.push(part);
-        offset += part.byteLength;
-        if (typeof res.total_bytes === 'number') total = res.total_bytes;
-        if (part.byteLength === 0 || total === null || offset >= total) break;
-      }
-
-      if (chunks.length === 1) return chunks[0];
-      const combined = new Uint8Array(offset);
-      let pos = 0;
-      for (const c of chunks) {
-        combined.set(c, pos);
-        pos += c.byteLength;
-      }
-      return combined;
+      return readFork(norm, 'data');
     },
 
-    async writeFile(subPath, bytes) {
+    /** Finder information and resource fork of a file, for a copy that keeps them. */
+    async readMacMetadata(subPath) {
+      assertOpen();
+      const norm = normalizePath(subPath);
+      const res = parseMCPResult(
+        await invoke('afp_stat', { session_id: sessionId, volume: resolvedVolume, path: norm }),
+        'afp_stat',
+      );
+      return {
+        finderInfo: base64ToBytes(res.finder_info),
+        resourceFork: Number(res.entry?.resource_fork_length || 0) > 0
+          ? await readFork(norm, 'resource')
+          : new Uint8Array(0),
+      };
+    },
+
+    async writeFile(subPath, bytes, macMetadata = null) {
       assertWritable();
       const norm = normalizePath(subPath);
       if (norm === '/') throw makeFsError('EISDIR', `Is a directory: ${norm}`);
       const b64 = bytesToBase64(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
-      parseMCPResult(
-        await invoke('afp_write_file', {
-          session_id: sessionId,
-          volume: resolvedVolume,
-          path: norm,
-          content: b64,
-          encoding: 'base64',
-          overwrite: true,
-        }),
-        'afp_write_file',
-      );
+      const args = {
+        session_id: sessionId,
+        volume: resolvedVolume,
+        path: norm,
+        content: b64,
+        encoding: 'base64',
+        overwrite: true,
+      };
+      if (macMetadata?.finderInfo?.byteLength > 0) args.finder_info = bytesToBase64(macMetadata.finderInfo);
+      if (macMetadata?.resourceFork?.byteLength > 0) args.resource_fork = bytesToBase64(macMetadata.resourceFork);
+      parseMCPResult(await invoke('afp_write_file', args), 'afp_write_file');
     },
 
-    async mkdir(subPath) {
+    async mkdir(subPath, opts = {}) {
       assertWritable();
       const norm = normalizePath(subPath);
       parseMCPResult(
@@ -449,6 +500,7 @@ export async function createAFPMountBackend({
           volume: resolvedVolume,
           action: 'mkdir',
           path: norm,
+          ...(opts.finderInfo?.byteLength > 0 ? { finder_info: bytesToBase64(opts.finderInfo) } : {}),
         }),
         'afp_manage_entry(mkdir)',
       );
@@ -461,7 +513,8 @@ export async function createAFPMountBackend({
       if (opts.recursive) {
         const st = await this.stat(norm);
         if (st?.type === 'dir') {
-          const children = await this.list(norm);
+          // Invisible items too, else the server refuses to delete the folder.
+          const children = await this.list(norm, { includeHidden: true });
           for (const child of children) {
             await this.remove(joinPath(norm, child.name), { recursive: true });
           }
@@ -478,24 +531,26 @@ export async function createAFPMountBackend({
       );
     },
 
+    /** AFP never replaces an existing item, see `YoreFS.rename()`. */
+    renameReplaces: false,
+
     async rename(srcSub, dstSub) {
       assertWritable();
       const src = normalizePath(srcSub);
       const dst = normalizePath(dstSub);
-      // AFP FPRename renames within the same parent directory (`newName` is a single component).
-      // Cross-directory moves fall back to copy + delete in `YoreFS.mv()`.
-      if (dirname(src) !== dirname(dst)) {
-        return false;
-      }
+      // Within a folder FPRename does it, between folders FPMoveAndRename (*Inside AppleTalk, 2nd Ed.*,
+      // Ch. 13). Both leave the resource fork, Finder information and dates alone.
+      const sameFolder = dirname(src) === dirname(dst);
+      const action = sameFolder ? 'rename' : 'move';
       parseMCPResult(
         await invoke('afp_manage_entry', {
           session_id: sessionId,
           volume: resolvedVolume,
-          action: 'rename',
+          action,
           path: src,
-          destination: basename(dst),
+          destination: sameFolder ? basename(dst) : dst,
         }),
-        'afp_manage_entry(rename)',
+        `afp_manage_entry(${action})`,
       );
       return true;
     },
@@ -761,14 +816,14 @@ export class YoreFS {
     return null;
   }
 
-  async readdir(rawPath, cwd = '/') {
+  async readdir(rawPath, cwd = '/', options = {}) {
     const norm = normalizePath(rawPath, cwd, this.home);
     const { mount, backend, subPath } = this.resolveMount(norm);
     const merged = new Map();
 
     let listed = false;
     try {
-      const entries = await backend.list(subPath);
+      const entries = await backend.list(subPath, options);
       listed = true;
       for (const entry of entries || []) {
         if (!entry || !entry.name) continue;
@@ -915,17 +970,34 @@ export class YoreFS {
       if (dst === src || dst.startsWith(src + '/')) {
         throw makeFsError('EINVAL', `cp: cannot copy directory '${src}' into itself ('${dst}')`);
       }
-      await this.mkdir(dst, { recursive: true });
-      const children = await this.readdir(src);
-      for (const child of children) {
-        await this.cp(joinPath(src, child.name), joinPath(dst, child.name), { recursive: true });
-      }
+      await this._copyTree(src, dst, srcStat);
       return dst;
     }
 
-    const data = await this.readFile(src);
-    await this.writeFile(dst, data);
+    if (dst === src) throw makeFsError('EINVAL', `cp: '${src}' and '${dst}' are the same file`);
+    await this._copyFile(src, dst);
     return dst;
+  }
+
+  /**
+   * Copies one file with its Finder information and resource fork. Fails when the destination can't
+   * hold them, so that a move never deletes the only copy of a Classic Mac application.
+   */
+  async _copyFile(src, dst) {
+    const from = this.resolveMount(src);
+    const to = this.resolveMount(dst);
+    if (to.mount?.meta?.readOnly || to.backend.readOnly) {
+      throw makeFsError('EROFS', `Read-only filesystem: ${dst}`);
+    }
+    const metadata = await from.backend.readMacMetadata?.(from.subPath) ?? null;
+    const hasMetadata = metadata?.resourceFork?.byteLength > 0
+      || Boolean(metadata?.finderInfo?.some((byte) => byte !== 0));
+    if (hasMetadata && typeof to.backend.readMacMetadata !== 'function') {
+      throw makeFsError('ENOTSUP', `'${dst}' can't hold the resource fork and file type of '${src}'.`);
+    }
+    const data = await this.readFile(src);
+    if (typeof to.backend.writeFile !== 'function') throw makeFsError('EROFS', `Backend is read-only: ${dst}`);
+    await to.backend.writeFile(to.subPath, data, metadata);
   }
 
   /**
@@ -946,22 +1018,87 @@ export class YoreFS {
     if (dstStat?.type === 'dir') {
       dst = joinPath(dst, basename(src));
     }
-    if (src === dst) return dst;
+    await this.rename(src, dst);
+    return dst;
+  }
 
-    const srcResolved = this.resolveMount(src);
-    const dstResolved = this.resolveMount(dst);
+  /**
+   * Gives `rawSrc` exactly the path `rawDst` (POSIX `rename`), replacing a file or an empty folder
+   * there. The replaced item is deleted only once the move has worked.
+   */
+  async rename(rawSrc, rawDst) {
+    const src = normalizePath(rawSrc, '/', this.home);
+    const dst = normalizePath(rawDst, '/', this.home);
+    if (src === dst) return;
+    if (dst.startsWith(src + '/')) {
+      throw makeFsError('EINVAL', `Cannot move '${src}' into itself ('${dst}')`);
+    }
+    if (this._mounts.has(src) || this._mounts.has(dst)) {
+      throw makeFsError('EBUSY', `Cannot move or replace an active mount point ('${src}', '${dst}').`);
+    }
+    if (this._hasDescendantMount(src)) {
+      throw makeFsError('EBUSY', `'${src}' contains active mount points. Unmount them first.`);
+    }
+    const srcStat = await this.stat(src);
+    if (!srcStat) throw makeFsError('ENOENT', `No such file or directory: ${src}`);
 
-    if (
-      srcResolved.mountPath === dstResolved.mountPath &&
-      typeof srcResolved.backend.rename === 'function'
-    ) {
-      const renamed = await srcResolved.backend.rename(srcResolved.subPath, dstResolved.subPath);
-      if (renamed !== false) return dst;
+    const { mountPath, backend, subPath } = this.resolveMount(src);
+    const target = this.resolveMount(dst);
+    const existing = await this.stat(dst);
+    // AFP names ignore case, so "Notes" to "notes" finds the item itself.
+    const isItself = Boolean(existing?.nodeID) && mountPath === target.mountPath
+      && existing.nodeID === srcStat.nodeID && existing.type === srcStat.type;
+    const replaces = Boolean(existing) && !isItself;
+    if (replaces && existing.type !== srcStat.type) {
+      throw makeFsError(existing.type === 'dir' ? 'EISDIR' : 'ENOTDIR', `Cannot replace '${dst}' with '${src}'`);
+    }
+    if (replaces && existing.type === 'dir'
+      && (await this.readdir(dst, '/', { includeHidden: true })).length > 0) {
+      throw makeFsError('ENOTEMPTY', `Directory not empty: ${dst}`);
     }
 
-    await this.cp(src, dst, { recursive: srcStat.type === 'dir' });
-    await this.rm(src, { recursive: srcStat.type === 'dir' });
-    return dst;
+    if (mountPath !== target.mountPath || typeof backend.rename !== 'function') {
+      await this._copyTree(src, dst, srcStat);
+      await this.rm(src, { recursive: srcStat.type === 'dir' });
+      return;
+    }
+    if (!replaces || backend.renameReplaces !== false) {
+      await backend.rename(subPath, target.subPath);
+      return;
+    }
+    // Under the 31 characters of an AFP long name.
+    const token = Math.random().toString(16).slice(2, 10).padEnd(8, '0');
+    const aside = joinPath(dirname(target.subPath), `AfterTalk old ${token}`);
+    await backend.rename(target.subPath, aside);
+    try {
+      await backend.rename(subPath, target.subPath);
+    } catch (err) {
+      await backend.rename(aside, target.subPath).catch(() => {});
+      throw err;
+    }
+    await backend.remove(aside, { recursive: false });
+  }
+
+  /** Copies `src` to exactly `dst`, folders with their contents, label and visibility. */
+  async _copyTree(src, dst, srcStat) {
+    if (srcStat.type !== 'dir') return this._copyFile(src, dst);
+    const to = this.resolveMount(dst);
+    if (await this.stat(dst) || to.mount?.path === dst) {
+      await this.mkdir(dst, { recursive: true }); // Merge into it, as `cp -r` does.
+    } else {
+      const from = this.resolveMount(src);
+      const { finderInfo } = await from.backend.readMacMetadata?.(from.subPath) ?? {};
+      const hasFinderInfo = Boolean(finderInfo?.some((byte) => byte !== 0));
+      if (hasFinderInfo && typeof to.backend.readMacMetadata !== 'function') {
+        throw makeFsError('ENOTSUP', `'${dst}' can't hold the Finder information of '${src}'.`);
+      }
+      if (!await this.stat(dirname(dst))) await this.mkdir(dirname(dst), { recursive: true });
+      if (to.mount?.meta?.readOnly || to.backend.readOnly) throw makeFsError('EROFS', `Read-only filesystem: ${dst}`);
+      await to.backend.mkdir(to.subPath, hasFinderInfo ? { finderInfo } : {});
+    }
+    for (const child of await this.readdir(src, '/', { includeHidden: true })) {
+      await this._copyTree(joinPath(src, child.name), joinPath(dst, child.name), child);
+    }
   }
 
   async listXattr(rawPath, cwd = '/') {

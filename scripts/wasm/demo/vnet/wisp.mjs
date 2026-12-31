@@ -351,12 +351,26 @@ class WispStreamHandle {
     this.closed = false;
     this.onData = null;
     this.onClose = null;
+    this._onSent = null;
   }
 
   send(data) {
     this._client._sendData(this, data);
   }
 
+  /** Calls `callback` once the relay has granted credit for all queued data and it was sent. */
+  whenSent(callback) {
+    if (this.closed) return;
+    if (this.queue.length === 0) callback();
+    else this._onSent = callback;
+  }
+
+  /** Closes the stream after its queued data. */
+  closeWhenSent() {
+    this.whenSent(() => this.close());
+  }
+
+  /** Closes the stream at once and drops queued data. */
   close(reason = WISP_CLOSE.VOLUNTARY) {
     this._client._closeStream(this, reason);
   }
@@ -472,7 +486,11 @@ export class WispClient {
   _sendData(stream, data) {
     if (stream.closed) return;
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-    if (stream.congestion > 0) {
+    if (stream.streamType === WISP_STREAM_TYPE.UDP) {
+      // Flow control is for TCP streams only: a relay sends no CONTINUE for UDP (Wisp protocol v1,
+      // "CONTINUE"), so counting credit would stop the flow for good.
+      this._rawSend(encodeData(stream.streamId, bytes));
+    } else if (stream.congestion > 0 && stream.queue.length === 0) {
       stream.congestion--;
       this._rawSend(encodeData(stream.streamId, bytes));
     } else {
@@ -491,6 +509,11 @@ export class WispClient {
     while (stream.queue.length > 0 && stream.congestion > 0) {
       stream.congestion--;
       this._rawSend(encodeData(stream.streamId, stream.queue.shift()));
+    }
+    if (stream.queue.length === 0 && stream._onSent) {
+      const callback = stream._onSent;
+      stream._onSent = null;
+      callback();
     }
   }
 

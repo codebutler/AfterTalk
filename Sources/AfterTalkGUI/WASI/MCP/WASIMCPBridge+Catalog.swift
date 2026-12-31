@@ -177,7 +177,7 @@ extension WASIMCPBridge {
         ),
         WASIMCPToolDescriptor(
             name: "afp_write_file",
-            description: "Create or overwrite a file's data fork on an active writable AFP session (auto-converting UTF-8/LF to MacRoman/CR by default).",
+            description: "Create or overwrite a file on an active writable AFP session (auto-converting UTF-8/LF to MacRoman/CR by default).",
             inputSchema: objSchema(
                 properties: [
                     "session_id": ["type": "string"],
@@ -187,6 +187,8 @@ extension WASIMCPBridge {
                     "encoding": ["type": "string", "enum": ["macroman", "utf8", "base64"]],
                     "file_type": ["type": "string", "description": "Optional 4-character HFS file type (e.g. 'TEXT')."],
                     "creator": ["type": "string", "description": "Optional 4-character HFS creator (e.g. 'ttxt')."],
+                    "resource_fork": ["type": "string", "description": "Optional resource fork as base64."],
+                    "finder_info": ["type": "string", "description": "Optional 32-byte Finder information as base64, as afp_stat returns it."],
                     "overwrite": ["type": "boolean"],
                     "create_parents": ["type": "boolean"],
                 ],
@@ -196,14 +198,15 @@ extension WASIMCPBridge {
         ),
         WASIMCPToolDescriptor(
             name: "afp_manage_entry",
-            description: "Create a folder (mkdir), rename, or delete an entry on an active writable AFP session.",
+            description: "Create a folder (mkdir), rename, move to another folder of the volume, or delete an entry on an active writable AFP session.",
             inputSchema: objSchema(
                 properties: [
                     "session_id": ["type": "string"],
-                    "action": ["type": "string", "enum": ["mkdir", "rename", "delete"]],
+                    "action": ["type": "string", "enum": ["mkdir", "rename", "move", "delete"]],
                     "volume": ["type": "string"],
                     "path": ["type": "string"],
-                    "destination": ["type": "string", "description": "New name for action='rename'."],
+                    "destination": ["type": "string", "description": "New name for action='rename', or full new path for action='move'."],
+                    "finder_info": ["type": "string", "description": "Optional 32-byte Finder information as base64 for action='mkdir', as afp_stat returns it."],
                 ],
                 required: ["session_id", "action", "path"]
             ),

@@ -269,6 +269,7 @@ export class DemoPersistenceStore {
    * @param {object} [opts.backend] - Injectable backend (tests)
    * @param {Storage|null} [opts.storage] - Injectable localStorage (tests)
    * @param {number} [opts.debounceMs=250]
+   * @param {number} [opts.retryMs=5000] Wait before changes that could not be saved are tried again
    * @param {(err: unknown) => void} [opts.onError]
    */
   constructor(opts) {
@@ -276,6 +277,7 @@ export class DemoPersistenceStore {
     this.ephemeral = Boolean(this.profile?.ephemeral);
     this.storagePrefix = this.profile?.storagePrefix || '';
     this.debounceMs = typeof opts.debounceMs === 'number' ? opts.debounceMs : 250;
+    this.retryMs = typeof opts.retryMs === 'number' ? opts.retryMs : 5000;
     this.onError = opts.onError || ((err) => console.warn('[AfterTalk Persistence]', err));
 
     this._storage = this.ephemeral
@@ -382,12 +384,12 @@ export class DemoPersistenceStore {
     this._scheduleFlush();
   }
 
-  _scheduleFlush() {
+  _scheduleFlush(delayMs = this.debounceMs) {
     if (this._flushTimer !== null || this._resetting) return;
     this._flushTimer = setTimeout(() => {
       this._flushTimer = null;
       void this.flush();
-    }, this.debounceMs);
+    }, delayMs);
   }
 
   _cancelTimer() {
@@ -400,9 +402,11 @@ export class DemoPersistenceStore {
   /**
    * Flushes any pending WASM persistence state (`beforeFlush`) and commits all
    * dirty VFS puts/deletes to IndexedDB. Coalesces concurrent callers cleanly.
+   *
+   * @returns {Promise<boolean>} `false` when a change could not be saved. It is kept and tried again.
    */
   async flush() {
-    if (this._resetting) return;
+    if (this._resetting) return true;
     this._cancelTimer();
 
     if (this._flushPromise) {
@@ -411,7 +415,7 @@ export class DemoPersistenceStore {
       if (this._dirtyPuts.size > 0 || this._dirtyDeletes.size > 0) {
         return this.flush();
       }
-      return;
+      return true;
     }
 
     const run = async () => {
@@ -438,14 +442,20 @@ export class DemoPersistenceStore {
           this.stats.deletesCommitted += deletes.length;
         } catch (err) {
           this.onError(err);
-          break;
+          // A failed transaction saves nothing, so all of it is still to do, except what has changed again.
+          const changed = (path) => this._dirtyPuts.has(path) || this._dirtyDeletes.has(path);
+          for (const put of puts) if (!changed(put.path)) this._dirtyPuts.set(put.path, put);
+          for (const path of deletes) if (!changed(path)) this._dirtyDeletes.add(path);
+          this._scheduleFlush(this.retryMs);
+          return false;
         }
       }
+      return true;
     };
 
     this._flushPromise = run();
     try {
-      await this._flushPromise;
+      return await this._flushPromise;
     } finally {
       this._flushPromise = null;
     }
@@ -575,6 +585,7 @@ export class DemoPersistenceStore {
 
   async close() {
     await this.flush();
+    this._cancelTimer(); // no retry after the database is closed
     try {
       await this._backend.close();
     } catch (err) {

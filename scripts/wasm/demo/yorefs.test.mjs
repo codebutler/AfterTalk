@@ -14,6 +14,7 @@ import {
   mountAFPVolume,
   normalizePath,
 } from './yorefs.mjs';
+import { createYoreFSAdapter } from './sync-vfs-bridge.mjs';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -32,7 +33,7 @@ function createMockAFPMCP(initialVolumes = {}) {
     for (const [p, entry] of Object.entries(tree)) {
       const norm = normalizePath(p);
       if (entry.type === 'dir') {
-        map.set(norm, { type: 'dir', mtime: entry.mtime || 1700000000 });
+        map.set(norm, { type: 'dir', finderInfo: entry.finderInfo || null, mtime: entry.mtime || 1700000000 });
       } else {
         const bytes = typeof entry.data === 'string'
           ? enc.encode(entry.data)
@@ -42,7 +43,8 @@ function createMockAFPMCP(initialVolumes = {}) {
           data: bytes,
           fileType: entry.fileType || 'TEXT',
           creator: entry.creator || 'ttxt',
-          resourceForkLength: entry.resourceForkLength || 0,
+          finderInfo: entry.finderInfo || null,
+          resourceFork: entry.resourceFork || null,
           mtime: entry.mtime || 1700000000,
         });
       }
@@ -51,6 +53,8 @@ function createMockAFPMCP(initialVolumes = {}) {
   }
 
   const calls = [];
+  // `failMoveTo`: a rename or move to a path that ends so fails, like a lost connection.
+  const options = { failMoveTo: null };
   const wrapOK = (obj) => ({
     content: [{ type: 'text', text: JSON.stringify(obj) }],
     isError: false,
@@ -131,7 +135,7 @@ function createMockAFPMCP(initialVolumes = {}) {
           name: rest,
           is_directory: node.type === 'dir',
           data_fork_length: node.type === 'file' ? node.data.byteLength : 0,
-          resource_fork_length: node.resourceForkLength || 0,
+          resource_fork_length: node.resourceFork?.byteLength || 0,
           file_type: node.fileType || null,
           creator: node.creator || null,
           is_invisible: false,
@@ -152,12 +156,13 @@ function createMockAFPMCP(initialVolumes = {}) {
           name: p === '/' ? volName : p.split('/').pop(),
           is_directory: node.type === 'dir',
           data_fork_length: node.type === 'file' ? node.data.byteLength : 0,
-          resource_fork_length: node.resourceForkLength || 0,
+          resource_fork_length: node.resourceFork?.byteLength || 0,
           file_type: node.fileType || null,
           creator: node.creator || null,
           is_invisible: false,
           modified_timestamp: node.mtime,
         },
+        finder_info: node.finderInfo ? Buffer.from(node.finderInfo).toString('base64') : null,
       });
     }
 
@@ -165,15 +170,16 @@ function createMockAFPMCP(initialVolumes = {}) {
       const p = normalizePath(args.path);
       const node = store.get(p);
       if (!node || node.type !== 'file') return wrapErr(`Object not found (-5018): ${p}`);
+      const bytes = args.fork === 'resource' ? (node.resourceFork || new Uint8Array(0)) : node.data;
       const offset = args.offset || 0;
-      const length = Math.min(args.length ?? node.data.byteLength, 512 * 1024);
-      const slice = node.data.subarray(offset, Math.min(node.data.byteLength, offset + length));
+      const length = Math.min(args.length ?? bytes.byteLength, 512 * 1024);
+      const slice = bytes.subarray(offset, Math.min(bytes.byteLength, offset + length));
       if (args.encoding === 'base64') {
         return wrapOK({
           volume: volName,
           path: p,
           encoding: 'base64',
-          total_bytes: node.data.byteLength,
+          total_bytes: bytes.byteLength,
           bytes_returned: slice.byteLength,
           content: Buffer.from(slice).toString('base64'),
         });
@@ -182,7 +188,7 @@ function createMockAFPMCP(initialVolumes = {}) {
         volume: volName,
         path: p,
         encoding: 'utf8',
-        total_bytes: node.data.byteLength,
+        total_bytes: bytes.byteLength,
         bytes_returned: slice.byteLength,
         content: dec.decode(slice),
       });
@@ -199,6 +205,8 @@ function createMockAFPMCP(initialVolumes = {}) {
         data,
         fileType: 'TEXT',
         creator: 'ttxt',
+        finderInfo: args.finder_info ? new Uint8Array(Buffer.from(args.finder_info, 'base64')) : null,
+        resourceFork: args.resource_fork ? new Uint8Array(Buffer.from(args.resource_fork, 'base64')) : null,
         mtime: 1700000100,
       });
       return wrapOK({ session_id: args.session_id, path: p, bytes_written: data.byteLength });
@@ -208,7 +216,11 @@ function createMockAFPMCP(initialVolumes = {}) {
       if (sess.readOnly) return wrapErr('Read-only session');
       const p = normalizePath(args.path);
       if (args.action === 'mkdir') {
-        store.set(p, { type: 'dir', mtime: 1700000100 });
+        store.set(p, {
+          type: 'dir',
+          finderInfo: args.finder_info ? new Uint8Array(Buffer.from(args.finder_info, 'base64')) : null,
+          mtime: 1700000100,
+        });
         return wrapOK({ ok: true });
       }
       if (args.action === 'delete') {
@@ -216,13 +228,21 @@ function createMockAFPMCP(initialVolumes = {}) {
         store.delete(p);
         return wrapOK({ ok: true });
       }
-      if (args.action === 'rename') {
+      if (args.action === 'rename' || args.action === 'move') {
         const node = store.get(p);
         if (!node) return wrapErr(`Object not found (-5018): ${p}`);
+        if (options.failMoveTo && args.destination.endsWith(options.failMoveTo)) return wrapErr('Connection lost');
         const parent = p.slice(0, p.lastIndexOf('/')) || '/';
-        const next = parent === '/' ? `/${args.destination}` : `${parent}/${args.destination}`;
-        store.delete(p);
-        store.set(next, node);
+        const next = args.action === 'move'
+          ? normalizePath(args.destination)
+          : normalizePath(`${parent}/${args.destination}`);
+        // FPRename and FPMoveAndRename never replace an item.
+        if (store.has(next)) return wrapErr(`Object exists (-5017): ${next}`);
+        for (const [key, value] of [...store]) {
+          if (key !== p && !key.startsWith(`${p}/`)) continue;
+          store.delete(key);
+          store.set(next + key.slice(p.length), value);
+        }
         return wrapOK({ ok: true });
       }
     }
@@ -230,7 +250,7 @@ function createMockAFPMCP(initialVolumes = {}) {
     return wrapErr(`Unsupported mock MCP tool '${name}'`);
   }
 
-  return { callMCPTool, calls, sessions, volumes };
+  return { callMCPTool, calls, options, sessions, volumes };
 }
 
 test('YoreFS shares persisted WASI VFS and excludes /Volumes from IndexedDB persistence', async () => {
@@ -410,4 +430,90 @@ test('YoreFS stores registered mount credentials separately from listMounts() an
     password: '',
     isGuest: true,
   });
+});
+
+/** A classic application: code in the resource fork, type, creator and bundle bit in the Finder info. */
+function classicApp() {
+  const finderInfo = new Uint8Array(32);
+  finderInfo.set(enc.encode('APPLMSWD'), 0);
+  finderInfo[8] = 0x20;
+  return { type: 'file', data: 'data', finderInfo, resourceFork: new Uint8Array([1, 2, 3, 4, 5]) };
+}
+
+async function mountedMock(volumes) {
+  const mock = createMockAFPMCP(volumes);
+  const wasi = createWasiShim();
+  const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(wasi) });
+  for (const volume of Object.keys(volumes)) {
+    await mountAFPVolume(yorefs, { callMCPTool: mock.callMCPTool, server: 'Quadra 650', volume });
+  }
+  return { mock, wasi, yorefs };
+}
+
+test('mv between folders of an AFP volume lets the server move the file', async () => {
+  const app = classicApp();
+  const { mock, yorefs } = await mountedMock({ V: { '/A': { type: 'dir' }, '/A/App': app, '/B': { type: 'dir' } } });
+  await yorefs.mv('/Volumes/V/A/App', '/Volumes/V/B/');
+  const store = mock.volumes.get('V');
+  assert.equal(store.has('/A/App'), false);
+  assert.deepEqual(store.get('/B/App').resourceFork, app.resourceFork);
+  assert.deepEqual(store.get('/B/App').finderInfo, app.finderInfo);
+  assert.equal(mock.calls.some((c) => c.name === 'afp_write_file'), false);
+});
+
+test('cp and mv between volumes and the local disk keep the resource fork and Finder info', async () => {
+  const app = classicApp();
+  const { mock, wasi, yorefs } = await mountedMock({ V: { '/App': app }, W: { '/Folder': { type: 'dir' } } });
+  await yorefs.cp('/Volumes/V/App', '/home/aftertalk/App');
+  assert.deepEqual(wasi.getXattr('/home/aftertalk/App', 'com.apple.ResourceFork'), app.resourceFork);
+  assert.deepEqual(wasi.getXattr('/home/aftertalk/App', 'com.apple.FinderInfo'), app.finderInfo);
+
+  await yorefs.mv('/home/aftertalk/App', '/Volumes/W/Folder');
+  const moved = mock.volumes.get('W').get('/Folder/App');
+  assert.deepEqual(moved.resourceFork, app.resourceFork);
+  assert.deepEqual(moved.finderInfo, app.finderInfo);
+  assert.equal(await yorefs.stat('/home/aftertalk/App'), null);
+});
+
+test('mv keeps the source when the destination cannot hold its resource fork', async () => {
+  const { mock, yorefs } = await mountedMock({ V: { '/App': classicApp() } });
+  yorefs.mount('/Volumes/Plain', {
+    async stat(p) { return p === '/' ? { type: 'dir', size: 0 } : null; },
+    async list() { return []; },
+    async writeFile() { assert.fail('must not write a damaged copy'); },
+  });
+  await assert.rejects(() => yorefs.mv('/Volumes/V/App', '/Volumes/Plain/'), /resource fork/);
+  assert.equal(mock.volumes.get('V').has('/App'), true);
+});
+
+test('a move over an existing AFP file replaces it, and keeps it when the move fails', async () => {
+  const { mock, yorefs } = await mountedMock({
+    V: { '/new.txt': { type: 'file', data: 'new' }, '/D': { type: 'dir' }, '/D/old.txt': { type: 'file', data: 'old' } },
+  });
+  const vfs = createYoreFSAdapter(yorefs);
+  const store = mock.volumes.get('V');
+
+  mock.options.failMoveTo = '/D/old.txt';
+  await assert.rejects(() => vfs.move('/Volumes/V/new.txt', '/Volumes/V/D/old.txt'));
+  assert.equal(dec.decode(store.get('/D/old.txt').data), 'old');
+  assert.equal(dec.decode(store.get('/new.txt').data), 'new');
+
+  mock.options.failMoveTo = null;
+  await vfs.move('/Volumes/V/new.txt', '/Volumes/V/D/old.txt');
+  assert.equal(dec.decode(store.get('/D/old.txt').data), 'new');
+  assert.deepEqual([...store.keys()].sort(), ['/', '/D', '/D/old.txt']);
+});
+
+test('a folder moved between volumes keeps its label and stays invisible', async () => {
+  const finderInfo = new Uint8Array(32);
+  finderInfo.set([0x40, 0x06], 8); // isInvisible and a label
+  const { mock, wasi, yorefs } = await mountedMock({
+    A: { '/Tree': { type: 'dir' }, '/Tree/Icon folder': { type: 'dir', finderInfo } },
+  });
+  const store = mock.volumes.get('A');
+  await yorefs.mv('/Volumes/A/Tree', '/home/aftertalk/Tree');
+  assert.deepEqual(wasi.getXattr('/home/aftertalk/Tree/Icon folder', 'com.apple.FinderInfo'), finderInfo);
+  assert.equal(store.has('/Tree'), false);
+  await yorefs.mv('/home/aftertalk/Tree', '/Volumes/A/Back');
+  assert.deepEqual(store.get('/Back/Icon folder').finderInfo, finderInfo);
 });

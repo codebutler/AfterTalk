@@ -215,7 +215,9 @@ jobs:
           xcodegen generate
           # Guard against silently dropping warnings-as-errors or strict memory safety in project.yml
           grep -q "SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;" AfterTalk.xcodeproj/project.pbxproj
-          ! grep -q "SWIFT_TREAT_WARNINGS_AS_ERRORS = NO;" AfterTalk.xcodeproj/project.pbxproj
+          if grep -q "SWIFT_TREAT_WARNINGS_AS_ERRORS = NO;" AfterTalk.xcodeproj/project.pbxproj; then
+            echo "::error::project.yml turns warnings-as-errors off for a target"; exit 1
+          fi
           grep -q -- "-strict-memory-safety" AfterTalk.xcodeproj/project.pbxproj
           grep -q "InternalImportsByDefault" AfterTalk.xcodeproj/project.pbxproj
           grep -q "MemberImportVisibility" AfterTalk.xcodeproj/project.pbxproj

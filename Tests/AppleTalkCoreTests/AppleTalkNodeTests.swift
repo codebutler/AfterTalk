@@ -59,7 +59,8 @@ struct AppleTalkNodeTests {
         for node: UInt8 in [0, 0xFF] {
             #expect(!AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0xFF00, node: 7, socket: 130), from: .init(network: 0, node: node, socket: 9)), at: local))
         }
-        #expect(NBPNameMatcher.fitted(String(repeating: "é", count: 20)) == String(repeating: "é", count: 16))
+        #expect(NBPNameMatcher.fitted(String(repeating: "é", count: 40)) == String(repeating: "é", count: 32))
+        #expect(NBPNameMatcher.fitted(String(repeating: "日", count: 20)) == String(repeating: "日", count: 10))
         #expect(NBPNameMatcher.fitted("Short") == "Short")
         for network: UInt16 in [0xFF00, 0] {
             let claimsUs = AppleTalkAddress(network: network, node: 7, socket: 250)

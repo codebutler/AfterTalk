@@ -267,6 +267,16 @@ public struct ADSPStateMachine: Sendable {
     /// `cwnd` growth until all retransmitted packets drain; `OTLib$adsp` `FUN_10002b8c` bit 8).
     private var hadRetransmitInCurrentFlight: Bool = false
 
+    /// Set from a retransmit timeout until everything sent before it is acknowledged: `end` is
+    /// `SendSeq` at the timeout, `next` the first byte not yet sent again.
+    ///
+    /// Nothing else reports the rest of a burst loss. What the peer gets of the retransmission is
+    /// in order, so it sends no Retransmit Advice (p. 12-15).
+    private var lossRecovery: (next: UInt32, end: UInt32)?
+
+    /// Data sent before a retransmit timeout is still being repeated.
+    var isRecoveringFromLoss: Bool { lossRecovery != nil }
+
     // MARK: Queues
 
     private var sendQueue: [SendSegment] = []
@@ -650,6 +660,7 @@ public struct ADSPStateMachine: Sendable {
         sendQueue.removeAll()
         inFlightPacketEndSeqs.removeAll()
         hadRetransmitInCurrentFlight = false
+        lossRecovery = nil
         firstRtmtSeq = sendSeq
         nextEnqueueSeq = sendSeq
         pendingForwardResetSeq = sendSeq
@@ -778,7 +789,9 @@ public struct ADSPStateMachine: Sendable {
             // Retransmit unacknowledged bytes starting at FirstRtmtSeq (p. 12-8, Fig. 12-4 p. 12-17),
             // bounded by the halved congestion window.
             let burstLimit = min(Self.maxRetransmitBurstPackets, congestionWindowPackets)
-            return buildRetransmitActions(from: firstRtmtSeq, to: dest, maxPackets: burstLimit)
+            let burst = buildRetransmitActions(from: firstRtmtSeq, to: dest, maxPackets: burstLimit)
+            lossRecovery = (next: burst.end, end: sendSeq)
+            return burst.actions
         }
         if hasUnsentSendData {
             // Unsent data is stalled on a zero remote receive window: send Probe (0xC0) so
@@ -786,6 +799,50 @@ public struct ADSPStateMachine: Sendable {
             return [.send(packet: makeControlPacket(.probeOrAck, ackRequest: true), to: dest)]
         }
         return []
+    }
+
+    /// Go on with the retransmission a timeout began, now that `PktNextRecvSeq` has advanced.
+    ///
+    /// "Error recovery and acknowledgments" (p. 12-8) has the sender retransmit from
+    /// `FirstRtmtSeq`. One timeout sends only a small burst, so each acknowledgment releases the
+    /// next one. Waiting for another timeout per burst would take minutes for one lost window.
+    private mutating func continueLossRecovery(to destination: AppleTalkAddress) -> [ADSPAction] {
+        guard var recovery = lossRecovery else { return [] }
+        guard ADSPSequence.lessThan(firstRtmtSeq, recovery.end), pendingForwardResetSeq == nil else {
+            lossRecovery = nil
+            return []
+        }
+        // An acknowledgment of part of the burst (a window update, say) releases nothing yet.
+        guard ADSPSequence.greaterThanOrEqual(firstRtmtSeq, recovery.next) else { return [] }
+        // The whole burst arrived: send one more packet next time, as after any clean burst.
+        congestionWindowPackets = min(congestionWindowPackets + 1, configuration.maxCongestionWindowPackets)
+        let burst = buildRetransmitActions(
+            from: firstRtmtSeq,
+            to: destination,
+            maxPackets: min(Self.maxRetransmitBurstPackets, congestionWindowPackets),
+            before: recovery.end
+        )
+        recovery.next = burst.end
+        lossRecovery = recovery
+        return burst.actions
+    }
+
+    /// The timeout to use while there is progress: the backoff of earlier timeouts is over.
+    private mutating func resetRetransmitBackoff() {
+        if let smoothedRTT, let rttVariance {
+            currentRetransmitInterval = min(
+                configuration.maxRetransmitInterval,
+                max(configuration.minRetransmitInterval, smoothedRTT + rttVariance * 2)
+            )
+        } else {
+            currentRetransmitInterval = configuration.retransmitInterval
+        }
+    }
+
+    /// A Probe (`0xC0`), which a live peer answers at once (p. 12-14). Empty unless open.
+    mutating func probe() -> [ADSPAction] {
+        guard state == .open || state == .closing, let dest = remoteAddress else { return [] }
+        return [.send(packet: makeControlPacket(.probeOrAck, ackRequest: true), to: dest)]
     }
 
     /// Handle connection probe timer expiration ("Half-open connections and the connection
@@ -1128,7 +1185,7 @@ public struct ADSPStateMachine: Sendable {
                             from: startSeq,
                             to: source,
                             maxPackets: Self.maxRetransmitBurstPackets
-                        )
+                        ).actions
                         if !rtmt.isEmpty {
                             actions.append(contentsOf: rtmt)
                             sentImmediateReply = true
@@ -1160,6 +1217,15 @@ public struct ADSPStateMachine: Sendable {
         if state == .closing && isSendQueueEmpty {
             actions.append(contentsOf: sendCloseAdviceAndClose(error: nil))
             return actions
+        }
+
+        // Send the next part of what a timeout found lost, before any new data.
+        if ackAdvanced {
+            let retransmission = continueLossRecovery(to: source)
+            if !retransmission.isEmpty {
+                actions.append(contentsOf: retransmission)
+                sentImmediateReply = true
+            }
         }
 
         // 3. Flush newly unblocked outbound data (also piggybacks our updated RecvSeq / RecvWdw).
@@ -1207,7 +1273,7 @@ public struct ADSPStateMachine: Sendable {
                 from: firstRtmtSeq,
                 to: source,
                 maxPackets: Self.maxRetransmitBurstPackets
-            ))
+            ).actions)
         }
         return actions
     }
@@ -1397,6 +1463,7 @@ public struct ADSPStateMachine: Sendable {
             let prevInFlightCount = inFlightPacketEndSeqs.count
             trimSendQueue(through: nextRecvSeq)
             firstRtmtSeq = nextRecvSeq
+            if lossRecovery != nil { resetRetransmitBackoff() }
             inFlightPacketEndSeqs.removeAll { ADSPSequence.lessThanOrEqual($0, nextRecvSeq) }
             // OTLib$adsp FUN_10002b8c (lines 1550-1555): when a full cwnd burst is cleanly
             // acknowledged without retransmissions, grow cwnd by +1 up to maxCongestionWindowPackets (50).
@@ -1501,16 +1568,19 @@ public struct ADSPStateMachine: Sendable {
         return actions
     }
 
-    /// Build up to `maxPackets` retransmission packets starting at `startSeq` up to `SendSeq`
+    /// Build up to `maxPackets` retransmission packets starting at `startSeq` up to `SendSeq`, or
+    /// `limitSeq` if given. `end` is where the next one would start
     /// ("Error recovery and acknowledgments", p. 12-8; Fig. 12-4 p. 12-17).
     private mutating func buildRetransmitActions(
         from startSeq: UInt32,
         to destination: AppleTalkAddress,
-        maxPackets: Int
-    ) -> [ADSPAction] {
+        maxPackets: Int,
+        before limitSeq: UInt32? = nil
+    ) -> (actions: [ADSPAction], end: UInt32) {
         // Bound retransmission by min(sendWindowEnd, sendSeq) and allow coalescing small
         // segments into up to 572-byte packets per "Error recovery and acknowledgments" (p. 12-8).
-        let upperBound = ADSPSequence.lessThan(sendWindowEnd, sendSeq) ? sendWindowEnd : sendSeq
+        let lastSeq = limitSeq ?? sendSeq
+        let upperBound = ADSPSequence.lessThan(sendWindowEnd, lastSeq) ? sendWindowEnd : lastSeq
         var cursor = startSeq
         var packets: [(seq: UInt32, payload: Data, eom: Bool)] = []
 
@@ -1535,7 +1605,7 @@ public struct ADSPStateMachine: Sendable {
             )
             actions.append(.send(packet: pkt, to: destination))
         }
-        return actions
+        return (actions, cursor)
     }
 
     /// Build one ADSP Data packet starting at `cursor`, coalescing adjacent send-queue
@@ -1705,6 +1775,7 @@ public struct ADSPStateMachine: Sendable {
         sendQueue.removeAll()
         inFlightPacketEndSeqs.removeAll()
         hadRetransmitInCurrentFlight = false
+        lossRecovery = nil
         firstRtmtSeq = sendSeq
         nextEnqueueSeq = sendSeq
         // Preserve `deliveredQueue` so the local application can finish reading already-received

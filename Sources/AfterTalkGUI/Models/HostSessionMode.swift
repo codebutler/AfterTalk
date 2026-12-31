@@ -236,6 +236,11 @@ final class RemoteManagementService {
     private let configURL: URL
     /// Revision of the configuration shown, so that an older result cannot replace a newer one.
     private var shownRevision: UInt64 = 0
+    /// The switches as last read from the file or saved, to tell which ones the user changed.
+    private var knownSwitches = DaemonRemoteManagementConfig()
+    /// The same as last known to be in the file. A change that could not be saved is tried again.
+    private var savedSwitches = DaemonRemoteManagementConfig()
+    private var pendingSaves = 0
     /// The most recent change to `daemon.json`. Changes are saved in the order they were made.
     private(set) var lastSave: Task<Void, Never>?
     private var isGeneratingKey = false
@@ -282,9 +287,14 @@ final class RemoteManagementService {
         serveBrowserAdminGUI = rm.lanFallback.serveBrowserAdminGUI
         authorizedAdmins = rm.authorizedAdmins
         allowedBrowseRoots = rm.allowedBrowseRoots
+        #if !os(WASI)
+        knownSwitches = buildConfig()
+        savedSwitches = knownSwitches
+        #endif
     }
 
-    func buildConfig() -> DaemonRemoteManagementConfig {
+    func buildConfig(lanPort: String? = nil) -> DaemonRemoteManagementConfig {
+        let lanPort = lanPort ?? self.lanPort
         let portVal = UInt16(lanPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? RemoteLANFallbackConfig.defaultPort
         let tlsMode: RemoteTLSMode
         switch lanTLSModeIndex {
@@ -309,34 +319,41 @@ final class RemoteManagementService {
         )
     }
 
-    /// Saves the switches and the LAN port. The keys, invites and folders in the file stay as they are,
-    /// because the daemon and `aft daemon keys` change them too.
+    /// Saves the switches and the LAN port that the user changed. Everything else in the file stays as
+    /// it is, because the daemon, its admin page and `aft daemon` change it too.
     func persistConfig() {
         #if !os(WASI)
+        let old = knownSwitches
         let new = buildConfig()
+        knownSwitches = new
         updateConfig { config in
-            config.enabled = new.enabled
-            config.allowP2P = new.allowP2P
-            config.allowMCPTunneling = new.allowMCPTunneling
-            config.lanFallback.enabled = new.lanFallback.enabled
-            config.lanFallback.bindHost = new.lanFallback.bindHost
-            config.lanFallback.port = new.lanFallback.port
-            config.lanFallback.tlsMode = new.lanFallback.tlsMode
-            config.lanFallback.serveBrowserAdminGUI = new.lanFallback.serveBrowserAdminGUI
+            func save<Value: Equatable>(_ setting: WritableKeyPath<DaemonRemoteManagementConfig, Value>) {
+                if new[keyPath: setting] != old[keyPath: setting] { config[keyPath: setting] = new[keyPath: setting] }
+            }
+            save(\.enabled)
+            save(\.allowP2P)
+            save(\.allowMCPTunneling)
+            save(\.lanFallback.enabled)
+            save(\.lanFallback.bindHost)
+            save(\.lanFallback.port)
+            save(\.lanFallback.tlsMode)
+            save(\.lanFallback.serveBrowserAdminGUI)
         }
         #endif
     }
 
     #if !os(WASI)
-    /// Changes the remote management part of `daemon.json` under its lock, then shows the keys and
-    /// folders that are now in the file, or the error.
+    /// Changes the remote management part of `daemon.json` under its lock, then shows what is now in
+    /// the file, or the error.
     private func updateConfig(
         ifMissing fallback: DaemonConfig = DaemonConfig(),
         _ edit: @escaping @Sendable (inout DaemonRemoteManagementConfig) -> Void
     ) {
         let url = configURL
+        pendingSaves += 1
         lastSave = Task { [weak self, previous = lastSave] in
             await previous?.value
+            defer { self?.pendingSaves -= 1 }
             do {
                 let saved = try await DaemonConfigStore.update(at: url, ifMissing: fallback) {
                     edit(&$0.remoteManagement)
@@ -345,6 +362,7 @@ final class RemoteManagementService {
                 self?.errorMessage = ""
             } catch {
                 self?.errorMessage = error.localizedDescription
+                if let self { self.knownSwitches = self.savedSwitches }
             }
         }
     }
@@ -352,10 +370,25 @@ final class RemoteManagementService {
     private func showSaved(_ config: DaemonRemoteManagementConfig, revision: UInt64) {
         guard revision > shownRevision else { return }
         shownRevision = revision
-        authorizedAdmins = config.authorizedAdmins
-        allowedBrowseRoots = config.allowedBrowseRoots
-        selectedAdminIndex = min(selectedAdminIndex, Int32(authorizedAdmins.count) - 1)
-        selectedRootIndex = min(selectedRootIndex, Int32(allowedBrowseRoots.count) - 1)
+        // Rows can have moved, so the selection follows the key and the folder, not the row.
+        let admin = selected(in: authorizedAdmins, at: selectedAdminIndex)?.peerID
+        let root = selected(in: allowedBrowseRoots, at: selectedRootIndex)
+        if pendingSaves == 1 {
+            let port = lanPort
+            applyConfig(config)
+            // Keep the text of a port that is being typed.
+            if buildConfig(lanPort: port).lanFallback.port == config.lanFallback.port { lanPort = port }
+        } else {
+            // A later change is still to be saved: the switches already show it.
+            authorizedAdmins = config.authorizedAdmins
+            allowedBrowseRoots = config.allowedBrowseRoots
+        }
+        selectedAdminIndex = Int32(authorizedAdmins.firstIndex { $0.peerID == admin } ?? -1)
+        selectedRootIndex = Int32(allowedBrowseRoots.firstIndex { $0 == root } ?? -1)
+    }
+
+    private func selected<Row>(in rows: [Row], at index: Int32) -> Row? {
+        rows.indices.contains(Int(index)) ? rows[Int(index)] : nil
     }
     #endif
 

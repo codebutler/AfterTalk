@@ -929,9 +929,14 @@ public actor PPPSession {
     // MARK: - PAP (RFC 1334) & CHAP-MD5 (RFC 1994) Authentication
 
     private func handlePAP(_ info: Data) async {
-        guard proposedAuthProtocol == .pap, !authCompleted else { return }
-        guard let pkt = PAPPacket.decode(info),
+        guard proposedAuthProtocol == .pap, lcpOpened, let pkt = PAPPacket.decode(info),
               case .authenticateRequest(let reqID, let peerID, let password) = pkt else {
+            return
+        }
+        guard !authCompleted else {
+            // The answer may have been lost. RFC 1334 §2.2.1: requests received after the
+            // authentication phase MUST get the same reply code, and change nothing.
+            await sendPAPAck(identifier: reqID)
             return
         }
 
@@ -953,11 +958,7 @@ public actor PPPSession {
         if authenticated {
             authCompleted = true
             authMethod = "PAP"
-            let ack = PAPPacket.authenticateAck(
-                identifier: reqID,
-                message: "Welcome to \(configuration.serverName)"
-            )
-            await sendFrame(protocolID: PPPProtocol.pap, information: ack.encode())
+            await sendPAPAck(identifier: reqID)
             await beginIPCP()
         } else {
             let nak = PAPPacket.authenticateNak(
@@ -967,6 +968,16 @@ public actor PPPSession {
             await sendFrame(protocolID: PPPProtocol.pap, information: nak.encode())
             await stop(sendTerminate: true, reason: "PAP authentication failed")
         }
+    }
+
+    private func sendPAPAck(identifier: UInt8) async {
+        let ack = PAPPacket.authenticateAck(identifier: identifier, message: "Welcome to \(configuration.serverName)")
+        await sendFrame(protocolID: PPPProtocol.pap, information: ack.encode())
+    }
+
+    private func sendCHAPSuccess(identifier: UInt8) async {
+        let success = CHAPPacket.success(identifier: identifier, message: "Welcome to \(configuration.serverName)")
+        await sendFrame(protocolID: PPPProtocol.chap, information: success.encode())
     }
 
     private func sendCHAPChallenge() async {
@@ -985,12 +996,17 @@ public actor PPPSession {
     }
 
     private func handleCHAP(_ info: Data) async {
-        guard proposedAuthProtocol == .chapMD5, !authCompleted else { return }
-        guard let pkt = CHAPPacket.decode(info),
+        guard proposedAuthProtocol == .chapMD5, lcpOpened, let pkt = CHAPPacket.decode(info),
               case .response(let respID, let respValue, let name) = pkt else {
             return
         }
         guard respID == chapChallengeID else { return }
+        guard !authCompleted else {
+            // The answer may have been lost. RFC 1994 §4.1: a repeated Response to the current
+            // Challenge MUST get the same reply code, and changes nothing.
+            await sendCHAPSuccess(identifier: respID)
+            return
+        }
         chapSentAt = nil
 
         let trimmedUser = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1010,11 +1026,7 @@ public actor PPPSession {
             isGuest = isGuestLogin
             authCompleted = true
             authMethod = "CHAP-MD5"
-            let success = CHAPPacket.success(
-                identifier: respID,
-                message: "Welcome to \(configuration.serverName)"
-            )
-            await sendFrame(protocolID: PPPProtocol.chap, information: success.encode())
+            await sendCHAPSuccess(identifier: respID)
             await beginIPCP()
         } else {
             let failure = CHAPPacket.failure(

@@ -197,6 +197,17 @@ public actor AppleTalkRouter {
                 activePorts[port.id] = active
                 isRegistered = true
                 portOrder.append(port.id)
+
+                // A peer whose port opened earlier already has its routing table and only learns of
+                // later changes from an update (RFC 1504, Routing Information Update packets).
+                if active.isSeeded, let range = active.networkRange {
+                    await pushExteriorLocalSegmentUpdate(
+                        for: range,
+                        portID: port.id,
+                        isExtended: port.isExtended,
+                        eventCode: .netAdded
+                    )
+                }
             }
         } catch {
             if lifecycleGeneration == gen {
@@ -1210,6 +1221,9 @@ public actor AppleTalkRouter {
         // RTMP Request / Route Data Request (DDP Type 5)
         if ddp.protocolType == RTMPConstants.requestProtocolType, let fn = ddp.payload.first {
             guard addressedPort.isSeeded, let range = addressedPort.networkRange else { return }
+            // An outside peer only learns about networks that are open to it.
+            let visible = networksVisible(toPort: packet.portID)
+            guard visible?.contains(range.start) != false else { return }
             let routerSrc = AppleTalkAddress(network: addressedPort.address.network, node: addressedPort.address.node, socket: RTMPConstants.socket)
             let replyAsPhase1 = !ingress.port.isExtended || packet.isPhase1Frame
 
@@ -1248,7 +1262,7 @@ public actor AppleTalkRouter {
                     splitHorizon: splitHorizon,
                     phase1NonExtended: replyAsPhase1,
                     zoneCountForRange: { zitSnapshot.localZones(for: $0).count }
-                )
+                ).filter { visible?.contains($0.networkRange.start) != false }
                 let effectiveRange = replyAsPhase1
                     ? AppleTalkNetworkRange(start: addressedPort.address.network, end: addressedPort.address.network)
                     : range
@@ -1451,6 +1465,8 @@ public actor AppleTalkRouter {
         let addressedPort = activePorts[effectivePortID] ?? ingress
 
         let usePhase1Semantics = !ingress.port.isExtended || packet.isPhase1Frame
+        // The zones to answer from: an outside peer only learns about networks that are open to it.
+        let visibleZones = networksVisible(toPort: packet.portID).map { zit.restricted(to: $0) } ?? zit
 
         // ATP-based ZIP queries: GetMyZone (7), GetZoneList (8), GetLocalZones (9)
         // Inside AppleTalk Ch. 8 p. 8-7: ATP ZIP requests may be addressed to any router port's ZIS;
@@ -1464,7 +1480,7 @@ public actor AppleTalkRouter {
                 requestorRange = ingress.networkRange
             }
             guard let req = ZIPParser.parseATPQueryRequest(ddp.payload),
-                  let replyPayload = zit.buildATPZoneReply(
+                  let replyPayload = visibleZones.buildATPZoneReply(
                     function: req.function,
                     transactionID: req.transactionID,
                     startIndex: req.startIndex,
@@ -1625,7 +1641,7 @@ public actor AppleTalkRouter {
 
         case ZIPConstants.query:
             guard let queriedNets = ZIPParser.parseQuery(ddp.payload) else { return }
-            let pairs = zit.answerZIPQuery(for: queriedNets, singleZoneOnly: usePhase1Semantics)
+            let pairs = visibleZones.answerZIPQuery(for: queriedNets, singleZoneOnly: usePhase1Semantics)
             guard !pairs.isEmpty else { return }
             let packets = ZIPBuilder.replyPackets(
                 networkZones: pairs,
@@ -2133,6 +2149,19 @@ public actor AppleTalkRouter {
             }
         }
         return (routes, zones)
+    }
+
+    /// The networks, by the start of their range, that a sender on `portID` may hear about, or
+    /// `nil` for all of them on a local port.
+    ///
+    /// An outside peer may ask this router directly with an RTMP or ZIP request, and must not get
+    /// more from the answer than from the routes it is sent: its own networks and those of
+    /// ``exportRoutesAndZones(forDestinationPort:fallbackKind:fallbackPolicy:)``
+    /// (docs/P2P_PROTOCOL.md section 7.3, invariants 1 and 2).
+    private func networksVisible(toPort portID: String) -> Set<UInt16>? {
+        guard let port = activePorts[portID]?.port, port.config.kind.isExterior else { return nil }
+        let own = routingTable.entries.filter { $0.portID == portID }.map(\.networkRange.start)
+        return Set(own).union(exportRoutesAndZones(forDestinationPort: portID).routes.map(\.rangeStart))
     }
 
     private func handleExteriorEvent(_ event: ExteriorPortRoutingEvent) async {

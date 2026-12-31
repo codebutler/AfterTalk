@@ -305,3 +305,36 @@ test('WASI VFS xattrs support set/get/list/remove/rename/unlink and persist clea
   await store3.hydrateVfs(wasi3);
   assert.deepEqual(wasi3.listXattr('/home/aftertalk/Shared/Renamed'), []);
 });
+
+test('changes that could not be saved are kept, tried again and do not overwrite newer ones', async () => {
+  const backend = createMemoryPersistenceBackend();
+  const apply = backend.applyVfsBatch.bind(backend);
+  let failures = 1;
+  let store = null;
+  backend.applyVfsBatch = async (puts, deletes) => {
+    if (failures-- > 0) {
+      // Written while the transaction runs that is going to fail.
+      store.recordVfsMutation(put('/home/aftertalk/b', 'newer'));
+      throw new Error('QuotaExceededError');
+    }
+    return apply(puts, deletes);
+  };
+  const put = (path, text) => ({ op: 'put', path, node: { type: 'file', data: new TextEncoder().encode(text), mtime: 1n } });
+  const errors = [];
+  store = new DemoPersistenceStore({
+    profileConfig: { profileId: 'test', dbName: 'test', ephemeral: false, storagePrefix: '' },
+    backend, storage: null, debounceMs: 10, retryMs: 10, onError: (err) => errors.push(err),
+  });
+  await store.open();
+  store.recordVfsMutation(put('/home/aftertalk/a', 'a'));
+  store.recordVfsMutation(put('/home/aftertalk/b', 'older'));
+  assert.equal(await store.flush(), false);
+  assert.equal(errors.length, 1);
+
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const saved = new Map((await backend.getAllVfs()).map((e) => [e.path, new TextDecoder().decode(e.data)]));
+  assert.equal(saved.get('/home/aftertalk/a'), 'a');
+  assert.equal(saved.get('/home/aftertalk/b'), 'newer');
+  assert.equal(await store.flush(), true);
+  await store.close();
+});

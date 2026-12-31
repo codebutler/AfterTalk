@@ -1649,10 +1649,13 @@ public actor AFPClient {
         return result.forkRefNum
     }
 
-    /// Close an open fork
+    /// Close an open fork (`FPCloseFork`, *Inside AppleTalk, 2nd Ed.*, Ch. 13).
+    ///
+    /// Sent even when the calling task is cancelled: callers close forks while they clean up, and a
+    /// fork that stays open keeps the file busy (`kFPFileBusy`, -5010) until the session ends.
     public func closeFork(_ forkRefNum: UInt16) async throws {
         let cmd = AFPCommandBuilder.closeFork(forkRefNum: forkRefNum)
-        _ = try await transport.sendAFPCommand(cmd)
+        _ = try await Task { [transport] in try await transport.sendAFPCommand(cmd) }.value
 
         openForks.removeValue(forKey: forkRefNum)
         logger.debug("Closed fork \(forkRefNum)")

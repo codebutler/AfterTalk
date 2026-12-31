@@ -191,19 +191,17 @@ public final class AURPLoopbackWireLink: AURPWireLink, @unchecked Sendable {
 }
 
 #if !os(WASI)
-/// Real POSIX UDP IPv4 socket for RFC 1504 AURP over port 387 (macOS & Linux).
+/// AURP over UDP port 387 (RFC 1504, "AURP-Tr" over UDP) for one peer, on macOS and Linux.
+///
+/// All links of the process with the same local port share one ``AURPUDPSocket``, because a
+/// router talks to all its peers from the one well-known port.
 public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     private let peerHost: String
     private let peerPort: UInt16
     private let localPort: UInt16
 
     private let lock = NSLock()
-    private var fd: Int32 = -1
-    private var peerAddr = sockaddr_in()
-    /// `true` while no peer is configured and none has introduced itself yet.
-    private var awaitsPeer = false
-    private var readSource: (any DispatchSourceRead)?
-    private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.aurp.rx", qos: .userInitiated)
+    private var connection: (socket: AURPUDPSocket, endpoint: AURPUDPEndpoint)?
 
     public init(peerHost: String, peerPort: UInt16 = AURPConstants.defaultPort, localPort: UInt16 = AURPConstants.defaultPort) {
         self.peerHost = peerHost
@@ -212,235 +210,56 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     }
 
     deinit {
-        let (sockFD, source) = lock.withLock { () -> (Int32, (any DispatchSourceRead)?) in
-            let f = fd
-            let s = readSource
-            fd = -1
-            readSource = nil
-            return (f, s)
-        }
-        if let source {
-            source.cancel()
-        } else if sockFD >= 0 {
-            #if canImport(Darwin)
-            Darwin.close(sockFD)
-            #elseif canImport(Glibc)
-            Glibc.close(sockFD)
-            #endif
-        }
+        if let connection { connection.socket.detach(connection.endpoint) }
     }
 
     public func open(onPacket: @escaping @Sendable (Data) -> Void) async throws -> (
         localDI: AURPDomainIdentifier,
         peerDI: AURPDomainIdentifier
     ) {
+        await close()
         let isWildcardPassive = AURPConstants.isWildcardPeer(peerHost)
-        let resolvedPeerIP: in_addr
-        let peerDI: AURPDomainIdentifier
-        if isWildcardPassive {
-            resolvedPeerIP = in_addr(s_addr: 0)
-            peerDI = .null
-        } else {
-            resolvedPeerIP = try await Self.resolveIPv4Async(host: peerHost)
-            peerDI = Self.domainIdentifier(from: resolvedPeerIP)
-        }
+        let peerIP = isWildcardPassive ? in_addr(s_addr: 0) : try await Self.resolveIPv4Async(host: peerHost)
 
+        var peer = sockaddr_in()
         #if canImport(Darwin)
-        let sockFD = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-        #elseif canImport(Glibc)
-        let sockFD = Glibc.socket(AF_INET, Int32(SOCK_DGRAM.rawValue), Int32(IPPROTO_UDP))
+        peer.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         #endif
-        guard sockFD >= 0 else {
-            throw AURPError.socketFailed(operation: "socket", errno: errno)
-        }
+        peer.sin_family = sa_family_t(AF_INET)
+        peer.sin_port = peerPort.bigEndian
+        peer.sin_addr = peerIP
 
-        do {
-            // Only enable SO_REUSEADDR when binding an explicit static port (e.g. AURP
-            // well-known UDP 387 per AppleTalk Update-Based Routing Protocol Spec); keep it
-            // disabled for ephemeral `port == 0` so Linux `udp_lib_get_port()` guarantees
-            // exclusive port ownership across concurrent UDP sockets.
-            // Do NOT set SO_REUSEPORT on unicast UDP 387: setting it prevents EADDRINUSE
-            // fallback to an ephemeral port and causes the kernel to hash peer replies across
-            // competing sockets (which drop each other's packets on IP mismatch).
-            if localPort != 0 {
-                var reuse: Int32 = 1
-                _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-            }
-
-            // Bind requested local port (default 387); if unprivileged bind on 387 fails with
-            // EACCES/EPERM/EADDRINUSE, clear reuse options and fall back to an exclusively owned
-            // ephemeral port so userspace peering works without risking Linux port collisions.
-            if !Self.bindSocket(sockFD, port: localPort) {
-                let firstErr = errno
-                if localPort == AURPConstants.defaultPort && (firstErr == EACCES || firstErr == EPERM || firstErr == EADDRINUSE) {
-                    aurpLogger.info("AURP bind on UDP \(localPort) unavailable (errno \(firstErr)); falling back to ephemeral port")
-                    var zero: Int32 = 0
-                    _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &zero, socklen_t(MemoryLayout<Int32>.size))
-                    _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &zero, socklen_t(MemoryLayout<Int32>.size))
-                    guard Self.bindSocket(sockFD, port: 0) else {
-                        throw AURPError.socketFailed(operation: "bind", errno: errno)
-                    }
-                } else {
-                    throw AURPError.socketFailed(operation: "bind(\(localPort))", errno: firstErr)
-                }
-            }
-
-            let flags = fcntl(sockFD, F_GETFL, 0)
-            guard flags >= 0, fcntl(sockFD, F_SETFL, flags | O_NONBLOCK) == 0 else {
-                throw AURPError.socketFailed(operation: "fcntl(O_NONBLOCK)", errno: errno)
-            }
-
-            var dest = sockaddr_in()
-            #if canImport(Darwin)
-            dest.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            #endif
-            dest.sin_family = sa_family_t(AF_INET)
-            dest.sin_port = peerPort.bigEndian
-            dest.sin_addr = resolvedPeerIP
-
-            let localIP = Self.discoverOutboundIPv4(for: dest) ?? in_addr(s_addr: UInt32(0x7F00_0001).bigEndian)
-            let localDI = Self.domainIdentifier(from: localIP)
-
-            let expectedPeerAddr = resolvedPeerIP.s_addr
-            let source = DispatchSource.makeReadSource(fileDescriptor: sockFD, queue: readQueue)
-            source.setEventHandler { [weak self] in
-                var buf = [UInt8](repeating: 0, count: 4096)
-                while true {
-                    var sender = sockaddr_in()
-                    var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-                    let received = unsafe withMutableByteBuffer(&buf) { raw -> Int in
-                        guard let base = raw.baseAddress else { return -1 }
-                        return unsafe withMutableSockAddr(&sender) { sa in
-                            #if canImport(Darwin)
-                            return unsafe Darwin.recvfrom(sockFD, base, raw.count, 0, sa, &senderLen)
-                            #elseif canImport(Glibc)
-                            return unsafe Glibc.recvfrom(sockFD, base, raw.count, 0, sa, &senderLen)
-                            #endif
-                        }
-                    }
-                    if received > 0 {
-                        // Accept packets from our configured peer IP, or from the one peer that
-                        // introduced itself when none is configured.
-                        if expectedPeerAddr == 0 {
-                            let data = Data(buf.prefix(received))
-                            if self?.acceptsWildcardPacket(data, from: sender) == true {
-                                onPacket(data)
-                            }
-                        } else if sender.sin_addr.s_addr == expectedPeerAddr {
-                            onPacket(Data(buf.prefix(received)))
-                        }
-                    } else if received == 0 {
-                        // Zero-byte UDP datagram: discard and keep draining.
-                        continue
-                    } else {
-                        let err = errno
-                        if err == EINTR { continue }
-                        break
-                    }
-                }
-            }
-            source.setCancelHandler {
-                #if canImport(Darwin)
-                Darwin.close(sockFD)
-                #elseif canImport(Glibc)
-                Glibc.close(sockFD)
-                #endif
-            }
-
-            lock.withLock {
-                self.fd = sockFD
-                self.peerAddr = dest
-                self.awaitsPeer = isWildcardPassive
-                self.readSource = source
-            }
-            source.resume()
-            return (localDI, peerDI)
-        } catch {
-            #if canImport(Darwin)
-            Darwin.close(sockFD)
-            #elseif canImport(Glibc)
-            Glibc.close(sockFD)
-            #endif
-            throw error
-        }
-    }
-
-    /// Decides whether to accept a packet when no peer is configured.
-    ///
-    /// AURP has no authentication, so a sender must not be able to redirect the tunnel with an
-    /// arbitrary datagram. Only a valid `Open-Req` (AIR 3.0.1 `CODE:3` `0x4ed0`) introduces a
-    /// peer; from then on only its address and port are accepted until ``releaseLearnedPeer()``.
-    private func acceptsWildcardPacket(_ data: Data, from sender: sockaddr_in) -> Bool {
-        lock.withLock {
-            if !awaitsPeer {
-                return sender.sin_addr.s_addr == peerAddr.sin_addr.s_addr && sender.sin_port == peerAddr.sin_port
-            }
-            guard let packet = AURPPacket.decode(data), AURPPeerSession.isValidOpenRequest(packet) else {
-                return false
-            }
-            peerAddr = sender
-            awaitsPeer = false
-            return true
-        }
+        let localIP = Self.discoverOutboundIPv4(for: peer) ?? in_addr(s_addr: UInt32(0x7F00_0001).bigEndian)
+        let endpoint = AURPUDPEndpoint(peer: isWildcardPassive ? nil : peer, onPacket: onPacket)
+        let socket = try await AURPUDPSocket.attach(endpoint, localPort: localPort)
+        lock.withLock { connection = (socket, endpoint) }
+        return (
+            Self.domainIdentifier(from: localIP),
+            isWildcardPassive ? .null : Self.domainIdentifier(from: peerIP)
+        )
     }
 
     public func releaseLearnedPeer() async {
-        guard AURPConstants.isWildcardPeer(peerHost) else { return }
-        lock.withLock {
-            awaitsPeer = true
-        }
+        lock.withLock { connection }?.endpoint.releaseLearnedPeer()
     }
 
     public func send(_ data: Data) async throws {
-        let (sockFD, dest, hasPeer) = lock.withLock { (fd, peerAddr, !awaitsPeer) }
-        guard sockFD >= 0 else { throw AURPError.notOpen }
+        guard let connection = lock.withLock({ connection }) else { throw AURPError.notOpen }
         // Without a peer there is no destination; sending to 0.0.0.0 would reach this host.
-        guard hasPeer else { return }
-        var target = dest
-        while true {
-            let sent = unsafe data.withUnsafeBytes { raw -> Int in
-                guard let base = raw.baseAddress else { return 0 }
-                return unsafe withSockAddr(&target) { sa in
-                    #if canImport(Darwin)
-                    return unsafe Darwin.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    #elseif canImport(Glibc)
-                    return unsafe Glibc.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    #endif
-                }
-            }
-            if sent >= 0 { return }
-            let err = errno
-            if err == EINTR { continue }
-            // Transient UDP send buffer exhaustion on non-blocking socket: drop gracefully like Ethernet/UDP.
-            if err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS { return }
-            throw AURPError.socketFailed(operation: "sendto", errno: err)
-        }
+        guard let peer = connection.endpoint.currentPeer else { return }
+        try connection.socket.send(data, to: peer)
     }
 
+    /// Stops the link. When it was the last one on its local port, the port is free on return.
     public func close() async {
-        let src = lock.withLock { () -> (any DispatchSourceRead)? in
-            let s = readSource
-            readSource = nil
-            fd = -1
-            return s
+        let old = lock.withLock {
+            let old = connection
+            connection = nil
+            return old
         }
-        src?.cancel()
-    }
-
-    private static func bindSocket(_ sockFD: Int32, port: UInt16) -> Bool {
-        var addr = sockaddr_in()
-        #if canImport(Darwin)
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        #endif
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = port.bigEndian
-        addr.sin_addr = in_addr(s_addr: in_addr_t(INADDR_ANY).bigEndian)
-        return unsafe withSockAddr(&addr) { sa -> Bool in
-            #if canImport(Darwin)
-            return unsafe Darwin.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
-            #elseif canImport(Glibc)
-            return unsafe Glibc.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
-            #endif
+        guard let old else { return }
+        if old.socket.detach(old.endpoint) {
+            await old.socket.waitUntilClosed()
         }
     }
 

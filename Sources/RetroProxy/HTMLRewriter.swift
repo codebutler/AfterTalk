@@ -281,74 +281,18 @@ public enum HTMLRewriter {
                 }
             }
 
+            if let frameset = try doc.select("frameset").first(), try doc.select("body").first() == nil {
+                return try retroFramesetDocument(
+                    frameset, title: title, baseHref: preservedBaseHref, onDowngradedAuthority: onDowngradedAuthority
+                )
+            }
+
             guard let body = doc.body() else {
                 return wrapRetroHTMLDocument(title: title, baseHref: preservedBaseHref, bodyHTML: "")
             }
 
-            // 2. Remove executable, stylesheet, vector, and media elements via DOM selectors.
-            try body.select(retroRemovedSelector).remove()
-
-            // 3. Unwrap <picture> (preserving fallback <img>) and <noscript> fallback markup,
-            //    then re-prune any forbidden tags that were nested inside <noscript>.
-            try body.select("picture source").remove()
-            for el in try body.select("picture, noscript").array() {
-                try el.unwrap()
-            }
-            try body.select(retroRemovedSelector).remove()
-
-            // 4. Strip HTML comment nodes recursively from the DOM tree.
-            removeCommentNodes(in: body)
-
-            // 5. Downgrade HTML5 semantic tags and prune modern attributes (preserving `id`).
-            let allElements = try body.getAllElements().array()
-            for el in allElements {
-                if el === body { continue }
-                let tagLower = el.tagName().lowercased()
-
-                if semanticDivTags.contains(tagLower) {
-                    try el.tagName("div")
-                } else if tagLower == "figcaption" {
-                    try el.tagName("p")
-                    let inner = String(decoding: try el.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
-                    try el.html("<i>\(inner)</i>")
-                } else if tagLower == "summary" {
-                    try el.tagName("p")
-                    let inner = String(decoding: try el.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
-                    try el.html("<b>\(inner)</b>")
-                }
-
-                // Collect attribute keys first to avoid mutating the attribute map during iteration.
-                if let attrs = el.getAttributes() {
-                    var keysToRemove: [String] = []
-                    for attr in attrs {
-                        let key = attr.getKey()
-                        let keyLower = key.lowercased()
-                        if retroStrippedAttributes.contains(keyLower) ||
-                            keyLower.hasPrefix("data-") ||
-                            keyLower.hasPrefix("aria-") ||
-                            (keyLower.hasPrefix("on") && keyLower.count > 2) {
-                            keysToRemove.append(key)
-                        }
-                    }
-                    for key in keysToRemove {
-                        try el.removeAttr(key)
-                    }
-                }
-
-                // Neutralize `javascript:` and `vbscript:` pseudo-protocol URLs (RFC 3986 §3.1)
-                // so clicking links or submitting forms in Classic IE 4.01 / Netscape never
-                // triggers JScript runtime errors.
-                for attrName in singleURLAttributes where el.hasAttr(attrName) {
-                    let val = try el.attr(attrName)
-                    if isScriptSchemeURL(val) {
-                        if attrName == "href" {
-                            try el.attr("href", "#")
-                        } else {
-                            try el.removeAttr(attrName)
-                        }
-                    }
-                }
-            }
+            // 2. to 5.
+            try cleanForRetro(body)
 
             // 6. Rewrite remaining https:// URLs across all surviving DOM elements.
             try downgradeDOMURLs(
@@ -377,6 +321,118 @@ public enum HTMLRewriter {
                 bodyHTML: encodeNonASCIIAsNumericEntities(escapeHTML(html))
             )
         }
+    }
+
+    /// Steps 2 to 5 of ``simplifyHTMLForRetroBrowser(_:pageURL:onDowngradedAuthority:)``: takes out
+    /// or replaces what Classic Mac browsers do not know.
+    private static func cleanForRetro(_ body: Element) throws {
+        // 2. Remove executable, stylesheet, vector, and media elements via DOM selectors.
+        try body.select(retroRemovedSelector).remove()
+
+        // 3. Unwrap <picture> (preserving fallback <img>) and <noscript> fallback markup,
+        //    then re-prune any forbidden tags that were nested inside <noscript>.
+        try body.select("picture source").remove()
+        for el in try body.select("picture, noscript").array() {
+            try el.unwrap()
+        }
+        try body.select(retroRemovedSelector).remove()
+
+        // 4. Strip HTML comment nodes recursively from the DOM tree.
+        removeCommentNodes(in: body)
+
+        // 5. Downgrade HTML5 semantic tags and prune modern attributes (preserving `id`).
+        let allElements = try body.getAllElements().array()
+        for el in allElements {
+            if el === body { continue }
+            let tagLower = el.tagName().lowercased()
+
+            if semanticDivTags.contains(tagLower) {
+                try el.tagName("div")
+            } else if tagLower == "figcaption" {
+                try el.tagName("p")
+                try wrapChildren(of: el, in: "i")
+            } else if tagLower == "summary" {
+                try el.tagName("p")
+                try wrapChildren(of: el, in: "b")
+            }
+
+            // Collect attribute keys first to avoid mutating the attribute map during iteration.
+            if let attrs = el.getAttributes() {
+                var keysToRemove: [String] = []
+                for attr in attrs {
+                    let key = attr.getKey()
+                    let keyLower = key.lowercased()
+                    if retroStrippedAttributes.contains(keyLower) ||
+                        keyLower.hasPrefix("data-") ||
+                        keyLower.hasPrefix("aria-") ||
+                        (keyLower.hasPrefix("on") && keyLower.count > 2) {
+                        keysToRemove.append(key)
+                    }
+                }
+                for key in keysToRemove {
+                    try el.removeAttr(key)
+                }
+            }
+
+            // Neutralize `javascript:` and `vbscript:` pseudo-protocol URLs (RFC 3986 §3.1)
+            // so clicking links or submitting forms in Classic IE 4.01 / Netscape never
+            // triggers JScript runtime errors.
+            for attrName in singleURLAttributes where el.hasAttr(attrName) {
+                let val = try el.attr(attrName)
+                if isScriptSchemeURL(val) {
+                    if attrName == "href" {
+                        try el.attr("href", "#")
+                    } else {
+                        try el.removeAttr(attrName)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A frameset page for ``RetroTransformMode/retro``. It has no body to simplify, only frames
+    /// (HTML 4.01 section 16.2), which browsers know since Netscape 2. Each frame's page goes through
+    /// the proxy by itself.
+    private static func retroFramesetDocument(
+        _ frameset: Element,
+        title: String,
+        baseHref: String?,
+        onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)?
+    ) throws -> String {
+        for element in try frameset.getAllElements().array() {
+            for attribute in element.getAttributes()?.asList() ?? [] {
+                let key = attribute.getKey()
+                if key.lowercased().hasPrefix("on") || isScriptSchemeURL(attribute.getValue()) {
+                    try element.removeAttr(key)
+                }
+            }
+        }
+        try downgradeDOMURLs(in: frameset, unwrapWayback: false, onDowngradedAuthority: onDowngradedAuthority)
+
+        // The parser keeps the content of <noframes>, for browsers without frames, as plain text.
+        var noFrames = ""
+        for element in try frameset.select("noframes").array() {
+            let content = element.getChildNodes().map { node in
+                (node as? TextNode)?.getWholeText() ?? (node as? DataNode)?.getWholeData() ?? ""
+            }.joined()
+            try element.remove()
+            guard let body = try SwiftSoup.parse(content).body() else { continue }
+            try cleanForRetro(body)
+            try downgradeDOMURLs(in: body, unwrapWayback: false, onDowngradedAuthority: onDowngradedAuthority)
+            noFrames += String(decoding: try body.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
+        }
+        if !noFrames.isEmpty { noFrames = "<noframes><body>\(noFrames)</body></noframes>" }
+
+        let holder = Element(try Tag.valueOf("div"), "")
+        try holder.appendChild(frameset)
+        var frames = String(decoding: try holder.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
+        if let end = frames.range(of: "</frameset>", options: .backwards) {
+            frames.insert(contentsOf: noFrames, at: end.lowerBound)
+        }
+        return retroHTMLDocument(
+            doctype: "-//W3C//DTD HTML 4.01 Frameset//EN", title: title, baseHref: baseHref,
+            content: encodeNonASCIIAsNumericEntities(normalizeTypographyForClassicMac(frames))
+        )
     }
 
     /// Escapes the four XML/HTML syntax metacharacters (`&`, `<`, `>`, `"`).
@@ -593,6 +649,14 @@ public enum HTMLRewriter {
         }
     }
 
+    /// Puts everything inside `element` into a new `tag` element. The nodes stay the same ones, so
+    /// a list of elements made earlier still holds them.
+    private static func wrapChildren(of element: Element, in tag: String) throws {
+        let children = element.getChildNodes()
+        let wrapper = try element.appendElement(tag)
+        for child in children { try wrapper.appendChild(child) }
+    }
+
     /// Removes all `SwiftSoup.Comment` nodes beneath `node`. Not recursive: the page chooses
     /// the nesting depth (up to the parser's limit), and the proxy runs this on threads with small
     /// stacks.
@@ -612,6 +676,20 @@ public enum HTMLRewriter {
     /// Wraps simplified body HTML in an HTML 4.01 Transitional shell with explicit
     /// high-contrast colors (`bgcolor`, `text`, `link`, `vlink`) and optional `<base href>`.
     private static func wrapRetroHTMLDocument(title: String, baseHref: String?, bodyHTML: String) -> String {
+        retroHTMLDocument(
+            doctype: "-//W3C//DTD HTML 4.01 Transitional//EN",
+            title: title,
+            baseHref: baseHref,
+            content: """
+            <body bgcolor="#FFFFFF" text="#000000" link="#0000EE" vlink="#551A8B">
+            \(bodyHTML)
+            </body>
+            """
+        )
+    }
+
+    /// A page with a clean `<head>`, followed by `content`, its body or frameset.
+    private static func retroHTMLDocument(doctype: String, title: String, baseHref: String?, content: String) -> String {
         // Escape HTML metacharacters FIRST, convert smart punctuation to named entities,
         // then encode remaining non-ASCII scalars to `&#...;` for strict ISO-8859-1 compliance.
         let escapedTitle = encodeNonASCIIAsNumericEntities(
@@ -625,15 +703,13 @@ public enum HTMLRewriter {
             baseTag = ""
         }
         return """
-        <!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+        <!DOCTYPE HTML PUBLIC "\(doctype)">
         <html>
         <head>
         <meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">\(baseTag)
         <title>\(escapedTitle)</title>
         </head>
-        <body bgcolor="#FFFFFF" text="#000000" link="#0000EE" vlink="#551A8B">
-        \(bodyHTML)
-        </body>
+        \(content)
         </html>
         """
     }

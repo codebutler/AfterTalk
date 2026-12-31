@@ -30,6 +30,12 @@ public enum AppleTalkNameCodec {
         return Array(string.utf8.prefix(maxBytes))
     }
 
+    /// Whether `string` is a valid NBP name field: 1 to 32 bytes as ``encode(_:maxBytes:)`` puts
+    /// them on the wire (Inside AppleTalk Ch. 7 p. 7-15), whatever its length in UTF-8.
+    public static func fitsNameField(_ string: String) -> Bool {
+        (1...NBPConstants.maxNameLength).contains(encode(string, maxBytes: .max).count)
+    }
+
     /// Decode MacRoman wire bytes into a Swift `String`.
     public static func decode<C: Collection>(_ bytes: C) -> String where C.Element == UInt8 {
         let data = Data(bytes)

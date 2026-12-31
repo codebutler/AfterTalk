@@ -330,11 +330,16 @@ public actor ARAPSession {
     private var runTask: Task<Void, Never>?
     private var isStopped = false
 
+    /// Create a session on `stream`.
+    ///
+    /// - Parameter initialConnectSpeed: The line speed, if a modem had already connected before this
+    ///   session got the stream. The MNP4 retransmit timer depends on it.
     public init(
         id: String = UUID().uuidString,
         stream: any SerialByteStream,
         configuration: ARAPSessionConfiguration = ARAPSessionConfiguration(),
         routerBridge: (any ARAPSessionRouterBridge)? = nil,
+        initialConnectSpeed: UInt32? = nil,
         onUpdate: (@Sendable (ARAPClientSnapshot) -> Void)? = nil,
         onEnded: (@Sendable (String) -> Void)? = nil
     ) {
@@ -342,6 +347,7 @@ public actor ARAPSession {
         self.stream = stream
         self.configuration = configuration
         self.routerBridge = routerBridge
+        self.connectSpeed = initialConnectSpeed
         self.onUpdate = onUpdate
         self.onEnded = onEnded
         self.modem = ATModemResponder(

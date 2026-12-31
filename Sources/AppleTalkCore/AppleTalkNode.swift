@@ -26,6 +26,7 @@ public import FoundationEssentials
 public import Foundation
 #endif
 import Logging
+import Utilities
 
 private let logger = Logger(label: "com.codebutler.aftertalk.node")
 
@@ -512,7 +513,7 @@ public final class AppleTalkNode: @unchecked Sendable {
     }
 
     func register(object: String, type: String, zone: String, socket: AppleTalkSocket) throws {
-        for field in [object, type, zone] where field.utf8.isEmpty || field.utf8.count > 32 {
+        for field in [object, type, zone] where !AppleTalkNameCodec.fitsNameField(field) {
             throw AppleTalkNodeError.invalidName
         }
         try lock.withLock {
@@ -802,7 +803,7 @@ public final class AppleTalkNode: @unchecked Sendable {
         object: String = "=", type: String, zone: String = "*",
         timeout: Duration, interval: Duration = .seconds(1), limit: Int = 64
     ) async throws -> [NBPTuple] {
-        for field in [object, type, zone] where field.utf8.isEmpty || field.utf8.count > 32 {
+        for field in [object, type, zone] where !AppleTalkNameCodec.fitsNameField(field) {
             throw AppleTalkNodeError.invalidName
         }
         let local = try await start()
@@ -932,13 +933,15 @@ public enum NBPNameMatcher {
         return AppleTalkNameCodec.matchesNBPField(pattern: pattern, value: value)
     }
 
-    /// The longest prefix of whole characters that fits an NBP name field
-    /// (32 bytes as UTF-8).
+    /// The longest prefix of whole characters that fits an NBP name field: 32 bytes as they go on
+    /// the wire, one per MacRoman character (Inside AppleTalk Ch. 7 p. 7-15).
     public static func fitted(_ value: String, maxBytes: Int = NBPConstants.maxNameLength) -> String {
+        // A name with a character MacRoman lacks goes out as UTF-8, also after it was cut.
+        let isMacRoman = MacRomanCodec.encode(value) != nil
         var result = ""
         var bytes = 0
         for character in value {
-            let size = character.utf8.count
+            let size = isMacRoman ? MacRomanCodec.encode(String(character))?.count ?? 1 : character.utf8.count
             guard bytes + size <= maxBytes else { break }
             result.append(character)
             bytes += size
