@@ -804,7 +804,7 @@ struct ANACommand: AsyncParsableCommand {
         @Option(name: .long, help: "Output PNG file path for the decoded remote framebuffer")
         var out: String = "/tmp/ana-screen.png"
 
-        @Option(name: .long, help: "Observation capture duration in seconds (default: 4.0)")
+        @Option(name: .long, help: "Observation capture duration in seconds, longer if the first picture is not complete by then (default: 4.0)")
         var duration: Double = 4.0
 
         @Flag(name: .long, help: "Negotiate interactive shared control mode (mode=1) instead of read-only observe (mode=0)")
@@ -859,6 +859,9 @@ struct ANACommand: AsyncParsableCommand {
                         try? await session.sendMouseEvent(ANAMouseEvent(x: cx, y: cy, action: .buttonUp))
                     }
                     try? await Task.sleep(for: .seconds(captureSecs))
+                    // A classic Mac sends 640x480 at 32 bits as 2,400 packets, which can take longer than the
+                    // duration. Stopping early would save a picture with holes.
+                    try? await session.waitUntilControllable()
                     try? await session.stopObserving()
                 }
                 defer { helperTask.cancel() }

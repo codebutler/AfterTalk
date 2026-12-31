@@ -37,7 +37,7 @@ struct AFP3ServerTests {
         nonisolated let name: String
         nonisolated let volumeID: UInt16
         nonisolated let isReadOnly: Bool
-        let freeBytesValue: UInt64
+        var freeBytesValue: UInt64
         let totalBytesValue: UInt64
         let blockSizeValue: UInt32
         let isWholeHostDisk: Bool
@@ -63,6 +63,8 @@ struct AFP3ServerTests {
             self.blockSizeValue = blockSize
             self.isWholeHostDisk = isWholeHostDisk
         }
+
+        func setFreeBytes(_ free: UInt64) { freeBytesValue = free }
 
         func getVolumeInfo() async throws -> VolumeInfo {
             var info = VolumeInfo()
@@ -784,6 +786,14 @@ struct AFP3ServerTests {
         #expect(reply.errorCode == 0)
         #expect(readBE64(reply.payload, at: 2) == free)
         #expect(readBE64(reply.payload, at: 10) == (version == "AFP2.2" && wholeHostDisk ? free : total))
+
+        // The Finder asks for the total once, then polls the free space, while other programs fill the disk.
+        let steady = version == "AFP2.2" && wholeHostDisk
+        for (now, shown) in [(free - (1 << 30), steady ? free : free - (1 << 30)), (1 << 30, 1 << 30)] {
+            await volume.setFreeBytes(now)
+            let poll = await send(buildGetVolParms(volID: 1, bitmap: 0x0200), to: handler, session: session)
+            #expect(readBE64(poll.payload, at: 2) == shown)
+        }
     }
 
     @Test("64-bit >4 GB FPWriteExt, FPReadExt, FPByteRangeLockExt, FPSetForkParms, FPGetForkParms, and FPGetVolParms")
