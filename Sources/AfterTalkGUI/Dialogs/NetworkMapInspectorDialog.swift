@@ -840,7 +840,7 @@ struct NetworkMapInspectorDialog: Screen {
     private func isLaserWriterPrinter(node: NetworkMapNode, info: RemoteHostInfo?) -> Bool {
         if info?.pap?.isLaserWriter == true { return true }
         if let id = node.printerID,
-           let p = state.discoveredPrinters.first(where: { $0.id == id }) {
+           let p = state.chooserPrinters.printers.first(where: { $0.id == id }) {
             return p.type.caseInsensitiveCompare("LaserWriter") == .orderedSame
         }
         return node.isDedicatedPrinter && node.icon == .printer

@@ -566,7 +566,12 @@ public actor UnixSocketListener {
                     // source would fire again at once, so pause it. A source must not be released while
                     // suspended; the closure keeps it until then.
                     source.suspend()
+                    #if canImport(Darwin)
+                    let paused = source
+                    #else
+                    // Dispatch sources are not marked Sendable on Linux, though they are thread-safe.
                     nonisolated(unsafe) let paused = source
+                    #endif
                     acceptQueue.asyncAfter(deadline: .now() + .milliseconds(500)) { paused.resume() }
                     break
                 }

@@ -5,7 +5,7 @@ built for `wasm32-unknown-wasip1` as a WASI **reactor**. An embedder gives it
 one Ethernet port and a storage backend; it becomes a station on that LAN.
 
 - `Sources/AfterTalkEmbed/` — the module: imports, exports, and the executor the
-  embedder drives (`Reactor.swift`).
+  embedder drives (`Sources/HostPolledExecutor`).
 - `Sources/AfterTalkEmbedKit/` — the station, the record format and the host-backed
   AFP volume. Plain Swift, built on every platform.
 - `scripts/wasm/test/two-stations.mjs` — two instances on one simulated segment under Node

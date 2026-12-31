@@ -1,0 +1,72 @@
+// BrowserSession+TransferState.swift
+// AfterTalkGUI
+//
+// One start, progress report and end for every copy, download, upload and archive action.
+
+import Foundation
+
+/// Reports progress: the current file's name, bytes done and total bytes.
+typealias TransferStatusHandler = @Sendable (_ name: String, _ done: Int64, _ total: Int64) -> Void
+
+extension BrowserSession {
+    /// Run `operation` off the main actor as this window's transfer. The progress panel shows what
+    /// it reports, and an error it throws is shown to the user. Callers check `isTransferring` first.
+    ///
+    /// - Parameter refreshWhenCancelled: for work that changes the server, where a cancelled
+    ///   transfer may already have written some items.
+    func startTransfer(
+        _ label: String,
+        fileName: String,
+        totalBytes: Int64,
+        refreshWhenCancelled: Bool = false,
+        operation: @escaping @Sendable (@escaping TransferStatusHandler) async throws -> Void
+    ) {
+        isTransferring = true
+        operationError = ""
+        transferStatusLabel = label
+        transferFileName = fileName
+        transferDetailText = ""
+        transferProgress = 0
+        transferBytesDone = 0
+        transferBytesTotal = totalBytes
+        transferRateBytesPerSec = 0
+
+        let startTime = Date()
+        let onStatus: TransferStatusHandler = { [weak self] name, done, total in
+            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
+            let rate = Double(done) / elapsed
+            let fraction = total > 0 ? min(1.0, Float(done) / Float(total)) : 1.0
+            Task { @MainActor in
+                self?.transferFileName = name
+                self?.transferBytesDone = done
+                self?.transferBytesTotal = total
+                self?.transferRateBytesPerSec = rate
+                self?.transferProgress = fraction
+            }
+        }
+
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
+            var failure: String?
+            var cancelled = false
+            do {
+                try await operation(onStatus)
+            } catch is CancellationError {
+                cancelled = true
+            } catch {
+                failure = error.localizedDescription
+            }
+            await self?.finishTransfer(failure: failure, refresh: cancelled && refreshWhenCancelled)
+        }
+    }
+
+    private func finishTransfer(failure: String?, refresh needsRefresh: Bool) {
+        if needsRefresh { refresh() }
+        if let failure {
+            operationError = failure
+            onError?(failure)
+        }
+        isTransferring = false
+        transferDetailText = ""
+        transferTask = nil
+    }
+}

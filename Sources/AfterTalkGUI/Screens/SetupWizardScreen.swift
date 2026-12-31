@@ -82,7 +82,7 @@ struct SetupWizardScreen: Screen {
         let step = wizard.currentStep
         let origin = UI.cursorScreenPos
         let isDark = UI.isDarkMode
-        let scheme = appState.activeScheme
+        let scheme = appState.appearance.activeScheme
 
         // Mac OS 9 Installer header tint: blends active Platinum scheme light stop (c1) into crisp white on the right
         let leftR = isDark ? UInt8(min(255, Int(scheme.c3.0) / 2 + 24)) : UInt8(min(255, Int(scheme.c1.0) + 18))
@@ -138,7 +138,7 @@ struct SetupWizardScreen: Screen {
     private func renderBodyCanvas(width: Float, height: Float) -> Void {
         let origin = UI.cursorScreenPos
         let isDark = UI.isDarkMode
-        let scheme = appState.activeScheme
+        let scheme = appState.appearance.activeScheme
         let isWelcome = (wizard.currentStep == .welcome)
 
         // Authentic Install Mac OS 9 styling:
@@ -266,9 +266,9 @@ struct SetupWizardScreen: Screen {
             )
         }
 
-        if !appState.hostSwitcherError.isEmpty {
+        if !appState.remoteHost.errorMessage.isEmpty {
             Spacing()
-            Text(appState.hostSwitcherError)
+            Text(appState.remoteHost.errorMessage)
                 .wrapped()
                 .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
         }
@@ -914,8 +914,8 @@ struct SetupWizardScreen: Screen {
         let isFirst = (step == .welcome)
         let isLast = (step == .summary || step == .remoteHost)
         let isRemoteStep = (step == .remoteHost)
-        let canConnectRemote = !appState.hostSwitcherKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || (appState.hostSwitcherShowAdvancedLAN && !appState.hostSwitcherLANURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        let canConnectRemote = !appState.remoteHost.keyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (appState.remoteHost.showAdvancedLAN && !appState.remoteHost.lanURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
         let leading: [DialogButton] = isFirst
             ? [

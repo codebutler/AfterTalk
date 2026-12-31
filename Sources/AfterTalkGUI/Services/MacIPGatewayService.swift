@@ -12,17 +12,19 @@ import MacIPGateway
 import Shared
 import SwiftImGui
 
-private struct PersistedMacIPConfig: Codable {
-    var gatewayName: String
-    var selectedInterface: String
-    var subnetCIDR: String
-    var dnsServer: String
-    var autoStart: Bool
-}
-
 @MainActor
 final class MacIPGatewayService {
-    private static let defaultsKey = "AfterTalkGUI.MacIPGatewayConfig.v1"
+    static let settings = StoredSettings<MacIPGatewayService>(
+        key: "AfterTalkGUI.MacIPGatewayConfig.v1",
+        fields: [
+            .value("gatewayName", \.gatewayName),
+            .value("selectedInterface", \.selectedInterface),
+            .value("subnetCIDR", \.subnetCIDR),
+            .value("dnsServer", \.dnsServer),
+            .value("autoStart", \.autoStart),
+        ]
+    )
+
     var runToken: UInt64 = 0
     var pendingStopTask: Task<Void, Never>?
 
@@ -115,31 +117,14 @@ final class MacIPGatewayService {
     }
 
     func persistConfig() {
-        let cfg = PersistedMacIPConfig(
-            gatewayName: gatewayName,
-            selectedInterface: selectedInterface,
-            subnetCIDR: subnetCIDR,
-            dnsServer: dnsServer,
-            autoStart: autoStart
-        )
-        if let data = try? JSONEncoder().encode(cfg) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
+        Self.settings.save(self)
         if let sub = parsedSubnet {
             gatewayIPDisplay = sub.defaultGateway.description
         }
     }
 
     private func loadPersistedConfig() {
-        guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
-              let cfg = try? JSONDecoder().decode(PersistedMacIPConfig.self, from: data) else {
-            return
-        }
-        gatewayName = cfg.gatewayName
-        selectedInterface = cfg.selectedInterface
-        subnetCIDR = cfg.subnetCIDR
-        dnsServer = cfg.dnsServer
-        autoStart = cfg.autoStart
+        Self.settings.load(into: self)
     }
 
     // Platform lifecycle lives in `Backends/MacIP+Native.swift` and `WASI/Backends/MacIP+WASI.swift`.

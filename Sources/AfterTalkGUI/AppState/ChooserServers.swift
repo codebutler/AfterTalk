@@ -1,0 +1,217 @@
+// ChooserServers.swift
+// AfterTalkGUI
+//
+// The Chooser's server list, merged from every way of finding servers, and the selected row.
+
+import AFPProtocol
+import AfterTalkClient
+import AppleTalkCore
+import Foundation
+import Shared
+import SwiftImGui
+
+@MainActor
+final class ChooserServers {
+    private let discovery: ServerDiscovery
+    private let saved: SavedServerStore
+
+    @State private var index: Int32 = -1
+    /// The selected row's `stableID`, which finds the row again when the list changes.
+    private var selectedID: String?
+
+    init(discovery: ServerDiscovery, saved: SavedServerStore) {
+        self.discovery = discovery
+        self.saved = saved
+    }
+
+    // MARK: - Selection
+
+    /// Index into `rows`, or -1. Setting it to a row that cannot be selected clears the selection.
+    var selectedIndex: Int32 {
+        get { index }
+        set {
+            let rows = rows
+            let isSelectable = rows.indices.contains(Int(newValue)) && rows[Int(newValue)].isSelectable
+            index = isSelectable ? newValue : -1
+            selectedID = isSelectable ? rows[Int(newValue)].stableID : nil
+        }
+    }
+
+    var selectedRow: ChooserServerRow? {
+        let rows = rows
+        guard rows.indices.contains(Int(index)), rows[Int(index)].isSelectable else { return nil }
+        return rows[Int(index)]
+    }
+
+    func clearSelection() {
+        index = -1
+        selectedID = nil
+    }
+
+    /// Follow the selected server to its new row, or clear the selection when it is gone.
+    func reconcileSelection() {
+        let row = selectedID.flatMap { id in rows.firstIndex { $0.stableID == id && $0.isSelectable } }
+        if let row { index = Int32(row) } else { clearSelection() }
+    }
+
+    // MARK: - Rows
+
+    /// Servers on the network, each listed once, then the saved servers that were not found there.
+    var rows: [ChooserServerRow] {
+        let bonjour = discovery.bonjourServers
+        let slp = discovery.slpServers
+        let discovered = discovery.nbpServers
+
+        // Deduplicate SLP servers against live Bonjour servers, preferring Bonjour when both
+        // advertise the same endpoint, ServerSignature, or server name.
+        let survivingSLP = slp.filter { s in
+            !bonjour.contains { b in
+                if let bSig = b.serverSignature, !bSig.isEmpty,
+                   let sSig = s.serverSignature, !sSig.isEmpty {
+                    return bSig == sSig
+                }
+                if let bHost = b.resolvedHost, !bHost.isEmpty,
+                   bHost.caseInsensitiveCompare(s.host) == .orderedSame,
+                   b.port == s.port {
+                    return true
+                }
+                if b.displayName.caseInsensitiveCompare(s.displayName) == .orderedSame {
+                    return true
+                }
+                return false
+            }
+        }
+
+        // Deduplicate NBP AFPServer rows against live Bonjour and SLP servers, preferring TCP/IP.
+        // When both report a ServerSignature, compare signatures directly so two distinct servers
+        // sharing a name stay separate (and receive transport suffixes); otherwise match by name.
+        let survivingNBP = discovered.filter { disc in
+            let matchedBonjour = bonjour.contains { b in
+                if let bSig = b.serverSignature, !bSig.isEmpty,
+                   let dSig = disc.serverSignature, !dSig.isEmpty {
+                    return bSig == dSig
+                }
+                if b.displayName.caseInsensitiveCompare(disc.displayName) == .orderedSame {
+                    return true
+                }
+                if b.serviceName.caseInsensitiveCompare(disc.displayName) == .orderedSame {
+                    return true
+                }
+                return false
+            }
+            if matchedBonjour { return false }
+
+            let matchedSLP = survivingSLP.contains { s in
+                if let sSig = s.serverSignature, !sSig.isEmpty,
+                   let dSig = disc.serverSignature, !dSig.isEmpty {
+                    return sSig == dSig
+                }
+                if s.displayName.caseInsensitiveCompare(disc.displayName) == .orderedSame {
+                    return true
+                }
+                if s.serviceName.caseInsensitiveCompare(disc.displayName) == .orderedSame {
+                    return true
+                }
+                return false
+            }
+            return !matchedSLP
+        }
+
+        var liveRows: [ChooserServerRow] = []
+        liveRows.reserveCapacity(bonjour.count + survivingSLP.count + survivingNBP.count)
+        for srv in bonjour {
+            liveRows.append(.bonjour(srv))
+        }
+        for srv in survivingSLP {
+            liveRows.append(.slp(srv))
+        }
+        for srv in survivingNBP {
+            liveRows.append(.discovered(srv))
+        }
+        liveRows.sort { a, b in
+            let nameA = a.liveDisplayName ?? ""
+            let nameB = b.liveDisplayName ?? ""
+            let cmp = nameA.localizedCaseInsensitiveCompare(nameB)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            // Prefer Bonjour -> SLP -> AppleTalk when names match
+            func rank(_ row: ChooserServerRow) -> Int {
+                switch row {
+                case .bonjour: return 0
+                case .slp: return 1
+                case .discovered: return 2
+                default: return 3
+                }
+            }
+            let rA = rank(a)
+            let rB = rank(b)
+            if rA != rB { return rA < rB }
+            return a.stableID < b.stableID
+        }
+
+        let savedOnly = saved.servers.filter { saved in
+            switch saved.transportType {
+            case "ethertalk":
+                return !discovered.contains { disc in
+                    let discAddr = "\(disc.network).\(disc.node).\(disc.socket)"
+                    let nameMatches = disc.displayName.caseInsensitiveCompare(saved.name) == .orderedSame
+                    let addrMatches = discAddr == saved.host
+                    let ifaceMatches = saved.interface == nil || disc.interface.isEmpty || saved.interface == disc.interface
+                    return (nameMatches || addrMatches) && ifaceMatches
+                }
+            case "tcp":
+                return !bonjour.contains { bonjourServer($0, matchesSaved: saved) }
+                    && !survivingSLP.contains { slpServer($0, matchesSaved: saved) }
+            default:
+                return true
+            }
+        }
+
+        var rows: [ChooserServerRow] = []
+        rows.reserveCapacity(liveRows.count + savedOnly.count + 2)
+        if !liveRows.isEmpty {
+            rows.append(.sectionHeader("On Network"))
+            rows.append(contentsOf: liveRows)
+        }
+        if !savedOnly.isEmpty {
+            rows.append(.sectionHeader("Saved Servers"))
+            for server in savedOnly {
+                rows.append(.saved(server))
+            }
+        }
+        return rows
+    }
+
+    private func slpServer(_ slp: SLPAFPServer, matchesSaved saved: SavedServer) -> Bool {
+        guard saved.transportType == "tcp" else { return false }
+        if saved.host.caseInsensitiveCompare(slp.host) == .orderedSame && saved.port == slp.port {
+            return true
+        }
+        if saved.name.caseInsensitiveCompare(slp.displayName) == .orderedSame {
+            return true
+        }
+        if saved.name.caseInsensitiveCompare(slp.serviceName) == .orderedSame {
+            return true
+        }
+        return false
+    }
+
+    private func bonjourServer(_ bonjour: BonjourAFPServer, matchesSaved saved: SavedServer) -> Bool {
+        guard saved.transportType == "tcp" else { return false }
+        if let bn = saved.bonjourName, !bn.isEmpty,
+           bn.caseInsensitiveCompare(bonjour.serviceName) == .orderedSame {
+            return true
+        }
+        if let host = bonjour.resolvedHost, !host.isEmpty,
+           saved.host.caseInsensitiveCompare(host) == .orderedSame,
+           saved.port == bonjour.port {
+            return true
+        }
+        if saved.name.caseInsensitiveCompare(bonjour.displayName) == .orderedSame {
+            return true
+        }
+        if saved.name.caseInsensitiveCompare(bonjour.serviceName) == .orderedSame {
+            return true
+        }
+        return false
+    }
+}

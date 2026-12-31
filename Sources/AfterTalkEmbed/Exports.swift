@@ -13,6 +13,7 @@ import AfterTalkEmbedKit
 import Logging
 import WASILibc
 @_spi(ExperimentalCustomExecutors) import _Concurrency
+import HostPolledExecutor
 
 // MARK: Imports
 

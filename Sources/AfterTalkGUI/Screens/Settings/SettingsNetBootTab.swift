@@ -19,8 +19,8 @@ extension SettingsScreen {
         if !netBoot.apple2Interface.isEmpty && interfaces.contains(netBoot.apple2Interface) {
             return netBoot.apple2Interface
         }
-        if !appState.selectedInterfaceName.isEmpty && interfaces.contains(appState.selectedInterfaceName) {
-            return appState.selectedInterfaceName
+        if !appState.links.defaultInterface.isEmpty && interfaces.contains(appState.links.defaultInterface) {
+            return appState.links.defaultInterface
         }
         return interfaces.first ?? ""
     }

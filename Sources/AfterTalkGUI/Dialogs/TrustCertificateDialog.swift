@@ -29,14 +29,14 @@ struct TrustCertificateDialog: Screen {
 
     @UIBuilder var body: Void {
         let isChanged = prompt.isCertificateChanged
-        let showDetails = appState.showTrustCertificateDetails
+        let showDetails = appState.remoteHost.showTrustDetails
         let title = isChanged
             ? "Certificate Changed\(AfterTalkWindowID.trustCertificate)"
             : "Trust Certificate\(AfterTalkWindowID.trustCertificate)"
 
         let isOpenBinding = Binding<Bool>(
-            get: { appState.pendingTLSTrustPrompt != nil },
-            set: { if !$0 { appState.cancelPendingTLSTrustPrompt() } }
+            get: { appState.remoteHost.trustPrompt != nil },
+            set: { if !$0 { appState.remoteHost.cancelTrustPrompt() } }
         )
 
         Window(
@@ -49,7 +49,7 @@ struct TrustCertificateDialog: Screen {
             flags: windowFlags
         ) { [self] in
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) { [self] in
-                appState.cancelPendingTLSTrustPrompt()
+                appState.remoteHost.cancelTrustPrompt()
             }
 
             let innerW = UI.contentRegionAvail.x
@@ -112,15 +112,15 @@ struct TrustCertificateDialog: Screen {
             DialogButtonBar(
                 leading: [
                     DialogButton(showDetails ? "Hide Certificate" : "View Certificate...", minWidth: 130) { [self] in
-                        appState.showTrustCertificateDetails.toggle()
+                        appState.remoteHost.showTrustDetails.toggle()
                     },
                 ],
                 trailing: [
                     DialogButton("Cancel", minWidth: 78) { [self] in
-                        appState.cancelPendingTLSTrustPrompt()
+                        appState.remoteHost.cancelTrustPrompt()
                     },
                     DialogButton(isChanged ? "Trust New Certificate" : "Trust and Connect", minWidth: isChanged ? 156 : 136, isDefault: true) { [self] in
-                        appState.acceptPendingTLSTrustPrompt()
+                        appState.remoteHost.acceptTrustPrompt()
                     },
                 ],
                 width: innerW
