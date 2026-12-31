@@ -656,6 +656,71 @@ struct DSIServerTests {
         await server.stop()
         serverTask.cancel()
     }
+
+    /// A TCP client that sends what it is told and reads nothing.
+    private final class SilentClient {
+        private let descriptor: Int32
+
+        init(port: UInt16) throws {
+            #if canImport(Glibc)
+            descriptor = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            #else
+            descriptor = socket(AF_INET, SOCK_STREAM, 0)
+            #endif
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = port.bigEndian
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let connected = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard connected == 0 else { throw POSIXError(.ECONNREFUSED) }
+        }
+
+        func send(_ command: DSICommand, requestID: UInt16, payload: Data = Data()) {
+            let packet = DSIPacketBuilder.requestHeader(
+                command: command, requestID: requestID, writeOffset: 0, payloadLength: UInt32(payload.count)
+            ) + payload
+            _ = packet.withUnsafeBytes { write(descriptor, $0.baseAddress!, $0.count) }
+        }
+
+        deinit { close(descriptor) }
+    }
+
+    @Test("A client that stops reading holds up neither the other sessions nor the server's stop", .timeLimit(.minutes(1)))
+    func stalledClient() async throws {
+        // Everybody is overdue as soon as maintenance runs; the test runs it by hand.
+        let server = DSIServer(
+            name: "S", host: "127.0.0.1", port: 0,
+            timing: ASPServerTiming(tickleInterval: .seconds(3600), maintenanceTimeout: .zero)
+        )
+        try await server.startListening()
+        var incoming = server.incomingSessions.makeAsyncIterator()
+
+        /// Opens a session and queues far more reply than the socket buffers of both ends hold.
+        func stall() async throws -> SilentClient {
+            let client = try SilentClient(port: await server.boundPort)
+            client.send(.openSession, requestID: 1)
+            let session = try #require(await incoming.next())
+            client.send(.command, requestID: 2, payload: Data([0x10, 0]))
+            _ = try await session.receiveCommand()
+            try await session.sendResponse(AFPServerResponse(errorCode: 0, payload: Data(count: 64 << 20)))
+            return client
+        }
+
+        let clock = ContinuousClock()
+        let first = try await stall(), second = try await stall()
+        let maintenance = await clock.measure { await server.maintainSessions() }
+        #expect(maintenance < .seconds(15))
+        #expect(await server.sessionIDs.isEmpty)
+
+        let third = try await stall()
+        let stop = await clock.measure { await server.stopListening() }
+        #expect(stop < .seconds(15))
+        withExtendedLifetime((first, second, third)) {}
+    }
 }
 
 private final class AttentionBox: @unchecked Sendable {
