@@ -51,10 +51,10 @@ struct Get: AsyncParsableCommand {
         let state = REPLCommands.state
 
         // Normalize path (strips trailing slashes, etc.)
-        let afpPath = AFPPath(remotePath)
+        let afpPath = await state.withoutParentRefs(AFPPath(remotePath))
 
         // Convert Mac filename to local filesystem name
-        let localName = afpPath.localName
+        let localName = afpPath.isEmpty ? await state.session.currentVolumeName.map(AFPPath.typed) ?? "" : afpPath.localName
         let targetPath = localPath ?? (zip ? "\(localName).zip" : localName)
 
         // Check if it's a directory

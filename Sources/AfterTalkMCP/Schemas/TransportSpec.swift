@@ -395,9 +395,15 @@ public enum MCPPathNormalizer {
 
     /// Formats exact names as an AFP relative path (or `"/"` for volume root) that means the same when
     /// it comes back. With a ":" in it, it starts with "/", so it is not taken for an HFS path.
-    public static func slashPath(components: [String]) -> String {
+    /// After a "/" the volume's name may come first (``normalizeComponents(_:volumeName:)``), so it is
+    /// added for a folder that has the same name as its volume.
+    public static func slashPath(components: [String], volumeName: String? = nil) -> String {
         let path = components.map(AFPPath.typed).joined(separator: "/")
-        return path.isEmpty || path.contains(":") ? "/" + path : path
+        guard path.isEmpty || path.contains(":") else { return path }
+        if let volumeName, let first = components.first, first.caseInsensitiveCompare(volumeName) == .orderedSame {
+            return "/" + AFPPath.typed(volumeName) + "/" + path
+        }
+        return "/" + path
     }
 
     /// Formats Classic Mac HFS colon path (e.g. `"Macintosh HD:System Folder:Finder"`).

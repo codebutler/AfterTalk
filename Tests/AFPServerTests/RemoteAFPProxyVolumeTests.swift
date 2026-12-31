@@ -763,6 +763,10 @@ struct RemoteAFPProxyVolumeTests {
             try Data("another file".utf8).write(to: file)
         }
         let second = try await start(port: first.port)
+        if replaced {
+            // Dates set on the new file do not make it the one that the fork was opened on.
+            try await proxy.setFileDirParams(directoryID: 2, path: "Open.txt", params: dates)
+        }
 
         if replaced {
             await #expect(throws: AFPVolumeError.self) { _ = try await fork.write(offset: 0, data: Data("LOST".utf8)) }

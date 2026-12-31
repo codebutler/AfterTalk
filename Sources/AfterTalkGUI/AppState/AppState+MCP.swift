@@ -436,13 +436,26 @@ extension AppState {
             guard let folderName = (params["folder"] ?? params["path"] ?? params["name"])?.stringValue, !folderName.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'params.folder' (or 'params.back: true') is required for navigate.")
             }
-            let leaf = AFPPath(folderName).filename
-            // The name as listed, or the end of a typed path.
+            var name = folderName
+            if params["folder"] == nil, params["path"] != nil {
+                // A typed path. The window shows one folder, so the path has to end in an item of it.
+                let names = folderName.hasPrefix("/")
+                    ? MCPPathNormalizer.normalizeComponents(folderName, volumeName: session.volumeName)
+                    : session.pathComponents + AFPPath.names(inTyped: folderName)
+                let isHere = names.count == session.pathComponents.count + 1
+                    && zip(names, session.pathComponents).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
+                guard isHere, let last = names.last else {
+                    throw AfterTalkMCPError.invalidArgument(
+                        "'\(folderName)' is not directly in the current Finder window. Navigate one folder at a time."
+                    )
+                }
+                name = last
+            }
             func folder(named name: String) -> AFPFileInfo? {
                 session.items.first { $0.isDirectory && $0.name.caseInsensitiveCompare(name) == .orderedSame }
             }
-            guard let item = folder(named: folderName) ?? folder(named: leaf) else {
-                throw AfterTalkMCPError.invalidArgument("Folder '\(leaf)' not found in current Finder window.")
+            guard let item = folder(named: name) else {
+                throw AfterTalkMCPError.invalidArgument("Folder '\(name)' not found in current Finder window.")
             }
             session.navigateInto(item)
             return .object(["action": .string("navigate"), "folder": .string(item.name), "ok": .bool(true)])

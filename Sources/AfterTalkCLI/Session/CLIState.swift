@@ -148,15 +148,21 @@ final class CLIState: @unchecked Sendable {
         try await session.changeDirectory(path.string)
     }
 
-    /// Runs `body` in the folder holding the item at `path`, passing its name there, then returns
-    /// to the current directory.
+    /// `path` without "..", which means something else in every folder: resolved from the current one.
+    func withoutParentRefs(_ path: AFPPath) async -> AFPPath {
+        path.leadingParentCount == 0 ? path : path.resolved(against: await session.directoryPath)
+    }
+
+    /// Runs `body` in the folder holding the item at `path`, passing its name there ("/" for the
+    /// root of the volume), then returns to the current directory.
     func inParent(of path: AFPPath, _ body: (AFPPath) async throws -> Void) async throws {
+        let path = await withoutParentRefs(path)
         let parent = path.parent
         if parent.isEmpty && !parent.isAbsolute { return try await body(path) }
         let here = await session.directoryPath
         try await session.changeDirectory(parent.string)
         do {
-            try await body(AFPPath(components: [path.filename]))
+            try await body(path.isEmpty ? path : AFPPath(components: [path.filename]))
         } catch {
             try? await session.changeDirectory(here.string)
             throw error
@@ -284,10 +290,13 @@ final class CLIState: @unchecked Sendable {
 
     /// Renames an item in its folder. `newName` is one name, or the full path of the new name.
     func renameFile(_ path: AFPPath, to newName: AFPPath) async throws {
-        guard newName.isSingleComponent && !newName.isAbsolute || newName.parent == path.parent, !newName.isEmpty else {
+        let item = try await session.locate(path)
+        // The new name's folder, if it has one, has to be the item's.
+        var sameFolder = newName.isSingleComponent && !newName.isAbsolute
+        if !sameFolder { sameFolder = try await session.locate(newName).directoryID == item.directoryID }
+        guard sameFolder, !newName.isEmpty, newName.filename != ".." else {
             throw CLIError.commandFailed("mv cannot move an item to another folder. For a \"/\" inside a name, type \":\".")
         }
-        let item = try await session.locate(path)
         try await session.rename(from: item.name, to: newName.filename, in: item.directoryID)
     }
 

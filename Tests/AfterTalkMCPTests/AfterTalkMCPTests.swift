@@ -731,8 +731,9 @@ struct AfterTalkMCPTests {
         #expect(MCPPathNormalizer.hfsPath(volumeName: "Macintosh HD", components: ["Applications", "SimpleText"], isDirectory: false) == "Macintosh HD:Applications:SimpleText")
 
         // Names with "/": both forms that a listing gives lead back to the same names.
-        for names in [["Reports", "May 1/2"], ["A/B"], ["Macintosh HD/2", "x"], ["Reports/2026", "a", "b/c/d"]] {
-            let slash = MCPPathNormalizer.slashPath(components: names)
+        for names in [["Reports", "May 1/2"], ["A/B"], ["Macintosh HD/2", "x"], ["Reports/2026", "a", "b/c/d"],
+                      ["Macintosh HD", "May 1/2"], ["Macintosh HD", "x"]] {
+            let slash = MCPPathNormalizer.slashPath(components: names, volumeName: "Macintosh HD")
             let hfs = MCPPathNormalizer.hfsPath(volumeName: "Macintosh HD", components: names, isDirectory: true)
             #expect(MCPPathNormalizer.normalizeComponents(slash, volumeName: "Macintosh HD") == names)
             #expect(MCPPathNormalizer.normalizeComponents(hfs, volumeName: "Macintosh HD") == names)

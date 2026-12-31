@@ -27,7 +27,7 @@ public actor AFPSession {
     private var _isLoggedIn = false
     private var _loggedInUsername: String?
     private var openVolumes: [String: OpenVolume] = [:]
-    private var currentVolumeName: String?
+    public private(set) var currentVolumeName: String?
     private var currentPath: [String] = []
     private var currentDirectoryID: UInt32 = 2  // Root
     private var lifecycleGeneration: UInt64 = 0

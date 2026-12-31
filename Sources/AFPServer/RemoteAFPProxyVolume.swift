@@ -950,6 +950,11 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             : nil
         let hasCommonParams = finderInfo != nil || creationDate != nil || modificationDate != nil || backupDate != nil
         let hasAttributes = (params.bitmap & SettableFileDirParams.attributesBit) != 0
+        // A Mac copying a file sets its dates while the file is open. It is still the same file, so
+        // the forks open on it have to expect the new date. Forks of a file that was replaced under
+        // the same name and ID keep the old one.
+        let before = creationDate != nil && !openFiles.isEmpty
+            ? try? await identity(directoryID: directoryID, path: path) : nil
 
         try await withUpstream { client, volID in
             let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
@@ -979,9 +984,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             }
         }
         catalogMutationCount &+= 1
-        // A Mac copying a file sets its dates while the file is open. It is still the same file.
-        if creationDate != nil, !openFiles.isEmpty, let changed = try? await identity(directoryID: directoryID, path: path) {
-            for (fileID, file) in openFiles where file.nodeID == changed.nodeID { openFiles[fileID] = changed }
+        if let before, let after = try? await identity(directoryID: directoryID, path: path), after.nodeID == before.nodeID {
+            for (fileID, file) in openFiles where file.matches(before) { openFiles[fileID] = after }
         }
     }
 

@@ -882,7 +882,7 @@ extension StandaloneMCPBackend {
         let comps = parentComponents + [info.name]
         return .object([
             "display_name": .string(info.name),
-            "raw_path": .string(MCPPathNormalizer.slashPath(components: comps)),
+            "raw_path": .string(MCPPathNormalizer.slashPath(components: comps, volumeName: volumeName)),
             "hfs_path": .string(MCPPathNormalizer.hfsPath(volumeName: volumeName, components: comps, isDirectory: info.isDirectory)),
             "node_id": .int(Int(info.nodeID)),
             "is_directory": .bool(info.isDirectory),
