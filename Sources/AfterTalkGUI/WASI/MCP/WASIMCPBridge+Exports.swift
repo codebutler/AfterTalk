@@ -60,6 +60,15 @@ func aftertalk_mcp_call_start(
     return callID
 }
 
+/// Tells AfterTalk that the caller stopped waiting for `callID`, so a call that has not started yet
+/// never does. Its result is dropped.
+@_expose(wasm, "aftertalk_mcp_call_abandon")
+@_cdecl("aftertalk_mcp_call_abandon")
+func aftertalk_mcp_call_abandon(_ callID: Int32) {
+    guard wasiRuntimeReady else { return }
+    MainActor.assumeIsolated { WASIMCPBridge.shared.abandonCall(id: callID) }
+}
+
 /// Polls an in-flight WebMCP tool call started with `aftertalk_mcp_call_start`.
 ///
 /// Return value semantics:

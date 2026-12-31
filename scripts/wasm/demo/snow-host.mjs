@@ -373,19 +373,26 @@ export async function startSnowMachine({
 
   const onContextMenu = (e) => e.preventDefault();
 
+  // Keys that the Mac believes are down. Their key-up can go to another window or be lost altogether.
+  const heldKeys = new Set();
+  const releaseHeldKeys = () => {
+    for (const mkc of heldKeys) enqueueInput({ type: 'keyup', mkc });
+    heldKeys.clear();
+  };
+
   const onKeyDown = (e) => {
     if (paused || !isFocused()) return;
     const mkc = toMacKeyCode(e.code);
     if (mkc === null) return;
     e.preventDefault();
+    heldKeys.add(mkc);
     enqueueInput({ type: 'keydown', mkc });
   };
 
   const onKeyUp = (e) => {
-    if (paused || !isFocused()) return;
     const mkc = toMacKeyCode(e.code);
-    if (mkc === null) return;
-    e.preventDefault();
+    if (mkc === null || !heldKeys.delete(mkc)) return;
+    if (isFocused()) e.preventDefault();
     enqueueInput({ type: 'keyup', mkc });
   };
 
@@ -396,6 +403,7 @@ export async function startSnowMachine({
   canvas.addEventListener('contextmenu', onContextMenu);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', releaseHeldKeys);
 
   const tick = () => {
     if (!alive) return;
@@ -471,6 +479,7 @@ export async function startSnowMachine({
       canvas.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', releaseHeldKeys);
       Atomics.store(control, INPUT.stopFlag, 1);
       Atomics.store(control, INPUT.paused, 0);
       Atomics.notify(control, INPUT.paused);

@@ -7,7 +7,6 @@
 // handling), RFC 3986 authority/IPv6 URI parser, and Classic Mac–friendly HTTP
 // response serializer.
 
-#if !os(WASI)
 public import Foundation
 
 // MARK: - HTTP Errors
@@ -346,6 +345,7 @@ public struct HTTPResponse: Sendable, Equatable {
         return out
     }
 
+    #if !os(WASI) // HTMLRewriter needs SwiftSoup, which the web demo does not include.
     /// Builds a minimal HTML 4.01 Transitional error page readable on any 68k/PPC browser.
     /// Encodes all non-ASCII characters as HTML numeric character references (`&#...;`)
     /// so the emitted bytes strictly match the declared `charset=iso-8859-1` with no mojibake.
@@ -377,6 +377,7 @@ public struct HTTPResponse: Sendable, Equatable {
             body: Data(html.utf8)
         )
     }
+    #endif
 
     /// Standard RFC 9110 §15 reason phrase lookup for common HTTP status codes.
     public static func defaultReasonPhrase(for code: Int) -> String {
@@ -578,8 +579,8 @@ public enum HTTPWireParser {
 ///
 /// ``HTTPWireParser/parseRequest(from:maxBodyBytes:)`` starts over on each call, which costs
 /// quadratic time for a large body arriving in small segments.
-struct HTTPRequestReader {
-    private enum State {
+public struct HTTPRequestReader: Sendable {
+    private enum State: Sendable {
         case head
         /// `Content-Length` framing: complete once `total` bytes are buffered.
         case fixed(total: Int)
@@ -593,7 +594,7 @@ struct HTTPRequestReader {
     /// Received bytes. After a complete request, those that follow it.
     private(set) var buffer = Data()
 
-    init(maxBodyBytes: Int = 32 * 1024 * 1024) {
+    public init(maxBodyBytes: Int = 32 * 1024 * 1024) {
         self.maxBodyBytes = maxBodyBytes
     }
 
@@ -603,7 +604,7 @@ struct HTTPRequestReader {
     }
 
     /// Adds received bytes and returns the request once it is complete.
-    mutating func feed(_ bytes: Data) throws -> HTTPRequest? {
+    public mutating func feed(_ bytes: Data) throws -> HTTPRequest? {
         if case .chunked(let request, var parser) = state {
             let response = try parser.feed(bytes)
             state = .chunked(request, parser)
@@ -1108,4 +1109,3 @@ public enum HTTPChunkedDecoder {
         return decodedAny ? output : nil
     }
 }
-#endif

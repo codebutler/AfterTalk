@@ -473,16 +473,22 @@ private struct BrowserDesktopScene: Scene {
                         stagedURLs.append(url)
                     }
                 }
-                if !stagedURLs.isEmpty,
+                // The map does not know what covers it, so a node behind another window is ruled out here.
+                if !stagedURLs.isEmpty, UI.isPointerOverWindow(key: AfterTalkWindowID.main),
                    appState.handleExternalFileDropOnNetworkMap(urls: stagedURLs, windowKey: nil, position: firstPos) {
                     // Handled by the Network Map node under the pointer.
                     WASIBrowserFilePicker.shared.retire(URL(fileURLWithPath: dropBatchDir, isDirectory: true))
                 } else {
                     try? FileManager.default.removeItem(atPath: dropBatchDir)
+                    // The window under the pointer, which need not be the front one.
+                    let target = appState.browserSessions.first {
+                        $0.isOpen && UI.isPointerOverWindow(key: "###browser_\($0.id)")
+                    }
                     for drop in drops {
                         WASIVirtualEnvironment.shared.handleDroppedFile(
                             name: drop.name,
                             data: drop.data,
+                            onto: target,
                             appState: appState
                         )
                     }
@@ -1532,6 +1538,8 @@ func wasi_gui_drop_file_at(
     let name = wasiUTF8String(namePtr, nameLen)
     guard !name.isEmpty, let dataPtr, dataLen >= 0 else { return }
     let data = dataLen > 0 ? Data(bytes: dataPtr, count: Int(dataLen)) : Data()
+    // A page gets no pointer events during a drag, so the window under the pointer is not known yet.
+    CImGui_WASI_AddMousePos(x, y)
     WASIAssetRegistry.pendingDroppedFiles.append((name: name, data: data, dropPos: ImVec2(x, y)))
 }
 

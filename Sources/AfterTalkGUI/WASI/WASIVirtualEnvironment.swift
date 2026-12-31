@@ -550,6 +550,9 @@ final class WASIVirtualEnvironment {
     private(set) weak var boundAppState: AppState?
     var pendingMountedVolumeOpens: Set<String> = []
     private(set) var primaryVolume: WASIVFSVolume?
+
+    /// The latest upload of a dropped file. The next one waits for it.
+    private var dropTask: Task<Void, Never>?
     private var booted = false
     var serverRunning = false
     var dsiTCPRunning = false
@@ -1115,10 +1118,11 @@ final class WASIVirtualEnvironment {
     }
 
     /// Handles a file dragged & dropped onto the browser canvas (or selected via Upload button).
-    func handleDroppedFile(name: String, data: Data, appState: AppState) {
+    /// - Parameter target: The window the file was dropped on, if there is one under the pointer.
+    func handleDroppedFile(name: String, data: Data, onto target: BrowserSession? = nil, appState: AppState) {
         let format = ClassicMacArchiveFormat.detect(data: data, filename: name)
-        // Upload straight into the focused browser session (or primary Macintosh HD)
-        let targetSession = appState.focusedSession ?? appState.browserSessions.first
+        // Without a window under the pointer, upload into the front one (or the first)
+        let targetSession = target ?? appState.focusedSession ?? appState.browserSessions.first
 
         // Recursively unpack nested Classic Mac archives (.hqx, .bin, .sit, .dsk/.img/.smi,
         // or Mac .zip / .sit.zip) directly onto the target writable AFP session.
@@ -1174,43 +1178,85 @@ final class WASIVirtualEnvironment {
             }
         }
 
-        guard let volume = primaryVolume else { return }
-        let targetDirID = targetSession?.currentDirectoryID ?? 2
-
-        Task { @MainActor in
-            var fileType = "TEXT"
-            var creator = "ttxt"
-            var dataFork = data
-            var rsrcFork = Data()
-            var finalName = name
-
-            if format == .macBinary, let decoded = try? MacBinary.decode(data) {
-                finalName = decoded.filename.isEmpty ? name : decoded.filename
-                fileType = decoded.fileType.stringValue
-                creator = decoded.creator.stringValue
-                dataFork = decoded.dataFork
-                rsrcFork = decoded.resourceFork
-            } else if format == .binHex, let decoded = try? BinHex4.decode(data) {
-                finalName = decoded.filename.isEmpty ? name : decoded.filename
-                fileType = decoded.fileType.stringValue
-                creator = decoded.creator.stringValue
-                dataFork = decoded.dataFork
-                rsrcFork = decoded.resourceFork
-            } else if name.lowercased().hasSuffix(".pict") || name.lowercased().hasSuffix(".pct") {
-                fileType = "PICT"
-                creator = "ttxt"
-            }
-
-            await volume.seedFile(
-                parentID: targetDirID,
-                name: finalName,
-                fileType: fileType,
-                creator: creator,
-                dataFork: dataFork,
-                resourceFork: rsrcFork
-            )
-            targetSession?.refresh()
+        guard targetSession?.isReadOnly != true else {
+            targetSession?.onError?("The volume \u{201C}\(targetSession?.volumeName ?? "")\u{201D} is read-only.")
+            return
         }
+        let file = Self.classicMacFile(name: name, data: data, format: format)
+        let targetDirID = targetSession?.currentDirectoryID
+        // One after the other, so that several files with the same name each find a free one.
+        let previous = dropTask
+        dropTask = Task { @MainActor in
+            await previous?.value
+            if let targetSession, let targetDirID {
+                await Self.upload(file, to: targetSession, directoryID: targetDirID)
+            } else {
+                await self.storeInSharedVolume(file)
+            }
+        }
+    }
+
+    /// The dropped file with its Mac type, creator and resource fork, which MacBinary and BinHex carry.
+    private static func classicMacFile(name: String, data: Data, format: ClassicMacArchiveFormat?) -> ClassicMacFile {
+        let decoded: ClassicMacFile? = switch format {
+        case .macBinary: try? MacBinary.decode(data)
+        case .binHex: try? BinHex4.decode(data)
+        default: nil
+        }
+        if var decoded {
+            if decoded.filename.isEmpty { decoded.filename = name }
+            return decoded
+        }
+        let lowercased = name.lowercased()
+        let isPicture = lowercased.hasSuffix(".pict") || lowercased.hasSuffix(".pct")
+        return ClassicMacFile(
+            filename: name,
+            fileType: Utilities.FourCharCode(isPicture ? "PICT" : "TEXT"),
+            creator: Utilities.FourCharCode("ttxt"),
+            dataFork: data
+        )
+    }
+
+    /// Uploads into the folder that the window showed when the file was dropped.
+    private static func upload(_ file: ClassicMacFile, to session: BrowserSession, directoryID: UInt32) async {
+        let client = session.client
+        let volumeID = session.volumeID
+        do {
+            let existing = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
+            var used = Set(existing.map { $0.name.lowercased() })
+            let remoteName = BrowserSession.uniqueRemoteName(
+                base: file.filename, usedLowercased: &used, longNames: await client.afpVersion >= .afp30
+            )
+            var doneBytes: Int64 = 0
+            try await BrowserSession.uploadClassicMacFile(
+                client: client,
+                volumeID: volumeID,
+                directoryID: directoryID,
+                file: file,
+                remoteName: remoteName,
+                totalBytes: Int64(file.dataFork.count + file.resourceFork.count),
+                doneBytes: &doneBytes,
+                onStatus: { _, _, _ in }
+            )
+        } catch {
+            session.onError?(error.localizedDescription)
+        }
+        session.refresh()
+    }
+
+    /// With no window open, a dropped file goes to the top folder of AfterTalk's own shared volume.
+    private func storeInSharedVolume(_ file: ClassicMacFile) async {
+        guard let volume = primaryVolume else { return }
+        let existing = (try? await volume.enumerate(directoryID: 2, path: "")) ?? []
+        var used = Set(existing.map { $0.name.lowercased() })
+        await volume.seedFile(
+            parentID: 2,
+            name: BrowserSession.uniqueRemoteName(base: file.filename, usedLowercased: &used),
+            fileType: file.fileType.stringValue,
+            creator: file.creator.stringValue,
+            dataFork: file.dataFork,
+            resourceFork: file.resourceFork
+        )
     }
 
     /// Downloads a file through the browser, with the same length checks as the desktop app.

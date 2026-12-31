@@ -35,6 +35,7 @@ import {
 import { DHCP_ACK, DHCP_CLIENT_PORT, DHCP_DISCOVER, DHCP_INFORM, DHCP_OFFER, DHCP_RELEASE, DHCP_REQUEST, DHCP_SERVER_PORT } from './dhcp.mjs';
 import { DNS_PORT, DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_PTR, encodeDnsQuery, parseDnsResponse } from './dns.mjs';
 import { VirtualTCPIPRouter } from './router.mjs';
+import { VirtualTCPConnection } from './tcp.mjs';
 
 const GUEST_MAC = parseMac('b2:11:22:33:44:55');
 const GUEST_IP = parseIpv4('10.0.2.100');
@@ -518,4 +519,93 @@ test('MacIP raw IPv4 forwarding routes between DDP type 22 host, 10.0.2.1 servic
   assert.equal(macipRx.length, beforeMacipCount + 1);
   assert.equal(dec.decode(macipRx[macipRx.length - 1].udp.data), 'TO-MACIP');
   router.destroy();
+});
+
+/** A connection from 10.0.2.1:80 with its sent segments, and a guest that answers as `reply` says. */
+function guestConnection({ winsize = 32768 } = {}) {
+  const sent = [];
+  const conn = new VirtualTCPConnection({
+    id: 1, tuple: 't', localIp: GW_IP, localPort: 80, remoteIp: GUEST_IP, remotePort: 5000,
+    emitIpv4: (raw) => sent.push(parseIpv4Packet(raw)),
+    onRelease: () => {},
+  });
+  const reply = (fields, data) => conn.process(
+    { seq: 101, ackn: conn.sndUna, winsize: 32768, ack: true, ...fields }, data,
+  );
+  conn.accept({ seq: 100, winsize });
+  reply({ ackn: conn.sndNxt, winsize });
+  sent.length = 0;
+  return { conn, sent, reply };
+}
+
+test('TCP keeps a connection open while the peer acknowledges with a closed window', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { conn, sent, reply } = guestConnection();
+  let closed = false;
+  conn.onClose = () => { closed = true; };
+  const data = new Uint8Array(3000).fill(7);
+  conn.write(data);
+  const received = [sent.pop().tcpData.byteLength];
+  reply({ ackn: conn.sndNxt, winsize: 0 });
+
+  // Ten minutes of probes: one byte each, always refused and always acknowledged.
+  for (let second = 0; second < 600; second++) {
+    t.mock.timers.tick(1000);
+    for (const p of sent.splice(0)) {
+      assert.equal(p.tcpData.byteLength, 1);
+      reply({ winsize: 0 });
+    }
+  }
+  assert.equal(closed, false);
+
+  // The window opens again: the rest arrives at once, without waiting for the next probe.
+  reply({ winsize: 700 });
+  while (sent.length > 0) {
+    const p = sent.shift();
+    assert.ok(p.tcpData.byteLength <= 700, 'never more than the window');
+    received.push(p.tcpData.byteLength);
+    reply({ ackn: p.tcp.seq + p.tcpData.byteLength, winsize: 700 });
+  }
+  assert.equal(received.reduce((a, b) => a + b, 0), data.byteLength);
+  conn.abort();
+});
+
+test('TCP gives up on a silent peer with a reset', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { conn, sent } = guestConnection();
+  let failed = null;
+  conn.onClose = (isError) => { failed = isError; };
+  conn.write(enc.encode('hello'));
+  t.mock.timers.tick(10_000);
+  assert.equal(failed, null, 'a pause of some seconds is no failure');
+  for (let i = 0; i < 20 && failed === null; i++) t.mock.timers.tick(30_000);
+  assert.equal(failed, true);
+  assert.equal(sent.at(-1).tcp.rst, true);
+});
+
+test('TCP still receives after closing its own side, and ignores a repeated FIN', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { conn, sent, reply } = guestConnection();
+  const received = [];
+  let closed = null;
+  conn.onData = (bytes) => received.push(dec.decode(bytes));
+  conn.onClose = (isError) => { closed = isError; };
+  conn.close();
+  reply({ ackn: conn.sndNxt });
+  t.mock.timers.tick(30_000);
+  reply({ ackn: conn.sndNxt }, enc.encode('late'));
+  assert.deepEqual(received, ['late']);
+  assert.equal(closed, null);
+  reply({ seq: 105, ackn: conn.sndNxt, fin: true });
+  assert.equal(closed, false);
+
+  const second = guestConnection();
+  let ends = 0;
+  second.conn.onEnd = () => { ends++; };
+  second.reply({ fin: true });
+  second.reply({ fin: true });
+  assert.equal(ends, 1);
+  second.conn.write(enc.encode('answer'));
+  assert.equal(dec.decode(second.sent.at(-1).tcpData), 'answer');
+  second.conn.abort();
 });

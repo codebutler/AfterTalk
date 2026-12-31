@@ -753,6 +753,9 @@ struct UpdateSystemTests {
         try Data("appimage-bytes".utf8).write(to: tmpDir.appendingPathComponent("AfterTalk-1.3.0-linux-x86_64.AppImage"))
         try Data("zsync-bytes".utf8).write(to: tmpDir.appendingPathComponent("AfterTalk-1.3.0-linux-x86_64.AppImage.zsync"))
 
+        try Data("tarball-bytes".utf8).write(to: tmpDir.appendingPathComponent("AfterTalk-1.3.0-linux-x86_64.tar.gz"))
+        try Data("cli-bytes".utf8).write(to: tmpDir.appendingPathComponent("AfterTalk-CLI-1.3.0-linux-x86_64.tar.gz"))
+
         let manifestOut = tmpDir.appendingPathComponent("latest.json")
         let appcastOut = tmpDir.appendingPathComponent("appcast.xml")
 
@@ -794,6 +797,8 @@ struct UpdateSystemTests {
         #expect(manifest.downloads[UpdateAssetKey.debianDesktop(.x86_64)]?.fileName == "aftertalk_1.3.0_amd64.deb")
         #expect(manifest.downloads[UpdateAssetKey.appImage(.x86_64)]?.fileName == "AfterTalk-1.3.0-linux-x86_64.AppImage")
         #expect(manifest.downloads[UpdateAssetKey.appImageZsync(.x86_64)]?.fileName == "AfterTalk-1.3.0-linux-x86_64.AppImage.zsync")
+        #expect(manifest.downloads[UpdateAssetKey.tarball(.x86_64)]?.fileName == "AfterTalk-1.3.0-linux-x86_64.tar.gz")
+        #expect(manifest.downloads["linux-cli-tarball-x86_64"]?.fileName == "AfterTalk-CLI-1.3.0-linux-x86_64.tar.gz")
         #expect(manifest.downloads[UpdateAssetKey.appcast]?.fileName == "appcast.xml")
 
         let appcastText = try String(contentsOf: appcastOut, encoding: .utf8)

@@ -29,6 +29,7 @@
 #   --no-deb                Skip .deb generation
 #   --no-appimage           Skip optional AppImage generation
 #   --appimage              Require AppImage generation (fail if appimagetool is missing)
+#                           (APPIMAGETOOL and APPIMAGE_RUNTIME_FILE name a tool and runtime to use)
 #   --help                  Show this help message
 
 set -euo pipefail
@@ -49,7 +50,7 @@ BUILD_DEB=1
 BUILD_APPIMAGE="auto"
 
 usage() {
-  sed -n '3,31p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,32p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -700,8 +701,15 @@ EOF
     chmod 755 "${APPDIR}/AppRun"
 
     APPIMAGE_UPDATE_INFO="gh-releases-zsync|codebutler|AfterTalk|latest|AfterTalk-*-linux-${ARCH}.AppImage.zsync"
-    ARCH="$ARCH" "$APPIMAGETOOL_BIN" --no-appstream -u "$APPIMAGE_UPDATE_INFO" "$APPDIR" "$APPIMAGE_PATH"
+    APPIMAGETOOL_ARGS=(--no-appstream)
+    if [[ -n "${APPIMAGE_RUNTIME_FILE:-}" ]]; then
+      APPIMAGETOOL_ARGS+=(--runtime-file "$APPIMAGE_RUNTIME_FILE")
+    fi
+    # appimagetool is an AppImage itself; extracting it also works in containers without FUSE.
+    ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL_BIN" "${APPIMAGETOOL_ARGS[@]}" -u "$APPIMAGE_UPDATE_INFO" "$APPDIR" "$APPIMAGE_PATH"
     chmod 755 "$APPIMAGE_PATH"
+    # appimagetool writes its own .zsync, without a full download address, into the current directory.
+    rm -f "${APPIMAGE_NAME}.zsync"
     sha256_file "$OUT_DIR" "$APPIMAGE_NAME"
     # Generate .zsync delta metadata alongside the AppImage when zsyncmake is available.
     if [[ ! -f "${APPIMAGE_PATH}.zsync" ]] && command -v zsyncmake >/dev/null 2>&1; then
