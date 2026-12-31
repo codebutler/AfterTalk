@@ -26,6 +26,8 @@ public struct AppleScriptParser: Sendable {
     private var inNamesParameter = false
     /// Lowercase names of the handlers that the script defines.
     private let handlerNames: Set<String>
+    /// Lowercase names of the variables that the script sets, without the ones that are also properties.
+    private let variableNames: Set<String>
 
     /// Limit on constructs that enclose one another.
     ///
@@ -70,6 +72,23 @@ public struct AppleScriptParser: Sendable {
     private init(tokens: [AppleScriptToken]) {
         self.tokens = tokens
         self.handlerNames = Self.definedHandlers(in: tokens)
+        self.variableNames = Self.assignedVariables(in: tokens)
+    }
+
+    /// Finds the variables of `set <name> to`, `repeat with <name>` and `copy … to <name>`.
+    private static func assignedVariables(in tokens: [AppleScriptToken]) -> Set<String> {
+        var names: Set<String> = []
+        func word(_ index: Int) -> String? { tokens.indices.contains(index) ? tokens[index].lowercasedWord : nil }
+        for index in tokens.indices {
+            guard let name = word(index), index > tokens.startIndex else { continue }
+            let isSet = word(index - 1) == "set" && word(index + 1) == "to"
+            let isLoop = word(index - 1) == "with" && word(index - 2) == "repeat"
+            let endsStatement = index + 1 == tokens.endIndex || [.newline, .eof].contains(tokens[index + 1].kind)
+            let isCopy = word(index - 1) == "to" && endsStatement
+            if isSet || isLoop || isCopy { names.insert(name) }
+        }
+        let resolver = AppleScriptTermResolver()
+        return names.filter { resolver.resolvePropertyCode(named: $0) == nil }
     }
 
     /// Finds every `on <name>` at the start of a statement, because a handler may be called above its
@@ -1447,7 +1466,15 @@ public struct AppleScriptParser: Sendable {
                 location: current.location
             )
         }
-        let right = try parseAsCoercion(stopAtTo: false, stopAtPrepositions: false)
+        // In `every file whose name is target in folder "Docs"` the folder belongs to the files, because a
+        // variable has no container.
+        let right: AppleScriptExpr
+        if let word = current.lowercasedWord, variableNames.contains(word),
+           checkWord("of", offset: 1) || checkWord("in", offset: 1) {
+            right = try parsePrimary()
+        } else {
+            right = try parseAsCoercion(stopAtTo: false, stopAtPrepositions: false)
+        }
         if op == .notEqual {
             return .logicalNot(.comparison(left: left, op: .equal, right: right))
         }

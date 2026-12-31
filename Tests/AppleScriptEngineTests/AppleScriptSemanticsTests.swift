@@ -180,6 +180,23 @@ struct AppleScriptSemanticsTests {
         #expect(sent == expected)
     }
 
+    @Test("A variable in a test does not take the container of the tested files", arguments: ["in", "of"])
+    func variableInTest(preposition: String) async throws {
+        func sent(_ test: String) async -> [PPCToolbox.AppleEvent] {
+            let transport = RecordingTransport()
+            _ = try? await AppleScriptInterpreter.run(
+                "set target to \"Report\"\ntell application \"Finder\" of machine \"m\"\n"
+                    + "get every file whose name is \(test) \(preposition) folder \"Docs\"\nend tell",
+                transport: transport
+            )
+            return await transport.sent
+        }
+        let variable = await sent("target"), text = await sent("\"Report\"")
+        #expect(variable.count == 1)
+        #expect(variable.first?.directObject == text.first?.directObject)
+        #expect(describe(variable.first) == #"getd every «class file» whose (...) of «class cfol» "Docs""#)
+    }
+
     @Test("A script that cannot be sent as written sends nothing", arguments: [
         // `delete` has no such parameter, and without it the command would mean more files.
         #"delete every file using folder "Old""#,
