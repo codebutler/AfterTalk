@@ -28,8 +28,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [old, new]
-        n: [1, 2, 3, 4, 5]
+        arm: [new, old]
+        n: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -60,6 +60,7 @@ jobs:
                   t.TESTS[f"{test}{i}-8.1"] = t.TESTS[f"{test}-8.1"]
                   names.append(f"{test}{i}-8.1")
           names += ["copy-7.5.5", "killed-7.5.5"]
+          t.os.cpu_count = lambda: 7  # 14 Macs at once
           sys.argv = ["live_tests.py", "--aft", "aft-bin/aft", "--print-screenshots", *names]
           sys.exit(t.main())
           P
