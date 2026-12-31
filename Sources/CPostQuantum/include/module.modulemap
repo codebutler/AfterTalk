@@ -1,0 +1,4 @@
+module CPostQuantum {
+    header "CPostQuantum.h"
+    export *
+}

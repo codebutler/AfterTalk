@@ -40,6 +40,22 @@ var packageTargets: [Target] = [
         path: "Sources/CLinuxCapabilities"
     ),
 
+    // ML-DSA-65 and ML-KEM-768 from swift-nio-ssl's BoringSSL, for macOS versions before 26 too
+    .target(
+        name: "CPostQuantum",
+        dependencies: [.product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI))],
+        path: "Sources/CPostQuantum"
+    ),
+
+    // Hybrid (post-quantum and classical) keys, signatures and encrypted records
+    .target(
+        name: "HybridCrypto",
+        dependencies: [
+            .target(name: "CPostQuantum", condition: .when(platforms: nonWASI)),
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
+        ]
+    ),
+
     // Shared AFP Protocol definitions
     .target(
         name: "Shared",
@@ -117,6 +133,7 @@ var packageTargets: [Target] = [
             "AppleTalkRouter",
             "AFPServer",
             "Utilities",
+            .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             .product(name: "Logging", package: "swift-log"),
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -607,6 +624,14 @@ var packageTargets: [Target] = [
             "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
             .product(name: "Logging", package: "swift-log"),
         ]
+    ),
+    .testTarget(
+        name: "HybridCryptoTests",
+        dependencies: [
+            "HybridCrypto",
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
+        ],
+        resources: [.copy("Vectors")]
     ),
     .testTarget(
         name: "AppleTalkP2PTests",
