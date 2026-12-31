@@ -77,7 +77,7 @@ struct ConnectionClosingMCPTests {
             // Tools that look for a named Mac fail here, and have to close as well.
             try? await tool.call(backend, network)
             #expect(hub.registrationCount > before, "The tool never used the network")
-            #expect(await hub.waitUntilEmpty(timeout: .seconds(1)))
+            #expect(await hub.everyDeviceHasLeft())
         }
     }
 }

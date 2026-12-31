@@ -34,6 +34,9 @@ public final class LoopbackUDPL2Hub: @unchecked Sendable {
     private var stopped = false
     private var peers: [UInt16: sockaddr_in] = [:]
     private var registrations = 0
+    private var markWaiters: [CheckedContinuation<Bool, Never>] = []
+    private let descriptor: Int32
+    private static let mark = Array("AFTL2MARK".utf8)
     private var nextWaiterID: UInt64 = 0
     private var peerWaiters: [UInt64: PeerWaiter] = [:]
     private var cancelledWaiters: Set<UInt64> = []
@@ -94,6 +97,7 @@ public final class LoopbackUDPL2Hub: @unchecked Sendable {
             let q = DispatchQueue(label: "com.codebutler.aftertalk.test.udphub.\(assignedPort)", qos: .userInteractive)
             let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: q)
             self.port = assignedPort
+            self.descriptor = fd
             self.queue = q
             self.source = src
 
@@ -142,23 +146,38 @@ public final class LoopbackUDPL2Hub: @unchecked Sendable {
     /// How many devices have joined so far.
     public var registrationCount: Int { withStateLock { registrations } }
 
-    /// Waits until every device has said that it leaves. A program that ends without closing its device
-    /// never does.
-    public func waitUntilEmpty(timeout: Duration = .seconds(3)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while !withStateLock({ peers.isEmpty }) {
-            guard ContinuousClock.now < deadline else { return false }
-            try? await Task.sleep(for: .milliseconds(10))
+    /// True when every device has said that it leaves, counting only what was sent before this call. A
+    /// program that ends without closing its device never says so.
+    public func everyDeviceHasLeft() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let stopped = withStateLock {
+                if !self.stopped { markWaiters.append(continuation) }
+                return self.stopped
+            }
+            guard !stopped else { return continuation.resume(returning: false) }
+            // The socket keeps datagrams in order, so all earlier ones are handled once this one arrives.
+            var address = sockaddr_in()
+            #if canImport(Darwin)
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            #endif
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = port.bigEndian
+            address.sin_addr = in_addr(s_addr: UInt32(0x7F00_0001).bigEndian)
+            _ = withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    sendto(descriptor, Self.mark, Self.mark.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
         }
-        return true
     }
 
     public func stop() {
         let (shouldCancel, woken): (Bool, [CheckedContinuation<Bool, Never>]) = withStateLock {
             guard !stopped else { return (false, []) }
             stopped = true
-            let pending = peerWaiters.values.map(\.continuation)
+            let pending = peerWaiters.values.map(\.continuation) + markWaiters
             peerWaiters.removeAll()
+            markWaiters.removeAll()
             cancelledWaiters.removeAll()
             return (true, pending)
         }
@@ -228,6 +247,15 @@ public final class LoopbackUDPL2Hub: @unchecked Sendable {
             let senderPort = UInt16(bigEndian: sender.sin_port)
             guard senderPort > 0 else { continue }
             let packet = Data(buffer.prefix(n))
+
+            if senderPort == port {
+                let (waiters, isEmpty) = withStateLock {
+                    defer { markWaiters = [] }
+                    return (markWaiters, peers.isEmpty)
+                }
+                for waiter in waiters { waiter.resume(returning: isEmpty) }
+                continue
+            }
 
             if packet == UDPEthernetSpec.deregistrationMagic {
                 withStateLock { _ = peers.removeValue(forKey: senderPort) }

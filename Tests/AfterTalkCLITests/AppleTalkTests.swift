@@ -197,7 +197,7 @@ struct AppleTalkTests {
             let before = hub.registrationCount
             let result = try await computer.aft(command + ["--interface", network])
             #expect(hub.registrationCount > before, "The command never used the network. \(result)")
-            #expect(await hub.waitUntilEmpty(timeout: .seconds(1)), "\(result)")
+            #expect(await hub.everyDeviceHasLeft(), "\(result)")
         }
     }
 
