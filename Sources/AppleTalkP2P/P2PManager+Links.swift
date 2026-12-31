@@ -159,7 +159,7 @@ extension P2PManager {
         isPublicGuest: Bool
     ) async {
         let key = peerID.lowercased()
-        guard isRunning else { return }
+        guard isRunning, linksToPeers else { return }
         if !isPublicGuest {
             await endGuestSession(peerID: key)
         }

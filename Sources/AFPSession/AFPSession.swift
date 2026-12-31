@@ -268,6 +268,19 @@ public actor AFPSession {
         logger.info("Opened volume '\(name)' (ID: \(volumeID))")
     }
 
+    /// Makes a volume that this session already has open the current one, at its root folder.
+    ///
+    /// Unlike ``openVolume(_:password:)`` this sends nothing to the server, so it needs no password.
+    /// - Returns: `false` when the volume is not open.
+    public func selectOpenVolume(_ name: String) -> Bool {
+        guard openVolumes[name] != nil else { return false }
+        navigationGeneration &+= 1
+        currentVolumeName = name
+        currentPath = []
+        currentDirectoryID = 2
+        return true
+    }
+
     /// Close a volume
     public func closeVolume(_ name: String) async throws {
         guard let volume = openVolumes[name] else {

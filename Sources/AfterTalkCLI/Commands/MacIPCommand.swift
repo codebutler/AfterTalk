@@ -141,7 +141,7 @@ struct MacIPCommand: AsyncParsableCommand {
                         fflush(nil)
                     case .hostnameResolved(let hostname, let ip, let client):
                         let result = ip?.description ?? "not found"
-                        print("[dns]   \(hostname) -> \(result) (requested by \(client.network).\(client.node))")
+                        printLine("[dns]   \(hostname) -> \(result) (requested by \(client.network).\(client.node))")
                         fflush(nil)
                     case .started, .stopped:
                         break

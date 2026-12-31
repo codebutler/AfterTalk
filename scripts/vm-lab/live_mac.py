@@ -422,7 +422,7 @@ class Mac:
             time.sleep(0.05)
         time.sleep(0.4)
 
-    def drag(self, start: Tuple[int, int], end: Tuple[int, int]) -> None:
+    def drag(self, start: Tuple[int, int], end: Tuple[int, int], onto_icon: bool = True) -> None:
         self.move(*start)
         x, y = start
 
@@ -441,9 +441,35 @@ class Mac:
             time.sleep(0.1)
             dark = dark + 1 if brightness() < before * 0.8 else 0
         time.sleep(0.4)
+        target = self._around_pointer(end)
         self._glide(start, end)
+        if onto_icon:
+            self._wait_for_dragged_icon(end, target)
         self._x(["xdotool", "mouseup", "1"])
         time.sleep(0.2)
+
+    def _around_pointer(self, spot: Tuple[int, int]) -> List[bytes]:
+        """The pixels of the icon at `spot`, without the 16 rows that a pointer there covers."""
+        x, y = spot
+        pixels = self.region(x - 20, y - 16, x + 20, y - 1) + self.region(x - 20, y + 17, x + 20, y + 32)
+        return [pixels[i:i + 3] for i in range(0, len(pixels), 3)]
+
+    def _wait_for_dragged_icon(self, end: Tuple[int, int], before: List[bytes]) -> None:
+        """Wait until the Finder draws the dragged icon, or its highlight, over the icon at `end`.
+
+        After the Finder highlights the icon it can stop for seconds to ask a server for news,
+        most of all over a serial line. If the button is up again before it looks, it sees a click.
+        """
+        started = time.monotonic()
+        while time.monotonic() - started < 15:
+            now = self._around_pointer(end)
+            changed = sum(a != b for a, b in zip(before, now)) / len(before)
+            waited = time.monotonic() - started
+            if changed > 0.08:
+                log(f"{self.id}: dragged icon reached its target after {waited:.1f}s ({changed:.0%} changed)")
+                return
+            time.sleep(0.1)
+        log(f"{self.id}: no sign of the dragged icon at its target, letting go anyway")
 
     def choose_menu(self, title: Tuple[int, int], item: Tuple[int, int], shot: str) -> None:
         """Pull down a menu and pick an item, taking a screenshot with the item highlighted."""

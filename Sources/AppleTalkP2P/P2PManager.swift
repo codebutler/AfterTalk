@@ -152,6 +152,10 @@ public actor P2PManager {
     var lifecycleGeneration: UInt64 = 0
     var eventLoopTask: Task<Void, Never>?
     var heartbeatTask: Task<Void, Never>?
+    /// Looks for changes that `aft p2p` commands and other processes make to the trust store.
+    var trustWatchTask: Task<Void, Never>?
+    /// See `start(linksToPeers:)`.
+    var linksToPeers = true
 
     #if canImport(Network)
     var pathMonitor: NWPathMonitor?

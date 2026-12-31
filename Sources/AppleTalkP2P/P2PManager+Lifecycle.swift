@@ -101,9 +101,15 @@ extension P2PManager {
 
     // MARK: - Lifecycle
 
-    public func start() async {
+    /// - Parameter linksToPeers: False for a node that only sends a message, such as one
+    ///   `aft p2p approve`. It may run next to the node that has the same identity and serves the
+    ///   peers, so it makes no links and no LAN bridge and leaves incoming requests to that one.
+    public func start(linksToPeers: Bool = true) async {
         guard !isRunning else { return }
         isRunning = true
+        self.linksToPeers = linksToPeers
+        // Everything below reads the current state.
+        _ = trustStore.takeOutsideChanges()
         lifecycleGeneration &+= 1
         let gen = lifecycleGeneration
 
@@ -176,6 +182,15 @@ extension P2PManager {
             }
         }
 
+        trustWatchTask?.cancel()
+        trustWatchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { break }
+                await self.applyOutsideTrustChanges()
+            }
+        }
+
         startNetworkPathMonitor()
         notifCont.yield(.snapshotChanged)
         p2pLogger.info("P2PManager started (fingerprint=\(identity.fingerprint), visibility=\(config.visibility.rawValue))")
@@ -189,6 +204,9 @@ extension P2PManager {
         let hbTask = heartbeatTask
         heartbeatTask = nil
         hbTask?.cancel()
+        let watchTask = trustWatchTask
+        trustWatchTask = nil
+        watchTask?.cancel()
         let replyTask = pendingPresenceReplyTask
         pendingPresenceReplyTask = nil
         replyTask?.cancel()
@@ -226,6 +244,7 @@ extension P2PManager {
         // to unwind completely, then sweep any router port that might have been registered mid-unwind.
         await evTask?.value
         await hbTask?.value
+        await watchTask?.value
         await replyTask?.value
         await detachAllTrackedRouterPorts()
         notifCont.yield(.snapshotChanged)
@@ -294,6 +313,7 @@ extension P2PManager {
             .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
 
         await refreshBridgeStatus()
+        trustStore.reloadIfReplaced()
 
         let relays = await signaling.relayStatuses()
         let connectedCount = await signaling.connectedRelayCount()

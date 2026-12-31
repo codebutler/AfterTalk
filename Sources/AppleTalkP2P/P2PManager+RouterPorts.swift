@@ -11,7 +11,7 @@ import Foundation
 extension P2PManager {
     /// Only peers that may reach the local Macs need the router; without one there is no bridge.
     var wantsAutoBridge: Bool {
-        trustStore.trustedPeers.contains { $0.permissions.allowRouterBridge }
+        linksToPeers && trustStore.trustedPeers.contains { $0.permissions.allowRouterBridge }
     }
 
     func makeAutoBridgeRouter(_ config: AppleTalkRouterConfig) async throws -> P2PAutoBridgeRouter {
@@ -146,8 +146,17 @@ extension P2PManager {
             session.routerPort = nil
             activeSessions[key] = session
             await detachPeerRouterPort(portID: port.id, fallbackRouter: router)
+            await withdrawBridgedRoutes(from: key)
         }
         await detachAllTrackedRouterPorts(on: router)
+    }
+
+    /// Replaces the routes the peer has from the detached port with the one of this node alone.
+    /// Otherwise the peer keeps offering a zone where nothing answers, and never finds this node's
+    /// own services (`docs/P2P_PROTOCOL.md` §7). Does nothing if another port took over.
+    private func withdrawBridgedRoutes(from key: String) async {
+        guard let session = activeSessions[key], session.routerPort == nil else { return }
+        await sendStandaloneControlAnnouncement(on: session.linkFanout)
     }
 
     /// Attaches the router port of a connected trusted peer, updates it, or detaches it, following
@@ -168,6 +177,7 @@ extension P2PManager {
                         if var latest = activeSessions[key], latest.sessionNonce == expectedNonce {
                             latest.routerPort = nil
                             activeSessions[key] = latest
+                            await withdrawBridgedRoutes(from: key)
                         }
                     }
                 }

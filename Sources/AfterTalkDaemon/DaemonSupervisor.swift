@@ -326,6 +326,9 @@ public actor DaemonSupervisor {
             }
         }
 
+        // A service that never started has no entry in `services`.
+        failedServices = failedServices.filter { newEnabledByID[$0.key] != nil || oldConfigByID[$0.key] == nil }
+
         // 2. Start newly added, newly enabled, or changed services.
         for svc in newConfig.services where svc.enabled && svc.kind != .mcp {
             guard services[svc.id] == nil else { continue }
@@ -806,13 +809,18 @@ public actor DaemonSupervisor {
                 "lpr_bind_host": .string(parsed.serviceConfig.lprBindHost),
                 "lpr_port": lprServer != nil ? .int(Int(boundLPRPort)) : .null,
             ])
+            // `lpr` and `print_server` are one kind with different defaults, so a restart needs the
+            // choice that was made.
+            var resolvedConfig = cfg
+            resolvedConfig["enable_pap"] = .bool(parsed.enablePAP)
+            resolvedConfig["enable_lpr"] = .bool(parsed.serviceConfig.enableLPR)
             services[sid] = ManagedServiceEntry(
                 id: sid,
                 kind: .printServer,
                 startedAt: Date(),
                 restartCount: 0,
                 lastError: nil,
-                rawConfig: cfg,
+                rawConfig: resolvedConfig,
                 handle: .printServer(multiServer: multiServer, lprServer: lprServer, io: openedIO, jobs: recorder, configSummary: summary)
             )
 
@@ -943,9 +951,8 @@ public actor DaemonSupervisor {
             }
             if parsed.enableTLS {
                 let t = RetroTLSBridgeServer(logBuffer: logBuffer)
-                let rules = parsed.tlsRules ?? TLSBridgePreset.defaultRules()
                 started.append { await t.stop() }
-                _ = try await t.start(rules: rules)
+                _ = try await t.start(rules: parsed.tlsRules)
                 tlsSrv = t
             }
             services[sid] = ManagedServiceEntry(
@@ -1086,6 +1093,25 @@ public actor DaemonSupervisor {
         graceSeconds: Int? = nil,
         message: String? = nil
     ) async throws -> DaemonValue {
+        if let grace = graceSeconds, grace > 0,
+           let entry = services[serviceID], case .afpServer(let server, let task, _) = entry.handle {
+            // It stays in the list during the countdown, for `cancel_shutdown` and so that nobody
+            // takes its ID or wonders why its port is in use.
+            await server.stop(grace: .seconds(min(grace, 86_400)), message: message)
+            let isStopped = await server.isStopped
+            if isStopped {
+                task.cancel()
+                // Someone else may have stopped it at once meanwhile, and started another one.
+                if case .afpServer(let current, _, _)? = services[serviceID]?.handle, current === server {
+                    services.removeValue(forKey: serviceID)
+                }
+            }
+            await onServiceChanged?(serviceID)
+            return .object([
+                "service_id": .string(serviceID), "kind": .string(entry.kind.rawValue), "stopped": .bool(isStopped),
+            ])
+        }
+
         guard let entry = services.removeValue(forKey: serviceID) else {
             throw DaemonError.serviceNotFound(serviceID)
         }
@@ -1095,11 +1121,7 @@ public actor DaemonSupervisor {
             packetBuffer.task = nil
             packetBuffer.isCapturing = false
         case .afpServer(let server, let task, _):
-            if let grace = graceSeconds, grace > 0 {
-                await server.stop(grace: .seconds(min(grace, 86_400)), message: message)
-            } else {
-                await server.stop()
-            }
+            await server.stop()
             task.cancel()
         case .printServer(let multi, let lpr, let io, _, _):
             if let multi { await multi.stop() }
@@ -1827,7 +1849,7 @@ public actor DaemonSupervisor {
     public func clearPacketBuffer() {
         packetBuffer.packets.removeAll(keepingCapacity: true)
         packetBuffer.totalCaptured = 0
-        packetBuffer.nextID = 1
+        // `nextID` goes on: a client that watches the packets asks for those after the last it got.
         packetBuffer.selectedPacketID = nil
     }
 
@@ -1904,7 +1926,7 @@ public actor DaemonSupervisor {
 
     // MARK: - Internal Helpers
 
-    private func allocatePacketID() -> UInt64 {
+    func allocatePacketID() -> UInt64 {
         let id = packetBuffer.nextID
         packetBuffer.nextID += 1
         return id

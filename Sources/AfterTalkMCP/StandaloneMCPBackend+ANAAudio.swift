@@ -73,7 +73,7 @@ extension StandaloneMCPBackend {
         }
 
         let shouldPersist = (anaSessionID != nil && !anaSessionID!.isEmpty)
-        let (managed, createdTemporary) = try await acquireANASession(
+        let (managed, createdTemporary, isNew) = try await acquireANASession(
             target: target,
             anaSessionID: anaSessionID,
             transport: transport,
@@ -118,8 +118,8 @@ extension StandaloneMCPBackend {
                 "duration_seconds": .double((stats.durationSeconds * 1000.0).rounded() / 1000.0),
             ])
         } catch {
-            if createdTemporary {
-                await managed.session.disconnect()
+            if isNew {
+                await endANASession(managed)
             }
             throw error
         }

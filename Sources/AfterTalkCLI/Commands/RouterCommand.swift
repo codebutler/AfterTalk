@@ -178,7 +178,7 @@ struct RouterCommand: AsyncParsableCommand {
                 } else {
                     phaseStr = ""
                 }
-                print("  - \(p.id) [\(p.kind.displayName), \(p.seedMode.displayName)\(phaseStr)] addr=\(addrStr) range=\(rangeStr) zones=\(zoneStr) rx=\(p.rxPackets) tx=\(p.txPackets) fwd=\(p.forwardedPackets) drop=\(p.droppedPackets)")
+                printLine("  - \(p.id) [\(p.kind.displayName), \(p.seedMode.displayName)\(phaseStr)] addr=\(addrStr) range=\(rangeStr) zones=\(zoneStr) rx=\(p.rxPackets) tx=\(p.txPackets) fwd=\(p.forwardedPackets) drop=\(p.droppedPackets)")
             }
 
             print("Routing Table (\(snap.routes.count)):")
@@ -192,11 +192,11 @@ struct RouterCommand: AsyncParsableCommand {
                     let nextStr = r.nextHop.map { "\($0.network).\($0.node)" } ?? "direct"
                     let zoneStr = r.zones.isEmpty ? "(querying)" : r.zones.joined(separator: ", ")
                     let phaseTag = r.isExtended ? "" : " [Phase 1]"
-                    print("  - Net \(rangeStr)\(phaseTag) -> port=\(r.portID) next=\(nextStr) hops=\(r.hops) state=\(r.state.rawValue) zones=\(zoneStr)")
+                    printLine("  - Net \(rangeStr)\(phaseTag) -> port=\(r.portID) next=\(nextStr) hops=\(r.hops) state=\(r.state.rawValue) zones=\(zoneStr)")
                 }
             }
 
-            print("Zones (\(snap.zones.count)): \(snap.zones.map(\.zoneName).joined(separator: ", "))")
+            printLine("Zones (\(snap.zones.count)): \(snap.zones.map(\.zoneName).joined(separator: ", "))")
             print("Counters: forwarded=\(snap.stats.totalForwarded) dropped=\(snap.stats.totalDropped) (hopLimit=\(snap.stats.hopLimitDrops), noRoute=\(snap.stats.noRouteDrops), bogusSource=\(snap.stats.bogusSourceDrops)) local=\(snap.stats.totalLocalDelivered)")
             fflush(nil)
         }

@@ -17,7 +17,7 @@ struct Stat: AsyncParsableCommand {
         let info = try await state.getFileInfo(AFPPath(path))
 
         // File name
-        print("  File: \(info.name)")
+        printLine("  File: \(info.name)")
 
         // Size info
         if info.isDirectory {
@@ -30,8 +30,8 @@ struct Stat: AsyncParsableCommand {
 
             // Type/Creator
             if let finderInfo = info.finderInfo {
-                print("  Type: \(finderInfo.fileType.stringValue)")
-                print("  Creator: \(finderInfo.creator.stringValue)")
+                printLine("  Type: \(finderInfo.fileType.stringValue)")
+                printLine("  Creator: \(finderInfo.creator.stringValue)")
             }
         }
 

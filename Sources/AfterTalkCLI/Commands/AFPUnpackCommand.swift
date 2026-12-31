@@ -181,9 +181,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
                     return
                 }
                 if let method = explicitMethod {
-                    let userBytes = Array(MacRomanCodec.encodeWithReplacement(username))
-                    let passBytes = Array(MacRomanCodec.encodeWithReplacement(password))
-                    try await session.login(method: method, user: userBytes, password: passBytes)
+                    try await session.login(method: method, username: username, password: password)
                 } else {
                     try await explainingCleartextRefusal(repeatWith: "--uam cleartext") {
                         try await session.login(username: username, password: password)

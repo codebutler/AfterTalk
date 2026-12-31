@@ -310,7 +310,7 @@ struct SharedConfigAndParityTests {
         #expect(retro.httpConfig.transformMode == .retro)
         #expect(retro.httpConfig.maxImageWidth == 480)
         #expect(retro.enableTLS == true)
-        #expect(retro.tlsRules?.count == 1)
+        #expect(retro.tlsRules.count == 1)
 
         // AFP Server defaults allow_change_password to true when users are provided
         let afp = try MCPServiceConfigParser.parseAFPServer(

@@ -111,7 +111,7 @@ extension ARAPSharingService {
                 pppAuthMode: pppAuthMode,
                 pppMRU: pppMRU,
                 pppEnableICMPProxy: pppEnableICMPProxy,
-                pppAdditionalHostPorts: hostPortsProvider?() ?? []
+                pppServiceTCPPorts: hostPortsProvider?() ?? []
             )
         } catch {
             errorMessage = error.localizedDescription

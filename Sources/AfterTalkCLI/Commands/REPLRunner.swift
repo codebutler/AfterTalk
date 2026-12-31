@@ -145,7 +145,7 @@ enum REPLRunner {
             var message = REPLCommands.Root.fullMessage(for: error)
             if message.hasPrefix("Error: ") { message.removeFirst("Error: ".count) }
             if !message.isEmpty {
-                throw CLIError.commandFailed(message)
+                throw REPLCommandError(message: message, cause: error)
             }
             throw error
         }
@@ -205,152 +205,122 @@ enum REPLRunner {
     /// Tab completion callback
     /// LineNoise expects full line replacements, not partial completions
     static func completions(for buffer: String, state: CLIState) -> [String] {
-        let parts = parseCommandLine(buffer)
+        completions(for: buffer) { state.completeRemotePath($0, directoriesOnly: $1) }
+    }
 
-        if parts.isEmpty || (parts.count == 1 && !buffer.hasSuffix(" ")) {
+    /// - Parameter remotePaths: the paths on the server that begin with the given text, folders only or not.
+    static func completions(
+        for buffer: String, remotePaths: (_ partial: String, _ directoriesOnly: Bool) -> [String]
+    ) -> [String] {
+        // The line before the word at the cursor is kept as it was typed, with its quotes.
+        let (typedPrefix, partial) = splitLastArgument(buffer)
+        let precedingWords = parseCommandLine(typedPrefix)
+
+        guard let command = precedingWords.first?.lowercased() else {
             // Complete command names - dynamically get from ArgumentParser config
             let commands = REPLCommands.Root.configuration.subcommands.compactMap {
                 $0.configuration.commandName
             }
-            let prefix = parts.first ?? ""
-            return commands.filter { $0.hasPrefix(prefix) }
+            return commands.filter { $0.hasPrefix(partial) }
         }
 
-        guard let command = parts.first?.lowercased() else {
-            return []
-        }
-
-        let partial = parts.count > 1 && !buffer.hasSuffix(" ") ? parts.last! : ""
-
-        // Build the prefix that stays constant (command + any complete args)
-        let linePrefix: String
-        if buffer.hasSuffix(" ") {
-            // Completing a new argument
-            linePrefix = buffer
-        } else if parts.count > 1 {
-            // Completing partial argument - rebuild line without the partial part
-            let completeArgs = parts.dropFirst().dropLast()
-            if completeArgs.isEmpty {
-                linePrefix = command + " "
-            } else {
-                linePrefix = command + " " + completeArgs.joined(separator: " ") + " "
-            }
-        } else {
-            linePrefix = command + " "
-        }
-
-        let completions: [String]
+        let matches: [String]
         switch command {
         case "cd":
             // Complete directories only
-            completions = state.completeRemotePath(partial, directoriesOnly: true)
+            matches = remotePaths(partial, true)
 
-        case "ls", "cat", "get", "rm", "mv", "settype", "size", "resdump", "stat":
+        case "ls", "cat", "get", "rm", "mv", "settype", "size", "resdump", "stat", "detecttype":
             // Complete files and directories
-            completions = state.completeRemotePath(partial, directoriesOnly: false)
+            matches = remotePaths(partial, false)
 
         case "put", "ldetecttype":
             // Complete local files
-            completions = completeLocalPath(partial)
-
-        case "detecttype":
-            // Complete remote files
-            completions = state.completeRemotePath(partial, directoriesOnly: false)
+            matches = completeLocalPath(partial)
 
         default:
             return []
         }
 
         // Return full lines by prepending the line prefix to each completion
-        return completions.map { linePrefix + $0 }
+        return matches.map { typedPrefix + quotedArgument($0) }
     }
 
-    /// Complete local file paths
+    /// Splits `buffer` into the text before the word at the cursor, unchanged, and that word without its
+    /// quotes and escapes. Follows the same rules as ``parseCommandLine(_:)``.
+    static func splitLastArgument(_ buffer: String) -> (prefix: String, word: String) {
+        var wordStart = buffer.endIndex
+        var isInWord = false
+        var quote: Character?
+        var isEscaped = false
+        for index in buffer.indices {
+            let char = buffer[index]
+            if isEscaped {
+                isEscaped = false
+                continue
+            }
+            if quote == nil, char == " " || char == "\t" {
+                isInWord = false
+                wordStart = buffer.endIndex
+                continue
+            }
+            if !isInWord {
+                isInWord = true
+                wordStart = index
+            }
+            if let openQuote = quote {
+                if char == openQuote {
+                    quote = nil
+                } else if char == "\\", openQuote == "\"" {
+                    isEscaped = true
+                }
+            } else if char == "\\" {
+                isEscaped = true
+            } else if char == "\"" || char == "'" {
+                quote = char
+            }
+        }
+        let word = parseCommandLine(String(buffer[wordStart...])).first ?? ""
+        return (String(buffer[..<wordStart]), word)
+    }
+
+    /// `argument` written so that ``parseCommandLine(_:)`` reads it back as one word.
+    static func quotedArgument(_ argument: String) -> String {
+        guard argument.contains(where: { " \t\"'\\".contains($0) }) else { return argument }
+        let escaped = argument.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"\(escaped)\""
+    }
+
+    /// Complete local file paths. The folder stays as it was typed.
     private static func completeLocalPath(_ partial: String) -> [String] {
         let fm = FileManager.default
+        let nameStart = partial.lastIndex(of: "/").map { partial.index(after: $0) } ?? partial.startIndex
+        let typedFolder = String(partial[..<nameStart])
+        let namePrefix = String(partial[nameStart...])
+        let folder = typedFolder.isEmpty ? fm.currentDirectoryPath : typedFolder
 
-        let path: String
-        let prefix: String
-
-        if partial.contains("/") {
-            let url = URL(fileURLWithPath: partial)
-            path = url.deletingLastPathComponent().path
-            prefix = url.lastPathComponent
-        } else {
-            path = fm.currentDirectoryPath
-            prefix = partial
-        }
-
-        guard let contents = try? fm.contentsOfDirectory(atPath: path) else {
+        guard let contents = try? fm.contentsOfDirectory(atPath: folder) else {
             return []
         }
 
         return contents
-            .filter { $0.hasPrefix(prefix) }
+            .filter { $0.hasPrefix(namePrefix) }
+            .sorted()
             .map { name in
                 var isDir: ObjCBool = false
-                let fullPath = (path as NSString).appendingPathComponent(name)
+                let fullPath = (folder as NSString).appendingPathComponent(name)
                 _ = fm.fileExists(atPath: fullPath, isDirectory: &isDir)
-                return isDir.boolValue ? name + "/" : name
+                return typedFolder + (isDir.boolValue ? name + "/" : name)
             }
     }
 }
 
-// MARK: - Error Classification
+// MARK: - Errors
 
-enum ErrorHelpers {
-    /// Check if an error is recoverable (expected operational errors vs unexpected protocol/connection errors)
-    ///
-    /// Recoverable errors are normal operational errors like "file not found" or "access denied".
-    /// Unrecoverable errors are protocol errors, connection errors, etc. that indicate the AFP
-    /// session is likely in a bad state and we should exit.
-    static func isRecoverableError(_ error: any Error) -> Bool {
-        // CLIError and AFPSessionError are recoverable (user errors)
-        if error is CLIError || error is AFPSessionError {
-            return true
-        }
+/// A failed command: what to show, and the error that caused it.
+struct REPLCommandError: LocalizedError {
+    let message: String
+    let cause: any Error
 
-        // AFPError - check the specific type
-        if let afpError = error as? AFPError {
-            switch afpError {
-            case .afpError(let code, _):
-                // These AFP result codes are expected operational errors
-                let recoverableCodes: Set<Int32> = [
-                    AFPResultCode.objectNotFound.rawValue,      // -5018: File/dir not found
-                    AFPResultCode.itemNotFound.rawValue,        // -5012: Item not found
-                    AFPResultCode.dirNotFound.rawValue,         // -5029: Directory not found
-                    AFPResultCode.accessDenied.rawValue,        // -5000: Permission denied
-                    AFPResultCode.objectExists.rawValue,        // -5017: Already exists
-                    AFPResultCode.dirNotEmpty.rawValue,         // -5007: Directory not empty
-                    AFPResultCode.objectLocked.rawValue,        // -5032: File is locked
-                    AFPResultCode.lockErr.rawValue,             // -5013: Lock error
-                    AFPResultCode.volLocked.rawValue,           // -5031: Volume is read-only
-                    AFPResultCode.diskFull.rawValue,            // -5008: No space left
-                    AFPResultCode.fileBusy.rawValue,            // -5010: File in use
-                    AFPResultCode.denyConflict.rawValue,        // -5006: Sharing violation
-                    AFPResultCode.badUAM.rawValue,              // -5002: Auth method error
-                    AFPResultCode.userNotAuth.rawValue,         // -5023: Not authenticated
-                    AFPResultCode.callNotSupported.rawValue,    // -5024: Call not supported (e.g. read-only user store)
-                    AFPResultCode.cantMove.rawValue,            // -5005: Can't move
-                    AFPResultCode.cantRename.rawValue,          // -5028: Can't rename
-                    AFPResultCode.pwdSameErr.rawValue,          // -5040: New password same as old
-                    AFPResultCode.pwdTooShortErr.rawValue,      // -5041: New password too short
-                    AFPResultCode.pwdExpiredErr.rawValue,       // -5042: Password expired
-                    AFPResultCode.pwdNeedsChangeErr.rawValue,   // -5045: Password needs change
-                ]
-                return recoverableCodes.contains(code)
-
-            case .notConnected, .connectionFailed, .protocolError, .unsupportedVersion, .unsupportedUAM, .authenticationFailed, .cleartextPasswordRequired:
-                // These are unrecoverable - session is broken
-                return false
-
-            case .nameNotSupported, .readOnlyMode:
-                // A name that the server can't have, or a write in read-only mode - recoverable
-                return true
-            }
-        }
-
-        // Any other error type is considered unrecoverable
-        return false
-    }
+    var errorDescription: String? { message }
 }
