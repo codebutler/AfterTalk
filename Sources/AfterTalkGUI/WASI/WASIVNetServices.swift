@@ -4,7 +4,7 @@
 // Browser/WASI protocol service implementations running over `WASIVNetBridge`
 // (`VirtualTCPIPRouter` at `10.0.2.1/24` on `L2EthernetSwitch`):
 // - `WASIVNetDSIFrameTransport` & `WASIVNetDSIServer`: AFP over TCP/IP (DSI :548)
-// - `WASIMacIPGateway`: MacIP/KIP Gateway (DDP type 22 <-> 10.0.2.x raw IPv4)
+// - `WASIMacIPUplink`: MacIP gateway's way to 10.0.2.x (raw IPv4)
 // - `WASIRetroHTTPProxy`: Retro HTTP Proxy (`10.0.2.1:8080` + browser `fetch()` + Retro HTML simplification)
 // - `WASISLPResponder`: SLPv1/SLPv2 Service Agent on virtual UDP :427
 
@@ -473,309 +473,61 @@ actor WASISLPResponder {
     }
 }
 
-// MARK: - 4. Virtual MacIP / KIP Gateway (DDP Type 22 <-> VirtualTCPIPRouter)
+// MARK: - 4. MacIP uplink to VirtualTCPIPRouter
 
-/// Browser/WASI MacIP / KIP Gateway bridging Classic Mac AppleTalk DDP type 22
-/// (`MacIPConstants.ddpProtocolIP` on static socket 72) into `VirtualTCPIPRouter`
-/// (`10.0.2.1/24`) using the verified wire codecs in `MacIPGateway` (`ATPHeader`,
-/// `KIPControlMessage`, `MacIPLeaseManager`, `IPv4Packet`, `IPv4Reassembler`).
-///
-/// Verified against:
-/// - IETF `draft-ietf-appleip-MacIP-02` & Netatalk `macipgw`
-/// - Apple `MacTCP 2.0.6` (`iplp 128`) & `Apple IP Gateway 1.0` (`DRVR 69`)
-actor WASIMacIPGateway {
-    let configuration: MacIPGatewayConfiguration
-    private let node: AppleTalkNode
-    private var leases: MacIPLeaseManager
-    private var reassembler = IPv4Reassembler()
-    private var socket: AppleTalkSocket?
-    private var ddpReadTask: Task<Void, Never>?
-    private var registeredIPs: Set<String> = []
-    private var isRunning = false
-    private var startedAt: Date?
+/// Uplink of the `MacIPGateway` in the browser: raw IPv4 packets go to and come from
+/// `VirtualTCPIPRouter` (`10.0.2.1/24`), which has the services and the other Macs of the page.
+final class WASIMacIPUplink: MacIPUplink, @unchecked Sendable { // The browser module has one thread.
+    private let send: @Sendable (Data) async -> Void
+    private let hosts: WASIMacIPHosts
 
-    private var totalPacketsRx: UInt64 = 0
-    private var totalPacketsTx: UInt64 = 0
-    private var totalBytesRx: UInt64 = 0
-    private var totalBytesTx: UInt64 = 0
-    private var onSnapshot: (@Sendable (MacIPGatewaySnapshot) -> Void)?
-
-    init(
-        node: AppleTalkNode,
-        configuration: MacIPGatewayConfiguration,
-        onSnapshot: (@Sendable (MacIPGatewaySnapshot) -> Void)? = nil
-    ) {
-        self.node = node
-        self.configuration = configuration
-        self.onSnapshot = onSnapshot
-        self.leases = MacIPLeaseManager(
-            subnet: configuration.subnet,
-            gatewayIP: configuration.gatewayIP,
-            poolRange: configuration.poolRange,
-            leaseDuration: configuration.leaseDuration
-        )
+    init(hosts: WASIMacIPHosts, send: @escaping @Sendable (Data) async -> Void) {
+        self.hosts = hosts
+        self.send = send
     }
 
-    func start() async throws -> AppleTalkAddress {
-        guard !isRunning else {
-            return socket?.boundAddress ?? AppleTalkAddress(network: 65280, node: 1, socket: configuration.socket)
+    func start() async {
+        WASIVNetRegistry.shared.setMacIPReceiveHandler { [send] packet in
+            Task { await send(packet) }
         }
-        _ = try await node.start()
-        let sock: AppleTalkSocket
-        do {
-            sock = try await node.openSocket(configuration.socket, capacity: 256)
-        } catch AppleTalkNodeError.socketInUse {
-            sock = try await node.openSocket(nil, capacity: 256)
-        }
-        self.socket = sock
-        self.isRunning = true
-        self.startedAt = Date()
-
-        // Advertise `<gatewayIP>:IPGATEWAY@*` per Apple IP Gateway 1.0 (`DRVR 69`) & MacTCP 2.0.6.
-        try? sock.registerNBPName(
-            object: configuration.gatewayIP.description,
-            type: MacIPConstants.nbpGatewayType,
-            zone: configuration.zone
-        )
-        // Also advertise gateway IP as `IPADDRESS` for NBP ARP lookups to `10.0.2.1`.
-        try? sock.registerNBPName(
-            object: configuration.gatewayIP.description,
-            type: MacIPConstants.nbpAddressType,
-            zone: configuration.zone
-        )
-
-        WASIVNetRegistry.shared.setMacIPReceiveHandler { [weak self] rawIPv4 in
-            Task { await self?.handleRouterToMacIPPacket(rawIPv4) }
-        }
-
-        ddpReadTask = Task { [weak self] in
-            while let self, !Task.isCancelled {
-                guard let dg = try? await sock.readDDP() else { break }
-                await self.handleIncomingDDP(dg)
-            }
-        }
-
-        emitSnapshot()
-        return sock.boundAddress
     }
 
     func stop() async {
-        isRunning = false
-        ddpReadTask?.cancel()
-        ddpReadTask = nil
         WASIVNetRegistry.shared.setMacIPReceiveHandler(nil)
-        for ip in registeredIPs {
-            WASIVNetRegistry.shared.unregisterMacIPHost(ip)
-        }
-        registeredIPs.removeAll()
-        socket?.closeNow()
-        socket = nil
-        emitSnapshot()
+        hosts.removeAll()
     }
 
-    func currentSnapshot() -> MacIPGatewaySnapshot {
-        MacIPGatewaySnapshot(
-            isRunning: isRunning,
-            gatewayName: configuration.gatewayName,
-            interface: "wasm0",
-            boundAddress: socket?.boundAddress,
-            subnet: configuration.subnet,
-            gatewayIP: configuration.gatewayIP,
-            dnsServer: configuration.dnsServer,
-            leases: leases.activeLeases(),
-            activeTCPConnections: 0,
-            activeUDPFlows: 0,
-            totalPacketsRx: totalPacketsRx,
-            totalPacketsTx: totalPacketsTx,
-            totalBytesRx: totalBytesRx,
-            totalBytesTx: totalBytesTx,
-            startedAt: startedAt
-        )
+    func handleInboundPacket(_ packet: IPv4Packet) async {
+        hosts.insert(packet.source)
+        WASIVNetRegistry.shared.sendMacIPPacket(packet.serialize())
     }
 
-    private func emitSnapshot() {
-        onSnapshot?(currentSnapshot())
+    func snapshot() async -> NATStatsSnapshot { NATStatsSnapshot() }
+}
+
+/// The addresses that `VirtualTCPIPRouter` sends to the MacIP gateway.
+final class WASIMacIPHosts: @unchecked Sendable { // The browser module has one thread.
+    private var known: Set<IPv4Address> = []
+
+    func insert(_ address: IPv4Address) {
+        if known.insert(address).inserted { WASIVNetRegistry.shared.registerMacIPHost(address.description) }
     }
 
-    private func ensureRegisteredWithRouter(_ ip: IPv4Address) {
-        let key = ip.description
-        if !registeredIPs.contains(key) {
-            registeredIPs.insert(key)
-            WASIVNetRegistry.shared.registerMacIPHost(key)
-        }
+    func remove(_ address: IPv4Address) {
+        if known.remove(address) != nil { WASIVNetRegistry.shared.unregisterMacIPHost(address.description) }
     }
 
-    private func handleIncomingDDP(_ dg: AppleTalkDatagram) async {
-        if dg.protocolType == DDPConstants.protocolATP {
-            await handleKIPATP(dg)
-        } else if dg.protocolType == MacIPConstants.ddpProtocolIP {
-            await handleMacIPData(dg)
-        }
+    func removeAll() {
+        for address in known { remove(address) }
     }
 
-    private func handleKIPATP(_ dg: AppleTalkDatagram) async {
-        guard let atp = ATPHeader(data: dg.payload), atp.isRequest else { return }
-        guard let req = KIPControlMessage.parse(atp.payload), let op = req.knownOpcode else { return }
-        let srcAddr = AppleTalkAddress(network: dg.sourceNet, node: dg.sourceNode, socket: dg.sourceSocket)
-
-        let replyMsg: KIPControlMessage
-        switch op {
-        case .ipAssign:
-            if let lease = leases.assignDynamic(for: srcAddr, linkSource: dg.linkSource) {
-                ensureRegisteredWithRouter(lease.ipAddress)
-                replyMsg = KIPControlMessage(
-                    opcode: KIPOpcode.ipAssign.rawValue,
-                    ipAddress: lease.ipAddress,
-                    nameServer: configuration.dnsServer,
-                    broadcast: configuration.subnet.broadcast,
-                    gatewayIP: configuration.gatewayIP,
-                    subnetMask: configuration.subnet.mask,
-                    secondaryNameServer: configuration.secondaryDNSServer ?? .zero,
-                    leaseDurationSeconds: UInt32(configuration.leaseDuration)
-                )
-            } else {
-                replyMsg = KIPControlMessage(opcode: KIPOpcode.ipError.rawValue, text: "No free MacIP addresses")
-            }
-
-        case .ipServer:
-            replyMsg = KIPControlMessage(
-                opcode: KIPOpcode.ipServer.rawValue,
-                ipAddress: configuration.gatewayIP,
-                nameServer: configuration.dnsServer,
-                broadcast: configuration.subnet.broadcast,
-                gatewayIP: configuration.gatewayIP,
-                subnetMask: configuration.subnet.mask,
-                secondaryNameServer: configuration.secondaryDNSServer ?? .zero
-            )
-
-        case .ipStatic:
-            switch leases.registerStatic(ip: req.ipAddress, for: srcAddr, linkSource: dg.linkSource) {
-            case .success(let lease):
-                ensureRegisteredWithRouter(lease.ipAddress)
-                replyMsg = KIPControlMessage(
-                    opcode: KIPOpcode.ipStatic.rawValue,
-                    ipAddress: lease.ipAddress,
-                    nameServer: configuration.dnsServer,
-                    broadcast: configuration.subnet.broadcast,
-                    gatewayIP: configuration.gatewayIP,
-                    subnetMask: configuration.subnet.mask
-                )
-            case .failure(let err):
-                replyMsg = KIPControlMessage(opcode: KIPOpcode.ipError.rawValue, text: "\(err)")
-            }
-
-        case .ipRelease:
-            if let released = leases.release(ip: req.ipAddress.isZero ? nil : req.ipAddress, for: srcAddr) {
-                let key = released.ipAddress.description
-                registeredIPs.remove(key)
-                WASIVNetRegistry.shared.unregisterMacIPHost(key)
-            }
-            replyMsg = KIPControlMessage(opcode: KIPOpcode.ipRelease.rawValue, ipAddress: req.ipAddress)
-
-        case .ipBroadcast:
-            replyMsg = KIPControlMessage(
-                opcode: KIPOpcode.ipBroadcast.rawValue,
-                ipAddress: configuration.subnet.broadcast,
-                broadcast: configuration.subnet.broadcast,
-                gatewayIP: configuration.gatewayIP,
-                subnetMask: configuration.subnet.mask
-            )
-
-        case .ipName:
-            let host = req.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let resolved: IPv4Address = (host == "aftertalk.internal" || host == "gateway.internal" || host == "aftertalk")
-                ? configuration.gatewayIP
-                : .zero
-            replyMsg = KIPControlMessage(
-                opcode: resolved.isZero ? KIPOpcode.ipError.rawValue : KIPOpcode.ipName.rawValue,
-                ipAddress: resolved,
-                nameServer: configuration.dnsServer,
-                gatewayIP: configuration.gatewayIP
-            )
-
-        case .ipError:
-            return
+    /// A Mac can be reached as soon as it has an address, before it sends its first packet.
+    func update(for event: MacIPGatewayEvent) {
+        switch event {
+        case .leaseAssigned(let lease), .leaseStaticConfirmed(let lease): insert(lease.ipAddress)
+        case .leaseReleased(let ip, _): remove(ip)
+        case .started, .hostnameResolved, .stopped: break
         }
-
-        // Authentic MacIP ATP reply header (`TResp | EOM = 0x90`, user bytes = version 1 `0x00010000`)
-        let atpReply = ATPPacketBuilder.responsePacket(
-            transactionID: atp.transactionID,
-            sequenceNumber: 0,
-            userBytes: MacIPConstants.atpUserBytes,
-            payload: replyMsg.encode()
-        )
-
-        if let sock = socket {
-            try? await sock.sendDDP(
-                destination: srcAddr,
-                sourceSocket: sock.number,
-                protocolType: DDPConstants.protocolATP,
-                payload: atpReply
-            )
-        }
-        emitSnapshot()
-    }
-
-    private func handleMacIPData(_ dg: AppleTalkDatagram) async {
-        guard let parsed = IPv4Packet.parse(dg.payload) else { return }
-        let srcAddr = AppleTalkAddress(network: dg.sourceNet, node: dg.sourceNode, socket: dg.sourceSocket)
-        totalPacketsRx &+= 1
-        totalBytesRx &+= UInt64(dg.payload.count)
-
-        leases.gleanPacket(
-            sourceIP: parsed.source,
-            from: srcAddr,
-            linkSource: dg.linkSource,
-            byteCount: dg.payload.count
-        )
-        ensureRegisteredWithRouter(parsed.source)
-
-        let completePacket: IPv4Packet
-        if parsed.isFragmented {
-            guard let assembled = reassembler.process(parsed) else { return }
-            completePacket = assembled
-        } else {
-            completePacket = parsed
-        }
-
-        // Clamp TCP MSS <= 536 so return segments fit inside 576-byte DDP payloads cleanly.
-        let clamped = clampTCPMSSIfNeeded(completePacket, maxMSS: MacIPMTU.clampedTCPMSS)
-        let raw = clamped.serialize()
-
-        // Mac-to-Mac direct forwarding within MacIP lease table
-        if let peerTarget = leases.resolve(ip: clamped.destination),
-           clamped.destination != configuration.gatewayIP,
-           clamped.destination != clamped.source {
-            await sendRawIPv4ToMac(raw, destinationIP: clamped.destination, target: peerTarget.address)
-            return
-        }
-
-        // Inject raw IPv4 directly into VirtualTCPIPRouter (handles 10.0.2.1 services + L2 guests)
-        WASIVNetRegistry.shared.sendMacIPPacket(raw)
-        emitSnapshot()
-    }
-
-    private func handleRouterToMacIPPacket(_ rawIPv4: Data) async {
-        guard isRunning, let parsed = IPv4Packet.parse(rawIPv4) else { return }
-        guard let target = leases.resolve(ip: parsed.destination) else { return }
-        await sendRawIPv4ToMac(rawIPv4, destinationIP: parsed.destination, target: target.address)
-    }
-
-    private func sendRawIPv4ToMac(_ rawIPv4: Data, destinationIP: IPv4Address, target: AppleTalkAddress) async {
-        guard let sock = socket, let parsed = IPv4Packet.parse(rawIPv4) else { return }
-        let fragments = parsed.fragment(mtu: configuration.mtu)
-        for frag in fragments {
-            try? await sock.sendDDP(
-                destination: target,
-                sourceSocket: sock.number,
-                protocolType: MacIPConstants.ddpProtocolIP,
-                payload: frag
-            )
-            totalPacketsTx &+= 1
-            totalBytesTx &+= UInt64(frag.count)
-            leases.recordOutbound(to: destinationIP, byteCount: frag.count)
-        }
-        emitSnapshot()
     }
 }
 

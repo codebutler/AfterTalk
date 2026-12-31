@@ -270,7 +270,22 @@ public struct MacIPGatewaySnapshot: Sendable, Equatable {
     }
 }
 
-#if !os(WASI)
+// MARK: - Uplink
+
+/// Carries the IP packets of the gateway's Macs to other networks, and sends the answers back through
+/// the function that ``MacIPUplinkFactory`` gets. The gateway itself does everything on the AppleTalk
+/// side, and passes packets from one Mac to another without the uplink.
+public protocol MacIPUplink: Sendable {
+    func start() async
+    func stop() async
+    /// Take a whole packet (never a fragment) that a Mac sent.
+    func handleInboundPacket(_ packet: IPv4Packet) async
+    func snapshot() async -> NATStatsSnapshot
+}
+
+/// Makes the uplink of a gateway that starts. `send` takes an IPv4 packet for a Mac.
+public typealias MacIPUplinkFactory =
+    @Sendable (_ send: @escaping @Sendable (_ packet: Data) async -> Void) -> any MacIPUplink
 
 // MARK: - MacIP Gateway Actor
 
@@ -285,7 +300,8 @@ public actor MacIPGateway {
 
     private var leases: MacIPLeaseManager
     private var reassembler = IPv4Reassembler()
-    private var natEngine: UserspaceNATEngine?
+    private let makeUplink: MacIPUplinkFactory
+    private var uplink: (any MacIPUplink)?
 
     private var socket: (any AppleTalkServerSocket)?
     private var isRunning = false
@@ -309,18 +325,20 @@ public actor MacIPGateway {
     private var totalBytesRx: UInt64 = 0
     private var totalBytesTx: UInt64 = 0
 
-    /// Create a MacIP gateway on a node that is running already.
-    public init(
-        node: any AppleTalkSocketSource,
-        configuration: MacIPGatewayConfiguration = MacIPGatewayConfiguration(),
-        hostnameResolver: (@Sendable (String) async -> IPv4Address?)? = nil,
-        onEvent: (@Sendable (MacIPGatewayEvent) async -> Void)? = nil
+    private init(
+        link: AppleTalkServerLink,
+        interfaceName: String,
+        configuration: MacIPGatewayConfiguration,
+        hostnameResolver: (@Sendable (String) async -> IPv4Address?)?,
+        onEvent: (@Sendable (MacIPGatewayEvent) async -> Void)?,
+        uplink: @escaping MacIPUplinkFactory
     ) {
-        self.link = .shared(node)
-        self.interfaceName = "node"
+        self.link = link
+        self.interfaceName = interfaceName
         self.configuration = configuration
         self.hostnameResolver = hostnameResolver ?? HostnameResolver.resolveIPv4
         self.onEvent = onEvent
+        self.makeUplink = uplink
         self.leases = MacIPLeaseManager(
             subnet: configuration.subnet,
             gatewayIP: configuration.gatewayIP,
@@ -329,7 +347,37 @@ public actor MacIPGateway {
         )
     }
 
-    /// Create a MacIP gateway on a transport that nothing else reads from.
+    /// Create a MacIP gateway on a node that is running already, with an uplink of the caller's.
+    public init(
+        node: any AppleTalkSocketSource,
+        interfaceName: String = "node",
+        configuration: MacIPGatewayConfiguration,
+        hostnameResolver: (@Sendable (String) async -> IPv4Address?)? = nil,
+        onEvent: (@Sendable (MacIPGatewayEvent) async -> Void)? = nil,
+        uplink: @escaping MacIPUplinkFactory
+    ) {
+        self.init(
+            link: .shared(node), interfaceName: interfaceName, configuration: configuration,
+            hostnameResolver: hostnameResolver, onEvent: onEvent, uplink: uplink
+        )
+    }
+
+    #if !os(WASI)
+    /// Create a MacIP gateway on a node that is running already. Its uplink is ``UserspaceNATEngine``.
+    public init(
+        node: any AppleTalkSocketSource,
+        configuration: MacIPGatewayConfiguration = MacIPGatewayConfiguration(),
+        hostnameResolver: (@Sendable (String) async -> IPv4Address?)? = nil,
+        onEvent: (@Sendable (MacIPGatewayEvent) async -> Void)? = nil
+    ) {
+        self.init(
+            link: .shared(node), interfaceName: "node", configuration: configuration,
+            hostnameResolver: hostnameResolver, onEvent: onEvent, uplink: Self.userspaceNAT(configuration)
+        )
+    }
+
+    /// Create a MacIP gateway on a transport that nothing else reads from. Its uplink is
+    /// ``UserspaceNATEngine``.
     public init(
         io: any AppleTalkDatagramIO,
         interface: String,
@@ -339,18 +387,26 @@ public actor MacIPGateway {
         hostnameResolver: (@Sendable (String) async -> IPv4Address?)? = nil,
         onEvent: (@Sendable (MacIPGatewayEvent) async -> Void)? = nil
     ) {
-        self.link = AppleTalkServerLink(io: io, interface: interface, address: localAddress, ownsIO: ownsIO)
-        self.interfaceName = interface
-        self.configuration = configuration
-        self.hostnameResolver = hostnameResolver ?? HostnameResolver.resolveIPv4
-        self.onEvent = onEvent
-        self.leases = MacIPLeaseManager(
-            subnet: configuration.subnet,
-            gatewayIP: configuration.gatewayIP,
-            poolRange: configuration.poolRange,
-            leaseDuration: configuration.leaseDuration
+        self.init(
+            link: AppleTalkServerLink(io: io, interface: interface, address: localAddress, ownsIO: ownsIO),
+            interfaceName: interface, configuration: configuration,
+            hostnameResolver: hostnameResolver, onEvent: onEvent, uplink: Self.userspaceNAT(configuration)
         )
     }
+
+    private static func userspaceNAT(_ configuration: MacIPGatewayConfiguration) -> MacIPUplinkFactory {
+        { send in
+            UserspaceNATEngine(
+                gatewayIP: configuration.gatewayIP,
+                dnsServer: configuration.dnsServer,
+                maxTCPMSS: MacIPMTU.clampedTCPMSS,
+                enableICMPProxy: configuration.enableICMPProxy,
+                hostServices: configuration.hostServices,
+                emitIPv4: send
+            )
+        }
+    }
+    #endif
 
     /// The gateway's address while it runs. It changes when the transport learns its network number
     /// from a router.
@@ -360,7 +416,7 @@ public actor MacIPGateway {
     private var lifecycleGeneration: UInt64 = 0
 
     /// Start the MacIP gateway, bind DDP socket (default 72), register NBP `IPGATEWAY`,
-    /// start the userspace NAT engine, and begin processing KIP ATP & DDP type 22 packets.
+    /// start the uplink, and begin processing KIP ATP & DDP type 22 packets.
     @discardableResult
     public func start() async throws -> AppleTalkAddress {
         if isRunning, let socket { return socket.boundAddress }
@@ -390,22 +446,13 @@ public actor MacIPGateway {
         }
         self.socket = socket
 
-        let nat = UserspaceNATEngine(
-            gatewayIP: configuration.gatewayIP,
-            dnsServer: configuration.dnsServer,
-            maxTCPMSS: MacIPMTU.clampedTCPMSS,
-            enableICMPProxy: configuration.enableICMPProxy,
-            hostServices: configuration.hostServices,
-            emitIPv4: { [weak self] ipv4Data in
-                await self?.sendOutboundIPv4ToMac(ipv4Data)
-            }
-        )
-        await nat.start()
+        let uplink = makeUplink { [weak self] packet in await self?.sendOutboundIPv4ToMac(packet) }
+        await uplink.start()
         guard lifecycleGeneration == gen else {
-            await nat.stop()
+            await uplink.stop()
             throw CancellationError()
         }
-        self.natEngine = nat
+        self.uplink = uplink
 
         isRunning = true
         startedAt = Date()
@@ -431,15 +478,15 @@ public actor MacIPGateway {
         isStarting = false
         isRunning = false
         startedAt = nil
-        let (open, nat) = (socket, natEngine)
-        (socket, natEngine) = (nil, nil)
+        let (open, oldUplink) = (socket, uplink)
+        (socket, uplink) = (nil, nil)
         readerTask?.cancel()
         readerTask = nil
         responder.removeAll()
         pendingNBPPackets.removeAll()
         lastNBPLookupSent.removeAll()
 
-        await nat?.stop()
+        await oldUplink?.stop()
         await link.close(open)
         guard open != nil else { return }
         await onEvent?(.stopped)
@@ -447,7 +494,7 @@ public actor MacIPGateway {
 
     /// Actor-safe live snapshot for CLI status displays and Platinum GUI tables.
     public func snapshot() async -> MacIPGatewaySnapshot {
-        let natStats = await natEngine?.snapshot() ?? NATStatsSnapshot()
+        let natStats = await uplink?.snapshot() ?? NATStatsSnapshot()
         let activeLeases = leases.activeLeases()
         return MacIPGatewaySnapshot(
             isRunning: isRunning,
@@ -841,10 +888,10 @@ public actor MacIPGateway {
             return
         }
 
-        await natEngine?.handleInboundPacket(packet)
+        await uplink?.handleInboundPacket(packet)
     }
 
-    /// Outbound path from `UserspaceNATEngine` back to a Classic Mac over DDP type 22.
+    /// Outbound path from the uplink back to a Classic Mac over DDP type 22.
     private func sendOutboundIPv4ToMac(_ ipv4Data: Data) async {
         guard isRunning else { return }
         guard let parsed = IPv4Packet.parse(ipv4Data, validateChecksum: false) else { return }
@@ -912,5 +959,3 @@ public actor MacIPGateway {
         )
     }
 }
-
-#endif
