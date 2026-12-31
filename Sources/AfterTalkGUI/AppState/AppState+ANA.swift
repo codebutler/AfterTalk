@@ -137,11 +137,6 @@ extension AppState {
         }
     }
 
-    /// Backwards-compatible alias for MCP and legacy callers targeting Network Assistant.
-    func openNetworkAssistantWindow() {
-        openRemoteControlWindow()
-    }
-
     /// Trigger multi-interface discovery for both ANA / ARD (`"MLS 2.0"` + UDP 3283) and
     /// Program Linking (`"PPCToolBox"`) across all Settings-selected interfaces.
     func refreshRemoteControlHosts() {
@@ -172,11 +167,6 @@ extension AppState {
                 zone: activeZone
             )
         }
-    }
-
-    /// Backwards-compatible alias for refreshing Remote Control hosts.
-    func refreshNetworkAssistantClients() {
-        refreshRemoteControlHosts()
     }
 
     /// Add a direct TCP/IP Timbuktu host (UDP 407 + dynamic TCP) from Chooser → Remote Control → Add IP...

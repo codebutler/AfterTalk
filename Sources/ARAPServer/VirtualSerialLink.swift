@@ -7,23 +7,7 @@
 
 public import Foundation
 public import AppleTalkCore
-
-/// Lightweight WASI-safe mutual exclusion lock for `VirtualSerialEndpoint` and `DialInByteQueue`.
-final class VirtualSerialLock: @unchecked Sendable {
-    #if !os(WASI)
-    private let lock = NSLock()
-    #endif
-
-    func withLock<T>(_ body: () throws -> T) rethrows -> T {
-        #if os(WASI)
-        return try body()
-        #else
-        lock.lock()
-        defer { lock.unlock() }
-        return try body()
-        #endif
-    }
-}
+import Utilities
 
 /// In-memory asynchronous serial byte stream endpoint wired to a peer endpoint.
 ///
@@ -33,7 +17,7 @@ final class VirtualSerialLock: @unchecked Sendable {
 public final class VirtualSerialEndpoint: SerialByteStream, @unchecked Sendable {
     public let deviceDescription: String
 
-    private let lock = VirtualSerialLock()
+    private let lock = PlatformLock()
     private weak var peer: VirtualSerialEndpoint?
     private let maxWriteChunkSize: Int?
     private var isOpen = false

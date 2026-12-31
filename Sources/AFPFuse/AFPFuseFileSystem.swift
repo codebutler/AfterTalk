@@ -190,9 +190,6 @@ public actor AFPFuseFileSystem {
     /// Number of currently bound server-side AFP forks (`OForkRefNum`s; cleared on reconnect).
     public var activeOpenForkCount: Int { openForks.count }
 
-    /// Number of open FUSE file handles tracked until `FUSE_RELEASE`.
-    public var openFileHandleCount: Int { openFileDescriptors.count }
-
     /// Total number of successful automatic reconnects completed by this filesystem.
     public func reconnectCount() async -> Int {
         await reconnectController.reconnectCount

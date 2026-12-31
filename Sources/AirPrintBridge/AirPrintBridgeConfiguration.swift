@@ -191,8 +191,6 @@ public struct AirPrintBridgeConfiguration: Codable, Equatable, Sendable {
         /// Default non-privileged IPP TCP port (avoids root requirement & CUPS port 631 collisions;
         /// Bonjour `_ipp._tcp` SRV records automatically advertise the exact bound port to AirPrint).
         public static let port: UInt16 = 8631
-        /// Standard IANA IPP port (RFC 8010 §4).
-        public static let standardIPPPort: UInt16 = 631
         /// Advertise bridged printers via Bonjour (`_ipp._tcp` + `_universal._sub._ipp._tcp`).
         public static let enableBonjour = true
         /// Default AppleTalk zone for NBP lookup.

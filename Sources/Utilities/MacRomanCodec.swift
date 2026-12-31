@@ -297,12 +297,6 @@ public enum MacRomanFastRelString {
         return table
     }()
 
-    /// Fold a single MacRoman byte according to ASIP 6.2.0 `FastRelString`.
-    @inline(__always)
-    public static func foldByte(_ byte: UInt8) -> UInt8 {
-        foldTable[Int(byte)]
-    }
-
     /// Fold a sequence of MacRoman bytes into their canonical `FastRelString` key.
     public static func foldBytes(_ bytes: [UInt8]) -> [UInt8] {
         bytes.map { foldTable[Int($0)] }

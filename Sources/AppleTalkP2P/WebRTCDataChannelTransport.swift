@@ -751,19 +751,6 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         }
     }
 
-    /// Adds a trickle ICE candidate received from the remote peer.
-    public func addRemoteCandidate(candidate: String, mid: String) async {
-        guard pc >= 0, !isClosed else { return }
-        let handle = pc
-        await runOnRTCQueueNonThrowing {
-            _ = candidate.withCString { cCand in
-                mid.withCString { cMid in
-                    rtcAddRemoteCandidate(handle, cCand, cMid)
-                }
-            }
-        }
-    }
-
     /// Encrypts the `"ddp"` and `"ctrl"` channels with the secrets that offer and answer agreed on
     /// (`docs/P2P_PROTOCOL.md` §4.4), inside the DTLS of WebRTC, whose key exchange is classical.
     ///

@@ -141,11 +141,6 @@ final class WASIFSAccessBridge: @unchecked Sendable {
         registeredHandles.contains(handleID)
     }
 
-    /// Marks `handleID` as active (used after `pickDirectory` succeeds).
-    func markHandleActive(_ handleID: String) {
-        registeredHandles.insert(handleID)
-    }
-
     /// Invokes `window.showDirectoryPicker()` synchronously on the current call stack so Chromium
     /// preserves transient user activation from clicking `Add...`, delivering the selected folder
     /// asynchronously on `@MainActor`.

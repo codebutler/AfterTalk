@@ -218,15 +218,6 @@ public struct FuseOutHeader: Sendable, Equatable {
         return out
     }
 
-    public static func encodeRawError(unique: UInt64, posixErrno: Int32) -> Data {
-        let code = posixErrno > 0 ? -posixErrno : posixErrno
-        var out = Data(capacity: Self.size)
-        out.appendLE32(UInt32(Self.size))
-        out.appendLE32(UInt32(bitPattern: code))
-        out.appendLE64(unique)
-        return out
-    }
-
     public static func decode(from data: Data) -> FuseOutHeader? {
         guard data.count >= size else { return nil }
         return FuseOutHeader(

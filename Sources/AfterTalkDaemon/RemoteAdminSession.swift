@@ -726,10 +726,6 @@ public actor LocalAdminControlServer {
         self.onOpenTunnelChannel = onOpenTunnelChannel
     }
 
-    public func setTunnelOpenHandler(_ handler: TunnelOpenHandler?) {
-        self.onOpenTunnelChannel = handler
-    }
-
     public func start() async throws -> UInt16 {
         let disp = dispatcher
         let identity = daemonIdentity

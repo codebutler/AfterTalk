@@ -381,9 +381,6 @@ public actor PAPConnection {
 
     public var isConnectionClosed: Bool { isClosed }
 
-    /// Whether the peer currently has an unconsumed `SendData` credit queued on this connection.
-    internal var hasPendingSendCredit: Bool { pendingCredit != nil }
-
     // MARK: - Internal Machinery
 
     private func allocateTID() -> UInt16 {

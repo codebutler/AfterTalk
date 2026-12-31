@@ -144,10 +144,6 @@ extension BrowserSession {
         }
     }
 
-    func downloadDirectory(_ item: AFPFileInfo, to localURL: URL) {
-        downloadItems([item], to: localURL.deletingLastPathComponent())
-    }
-
     nonisolated static func downloadSingleFile(
         client: AFPClient,
         volumeID: UInt16,

@@ -613,15 +613,6 @@ public enum TimbuktuWire {
         }
     }
 
-    /// Encodes a 4-byte legacy MouseGram datagram (`[v:Int16 BE][h:Int16 BE]`) for
-    /// ScreenShare protocol version `< 9` (`ScreenSharingHost @ 0x10004eb4`).
-    public static func encodeMouseDatagram(x: Int16, y: Int16) -> Data {
-        var buf = [UInt8](repeating: 0, count: 4)
-        writeI16BE(y, into: &buf, at: 0) // Point.v
-        writeI16BE(x, into: &buf, at: 2) // Point.h
-        return Data(buf)
-    }
-
     // MARK: - 6. FlashNotes & Send File Framing (`pef_0_Host.SendHost.ppc.pef`)
 
     /// Send / FlashNotes 1-byte stream opcodes (`SH_TSendClient`, `FUN_100022b4 @ 0x100022b4`,

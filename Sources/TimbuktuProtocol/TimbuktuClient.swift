@@ -795,30 +795,6 @@ public enum TimbuktuClient {
     }
 
     #if !os(WASI)
-    /// Opens an Observe or Control session over TCP/IP (UDP 407 + dynamic TCP stream).
-    public static func openScreenSessionTCP(
-        host: String,
-        udpPort: UInt16 = TimbuktuConstants.defaultUDPPort,
-        mode: TimbuktuScreenMode = .observe,
-        credentials: TimbuktuCredentials = .guest,
-        clientDisplayName: String = TimbuktuConstants.defaultClientDisplayName,
-        preferNonMacBitmapText: Bool = true,
-        colorEnabled: Bool = true,
-        maxPixelDepth: Int16 = 32,
-        timeout: Duration = .seconds(8)
-    ) async throws -> TimbuktuScreenSession {
-        let provider = TimbuktuTCPIPTransportProvider(host: host, udpPort: udpPort)
-        return try await openScreenSession(
-            provider: provider,
-            mode: mode,
-            credentials: credentials,
-            clientDisplayName: clientDisplayName,
-            preferNonMacBitmapText: preferNonMacBitmapText,
-            colorEnabled: colorEnabled,
-            maxPixelDepth: maxPixelDepth,
-            timeout: timeout
-        )
-    }
     #endif
 
     /// Captures a complete initial screenshot from a Timbuktu host and cleanly closes the session.

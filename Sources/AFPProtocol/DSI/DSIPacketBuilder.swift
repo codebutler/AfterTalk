@@ -176,11 +176,6 @@ public enum DSIPacketBuilder {
         )
     }
 
-    /// Build an AFP Command packet
-    public static func afpCommandPacket(requestID: UInt16, afpPayload: Data) -> Data {
-        return commandPacket(requestID: requestID, command: .command, payload: afpPayload)
-    }
-
     /// Build a DSI Write packet
     /// - Parameters:
     ///   - requestID: Request identifier

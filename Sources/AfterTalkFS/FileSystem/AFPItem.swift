@@ -45,11 +45,6 @@ final class AFPItem: FSItem, @unchecked Sendable {
         get { withLock { _name } }
     }
 
-    var fileAttributes: AFPFileInfo.FileAttributes {
-        get { withLock { _fileAttributes } }
-        set { withLock { _fileAttributes = newValue } }
-    }
-
     var creationDate: Date? {
         get { withLock { _creationDate } }
         set { withLock { _creationDate = newValue } }
@@ -335,16 +330,8 @@ final class AFPItem: FSItem, @unchecked Sendable {
         isDirectory ? .directory : .file
     }
 
-    var fileTypeCode: Utilities.FourCharCode? {
-        finderInfo?.fileType
-    }
-
     var creatorCode: Utilities.FourCharCode? {
         finderInfo?.creator
-    }
-
-    var typeCreatorString: String {
-        finderInfo.map { "\($0.fileType)/\($0.creator)" } ?? "none"
     }
 
     var isInvisible: Bool {

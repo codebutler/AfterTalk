@@ -232,59 +232,6 @@ final class BackupService {
         loadSnapshotsForSelectedJob()
     }
 
-    func addBlankTarget(defaultInterface: String) {
-        isDemoMode = false
-        errorMessage = ""
-        let jobID = UUID().uuidString
-        let job = AFPBackupJobConfig(
-            id: jobID,
-            name: "Vintage Mac",
-            transport: AFPBackupTransportConfig(
-                transportType: "tcp",
-                host: "192.168.1.50",
-                port: 548,
-                interface: defaultInterface.isEmpty ? nil : defaultInterface
-            ),
-            isGuest: true,
-            username: "",
-            volumeName: "Macintosh HD",
-            remoteSubpath: "/",
-            destinationPath: Self.defaultDestination(name: "Vintage-Mac", jobID: jobID),
-            interval: .daily,
-            enabled: true,
-            maxSnapshotsToKeep: 14
-        )
-        upsertAndSelect(job: job, password: nil)
-    }
-
-    func addTarget(from saved: SavedServer) {
-        isDemoMode = false
-        errorMessage = ""
-        let jobID = UUID().uuidString
-        let vol = saved.lastVolume
-        let displayName = vol.isEmpty ? saved.name : "\(saved.name) — \(vol)"
-        let job = AFPBackupJobConfig(
-            id: jobID,
-            name: displayName,
-            transport: AFPBackupTransportConfig(
-                transportType: saved.transportType,
-                host: saved.host,
-                port: saved.port,
-                interface: saved.interface,
-                savedServerKey: saved.key
-            ),
-            isGuest: saved.isGuest,
-            username: saved.username,
-            volumeName: vol,
-            remoteSubpath: "/",
-            destinationPath: Self.defaultDestination(name: saved.name, jobID: jobID),
-            interval: .daily,
-            enabled: true,
-            maxSnapshotsToKeep: 14
-        )
-        upsertAndSelect(job: job, password: nil)
-    }
-
     func removeSelectedTarget() {
         isDemoMode = false
         guard let sel = selectedJobStatus else { return }

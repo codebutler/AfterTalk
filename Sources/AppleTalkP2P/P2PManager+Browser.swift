@@ -148,12 +148,6 @@ extension P2PManager {
         return nil
     }
 
-    /// Returns `true` when at least one connected browser peer is operating in standalone
-    /// `P2PAppleTalkService` mode (not bridged onto `AppleTalkRouter`).
-    public func hasStandalonePeers() -> Bool {
-        activeSessions.values.contains { $0.serviceLink != nil }
-    }
-
     /// Synchronous nonisolated check used by `WASIVirtualEnvironment`'s frame TX path
     /// to test whether any standalone (non-router-bridged) P2P peers are active.
     public nonisolated var hasStandalonePeersSync: Bool {

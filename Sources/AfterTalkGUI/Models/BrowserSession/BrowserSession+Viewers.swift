@@ -140,16 +140,6 @@ extension BrowserSession {
         quickLook.setPICT(data, fileName: fileName)
     }
 
-    /// Directly load a MacPaint ('PNTG') document into Quick Look (used for previews & screenshot QA).
-    func setContentViewerMacPaint(_ data: Data, fileName: String) {
-        quickLook.setMacPaint(data, fileName: fileName)
-    }
-
-    /// Directly load a HyperCard ('STAK') stack into Quick Look (used for previews & screenshot QA).
-    func setContentViewerHyperCard(_ data: Data, fileName: String) {
-        quickLook.setHyperCard(data, fileName: fileName)
-    }
-
     /// Directly load a SimpleText / TeachText TEXT + styl pair into Quick Look.
     func setContentViewerStyledText(textData: Data, stylData: Data, fileName: String) {
         quickLook.setStyledText(textData: textData, stylData: stylData, fileName: fileName)
@@ -158,12 +148,6 @@ extension BrowserSession {
     /// Directly load plain text bytes into Quick Look (used for previews & screenshot QA).
     func setContentViewerPlainText(_ data: Data, fileName: String, encoding: Int32 = 0) {
         quickLook.setPlainText(data, fileName: fileName, encoding: encoding)
-    }
-
-    /// Export the currently displayed image (PICT/PNG/etc.) to a PNG file on disk.
-    @discardableResult
-    func exportContentViewerImagePNG(to url: URL) -> Bool {
-        quickLook.exportImagePNG(to: url)
     }
 
     func closeContentViewer() {
@@ -203,10 +187,6 @@ extension BrowserSession {
         resourceTask?.cancel()
         resourceTask = nil
         resourceViewer.close()
-    }
-
-    func destroyResourcePreviewTexture() {
-        resourceViewer.destroyTextures()
     }
 
 }

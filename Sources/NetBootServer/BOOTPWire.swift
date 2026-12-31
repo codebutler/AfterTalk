@@ -627,21 +627,6 @@ public struct BOOTPPacket: Sendable, Equatable {
         return result
     }
 
-    /// Encode a list of TLV sub-options (used for Option 43 Vendor-Specific Information).
-    public static func encodeTLVList(_ entries: [DHCPRawOption], includeEndMarker: Bool = false) -> Data {
-        var out = Data()
-        for entry in entries {
-            let bytes = Array(entry.value.prefix(255))
-            out.append(entry.code)
-            out.append(UInt8(bytes.count))
-            out.append(contentsOf: bytes)
-        }
-        if includeEndMarker {
-            out.append(DHCPOptionCode.end.rawValue)
-        }
-        return out
-    }
-
     /// Split a TLV-encoded Option 43 payload into chunks of at most `maxChunkSize` bytes (default 255),
     /// breaking **only** on complete sub-option TLV boundaries.
     ///

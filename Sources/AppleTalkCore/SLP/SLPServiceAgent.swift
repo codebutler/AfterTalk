@@ -781,17 +781,6 @@ public actor SLPServiceAgent {
         await syncActiveMulticastGroups()
     }
 
-    /// Remove all registered services from this Service Agent, dropping service-specific groups if running.
-    public func unregisterAll() async {
-        registrations.removeAll()
-        await syncActiveMulticastGroups()
-    }
-
-    /// Return a snapshot of all currently registered services.
-    public func registeredServices() -> [SLPServiceRegistration] {
-        Array(registrations.values)
-    }
-
     /// Compute all IPv4 multicast groups this SA should belong to: SLPv1 general (`224.0.1.22`),
     /// SLPv2 (`239.255.255.253`), and RFC 2165 §3.6.2 hash-derived service-specific groups for every
     /// registered service type and alias.

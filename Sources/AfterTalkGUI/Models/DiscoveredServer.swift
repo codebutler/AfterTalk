@@ -144,13 +144,6 @@ struct AppleTalkDeviceNode: Identifiable, Equatable {
 
     var nodeAddressString: String { "\(network).\(node)" }
 
-    var hasAFPServer: Bool { afpServer != nil }
-
-    /// Friendly human-readable list of service types (e.g. "File Server, Workstation").
-    var friendlyTypesSummary: String {
-        types.map(Self.friendlyTypeName).joined(separator: ", ")
-    }
-
     static func friendlyTypeName(_ raw: String) -> String {
         switch raw {
         case "AFPServer": return "File Server"

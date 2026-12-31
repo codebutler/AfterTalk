@@ -1068,10 +1068,4 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     private func formatMAC(_ mac: MacAddress) -> String {
         mac.bytes.hex(separator: ":")
     }
-
-    /// Attempt to resolve MAC address for given AppleTalk address via AARP.
-    /// Returns true if resolution succeeded within timeout, false otherwise.
-    public func resolveMAC(for address: AppleTalkAddress, timeoutSeconds: Double) async throws -> Bool {
-        try await resolveMACAddress(for: address, timeoutSeconds: timeoutSeconds) != nil
-    }
 }

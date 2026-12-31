@@ -138,13 +138,6 @@ public struct ATModemResponder: Sendable {
         return Data(physicalInitCommand.utf8)
     }
 
-    /// Reset the responder back to command/idle state after a call disconnects.
-    public mutating func resetForNextCall() {
-        lineBuffer.removeAll(keepingCapacity: true)
-        mnpDetectBytes.removeAll(keepingCapacity: true)
-        state = (mode == .directRawMNP4) ? .onlineData : .command
-    }
-
     /// Feed incoming serial/TCP bytes into the AT modem state machine.
     public mutating func feed(_ data: Data) -> ATModemStepResult {
         var result = ATModemStepResult()
