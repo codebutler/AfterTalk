@@ -49,7 +49,7 @@ struct AppleTalkTests {
             isReady: { try await discover().contains("Attic Mac") }
         ) {
             let found = try await discover()
-            let address = try #require(address(of: "Attic Mac", in: found), "\(found)")
+            let serverAddress = try #require(address(of: "Attic Mac", in: found), "\(found)")
 
             let ping = try await computer.aft(
                 ["talk", "ping", "Attic Mac:AFPServer", "--interface", network, "--count", "2", "--interval", "0.1"]
@@ -57,7 +57,7 @@ struct AppleTalkTests {
             #expect(ping.exitCode == 0, "\(ping)")
 
             let text = try await computer.aft([
-                "afp", "connect", "--transport", "ethertalk", "--interface", network, "--host", address,
+                "afp", "connect", "--transport", "ethertalk", "--interface", network, "--host", serverAddress,
                 "--guest", "--volume", "Projects", "--command", "cat \"Read Me\"",
             ])
             #expect(text.exitCode == 0, "\(text)")
