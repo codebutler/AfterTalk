@@ -20,6 +20,10 @@ extension NBPBrowseService {
         helperWorking: Bool,
         generation gen: UInt64
     ) async {
+        if PeerAppleTalkNode.isPeerInterface(interface) {
+            await runPeerWorker(generation: gen)
+            return
+        }
         let isVirtual = interface.hasPrefix("vmenet") || interface.lowercased().hasPrefix("udp://")
         let transport: NetworkTransport
         do {
@@ -283,6 +287,70 @@ extension NBPBrowseService {
                 }
             }
         }
+    }
+
+    /// Looks for the file servers of connected peers (`docs/P2P_PROTOCOL.md` §7.2).
+    ///
+    /// There is no router on these links to ask about zones, and each peer has a zone of its own. So the
+    /// lookup is for zone `*` whatever zone is selected, and peers' servers are listed in every zone, as
+    /// in the browser build.
+    private func runPeerWorker(generation gen: UInt64) async {
+        let interface = PeerAppleTalkNode.interface
+        let socket: AppleTalkHostSocket
+        do {
+            socket = try PeerAppleTalkNode.openSocket()
+        } catch {
+            setStatus(interface: interface, state: .failed("\(error)"), generation: gen)
+            return
+        }
+        setStatus(interface: interface, state: .browsing, generation: gen)
+        let reader = Task {
+            while let datagram = try? await socket.readDDP(), self.generation == gen {
+                guard datagram.protocolType == DDPConstants.protocolNBP else { continue }
+                for tuple in NBPParser.parseLookupReply(datagram.payload) where tuple.type == "AFPServer" {
+                    let zone = tuple.zone == "*" ? selectedZone : tuple.zone
+                    let address = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
+                    guard let peer = PeerAppleTalkNode.owner?(address) else { continue }
+                    let entity = DiscoveredServer(
+                        object: tuple.object, type: tuple.type, zone: zone, network: tuple.network,
+                        node: tuple.node, socket: tuple.socket, interface: PeerAppleTalkNode.interface(ofPeer: peer),
+                        lastSeen: Date(),
+                        isUnavailable: false
+                    )
+                    let isNew = entriesByInterface[interface]?[entity.id] == nil
+                    entriesByInterface[interface, default: [:]][entity.id] = entity
+                    if isNew { recomputePublished() }
+                }
+            }
+        }
+
+        // Backs off like the lookups on network interfaces: 1 s, 2 s, 4 s, then every 10 s.
+        let backoff: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(10)]
+        var versions = (zoneSelectionVersion, peerLookupVersion)
+        var sent = 0
+        var next = ContinuousClock.now
+        while !Task.isCancelled, generation == gen, !socket.isClosed {
+            if versions != (zoneSelectionVersion, peerLookupVersion) {
+                versions = (zoneSelectionVersion, peerLookupVersion)
+                sent = 0
+                next = .now
+            }
+            if ContinuousClock.now >= next {
+                let lookup = NBPBuilder.lookupPacket(
+                    object: "=", type: "AFPServer", zone: "*", id: UInt8.random(in: 1...255), address: socket.boundAddress
+                )
+                try? await socket.sendDDP(
+                    destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                    sourceSocket: socket.number, protocolType: DDPConstants.protocolNBP, payload: lookup
+                )
+                next = .now + backoff[min(sent, backoff.count - 1)]
+                sent += 1
+                if pruneStaleEntries(for: interface, now: Date()) { recomputePublished() }
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        reader.cancel()
+        socket.closeNow()
     }
 }
 

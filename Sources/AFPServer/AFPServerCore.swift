@@ -959,6 +959,9 @@ public actor AFPServerCore {
 
     public let config: AFPServerConfig
     private let aspTransport: ASPServer?
+    /// AppleTalk listeners added while the server runs (``addListener(on:)``).
+    private var addedListeners: [UUID: ASPServer] = [:]
+    private var aspListeners: [ASPServer] { (aspTransport.map { [$0] } ?? []) + addedListeners.values }
     #if !os(WASI)
     private let dsiTransport: DSIServer?
     private var slpAgent: SLPServiceAgent?
@@ -974,6 +977,8 @@ public actor AFPServerCore {
     private struct Running {
         let handler: AFPSessionHandler
         let task: Task<Void, Never>
+        /// The AppleTalk listener that the session came in on. Nil for DSI.
+        let listener: ASPServer?
     }
     private var sessionHandlers: [UInt32: Running] = [:]
     private var nextSessionID: UInt32 = 0
@@ -1398,39 +1403,42 @@ public actor AFPServerCore {
 
     /// Send an attention code to every currently logged-in session (ignoring pre-login sessions).
     private func sendAttentionToLoggedIn(_ code: UInt16) async -> Int {
-        var loggedInASP = Set<UInt8>()
+        var loggedInASP: [ASPSessionTarget] = []
         var loggedInDSI = Set<UInt8>()
         for running in sessionHandlers.values {
             let snap = await running.handler.snapshot()
             guard snap.isLoggedIn else { continue }
-            if running.handler.session.workstationAddress != nil {
-                loggedInASP.insert(snap.aspSessionID)
+            if let listener = running.listener {
+                loggedInASP.append((listener, snap.aspSessionID))
             } else {
                 loggedInDSI.insert(snap.aspSessionID)
             }
         }
-        return await sendAttentionToSessions(code, aspIDs: loggedInASP, dsiIDs: loggedInDSI)
+        return await sendAttentionToSessions(code, asp: loggedInASP, dsiIDs: loggedInDSI)
     }
 
+    /// Session IDs are unique only within one listener.
+    private typealias ASPSessionTarget = (listener: ASPServer, sessionID: UInt8)
+
     private func sendAttentionToAll(_ code: UInt16) async -> Int {
-        var aspIDs = Set<UInt8>()
+        var targets: [ASPSessionTarget] = []
         var dsiIDs = Set<UInt8>()
-        if let aspTransport {
-            aspIDs = Set(await aspTransport.sessionIDs)
+        for listener in aspListeners {
+            targets += await listener.sessionIDs.map { (listener, $0) }
         }
         #if !os(WASI)
         if let dsiTransport {
             dsiIDs = Set(await dsiTransport.sessionIDs)
         }
         #endif
-        return await sendAttentionToSessions(code, aspIDs: aspIDs, dsiIDs: dsiIDs)
+        return await sendAttentionToSessions(code, asp: targets, dsiIDs: dsiIDs)
     }
 
-    private func sendAttentionToSessions(_ code: UInt16, aspIDs: Set<UInt8>, dsiIDs: Set<UInt8>) async -> Int {
+    private func sendAttentionToSessions(_ code: UInt16, asp: [ASPSessionTarget], dsiIDs: Set<UInt8>) async -> Int {
         var acknowledged = 0
-        if let aspTransport, !aspIDs.isEmpty {
+        if !asp.isEmpty {
             acknowledged += await withTaskGroup(of: Bool.self) { group in
-                for id in aspIDs { group.addTask { await aspTransport.sendAttention(sessionID: id, code: code) } }
+                for (listener, id) in asp { group.addTask { await listener.sendAttention(sessionID: id, code: code) } }
                 var count = 0
                 for await ok in group where ok { count += 1 }
                 return count
@@ -1530,16 +1538,7 @@ public actor AFPServerCore {
         }
 
         if let aspTransport {
-            await aspTransport.setServerInfo(aspInfo)
-            if let originResolver = config.sessionOriginResolver {
-                // Advertise "No User Authent" (Guest) in ASPGetStatus/FPGetSrvrInfo to verified
-                // P2P peer networks even when LAN allowGuest == false, while continuing to omit
-                // Guest for local LAN requesters.
-                await aspTransport.setServerInfoProvider { requester in
-                    originResolver(requester).isVerifiedP2PPeer ? aspP2PInfo : aspInfo
-                }
-            }
-            await aspTransport.registerNBP(object: config.serverName, type: "AFPServer", zone: "*")
+            await prepare(aspTransport, info: aspInfo, peerInfo: aspP2PInfo)
             if stopping || stopped {
                 #if !os(WASI)
                 await dsiTransport?.stopListening()
@@ -1636,21 +1635,21 @@ public actor AFPServerCore {
         logger.info("AFP Server '\(config.serverName)' ready - listening for connections")
 
         // Process incoming sessions concurrently from every active transport
-        var streams: [AsyncStream<any AFPServerSession>] = []
+        var streams: [(sessions: AsyncStream<any AFPServerSession>, listener: ASPServer?)] = []
         if let aspTransport {
-            streams.append(aspTransport.incomingSessions)
+            streams.append((aspTransport.incomingSessions, aspTransport))
         }
         #if !os(WASI)
         if let dsiTransport {
-            streams.append(dsiTransport.incomingSessions)
+            streams.append((dsiTransport.incomingSessions, nil))
         }
         #endif
 
         await withTaskGroup(of: Void.self) { group in
             for stream in streams {
                 group.addTask {
-                    for await session in stream {
-                        await self.acceptSession(session)
+                    for await session in stream.sessions {
+                        await self.acceptSession(session, on: stream.listener)
                     }
                 }
             }
@@ -1663,6 +1662,84 @@ public actor AFPServerCore {
         }
     }
 
+    /// Gives a listener its status replies and registers the server's name on it.
+    private func prepare(_ listener: ASPServer, info: Data, peerInfo: Data) async {
+        await listener.setServerInfo(info)
+        if let originResolver = config.sessionOriginResolver {
+            // Advertise "No User Authent" (Guest) in ASPGetStatus/FPGetSrvrInfo to verified
+            // P2P peer networks even when LAN allowGuest == false, while continuing to omit
+            // Guest for local LAN requesters.
+            await listener.setServerInfoProvider { requester in
+                originResolver(requester).isVerifiedP2PPeer ? peerInfo : info
+            }
+        }
+        await listener.registerNBP(object: config.serverName, type: "AFPServer", zone: "*")
+    }
+
+    /// Serves the volumes on one more AppleTalk socket, next to the transports in ``config``, for example
+    /// on the links to peers. Clients there find the server by NBP as an `AFPServer` (*Inside AppleTalk,
+    /// 2nd Ed.*, Ch. 7 & Ch. 13 p. 13-9).
+    ///
+    /// The server must be listening. It closes `socket` when it stops, when the listener is removed, or
+    /// when this method throws.
+    /// - Returns: The ID for ``removeListener(_:)``. The listener also goes when its socket is closed.
+    public func addListener(on socket: any AppleTalkServerSocket) async throws -> UUID {
+        let address = socket.boundAddress
+        let listener: ASPServer
+        do {
+            listener = try await ASPServer(
+                name: config.serverName, interface: "", localNode: address.node, network: address.network,
+                timing: config.sessionTiming, ioFactory: { socket }
+            )
+        } catch {
+            await socket.close()
+            throw error
+        }
+        let port = await boundListenerPort()
+        func info(_ origin: AFPSessionOrigin) -> Data {
+            buildServerInfo(forTCP: false, tcpPort: port, origin: origin, transportKind: listener.transportKind)
+        }
+        await prepare(listener, info: info(.localLAN), peerInfo: info(.p2pTrusted(peerID: "", displayName: "")))
+        guard transportsStarted, !stopping, !stopped else {
+            await listener.stopListening()
+            throw CancellationError()
+        }
+        let id = UUID()
+        addedListeners[id] = listener
+        do {
+            try await listener.startListening()
+        } catch {
+            await removeListener(id)
+            throw error
+        }
+        Task {
+            for await session in listener.incomingSessions { await self.acceptSession(session, on: listener) }
+            await self.removeListener(id)
+        }
+        return id
+    }
+
+    /// Ends the listener's sessions, each after the reply it still owes (``AFPSessionHandler/drain(replyTimeout:)``,
+    /// *Inside AppleTalk, 2nd Ed.*, Ch. 11 p. 11-36), and closes its socket. Other listeners carry on.
+    public func removeListener(_ id: UUID) async {
+        guard let listener = addedListeners.removeValue(forKey: id) else { return }
+        await listener.stopAcceptingSessions()
+        await withTaskGroup(of: Void.self) { group in
+            for running in sessionHandlers.values where running.listener === listener {
+                group.addTask { await running.handler.drain(replyTimeout: .seconds(1)) }
+            }
+        }
+        await listener.stopListening()
+    }
+
+    private func boundListenerPort() async -> UInt16? {
+        #if os(WASI)
+        nil
+        #else
+        await boundTCPPort
+        #endif
+    }
+
     /// Expose the pre-built DSI `FPGetSrvrInfo` payload for external TCP/DSI transports
     /// (such as the browser virtual TCP/IP listener on `10.0.2.1:548`) and accept sessions from them.
     public func dsiServerInfo(tcpPort: UInt16? = nil) -> Data {
@@ -1671,10 +1748,11 @@ public actor AFPServerCore {
 
     /// Accept an inbound `AFPServerSession` from an external transport (e.g. a virtual TCP/DSI listener).
     public func acceptExternalSession(_ session: any AFPServerSession) async {
-        await acceptSession(session)
+        await acceptSession(session, on: nil)
     }
 
-    private func acceptSession(_ session: any AFPServerSession) async {
+    /// - Parameter listener: The AppleTalk listener that the session came in on. Nil for DSI.
+    private func acceptSession(_ session: any AFPServerSession, on listener: ASPServer?) async {
         nextSessionID = nextSessionID == UInt32.max ? 1 : nextSessionID + 1
         let id = nextSessionID
         let handler = AFPSessionHandler(
@@ -1687,7 +1765,7 @@ public actor AFPServerCore {
             let reason = await session.closeReason()
             self.sessionEnded(id, reason: reason)
         }
-        sessionHandlers[id] = Running(handler: handler, task: task)
+        sessionHandlers[id] = Running(handler: handler, task: task, listener: listener)
         observer?(.opened(opened))
     }
 
@@ -1806,7 +1884,7 @@ public actor AFPServerCore {
         }
         #endif
 
-        await aspTransport?.stopAcceptingSessions()
+        for listener in aspListeners { await listener.stopAcceptingSessions() }
         #if !os(WASI)
         await dsiTransport?.stopAcceptingSessions()
         #endif
@@ -1823,8 +1901,11 @@ public actor AFPServerCore {
             sessionEnded(id, reason: await session.handler.session.closeReason())
         }
         // Sessions that opened while the stop began.
-        await aspTransport?.closeAllSessions(reason: .serverStopped)
-        await aspTransport?.stopListening()
+        for listener in aspListeners {
+            await listener.closeAllSessions(reason: .serverStopped)
+            await listener.stopListening()
+        }
+        addedListeners.removeAll()
         #if !os(WASI)
         await dsiTransport?.closeAllSessions(reason: .serverStopped)
         await dsiTransport?.stopListening()
@@ -1894,7 +1975,7 @@ public actor AFPServerCore {
 
     /// Run session maintenance now (tickles, expiry) instead of on the timer.
     func maintainSessionsNow() async {
-        await aspTransport?.maintainSessions()
+        for listener in aspListeners { await listener.maintainSessions() }
         #if !os(WASI)
         await dsiTransport?.maintainSessions()
         #endif
@@ -2002,7 +2083,8 @@ public actor AFPServerCore {
     ///   → `utf8ServerName` (`UInt16 BE len + UTF-8`, AFP 3.x TCP only).
     /// - Parameter origin: Session origin used to select advertised UAMs via
     ///   ``AFPServerConfig/advertisedUAMs(for:)`` (verified P2P peers always see `"No User Authent"`
-    ///   even when local LAN `allowGuest == false`).
+    ///   even when local LAN `allowGuest == false`). They never see the TCP address, and are told the
+    ///   same as by a server without TCP.
     func buildServerInfo(
         forTCP: Bool,
         tcpPort: UInt16?,
@@ -2012,6 +2094,9 @@ public actor AFPServerCore {
         var data = Data()
 
         let headerSize = 10
+        // The TCP address belongs to this computer's own network. A peer cannot reach it, or reaches
+        // another computer that has the same private address on the peer's network.
+        let includeTCPMeta = config.enableTCP && !origin.isVerifiedP2PPeer
         let effectiveTransport = transportKind ?? (forTCP ? .tcp : .etherTalk)
 
         // Server name (Pascal string in configured Mac script encoding, max 31 bytes)
@@ -2042,7 +2127,7 @@ public actor AFPServerCore {
             if versions.isEmpty {
                 versions = AFPServerConfig.Defaults.supportedVersions
             }
-            if config.enableTCP && !versions.contains("AFP2.2") {
+            if includeTCPMeta && !versions.contains("AFP2.2") {
                 versions.insert("AFP2.2", at: 0)
             }
         }
@@ -2064,7 +2149,6 @@ public actor AFPServerCore {
             uamData.append(uamBytes.prefix(31))
         }
 
-        let includeTCPMeta = config.enableTCP
         // AFP 3.0+ UTF-8 server name is advertised exclusively on DSI/TCP when AFP 3.x versions are listed.
         let includeUTF8ServerName = includeTCPMeta && forTCP
             && versions.contains(where: { AFPServerProtocolVersion(wireString: $0)?.isAFP3 == true })
@@ -2078,6 +2162,9 @@ public actor AFPServerCore {
         let optionalOffsetsSize: Int = includeUTF8ServerName ? 8 : (includeTCPMeta ? 4 : 0)
 
         var wireFlags = advertisedFlags
+        if !includeTCPMeta {
+            wireFlags &= ~(AFPServerFlags.supportsServerSignature | AFPServerFlags.supportsTCP)
+        }
         if includeUTF8ServerName {
             wireFlags |= AFPServerFlags.supportsUTF8ServerName
         } else {

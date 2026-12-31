@@ -15,6 +15,9 @@ import Logging
 extension ARAPSharingService {
     static let startsAgainAtLaunch = true
 
+    /// The server while it runs.
+    var activeServer: ARAPServer? { platformRuntime as? ARAPServer }
+
     /// Who the activity log names for events of the server itself.
     var logLabel: String { "Server" }
 
@@ -57,7 +60,7 @@ extension ARAPSharingService {
     }
 
     func disconnectClient(id: String, message: String = "Disconnected by administrator.") async -> Bool {
-        await (platformRuntime as? ARAPServer)?.disconnectClient(id: id, message: message) ?? false
+        await activeServer?.disconnectClient(id: id, message: message) ?? false
     }
 }
 

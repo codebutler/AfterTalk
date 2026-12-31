@@ -229,6 +229,15 @@ final class PeerOriginTable: @unchecked Sendable {
         entries[peerID.lowercased()]?.departedAt = now
     }
 
+    /// The peer to which a datagram for `address` goes now. Unlike in ``resolve(_:)``, a peer that left has
+    /// no address, so a connection to it fails at once.
+    func connectedPeer(at address: AppleTalkAddress) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        let owners = entries.filter { $0.value.departedAt == nil && $0.value.owns(address.network) }
+        return owners.count == 1 ? owners.first?.key : nil
+    }
+
     func resolve(_ address: AppleTalkAddress?) -> AFPSessionOrigin {
         guard let net = address?.network, net != 0 else { return .localLAN }
         lock.lock()

@@ -46,11 +46,12 @@ import RetroProxy
 import Shared
 import Utilities
 
-/// Full-featured headless ``AfterTalkMCPBackend`` actor.
+/// Runs every MCP tool without the desktop app.
 ///
-/// Also reused as the fallback/helper layer by `GUIMCPBackend` for operations
-/// not directly held in `AppState` (eliminating code duplication between CLI and GUI!).
+/// `GUIMCPBackend` holds one too: the tools that don't depend on the app call it directly
+/// (``AfterTalkMCPBackend/standalone``), and it answers for services that the app doesn't run.
 public actor StandaloneMCPBackend: AfterTalkMCPBackend {
+    public nonisolated var standalone: StandaloneMCPBackend { self }
     public nonisolated let configuration: MCPConfiguration
     public nonisolated let eventBus: MCPEventBus
     public nonisolated let coordinator: MachineCoordinator
@@ -290,7 +291,7 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         )
     }
 
-    // MARK: - GUI Stubs (overridden by GUIMCPBackend)
+    // MARK: - The app's windows, which only `GUIMCPBackend` can reach
 
     public func guiGetState(path: String?) async throws -> Value {
         throw AfterTalkMCPError.guiNotAttached

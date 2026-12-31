@@ -72,6 +72,7 @@ extension MacIPGatewayService {
             let bound = try await gateway.start()
             try run.checkWanted()
             showStarted(
+                gateway,
                 address: bound,
                 gatewayIP: config.gatewayIP,
                 interface: interfaceName,

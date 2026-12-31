@@ -83,6 +83,9 @@ final class MacIPGatewayService {
         IPv4Address(dnsServer)
     }
 
+    /// The gateway while it runs.
+    private(set) var gateway: MacIPGateway?
+
     var activeConnections: Int {
         activeTCPConnections + activeUDPFlows
     }
@@ -157,7 +160,14 @@ final class MacIPGatewayService {
         runner.stop { [self] in statusMessage = "MacIP Gateway is off." }
     }
 
-    func showStarted(address: AppleTalkAddress, gatewayIP: IPv4Address, interface: String, status: String) {
+    func showStarted(
+        _ gateway: MacIPGateway,
+        address: AppleTalkAddress,
+        gatewayIP: IPv4Address,
+        interface: String,
+        status: String
+    ) {
+        self.gateway = gateway
         isStarting = false
         isRunning = true
         boundInterface = interface
@@ -167,6 +177,7 @@ final class MacIPGatewayService {
     }
 
     private func showStopped() {
+        gateway = nil
         isStarting = false
         isRunning = false
         boundInterface = ""

@@ -331,6 +331,8 @@ final class FSKitMountService {
     private var guiMountCredentials: [String: (username: String, password: String)] = [:]
 
     init() {}
+    /// The page mounts what it can reach itself.
+    func canMount(_ transport: ServerSelection.Transport) -> Bool { extensionStatus.isWorking }
     var resolvedLinuxMountBaseDirectory: String { "/Volumes" }
     func setLinuxMountBaseDirectory(_ path: String) { linuxMountBaseDirectory = path }
     var selectedMountEntry: MountedVolumeEntry? {

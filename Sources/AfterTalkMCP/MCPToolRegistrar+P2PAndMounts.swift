@@ -83,6 +83,7 @@ extension MCPToolRegistrar {
 
     static func registerMounts(_ ctx: Context) async {
         let backend = ctx.backend
+        let standalone = ctx.standalone
 
         await ctx.add(Tool(
             name: "mount_list",
@@ -109,7 +110,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.nonDestructive, .openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.mountVolume(
+            MCPValueCodec.result(try await standalone.mountVolume(
                 mountPoint: try reqString(args, "mount_point"),
                 savedServer: args["saved_server"]?.stringValue,
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
@@ -128,7 +129,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .idempotent, .closedWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.unmountVolume(mountPoint: try reqString(args, "mount_point")))
+            MCPValueCodec.result(try await standalone.unmountVolume(mountPoint: try reqString(args, "mount_point")))
         }
     }
 }
