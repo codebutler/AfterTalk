@@ -406,6 +406,14 @@ extension ScreenshotCapture {
             await waitFrames(400)
             await snap("01-network-map-topdown-\(suffix).png", in: outputDir, focusedOnly: true)
 
+            // 1b. Zoomed-in map with both scrollbars showing, which must share the window frame's 1px lines
+            appState.networkMapState.zoom = 1.6
+            appState.networkMapState.hasManualCamera = true
+            await waitFrames(150)
+            await snap("01b-network-map-scrollbars-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.networkMapState.requestFit()
+            await waitFrames(250)
+
             // 2. Multi-fabric Network Map — Selected node ("Quadra 800" with accent-derived fill)
             let snapNow = appState.buildNetworkMapSnapshot()
             if let q800 = snapNow.nodes.first(where: { $0.title == "Quadra 800" }) {

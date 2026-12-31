@@ -113,7 +113,7 @@ final class NetworkMapViewState {
     var didDragBeyondThreshold: Bool = false
 
     // Interactive Platinum CDEF 24 canvas scrollbar drag state (0 = horizontal, 1 = vertical)
-    var draggingScrollbarAxis: Int? = nil
+    var draggingScrollbarAxis: NetworkMapScrollbar.Axis? = nil
     var scrollbarDragStartMouse: ImVec2 = ImVec2(0, 0)
     var scrollbarDragStartPan: ImVec2 = ImVec2(0, 0)
 
