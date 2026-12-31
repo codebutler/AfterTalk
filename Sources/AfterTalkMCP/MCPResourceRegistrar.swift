@@ -124,7 +124,7 @@ public enum MCPResourceRegistrar {
                 name: "gui-state",
                 uri: "aftertalk://gui/state",
                 title: "AfterTalk Generic State Tree",
-                description: "Full MCPInspectable snapshot of the running AfterTalk desktop app state.",
+                description: "Full snapshot of the running AfterTalk desktop app state.",
                 mimeType: "application/json"
             )) { _ in
                 let val = try await backend.guiGetState(path: nil)
@@ -187,7 +187,7 @@ public enum MCPResourceRegistrar {
                 uriTemplate: "aftertalk://gui/state/{+path}",
                 name: "gui-state-slice",
                 title: "AfterTalk State Tree Slice",
-                description: "JSON-pointer slice of any MCPInspectable namespace in the AfterTalk desktop app.",
+                description: "JSON-pointer slice of any namespace in the AfterTalk desktop app.",
                 mimeType: "application/json"
             )) { uri, vars, _ in
                 let path = vars["path"]

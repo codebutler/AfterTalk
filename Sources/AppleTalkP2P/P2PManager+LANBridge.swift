@@ -418,4 +418,9 @@ extension P2PManager {
     public nonisolated func peerID(at address: AppleTalkAddress) -> String? {
         peerOriginTable.connectedPeer(at: address)
     }
+
+    /// Resolve an ASP workstation address back to `.p2pTrusted` or `.p2pPublicGuest` for `AFPServerConfig.sessionOriginResolver`.
+    public func resolveAFPSessionOrigin(for address: AppleTalkAddress?) async -> AFPSessionOrigin {
+        peerOriginTable.resolve(address)
+    }
 }
