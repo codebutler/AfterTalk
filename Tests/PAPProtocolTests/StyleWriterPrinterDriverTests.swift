@@ -94,7 +94,7 @@ import Utilities
 
         try await withServer(password: nil) { driver, printer, link, received in
             let job = try await driver.makeJob(from: note, for: .styleWriter, color: false)
-            #expect(try await driver.status(of: printer, over: link).text == "Shared by a Mac")
+            try await #expect(driver.status(of: printer, over: link).text == "Shared by a Mac")
             try await driver.send(job, to: printer, over: link, status: nil, progress: nil)
             let print = try #require(await received.first { _ in true })
             #expect(print.data == job)
@@ -105,14 +105,14 @@ import Utilities
             // A saved job can be printed again.
             let saved = folder.appendingPathComponent("job.swraw")
             try print.data.write(to: saved)
-            #expect(try await driver.makeJob(from: saved, for: .styleWriter, color: false) == job)
+            try await #expect(driver.makeJob(from: saved, for: .styleWriter, color: false) == job)
         }
     }
 
     @Test("A printer with a password says so", .timeLimit(.minutes(1)))
     func password() async throws {
         try await withServer(password: "secret") { driver, printer, link, _ in
-            #expect(try await driver.status(of: printer, over: link).text == "Shared by a Mac, needs a password")
+            try await #expect(driver.status(of: printer, over: link).text == "Shared by a Mac, needs a password")
             var file = StyleWriterPrintFile()
             file.appendText("Hello")
             await #expect(throws: GrayShareClientError.passwordRequired) {
