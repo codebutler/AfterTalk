@@ -530,6 +530,14 @@ public struct LPRSessionStateMachine: Sendable {
 
     private var phase: Phase = .awaitingCommand
     private var buffer = Data()
+
+    /// The client has begun to send a job (RFC 1179 section 5.2, "Receive a printer job").
+    var hasBegunJob: Bool {
+        switch phase {
+        case .awaitingCommand, .closed: false
+        default: true
+        }
+    }
     private var activeQueue: String = ""
     private var controlFile: LPRControlFile?
     private var dataFiles: [ReceivedDataFile] = []

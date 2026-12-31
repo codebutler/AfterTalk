@@ -186,6 +186,8 @@ public struct AURPPeerSession: Sendable {
     private var queued: [SequencedPacket] = []
     /// A new connection the peer asked for while the old one still looked open.
     private var pendingOpenID: UInt16?
+    /// When the peer first asked for the connection in `pendingOpenID`.
+    private var pendingOpenSince: ContinuousClock.Instant
 
     /// A repeated `Open-Req` for an open connection is a late duplicate within this time, and a
     /// restarted peer that happens to reuse its connection ID after it.
@@ -201,6 +203,7 @@ public struct AURPPeerSession: Sendable {
         self.localDI = localDI
         self.peerDI = peerDI
         self.receiverLastHeard = now
+        self.pendingOpenSince = now
         self.fastOpenUntil = now
         self.reopenDelay = configuration.initialReopenDelay
         self.nextTickleAt = now
@@ -392,8 +395,10 @@ public struct AURPPeerSession: Sendable {
             clearSender()
             if let replacement {
                 acceptSender(replacement, now: now, output: &out)
-                if phase == .open {
-                    // The peer restarted, so it no longer knows our receiver connection either.
+                if phase == .open, receiverLastHeard < pendingOpenSince {
+                    // The peer did not answer the Tickles on our receiver connection either: it was
+                    // restarted. If it did, it only lost the other connection. Dropping this one
+                    // as well would make the peer do the same, and so on without end.
                     loseReceiver(now: now, output: &out)
                     if configuration.initiates {
                         beginOpening(now: now, output: &out)
@@ -787,8 +792,11 @@ public struct AURPPeerSession: Sendable {
             // with a Null RI-Upd on the old one (CODE:3 0x4f26 -> 0x4fba): if the peer still
             // holds it, it acknowledges and nothing changes; if it restarted, the retries run
             // out and `tickSender` accepts the new connection.
+            if pendingOpenID == nil { pendingOpenSince = now }
             pendingOpenID = header.connectionID
             probeSender(now: now, output: &out)
+            // Find out whether the peer still holds our receiver connection too (see `tickSender`).
+            if phase == .open { out.packets.append(packet(receiverConnectionID, .tickle)) }
         } else {
             let isDuplicate = senderConnectionID != nil && now - senderOpenedAt < Self.duplicateOpenWindow
             if isDuplicate {

@@ -97,6 +97,9 @@ public struct MacIPLeaseManager: Sendable {
     public let leaseDuration: TimeInterval
 
     private var leasesByIP: [IPv4Address: MacIPLease] = [:]
+    /// Leases that ran out, by address. Their Macs may still be on and use the address: nothing but
+    /// IP traffic renews a lease.
+    private var formerLeases: [IPv4Address: MacIPLease] = [:]
 
     public init(
         subnet: IPv4Subnet = .defaultMacIP,
@@ -119,6 +122,7 @@ public struct MacIPLeaseManager: Sendable {
         for (ip, lease) in leasesByIP where lease.isExpired(at: now) {
             expired.append(lease)
             leasesByIP.removeValue(forKey: ip)
+            formerLeases[ip] = lease
         }
         return expired
     }
@@ -170,27 +174,59 @@ public struct MacIPLeaseManager: Sendable {
             return renewed
         }
 
+        guard let candidate = nextFreeAddress(for: client) else { return nil }
+        let lease = MacIPLease(
+            ipAddress: candidate,
+            appleTalkAddress: client,
+            kind: .dynamic,
+            assignedAt: now,
+            lastSeen: now,
+            expiresAt: now.addingTimeInterval(leaseDuration),
+            linkSource: linkSource
+        )
+        formerLeases[candidate] = nil
+        leasesByIP[candidate] = lease
+        return lease
+    }
+
+    /// The pool address to give to `client` next: the one it had before, else one that nobody had,
+    /// else the one whose lease ran out longest ago.
+    private func nextFreeAddress(for client: AppleTalkAddress) -> IPv4Address? {
         guard poolStart.rawValue <= poolEnd.rawValue else { return nil }
-        for raw in poolStart.rawValue...poolEnd.rawValue {
-            let candidate = IPv4Address(rawValue: raw)
-            if candidate == gatewayIP || !subnet.isUsableHost(candidate) {
-                continue
-            }
-            if leasesByIP[candidate] == nil {
-                let lease = MacIPLease(
-                    ipAddress: candidate,
-                    appleTalkAddress: client,
-                    kind: .dynamic,
-                    assignedAt: now,
-                    lastSeen: now,
-                    expiresAt: now.addingTimeInterval(leaseDuration),
-                    linkSource: linkSource
-                )
-                leasesByIP[candidate] = lease
-                return lease
-            }
+        let free = (poolStart.rawValue...poolEnd.rawValue).lazy
+            .map { IPv4Address(rawValue: $0) }
+            .filter { $0 != gatewayIP && subnet.isUsableHost($0) && leasesByIP[$0] == nil }
+        // Look through the former leases, not the pool, which can have millions of addresses.
+        let former = formerLeases.values.filter {
+            leasesByIP[$0.ipAddress] == nil && $0.ipAddress != gatewayIP && subnet.isUsableHost($0.ipAddress)
+                && (poolStart...poolEnd).contains($0.ipAddress)
         }
-        return nil
+        func isOlder(_ lhs: MacIPLease, _ rhs: MacIPLease) -> Bool {
+            (lhs.lastSeen, lhs.ipAddress) < (rhs.lastSeen, rhs.ipAddress)
+        }
+        return former.filter { Self.sameNode($0.appleTalkAddress, client) }.max(by: isOlder)?.ipAddress
+            ?? free.first { formerLeases[$0] == nil }
+            ?? former.min(by: isOlder)?.ipAddress
+    }
+
+    /// The Mac that had `ip` until its lease ran out.
+    public func formerHolder(of ip: IPv4Address) -> AppleTalkAddress? {
+        formerLeases[ip]?.appleTalkAddress
+    }
+
+    /// The address that ``assignDynamic(for:linkSource:now:)`` would give to `client`, if another
+    /// Mac had it before. Ask the network whether that Mac still uses it, and then either record its
+    /// answer or call ``confirmUnused(_:)``.
+    public mutating func addressToVerify(for client: AppleTalkAddress, now: Date = Date()) -> IPv4Address? {
+        purgeExpired(now: now)
+        guard !hasActiveLease(for: client, now: now), let next = nextFreeAddress(for: client),
+              let former = formerLeases[next], !Self.sameNode(former.appleTalkAddress, client) else { return nil }
+        return next
+    }
+
+    /// Nobody answered for `ip`, so it can be given away.
+    public mutating func confirmUnused(_ ip: IPv4Address) {
+        formerLeases[ip] = nil
     }
 
     /// Confirm and register a statically configured client IP within the gateway subnet.
