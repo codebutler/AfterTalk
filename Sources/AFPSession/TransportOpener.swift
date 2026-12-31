@@ -58,12 +58,14 @@ public enum AppleTalkDatagramOpener {
     /// Resolves common CLI/GUI AppleTalk transport flags (`--interface`, `--ltoudp`,
     /// `--ltoudp-group`, `--aurp`, `--serial-device`, `--transport`) into a canonical
     /// ``NetworkTransport``.
+    /// - Parameter ltoudpPort: The port for a group given without one. Selects LToUDP, as a group does.
     /// - Parameter aurpLocalPort: Replaces a local port in the AURP peer's own text.
     /// - Throws: When an option can't be read, or `interface` names another network than the one asked for.
     public static func resolveTransport(
         interface: String? = nil,
         ltoudp: Bool = false,
         ltoudpGroup: String? = nil,
+        ltoudpPort: UInt16? = nil,
         aurp: String? = nil,
         aurpLocalPort: UInt16? = nil,
         serialDevice: String? = nil,
@@ -77,7 +79,7 @@ public enum AppleTalkDatagramOpener {
         let asked: String? = switch lowerTx {
         case "ethertalk", "appletalk": "ethertalk"
         case "ltoudp", "aurp", "tashtalk": lowerTx
-        default: (ltoudp || ltoudpGroup != nil) && aurp == nil && serialDevice == nil ? "ltoudp" : nil
+        default: (ltoudp || ltoudpGroup != nil || ltoudpPort != nil) && aurp == nil && serialDevice == nil ? "ltoudp" : nil
         }
         if let interface, let named, let asked, named != asked {
             throw ServiceFactoryError.transportCreationFailed(
@@ -104,6 +106,7 @@ public enum AppleTalkDatagramOpener {
         }
         if ltoudp
             || ltoudpGroup != nil
+            || ltoudpPort != nil
             || lowerTx == "ltoudp"
             || named == "ltoudp" {
             // The interface may be a bare group too. An Ethernet interface such as "en0" names no group.
@@ -111,13 +114,22 @@ public enum AppleTalkDatagramOpener {
                 let address = String(name.prefix { $0 != ":" })
                 return named == "ltoudp" || LToUDPConstants.parseSpec(address) != nil ? name : nil
             }
-            guard let rawSpec = ltoudpGroup ?? interfaceGroup else { return .ltoUDP() }
+            guard let rawSpec = ltoudpGroup ?? interfaceGroup else {
+                return .ltoUDP(port: ltoudpPort ?? LToUDPConstants.defaultPort)
+            }
             guard let parsed = LToUDPConstants.parseSpec(rawSpec) else {
                 throw ServiceFactoryError.transportCreationFailed(
                     "Invalid LToUDP group '\(rawSpec)'. Expected group[:port], for example \(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)."
                 )
             }
-            return .ltoUDP(group: parsed.group, port: parsed.port)
+            guard let ltoudpPort else { return .ltoUDP(group: parsed.group, port: parsed.port) }
+            let hasPrefix = rawSpec.lowercased().hasPrefix(LToUDPConstants.interfacePrefix)
+            guard !rawSpec.dropFirst(hasPrefix ? LToUDPConstants.interfacePrefix.count : 0).contains(":") else {
+                throw ServiceFactoryError.transportCreationFailed(
+                    "The LToUDP port was given twice, in '\(rawSpec)' and as \(ltoudpPort)."
+                )
+            }
+            return .ltoUDP(group: parsed.group, port: ltoudpPort)
         }
 
         return .etherTalk(interface: interface ?? NetworkInterfaces.defaultEthernetInterface())

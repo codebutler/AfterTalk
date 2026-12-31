@@ -78,20 +78,14 @@ struct AFPConnectionOptions: ParsableArguments {
     }
 
     func endpoint(host: String) throws -> AFPServerEndpoint {
-        var group = AppleTalkDatagramOpener.given(link.ltoudpGroup)
-        if let ltoudpPort {
-            guard group?.contains(":") != true else {
-                throw ValidationError("Give the LToUDP port in --ltoudp-group or in --ltoudp-port, not in both.")
-            }
-            group = "\(group ?? LToUDPConstants.defaultMulticastGroup):\(ltoudpPort)"
-        }
         return try asValidationError {
             try AFPServerEndpoint.resolve(
                 host: host,
                 port: port,
                 interface: link.interface,
                 ltoudp: link.ltoudp,
-                ltoudpGroup: group,
+                ltoudpGroup: link.ltoudpGroup,
+                ltoudpPort: ltoudpPort,
                 aurp: link.aurp,
                 aurpLocalPort: link.aurpLocalPort,
                 serialDevice: link.serialDevice,
