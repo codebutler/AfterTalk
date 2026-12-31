@@ -9,6 +9,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+public import AppleTalkCore
 
 /// What one response packet did to a transaction (`ATPResponseAssembler.receive`).
 public enum ATPResponseProgress: Equatable, Sendable {

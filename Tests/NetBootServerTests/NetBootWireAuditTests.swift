@@ -46,20 +46,12 @@ struct NetBootWireAuditTests {
     func a2BootClientFiltersSocketAndAcceptsLocalNetZero() async throws {
         let blockPayload = Data(repeating: 0x5A, count: A2BootConstants.blockSize)
         // ATP TResp (0x80) | EOM (0x10) = 0x90
-        let wrongPayload = A2BootATPHeader(
-            controlInfo: 0x90,
-            bitmapOrSeq: 0,
-            transactionID: 0x0042,
-            userBytes: (0, 0, 0, 0),
-            data: Data(repeating: 0xEE, count: A2BootConstants.blockSize)
-        ).encode()
-        let goodPayload = A2BootATPHeader(
-            controlInfo: 0x90,
-            bitmapOrSeq: 0,
-            transactionID: 0x0042,
-            userBytes: (0, 0, 0, 0),
-            data: blockPayload
-        ).encode()
+        let wrongPayload = ATPPacketBuilder.responsePacket(
+            transactionID: 0x0042, sequenceNumber: 0, userBytes: 0, payload: Data(repeating: 0xEE, count: A2BootConstants.blockSize)
+        )
+        let goodPayload = ATPPacketBuilder.responsePacket(
+            transactionID: 0x0042, sequenceNumber: 0, userBytes: 0, payload: blockPayload
+        )
 
         let wrongSocketReply = AppleTalkDatagram(
             sourceNet: 100, sourceNode: 5, sourceSocket: 245,
@@ -101,12 +93,13 @@ struct NetBootWireAuditTests {
                 sourceNet: 100, sourceNode: UInt8(10 + request.client / 100), sourceSocket: UInt8(128 + request.client % 100),
                 destinationNet: 100, destinationNode: 5, destinationSocket: A2BootConstants.defaultSocket,
                 protocolType: DDPConstants.protocolATP,
-                payload: A2BootATPHeader(
-                    controlInfo: A2BootATPHeader.funcTReq | (request.exactlyOnce ? A2BootATPHeader.flagXO : 0),
-                    bitmapOrSeq: 1,
+                payload: ATPPacketBuilder.requestPacket(
                     transactionID: request.transactionID,
-                    userBytes: (kind.rawValue, request.block, 0, 0)
-                ).encode()
+                    userBytes: ATPHeader.userBytes(kind.rawValue, request.block, 0, 0),
+                    payload: Data(),
+                    exactlyOnce: request.exactlyOnce,
+                    bitmap: ATPPacketBuilder.bitmapSingle
+                )
             )
         })
         final class Ticks: @unchecked Sendable {
