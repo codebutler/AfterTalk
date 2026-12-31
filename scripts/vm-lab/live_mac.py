@@ -272,6 +272,7 @@ class Mac:
     """One Basilisk II guest: its own disk copy, X display and bridge port."""
 
     def __init__(self, machine_id: str, network: Network, work_dir: Path, cache_dir: Path, shots_dir: Path, display: int):
+        self.modem: Optional[Path] = None  # A terminal device to plug into the modem port
         self.machine = load_machine(machine_id)
         self.id = machine_id
         self.network = network
@@ -330,6 +331,9 @@ class Mac:
 
     def boot(self) -> None:
         log(f"{self.id}: booting")
+        if self.modem:
+            with self.dir.joinpath("prefs").open("a") as prefs:
+                prefs.write(f"seriala {self.modem}\n")
         # Only processes that can read this cookie may use the display.
         authority = self.dir / "xauthority"
         authority.touch(mode=0o600)
@@ -430,6 +434,12 @@ class Mac:
         """The screen below the menu bar as raw RGB rows."""
         raw = self._x(["import", "-window", "root", "-depth", "8", "rgb:-"]).stdout
         return raw[self.width * 3 * MENU_BAR_ROWS:]
+
+    def region(self, left: int, top: int, right: int, bottom: int) -> bytes:
+        """The pixels of a rectangle, as raw RGB rows."""
+        pixels, row_size = self.pixels(), self.width * 3
+        rows = range(top - MENU_BAR_ROWS, bottom - MENU_BAR_ROWS)
+        return b"".join(pixels[row * row_size + left * 3:row * row_size + right * 3] for row in rows)
 
     def wait_stable(self, quiet: float = 2.0, timeout: float = 60) -> None:
         """Wait until the screen has not changed for `quiet` seconds."""
