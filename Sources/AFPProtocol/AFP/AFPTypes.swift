@@ -38,21 +38,6 @@ public enum AFPVersion: String, Comparable, CaseIterable, Sendable {
         return lIndex < rIndex
     }
 
-    /// Whether this version supports large files (>2GB)
-    var supportsLargeFiles: Bool {
-        return self >= .afp30
-    }
-
-    /// Whether this version supports UTF-8 pathnames
-    var supportsUTF8: Bool {
-        return self >= .afp30
-    }
-
-    /// Whether this version supports extended attributes
-    var supportsExtendedAttributes: Bool {
-        return self >= .afp32
-    }
-
     /// Whether this version supports reconnect
     var supportsReconnect: Bool {
         return self >= .afp31
@@ -102,11 +87,6 @@ public struct AFPServerInfo: Sendable {
         case ipv6(String, UInt16?)  // IPv6 address with optional port
         case dns(String)  // DNS name
         case unknown(UInt8, Data)  // Unknown address type
-    }
-
-    /// Find the best AFP version that both client and server support
-    var bestSupportedVersion: AFPVersion {
-        return AFPVersionNegotiator.selectVersion(serverVersions: afpVersions) ?? .afp20
     }
 
     public init(data: Data) throws {
@@ -534,30 +514,6 @@ struct FileBitmap: OptionSet, Sendable {
     static let ownerID = FileBitmap(rawValue: 0x0400)
     static let groupID = FileBitmap(rawValue: 0x0800)
     static let accessRights = FileBitmap(rawValue: 0x1000)
-
-    /// Basic file info bitmap for enumeration (AFP 3.0+, uses UTF-8 names)
-    static let basicFile: FileBitmap = [
-        .attributes, .parentDirID, .nodeID,
-        .creationDate, .modificationDate,
-        .dataForkLength, .resourceForkLength,
-        .utf8Name,
-    ]
-
-    /// Basic directory info bitmap for enumeration (AFP 3.0+, uses UTF-8 names)
-    static let basicDirectory: FileBitmap = [
-        .attributes, .parentDirID, .nodeID,
-        .creationDate, .modificationDate,
-        .offspringCount,
-        .utf8Name,
-    ]
-
-    /// Extended bitmap with large file support (AFP 3.0+)
-    static let extendedFile: FileBitmap = [
-        .attributes, .parentDirID, .nodeID,
-        .creationDate, .modificationDate,
-        .extDataForkLength, .extResourceForkLength,
-        .utf8Name, .finderInfo,
-    ]
 
     /// File bitmap for AFP 2.x (Classic Mac) - uses MacRoman long names
     static let classicFile: FileBitmap = [

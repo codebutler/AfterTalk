@@ -391,33 +391,6 @@ extension ANAHostScreenCapture {
 
     // MARK: - Linux One-Shot Capture
 
-    /// Capture a single frame on Linux strictly off Swift's cooperative thread pool.
-    internal static func captureFrameLinux(
-        target: ANAHostCaptureTarget,
-        maxWidth: Int?,
-        maxHeight: Int?
-    ) async throws -> ANARGBAImage {
-        let sources = try await listCaptureSourcesLinux()
-        let isWayland = !(ProcessInfo.processInfo.environment["WAYLAND_DISPLAY"] ?? "").isEmpty
-        let resolved = try resolveLinuxTarget(target, in: sources, isWayland: isWayland)
-
-        return try await withCheckedThrowingContinuation { cont in
-            linuxCaptureQueue.async {
-                do {
-                    let image = try captureLinuxFrameSync(
-                        resolved: resolved,
-                        maxWidth: maxWidth,
-                        maxHeight: maxHeight,
-                        isWayland: isWayland
-                    )
-                    cont.resume(returning: image)
-                } catch {
-                    cont.resume(throwing: error)
-                }
-            }
-        }
-    }
-
     /// Synchronous single-frame Linux capture executed strictly on a dedicated `DispatchQueue`.
     private static func captureLinuxFrameSync(
         resolved: ANAResolvedCaptureTarget,

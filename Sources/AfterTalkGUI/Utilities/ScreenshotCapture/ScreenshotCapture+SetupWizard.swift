@@ -45,6 +45,8 @@ extension ScreenshotCapture {
             await snap(filename, in: outputDir, focusedOnly: true)
         }
 
+        await snapSetupWizardHelp("04b-wizard-help.png", appState: appState, outputDir: outputDir)
+
         // Also capture the AppleTalk Router step with "Yes — real vintage Mac hardware" enabled
         appState.setupWizard.draft.enableRouter = true
         appState.setupWizard.currentStep = .router
@@ -102,6 +104,20 @@ extension ScreenshotCapture {
         await waitFrames(300)
         await snap("08b-wizard-mcp-dark.png", in: outputDir, focusedOnly: true)
 
+        await snapSetupWizardHelp("04b-wizard-help-dark.png", appState: appState, outputDir: outputDir)
+
         Application.quit()
+    }
+
+    /// Captures the pop-up that the `?` button opens, on the File Sharing step.
+    private static func snapSetupWizardHelp(_ filename: String, appState: AppState, outputDir: URL) async {
+        appState.setupWizard.currentStep = .fileSharing
+        SetWindowFocus.now(AfterTalkWindowID.setupWizard)
+        await waitFrames(300)
+        appState.setupWizard.showHelpPopover = true
+        await waitFrames(300)
+        await snap(filename, in: outputDir, focusedOnly: false)
+        NativeWindowManager.shared.dismissAllPopups()
+        await waitFrames(100)
     }
 }

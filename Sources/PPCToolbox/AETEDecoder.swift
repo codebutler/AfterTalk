@@ -58,11 +58,6 @@ public struct AETEDictionary: Equatable, Sendable {
         suites.reduce(0) { $0 + $1.classes.count }
     }
 
-    /// Total number of enumerations across all suites.
-    public var totalEnumerationCount: Int {
-        suites.reduce(0) { $0 + $1.enumerations.count }
-    }
-
     /// Format a readable plain-text summary of all suites, events, parameters, classes,
     /// properties, and enumerations for CLI output (`aft ppc dictionary`).
     public func formattedSummary() -> String {

@@ -228,50 +228,6 @@ extension ANAHostScreenCapture {
         )
     }
 
-    // MARK: - macOS One-Shot `SCScreenshotManager` Capture
-
-    /// Capture a single GPU-scaled RGBA frame via `SCScreenshotManager.captureImage` (zero disk I/O).
-    internal static func captureFrameMacOS(
-        target: ANAHostCaptureTarget,
-        maxWidth: Int?,
-        maxHeight: Int?,
-        showsCursor: Bool
-    ) async throws -> ANARGBAImage {
-        _ = CGMainDisplayID()
-        guard CGPreflightScreenCaptureAccess() else {
-            throw ANAHostCaptureError.permissionDenied(macOSPermissionMessage)
-        }
-
-        let content: SCShareableContent
-        do {
-            content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        } catch {
-            throw mapSCError(error)
-        }
-
-        let resolved = try resolveSCFilter(target: target, content: content)
-        let cfg = makeSCStreamConfiguration(
-            sourceWidth: resolved.width,
-            sourceHeight: resolved.height,
-            configuration: ANAHostCaptureConfiguration(
-                target: target,
-                maxWidth: maxWidth,
-                maxHeight: maxHeight,
-                framesPerSecond: 1.0,
-                showsCursor: showsCursor,
-                queueDepth: 1
-            )
-        )
-
-        let cgImage: CGImage
-        do {
-            cgImage = try await SCScreenshotManager.captureImage(contentFilter: resolved.filter, configuration: cfg)
-        } catch {
-            throw mapSCError(error)
-        }
-        return try cgImageToRGBAImage(cgImage)
-    }
-
     // MARK: - ScreenCaptureKit Filter & Configuration Builders
 
     private struct ResolvedSCFilter {
@@ -444,41 +400,6 @@ extension ANAHostScreenCapture {
             )
         }
         return .captureFailed(error.localizedDescription)
-    }
-
-    /// Render a `CGImage` into a tightly-packed opaque straight-alpha RGBA8888 `ANARGBAImage`
-    /// in sRGB/device RGB space via `CGContext` (zero disk I/O, strict-memory-safe).
-    private static func cgImageToRGBAImage(_ cgImage: CGImage) throws -> ANARGBAImage {
-        let width = cgImage.width
-        let height = cgImage.height
-        guard width > 0, height > 0 else {
-            throw ANAHostCaptureError.captureFailed("Captured CGImage has empty dimensions \(width)x\(height)")
-        }
-        let bytesPerRow = width * 4
-        var rgba = [UInt8](repeating: 0xFF, count: bytesPerRow * height)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
-
-        let rendered: Bool = unsafe ANAPixelConverter.withMutableByteBufferCompat(&rgba) { raw in
-            guard let ptr = raw.baseAddress,
-                  let ctx = unsafe CGContext(
-                    data: ptr,
-                    width: width,
-                    height: height,
-                    bitsPerComponent: 8,
-                    bytesPerRow: bytesPerRow,
-                    space: colorSpace,
-                    bitmapInfo: bitmapInfo
-                  ) else {
-                return false
-            }
-            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard rendered else {
-            throw ANAHostCaptureError.captureFailed("Failed to create RGBA CGContext for captured frame")
-        }
-        return try ANARGBAImage(width: width, height: height, rgba: rgba)
     }
 }
 

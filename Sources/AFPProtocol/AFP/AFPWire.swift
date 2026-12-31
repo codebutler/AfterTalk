@@ -587,12 +587,6 @@ public enum AFPWire {
         return try c.take(length)
     }
 
-    /// Parse an `FPGetSrvrMsg` (`0x26`) reply into a decoded `AFPServerMessageReply`
-    /// (MacRoman or UTF-8 with CR line endings normalized to LF).
-    public static func parseServerMessageReply(_ reply: [UInt8]) throws -> AFPServerMessageReply {
-        try AFPCommandBuilder.parseServerMessage(data: Data(reply))
-    }
-
     /// The Randnum challenge FPLogin answers with AuthContinue: the ID and
     /// the 8-byte random number.
     public static func parseChallenge(_ payload: [UInt8]) throws -> (id: UInt16, random: [UInt8]) {

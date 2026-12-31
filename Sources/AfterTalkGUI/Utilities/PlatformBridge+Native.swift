@@ -867,12 +867,53 @@ extension PlatformBridge {
         }
         return token
         #else
-        return nil
+        // Linux desktops have no common signal for this, so look when the user comes back to the app.
+        // The desktop's own settings open in another window.
+        let watcher = SystemAppearanceWatcher(onChange: onChange)
+        watcher.check()
+        NativeWindowManager.shared.onAppActivated = { watcher.check() }
+        return watcher
         #endif
     }
 
     #if !os(macOS)
-    private static func runQuickOutput(_ executable: String, arguments: [String]) -> String {
+    /// Compares the desktop's colors with those it saw last.
+    @MainActor
+    private final class SystemAppearanceWatcher {
+        private struct Appearance: Equatable, Sendable {
+            let theme: OmarchyThemeAccent?
+            let settings: String
+        }
+
+        private let onChange: @MainActor () -> Void
+        private var last: Appearance?
+
+        init(onChange: @escaping @MainActor () -> Void) {
+            self.onChange = onChange
+        }
+
+        func check() {
+            // gsettings is a program, so don't make the app wait for it.
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let settings = ["accent-color", "color-scheme", "gtk-theme"].map {
+                    PlatformBridge.runQuickOutput(
+                        "/usr/bin/env", arguments: ["gsettings", "get", "org.gnome.desktop.interface", $0]
+                    )
+                }
+                let appearance = Appearance(
+                    theme: OmarchyThemeParser.loadCurrentLinuxAccent(), settings: settings.joined()
+                )
+                Task { @MainActor [weak self] in
+                    guard let self, self.last != appearance else { return }
+                    let isFirst = self.last == nil
+                    self.last = appearance
+                    if !isFirst { self.onChange() }
+                }
+            }
+        }
+    }
+
+    nonisolated private static func runQuickOutput(_ executable: String, arguments: [String]) -> String {
         let result = SubprocessRunner.run(executablePath: executable, arguments: arguments, limits: .init(timeout: 10))
         return result.succeeded ? String(decoding: result.stdout, as: UTF8.self) : ""
     }

@@ -64,11 +64,6 @@ final class RemoteHostInspectorController {
         }
     }
 
-    var isCopiedFeedbackActive: Bool {
-        guard let copiedUntil else { return false }
-        return ContinuousClock.now < copiedUntil
-    }
-
     func markCopied() {
         copiedUntil = ContinuousClock.now.advanced(by: .seconds(2))
     }

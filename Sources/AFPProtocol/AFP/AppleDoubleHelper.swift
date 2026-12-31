@@ -265,90 +265,6 @@ public actor AppleDoubleHelper {
         )
     }
 
-    /// Write an AppleDouble file to AFP (updates FinderInfo and resource fork)
-    /// - Parameters:
-    ///   - volumeID: AFP volume ID
-    ///   - directoryID: AFP directory ID
-    ///   - filename: File name (not the ._ prefixed name)
-    ///   - data: The AppleDouble data to write
-    ///   - createIfMissing: Create the file if it doesn't exist (default true)
-    public func writeAppleDouble(
-        volumeID: UInt16,
-        directoryID: UInt32,
-        filename: String,
-        data: Data,
-        createIfMissing: Bool = true
-    ) async throws {
-        // Parse AppleDouble
-        guard let parsed = AppleDouble.parse(data) else {
-            logger.warning("Invalid AppleDouble data for '\(filename)'")
-            throw AppleDoubleError.invalidFormat
-        }
-
-        logger.debug("WriteAppleDouble for '\(filename)': finderInfo=\(parsed.finderInfo?.count ?? 0) bytes, resourceFork=\(parsed.resourceFork?.count ?? 0) bytes")
-
-        // Create file if needed (macOS often sends AppleDouble before data fork)
-        // ONLY create when getFileDirParams specifically reports objectNotFound/itemNotFound
-        if createIfMissing {
-            do {
-                _ = try await client.getFileDirParams(
-                    volumeID: volumeID,
-                    directoryID: directoryID,
-                    path: filename
-                )
-            } catch let error as AFPError where error.isNotFound {
-                logger.info("Creating file '\(filename)' for AppleDouble write")
-                try await client.createFile(
-                    volumeID: volumeID,
-                    directoryID: directoryID,
-                    name: filename
-                )
-            }
-        }
-
-        // Update FinderInfo if present
-        if let finderInfoData = parsed.finderInfo, finderInfoData.count >= 32 {
-            let finderInfo = FinderInfo(data: finderInfoData)
-            try await client.setFileDirParams(
-                volumeID: volumeID,
-                directoryID: directoryID,
-                path: filename,
-                finderInfo: finderInfo
-            )
-            logger.debug("Updated FinderInfo for '\(filename)'")
-        }
-
-        // Write or clear resource fork whenever the AppleDouble contained a resource fork entry
-        if let resourceFork = parsed.resourceFork {
-            try await writeResourceFork(
-                volumeID: volumeID,
-                directoryID: directoryID,
-                filename: filename,
-                data: resourceFork
-            )
-            logger.debug("Wrote resource fork for '\(filename)': \(resourceFork.count) bytes")
-        }
-
-        // Invalidate cache
-        let cacheKey = makeCacheKey(volumeID: volumeID, directoryID: directoryID, filename: filename)
-        removeCacheEntry(forKey: cacheKey)
-    }
-
-    /// Calculate the expected AppleDouble size for a file
-    /// - Parameters:
-    ///   - finderInfo: FinderInfo data (32 bytes typically)
-    ///   - resourceForkLength: Length of the resource fork
-    /// - Returns: Expected size of the AppleDouble file
-    public nonisolated func calculateSize(
-        finderInfo: Data?,
-        resourceForkLength: Int64
-    ) -> Int {
-        return AppleDouble.calculatedSize(
-            finderInfoLength: finderInfo?.count ?? 32,
-            resourceForkLength: resourceForkLength
-        )
-    }
-
     /// Check if a file has metadata that would produce a non-empty AppleDouble
     public nonisolated func hasMetadata(finderInfo: Data?, resourceForkLength: Int64) -> Bool {
         return ClassicMacPath.hasMetadata(finderInfo: finderInfo, resourceForkLength: resourceForkLength)
@@ -510,25 +426,5 @@ public actor AppleDoubleHelper {
 
         cache[key] = entry
         totalCachedBytes += newBytes
-    }
-}
-
-// MARK: - Errors
-
-/// Reasons an AppleDouble file cannot be read.
-public enum AppleDoubleError: Error, LocalizedError {
-    case invalidFormat
-    case fileNotFound
-    case noMetadata
-
-    public var errorDescription: String? {
-        switch self {
-        case .invalidFormat:
-            return "Invalid AppleDouble format"
-        case .fileNotFound:
-            return "File not found"
-        case .noMetadata:
-            return "File has no Classic Mac metadata"
-        }
     }
 }

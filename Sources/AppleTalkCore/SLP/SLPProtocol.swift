@@ -2481,15 +2481,6 @@ public struct SLPServiceRegistration: Sendable, Equatable, Hashable, Identifiabl
         }
         return result
     }
-
-    /// All distinct URLs associated with this registration (primary URL plus any alias overrides).
-    public var allURLs: [String] {
-        var result = [url]
-        for candidate in aliasURLs.values where !result.contains(candidate) {
-            result.append(candidate)
-        }
-        return result
-    }
 }
 
 /// Pure, deterministic SLPv1 & SLPv2 Service Agent request-to-reply state machine (WASI-safe).

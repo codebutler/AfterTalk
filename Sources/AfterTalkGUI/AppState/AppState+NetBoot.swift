@@ -52,20 +52,4 @@ extension AppState {
             }
         }
     }
-
-    /// Present the native OS directory picker to choose the Apple II ProDOS / GS/OS AFP volume folder.
-    func chooseNetBootApple2VolumeDirectory() {
-        PlatformBridge.chooseOpenURLsAsync(
-            title: "Choose Apple II ProDOS / GS/OS Volume Folder",
-            prompt: "Choose",
-            canChooseFiles: false,
-            canChooseDirectories: true,
-            allowsMultipleSelection: false
-        ) { [weak self] urls in
-            if let self, let folder = urls.first {
-                self.netBootService.apple2AFPVolumeDirectory = folder.path
-                self.netBootService.persistConfig()
-            }
-        }
-    }
 }

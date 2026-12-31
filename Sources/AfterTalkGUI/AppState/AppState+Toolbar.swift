@@ -180,14 +180,6 @@ extension AppState {
         return result
     }
 
-    /// Ordered list of services currently shown on the floating toolbar AND in the menu bar's Services section.
-    var visibleToolbarServices: [ToolbarServiceButton] {
-        ToolbarServiceButton.visibleServices(
-            pinned: pinnedToolbarServices,
-            states: allToolbarServiceStates
-        )
-    }
-
     // MARK: - 1-Click Service Start/Stop Toggle (Shared by Toolbar & Menu Bar)
 
     func toggleService(_ service: ToolbarServiceButton) {

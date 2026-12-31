@@ -62,14 +62,17 @@ public struct MCPAgentSnippet: Sendable, Codable, Equatable, Identifiable {
     public let id: String
     /// Short label rendered above the code block (e.g. `"Run in Terminal:"`).
     public let title: String
+    /// One or two words that name the snippet where the user picks one of several.
+    public let choiceTitle: String
     /// Snippet syntax.
     public let format: MCPAgentSnippetFormat
     /// Exact text placed on the clipboard.
     public let text: String
 
-    public init(id: String, title: String, format: MCPAgentSnippetFormat, text: String) {
+    public init(id: String, title: String, choiceTitle: String = "", format: MCPAgentSnippetFormat, text: String) {
         self.id = id
         self.title = title
+        self.choiceTitle = choiceTitle
         self.format = format
         self.text = text
     }
@@ -150,9 +153,6 @@ public enum MCPAgentSetupInstructions {
 
     /// Default local Streamable HTTP MCP port (mirrors `LocalMCPHTTPServer.defaultPort`).
     public static let defaultLocalHTTPPort = 8748
-
-    /// Codex user configuration file (same location on macOS and Linux).
-    public static let codexConfigPath = "~/.codex/config.toml"
 
     /// Cursor global MCP configuration file.
     public static let cursorGlobalConfigPath = "~/.cursor/mcp.json"
@@ -255,12 +255,14 @@ public enum MCPAgentSetupInstructions {
                 MCPAgentSnippet(
                     id: "other.json",
                     title: "Standard MCP config:",
+                    choiceTitle: "Standard",
                     format: .json,
                     text: standardConfigJSON(command: cmd)
                 ),
                 MCPAgentSnippet(
                     id: "other.command",
                     title: "Command (stdio):",
+                    choiceTitle: "Command",
                     format: .shell,
                     text: stdioCommand(command: cmd)
                 ),
@@ -271,6 +273,7 @@ public enum MCPAgentSetupInstructions {
                     MCPAgentSnippet(
                         id: "other.http",
                         title: "Local HTTP config:",
+                        choiceTitle: "HTTP",
                         format: .json,
                         text: httpConfigJSON(url: url, token: context.httpToken)
                     )

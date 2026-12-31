@@ -54,15 +54,17 @@ extension MacIPGatewayService {
             gatewayIP: config.gatewayIP,
             startingStatus: "Registering IPGATEWAY on wasm0 (\(config.gatewayIP))..."
         ) { [self] run in
-            let gateway = WASIMacIPGateway(
+            let hosts = WASIMacIPHosts()
+            let gateway = MacIPGateway(
                 node: WASIVirtualEnvironment.node,
+                interfaceName: "wasm0",
                 configuration: config,
-                onSnapshot: { [weak self] snapshot in
-                    Task { @MainActor [weak self] in
-                        guard run.isWanted else { return }
-                        self?.applySnapshot(snapshot)
-                    }
-                }
+                hostnameResolver: { name in
+                    ["aftertalk.internal", "gateway.internal", "aftertalk"].contains(name.lowercased())
+                        ? config.gatewayIP : nil
+                },
+                onEvent: { hosts.update(for: $0) },
+                uplink: { WASIMacIPUplink(hosts: hosts, send: $0) }
             )
             run.onStop { await gateway.stop() }
             let bound = try await gateway.start()
@@ -73,7 +75,7 @@ extension MacIPGatewayService {
                 interface: "wasm0",
                 status: "Active on wasm0, \(bound.network).\(bound.node).\(bound.socket), \(config.gatewayIP)"
             )
-            await run.untilStopped()
+            await run.poll { await gateway.snapshot() } show: { applySnapshot($0) }
         }
     }
 }

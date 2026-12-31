@@ -505,6 +505,10 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         isOpen ? localAddress : nil
     }
 
+    /// The zone that this end announces for its own network in its `ZI-Rsp` (RFC 1504), so that a server
+    /// here answers a `FwdReq` for that zone (*Inside AppleTalk, 2nd Ed.*, Ch. 7 p. 7-10 & Ch. 8 p. 8-20).
+    public func localZoneName() async -> String? { exportedZones[localAddress.network]?.first }
+
     // MARK: - AppleTalkDatagramIO
 
     private var isOpening = false

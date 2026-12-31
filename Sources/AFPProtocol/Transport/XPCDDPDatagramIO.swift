@@ -19,6 +19,7 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
     private let socket: UInt8
     private var xpcConnection: XPCConnection<any AfterTalkDDPProtocol>?
     private var localAddress: AppleTalkAddress?
+    private var localZone: String?
     private var trackedInterface: String?
     private var isBound = false
     private var pump: DatagramPump?
@@ -35,6 +36,9 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
     public func acquiredLocalAddress() async -> AppleTalkAddress? {
         localAddress
     }
+
+    /// The zone that the helper learned from a router while it bound the socket.
+    public func localZoneName() async -> String? { localZone }
 
     public func open(interface: String, promiscuous: Bool) async throws {
         pump = nil
@@ -75,6 +79,7 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
             node: result.node,
             socket: result.socket
         )
+        localZone = result.zoneName
         trackedInterface = interface
         isBound = true
         pump = DatagramPump { try await Self.receive(from: conn, interface: interface) }
@@ -86,6 +91,7 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
         let wasBound = isBound
         isBound = false
         localAddress = nil
+        localZone = nil
         trackedInterface = nil
         pump = nil
         guard let conn = xpcConnection else { return }

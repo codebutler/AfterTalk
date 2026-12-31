@@ -13,6 +13,8 @@ final class LinuxNativeWindowHandle: NativeWindowHandle {
     var isModalWindow: Bool
     var isPaletteWindow: Bool
     var isHovered: Bool = false
+    /// The last size change the app asked for, until it can no longer be undone.
+    var recentResize: RecentResize?
 
     init(
         key: String,
@@ -41,6 +43,23 @@ final class LinuxNativeWindowHandle: NativeWindowHandle {
             isTooltip: isTooltip,
             parentKey: parentKey
         )
+    }
+}
+
+/// A size change the app asked for, kept for a moment to notice when the compositor undoes it.
+struct RecentResize {
+    let from: ImVec2
+    let to: ImVec2
+    /// `SDL_GetTicks()` value after which a return to `from` counts as the user's own resize.
+    let deadline: UInt64
+
+    /// Whether a window with this size is back at the size it had before the change.
+    func wasUndone(currentSize: ImVec2) -> Bool {
+        Self.isSame(currentSize, from) && !Self.isSame(from, to)
+    }
+
+    private static func isSame(_ a: ImVec2, _ b: ImVec2) -> Bool {
+        abs(a.x - b.x) <= 1 && abs(a.y - b.y) <= 1
     }
 }
 
@@ -198,6 +217,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
             if let handle = handlesByWindowID[wid] {
                 focusedWindowKey = handle.key
                 if !handle.isPopup { moveToFrontOfFocusOrder(handle.key) }
+                if !hasAnyFocusedWindow { NativeWindowManager.shared.onAppActivated?() }
                 hasAnyFocusedWindow = true
                 // Dismiss menu/combo popups if focus moved to a different non-popup window.
                 if NativeWindowManager.shared.hasOpenMenuOrComboPopup,
@@ -618,6 +638,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         if w > 0, h > 0 {
             linux.currentSize = ImVec2(Float(w), Float(h))
         }
+        reapplyLostResize(linux)
 
         // Prevent non-hovered background windows from clobbering the OS mouse cursor.
         let io = ImGui.GetIO()
@@ -671,6 +692,31 @@ final class LinuxNativeWindowHost: NativeWindowHost {
 
     func resizeWindow(_ handle: NativeWindowHandle, size: ImVec2, keepTopAnchored: Bool) {
         guard let linux = handle as? LinuxNativeWindowHandle else { return }
+        linux.recentResize = RecentResize(
+            from: linux.currentSize,
+            to: size,
+            deadline: SDL_GetTicks() + 500
+        )
+        applySize(linux, size: size)
+    }
+
+    /// Requests a new size again when the compositor has undone it.
+    ///
+    /// On Wayland, a configure event that the compositor sent before it saw the new size still
+    /// carries the old one, and SDL then puts the window back to it. Nothing asks for the new size
+    /// a second time, so the window would stay at the old one.
+    private func reapplyLostResize(_ linux: LinuxNativeWindowHandle) {
+        guard let resize = linux.recentResize else { return }
+        guard SDL_GetTicks() < resize.deadline else {
+            linux.recentResize = nil
+            return
+        }
+        if resize.wasUndone(currentSize: linux.currentSize) {
+            applySize(linux, size: resize.to)
+        }
+    }
+
+    private func applySize(_ linux: LinuxNativeWindowHandle, size: ImVec2) {
         let targetW = max(16, Int32(size.x.rounded()))
         let targetH = max(16, Int32(size.y.rounded()))
 

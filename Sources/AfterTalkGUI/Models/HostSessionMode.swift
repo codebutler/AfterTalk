@@ -190,13 +190,6 @@ final class RemoteFolderBrowserState {
         guard idx >= 0, idx < entries.count else { return nil }
         return entries[idx]
     }
-
-    var effectiveChosenPath: String {
-        if let entry = selectedEntry, entry.isDirectory {
-            return entry.fullPath
-        }
-        return currentPath
-    }
 }
 
 /// Host-side service backing `Settings -> Remote Management`.

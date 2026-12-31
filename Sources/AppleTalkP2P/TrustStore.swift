@@ -34,17 +34,6 @@ public enum PeerVisibility: String, Codable, CaseIterable, Sendable {
         case .publicOpen: return "Public"
         }
     }
-
-    public var detailDescription: String {
-        switch self {
-        case .unlisted:
-            return "Hidden from the public Directory. Active for Peer Codes, Invite Links, and Trusted Peers."
-        case .discoverable:
-            return "Listed in the Directory. Incoming requests require your approval before connecting."
-        case .publicOpen:
-            return "Listed in the Directory as open. Guests can connect to public read-only shares immediately."
-        }
-    }
 }
 
 /// Who may send incoming Trust Requests to this node.

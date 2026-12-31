@@ -80,9 +80,6 @@ struct TextViewerDialog: Screen {
                     session.askWhereToDownload([item])
                 },
                 downloadButtonTitle: "Download...",
-                onGetInfo: { [self] item in
-                    appState?.openGetInfo(item: item, session: session)
-                },
                 canExtractArchive: !session.isTransferring,
                 archivePrimaryActionLabel: { format in
                     switch format {

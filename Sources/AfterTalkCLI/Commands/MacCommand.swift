@@ -1185,34 +1185,6 @@ enum MacCommandHelpers {
         print(MacResourceDecoder.formatHexDump(data, limit: data.count))
     }
 
-    static func printHexDump(_ data: Data, indent: String = "") {
-        let bytesPerLine = 16
-        for lineStart in stride(from: 0, to: data.count, by: bytesPerLine) {
-            let lineEnd = min(lineStart + bytesPerLine, data.count)
-            let slice = data[lineStart..<lineEnd]
-            var line = String(format: "%@%04x: ", indent, lineStart)
-            for (i, byte) in slice.enumerated() {
-                line += String(format: "%02x ", byte)
-                if i == 7 { line += " " }
-            }
-            let missing = bytesPerLine - slice.count
-            for i in 0..<missing {
-                line += "   "
-                if slice.count + i == 7 { line += " " }
-            }
-            line += " |"
-            for byte in slice {
-                if byte >= 0x20 && byte < 0x7F {
-                    line += String(UnicodeScalar(byte))
-                } else {
-                    line += "."
-                }
-            }
-            line += "|"
-            print(line)
-        }
-    }
-
     static func printMacPaintSummary(_ decoded: DecodedMacPaint, name: String) {
         print("Format:        Classic MacPaint ('PNTG')\(decoded.hadMacBinaryHeader ? " [MacBinary-wrapped]" : "")")
         print("Name:          \(name.sanitizedForDisplay())")

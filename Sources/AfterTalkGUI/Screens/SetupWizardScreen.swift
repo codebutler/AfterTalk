@@ -955,7 +955,7 @@ struct SetupWizardScreen: Screen {
             let _ = { wizard.showHelpPopover = false }()
         }
 
-        Popup("##setup_wizard_help") { [self] in
+        Popup("##setup_wizard_help", padding: DialogButtonBar.dialogWindowPadding) { [self] in
             let popupW: Float = 340
             Group { [self] in
                 Text(wizard.currentStep.title)
@@ -974,7 +974,6 @@ struct SetupWizardScreen: Screen {
                 )
             }
         }
-        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), DialogButtonBar.dialogWindowPadding)
     }
 
     // MARK: - Helpers

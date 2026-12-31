@@ -74,9 +74,6 @@ public final class XPCConnection<Protocol>: @unchecked Sendable {
         connection.invalidate()
     }
 
-    /// The underlying NSXPCConnection (for configuring exported interfaces, etc.)
-    public var rawConnection: NSXPCConnection { connection }
-
     /// Invalidate the connection
     public func invalidate() {
         connection.invalidate()

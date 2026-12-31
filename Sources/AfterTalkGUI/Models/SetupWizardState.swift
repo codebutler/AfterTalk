@@ -59,22 +59,6 @@ enum SetupWizardStep: Int, CaseIterable {
         }
     }
 
-    var overviewLabel: String {
-        switch self {
-        case .welcome: return "Welcome"
-        case .systemNetwork: return "Set up system integration"
-        case .router: return "Connect real vintage Mac hardware"
-        case .fileSharing: return "Turn on File Sharing (~/Public)"
-        case .printing: return "Turn on Virtual Printers"
-        case .retroProxy: return "Turn on Web Proxy for older browsers"
-        case .p2p: return "Join Peer Sharing"
-        case .mcp: return "Connect AI assistants (MCP)"
-        case .extras: return "Choose optional services"
-        case .summary: return "Review and start"
-        case .remoteHost: return "Pair with a remote AfterTalk host"
-        }
-    }
-
     var helpText: String {
         switch self {
         case .welcome:
@@ -150,9 +134,6 @@ final class SetupWizardState {
     /// Optional deterministic path override for automated QA screenshots.
     var mcpCommandPathOverride: String?
     @State var showHelpPopover: Bool = false
-    @State var showServiceInfoPopup: Bool = false
-    @State var infoPopupTitle: String = ""
-    @State var infoPopupDetail: String = ""
     @State var proxyCopyFeedback: String = ""
     @State var statusError: String = ""
     @State var sharedFolderOriginNote: String = ""
@@ -354,12 +335,6 @@ final class SetupWizardState {
         }
     }
 
-    func showServiceInfo(title: String, detail: String) {
-        infoPopupTitle = title
-        infoPopupDetail = detail
-        showServiceInfoPopup = true
-    }
-
     var formattedProxyEndpoint: String {
         SetupWizardDefaults.proxyEndpoint(hostIP: detectedLANIP, port: draft.proxyPort)
     }
@@ -368,12 +343,6 @@ final class SetupWizardState {
         let all = PeerVisibility.allCases
         let idx = Int(draft.p2pVisibilityIndex)
         return (idx >= 0 && idx < all.count) ? all[idx] : .discoverable
-    }
-
-    var proxyTransformMode: RetroTransformMode {
-        let all = RetroTransformMode.allCases
-        let idx = Int(draft.proxyTransformModeIndex)
-        return (idx >= 0 && idx < all.count) ? all[idx] : .passthrough
     }
 
     func mcpCommandPath(appState: AppState) -> String {
@@ -386,12 +355,6 @@ final class SetupWizardState {
     func copyProxyEndpoint() {
         PlatformBridge.copyToClipboard(formattedProxyEndpoint)
         proxyCopyFeedback = "Copied \(formattedProxyEndpoint) to clipboard."
-    }
-
-    /// Open the shared Agent Setup Instructions window using the wizard's resolved `aft` path
-    /// and draft local HTTP settings.
-    func openAgentInstructions(appState: AppState) {
-        appState.openMCPAgentInstructions(source: .setupWizard, commandPath: mcpCommandPath(appState: appState))
     }
 
     /// Apply all choices to AppState + background services, persist settings, and start enabled services.

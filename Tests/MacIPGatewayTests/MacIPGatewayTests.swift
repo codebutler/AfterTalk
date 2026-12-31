@@ -585,6 +585,17 @@ struct MacIPControlPlaneTests {
         #expect(addrTuples.count == 1)
         #expect(addrTuples.first?.object == "192.168.222.1")
         #expect(addrTuples.first?.type == "IPADDRESS")
+
+        // It also answers for an address outside the subnet, so that Macs send such packets to it
+        // (MacTCP 2.0.6 `getAtlkAddr`), but never for another address in the subnet.
+        for (address, answers) in [("1.1.1.1", 1), ("192.168.222.9", 0)] {
+            let found = try await node.lookup(
+                object: address, type: MacIPConstants.nbpAddressType, zone: "*",
+                timeout: .milliseconds(150), interval: .milliseconds(100)
+            )
+            #expect(found.count == answers, "\(address)")
+            #expect(found.allSatisfy { $0.object == address && $0.socket == bound.socket })
+        }
     }
 }
 

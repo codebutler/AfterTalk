@@ -69,18 +69,7 @@ struct PlatinumBanner: Screen {
     private static let iconSize: Float = 16
     private static let iconGap: Float = 8
     private static let rightPad: Float = 10
-    private static let buttonGap: Float = 6
-    /// Uniform compact Classic Mac OS 9 Platinum banner button height, minimum width,
-    /// horizontal padding, and font shared by EVERY `PlatinumBanner` consumer (Finder
-    /// notices, native remote-client header, and Browser `/admin/`).
-    static let buttonHeight: Float = 20
-    static let buttonMinWidth: Float = 58
-    static let buttonHorizontalPad: Float = 16
     private static let verticalPad: Float = 7
-
-    private static var buttonFont: UnsafeMutablePointer<ImFont>? {
-        AppFonts.geneva ?? AppFonts.charcoalSmall
-    }
 
     init(
         id: String,
@@ -135,7 +124,7 @@ struct PlatinumBanner: Screen {
         let headlineSize: ImVec2
         let textBlockH: Float
         let bannerH: Float
-        let buttonWidths: [Float]
+        let buttonsWidth: Float
     }
 
     private static func computeLayout(
@@ -148,14 +137,8 @@ struct PlatinumBanner: Screen {
     ) -> Layout {
         let titleFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
         let bodyFont = AppFonts.genevaList ?? AppFonts.geneva
-        let btnFont = Self.buttonFont
 
-        let buttonWidths = actionLabels.map { label in
-            max(Self.buttonMinWidth, ceil(UI.calcTextSize(label, font: btnFont).x + Self.buttonHorizontalPad))
-        }
-        let buttonsTotalW: Float = buttonWidths.isEmpty
-            ? 0
-            : buttonWidths.reduce(0, +) + buttonGap * Float(max(0, buttonWidths.count - 1))
+        let buttonsTotalW = CompactButton.rowWidth(actionLabels)
 
         let textX = leftPad + iconSize + iconGap
         let trailingReserve = buttonsTotalW > 0 ? (buttonsTotalW + rightPad + 10) : rightPad
@@ -183,14 +166,13 @@ struct PlatinumBanner: Screen {
             headlineSize: headlineSize,
             textBlockH: textBlockH,
             bannerH: bannerH,
-            buttonWidths: buttonWidths
+            buttonsWidth: buttonsTotalW
         )
     }
 
     @UIBuilder var body: Void {
         let titleFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
         let bodyFont = AppFonts.genevaList ?? AppFonts.geneva
-        let buttonFont = Self.buttonFont
 
         let availWidth = max(200, explicitWidth ?? UI.contentRegionAvail.x)
         let availHeight = max(120, UI.contentRegionAvail.y)
@@ -242,28 +224,15 @@ struct PlatinumBanner: Screen {
 
             // Right-aligned Platinum push buttons
             if !actions.isEmpty {
-                let btnY = max(4, floor((layout.bannerH - Self.buttonHeight) * 0.5))
-                let totalBtnW = layout.buttonWidths.reduce(0, +)
-                    + Self.buttonGap * Float(max(0, layout.buttonWidths.count - 1))
-                var cursorX = max(layout.textX + 20, rowW - totalBtnW - Self.rightPad)
-
-                WithFont(buttonFont) {
-                    ForEachIndex(0..<actions.count) { i in
-                        let act = actions[i]
-                        let btnW = layout.buttonWidths[i]
-                        SetCursorPos(x: cursorX, y: btnY)
-                        if let tip = act.tooltip {
-                            Button("\(act.label)##\(id)_\(act.idSuffix)", size: ImVec2(btnW, Self.buttonHeight)) {
-                                act.action()
-                            }
-                            .tooltip(tip)
-                        } else {
-                            Button("\(act.label)##\(id)_\(act.idSuffix)", size: ImVec2(btnW, Self.buttonHeight)) {
-                                act.action()
-                            }
-                        }
-                        cursorX += btnW + Self.buttonGap
-                    }
+                let btnY = max(4, floor((layout.bannerH - CompactButton.height) * 0.5))
+                var cursorX = max(layout.textX + 20, rowW - layout.buttonsWidth - Self.rightPad)
+                ForEachIndex(0..<actions.count) { i in
+                    let act = actions[i]
+                    SetCursorPos(x: cursorX, y: btnY)
+                    CompactButton(
+                        title: act.label, id: "\(id)_\(act.idSuffix)", tooltip: act.tooltip, action: act.action
+                    )
+                    let _ = { cursorX += CompactButton.width(act.label) + CompactButton.spacing }()
                 }
             }
         }

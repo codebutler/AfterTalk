@@ -91,13 +91,6 @@ public struct MacRGBColor: Sendable, Equatable, Hashable, Codable {
     /// 8-bit blue channel (`blue16 >> 8`).
     public var b: UInt8 { UInt8(blue16 >> 8) }
 
-    /// Normalized red component in `[0.0, 1.0]`.
-    public var rf: Float { Float(red16) / 65535.0 }
-    /// Normalized green component in `[0.0, 1.0]`.
-    public var gf: Float { Float(green16) / 65535.0 }
-    /// Normalized blue component in `[0.0, 1.0]`.
-    public var bf: Float { Float(blue16) / 65535.0 }
-
     /// Uppercase `#RRGGBB` hex string formatted without Foundation `String(format:)` (WASI-safe).
     public var hexString: String {
         "#" + r.hex(2) + g.hex(2) + b.hex(2)

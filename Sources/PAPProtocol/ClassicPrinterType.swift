@@ -211,17 +211,6 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         }
     }
 
-    /// Concise technology subtitle suitable for Platinum settings checkboxes.
-    public var shortTechnologyLabel: String {
-        switch self {
-        case .laserWriter: return "PostScript"
-        case .imageWriterII: return "8-pin dot matrix"
-        case .imageWriterLQ: return "24-pin 216 dpi"
-        case .deskWriter: return "HP PCL3"
-        case .styleWriter: return "GrayShare (ADSP)"
-        }
-    }
-
     /// Default virtual printer NBP object name (must fit within 32 MacRoman bytes per Ch. 7 p. 7-4).
     public var defaultPrinterName: String {
         switch self {

@@ -97,6 +97,17 @@ import Foundation
         #expect(decoded?.isSessionOpen == original.isSessionOpen)
     }
 
+    @Test("The answer to a DDP bind keeps the zone name", arguments: ["Lab", nil])
+    func bindResultRoundTrip(zoneName: String?) throws {
+        let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+        XPCDDPBindResult(network: 42, node: 9, socket: 130, zoneName: zoneName).encode(with: archiver)
+        let unarchiver = try NSKeyedUnarchiver(forReadingFrom: archiver.encodedData)
+        unarchiver.requiresSecureCoding = true
+        let decoded = try #require(XPCDDPBindResult(coder: unarchiver))
+        #expect(decoded.network == 42 && decoded.node == 9 && decoded.socket == 130)
+        #expect(decoded.zoneName == zoneName)
+    }
+
     @Test func encodeAndDecodeWithSessionClosed() throws {
         let date = Date()
         let original = XPCConnectionInfo(

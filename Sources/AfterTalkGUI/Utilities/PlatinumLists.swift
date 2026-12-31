@@ -1,7 +1,8 @@
 // PlatinumLists.swift
 // AfterTalkGUI
 //
-// The one way to make a multi-column list, and the one way to make a white box with a sunken border.
+// The one way to make a multi-column list, a list without column headers, and a white box with a sunken
+// border.
 
 import SwiftImGui
 import CImGui
@@ -67,6 +68,25 @@ struct ListTable: Screen {
     }
 
     @UIBuilder private var table: Void {
+        if style == .unscrolled {
+            // The header is drawn over the top line of the border, so draw the border again on top.
+            // The margin keeps the right line clear of the scroll bar of the pane around the list.
+            let width: Float = UI.contentRegionAvail.x - 6
+            let origin = UI.cursorScreenPos
+            table(size: ImVec2(width, 0))
+            let bottom: Float = UI.cursorScreenPos.y - UI.itemSpacing.y
+            DrawList(.window) { dl in
+                dl.pointee.AddRect(
+                    origin, ImVec2(origin.x + width, bottom),
+                    UI.colorU32(ImGuiCol(ImGuiCol_Border.rawValue)), 0, 0, 1.0
+                )
+            }
+        } else {
+            table(size: size)
+        }
+    }
+
+    @UIBuilder private func table(size: ImVec2) -> Void {
         Table(id, columns: columns, flags: flags, outerSize: size, content: content)
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
@@ -115,8 +135,116 @@ struct ListTableRow: Screen {
     }
 }
 
-/// A white box with a sunken border that scrolls: holds a `SelectableList`, a log, or the text shown
-/// when a list has no rows.
+/// A list without columns or headers: Geneva text, and a highlight that reaches the border.
+///
+/// ```swift
+/// PlainList("##volumes", count: volumes.count, selection: $selected, size: ImVec2(width, 120),
+///           emptyText: "No volumes.") { i in
+///     PlainListIcon(SystemIconTextures.shared.volume16)
+///     Text(volumes[i].name)
+/// }
+/// .typeAheadLabels { i in volumes[i].name }
+/// ```
+@MainActor
+struct PlainList: Screen {
+    private static let rowInset: Float = 6
+
+    private let id: String
+    private let size: ImVec2
+    /// Shown when the list has no rows.
+    private let emptyText: String
+    private let count: Int
+    private var list: SelectableList
+
+    init(
+        _ id: String,
+        count: Int,
+        selection: Binding<Int32>,
+        size: ImVec2,
+        emptyText: String = "",
+        @UIBuilder row: @escaping @MainActor (Int) -> Void
+    ) {
+        self.id = id
+        self.size = size
+        self.emptyText = emptyText
+        self.count = count
+        self.list = SelectableList(count: count, selection: selection, content: row)
+            .rowInset(Self.rowInset)
+            .centersRows()
+    }
+
+    /// Double click, or Return.
+    func onDoubleClick(_ action: @escaping (Int) -> Void) -> PlainList {
+        with { $0.onDoubleClick(action) }
+    }
+
+    func rowContextMenu(@UIBuilder _ content: @escaping @MainActor (Int) -> Void) -> PlainList {
+        with { $0.rowContextMenu(content) }
+    }
+
+    /// Rows that are a line between two groups.
+    func rowIsDivider(_ isDivider: @escaping (Int) -> Bool) -> PlainList {
+        with { $0.rowIsDivider(isDivider) }
+    }
+
+    /// Text of each row, to select a row by typing the start of it.
+    func typeAheadLabels(_ label: @escaping (Int) -> String?) -> PlainList {
+        with { $0.typeAheadLabels(label) }
+    }
+
+    private func with(_ change: (SelectableList) -> SelectableList) -> PlainList {
+        var copy = self
+        copy.list = change(list)
+        return copy
+    }
+
+    @UIBuilder var body: Void {
+        if count == 0 {
+            ListWell(id, size: size) {
+                ListFontScope { TextDisabled(emptyText) }
+            }
+        } else {
+            ListWell(id, size: size, padding: ImVec2(0, 1)) {
+                ListFontScope { list }
+            }
+        }
+    }
+}
+
+/// The small icon before the text of a `PlainList` row, level with the middle of the text.
+@MainActor
+struct PlainListIcon: Screen {
+    private static let size: Float = 16
+    private let draw: (UnsafeMutablePointer<ImDrawList>, _ topLeft: ImVec2) -> Void
+
+    init(_ texture: ImTextureID) {
+        self.init { dl, topLeft in
+            guard texture != ImTextureID_Invalid else { return }
+            dl.pointee.AddImage(
+                ImTextureRef(texture), topLeft, ImVec2(topLeft.x + Self.size, topLeft.y + Self.size),
+                ImVec2(0, 0), ImVec2(1, 1), 0xFFFF_FFFF
+            )
+        }
+    }
+
+    /// Draws in a square of 16 points that starts at `topLeft`.
+    init(draw: @escaping (UnsafeMutablePointer<ImDrawList>, _ topLeft: ImVec2) -> Void) {
+        self.draw = draw
+    }
+
+    @UIBuilder var body: Void {
+        let lineHeight = UI.calcTextSize("X").y
+        let y = UI.cursorPos.y
+        Canvas(width: Self.size, height: lineHeight) { dl, rect in
+            draw(dl, ImVec2(rect.minX, (rect.minY + (lineHeight - Self.size) / 2).rounded()))
+        }
+        SameLine(spacing: 6)
+        SetCursorPosY(y)
+    }
+}
+
+/// A white box with a sunken border that scrolls: holds a log, or the text shown when a list has no
+/// rows. For a list, use `PlainList`.
 @MainActor
 struct ListWell: Screen {
     let id: String

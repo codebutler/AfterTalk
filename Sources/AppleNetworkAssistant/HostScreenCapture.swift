@@ -1238,11 +1238,6 @@ public enum ANAHostScreenCapture {
         try ANAPNGDecoder.decode(data)
     }
 
-    /// Decode raw binary `P6` PPM bytes into an `ANARGBAImage`.
-    public static func decodePPM(_ data: Data) throws -> ANARGBAImage {
-        try ANAPPMDecoder.decode(data)
-    }
-
     /// Synchronous lightweight display list for quick fallback rendering before async enumeration completes.
     public static func listDisplays() -> [ANAHostDisplay] {
         #if os(macOS)
@@ -1409,46 +1404,5 @@ public enum ANAHostScreenCapture {
             "Host screen streaming is unavailable on WASI; pass a decoded ANARGBAImage or PNG/PPM buffer."
         )
         #endif
-    }
-
-    /// Capture a single RGBA frame from a host display or window (`SCScreenshotManager` on macOS,
-    /// `grim -t ppm` / `import ppm:-` / `ffmpeg` on Linux).
-    public static func captureFrame(
-        target: ANAHostCaptureTarget = .display(index: 1),
-        maxWidth: Int? = nil,
-        maxHeight: Int? = nil,
-        showsCursor: Bool = true
-    ) async throws -> ANARGBAImage {
-        #if os(macOS)
-        return try await captureFrameMacOS(
-            target: target,
-            maxWidth: maxWidth,
-            maxHeight: maxHeight,
-            showsCursor: showsCursor
-        )
-        #elseif os(Linux)
-        return try await captureFrameLinux(
-            target: target,
-            maxWidth: maxWidth,
-            maxHeight: maxHeight
-        )
-        #else
-        throw ANAHostCaptureError.unsupportedPlatform(
-            "Host display capture is unavailable on WASI; pass a decoded ANARGBAImage or PNG/PPM buffer."
-        )
-        #endif
-    }
-
-    /// Convenience single-frame capture for a 1-based host display index (`1` = primary display).
-    public static func captureDisplay(
-        displayIndex: Int = 1,
-        maxWidth: Int? = nil,
-        maxHeight: Int? = nil
-    ) async throws -> ANARGBAImage {
-        try await captureFrame(
-            target: .display(index: max(1, displayIndex)),
-            maxWidth: maxWidth,
-            maxHeight: maxHeight
-        )
     }
 }

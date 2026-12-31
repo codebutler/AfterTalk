@@ -287,18 +287,12 @@ extension SettingsScreen {
 
                 Spacing()
 
-                BeginDisabled(locked) { [self] in
-                    Button("Add...##tls_add", size: ImVec2(76, 0)) { [self] in
-                        proxy.openAddRuleModal()
-                    }
-                    SameLine(spacing: 8)
-                    let canRemove = proxy.selectedRuleIndex >= 0 && Int(proxy.selectedRuleIndex) < proxy.tlsRules.count
-                    BeginDisabled(!canRemove) { [self] in
-                        Button("Remove##tls_rm", size: ImVec2(74, 0)) { [self] in
-                            proxy.removeSelectedRule()
-                        }
-                    }
-                }
+                let canRemove = proxy.selectedRuleIndex >= 0 && Int(proxy.selectedRuleIndex) < proxy.tlsRules.count
+                ListButtonBar(
+                    id: "tls",
+                    add: .init(enabled: !locked) { [self] in proxy.openAddRuleModal() },
+                    remove: .init(enabled: !locked && canRemove) { [self] in proxy.removeSelectedRule() }
+                )
             }
 
             renderProxyAddRuleModal()

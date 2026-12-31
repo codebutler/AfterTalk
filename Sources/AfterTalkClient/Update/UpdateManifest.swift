@@ -73,8 +73,6 @@ public enum UpdateAssetKey {
     public static func appImageZsync(_ arch: HostArchitecture) -> String { "linux-appimage-zsync-\(arch.linuxName)" }
     /// Desktop `AfterTalk-<ver>-linux-<arch>.tar.gz` (also consumed by `aftertalk-bin` PKGBUILD).
     public static func tarball(_ arch: HostArchitecture) -> String { "linux-tarball-\(arch.linuxName)" }
-    /// Headless `AfterTalk-CLI-<ver>-linux-<arch>.tar.gz`.
-    public static func cliTarball(_ arch: HostArchitecture) -> String { "linux-cli-tarball-\(arch.linuxName)" }
 }
 
 /// Errors raised while parsing or validating `latest.json`.

@@ -17,9 +17,7 @@ private func flushStdout() {
 enum TerminalProgress {
     // MARK: - Nerd Font Symbols
 
-    static let iconFolder = "\u{f07b}"      //
     static let iconFolderOpen = "\u{f07c}"  //
-    static let iconFile = "\u{f15b}"        //
     static let iconDownload = "\u{f019}"    //
     static let iconUpload = "\u{f093}"      //
     static let iconCheck = "\u{f00c}"       //
@@ -30,24 +28,16 @@ enum TerminalProgress {
     // Progress bar characters (using box-drawing)
     static let barFilled = "━"
     static let barEmpty = "─"
-    static let barStart = "╸"
-    static let barEnd = "╺"
 
     // MARK: - ANSI Escape Sequences
 
     static let clearLine = "\u{1b}[K"       // Clear from cursor to end of line
     static let cursorUp = "\u{1b}[A"        // Move cursor up one line
-    static let cursorDown = "\u{1b}[B"      // Move cursor down one line
     static let cursorStart = "\r"           // Carriage return
-    static let hideCursor = "\u{1b}[?25l"   // Hide cursor
-    static let showCursor = "\u{1b}[?25h"   // Show cursor
-    static let saveCursor = "\u{1b}[s"      // Save cursor position
-    static let restoreCursor = "\u{1b}[u"   // Restore cursor position
 
     // Colors
     static let colorReset = "\u{1b}[0m"
     static let colorDim = "\u{1b}[2m"
-    static let colorBold = "\u{1b}[1m"
     static let colorGreen = "\u{1b}[32m"
     static let colorYellow = "\u{1b}[33m"
     static let colorRed = "\u{1b}[31m"
@@ -231,15 +221,6 @@ enum TerminalProgress {
         printLine(line)
     }
 
-    /// Show directory download complete
-    static func showDirectoryComplete(name: String, itemCount: Int, errorCount: Int) {
-        if errorCount > 0 {
-            let line = "\(colorYellow)\(iconWarning)\(colorReset) \(name.sanitizedForDisplay())/ \(colorDim)(\(itemCount) items, \(errorCount) failed)\(colorReset)"
-            printLine(line)
-        }
-        // Don't print anything for successful directories - cleaner output
-    }
-
     /// Show summary at end of download
     static func showSummary(totalFiles: Int, totalDirs: Int, totalBytes: Int64, errors: Int, duration: TimeInterval) {
         let sizeStr = formatSize(totalBytes)
@@ -349,11 +330,5 @@ enum TerminalProgress {
         // Move to progress bar line and clear it
         print("\n\(clearLine)\(cursorUp)", terminator: "")
         flushStdout()
-    }
-
-    /// Show scan error (item that couldn't be scanned)
-    static func showScanError(name: String) {
-        let line = "  \(colorYellow)\(iconWarning)\(colorReset) \(colorDim)skipped: \(name.sanitizedForDisplay())\(colorReset)"
-        printLine(line)
     }
 }

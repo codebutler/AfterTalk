@@ -69,12 +69,6 @@ public enum DateFormatter {
         return formatter
     }()
 
-    private static let isoFormatter: Foundation.DateFormatter = {
-        let formatter = Foundation.DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
-        return formatter
-    }()
-
     /// Format date with medium date and short time
     public static func format(_ date: Date) -> String {
         mediumFormatter.string(from: date)
@@ -83,11 +77,6 @@ public enum DateFormatter {
     /// Format date in compact format (yyyy-MM-dd HH:mm)
     public static func formatCompact(_ date: Date) -> String {
         compactFormatter.string(from: date)
-    }
-
-    /// Format date in ISO 8601 format
-    public static func formatISO(_ date: Date) -> String {
-        isoFormatter.string(from: date)
     }
 }
 #endif // !os(WASI)
@@ -102,15 +91,6 @@ extension String {
             return self
         }
         return String(repeating: pad, count: toPad) + self
-    }
-
-    /// Pad string on the right to reach specified length
-    public func rightPadding(toLength length: Int, withPad pad: String = " ") -> String {
-        let toPad = length - self.count
-        if toPad <= 0 {
-            return self
-        }
-        return self + String(repeating: pad, count: toPad)
     }
 
     /// Sanitize a filename for terminal display by escaping control characters.
