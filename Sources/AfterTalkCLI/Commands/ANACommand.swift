@@ -186,8 +186,8 @@ struct ANACommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Read ANA/ARD administrator password from standard input (Classic default is 'xyzzy')")
         var passwordStdin: Bool = false
 
-        @Option(name: .long, help: "Administrator display name (default: 'Administrator')")
-        var adminName: String = "Administrator"
+        @Option(name: .long, help: "This computer's name, as shown to the workstation's user in messages and Text Chat")
+        var adminName: String = "AfterTalk"
 
         func resolvePassword() async throws -> String {
             if passwordStdin {
@@ -571,8 +571,7 @@ struct ANACommand: AsyncParsableCommand {
 
             printLine("Computer:       \(report.computerName)")
             printLine("Auth Tier:      \(tier)")
-            printLine("Model:          \(report.machineModel)")
-            printLine("Processor:      \(report.cpuDescription)")
+            if !report.cpuDescription.isEmpty { printLine("Processor:      \(report.cpuDescription)") }
             if report.ramMegabytes > 0 { printLine("Memory:         \(report.ramMegabytes) MB") }
             printLine("System:         \(report.osVersion)")
             printLine("Agent:          \(report.networkAssistantVersion)")
@@ -581,10 +580,7 @@ struct ANACommand: AsyncParsableCommand {
             if !report.macAddress.isEmpty { printLine("Ethernet MAC:   \(report.macAddress)") }
             if report.screenWidth > 0 { printLine("Display:        \(report.screenWidth)x\(report.screenHeight) (\(report.colorDepthBits)-bit)") }
             printLine("Screen Lock:    \(report.isScreenLocked ? "Locked" : "Unlocked")")
-            printLine("Frontmost App:  \(report.frontmostApplication)")
-            if !report.runningApplications.isEmpty {
-                printLine("Running Apps:   \(report.runningApplications.joined(separator: ", "))")
-            }
+            if !report.frontmostApplication.isEmpty { printLine("Frontmost App:  \(report.frontmostApplication)") }
             if !report.mountedVolumes.isEmpty {
                 printLine("Volumes:        \(report.mountedVolumes.joined(separator: ", "))")
             }
@@ -598,7 +594,6 @@ struct ANACommand: AsyncParsableCommand {
         @OptionGroup var parent: ANACommand
         @OptionGroup var transport: TransportOptions
         @OptionGroup var auth: AuthOptions
-        @Option(name: .long, help: "Alert dialog title") var title: String = "Message from Administrator"
         @Argument var host: String
         @Argument var text: String
 
@@ -606,7 +601,7 @@ struct ANACommand: AsyncParsableCommand {
             parent.root.globalOptions.configureLogging()
             let status = try await ANACommand.withConnectedSession(
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
-            ) { try await $0.sendMessage(text, title: title) }
+            ) { try await $0.sendMessage(text, from: auth.adminName) }
             printLine("Sent message to \(host): \(status)")
         }
     }
@@ -645,7 +640,7 @@ struct ANACommand: AsyncParsableCommand {
     }
 
     struct Launch: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(commandName: "launch", abstract: "Open/launch an application or item (0x42)")
+        static let configuration = CommandConfiguration(commandName: "launch", abstract: "Open an application by its name (0x42)")
         @OptionGroup var parent: ANACommand
         @OptionGroup var transport: TransportOptions
         @OptionGroup var auth: AuthOptions
@@ -918,6 +913,7 @@ struct ANACommand: AsyncParsableCommand {
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { session in
                 _ = try await session.startObserving(controlMode: .controlShared, useTileProtocol: nil)
+                try await session.waitUntilControllable()
                 switch norm {
                 case "move":
                     guard let x, let y else { throw ValidationError("--x and --y are required for move") }
@@ -981,7 +977,7 @@ struct ANACommand: AsyncParsableCommand {
 
         func run() async throws {
             parent.root.globalOptions.configureLogging()
-            let adminComputer = auth.adminName.isEmpty ? "AfterTalk" : auth.adminName
+            let adminComputer = auth.adminName
             let initialMessage = message
             let waitReplySecs = waitReply
             let holdDurationSecs = duration

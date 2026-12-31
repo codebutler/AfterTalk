@@ -12,6 +12,7 @@ import Testing
 import AFPSession
 import Shared
 @testable import AfterTalkEmbedKit
+import Utilities
 
 /// An AFP transport whose every reply comes from `reply`; it records each
 /// command block (and FPWrite's data) it was given.

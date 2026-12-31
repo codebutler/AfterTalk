@@ -17,6 +17,7 @@ public import MCP
 @preconcurrency import NIOCore
 @preconcurrency import NIOHTTP1
 @preconcurrency import NIOPosix
+import Utilities
 
 /// SwiftNIO Streamable HTTP MCP server supporting both handshake (`Mcp-Session-Id`)
 /// and stateless (`2026-07-28`) MCP clients over `http://<bindHost>:<port>/mcp`.
@@ -345,17 +346,7 @@ public actor LocalMCPHTTPServer {
     private static func isAuthorized(_ header: String?, token: String) -> Bool {
         let scheme = "Bearer "
         guard let header, header.prefix(scheme.count).lowercased() == scheme.lowercased() else { return false }
-        return constantTimeEquals(String(header.dropFirst(scheme.count)), token)
-    }
-
-    /// Compares every byte, so the time taken does not show how much of a guess was right.
-    private static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
-        let a = Array(lhs.utf8)
-        let b = Array(rhs.utf8)
-        guard a.count == b.count else { return false }
-        var diff: UInt8 = 0
-        for i in 0..<a.count { diff |= a[i] ^ b[i] }
-        return diff == 0
+        return constantTimeEqual(header.dropFirst(scheme.count).utf8, token.utf8)
     }
 }
 

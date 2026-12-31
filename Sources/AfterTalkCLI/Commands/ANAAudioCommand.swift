@@ -10,6 +10,7 @@
 import ArgumentParser
 import Foundation
 import AppleNetworkAssistant
+import Utilities
 
 extension ANACommand {
 

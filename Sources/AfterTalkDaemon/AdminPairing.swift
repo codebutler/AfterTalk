@@ -26,6 +26,7 @@ import HybridCrypto
 #else
 import AppleTalkP2P
 #endif
+import Utilities
 
 // MARK: - Parsed Single-Use Admin Pairing Key (`aftadmin1...`)
 
@@ -339,15 +340,6 @@ public enum AdminPairingAuthority {
     private static func randomBytes(count: Int) -> Data {
         let key = SymmetricKey(size: SymmetricKeySize(bitCount: count * 8))
         return key.withUnsafeBytes { Data($0) }
-    }
-
-    private static func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
-        guard a.count == b.count else { return false }
-        var diff: UInt8 = 0
-        for i in 0..<a.count {
-            diff |= a[a.index(a.startIndex, offsetBy: i)] ^ b[b.index(b.startIndex, offsetBy: i)]
-        }
-        return diff == 0
     }
 }
 

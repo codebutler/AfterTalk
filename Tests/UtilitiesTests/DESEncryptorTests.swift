@@ -5,7 +5,7 @@
 
 import Testing
 import Foundation
-@testable import AFPProtocol
+@testable import Utilities
 
 @Suite("DES Encryptor Tests")
 struct DESEncryptorTests {
@@ -167,13 +167,5 @@ struct DESEncryptorTests {
 
         let ciphertext = try DESEncryptor.encrypt(plaintext, key: key)
         #expect(ciphertext == expected)
-    }
-}
-
-// Helper extension for hex string output in tests
-extension Data {
-    func hexString(maxBytes: Int? = nil) -> String {
-        let bytes = maxBytes.map { Array(self.prefix($0)) } ?? Array(self)
-        return bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
 }

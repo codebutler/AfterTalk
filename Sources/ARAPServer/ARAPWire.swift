@@ -35,7 +35,6 @@
 // - Apple Computer, "Inside AppleTalk, Second Edition" (1990), Ch. 1 & Ch. 4.
 
 public import Foundation
-import AFPProtocol
 public import AppleTalkCore
 import Utilities
 

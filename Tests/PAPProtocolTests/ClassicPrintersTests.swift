@@ -18,6 +18,7 @@ import CoreGraphics
 #endif
 import Testing
 import TestSupport
+import Utilities
 @testable import AppleTalkCore
 @testable import PAPProtocol
 
@@ -148,7 +149,7 @@ struct ClassicPrintersTests {
                 | (UInt32(png[dataEnd + 1]) << 16)
                 | (UInt32(png[dataEnd + 2]) << 8)
                 | UInt32(png[dataEnd + 3])
-            let expectedCRC = RasterPageEncoder.pngCRC32(type: typeBytes, data: chunkData)
+            let expectedCRC = CRC32.pngChunk(type: typeBytes, data: chunkData)
             #expect(storedCRC == expectedCRC, "CRC mismatch in chunk \(typeStr)")
 
             if typeStr == "IHDR" {

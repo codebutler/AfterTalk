@@ -116,8 +116,13 @@ struct ANALoopbackTests {
         let inv = try await session.fetchInventory()
         #expect(inv.computerName == "Lab PowerMac G3")
         #expect(!inv.isScreenLocked)
+        #expect(inv.osVersion == "Mac OS 9.2.2")
+        #expect(inv.cpuDescription == "PowerPC 750 (G3)")
+        #expect(inv.ramMegabytes == 256)
+        #expect(inv.mountedVolumes == ["Macintosh HD", "Lab Server"])
+        #expect(inv.machineModel.isEmpty)
 
-        #expect(try await session.sendMessage("Save your work.", title: "Lab Notice") == .ok)
+        #expect(try await session.sendMessage("Save your work.", from: "Lab Office") == .ok)
         #expect(try await session.setScreenLocked(true, message: "Eyes up front.") == .ok)
 
         // Authentic NetCommander behavior: 0x1E Send Message fails with 0x1E (screenLocked) while locked!

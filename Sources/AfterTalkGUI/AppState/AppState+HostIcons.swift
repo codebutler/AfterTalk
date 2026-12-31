@@ -151,7 +151,7 @@ extension AppState {
         if let detected = VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
             isDedicatedPrinter: false,
             bonjourModel: discovery.bonjour.deviceModel(forHostName: host.name),
-            machineType: matchedANA?.inventory?.machineModel ?? hint?.machineType,
+            machineType: matchedANA?.reportedModel ?? hint?.machineType,
             displayName: host.name
         ) {
             return icons.vintageHardwareIcon32(for: detected)

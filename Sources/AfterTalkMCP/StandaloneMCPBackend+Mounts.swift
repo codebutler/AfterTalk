@@ -9,6 +9,7 @@ import AFPFuse
 import AFPProtocol
 import AFPSession
 public import AfterTalkDaemon
+import Utilities
 import Dispatch
 import Foundation
 public import MCP
@@ -38,8 +39,8 @@ extension StandaloneMCPBackend {
         ])
         #else
         var mounts: [Value] = []
-        let procRes = await Self.runSubprocessWithStatus("/sbin/mount", args: [])
-        if procRes.exitCode == 0 {
+        let procRes = await Self.runMountTool("/sbin/mount", args: [])
+        if procRes.succeeded {
             for line in procRes.output.split(separator: "\n") where line.contains("(aft,") || line.contains("aft://") {
                 mounts.append(.object(["raw": .string(String(line)), "backend": .string("fskit")]))
             }
@@ -115,8 +116,8 @@ extension StandaloneMCPBackend {
             args.append(contentsOf: ["-o", "rdonly"])
         }
         args.append(contentsOf: [urlStr, resolvedMP])
-        let procRes = await Self.runSubprocessWithStatus("/sbin/mount", args: args)
-        if procRes.exitCode != 0 {
+        let procRes = await Self.runMountTool("/sbin/mount", args: args)
+        if !procRes.succeeded {
             throw AfterTalkMCPError.operationFailed("FSKit mount failed (exit \(procRes.exitCode)): \(procRes.output.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
         return .object([
@@ -142,36 +143,22 @@ extension StandaloneMCPBackend {
         try await FuseMountSession.unmountAsync(mountPoint: resolvedMP)
         return .object(["mount_point": .string(resolvedMP), "unmounted": .bool(true)])
         #else
-        let procRes = await Self.runSubprocessWithStatus("/sbin/umount", args: [resolvedMP])
-        if procRes.exitCode != 0 {
+        let procRes = await Self.runMountTool("/sbin/umount", args: [resolvedMP])
+        if !procRes.succeeded {
             throw AfterTalkMCPError.operationFailed("Unmount failed (exit \(procRes.exitCode)): \(procRes.output.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
         return .object(["mount_point": .string(resolvedMP), "unmounted": .bool(true)])
         #endif
     }
 
-    /// Executes a host command off Swift's cooperative thread pool so blocking `Process.waitUntilExit()`
-    /// and pipe reads never starve the cooperative executor or freeze the backend actor.
-    private static func runSubprocessWithStatus(_ path: String, args: [String]) async -> (exitCode: Int32, output: String) {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: path)
-                proc.arguments = args
-                let pipe = Pipe()
-                proc.standardOutput = pipe
-                proc.standardError = pipe
-                do {
-                    try proc.run()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    proc.waitUntilExit()
-                    continuation.resume(returning: (proc.terminationStatus, String(data: data, encoding: .utf8) ?? ""))
-                } catch {
-                    continuation.resume(returning: (-1, error.localizedDescription))
-                }
-            }
-        }
+    #if !os(Linux)
+    /// Runs `mount` or `umount` and returns what it printed, standard output first. No deadline: a
+    /// slow server may take minutes to answer.
+    private static func runMountTool(_ path: String, args: [String]) async -> (succeeded: Bool, exitCode: Int32, output: String) {
+        let result = await SubprocessRunner.runAsync(executablePath: path, arguments: args, limits: .init(timeout: nil))
+        return (result.succeeded, result.status, String(decoding: result.stdout + result.stderr, as: UTF8.self))
     }
+    #endif
 }
 #endif
 import AfterTalkClient

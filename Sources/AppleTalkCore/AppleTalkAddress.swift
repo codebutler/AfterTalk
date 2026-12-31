@@ -1,15 +1,9 @@
 // AppleTalkAddress.swift
 // AppleTalkCore
 //
-// AppleTalk internet socket address (network.node.socket) value type and parser
+// AppleTalk internet socket address (network.node.socket) value type
 // per Inside AppleTalk, Second Edition (1990), Chapter 4 (pp. 4-5 to 4-7) and
 // Appendix C (pp. C-6 to C-8, Figure C-4 "DDP socket numbers").
-
-#if os(WASI)
-public import FoundationEssentials
-#else
-public import Foundation
-#endif
 
 /// An AppleTalk internet socket address consisting of a 16-bit network number,
 /// 8-bit node ID, and 8-bit DDP socket number (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-5–4-7).
@@ -36,39 +30,5 @@ public struct AppleTalkAddress: Hashable, Sendable {
         self.network = network
         self.node = node
         self.socket = socket
-    }
-}
-
-/// Errors thrown by ``AppleTalkAddressParser/parse(_:)`` on malformed numeric addresses.
-public enum AppleTalkAddressError: Error, LocalizedError, Sendable {
-    /// Input could not be parsed as three unsigned numeric `net.node.socket` components.
-    case invalidAddress(String)
-
-    /// Human-readable error message.
-    public var errorDescription: String? {
-        switch self {
-        case .invalidAddress(let message):
-            return message
-        }
-    }
-}
-
-/// Strict parser for numeric AppleTalk internet socket addresses (`net.node.socket` or `net:node:socket`).
-public enum AppleTalkAddressParser {
-    /// Parse a 3-component numeric AppleTalk address (`net.node.socket` or `net:node:socket`),
-    /// validating `network <= 65535`, `node <= 255`, and `socket <= 255`.
-    public static func parse(_ text: String) throws -> AppleTalkAddress {
-        let parts = text.split(whereSeparator: { $0 == "." || $0 == ":" }).map(String.init)
-        guard parts.count == 3,
-              let net = UInt16(parts[0]),
-              let nodeValue = UInt16(parts[1]),
-              let socketValue = UInt16(parts[2]),
-              nodeValue <= UInt8.max,
-              socketValue <= UInt8.max else {
-            throw AppleTalkAddressError.invalidAddress(
-                "Invalid AppleTalk address. Use net.node.socket (e.g. 65280.1.4)"
-            )
-        }
-        return AppleTalkAddress(network: net, node: UInt8(nodeValue), socket: UInt8(socketValue))
     }
 }

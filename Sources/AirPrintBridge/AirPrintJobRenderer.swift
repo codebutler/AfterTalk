@@ -913,10 +913,10 @@ public enum AirPrintJobRenderer {
 
         /// Run one converter that writes PNG pages into its own directory.
         func convert(with tool: String, arguments: (URL) -> [String]) throws -> [URL] {
-            guard let executable = PrintToolRunner.findExecutable(tool) else { return [] }
+            guard let executable = SubprocessRunner.findExecutable(tool) else { return [] }
             let outputDir = workDir.appendingPathComponent(tool, isDirectory: true)
             try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: false)
-            let result = PrintToolRunner.run(
+            let result = SubprocessRunner.run(
                 executablePath: executable,
                 arguments: arguments(outputDir),
                 outputPath: outputDir.path

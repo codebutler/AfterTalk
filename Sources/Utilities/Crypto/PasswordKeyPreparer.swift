@@ -9,7 +9,6 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-import Utilities
 
 /// Pure functions for preparing passwords as DES keys for AFP authentication
 public enum PasswordKeyPreparer {

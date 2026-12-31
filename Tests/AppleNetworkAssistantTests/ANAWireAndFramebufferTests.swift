@@ -18,6 +18,7 @@ import Foundation
 import Testing
 @testable import AppleNetworkAssistant
 import AppleTalkCore
+import Utilities
 
 @Suite("Authentic NetCommander Crypto, Wire Codecs & Tile/ARQ Engine")
 struct ANAWireAndFramebufferTests {
@@ -45,15 +46,15 @@ struct ANAWireAndFramebufferTests {
 
     @Test func md5Sha1AndAES128ECBKnownTestVectors() throws {
         // RFC 1321 MD5 test vectors
-        let md5Empty = ANACrypto.md5(Data()).map { String(format: "%02x", $0) }.joined()
+        let md5Empty = MD5Hash.hash(Data()).map { String(format: "%02x", $0) }.joined()
         #expect(md5Empty == "d41d8cd98f00b204e9800998ecf8427e")
-        let md5ABC = ANACrypto.md5(Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
+        let md5ABC = MD5Hash.hash(Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
         #expect(md5ABC == "900150983cd24fb0d6963f7d28e17f72")
-        let md5Msg = ANACrypto.md5(Data("message digest".utf8)).map { String(format: "%02x", $0) }.joined()
+        let md5Msg = MD5Hash.hash(Data("message digest".utf8)).map { String(format: "%02x", $0) }.joined()
         #expect(md5Msg == "f96b697d7cb7938d525a2f31aaf161d0")
 
         // FIPS 180-4 SHA-1("abc")
-        let shaABC = ANACrypto.sha1(Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
+        let shaABC = SHA1Hash.hash(Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
         #expect(shaABC == "a9993e364706816aba3e25717850c26c9cd0d89d")
 
         // FIPS 197 Appendix B AES-128 Cipher Example
@@ -317,6 +318,67 @@ struct ANAWireAndFramebufferTests {
     }
 
     // MARK: - Unified 0x20 Input Events (40 B Cleartext & 48 B AES-128-ECB)
+
+    @Test("0x1E message layout matches Network Assistant 4.0 on Mac OS 9.0.4")
+    func sendMessageMatchesRealAdmin() throws {
+        let payload = try ANAWireCodec.encodeSendMessage(
+            ANAMessageRequest(senderComputerName: "PowerMac G3 (OS 9)", body: "Hello from the real admin")
+        )
+        #expect(payload.count == 0x140)
+        #expect(payload[0] == 0)
+        // The strings as captured, each with its length byte.
+        #expect(payload[0x20..<0x33] == Data([0x12]) + Data("PowerMac G3 (OS 9)".utf8))
+        #expect(payload[0x40..<0x5A] == Data([0x19]) + Data("Hello from the real admin".utf8))
+
+        let twoLines = try ANAWireCodec.encodeSendMessage(ANAMessageRequest(body: "One\nTwo"))
+        #expect(twoLines[0x41..<0x48] == Data("One\rTwo".utf8))
+        _ = try ANAWireCodec.encodeSendMessage(ANAMessageRequest(body: String(repeating: "x", count: 255)))
+        #expect(throws: ANAWireError.self) {
+            try ANAWireCodec.encodeSendMessage(ANAMessageRequest(body: String(repeating: "x", count: 256)))
+        }
+    }
+
+    @Test("0x17 report from client 3.6.1 on Mac OS 8.1 decodes to what Network Assistant 4.0 showed")
+    func systemInformationMatchesRealReport() throws {
+        // Start of the captured report. The rest is not decoded.
+        let hex =
+            "c00000ff0810800002000000000000000089037000107d2100111fe7000501e0" +
+            "02800020b82100000000000000003c3080000000001400000000000000000000" +
+            "00000000001500000000000000000000000001010000000000c1000000000000" +
+            "0000000005b40000013700000020000000120000000000000000000000000000" +
+            "000000000000000000000000000072f201fc72e8000feef40000000000000000" +
+            "000000000000013080000130800002fefd00000d97350000"
+        var payload = Data()
+        var rest = Substring(hex)
+        while !rest.isEmpty {
+            payload.append(try #require(UInt8(rest.prefix(2), radix: 16)))
+            rest = rest.dropFirst(2)
+        }
+        #expect(throws: ANAWireError.self) { try ANAWireCodec.decodeSystemInformation(payload) }
+        payload.append(Data(count: ANAConstants.systemInfoReplySize - payload.count))
+
+        let info = try ANAWireCodec.decodeSystemInformation(payload)
+        #expect(info.systemVersion == 0x0810)
+        #expect(info.memoryBytes == 32 << 20)
+        #expect(info.processorName == "68040")
+        #expect(info.screenWidth == 640)
+        #expect(info.screenHeight == 480)
+        #expect(info.colorDepth == 32)
+        #expect(try ANAWireCodec.decodeSystemInformation(ANAWireCodec.encodeSystemInformation(info)) == info)
+    }
+
+    @Test("0x3A Hard Disk report round-trips and rejects a count larger than its data")
+    func hardDiskReport() throws {
+        let volumes = [
+            ANAVolumeInformation(name: "Macintosh HD", totalKilobytes: 73_719, freeKilobytes: 32_049),
+            ANAVolumeInformation(name: "Unix", totalKilobytes: 1_048_560, freeKilobytes: 1_048_560),
+        ]
+        var payload = ANAWireCodec.encodeHardDiskReport(volumes)
+        #expect(payload.count == 166) // As sent by clients 3.6.1 and 4.0.3 for these two volumes
+        #expect(try ANAWireCodec.decodeHardDiskReport(payload) == volumes)
+        payload[5] = 3
+        #expect(throws: ANAWireError.self) { try ANAWireCodec.decodeHardDiskReport(payload) }
+    }
 
     @Test func inputEventCleartextAndAES128ECBEncrypted() throws {
         let ev = ANAInputEvent.key(

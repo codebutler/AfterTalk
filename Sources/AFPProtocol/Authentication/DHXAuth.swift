@@ -83,16 +83,6 @@ public enum DHXConstants {
         return two
     }
 
-    /// Constant-time equality comparison for equal-length byte arrays.
-    static func constantTimeEqual(_ lhs: [UInt8], _ rhs: [UInt8]) -> Bool {
-        guard lhs.count == rhs.count else { return false }
-        var diff: UInt8 = 0
-        for i in 0..<lhs.count {
-            diff |= lhs[i] ^ rhs[i]
-        }
-        return diff == 0
-    }
-
     /// Encode a password string to bytes for DHX2/DHCAST128.
     /// Uses UTF-8 for AFP 3.x and MacRoman (with UTF-8 fallback) for AFP 2.x.
     public static func encodePasswordBytes(_ password: String, useUTF8: Bool) -> [UInt8] {
@@ -271,7 +261,7 @@ public enum DHX2Auth {
 
         let returnedClientNoncePlus1 = Array(decrypted[0..<16])
         let expectedClientNoncePlus1 = BigUInt.incrementBigEndian128(session.clientNonce)
-        guard DHXConstants.constantTimeEqual(returnedClientNoncePlus1, expectedClientNoncePlus1) else {
+        guard constantTimeEqual(returnedClientNoncePlus1, expectedClientNoncePlus1) else {
             throw AFPError.authenticationFailed("DHX2 server failed client nonce verification")
         }
 
@@ -513,7 +503,7 @@ public enum DHX2Auth {
 
         let expectedNoncePlus1 = BigUInt.incrementBigEndian128(session.serverNonce)
         let returnedNoncePlus1 = Array(decrypted[0..<DHXConstants.nonceLength])
-        guard DHXConstants.constantTimeEqual(returnedNoncePlus1, expectedNoncePlus1) else {
+        guard constantTimeEqual(returnedNoncePlus1, expectedNoncePlus1) else {
             throw AFPError.afpError(code: AFPResultCode.userNotAuth.rawValue)
         }
 
@@ -539,7 +529,7 @@ public enum DHX2Auth {
 
         let expectedNoncePlus1 = BigUInt.incrementBigEndian128(session.serverNonce)
         let returnedNoncePlus1 = Array(decrypted[0..<DHXConstants.nonceLength])
-        guard DHXConstants.constantTimeEqual(returnedNoncePlus1, expectedNoncePlus1) else {
+        guard constantTimeEqual(returnedNoncePlus1, expectedNoncePlus1) else {
             throw AFPError.afpError(code: AFPResultCode.userNotAuth.rawValue)
         }
 
@@ -714,7 +704,7 @@ public enum DHCAST128Auth {
 
         // Strictly verify trailing 16 bytes are all zero in constant time (uamc 0 @ 0x1104 / uamc -4096 @ 0x0f58)
         let trailingPad = Array(decrypted[DHXConstants.nonceLength..<32])
-        guard DHXConstants.constantTimeEqual(trailingPad, expectedZeroPad) else {
+        guard constantTimeEqual(trailingPad, expectedZeroPad) else {
             sessionKey.zeroFill()
             throw AFPError.afpError(code: AFPResultCode.userNotAuth.rawValue)
         }
@@ -893,7 +883,7 @@ public enum DHCAST128Auth {
 
         let expectedNoncePlus1 = BigUInt.incrementBigEndian128(session.serverNonce)
         let returnedNoncePlus1 = Array(decrypted[0..<DHXConstants.nonceLength])
-        guard DHXConstants.constantTimeEqual(returnedNoncePlus1, expectedNoncePlus1) else {
+        guard constantTimeEqual(returnedNoncePlus1, expectedNoncePlus1) else {
             throw AFPError.afpError(code: AFPResultCode.userNotAuth.rawValue)
         }
 
@@ -920,7 +910,7 @@ public enum DHCAST128Auth {
 
         let expectedNoncePlus1 = BigUInt.incrementBigEndian128(session.serverNonce)
         let returnedNoncePlus1 = Array(decrypted[0..<DHXConstants.nonceLength])
-        guard DHXConstants.constantTimeEqual(returnedNoncePlus1, expectedNoncePlus1) else {
+        guard constantTimeEqual(returnedNoncePlus1, expectedNoncePlus1) else {
             throw AFPError.afpError(code: AFPResultCode.userNotAuth.rawValue)
         }
 

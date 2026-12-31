@@ -1,8 +1,8 @@
 // MD5Hash.swift
-// AFPProtocol
+// Utilities
 //
-// Pure-Swift RFC 1321 MD5 digest for AFP DHX2 key derivation
-// (K = MD5(shared_secret_be)).
+// Pure-Swift RFC 1321 MD5 digest, for AFP DHX2 (K = MD5(shared_secret_be)), PPP CHAP
+// (RFC 1994 §4.1) and Apple Remote Desktop 1.2 key derivation.
 // Zero external dependencies; compatible with macOS, Linux, and WASI.
 
 #if os(WASI)

@@ -502,7 +502,7 @@ struct ANACopyAndQuitTests {
         let (slow, fine, failed) = await withCheckedContinuation { continuation in
             DispatchQueue.global().async {
                 continuation.resume(returning: (
-                    ANAHostScreenCapture.runCommandStdout("/bin/sleep", args: ["50"], timeout: .milliseconds(200)),
+                    ANAHostScreenCapture.runCommandStdout("/bin/sleep", args: ["50"], timeout: 0.2),
                     ANAHostScreenCapture.runCommandStdout("/bin/echo", args: ["hi"]),
                     ANAHostScreenCapture.runCommandStdout("/bin/sh", args: ["-c", "echo hi; exit 3"])
                 ))

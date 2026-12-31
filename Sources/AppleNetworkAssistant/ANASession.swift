@@ -53,6 +53,9 @@ public actor ANASession {
     /// Pending direct-opcode continuations (e.g., `0x01` status reply, `0x2E` ping reply).
     private var pendingDirect: [UInt16: [CheckedContinuation<Data, any Error>]] = [:]
 
+    /// Latest `0x17` and `0x3A` report datagrams, keyed by opcode.
+    private var receivedReports: [UInt16: Data] = [:]
+
     /// Active screen-sharing state (`0x23` / `0x03` / `0x05`).
     internal var activeScreenSessionID: UInt16 = 0
     internal var activeScreenControlMode: ANAScreenControlMode = .observe
@@ -65,7 +68,11 @@ public actor ANASession {
     /// bit `pktIdx` = `1 << pktIdx` for `pktIdx` in `0...min(31, lastPacketIndex)`).
     internal var classicBatchFrameSeq: UInt32 = 0
     internal var classicBatchReceivedMask: UInt32 = 0
+    /// Whether the batch holds the `endOfFrame` packet that reaches the bottom of the screen.
+    internal var classicBatchEndsPicture = false
     internal var screenTilesApplied: Int = 0
+    /// Whether the workstation has sent its whole screen since the last `0x23 sub=1` start.
+    internal var screenPictureComplete = false
 
     /// Active audio announce/talk state (`0x32` / `0x33`; `ANAAudioSession.swift`).
     internal var activeAudioMode: ANAAudioMode?
@@ -73,10 +80,14 @@ public actor ANASession {
 
     /// Strictly increasing per-session `0x20` input event sequence counter (starts at 2 per `Remote Desktop`).
     internal var inputSequence: UInt32 = 2
+    /// When the last `0x20` input event was sent.
+    internal var lastInputSent: ContinuousClock.Instant?
     /// Active real-time Text Chat session (`0x0035` / `0x0036`), if open.
     internal var activeChatSession: ANAChatSession?
     /// Deduplication transaction ID for `0x42` Open Application / Item.
-    private var openItemTxID: UInt32 = 1
+    /// Starts at random: clients 3.6.1 and 4.0.3 also compare it with the last session's, and answer
+    /// a repeated ID with the earlier result instead of opening anything.
+    private var openItemTxID = UInt32.random(in: 1...0x7FFF_FFFF)
     /// Active Copy Items (`0x28`/`0x0F`/`0x2A`/`0x02`/`0x2B`) session counter and ACK queue.
     internal var nextFileTransferSessionID: UInt16 = 0x1001
     /// Whether a Copy Items transfer runs on this session, and the ones waiting for it to end.
@@ -174,34 +185,50 @@ public actor ANASession {
         return ANAPrivileges(rawValue: ANAWireCodec.readBE32(body, at: 0))
     }
 
-    /// Fetch hardware & software inventory by issuing `0x16` System Information (and falling back
-    /// to live `0x01` workstation status + `0x23 sub=9` display query when the agent sends only
-    /// an immediate 2-byte `0x0000` ACK on `0x16`).
+    /// Ask the workstation about itself: `0x01` status, `0x16` → `0x17` System Information and
+    /// `0x39` → `0x3A` Hard Disk report. Agents that do not send the reports still give a status.
     public func fetchInventory() async throws -> ANAInventoryReport {
-        let body = try await sendRPC(
-            handlerID: ANAOpcodes.systemInfoReport,
-            payload: ANAWireCodec.encodeSystemInfoRequest()
-        )
-        if let status = statusFromBody(body), status != .ok {
-            throw ANAClientError.remoteError(status, "System Info report rejected")
-        }
-        if let detailed = ANAWireCodec.decodeInventoryReportBody(body) {
-            return detailed
-        }
-        // Real OS X / Classic agents ACK `0x16` with 2-byte `0x0000` and stream async report
-        // blocks; synthesize an authoritative inventory snapshot from `0x14`->`0x01` + `0x23 sub=9`.
         let status = try await pollStatus()
-        let screenInfo = try? await queryScreenInfo()
-        return ANAInventoryReport(status: status, screenInfo: screenInfo, endpoint: endpoint)
+        let system = try await collectReport(
+            request: ANAOpcodes.systemInfoReport, payload: ANAWireCodec.encodeSystemInfoRequest(),
+            reply: ANAOpcodes.systemInfoReportReply
+        ).flatMap { try? ANAWireCodec.decodeSystemInformation($0) }
+        // Apple's admin app offers the disk report only for Mac OS 9 and later, so it is optional.
+        let volumes = (try? await collectReport(
+            request: ANAOpcodes.hardDiskReport, payload: Data(repeating: 0xFF, count: 4),
+            reply: ANAOpcodes.hardDiskReportReply
+        )).flatMap { try? ANAWireCodec.decodeHardDiskReport($0) } ?? []
+        let screenInfo = system == nil ? try? await queryScreenInfo() : nil
+        return ANAInventoryReport(
+            status: status, system: system, volumes: volumes, screenInfo: screenInfo, endpoint: endpoint
+        )
     }
 
-    /// Send an administrator text message dialog to the workstation (`0x1E`; `naprivs & 0x80000001`).
+    /// Request a report that the workstation sends as a datagram of its own after its `0x0000` reply.
+    ///
+    /// - Returns: The report, or `nil` if the workstation accepts the request but sends none.
+    private func collectReport(request: UInt16, payload: Data, reply: UInt16) async throws -> Data? {
+        receivedReports[reply] = nil
+        _ = try await sendStatusRPC(handlerID: request, payload: payload)
+        let deadline = ContinuousClock.now + min(requestTimeout, .seconds(4))
+        while receivedReports[reply] == nil, ContinuousClock.now < deadline {
+            guard !isClosed else { throw ANAClientError.sessionClosed }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return receivedReports.removeValue(forKey: reply)
+    }
+
+    /// Show an administrator text message on the workstation (`0x1E`; `naprivs & 0x80000001`).
+    ///
+    /// - Parameters:
+    ///   - body: Message text, up to 255 MacRoman characters.
+    ///   - computerName: This computer's name, shown on the message's "From:" line.
     @discardableResult
     public func sendMessage(
         _ body: String,
-        title: String = "Message from Administrator"
+        from computerName: String = "AfterTalk"
     ) async throws -> ANAStatusCode {
-        let payload = ANAWireCodec.encodeSendMessage(ANAMessageRequest(title: title, body: body))
+        let payload = try ANAWireCodec.encodeSendMessage(ANAMessageRequest(senderComputerName: computerName, body: body))
         return try await sendStatusRPC(handlerID: ANAOpcodes.sendMessage, payload: payload)
     }
 
@@ -255,7 +282,8 @@ public actor ANASession {
         try await sendStatusRPC(handlerID: ANAOpcodes.logoutUser, payload: Data([0x00]))
     }
 
-    /// Open / launch an application or document on the workstation (`0x42`, 602 B; `naprivs & 0x80000020`).
+    /// Open the application called `name` on the workstation (`0x42`, 602 B; `naprivs & 0x80000020`).
+    /// The reply is ``ANAStatusCode/badPath`` when the workstation has none with that name.
     @discardableResult
     public func openApplication(_ name: String, path: String? = nil, useExactPath: Bool = false) async throws -> ANAStatusCode {
         let txID = openItemTxID
@@ -264,7 +292,6 @@ public actor ANASession {
             applicationName: name,
             path: path ?? name,
             useExactPath: useExactPath,
-            launchApplicationMode: true,
             transactionID: txID
         )
         let payload = ANAWireCodec.encodeOpenItem(req, maxSize: transport.maxPayloadSize)
@@ -496,6 +523,16 @@ public actor ANASession {
                 pendingDirect[datagram.handlerID] = list
             }
             cont.resume(returning: datagram.payload)
+            return
+        }
+
+        // Reports. The workstation repeats one until it gets `0x0000 [echoed opcode][0x00]`, the
+        // 3-byte reply that Network Assistant 4.0 sends.
+        if datagram.handlerID == ANAOpcodes.systemInfoReportReply || datagram.handlerID == ANAOpcodes.hardDiskReportReply {
+            receivedReports[datagram.handlerID] = datagram.payload
+            let reply = ANAWireCodec.makeRPCReplyDatagram(echoedOpcode: datagram.handlerID, body: Data([0]))
+            let xport = self.transport
+            Task { try? await xport.send(reply) }
             return
         }
 

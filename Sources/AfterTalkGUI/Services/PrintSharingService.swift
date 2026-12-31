@@ -323,7 +323,7 @@ final class PrintSharingService {
         let types = ClassicPrinterType.allCases
         let idx = max(0, min(types.count - 1, Int(airPrintDraftTypeIndex)))
         let pType = types[idx]
-        let isAddr = (try? AppleTalkAddressParser.parse(target)) != nil
+        let isAddr = (try? AddressParser.parseAddress(target)) != nil
         let entry = AirPrintBridgedPrinterConfig(
             displayName: name.isEmpty ? target : name,
             appleTalkTarget: target,

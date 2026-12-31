@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import PPCToolbox
+import Utilities
 
 @Suite("PPC Wire Framing, COBS-ZPE & Crypto")
 struct PPCWireTests {
@@ -257,7 +258,7 @@ struct PPCWireTests {
 
     @Test func cryptoMatchesRFCVectorsAndAuthenticMacOS9TruncatedInnerHMAC() throws {
         // RFC 3174 SHA-1("abc") = a9993e364706816aba3e25717850c26c9cd0d89d
-        let sha = PPCCrypto.sha1(Data("abc".utf8))
+        let sha = SHA1Hash.hash(Data("abc".utf8))
         #expect(hexString(sha) == "a9993e364706816aba3e25717850c26c9cd0d89d")
 
         // RFC 2202 Test Case 2: standard HMAC-SHA1("Jefe", "what do ya want for nothing?")
@@ -271,9 +272,9 @@ struct PPCWireTests {
         var k64 = Array(key)
         k64.append(contentsOf: repeatElement(UInt8(0), count: 64 - k64.count))
         var ipad = Data(k64.map { $0 ^ 0x36 }); ipad.append(msg)
-        let inner16 = PPCCrypto.sha1(ipad).prefix(16)
+        let inner16 = SHA1Hash.hash(ipad).prefix(16)
         var opad = Data(k64.map { $0 ^ 0x5C }); opad.append(inner16)
-        let expectedMacOS9HMAC = PPCCrypto.sha1(opad)
+        let expectedMacOS9HMAC = SHA1Hash.hash(opad)
 
         let actualMacOS9HMAC = PPCCrypto.macOS9HMACSHA1(key: key, message: msg)
         #expect(actualMacOS9HMAC.count == 20)

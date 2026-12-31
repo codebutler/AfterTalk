@@ -2706,7 +2706,7 @@ extension TimbuktuFrame {
             zlib.append(raw[pos..<(pos + chunkLen)])
             pos += chunkLen
         }
-        let adler = Self.adler32(raw)
+        let adler = adler32(raw)
         var adlerBytes = [UInt8](repeating: 0, count: 4)
         TimbuktuWire.writeU32BE(adler, into: &adlerBytes, at: 0)
         zlib.append(contentsOf: adlerBytes)
@@ -2723,31 +2723,8 @@ extension TimbuktuFrame {
         out.append(contentsOf: lenBytes)
         out.append(contentsOf: typeBytes)
         out.append(payload)
-        var crcData = Data(typeBytes)
-        crcData.append(payload)
         var crcBytes = [UInt8](repeating: 0, count: 4)
-        TimbuktuWire.writeU32BE(Self.crc32(crcData), into: &crcBytes, at: 0)
+        TimbuktuWire.writeU32BE(CRC32.pngChunk(type: typeBytes, data: payload), into: &crcBytes, at: 0)
         out.append(contentsOf: crcBytes)
-    }
-
-    private static func crc32(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        for b in data {
-            crc ^= UInt32(b)
-            for _ in 0..<8 {
-                crc = (crc & 1) != 0 ? ((crc >> 1) ^ 0xEDB8_8320) : (crc >> 1)
-            }
-        }
-        return ~crc
-    }
-
-    private static func adler32(_ data: Data) -> UInt32 {
-        var s1: UInt32 = 1
-        var s2: UInt32 = 0
-        for b in data {
-            s1 = (s1 + UInt32(b)) % 65521
-            s2 = (s2 + s1) % 65521
-        }
-        return (s2 << 16) | s1
     }
 }
