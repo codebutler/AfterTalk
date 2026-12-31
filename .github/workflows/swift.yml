@@ -70,21 +70,19 @@ jobs:
                   - '.github/scripts/**'
                   - '.github/problem-matchers/**'
               - '!**/*.md'
+            # The Xcode build mostly compiles what `Build & Test (macOS)` compiles too, and Macs
+            # are what pull requests wait for (GitHub runs 5 at once). So a pull request runs it
+            # only for what is built by Xcode alone or listed in both projects; main always does.
             macos_xcode:
               - added|copied|deleted|modified|renamed|unmerged:
                   - 'project.yml'
                   - 'Package.swift'
                   - 'Package.resolved'
-                  - 'Sources/**'
-                  - 'Packages/SwiftImGui/**'
-                  - 'Packages/CLibDataChannel/**'
+                  - 'Sources/AfterTalkFS/**'
+                  - 'Sources/AfterTalkHelper/**'
                   - '.github/workflows/swift.yml'
                   - '.github/problem-matchers/**'
               - '!**/*.md'
-              - '!Sources/AfterTalkCLI/**'
-              - '!Sources/AfterTalkEmbed/**'
-              - '!Sources/AfterTalkEmbedKit/**'
-              - '!Sources/CCrashSignalHandler/**'
             wayland_gui:
               - added|copied|deleted|modified|renamed|unmerged:
                   - 'Package.swift'
