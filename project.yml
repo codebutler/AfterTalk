@@ -952,6 +952,7 @@ targets:
           - "-enable-upcoming-feature"
           - "NonisolatedNonsendingByDefault"
     dependencies:
+      - target: Utilities
       - package: swift-log
         product: Logging
       - package: SwiftSoup

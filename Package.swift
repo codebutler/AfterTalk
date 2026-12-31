@@ -243,6 +243,7 @@ var packageTargets: [Target] = [
     .target(
         name: "RetroProxy",
         dependencies: [
+            "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "SwiftSoup", package: "SwiftSoup", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
