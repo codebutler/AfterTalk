@@ -184,6 +184,12 @@ extension PrintCommand {
                         await shutdown.wait()
                     }
 
+                    let unprinted = await activeBridge.unprintedJobCount()
+                    if unprinted > 0 {
+                        print("Printing \(unprinted) accepted job\(unprinted == 1 ? "" : "s") before stopping. Press Ctrl+C again to discard \(unprinted == 1 ? "it" : "them").")
+                        fflush(nil)
+                    }
+                    await activeBridge.finishAcceptedJobs()
                     await activeBridge.stop()
                     await io.close()
                 } catch {

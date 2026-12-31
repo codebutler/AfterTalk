@@ -359,7 +359,9 @@ struct MacCommand: AsyncParsableCommand {
                 for entry in archive.entries {
                     let safeComponents = entry.pathComponents.map(MacCommandHelpers.sanitizePathComponent)
                     guard !safeComponents.isEmpty else { continue }
-                    let targetURL = try MacCommandHelpers.extractionURL(safeComponents, in: destDir)
+                    let targetURL = try MacCommandHelpers.extractionURL(
+                        safeComponents, in: destDir, isDirectory: entry.isDirectory
+                    )
 
                     if entry.isDirectory {
                         try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
@@ -385,7 +387,9 @@ struct MacCommand: AsyncParsableCommand {
                 for entry in archive.entries {
                     let safeComponents = entry.pathComponents.map(MacCommandHelpers.sanitizePathComponent)
                     guard !safeComponents.isEmpty else { continue }
-                    let targetURL = try MacCommandHelpers.extractionURL(safeComponents, in: destDir)
+                    let targetURL = try MacCommandHelpers.extractionURL(
+                        safeComponents, in: destDir, isDirectory: entry.isDirectory
+                    )
                     if entry.isDirectory {
                         try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
                     } else {
@@ -1048,21 +1052,26 @@ enum MacCommandHelpers {
     ///
     /// `directory` itself may be a link, because the user chose it. A link below it is refused: the
     /// archive picks the names there, so writing through one could change a file the user did not expect.
-    static func extractionURL(_ components: [String], in directory: URL) throws -> URL {
+    static func extractionURL(_ components: [String], in directory: URL, isDirectory: Bool = false) throws -> URL {
         var url = directory
         for component in components {
             url.appendPathComponent(component)
-            // On Linux the resource fork and Finder info go to an AppleDouble file, `._name` (RFC 1740).
-            let companion = url.deletingLastPathComponent().appendingPathComponent("._" + component)
-            for path in [url.path, companion.path]
-            where (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil {
-                throw ValidationError("Refusing to write through the link '\(path.sanitizedForDisplay())'.")
-            }
+            try refuseLink(at: url)
         }
+        #if !canImport(Darwin)
+        // Here the resource fork and Finder info go to an AppleDouble file next to the file (RFC 1740).
+        if !isDirectory { try refuseLink(at: MetadataWriter.appleDoubleURL(for: url)) }
+        #endif
         guard isInsideDirectory(url, directory: directory) else {
             throw ValidationError("Refusing to extract unsafe archive path '\(components.joined(separator: "/").sanitizedForDisplay())'.")
         }
         return url
+    }
+
+    private static func refuseLink(at url: URL) throws {
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
+            throw ValidationError("Refusing to write through the link '\(url.path.sanitizedForDisplay())'.")
+        }
     }
 
     /// True when `fileURL` is `directory` or something below it. Both must start from the same base path.

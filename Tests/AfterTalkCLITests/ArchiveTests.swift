@@ -73,9 +73,16 @@ struct ArchiveTests {
         #expect(result.resourceFork == game.resourceFork)
     }
 
-    @Test("Unpacking never writes through a link that is already in the output folder", arguments: [
-        ("maczip", "Maze Game"), ("maczip", "._Maze Game"), ("binhex", "Maze Game"), ("binhex", "._Maze Game"),
-    ])
+    /// Only Linux writes a `._` file next to an unpacked file; macOS keeps the resource fork in the file itself.
+    static let links: [(String, String)] = {
+        #if canImport(Darwin)
+        [("maczip", "Maze Game"), ("binhex", "Maze Game")]
+        #else
+        [("maczip", "Maze Game"), ("maczip", "._Maze Game"), ("binhex", "Maze Game"), ("binhex", "._Maze Game")]
+        #endif
+    }()
+
+    @Test("Unpacking never writes through a link that is already in the output folder", arguments: links)
     func linkInOutputFolder(format: String, link: String) async throws {
         defer { computer.remove() }
         let home = computer.home
@@ -115,7 +122,12 @@ struct ArchiveTests {
         #expect(result.exitCode != 0, "\(result)")
         #expect(try FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("Elsewhere").path).isEmpty)
 
-        // The same archive unpacks normally into a folder without links.
+        // A link that unpacking never touches is no reason to refuse: folders have no `._` file.
+        let normalFolder = home.appendingPathComponent("Normal")
+        try FileManager.default.createDirectory(at: normalFolder, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: normalFolder.appendingPathComponent("._Games"), withDestinationURL: home.appendingPathComponent("Elsewhere")
+        )
         let normal = try await computer.aft(["mac", "decode", "games.zip", "--output-dir", "Normal"])
         #expect(normal.exitCode == 0, "\(normal)")
         #expect(try Data(contentsOf: home.appendingPathComponent("Normal/Games/Maze Game")) == game.dataFork)

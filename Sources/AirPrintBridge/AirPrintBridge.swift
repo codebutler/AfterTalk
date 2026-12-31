@@ -232,6 +232,19 @@ public actor AirPrintBridge {
         return port
     }
 
+    /// Number of accepted jobs that are being printed or wait for their printer.
+    public func unprintedJobCount() async -> Int {
+        await ippServer?.unprintedJobCount ?? 0
+    }
+
+    /// Takes the printers off Bonjour, refuses new documents, and prints the accepted ones.
+    /// Call it before ``stop()``, which discards them.
+    public func finishAcceptedJobs() async {
+        bonjourAdvertiser?.stop()
+        bonjourAdvertiser = nil
+        await ippServer?.finishAcceptedJobs()
+    }
+
     /// Gracefully stop Bonjour advertisement, the IPP 2.0 listener, and owned AppleTalk I/O.
     public func stop() async {
         lifecycleGeneration &+= 1

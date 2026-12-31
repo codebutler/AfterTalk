@@ -110,6 +110,27 @@ struct AppleTalkTests {
         }
     }
 
+    @Test("A document that a virtual printer accepted just before it was stopped is still saved")
+    func printerStoppedAfterJob() async throws {
+        defer { finish() }
+        let printouts = try computer.folder("Printouts")
+        try Data("%!PS-Adobe-3.0\n%%Title: Invitation\nshowpage\n%%EOF\n".utf8)
+            .write(to: computer.home.appendingPathComponent("invitation.ps"))
+        try await computer.whileRunning(
+            [
+                "print", "serve", "--interface", network, "--name", "Attic Printer",
+                "--output-dir", printouts.path, "--output-format", "raw",
+            ],
+            isReady: { try await discover(["--type", "LaserWriter"]).contains("Attic Printer") }
+        ) {
+            let send = try await computer.aft(
+                ["print", "send", "invitation.ps", "--interface", network, "--printer", "Attic Printer"]
+            )
+            #expect(send.exitCode == 0, "\(send)")
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: printouts.path).count == 1)
+    }
+
     @Test("A time server gives the right time to old and new computers")
     func time() async throws {
         defer { finish() }
