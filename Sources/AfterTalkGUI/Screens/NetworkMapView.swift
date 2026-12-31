@@ -2016,6 +2016,71 @@ struct NetworkMapView: Screen {
         return IM_COL32(r, g, b, 0xFF)
     }
 
+    /// The colors of one node card: surface fill, 1px border, 1px inner Platinum bevel and title.
+    private struct NodeCardColors {
+        let fill: ImU32
+        let border: ImU32
+        let topLeftBevel: ImU32
+        let bottomRightBevel: ImU32
+        let title: ImU32
+    }
+
+    /// Splits a packed `ImU32` into its red, green and blue parts (`0...1`).
+    private func rgb(_ color: ImU32) -> (Float, Float, Float) {
+        (
+            Float(color & 0xFF) / 255.0,
+            Float((color >> 8) & 0xFF) / 255.0,
+            Float((color >> 16) & 0xFF) / 255.0
+        )
+    }
+
+    /// The one place that decides how a node card is colored.
+    ///
+    /// A selected card looks the same for every kind of node: the highlight and text colors of a
+    /// selected row in the app's lists. Only unselected cards differ by kind.
+    private func nodeCardColors(
+        for node: NetworkMapNode,
+        isSelected: Bool,
+        isDark: Bool,
+        isActiveWindow: Bool
+    ) -> NodeCardColors {
+        if isSelected {
+            let fill = UI.platinumRowHighlightU32(active: isActiveWindow)
+            let base = rgb(fill)
+            let black: (Float, Float, Float) = (0, 0, 0)
+            let white: (Float, Float, Float) = (1, 1, 1)
+            return NodeCardColors(
+                fill: fill,
+                border: blendU32(base: base, tint: isDark ? white : black, factor: 0.55),
+                topLeftBevel: blendU32(base: base, tint: white, factor: 0.30),
+                bottomRightBevel: blendU32(base: base, tint: black, factor: 0.28),
+                title: UI.colorU32(UI.platinumRowTextColor(selected: true, active: isActiveWindow))
+            )
+        }
+
+        let fill: ImU32
+        let border: ImU32
+        if node.kind == .hub {
+            fill = isDark ? IM_COL32(0x2B, 0x32, 0x4D, 0xFF) : IM_COL32(0xE6, 0xE8, 0xF2, 0xFF)
+            border = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x22, 0x22, 0x22, 0xFF)
+        } else if node.kind.isGateway {
+            // Subtle fabric-matched Platinum surface tint (11% Light / 15% Dark) with a neutral border
+            let base = rgb(isDark ? IM_COL32(0x25, 0x27, 0x30, 0xFF) : IM_COL32(0xEC, 0xEC, 0xEF, 0xFF))
+            fill = blendU32(base: base, tint: rgb(fabricColor(node.fabric, dark: isDark)), factor: isDark ? 0.15 : 0.11)
+            border = isDark ? IM_COL32(0x4E, 0x52, 0x66, 0xFF) : IM_COL32(0x55, 0x55, 0x55, 0xFF)
+        } else {
+            fill = isDark ? IM_COL32(0x2A, 0x2D, 0x38, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+            border = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x22, 0x22, 0x22, 0xFF)
+        }
+        return NodeCardColors(
+            fill: fill,
+            border: border,
+            topLeftBevel: isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3),
+            bottomRightBevel: isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F),
+            title: isDark ? IM_COL32(0xEC, 0xEE, 0xF4, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF)
+        )
+    }
+
     private func drawNodeCardWorld(
         dl: UnsafeMutablePointer<ImDrawList>,
         layoutNode: NetworkMapNodeLayout,
@@ -2045,112 +2110,12 @@ struct NetworkMapView: Screen {
         CImGui_DrawListAddRectFilled(dl, x0 + dropX + 1, y0 + dropY, x1 + dropX - 1, y1 + dropY, dropCol)
         CImGui_DrawListAddRectFilled(dl, x0 + dropX, y0 + dropY + 1, x1 + dropX, y1 + dropY - 1, dropCol)
 
-        // Surface fill, uniform 1px pixel-notched border, crisp 1px inner Platinum bevel, and title text color
-        // (Zero hover flash! Selected state derives dynamically from PlatinumTheme's active accent!)
-        let fillCol: ImU32
-        let borderCol: ImU32
-        let topLeftBevel: ImU32
-        let botRightBevel: ImU32
-        let titleCol: ImU32
-
-        if isSelected {
-            if isGateway {
-                // Preserve the gateway's fabric-tinted Platinum surface (slightly brightened when selected)
-                // so LocalTalk stays warm amber, EtherTalk stays cool blue, and P2P stays soft violet!
-                let fcU32 = fabricColor(node.fabric, dark: isDark)
-                let fcRGB: (Float, Float, Float) = (
-                    Float(fcU32 & 0xFF) / 255.0,
-                    Float((fcU32 >> 8) & 0xFF) / 255.0,
-                    Float((fcU32 >> 16) & 0xFF) / 255.0
-                )
-                let gwBase: (Float, Float, Float) = isDark
-                    ? (0x2B as Float / 255.0, 0x2E as Float / 255.0, 0x38 as Float / 255.0)
-                    : (0xF4 as Float / 255.0, 0xF4 as Float / 255.0, 0xF7 as Float / 255.0)
-                fillCol = blendU32(base: gwBase, tint: fcRGB, factor: isDark ? 0.22 : 0.16)
-                if isActiveWindow {
-                    let acc = UI.platinumHighlightColor
-                    let accentRGB = (acc.x, acc.y, acc.z)
-                    if isDark {
-                        let brightAccent: (Float, Float, Float) = (
-                            min(1.0, acc.x * 1.15 + 0.22),
-                            min(1.0, acc.y * 1.15 + 0.22),
-                            min(1.0, acc.z * 1.15 + 0.22)
-                        )
-                        borderCol = blendU32(base: brightAccent, tint: brightAccent, factor: 1.0)
-                        topLeftBevel = blendU32(base: gwBase, tint: brightAccent, factor: 0.32)
-                        botRightBevel = IM_COL32(0x00, 0x00, 0x00, 0x66)
-                        titleCol = IM_COL32(0xF6, 0xF8, 0xFF, 0xFF)
-                    } else {
-                        borderCol = blendU32(base: (0.0, 0.0, 0.0), tint: accentRGB, factor: 0.85)
-                        topLeftBevel = IM_COL32(0xFF, 0xFF, 0xFF, 0xCC)
-                        botRightBevel = blendU32(base: gwBase, tint: fcRGB, factor: 0.36)
-                        titleCol = IM_COL32(0x0E, 0x16, 0x33, 0xFF)
-                    }
-                } else {
-                    borderCol = isDark ? IM_COL32(0x6E, 0x72, 0x86, 0xFF) : IM_COL32(0x66, 0x66, 0x6E, 0xFF)
-                    topLeftBevel = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3)
-                    botRightBevel = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F)
-                    titleCol = isDark ? IM_COL32(0xDC, 0xDF, 0xEA, 0xFF) : IM_COL32(0x22, 0x22, 0x28, 0xFF)
-                }
-            } else if isActiveWindow {
-                let acc = UI.platinumHighlightColor
-                let accentRGB = (acc.x, acc.y, acc.z)
-                if isDark {
-                    let darkSurface: (Float, Float, Float) = (0.165, 0.176, 0.220) // #2A2D38
-                    let brightAccent: (Float, Float, Float) = (
-                        min(1.0, acc.x * 1.15 + 0.22),
-                        min(1.0, acc.y * 1.15 + 0.22),
-                        min(1.0, acc.z * 1.15 + 0.22)
-                    )
-                    fillCol = blendU32(base: darkSurface, tint: accentRGB, factor: 0.28)
-                    borderCol = blendU32(base: brightAccent, tint: brightAccent, factor: 1.0)
-                    topLeftBevel = blendU32(base: darkSurface, tint: brightAccent, factor: 0.36)
-                    botRightBevel = blendU32(base: (0.09, 0.10, 0.14), tint: accentRGB, factor: 0.22)
-                    titleCol = IM_COL32(0xF2, 0xF5, 0xFF, 0xFF)
-                } else {
-                    let white: (Float, Float, Float) = (1.0, 1.0, 1.0)
-                    fillCol = blendU32(base: white, tint: accentRGB, factor: 0.22)
-                    borderCol = blendU32(base: (0.0, 0.0, 0.0), tint: accentRGB, factor: 0.85)
-                    topLeftBevel = blendU32(base: white, tint: accentRGB, factor: 0.08)
-                    botRightBevel = blendU32(base: white, tint: accentRGB, factor: 0.38)
-                    titleCol = IM_COL32(0x0E, 0x16, 0x33, 0xFF)
-                }
-            } else {
-                fillCol = isDark ? IM_COL32(0x34, 0x36, 0x42, 0xFF) : IM_COL32(0xDC, 0xDC, 0xE2, 0xFF)
-                borderCol = isDark ? IM_COL32(0x6E, 0x72, 0x86, 0xFF) : IM_COL32(0x66, 0x66, 0x6E, 0xFF)
-                topLeftBevel = isDark ? IM_COL32(0x48, 0x4B, 0x5A, 0xFF) : IM_COL32(0xF2, 0xF2, 0xF6, 0xFF)
-                botRightBevel = isDark ? IM_COL32(0x22, 0x24, 0x2C, 0xFF) : IM_COL32(0xB4, 0xB4, 0xBE, 0xFF)
-                titleCol = isDark ? IM_COL32(0xDC, 0xDF, 0xEA, 0xFF) : IM_COL32(0x22, 0x22, 0x28, 0xFF)
-            }
-        } else {
-            if isHub {
-                fillCol = isDark ? IM_COL32(0x2B, 0x32, 0x4D, 0xFF) : IM_COL32(0xE6, 0xE8, 0xF2, 0xFF)
-                borderCol = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x22, 0x22, 0x22, 0xFF)
-                topLeftBevel = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3)
-                botRightBevel = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F)
-            } else if isGateway {
-                // Subtle fabric-matched Platinum surface tint (11% Light / 15% Dark) with identical neutral border
-                let fcU32 = fabricColor(node.fabric, dark: isDark)
-                let fcRGB: (Float, Float, Float) = (
-                    Float(fcU32 & 0xFF) / 255.0,
-                    Float((fcU32 >> 8) & 0xFF) / 255.0,
-                    Float((fcU32 >> 16) & 0xFF) / 255.0
-                )
-                let gwBase: (Float, Float, Float) = isDark
-                    ? (0x25 as Float / 255.0, 0x27 as Float / 255.0, 0x30 as Float / 255.0)
-                    : (0xEC as Float / 255.0, 0xEC as Float / 255.0, 0xEF as Float / 255.0)
-                fillCol = blendU32(base: gwBase, tint: fcRGB, factor: isDark ? 0.15 : 0.11)
-                borderCol = isDark ? IM_COL32(0x4E, 0x52, 0x66, 0xFF) : IM_COL32(0x55, 0x55, 0x55, 0xFF)
-                topLeftBevel = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3)
-                botRightBevel = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F)
-            } else {
-                fillCol = isDark ? IM_COL32(0x2A, 0x2D, 0x38, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-                borderCol = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x22, 0x22, 0x22, 0xFF)
-                topLeftBevel = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3)
-                botRightBevel = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F)
-            }
-            titleCol = isDark ? IM_COL32(0xEC, 0xEE, 0xF4, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF)
-        }
+        let colors = nodeCardColors(for: node, isSelected: isSelected, isDark: isDark, isActiveWindow: isActiveWindow)
+        let fillCol = colors.fill
+        let borderCol = colors.border
+        let topLeftBevel = colors.topLeftBevel
+        let botRightBevel = colors.bottomRightBevel
+        let titleCol = colors.title
 
         // Fill card interior (strictly inside the 1px stepped pixel-notched border -> 4 single outer corner pixels omitted!)
         CImGui_DrawListAddRectFilled(dl, x0 + 1, y0 + 1, x1 - 1, y1 - 1, fillCol)
@@ -2247,7 +2212,8 @@ struct NetworkMapView: Screen {
                 let svcTex = Self.serviceIconTexture(for: cap, node: node)
                 if svcTex != ImTextureID_Invalid {
                     if focusedServiceCapability == cap {
-                        let ringCol = UI.colorU32(UI.platinumFocusRingColor)
+                        // The card is selected here, so the ring takes the title color to show on its fill
+                        let ringCol = titleCol
                         CImGui_DrawListAddRectFilled(dl, sx - 2, svcIconY - 2, sx + svcDim + 2, svcIconY - 1, ringCol)
                         CImGui_DrawListAddRectFilled(dl, sx - 2, svcIconY + svcDim + 1, sx + svcDim + 2, svcIconY + svcDim + 2, ringCol)
                         CImGui_DrawListAddRectFilled(dl, sx - 2, svcIconY - 1, sx - 1, svcIconY + svcDim + 1, ringCol)
