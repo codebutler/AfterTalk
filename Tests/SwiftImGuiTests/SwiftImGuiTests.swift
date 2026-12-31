@@ -1779,17 +1779,19 @@ struct KeyboardNavigationTests {
         }
     }
 
-    @Test("Letting go of held keys leaves none down")
-    func releaseHeldKeys() {
+    // As on a Mac, where ImGui swaps Command and Control, and as elsewhere.
+    @Test("Letting go of held keys leaves none down", arguments: [true, false])
+    func releaseHeldKeys(macBehaviors: Bool) {
         withHeadlessImGuiContext {
             let io = ImGui.GetIO()
+            io.pointee.ConfigMacOSXBehaviors = macBehaviors
             io.pointee.AddKeyEvent(ImGuiMod_Super, true)
-            io.pointee.AddKeyEvent(ImGuiKey_LeftSuper, true)
-            runHeadlessFrame {}
-            #expect(io.pointee.KeySuper)
+            io.pointee.AddKeyEvent(ImGuiKey_I, true)
+            for _ in 0..<2 { runHeadlessFrame {} }
+            #expect(io.pointee.KeyMods != 0 && ImGui.IsKeyDown(ImGuiKey_I))
             CImGui_ReleaseHeldKeys()
-            runHeadlessFrame {}
-            #expect(!io.pointee.KeySuper && !ImGui.IsKeyDown(ImGuiKey_LeftSuper))
+            for _ in 0..<2 { runHeadlessFrame {} }
+            #expect(io.pointee.KeyMods == 0 && !ImGui.IsKeyDown(ImGuiKey_I))
         }
     }
 
