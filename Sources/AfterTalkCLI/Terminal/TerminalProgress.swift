@@ -10,7 +10,7 @@ import Utilities
 // FileHandle.standardOutput is concurrency-safe
 @inline(__always)
 private func flushStdout() {
-    try? FileHandle.standardOutput.synchronize()
+    fflush(nil)
 }
 
 /// Terminal output helper for clean progress display
