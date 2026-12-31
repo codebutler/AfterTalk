@@ -252,12 +252,13 @@ extension P2PManager {
 
     // MARK: - Visibility
 
-    /// Moves to the relays in the settings if they are not those in `old`. Announces the settings
-    /// if the relays or the visibility changed, or if `announce` is set.
-    func configChanged(from old: P2PNodeConfig, announce: Bool) async {
+    /// Moves to the relays in the settings if those in `new` are not those in `old`. Announces the
+    /// settings if the relays or the visibility changed, or if `announce` is set. `config` can already
+    /// be newer than `new`, and is what is applied.
+    func configChanged(from old: P2PNodeConfig, to new: P2PNodeConfig, announce: Bool) async {
         // First, because connecting to new relays can take seconds.
         if isRunning { await dropInboundGuestsUnlessPublic() }
-        let relaysChanged = old.relays != config.relays
+        let relaysChanged = old.relays != new.relays
         if relaysChanged {
             // Peers that were seen only on relays this node has left cannot be reached any more.
             let relays = Set(TrysteroTopics.effectiveRelays(config.relays))
@@ -265,10 +266,11 @@ extension P2PManager {
                 directoryCards.removeAll()
             }
             await signaling.setRelays(config.relays)
+            relayChangesInProgress -= 1
             keyCardSchedule.relaysChanged()
             if isRunning { await publishKeyCardIfNeeded() }
         }
-        guard isRunning, announce || relaysChanged || config.visibility != old.visibility else { return }
+        guard isRunning, announce || relaysChanged || new.visibility != old.visibility else { return }
         await publishPresenceIfVisible()
     }
 

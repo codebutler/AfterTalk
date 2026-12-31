@@ -570,6 +570,8 @@ extension P2PManager {
         guard isRunning else { return }
         // Unlisted nodes NEVER publish anything to the public Directory!
         guard config.visibility == .discoverable || config.visibility == .publicOpen else { return }
+        // A relay that the user removed must not get the new settings; `configChanged` publishes afterwards.
+        guard relayChangesInProgress == 0 else { return }
         lastPresencePublishAt = Date()
         let mode = config.visibility == .publicOpen ? "public" : "approval"
         do {
