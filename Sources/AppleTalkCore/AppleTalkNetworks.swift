@@ -328,8 +328,6 @@ public actor AppleTalkNetworks {
 
     private func open(_ member: Member) async throws -> AppleTalkNetwork {
         let network = try await make(member.interface)
-        // Do not answer lookups before it is known whether an earlier network does.
-        network.isHidden = members.contains { $0 !== member && $0.network != nil }
         member.hiddenBehind = nil
         member.misses = 0
         let mark = member.mark
@@ -341,6 +339,9 @@ public actor AppleTalkNetworks {
             await network.stop()
             throw CancellationError()
         }
+        // Servers start on it only now. Of networks that open at the same time, the second one to get here
+        // answers no lookups until it is known that the first is another network.
+        network.isHidden = members.contains { $0 !== member && $0.network != nil }
         member.network = network
         if let address = network.address { member.state = .open(address) }
         logger.info("AppleTalk is on at \(member.interface)")
