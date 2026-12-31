@@ -200,7 +200,9 @@ extension SettingsScreen {
                     ? "Re-run the guided First-Time Setup Assistant to configure sharing services, virtual printers, Peers, and MCP."
                     : "Re-run the guided First-Time Setup Assistant to configure system integration, sharing services, virtual printers, Peers, and MCP.", wrapped: true)
             Spacing()
-            Button("Open Setup Assistant...", size: ImVec2(168, 0)) { [self] in
+            let buttonWidth: Float = 168
+            SetCursorPosX(UI.cursorPos.x + max(0, innerWidth - 22 - buttonWidth))
+            Button("Open Setup Assistant...", size: ImVec2(buttonWidth, 0)) { [self] in
                 appState.openSetupWizard()
             }
         }
@@ -268,79 +270,47 @@ extension SettingsScreen {
         )
 
         let availForBox = UI.contentRegionAvail.y
-        let boxChromeAndCaption: Float = isLinuxUI ? 82 : 52
+        let boxChromeAndCaption: Float = isLinuxUI ? 76 : 52
         let listHeight: Float = max(140, (availForBox - boxChromeAndCaption).rounded(.down))
 
         PlatinumGroupBox("Platinum Variation", width: innerWidth) {
             Caption("Choose the Classic Mac OS 9 highlight and accent color scheme:", wrapped: true)
             Spacing()
             let boxInnerWidth = innerWidth - 20
-            ListWell(
+            PlainList(
                 "##settings_schemes_list",
+                count: totalSchemeRows,
+                selection: schemeBinding,
                 size: ImVec2(boxInnerWidth, listHeight)
-            ) {
-                ListFontScope {
-                    SelectableList(count: totalSchemeRows, selection: schemeBinding) { i in
-                        let scheme = (i == 0) ? appState.appearance.systemAccentScheme : platinumSchemes[i - 2]
-                        renderPlatinumSwatch(c0: scheme.c0, c4: scheme.c4)
-                        SameLine(spacing: 6)
-                        Text(scheme.name)
-                    }
-                    .rowIsDivider { $0 == 1 }
-                    .typeAheadLabels { i in
-                        guard i != 1 else { return nil }
-                        return (i == 0) ? appState.appearance.systemAccentScheme.name : platinumSchemes[i - 2].name
-                    }
-                }
+            ) { i in
+                let scheme = (i == 0) ? appState.appearance.systemAccentScheme : platinumSchemes[i - 2]
+                platinumSwatch(c0: scheme.c0, c4: scheme.c4)
+                Text(scheme.name)
+            }
+            .rowIsDivider { $0 == 1 }
+            .typeAheadLabels { i in
+                guard i != 1 else { return nil }
+                return (i == 0) ? appState.appearance.systemAccentScheme.name : platinumSchemes[i - 2].name
             }
 
             if isLinuxUI {
                 Spacing()
-                let refreshW: Float = 76
-                let statusText: String = {
-                    if let accent = appState.appearance.omarchyThemeAccent {
-                        return "System accent (Omarchy): \(accent.summaryDescription)"
-                    }
-                    return "System accent reads active Omarchy theme or desktop accent-color."
-                }()
-                Caption(statusText).alignTextToFramePadding()
-                SameLine(offsetFromStartX: boxInnerWidth - refreshW)
-                Button("Refresh##system_accent_refresh", size: ImVec2(refreshW, 0)) {
-                    appState.appearance.refreshOmarchyThemeAccent()
-                }
+                Caption(appState.appearance.omarchyThemeAccent.map {
+                    "System accent (Omarchy): \($0.summaryDescription)"
+                } ?? "The system accent follows your Omarchy theme or desktop accent color.")
             }
         }
     }
 
-    /// Renders a classic 12×12 bordered two-tone Appearance Manager color swatch (`c0` | `c4`).
-    @UIBuilder private func renderPlatinumSwatch(
-        c0: (UInt8, UInt8, UInt8),
-        c4: (UInt8, UInt8, UInt8)
-    ) -> Void {
-        let cursor = UI.cursorScreenPos
-        let swatchSize: Float = 12
-        let sy = (cursor.y + 2).rounded()
-        let sx = (cursor.x + 2).rounded()
-        let borderCol = UI.platinumSwatchBorderU32
-        DrawList(.window) { dl in
-            let fillCol = IM_COL32(c0.0, c0.1, c0.2, 255)
-            let accentCol = IM_COL32(c4.0, c4.1, c4.2, 255)
-            dl.pointee.AddRectFilled(
-                ImVec2(sx, sy),
-                ImVec2(sx + swatchSize, sy + swatchSize),
-                fillCol, 0, 0
-            )
-            dl.pointee.AddRectFilled(
-                ImVec2(sx + swatchSize * 0.5, sy),
-                ImVec2(sx + swatchSize, sy + swatchSize),
-                accentCol, 0, 0
-            )
-            dl.pointee.AddRect(
-                ImVec2(sx, sy),
-                ImVec2(sx + swatchSize, sy + swatchSize),
-                borderCol, 0.0, Float(1.0), ImDrawFlags(0)
-            )
+    /// A classic 12×12 bordered two-tone Appearance Manager color swatch (`c0` | `c4`).
+    private func platinumSwatch(c0: (UInt8, UInt8, UInt8), c4: (UInt8, UInt8, UInt8)) -> PlainListIcon {
+        let border = UI.platinumSwatchBorderU32
+        return PlainListIcon { dl, topLeft in
+            let a = ImVec2(topLeft.x + 2, topLeft.y + 2)
+            let b = ImVec2(a.x + 12, a.y + 12)
+            dl.pointee.AddRectFilled(a, b, IM_COL32(c0.0, c0.1, c0.2, 255), 0, 0)
+            dl.pointee.AddRectFilled(ImVec2(a.x + 6, a.y), b, IM_COL32(c4.0, c4.1, c4.2, 255), 0, 0)
+            dl.pointee.AddRect(a, b, border, 0.0, Float(1.0), ImDrawFlags(0))
         }
-        Dummy(size: ImVec2(swatchSize + 4, swatchSize))
     }
 }

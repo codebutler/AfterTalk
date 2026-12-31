@@ -43,18 +43,15 @@ struct QuickLookHostActions {
     let onViewResources: ((AFPFileInfo) -> Void)?
     let onDownloadOrExtract: ((AFPFileInfo) -> Void)?
     let downloadButtonTitle: String
-    let onGetInfo: ((AFPFileInfo) -> Void)?
     let canExtractArchive: Bool
     let archivePrimaryActionLabel: (ClassicMacArchiveFormat) -> String
 }
 
-/// Compact contextual button descriptor placed on the right side of the single Quick Look header line.
+/// A button on the right side of the Quick Look header line.
 @MainActor
 private struct QuickLookHeaderAction {
     let id: String
     let title: String
-    let width: Float
-    let isDefault: Bool
     let handler: () -> Void
 }
 
@@ -75,7 +72,6 @@ struct QuickLookDialog: Screen {
     private static let stepperSegWidth: Float = 19
     private static let stepperHeight: Float = 19
     private static let stepperTotalWidth: Float = stepperSegWidth * 2
-    private static let headerButtonHeight: Float = 19
     private static let infoLabels = [
         "Size:", "Forks:", "Type / Creator:", "Where:", "Modified:"
     ]
@@ -94,7 +90,7 @@ struct QuickLookDialog: Screen {
                 : (Self.closeBoxX + Self.closeBoxSize + 4)
             let rightExclude: Float = headerActions.isEmpty
                 ? 8
-                : (8 + headerActions.reduce(Float(0)) { $0 + $1.width } + Float(max(0, headerActions.count - 1)) * 5 + 5)
+                : (8 + CompactButton.rowWidth(headerActions.map(\.title)) + 5)
 
             let fitKey = contentFitKey()
             let preferredSize = preferredWindowSize(
@@ -329,7 +325,7 @@ struct QuickLookDialog: Screen {
     private func buildHeaderActions() -> [QuickLookHeaderAction] {
         var result: [QuickLookHeaderAction] = []
         switch controller.content {
-        case .loading, .custom:
+        case .loading, .custom, .styledText:
             break
 
         case .image(let img):
@@ -337,8 +333,6 @@ struct QuickLookDialog: Screen {
             result.append(QuickLookHeaderAction(
                 id: "##ql_fit",
                 title: toggleLabel,
-                width: 44,
-                isDefault: false,
                 handler: { [controller] in
                     controller.imageFitToWindow.toggle()
                 }
@@ -347,8 +341,6 @@ struct QuickLookDialog: Screen {
                 result.append(QuickLookHeaderAction(
                     id: "##ql_export_png",
                     title: "Export PNG",
-                    width: 82,
-                    isDefault: false,
                     handler: { [controller] in
                         let stem = (controller.fileName as NSString).deletingPathExtension
                         let defaultName = "\(stem.isEmpty ? "picture" : stem).png"
@@ -361,47 +353,12 @@ struct QuickLookDialog: Screen {
                 ))
             }
 
-        case .styledText(let doc):
-            if doc.styledDocument != nil {
-                result.append(QuickLookHeaderAction(
-                    id: "##ql_styled",
-                    title: controller.showStyledText ? "Plain" : "Styled",
-                    width: 52,
-                    isDefault: false,
-                    handler: { [controller] in
-                        controller.showStyledText.toggle()
-                    }
-                ))
-            }
-            if !doc.text.isEmpty {
-                let textCopy = doc.text
-                result.append(QuickLookHeaderAction(
-                    id: "##ql_copy",
-                    title: "Copy",
-                    width: 48,
-                    isDefault: false,
-                    handler: { PlatformBridge.copyToClipboard(textCopy) }
-                ))
-            }
-
         case .plainText(let doc):
             if doc.isTruncated, let item = controller.currentItem {
                 result.append(QuickLookHeaderAction(
                     id: "##ql_load_all",
                     title: "Load All",
-                    width: 64,
-                    isDefault: false,
                     handler: { [actions] in actions.onLoadFullFile(item) }
-                ))
-            }
-            if !doc.text.isEmpty {
-                let textCopy = doc.text
-                result.append(QuickLookHeaderAction(
-                    id: "##ql_copy",
-                    title: "Copy",
-                    width: 48,
-                    isDefault: false,
-                    handler: { PlatformBridge.copyToClipboard(textCopy) }
                 ))
             }
 
@@ -413,8 +370,6 @@ struct QuickLookDialog: Screen {
                 result.append(QuickLookHeaderAction(
                     id: "##ql_play",
                     title: isPlaying ? "Stop" : "Play",
-                    width: 50,
-                    isDefault: !isPlaying,
                     handler: { [controller] in
                         if controller.soundPlayer.isPlaying {
                             controller.soundPlayer.stop()
@@ -426,8 +381,6 @@ struct QuickLookDialog: Screen {
                 result.append(QuickLookHeaderAction(
                     id: "##ql_export_wav",
                     title: "Export WAV",
-                    width: 82,
-                    isDefault: false,
                     handler: {
                         let stem = (entry.name as NSString).deletingPathExtension
                         let base = stem.isEmpty ? "sound_\(entry.id)" : stem
@@ -446,8 +399,6 @@ struct QuickLookDialog: Screen {
                     result.append(QuickLookHeaderAction(
                         id: "##ql_open_browser",
                         title: "Open in Browser",
-                        width: 112,
-                        isDefault: true,
                         handler: { [actions] in
                             if let vol = arc.parsedVolume {
                                 actions.onOpenDiskImageVolume(vol, item.name)
@@ -466,8 +417,6 @@ struct QuickLookDialog: Screen {
                     result.append(QuickLookHeaderAction(
                         id: "##ql_archive_act",
                         title: shortLabel,
-                        width: 74,
-                        isDefault: true,
                         handler: { [actions] in
                             actions.onArchivePrimaryAction(item, arc.summary.format)
                         }
@@ -476,8 +425,6 @@ struct QuickLookDialog: Screen {
                     result.append(QuickLookHeaderAction(
                         id: "##ql_download",
                         title: actions.downloadButtonTitle,
-                        width: 84,
-                        isDefault: false,
                         handler: { onDownload(item) }
                     ))
                 }
@@ -487,8 +434,6 @@ struct QuickLookDialog: Screen {
             result.append(QuickLookHeaderAction(
                 id: "##ql_hc_export_png",
                 title: "Export PNG",
-                width: 82,
-                isDefault: false,
                 handler: { [controller] in
                     let stem = (controller.fileName as NSString).deletingPathExtension
                     let base = stem.isEmpty ? "card" : stem
@@ -506,8 +451,6 @@ struct QuickLookDialog: Screen {
                 result.append(QuickLookHeaderAction(
                     id: "##ql_hc_export_txt",
                     title: "Export .txt",
-                    width: 78,
-                    isDefault: false,
                     handler: {
                         let stem = (stackTitle as NSString).deletingPathExtension
                         let base = stem.isEmpty ? "hypertalk" : stem
@@ -526,42 +469,19 @@ struct QuickLookDialog: Screen {
                 result.append(QuickLookHeaderAction(
                     id: "##ql_open",
                     title: "Open",
-                    width: 54,
-                    isDefault: true,
                     handler: { [actions] in actions.onOpenItem(item) }
                 ))
             } else if item.resourceForkLength > 0, let onViewResources = actions.onViewResources {
                 result.append(QuickLookHeaderAction(
                     id: "##ql_resources",
                     title: "Resources",
-                    width: 76,
-                    isDefault: true,
                     handler: { onViewResources(item) }
                 ))
             } else {
                 result.append(QuickLookHeaderAction(
                     id: "##ql_open",
                     title: "Open",
-                    width: 54,
-                    isDefault: false,
                     handler: { [actions] in actions.onOpenItem(item) }
-                ))
-            }
-            if let onGetInfo = actions.onGetInfo {
-                result.append(QuickLookHeaderAction(
-                    id: "##ql_getinfo",
-                    title: "Get Info",
-                    width: 66,
-                    isDefault: false,
-                    handler: { onGetInfo(item) }
-                ))
-            } else if let onDownload = actions.onDownloadOrExtract {
-                result.append(QuickLookHeaderAction(
-                    id: "##ql_download",
-                    title: actions.downloadButtonTitle,
-                    width: 80,
-                    isDefault: false,
-                    handler: { onDownload(item) }
                 ))
             }
         }
@@ -717,8 +637,8 @@ struct QuickLookDialog: Screen {
 
         // 5. Right: 1-2 compact contextual action buttons with clean stripe knockout behind them
         if !headerActions.isEmpty {
-            let btnY = floorf((h - Self.headerButtonHeight) * 0.5)
-            let totalW = headerActions.reduce(Float(0)) { $0 + $1.width } + Float(max(0, headerActions.count - 1)) * 5
+            let btnY = floorf((h - CompactButton.height) * 0.5)
+            let totalW = CompactButton.rowWidth(headerActions.map(\.title))
             let btnsStartX = winSize.x - 8 - totalW
 
             let _ = {
@@ -732,18 +652,12 @@ struct QuickLookDialog: Screen {
             }()
 
             var curX = btnsStartX
-            let _ = { ImGui.PushStyleVar(ImGuiStyleVar(ImGuiStyleVar_FramePadding.rawValue), ImVec2(6, 1)) }()
-            WithFont(AppFonts.charcoalSmall ?? AppFonts.charcoal) {
-                ForEachIndex(0..<headerActions.count) { i in
-                    let act = headerActions[i]
-                    SetCursorPos(ImVec2(curX, btnY))
-                    let _ = { curX += act.width + 5 }()
-                    Button("\(act.title)\(act.id)", size: ImVec2(act.width, Self.headerButtonHeight)) {
-                        act.handler()
-                    }
-                }
+            ForEachIndex(0..<headerActions.count) { i in
+                let act = headerActions[i]
+                SetCursorPos(ImVec2(curX, btnY))
+                let _ = { curX += CompactButton.width(act.title) + CompactButton.spacing }()
+                CompactButton(title: act.title, id: act.id, action: act.handler)
             }
-            let _ = { ImGui.PopStyleVar(1) }()
         }
     }
 
@@ -872,16 +786,21 @@ struct QuickLookDialog: Screen {
     ) -> Void {
         Child("##ql_text_pane", size: ImVec2(width, height),
               childFlags: ImGuiChildFlags(ImGuiChildFlags_AlwaysUseWindowPadding.rawValue)) { [self] in
-            if isStyled, let styled = doc.styledDocument, controller.showStyledText {
-                ContentRegion { avail in
-                    StyledTextView(document: styled, availableWidth: avail.x)
-                }
-            } else if doc.text.isEmpty {
+            if doc.text.isEmpty {
                 Caption("Empty file.")
             } else {
-                MonospaceScope {
-                    TextWrapped(doc.text)
+                let styled = isStyled ? doc.styledDocument : nil
+                let content: SelectableTextContent = if let styled, controller.showStyledText {
+                    .styled(styled)
+                } else {
+                    .plain(doc.text)
                 }
+                SelectableText("##ql_text", content, width: UI.contentRegionAvail.x, state: controller.textState)
+                    .menu { [self] in
+                        if styled != nil {
+                            MenuItem("Fonts and Colors", selected: controller.$showStyledText)
+                        }
+                    }
             }
             if doc.isTruncated {
                 Spacing()

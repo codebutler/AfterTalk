@@ -188,6 +188,7 @@ final class QuickLookController {
     @State var encoding: Int32 = 0 // 0 = Auto, 1 = MacRoman, 2 = UTF-8
     @State var imageFitToWindow: Bool = true
     @State var showStyledText: Bool = true
+    let textState = SelectableTextState()
     @State var selectedSoundIndex: Int32 = 0
     @State var hyperCardTabIndex: Int32 = 0
     @State var hyperCardShowPartOverlays: Bool = true

@@ -27,6 +27,8 @@ enum MCPAgentInstructionsSource {
 final class MCPAgentInstructionsState {
     /// Selected agent tab index into `MCPAgentKind.allCases`.
     @State var selectedTab: Int32 = 0
+    /// The snippet shown for an agent that has several.
+    @State var selectedSnippet = 0
     /// Snippet ID whose Copy button currently reads "Copied!" (empty = none).
     @State var copiedSnippetID: String = ""
 
@@ -87,6 +89,14 @@ final class MCPAgentInstructionsState {
     func selectTab(_ index: Int32) {
         guard index != selectedTab else { return }
         selectedTab = index
+        selectedSnippet = 0
+        clearCopied()
+    }
+
+    /// Show another snippet of the same agent.
+    func selectSnippet(_ index: Int) {
+        guard index != selectedSnippet else { return }
+        selectedSnippet = index
         clearCopied()
     }
 

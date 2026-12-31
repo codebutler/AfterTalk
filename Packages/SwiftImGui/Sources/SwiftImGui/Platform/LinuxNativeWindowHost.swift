@@ -217,6 +217,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
             if let handle = handlesByWindowID[wid] {
                 focusedWindowKey = handle.key
                 if !handle.isPopup { moveToFrontOfFocusOrder(handle.key) }
+                if !hasAnyFocusedWindow { NativeWindowManager.shared.onAppActivated?() }
                 hasAnyFocusedWindow = true
                 // Dismiss menu/combo popups if focus moved to a different non-popup window.
                 if NativeWindowManager.shared.hasOpenMenuOrComboPopup,

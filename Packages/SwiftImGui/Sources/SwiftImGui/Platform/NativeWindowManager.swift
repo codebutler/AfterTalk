@@ -215,6 +215,9 @@ private struct QueuedOverlay {
 public final class NativeWindowManager {
     public static let shared = NativeWindowManager()
 
+    /// Linux: called when the user comes back to the app from another one.
+    public var onAppActivated: (() -> Void)?
+
     /// Whether native multi-window mode is currently active.
     public private(set) var isEnabled: Bool = false
 

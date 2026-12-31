@@ -120,22 +120,17 @@ extension SettingsScreen {
 
             Spacing()
 
-            Button("Add Target...##bk_add", size: ImVec2(106, 0)) { [self] in
-                backups.openAddTargetModal(
-                    savedServers: appState.savedServerStore.servers,
-                    defaultInterface: appState.links.defaultInterface
-                )
-            }
-            SameLine(spacing: 8)
-            BeginDisabled(backups.selectedJobStatus == nil) { [self] in
-                Button("Edit...##bk_edit", size: ImVec2(68, 0)) { [self] in
-                    backups.openEditTargetModal()
-                }
-                SameLine(spacing: 8)
-                Button("Remove##bk_remove", size: ImVec2(76, 0)) { [self] in
-                    backups.removeSelectedTarget()
-                }
-            }
+            ListButtonBar(
+                id: "bk",
+                add: .init { [self] in
+                    backups.openAddTargetModal(
+                        savedServers: appState.savedServerStore.servers,
+                        defaultInterface: appState.links.defaultInterface
+                    )
+                },
+                edit: .init(enabled: backups.selectedJobStatus != nil) { [self] in backups.openEditTargetModal() },
+                remove: .init(enabled: backups.selectedJobStatus != nil) { [self] in backups.removeSelectedTarget() }
+            )
 
             renderBackupTargetModal()
         }

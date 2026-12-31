@@ -225,39 +225,6 @@ extension SettingsScreen {
         }
     }
 
-    // MARK: - Shared Peer List Action Bar (Trusted, Requests, Directory)
-
-    @UIBuilder private func renderP2PPeerActionBar(
-        innerWidth: Float,
-        showRemovePeer: Bool = false,
-        selectedTrustedPeer: TrustedPeerRecord? = nil,
-        snap: P2PSnapshot
-    ) -> Void {
-        let actionOriginX = UI.cursorPos.x
-        Button("Create Invite Link...", size: ImVec2(152, 0)) { [self] in
-            p2p.openCreateInviteModal()
-        }
-        let peerBtnW: Float = 104
-        let rightGroupW = showRemovePeer ? (peerBtnW * 2 + 8) : peerBtnW
-        SameLine(spacing: 0)
-        SetCursorPosX(max(UI.cursorPos.x + 8, actionOriginX + innerWidth - rightGroupW))
-        Button("Add Peer...", size: ImVec2(peerBtnW, 0)) { [self] in
-            p2p.errorMessage = ""
-            p2p.showAddPeerModal = true
-        }
-        if showRemovePeer {
-            SameLine(spacing: 8)
-            BeginDisabled(selectedTrustedPeer == nil) { [self] in
-                Button("Remove Peer", size: ImVec2(peerBtnW, 0)) { [self] in
-                    if let peer = selectedTrustedPeer {
-                        p2p.revokePeer(peer)
-                        p2p.selectedPeerID = nil
-                    }
-                }
-            }
-        }
-    }
-
     // MARK: - Tab 1: Trusted (Clean List -> Double-Click for Details Dialog)
 
     @UIBuilder private func renderP2PTrustedTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
@@ -320,11 +287,20 @@ extension SettingsScreen {
         }
 
         Spacing()
-        renderP2PPeerActionBar(
-            innerWidth: innerWidth,
-            showRemovePeer: true,
-            selectedTrustedPeer: selectedTrustedPeer,
-            snap: snap
+        ListButtonBar(
+            id: "p2p_trusted",
+            width: innerWidth,
+            add: .init { [self] in
+                p2p.errorMessage = ""
+                p2p.showAddPeerModal = true
+            },
+            remove: .init(enabled: selectedTrustedPeer != nil) { [self] in
+                if let peer = selectedTrustedPeer {
+                    p2p.revokePeer(peer)
+                    p2p.selectedPeerID = nil
+                }
+            },
+            others: [.init("Create Invite Link...") { [self] in p2p.openCreateInviteModal() }]
         )
     }
 
@@ -391,7 +367,7 @@ extension SettingsScreen {
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                     TableNextColumn()
-                    Text(req.note.isEmpty ? "—" : req.note)
+                    Text(req.note.isEmpty ? "—" : req.note.replacingOccurrences(of: "\n", with: " "))
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                 }
             }
@@ -484,11 +460,9 @@ extension SettingsScreen {
                         p2p.selectedDirectoryIndex = Int32(i)
                     }
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                    .onDoubleClicked {
+                    .onDoubleClicked { [self] in
                         p2p.selectedDirectoryIndex = Int32(i)
-                        p2p.detailDirectoryPeerID = card.peerID
-                        p2p.directoryRequestNoteDraft = ""
-                        p2p.showDirectoryDetailModal = true
+                        openDirectoryPeer(card)
                     }
 
                     TableNextColumn()
@@ -513,7 +487,22 @@ extension SettingsScreen {
         }
 
         Spacing()
-        renderP2PPeerActionBar(innerWidth: innerWidth, snap: snap)
+        let selectedCard = filtered.indices.contains(Int(p2p.selectedDirectoryIndex))
+            ? filtered[Int(p2p.selectedDirectoryIndex)] : nil
+        ListButtonBar(
+            id: "p2p_directory",
+            width: innerWidth,
+            others: [.init("Connect...", enabled: selectedCard != nil) { [self] in
+                if let selectedCard { openDirectoryPeer(selectedCard) }
+            }]
+        )
+    }
+
+    /// Shows the dialog that connects to a peer from the Directory, or asks to.
+    private func openDirectoryPeer(_ card: DirectoryPeerCard) {
+        p2p.detailDirectoryPeerID = card.peerID
+        p2p.directoryRequestNoteDraft = ""
+        p2p.showDirectoryDetailModal = true
     }
 
     // MARK: - Modal 1: Trusted Peer Details
@@ -640,8 +629,7 @@ extension SettingsScreen {
                     Spacing()
                     let noteFont = AppFonts.genevaList ?? AppFonts.geneva
                     let wrapW = max(120, modalW - 18)
-                    let lines = max(1, Int((UI.calcTextSize(req.note, font: noteFont).x / wrapW).rounded(.up)))
-                    let wellH = min(84, max(32, Float(lines) * 18 + 14))
+                    let wellH = min(84, max(32, UI.calcTextSize(req.note, font: noteFont, wrapWidth: wrapW).y + 14))
                     ListWell(
                         "##p2p_req_note_well",
                         size: ImVec2(modalW, wellH),
@@ -897,8 +885,7 @@ extension SettingsScreen {
                 if !card.isPublicOpen && !isTrusted && !isPending && versionProblem == nil {
                     Spacing()
                     Text("Greeting Note:")
-                    SetNextItemWidth(modalW)
-                    InputTextWithHint("##p2p_dir_req_note", hint: "Optional message included with your request...", text: p2p.$directoryRequestNoteDraft)
+                    greetingField("##p2p_dir_req_note", text: p2p.$directoryRequestNoteDraft, width: modalW)
                 }
 
                 if isTrusted || isPending || isConnected || isConnecting {
@@ -1044,9 +1031,8 @@ extension SettingsScreen {
                 flags: ImGuiInputTextFlags(ImGuiInputTextFlags_WordWrap.rawValue)
             )
             Spacing()
-            Text("Greeting note:")
-            SetNextItemWidth(modalW)
-            InputTextWithHint("##p2p_add_note", hint: "Hey, it's Eric from 68kMLA!", text: p2p.$addPeerNoteDraft)
+            Text("Greeting Note:")
+            greetingField("##p2p_add_note", text: p2p.$addPeerNoteDraft, width: modalW)
 
             if !p2p.errorMessage.isEmpty {
                 Spacing()
@@ -1070,6 +1056,18 @@ extension SettingsScreen {
         }
     }
 
+    /// A message that goes along with a request to another peer.
+    @UIBuilder private func greetingField(_ id: String, text: Binding<String>, width: Float) -> Void {
+        InputTextMultiline(
+            id,
+            hint: "Optional message included with your request...",
+            text: text,
+            bufferSize: 256,
+            size: ImVec2(width, 58),
+            flags: ImGuiInputTextFlags(ImGuiInputTextFlags_WordWrap.rawValue)
+        )
+    }
+
     // MARK: - Modal 6: Identity Backup Passphrase
 
     @UIBuilder private func renderP2PBackupPassphraseModal() -> Void {
@@ -1078,9 +1076,10 @@ extension SettingsScreen {
             let title = p2p.backupModalIsImport
                 ? "Enter passphrase to restore identity backup:"
                 : "Choose a passphrase to encrypt your identity backup:"
+            let modalW = max(320, UI.calcTextSize(title).x.rounded(.up))
             Text(title)
             Spacing()
-            SetNextItemWidth(320)
+            SetNextItemWidth(modalW)
             InputText("##p2p_backup_pass", text: p2p.$backupPassphraseDraft, flags: ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue))
             DialogButtonBar(
                 trailing: [
@@ -1093,7 +1092,7 @@ extension SettingsScreen {
                         CloseCurrentPopup.now()
                     },
                 ],
-                width: 320
+                width: modalW
             )
         }
     }

@@ -175,8 +175,22 @@ struct MCPAgentInstructionsView: Screen {
             Spacing()
         }
 
-        ForEachIndex(item.snippets.indices) { [self] i in
-            renderSnippet(item.snippets[i], innerWidth: innerWidth)
+        if item.snippets.count > 1 {
+            WithFont(AppFonts.geneva) { [self] in
+                SegmentedControl(
+                    "##\(idPrefix)_choice",
+                    segmentSize: SegmentedControl.textSegmentSize(item.snippets.map(\.choiceTitle)),
+                    segments: item.snippets.indices.map { i in
+                        .init(.text(item.snippets[i].choiceTitle), isSelected: i == state.selectedSnippet) {
+                            state.selectSnippet(i)
+                        }
+                    }
+                )
+            }
+            Spacing()
+        }
+        if item.snippets.indices.contains(state.selectedSnippet) {
+            renderSnippet(item.snippets[state.selectedSnippet], innerWidth: innerWidth)
         }
 
         if let note = item.note {
@@ -299,20 +313,16 @@ struct MCPAgentInstructionsView: Screen {
             h += genevaLineH + spacingY
             h += spacingY
         }
-        // Each snippet: title, code well, Copy button (below for single-line, header row for multi-line), Spacing()
-        for snippet in item.snippets {
-            if snippet.lineCount == 1 {
-                h += genevaLineH + spacingY
-                h += wellHeight(for: snippet, innerWidth: innerWidth) + spacingY
-                h += spacingY
-                h += UI.frameHeight + spacingY
-                h += spacingY
-            } else {
-                h += UI.frameHeight + spacingY
-                h += wellHeight(for: snippet, innerWidth: innerWidth) + spacingY
-                h += spacingY
-            }
+        // One snippet shows at a time: title, code well, Copy button (below for single-line, header row for multi-line), Spacing()
+        if item.snippets.count > 1 {
+            h += SegmentedControl.textSegmentSize([]).y + spacingY * 2
         }
+        h += item.snippets.map { snippet in
+            let well = wellHeight(for: snippet, innerWidth: innerWidth) + spacingY * 2
+            return snippet.lineCount == 1
+                ? genevaLineH + UI.frameHeight + spacingY * 3 + well
+                : UI.frameHeight + spacingY + well
+        }.max() ?? 0
         if let note = item.note {
             h += UI.calcTextSize(note, font: geneva, wrapWidth: innerWidth).y + spacingY
         }

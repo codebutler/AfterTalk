@@ -28,6 +28,7 @@ final class ResourceViewerState {
     @State var selectedResIndex: Int32 = 0
     /// Active Platinum CDEF 8 inspector tab (`0` = Preview / Disassembly, `1` = Hex Dump).
     @State var activeInspectorTab: Int32 = 0
+    let styledTextState = SelectableTextState()
     @State var pictFitToWindow: Bool = true
     @State var stylShowTable: Bool = false
     @State var showCursorHotspot: Bool = true

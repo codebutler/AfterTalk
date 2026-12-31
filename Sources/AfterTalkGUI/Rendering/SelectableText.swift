@@ -1,0 +1,509 @@
+// SelectableText.swift
+// AfterTalkGUI
+//
+// Read-only text that can be selected and copied. Shows plain text, and Classic Mac SimpleText /
+// TeachText 'styl' documents with their font families (Chicago, Geneva, New York/Times,
+// Monaco/Courier), sizes, 48-bit RGB colors, bold, italic, underline, outline and shadow.
+
+import Foundation
+import SwiftImGui
+import CImGui
+import Utilities
+
+/// What a `SelectableText` shows.
+enum SelectableTextContent: Equatable {
+    /// Fixed-width text.
+    case plain(String)
+    /// Text with its own fonts and colors.
+    case styled(DecodedMacStyledText)
+}
+
+/// The selection of one `SelectableText`, and its laid out lines. Keep it as long as the text shows.
+@MainActor
+final class SelectableTextState {
+    /// Character offsets into the text: where the selection started, and its moving end.
+    fileprivate(set) var anchor = 0
+    fileprivate(set) var focus = 0
+    fileprivate var layout: SelectableText.Layout?
+
+    var selection: Range<Int> { min(anchor, focus)..<max(anchor, focus) }
+
+    var selectedText: String {
+        guard let layout, !selection.isEmpty else { return "" }
+        return String(layout.characters[selection.clamped(to: 0..<layout.characters.count)])
+    }
+
+    func selectAll() {
+        anchor = 0
+        focus = layout?.characters.count ?? 0
+    }
+
+    func copySelection() {
+        guard !selection.isEmpty else { return }
+        PlatformBridge.copyToClipboard(selectedText)
+    }
+
+    /// Selects the characters around `offset` that are of the same kind: a word, or the space
+    /// between two words.
+    fileprivate func selectWord(at offset: Int) {
+        guard let characters = layout?.characters, !characters.isEmpty else { return }
+        let i = min(offset, characters.count - 1)
+        let isWord = characters[i].isWordCharacter
+        var (start, end) = (i, i + 1)
+        while start > 0, characters[start - 1].isWordCharacter == isWord, !characters[start - 1].isNewline { start -= 1 }
+        while end < characters.count, characters[end].isWordCharacter == isWord, !characters[end].isNewline { end += 1 }
+        (anchor, focus) = (start, end)
+    }
+
+    /// Selects the paragraph around `offset`, with the line break at its end.
+    fileprivate func selectParagraph(at offset: Int) {
+        guard let characters = layout?.characters else { return }
+        var (start, end) = (min(offset, characters.count), min(offset, characters.count))
+        while start > 0, !characters[start - 1].isNewline { start -= 1 }
+        while end < characters.count, !characters[end].isNewline { end += 1 }
+        (anchor, focus) = (start, min(end + 1, characters.count))
+    }
+}
+
+private extension Character {
+    var isWordCharacter: Bool { isLetter || isNumber || self == "_" || self == "'" || self == "’" }
+}
+
+/// Read-only text that can be selected with the pointer: drag, double click for a word, triple click
+/// for a paragraph, Shift-click to extend. Cmd+C copies and Cmd+A selects all, and so do the first two
+/// items of its right-click menu.
+///
+/// ```swift
+/// SelectableText("##readme", .plain(text), width: width, state: textState)
+///     .menu { MenuItem("Load All") { loadAll() } }
+/// ```
+@MainActor
+struct SelectableText: Screen {
+    private let id: String
+    private let content: SelectableTextContent
+    private let width: Float
+    private let state: SelectableTextState
+    private var extraMenuItems: (() -> Void)?
+
+    init(_ id: String, _ content: SelectableTextContent, width: Float, state: SelectableTextState) {
+        self.id = id
+        self.content = content
+        self.width = width
+        self.state = state
+    }
+
+    /// Items below Copy and Select All in the right-click menu.
+    func menu(@UIBuilder _ items: @escaping () -> Void) -> SelectableText {
+        var copy = self
+        copy.extraMenuItems = items
+        return copy
+    }
+
+    fileprivate struct Piece {
+        /// Offset of the first character in the whole text.
+        let start: Int
+        let source: [Character]
+        /// `source` with its tabs replaced by spaces.
+        let text: String
+        let font: UnsafeMutablePointer<ImFont>
+        let fontSize: Float
+        let baseSize: Float
+        let x: Float
+        let width: Float
+        /// `nil` for plain text, which has the color of the app's own text.
+        let style: MacStyleRecord?
+    }
+
+    fileprivate struct Line {
+        /// Offsets of the first character, and of the line break or next line's first character.
+        var start: Int
+        var end: Int
+        var pieces: [Piece] = []
+        var height: Float = 0
+        var y: Float = 0
+    }
+
+    fileprivate struct Layout {
+        let content: SelectableTextContent
+        let width: Float
+        let characters: [Character]
+        let lines: [Line]
+        let height: Float
+    }
+
+    private struct Run {
+        let text: String
+        let font: UnsafeMutablePointer<ImFont>
+        let fontSize: Float
+        let baseSize: Float
+        let lineHeight: Float
+        let style: MacStyleRecord?
+    }
+
+    @UIBuilder var body: Void {
+        let layout = currentLayout()
+        let size = ImVec2(layout.width, max(16, layout.height))
+        let origin = UI.cursorPos
+        KeyboardShortcut(ImGuiKey(ImGuiKey_C.rawValue), modifiers: .command) { state.copySelection() }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_A.rawValue), modifiers: .command) { state.selectAll() }
+        #if !os(macOS)
+        // Text fields take Ctrl here too.
+        KeyboardShortcut(ImGuiKey(ImGuiKey_C.rawValue), modifiers: .ctrl) { state.copySelection() }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_A.rawValue), modifiers: .ctrl) { state.selectAll() }
+        #endif
+        SelectionArea(id: id, size: size, layout: layout, state: state)
+            .contextMenu {
+                MenuItem("Copy", shortcut: "Cmd+C", enabled: !state.selection.isEmpty) { state.copySelection() }
+                MenuItem("Select All", shortcut: "Cmd+A") { state.selectAll() }
+                if let extraMenuItems {
+                    Separator()
+                    extraMenuItems()
+                }
+            }
+        SetCursorPos(origin)
+        Canvas(size: size) { dl, rect in
+            draw(layout, dl: dl, origin: rect.origin)
+        }
+    }
+
+    private func currentLayout() -> Layout {
+        let width = max(80, self.width.rounded(.down))
+        if let layout = state.layout, layout.width == width, layout.content == content { return layout }
+        if state.layout?.content != content {
+            state.anchor = 0
+            state.focus = 0
+        }
+        let layout = computeLayout(width: width)
+        state.layout = layout
+        return layout
+    }
+
+    // MARK: - Drawing
+
+    private func draw(_ layout: Layout, dl: UnsafeMutablePointer<ImDrawList>, origin: ImVec2) {
+        let dark = UI.isDarkMode
+        let outlineInteriorCol = UI.platinumDocumentBgU32
+        let textColor = ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue), 1)
+        let selectionColor = ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextSelectedBg.rawValue), 1)
+        let selection = state.selection
+        let visible = (dl.pointee.GetClipRectMin().y - origin.y)...(dl.pointee.GetClipRectMax().y - origin.y)
+
+        for line in layout.lines where line.y + line.height >= visible.lowerBound && line.y <= visible.upperBound {
+            if selection.lowerBound <= line.end && selection.upperBound > line.start && !selection.isEmpty {
+                let x0 = Self.x(of: max(selection.lowerBound, line.start), in: line)
+                // A selected line break shows as a bit of highlight after the text.
+                let x1 = Self.x(of: min(selection.upperBound, line.end), in: line)
+                    + (selection.upperBound > line.end ? 4 : 0)
+                dl.pointee.AddRectFilled(
+                    ImVec2(origin.x + x0, origin.y + line.y),
+                    ImVec2(origin.x + x1, origin.y + line.y + line.height), selectionColor, 0, 0
+                )
+            }
+            // Pieces of different sizes stand on the same line.
+            let bottom = origin.y + line.y + line.height
+            for piece in line.pieces {
+                let drawY = bottom - piece.fontSize
+                let drawX = origin.x + piece.x
+                guard let style = piece.style else {
+                    dl.pointee.AddText(
+                        piece.font, piece.fontSize, ImVec2(drawX, drawY), textColor, piece.text, nil, 0, nil
+                    )
+                    continue
+                }
+                let rawR = style.color.r
+                let rawG = style.color.g
+                let rawB = style.color.b
+                let fg: ImU32
+                if dark {
+                    if rawR < 40 && rawG < 40 && rawB < 40 {
+                        // Classic Mac 'styl' default black ink -> light ink on Dark Platinum paper
+                        fg = IM_COL32(0xEC, 0xEC, 0xF2, 255)
+                    } else {
+                        // Lift dark chromatic/gray inks designed for white paper so they stay legible on #1B1B1F
+                        let luma = 0.299 * Float(rawR) + 0.587 * Float(rawG) + 0.114 * Float(rawB)
+                        if luma < 125.0 {
+                            let t = min(0.68, (125.0 - luma) / 155.0)
+                            let r = UInt8(min(255, Int((Float(rawR) + (242.0 - Float(rawR)) * t).rounded())))
+                            let g = UInt8(min(255, Int((Float(rawG) + (242.0 - Float(rawG)) * t).rounded())))
+                            let b = UInt8(min(255, Int((Float(rawB) + (248.0 - Float(rawB)) * t).rounded())))
+                            fg = IM_COL32(r, g, b, 255)
+                        } else {
+                            fg = IM_COL32(rawR, rawG, rawB, 255)
+                        }
+                    }
+                } else {
+                    fg = IM_COL32(rawR, rawG, rawB, 255)
+                }
+                let face = style.face
+
+                if face.contains(.shadow) {
+                    let shadowCol = dark
+                        ? IM_COL32(0x00, 0x00, 0x00, 210)
+                        : IM_COL32(0x88, 0x88, 0x88, 210)
+                    dl.pointee.AddText(
+                        piece.font, piece.fontSize,
+                        ImVec2(drawX + 1.5, drawY + 1.5),
+                        shadowCol, piece.text, nil, 0, nil
+                    )
+                }
+
+                if face.contains(.outline) {
+                    let offsets: [(Float, Float)] = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                    for (ox, oy) in offsets {
+                        dl.pointee.AddText(
+                            piece.font, piece.fontSize,
+                            ImVec2(drawX + ox, drawY + oy),
+                            fg, piece.text, nil, 0, nil
+                        )
+                    }
+                    dl.pointee.AddText(
+                        piece.font, piece.fontSize,
+                        ImVec2(drawX, drawY),
+                        outlineInteriorCol, piece.text, nil, 0, nil
+                    )
+                } else {
+                    dl.pointee.AddText(
+                        piece.font, piece.fontSize,
+                        ImVec2(drawX, drawY),
+                        fg, piece.text, nil, 0, nil
+                    )
+                    // Faux-bold pass when the active font isn't already heavy Charcoal
+                    if face.contains(.bold) && piece.font != AppFonts.charcoal {
+                        dl.pointee.AddText(
+                            piece.font, piece.fontSize,
+                            ImVec2(drawX + 0.85, drawY),
+                            fg, piece.text, nil, 0, nil
+                        )
+                    }
+                }
+
+                if face.contains(.underline) && !piece.text.allSatisfy({ $0 == " " }) {
+                    let ulY = drawY + piece.fontSize - 1.0
+                    dl.pointee.AddLine(
+                        ImVec2(drawX, ulY),
+                        ImVec2(drawX + piece.width, ulY),
+                        fg,
+                        face.contains(.bold) ? 1.5 : 1.0
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: - Layout
+
+    /// Distance of the character at `offset` from the start of the line.
+    fileprivate static func x(of offset: Int, in line: Line) -> Float {
+        guard let piece = line.pieces.last(where: { $0.start <= offset }) else { return 0 }
+        let count = min(offset - piece.start, piece.source.count)
+        return count == piece.source.count ? piece.x + piece.width : piece.x + width(of: piece.source[..<count], in: piece)
+    }
+
+    /// Offset of the character boundary closest to a point in the text.
+    fileprivate static func offset(at point: ImVec2, in layout: Layout) -> Int {
+        guard let line = layout.lines.last(where: { $0.y <= point.y }) ?? layout.lines.first else { return 0 }
+        guard let piece = line.pieces.last(where: { $0.x <= point.x }) else { return line.start }
+        var previous = piece.x
+        for count in 0..<piece.source.count {
+            let next = piece.x + width(of: piece.source[...count], in: piece)
+            if point.x < (previous + next) / 2 { return piece.start + count }
+            previous = next
+        }
+        return piece.start + piece.source.count
+    }
+
+    private static func width(of characters: ArraySlice<Character>, in piece: Piece) -> Float {
+        measure(expandTabs(String(characters)), font: piece.font) * (piece.fontSize / piece.baseSize)
+    }
+
+    private static func measure(_ text: String, font: UnsafeMutablePointer<ImFont>) -> Float {
+        UI.calcTextSize(text, font: font).x
+    }
+
+    private static func expandTabs(_ text: String) -> String {
+        text.replacingOccurrences(of: "\t", with: "    ")
+    }
+
+    private func runs() -> [Run] {
+        switch content {
+        case .plain(let text):
+            guard let font = AppFonts.monospace ?? AppFonts.geneva else { return [] }
+            return [Run(
+                text: text, font: font, fontSize: 12, baseSize: 12,
+                lineHeight: UI.calcTextSize("Ag", font: font).y, style: nil
+            )]
+        case .styled(let document):
+            return document.runs.compactMap { run in
+                let (font, baseSize) = resolveFont(for: run.style)
+                guard let font else { return nil }
+                let fontSize = scaledPointSize(for: run.style)
+                return Run(
+                    text: run.text, font: font, fontSize: fontSize, baseSize: baseSize,
+                    lineHeight: max(fontSize * 1.25, 16), style: run.style
+                )
+            }
+        }
+    }
+
+    private func resolveFont(for style: MacStyleRecord) -> (font: UnsafeMutablePointer<ImFont>?, baseSize: Float) {
+        if style.face.contains(.italic) {
+            if style.fontCategory == .serif, let serifItalic = AppFonts.serifItalic {
+                return (serifItalic, 16.0)
+            }
+            if let italic = AppFonts.italic {
+                return (italic, 16.0)
+            }
+        }
+        switch style.fontCategory {
+        case .system:
+            return (AppFonts.charcoal ?? AppFonts.genevaMedium ?? UI.currentFont, 16.0)
+        case .monospace:
+            return (AppFonts.monospace ?? AppFonts.geneva ?? UI.currentFont, 12.0)
+        case .serif:
+            return (AppFonts.serif ?? AppFonts.genevaMedium ?? AppFonts.geneva ?? UI.currentFont, 16.0)
+        case .sansSerif, .symbol:
+            if style.face.contains(.bold), let charcoal = AppFonts.charcoal {
+                return (charcoal, 16.0)
+            }
+            return (AppFonts.genevaMedium ?? AppFonts.geneva ?? UI.currentFont, 15.0)
+        }
+    }
+
+    private func scaledPointSize(for style: MacStyleRecord) -> Float {
+        // Classic Mac 9-36pt mapped smoothly to logical UI points (12pt -> ~14px readable)
+        let raw = max(9, min(36, Int(style.fontSize)))
+        return max(11.0, min(34.0, Float(raw) * 1.15))
+    }
+
+    private func computeLayout(width: Float) -> Layout {
+        var lines: [Line] = []
+        var characters: [Character] = []
+        var line = Line(start: 0, end: 0)
+        var penX: Float = 0
+
+        func endLine() {
+            line.end = characters.count
+            lines.append(line)
+            penX = 0
+        }
+
+        for run in runs() {
+            func add(_ source: ArraySlice<Character>, width: Float) {
+                line.pieces.append(Piece(
+                    start: characters.count, source: Array(source), text: Self.expandTabs(String(source)),
+                    font: run.font, fontSize: run.fontSize, baseSize: run.baseSize,
+                    x: penX, width: width, style: run.style
+                ))
+                line.height = max(line.height, run.lineHeight)
+                characters.append(contentsOf: source)
+                penX += width
+            }
+            func measured(_ source: ArraySlice<Character>) -> Float {
+                Self.measure(Self.expandTabs(String(source)), font: run.font) * (run.fontSize / run.baseSize)
+            }
+
+            let runCharacters = Array(run.text)
+            for (index, paragraph) in runCharacters.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                if index > 0 {
+                    line.height = max(line.height, run.lineHeight)
+                    endLine()
+                    characters.append("\n")
+                    line = Line(start: characters.count, end: characters.count)
+                }
+                for token in Self.tokens(paragraph) {
+                    var rest = token
+                    var restWidth = measured(rest)
+                    let isSpace = rest.first?.isBlank == true
+                    if penX > 0, !isSpace, penX + restWidth > width {
+                        endLine()
+                        line = Line(start: characters.count, end: characters.count)
+                    }
+                    // Break a word that is wider than the whole line.
+                    while !isSpace, restWidth > width, rest.count > 1 {
+                        var count = max(1, min(rest.count - 1, Int(Float(rest.count) * width / restWidth)))
+                        while count > 1, measured(rest.prefix(count)) > width { count -= 1 }
+                        add(rest.prefix(count), width: measured(rest.prefix(count)))
+                        endLine()
+                        line = Line(start: characters.count, end: characters.count)
+                        rest = rest.dropFirst(count)
+                        restWidth = measured(rest)
+                    }
+                    add(rest, width: restWidth)
+                }
+            }
+        }
+        endLine()
+
+        let lineGap: Float = if case .styled = content { 2 } else { 0 }
+        var y: Float = 0
+        for i in lines.indices {
+            lines[i].height = max(lines[i].height, 12)
+            lines[i].y = y
+            y += lines[i].height + lineGap
+        }
+        return Layout(content: content, width: width, characters: characters, lines: lines, height: y)
+    }
+
+    /// Splits a paragraph into words and the blanks between them.
+    private static func tokens(_ paragraph: ArraySlice<Character>) -> [ArraySlice<Character>] {
+        var result: [ArraySlice<Character>] = []
+        var start = paragraph.startIndex
+        for i in paragraph.indices where i > start && paragraph[i].isBlank != paragraph[i - 1].isBlank {
+            result.append(paragraph[start..<i])
+            start = i
+        }
+        if start < paragraph.endIndex { result.append(paragraph[start...]) }
+        return result
+    }
+}
+
+private extension Character {
+    var isBlank: Bool { self == " " || self == "\t" }
+}
+
+/// The part of `SelectableText` that follows the pointer.
+@MainActor
+private struct SelectionArea: UIComponent {
+    let id: String
+    let size: ImVec2
+    let layout: SelectableText.Layout
+    let state: SelectableTextState
+
+    nonisolated func render() {
+        MainActor.assumeIsolated {
+            let origin = ImGui.GetCursorScreenPos()
+            CImGui_PushItemFlagNoTabStop()
+            _ = ImGui.InvisibleButton(id, size)
+            CImGui_PopItemFlagNoTabStop()
+
+            if ImGui.IsItemHovered(0) || ImGui.IsItemActive() {
+                ImGui.SetMouseCursor(ImGuiMouseCursor(ImGuiMouseCursor_TextInput.rawValue))
+            }
+            let mouse = ImGui.GetMousePos()
+            let offset = SelectableText.offset(at: ImVec2(mouse.x - origin.x, mouse.y - origin.y), in: layout)
+            if ImGui.IsItemActivated() {
+                switch ImGui.GetMouseClickedCount(0) {
+                case 2:
+                    state.selectWord(at: offset)
+                case 3...:
+                    state.selectParagraph(at: offset)
+                default:
+                    state.focus = offset
+                    if !ImGui.GetIO().pointee.KeyShift { state.anchor = offset }
+                }
+            } else if ImGui.IsItemActive(), ImGui.IsMouseDragging(0, 2) {
+                state.focus = offset
+                scrollTowardPointer(mouse)
+            }
+        }
+    }
+
+    /// Scrolls the pane while the pointer is dragged above or below it.
+    private func scrollTowardPointer(_ mouse: ImVec2) {
+        let top = ImGui.GetWindowPos().y
+        let bottom = top + ImGui.GetWindowSize().y
+        let distance = mouse.y < top ? mouse.y - top : max(0, mouse.y - bottom)
+        guard distance != 0 else { return }
+        ImGui.SetScrollY(max(0, min(ImGui.GetScrollMaxY(), ImGui.GetScrollY() + distance * 0.2)))
+    }
+}

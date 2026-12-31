@@ -181,22 +181,17 @@ extension SettingsScreen {
         Spacing()
 
         let hasSelection = selIdx >= 0 && selIdx < router.ports.count
-        BeginDisabled(!canEdit) { [self] in
-            Button("Add Port...##srport_add", size: ImVec2(94, 0)) { [self] in
+        ListButtonBar(
+            id: "srport",
+            add: .init(enabled: canEdit) { [self] in
                 router.openAddPortModal(defaultInterface: appState.links.defaultInterface)
+            },
+            edit: .init(enabled: canEdit && hasSelection) { [self] in router.openEditPortModal(at: selIdx) },
+            remove: .init(enabled: canEdit && hasSelection) { [self] in
+                router.selectedPortIndex = Int32(selIdx)
+                router.removeSelectedPort()
             }
-            SameLine(spacing: 8)
-            BeginDisabled(!hasSelection) { [self] in
-                Button("Edit...##srport_edit", size: ImVec2(68, 0)) { [self] in
-                    router.openEditPortModal(at: selIdx)
-                }
-                SameLine(spacing: 8)
-                Button("Remove Port##srport_rm", size: ImVec2(96, 0)) { [self] in
-                    router.selectedPortIndex = Int32(selIdx)
-                    router.removeSelectedPort()
-                }
-            }
-        }
+        )
 
         renderRouterPortModal()
         renderPaneError(router.errorMessage)
@@ -302,21 +297,14 @@ extension SettingsScreen {
             Spacing()
 
             let hasSelection = router.selectedAURPIndex >= 0 && Int(router.selectedAURPIndex) < aurpIndices.count
-            BeginDisabled(!canEdit) { [self] in
-                Button("Add Tunnel...##raurp_add", size: ImVec2(106, 0)) { [self] in
-                    router.openAddAURPModal()
-                }
-                SameLine(spacing: 8)
-                BeginDisabled(!hasSelection) { [self] in
-                    Button("Edit...##raurp_edit", size: ImVec2(68, 0)) { [self] in
-                        router.openEditAURPModal(rowIndex: Int(router.selectedAURPIndex))
-                    }
-                    SameLine(spacing: 8)
-                    Button("Remove##raurp_rm", size: ImVec2(74, 0)) { [self] in
-                        router.removeSelectedAURPTunnel()
-                    }
-                }
-            }
+            ListButtonBar(
+                id: "raurp",
+                add: .init(enabled: canEdit) { [self] in router.openAddAURPModal() },
+                edit: .init(enabled: canEdit && hasSelection) { [self] in
+                    router.openEditAURPModal(rowIndex: Int(router.selectedAURPIndex))
+                },
+                remove: .init(enabled: canEdit && hasSelection) { [self] in router.removeSelectedAURPTunnel() }
+            )
 
             renderRouterAURPModal()
             renderPaneError(router.errorMessage)

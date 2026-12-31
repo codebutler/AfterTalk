@@ -3444,7 +3444,8 @@ void ImGui::TableHeader(const char* label)
         const bool is_last_col = (column->NextEnabledColumn == -1);
         const bool has_outer_h = (table->Flags & ImGuiTableFlags_BordersOuterH) != 0;
         const bool has_outer_v = (table->Flags & ImGuiTableFlags_BordersOuterV) != 0;
-        const bool has_scrollbar_y = (table->InnerWindow->ScrollbarY != 0);
+        // The table's own scrollbar, not the one of the window around a table that doesn't scroll.
+        const bool has_scrollbar_y = table->InnerWindow != table->OuterWindow && table->InnerWindow->ScrollbarY;
 
         const bool draw_top = !has_outer_h || (table->CurrentRow > 0);
         const bool draw_left = !is_first_col;
