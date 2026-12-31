@@ -547,6 +547,27 @@ struct P2PLinkAndGuestTests {
         return store
     }
 
+    @Test("Going Unlisted with new relays does not announce the node on them")
+    func unlistedWithNewRelays() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(try NodeIdentity(), signaling: signaling, visibility: .discoverable)
+        await node.start()
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 1)
+
+        await node.updateConfig(announce: true) {
+            $0.relays = ["ws://127.0.0.1:1/"]
+            $0.visibility = .unlisted
+        }
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 1)
+
+        await node.updateConfig {
+            $0.relays = ["ws://127.0.0.1:2/"]
+            $0.visibility = .discoverable
+        }
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 2)
+        await node.stop()
+    }
+
     private func isConnected(_ manager: P2PManager, to peer: NodeIdentity) async -> Bool {
         await manager.snapshot().connectionStates[peer.peerID]?.isConnected == true
     }
@@ -837,7 +858,9 @@ struct P2PLinkAndGuestTests {
         let node = manager(alice, store: store(trusting: bob), signaling: signaling)
         await node.start()
         #expect(await poll { signaling.contents(pairTopic).count == 1 })
-        #expect(await poll { await node.snapshot().connectionStates[bob.peerID] == .connecting })
+        // The link shows as connecting shortly before its session is set up.
+        #expect(await poll { await node.hasSession(with: bob.peerID) })
+        #expect(await node.snapshot().connectionStates[bob.peerID] == .connecting)
         await node.recoverLinks()
         #expect(await node.snapshot().connectionStates[bob.peerID] == .connecting)
         signaling.setRelayCount(1)
@@ -960,4 +983,8 @@ struct P2PLinkAndGuestTests {
         await alice.close()
         await bob.close()
     }
+}
+
+private extension P2PManager {
+    func hasSession(with peerID: String) -> Bool { activeSessions[peerID] != nil }
 }

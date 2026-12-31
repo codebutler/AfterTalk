@@ -151,25 +151,16 @@ extension StandaloneMCPBackend {
 
     public func p2pConfigure(params: [String: Value]) async throws -> Value {
         let mgr = try ensureP2PManager()
-        if let enabled = params["enabled"]?.boolValue {
-            p2pDesiredEnabled = enabled
-            if enabled && !p2pStarted {
-                await mgr.start()
-                if p2pDesiredEnabled && !isShuttingDown {
-                    p2pStarted = true
-                } else {
-                    await mgr.stop()
-                    p2pStarted = false
-                }
-            } else if !enabled && p2pStarted {
-                p2pStarted = false
-                await mgr.stop()
-            }
+        let enabled = params["enabled"]?.boolValue
+        if let enabled { p2pDesiredEnabled = enabled }
+        if enabled == false && p2pStarted {
+            p2pStarted = false
+            await mgr.stop()
         }
-        if let visStr = params["visibility"]?.stringValue, let vis = PeerVisibility(rawValue: visStr.lowercased()) {
-            await mgr.setVisibility(vis)
-        }
-        await mgr.updateConfig { cfg in
+        // Before the start, so that it uses the new settings.
+        let visibility = params["visibility"]?.stringValue.flatMap { PeerVisibility(rawValue: $0.lowercased()) }
+        await mgr.updateConfig(announce: visibility != nil) { cfg in
+            if let visibility { cfg.visibility = visibility }
             if let name = params["display_name"]?.stringValue { cfg.displayName = name }
             if let zone = params["zone"]?.stringValue { cfg.zoneName = zone }
             if let note = params["note"]?.stringValue { cfg.note = note }
@@ -182,6 +173,15 @@ extension StandaloneMCPBackend {
             if let privStr = params["privacy_policy"]?.stringValue,
                let policy = RequestPrivacyPolicy(rawValue: privStr.lowercased()) {
                 cfg.privacyPolicy = policy
+            }
+        }
+        if enabled == true && p2pDesiredEnabled && !p2pStarted {
+            await mgr.start()
+            if p2pDesiredEnabled && !isShuttingDown {
+                p2pStarted = true
+            } else {
+                await mgr.stop()
+                p2pStarted = false
             }
         }
         await eventBus.notifyResourceUpdated("aftertalk://p2p/state")

@@ -1043,7 +1043,9 @@ public actor DaemonSupervisor {
 
         case "p2p":
             let mgr = try ensureP2PManager()
-            await mgr.updateConfig { p2pCfg in
+            let visibility = cfg["visibility"]?.stringValue.flatMap { PeerVisibility(rawValue: $0.lowercased()) }
+            await mgr.updateConfig(announce: visibility != nil) { p2pCfg in
+                if let visibility { p2pCfg.visibility = visibility }
                 if let name = cfg["display_name"]?.stringValue { p2pCfg.displayName = name }
                 if let zone = cfg["zone"]?.stringValue { p2pCfg.zoneName = zone }
                 if let note = cfg["note"]?.stringValue { p2pCfg.note = note }
@@ -1059,9 +1061,6 @@ public actor DaemonSupervisor {
                    let policy = RequestPrivacyPolicy(rawValue: privStr.lowercased()) {
                     p2pCfg.privacyPolicy = policy
                 }
-            }
-            if let visStr = cfg["visibility"]?.stringValue, let vis = PeerVisibility(rawValue: visStr.lowercased()) {
-                await mgr.setVisibility(vis)
             }
             if !p2pStarted {
                 await mgr.start()

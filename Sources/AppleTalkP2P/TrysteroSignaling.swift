@@ -484,7 +484,7 @@ public actor NostrRelayPool: SignalingTransport {
     /// - Parameter pingInterval: Silence after which a relay is pinged. After three times that
     ///   without an answer the connection is closed and made again.
     public init(relayURLs: [String] = TrysteroTopics.defaultRelays, pingInterval: Duration = .seconds(30)) {
-        self.relayURLs = relayURLs.isEmpty ? TrysteroTopics.defaultRelays : relayURLs
+        self.relayURLs = TrysteroTopics.effectiveRelays(relayURLs)
         self.pingInterval = TimeAmount(pingInterval)
         // Use SwiftNIO's shared singleton event-loop group so `deinit` never has to call
         // blocking `syncShutdownGracefully()` on a Swift cooperative thread.
@@ -554,7 +554,7 @@ public actor NostrRelayPool: SignalingTransport {
     /// subscriptions. An empty list means the default relays, as in `init`.
     public func setRelays(_ urls: [String]) async {
         let previous = relayURLs
-        relayURLs = urls.isEmpty ? TrysteroTopics.defaultRelays : urls
+        relayURLs = TrysteroTopics.effectiveRelays(urls)
         for url in Set(previous).subtracting(relayURLs) {
             relayStatusMap.removeValue(forKey: url)
             channels.removeValue(forKey: url)?.close(promise: nil)
@@ -676,6 +676,8 @@ public actor NostrRelayPool: SignalingTransport {
         let path = url.path.isEmpty ? "/" : url.path
 
         let wsPromise = group.next().makePromise(of: (any Channel).self)
+        // Kept so that a connection whose WebSocket upgrade fails or stalls is closed, not leaked.
+        var openedChannel: (any Channel)?
         do {
             let sslContext: NIOSSLContext?
             if useTLS {
@@ -734,6 +736,7 @@ public actor NostrRelayPool: SignalingTransport {
                 }
 
             let rawChannel = try await bootstrap.connect(host: host, port: port).get()
+            openedChannel = rawChannel
             guard isRunning, expectedGeneration == nil || lifecycleGeneration == expectedGeneration else {
                 try? await rawChannel.close().get()
                 wsPromise.fail(ChannelError.eof)
@@ -775,6 +778,7 @@ public actor NostrRelayPool: SignalingTransport {
             }
         } catch {
             wsPromise.fail(error)
+            openedChannel?.close(promise: nil)
             guard relayURLs.contains(urlString), channels[urlString]?.isActive != true else { return }
             let prevErr = relayStatusMap[urlString]
             relayStatusMap[urlString] = SignalingRelayStatus(
