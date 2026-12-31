@@ -299,17 +299,22 @@ struct P2PWebDemoWasm0BridgeTests {
         #expect(hasZoneB)
 
         // 5. Verify NBP `BrRq -> FwdReq -> LkUp -> LkUp-Reply` from Mac A discovers Browser B's "Quadra 650"!
-        let nbpHits = try await macA.lookup(
-            object: "=",
-            type: "AFPServer",
-            zone: zoneB,
-            timeout: .milliseconds(1500),
-            interval: .milliseconds(300),
-            limit: 16
-        )
-        let matchedQuadra: NBPTuple? = nbpHits.first { tuple in
-            tuple.object == "Quadra 650" && tuple.type == "AFPServer"
-        }
+        // A lookup listens for its whole timeout, so it is repeated instead of made longer: GitHub's Macs can
+        // stand still for longer than one lookup takes.
+        var nbpHits: [NBPTuple] = []
+        var matchedQuadra: NBPTuple?
+        let lookupDeadline = ContinuousClock.now + .seconds(60)
+        repeat {
+            nbpHits = try await macA.lookup(
+                object: "=",
+                type: "AFPServer",
+                zone: zoneB,
+                timeout: .milliseconds(1500),
+                interval: .milliseconds(300),
+                limit: 16
+            )
+            matchedQuadra = nbpHits.first { $0.object == "Quadra 650" && $0.type == "AFPServer" }
+        } while matchedQuadra == nil && ContinuousClock.now < lookupDeadline
         let remoteQuadra = try #require(
             matchedQuadra,
             "Mac A must discover Browser B's Quadra 650 in zone '\(zoneB)', got: \(nbpHits)"

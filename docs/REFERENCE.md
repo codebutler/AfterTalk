@@ -28,6 +28,7 @@ Complete technical, CLI, packaging, protocol, and repository reference for conne
   - [MacIP Gateway (`aft macip`)](#macip-gateway-aft-macip)
   - [Retro HTTP Proxy & TLS Bridge (`aft proxy`)](#retro-http-proxy--tls-bridge-aft-proxy)
   - [Network Time Server (`aft time`)](#network-time-server-aft-time)
+  - [Chat Rooms (`aft chat`)](#chat-rooms-aft-chat)
   - [AppleTalk Printing (`aft print`)](#appletalk-printing-aft-print)
   - [Program Linking / Remote Apple Events (`aft ppc`)](#program-linking--remote-apple-events-aft-ppc)
   - [AFP Client (`aft afp connect`)](#afp-client-aft-afp-connect)
@@ -61,6 +62,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **ARAP & PPP Dial-In / Serial Server (`Sources/ARAPServer`, `aft talk arap` / `aft talk dialin`)** - Unified AppleTalk Remote Access Protocol (ARAP 1.0/2.0 over Apple `OTLib$AR2` `SOH ESC STX` + CRC-16-IBM & DES mutual auth) and Point-to-Point Protocol (PPP RFC 1662 async HDLC framing with 16-bit CCITT FCS, RFC 1661 LCP, RFC 1334 PAP, RFC 1994 CHAP-MD5, RFC 1332/1877 IPCP IPv4/DNS assignment wired directly into `MacIPGateway`'s `UserspaceNATEngine`) with automatic protocol detection (`Auto`, `ARAP`, or `PPP`), regex-free Hayes AT modem emulator/answerer, direct USB-to-serial (`/dev/cu.*`, `/dev/ttyUSB*`), and TCP dial-in (WiModem232 / emulator serial-over-TCP)
 - **MacIP Gateway (`Sources/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk
 - **Retro HTTP Proxy & TLS Bridge (`Sources/RetroProxy`, `aft proxy`)** - HTTP/1.0–1.1 proxy with `passthrough`, `retro` (HTML/CSS rewriting and WebP/AVIF/PNG to JPEG/GIF image transcoding), and `wayback` modes for Internet Explorer 4/5 & Netscape, plus a plaintext-to-TLS/STARTTLS bridge (`irc`, `imaps`, `pop3s`, `smtps`, `smtp-starttls`, `nntps`)
+- **Chat Rooms (`Sources/AfterTalkChat`, `aft chat`)** - A chat room on this computer that Macs with System 7 to Mac OS 9 join with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat) over AppleTalk (`ATP`, NBP `GlobalTalk Chat ATP 2`), and a client for such rooms
 - **Network Time Server (`Sources/TimeServer`, `aft time`)** - AppleTalk **TimeLord** (`ATP` socket `204`, NBP `TimeLord`) for System 6–8.1 / Apple IIgs and local RFC 4330 **SNTP/NTP** responder (`UDP 123`) for Mac OS 8.5–9
 - **Classic Mac & Apple II NetBoot Server (`Sources/NetBootServer`, `aft netboot`)** - Boot New World ROM PowerPC Macs (iMac G3, B&W G3, Power Mac G4, iBook, PowerBook G3/G4) diskless over Ethernet (hold `N` at startup) with a read-only RFC 1350 + RFC 2347/2348/2349 TFTP server (`Mac OS ROM`), safe ProxyDHCP Apple BSDP responder (`AAPLBSDPC`, `yiaddr = 0.0.0.0` so your LAN DHCP server is never disrupted), optional strictly-filtered NetBoot 1.0 BOOTP (`macnc`, off by default), and integrated `AFPServer` over TCP/DSI serving shared read-only system `.img` and per-client writable shadow `.img` files — plus **Apple IIgs (ROM 01/03) & Apple IIe Workstation Card diskless `a2boot`** over AppleTalk NBP/ATP + paired AFP 1.1/2.0 (`ProDOS Info` + `HasConfigInfo`, verified live on Apple IIgs ROM 03 in headless GSport over LToUDP)
 - **Live AppleTalk Packet Inspector (`aft talk sniff`, `AppleTalk Tools → Packet Monitor`)** - Real-time protocol dissector (AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, ADSP) with filtering and side-by-side hex/ASCII dump across EtherTalk, LToUDP, TashTalk, and AURP
@@ -591,6 +593,28 @@ aft time query --sntp 127.0.0.1 --port 123
 ```
 
 In AfterTalk, configure TimeLord and SNTP in **Settings → Time Server**.
+
+### Chat Rooms (`aft chat`)
+
+Open a chat room that Macs with System 7 to Mac OS 9 join with the free program [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases) 1.2 by Karl Baron. The room appears in its **Join** dialog, in the zone of the interface. You can take part from the command line too, also in rooms that a Mac hosts:
+
+```bash
+# Open a room, and write in it as Ada (one message per line, /me waves for an action)
+aft chat serve --interface en0 --name "Lounge" --nickname Ada
+
+# Only host the room
+aft chat serve --interface ltoudp --name "Lounge"
+
+# Find rooms, take part in one, or send a single message
+aft chat rooms --interface en0
+aft chat join "Lounge" --nickname Ben --interface en0
+aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
+```
+
+- A room name has at most 26 characters and a nickname at most 30, all of the Mac's character set (MacRoman). A message has at most 500.
+- The room keeps the last 500 lines while it is open, and shows them to people who join later.
+- Everyone who can reach your AppleTalk network can join and read along: GlobalTalk Chat has no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
+- As a background service: `aft daemon config add-service chat` with the settings `room`, `nickname`, `zone`, `socket` and `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`.
 
 ### AppleTalk Printing (`aft print`)
 
@@ -1155,6 +1179,7 @@ All R2, Sparkle, GPG, and Sentry upload steps are gracefully gated so dry-run or
 - **Timbuktu Pro (Classic 68k / PowerPC)** - Authentic AppleTalk ATP+ADSP (NBP `"Timbuktu Host"`) & TCP/IP (`UDP 407` + dynamic TCP) remote screen, control, and FlashNote client (`Sources/TimbuktuProtocol`, `aft timbuktu`, and **Chooser → Remote Control** + Platinum Remote Screen windows): Guest, Legacy Scrambled & Double-Pass FIPS 46-3 DES challenge-response auth, QuickDraw Protocol (QDP) 1/2/4/8/16/32 bpp framebuffer decoder with `PUP_SmallCache`/`PUP_BigCache` & `PixPat` tiling, interactive mouse/ADB keyboard injection, and Service 2 FlashNotes with file attachments
 - **MacIP (`IPGATEWAY`)** - IP-over-AppleTalk (DDP type 22) gateway with userspace TCP/UDP/ICMP NAT for MacTCP & Open Transport
 - **Retro HTTP Proxy & TLS Bridge (`Sources/RetroProxy`)** - HTTP/1.0–1.1 proxy (`passthrough`, `retro` HTML/CSS + image transcoding, `wayback`) and plaintext-to-TLS 1.3 / STARTTLS port-forwarding bridge
+- **Chat (`Sources/AfterTalkChat`)** - GlobalTalk Chat rooms and client (`ATP`, protocol versions 1 to 5)
 - **Network Time (`Sources/TimeServer`)** - AppleTalk TimeLord (`ATP` socket `204`) and local RFC 4330 SNTP/NTP (`UDP 123`)
 - **Classic Mac & Apple II NetBoot (`NetBootServer`)** - Read-only RFC 1350 + RFC 2347/2348/2349 TFTP (`blksize`/`tsize`/`timeout`), safe ProxyDHCP BSDP (`AAPLBSDPC`, `yiaddr = 0.0.0.0`), optional strictly-filtered NetBoot 1.0 BOOTP (`macnc`), `.nbi` discovery (`NBImageInfo.plist`), per-client writable shadow `.img` provisioning backed by `AFPServer` over TCP/DSI, and Apple IIgs / Apple IIe diskless `a2boot` over AppleTalk NBP/ATP + AFP 1.1/2.0 (`ProDOS Info` + `HasConfigInfo`, verified live on Apple IIgs ROM 03 in headless GSport over LToUDP)
 - **PAP (Printer Access Protocol), LPR & AirPrint / IPP Everywhere (`PAPProtocol`, `AirPrintBridge`)** - Full PAP client, LaserWriter Utility, simultaneous multi-printer virtual server (`LaserWriter` PostScript DSC 2.0, `ImageWriter` 8-pin 72/144 dpi + 4-color CMYK ribbon + green-bar paper, `LQ` 24-pin 216 dpi, `DeskWriter` HP PCL3 modes 0–3 + CMY/KCMY/RGB, `Color StyleWriter` / `GrayShare` capture, pure-Swift PNG & multi-page PDF output, and RFC 1179 LPR), plus the AirPrint / IPP 2.0 / IPP Everywhere bridge (RFC 8010/8011, PWG 5100.14, Apple URF & PWG-Raster decoding, FIFO PAP queuing)
@@ -1219,6 +1244,7 @@ AfterTalk/
 │   ├── RetroProxy/            # Retro HTTP proxy (passthrough/retro/wayback) & TLS 1.3 / STARTTLS bridge
 │   ├── Shared/                # Common networking types
 │   ├── TimbuktuProtocol/      # Farallon/Netopia Timbuktu Pro (AppleTalk ATP+ADSP & TCP/IP UDP 407), DES auth, QDP & FlashNotes
+│   ├── AfterTalkChat/         # Chat rooms in the protocol of GlobalTalk Chat, server and client
 │   ├── TimeServer/            # AppleTalk TimeLord (ATP) & RFC 4330 SNTP/NTP server/client
 │   └── Utilities/             # MacRoman, AppleDouble, resource fork, icon, snd, PICT & styl decoders
 ├── Packages/

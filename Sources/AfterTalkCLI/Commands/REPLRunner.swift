@@ -23,11 +23,33 @@ enum TerminalHelpers {
     /// so interactive CLI input and Tab-completion callbacks never occupy Swift's cooperative thread pool.
     static let stdinQueue = DispatchQueue(label: "com.codebutler.aftertalk.cli.stdin", qos: .userInteractive)
 
+    /// The next line of standard input, or `nil` at its end. Blocks.
+    ///
+    /// Swift's `readLine` holds C's lock on `stdin` while it waits, and both `fflush(nil)` and the end of
+    /// the program wait for that lock. So this reads without C's buffer. It takes one byte at a time, to
+    /// leave the lines after this one to whoever reads next.
+    static func nextLine(strippingNewline: Bool = true) -> String? {
+        var line: [UInt8] = []
+        var byte: UInt8 = 0
+        while line.last != UInt8(ascii: "\n") {
+            let count = read(STDIN_FILENO, &byte, 1)
+            if count < 0, errno == EINTR { continue }
+            guard count == 1 else { break }
+            line.append(byte)
+        }
+        if line.isEmpty { return nil }
+        if strippingNewline, line.last == UInt8(ascii: "\n") {
+            line.removeLast()
+            if line.last == UInt8(ascii: "\r") { line.removeLast() }
+        }
+        return String(decoding: line, as: UTF8.self)
+    }
+
     /// Read a line from stdin off Swift's cooperative thread pool.
     static func readLineAsync(strippingNewline: Bool = true) async -> String? {
         await withCheckedContinuation { continuation in
             stdinQueue.async {
-                continuation.resume(returning: readLine(strippingNewline: strippingNewline))
+                continuation.resume(returning: nextLine(strippingNewline: strippingNewline))
             }
         }
     }
@@ -53,7 +75,7 @@ enum TerminalHelpers {
     /// Read password without echo (supports UTF-8 and restores terminal on Ctrl+C / EOF)
     static func readPassword() -> String? {
         guard isatty(STDIN_FILENO) != 0 else {
-            return readLine()
+            return nextLine()
         }
 
         let oldSettings = enableRawMode()
@@ -84,7 +106,7 @@ enum TerminalHelpers {
 
     /// Read a single password line from stdin (for --password-stdin)
     static func readPasswordFromStdin() -> String? {
-        guard let line = readLine(strippingNewline: true) else {
+        guard let line = nextLine() else {
             return nil
         }
         return line.hasSuffix("\r") ? String(line.dropLast()) : line

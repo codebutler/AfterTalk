@@ -1,0 +1,308 @@
+// ChatRoom.swift
+// AfterTalkChat
+//
+// The state of one chat room: who is in it and what was said. It knows nothing about packets, so that
+// other ways to reach a room can be added beside GlobalTalk Chat's protocol.
+
+#if os(WASI)
+public import FoundationEssentials
+#else
+public import Foundation
+#endif
+import AppleTalkCore
+import Utilities
+
+/// One line of a room's history.
+public struct ChatLine: Sendable, Equatable, Identifiable {
+    public enum Event: Sendable, Equatable {
+        case message
+        /// What someone does, written as `/me waves`. The text is only `waves`.
+        case action
+        /// Someone came or went. There is no text.
+        case presence(ChatPresence)
+    }
+
+    /// Starts at 1 and goes up by one from line to line.
+    public let id: UInt32
+    public let date: Date
+    public let event: Event
+    public let user: UInt32
+    public let nickname: String
+    public let text: String
+
+    public init(id: UInt32, date: Date, event: Event, user: UInt32, nickname: String, text: String = "") {
+        self.id = id
+        self.date = date
+        self.event = event
+        self.user = user
+        self.nickname = nickname
+        self.text = text
+    }
+
+    /// The line as people read it, without its time.
+    public var summary: String {
+        switch event {
+        case .message: "\(nickname): \(text)"
+        case .action: "* \(nickname) \(text)"
+        case .presence(.online): "\(nickname) joined"
+        case .presence(.offline): "\(nickname) left"
+        case .presence(.timedOut): "\(nickname) left (connection lost)"
+        }
+    }
+}
+
+/// Someone who is or was in the room.
+public struct ChatUser: Sendable, Equatable, Identifiable {
+    /// Below 65,536: GlobalTalk Chat keeps only 16 bits.
+    public let id: UInt32
+    public internal(set) var nickname: String
+    public internal(set) var presence: ChatPresence
+    /// When the user last came or wrote something.
+    public internal(set) var lastActive: Date
+}
+
+/// A Mac on which someone uses the room.
+public struct ChatNode: Sendable, Hashable {
+    public let network: UInt16
+    public let node: UInt8
+
+    public init(network: UInt16, node: UInt8) {
+        self.network = network
+        self.node = node
+    }
+}
+
+/// One login. A user who logs in on two Macs has two.
+public struct ChatSession: Sendable, Equatable, Identifiable {
+    /// A random number, so that nobody can guess the session of someone else.
+    public let id: UInt32
+    public let user: UInt32
+    /// Where the session was opened, or `nil` for someone at this computer. Requests from elsewhere are
+    /// refused, because a session number is sent in the clear.
+    public let node: ChatNode?
+    public let login: ChatLogin
+    var lastSeen: ContinuousClock.Instant
+}
+
+/// The people and the history of one room.
+///
+/// People with the same nickname are the same user, whatever the case of the letters, as in GlobalTalk
+/// Chat: a Mac that crashed can come back under its name at once. The room tells the others about the
+/// first login and the last logout of a user.
+public struct ChatRoom: Sendable {
+    /// What one room holds and allows. Everyone on the network can log in, so all of it is bounded.
+    public struct Limits: Sendable, Equatable {
+        /// How many lines the history keeps. A client of GlobalTalk Chat takes a jump back by more than
+        /// 500 as a sign that the room started again.
+        public var lines = 500
+        /// How many users fit in one reply, with the ones who left and are still in the history.
+        public var users = GlobalTalkChat.maxUsers
+        public var sessionsPerNode = 4
+        /// How long a silent client stays.
+        public var sessionTimeout: Duration = .seconds(90)
+        /// How many messages and logins one Mac may send at once, and how long until it may send one more.
+        public var burst = 5
+        public var interval: Duration = .seconds(1)
+
+        public init() {}
+    }
+
+    /// Why the room refused something.
+    public enum Problem: Error, Sendable, Equatable {
+        /// Empty, or in use at this computer.
+        case nickname
+        /// Not logged in, or not from this Mac.
+        case session
+        case empty
+        case tooFast
+        case full
+    }
+
+    /// The messages and logins that one Mac may still send. It fills up with time (a token bucket).
+    private struct Allowance {
+        var tokens: Double
+        var updated: ContinuousClock.Instant
+    }
+
+    public let limits: Limits
+    /// By number.
+    private var usersByID: [UInt32: ChatUser] = [:]
+    private var sessionsByID: [UInt32: ChatSession] = [:]
+    private var allowances: [ChatNode: Allowance] = [:]
+    private var nextLine: UInt32 = 1
+    private var nextUser: UInt32 = 1
+    /// Oldest first.
+    public private(set) var lines: [ChatLine] = []
+
+    public init(limits: Limits = Limits()) { self.limits = limits }
+
+    // MARK: - Looking
+
+    /// Everyone the room knows, by nickname.
+    public var users: [ChatUser] {
+        usersByID.values.sorted { ($0.nickname.lowercased(), $0.id) < ($1.nickname.lowercased(), $1.id) }
+    }
+
+    public var sessions: [ChatSession] { Array(sessionsByID.values) }
+    public func user(_ id: UInt32) -> ChatUser? { usersByID[id] }
+    public func sessions(of user: UInt32) -> [ChatSession] {
+        sessionsByID.values.filter { $0.user == user }.sorted { $0.id < $1.id }
+    }
+
+    /// The lines after the one with this number.
+    public func lines(after id: UInt32) -> ArraySlice<ChatLine> {
+        guard let first = lines.first?.id, id >= first else { return lines[...] }
+        return lines.dropFirst(Int(id - first) + 1)
+    }
+
+    /// The session, if `node` may use it.
+    public func session(_ id: UInt32, from node: ChatNode?) -> ChatSession? {
+        guard let session = sessionsByID[id], session.node == node else { return nil }
+        return session
+    }
+
+    // MARK: - Coming and going
+
+    /// Lets someone in.
+    ///
+    /// - Returns: The new session, and the ones that had to end for it. A Mac that has too many loses the
+    ///   one that was silent for longest: after a crash its old sessions are still there.
+    public mutating func logIn(
+        _ login: ChatLogin, from node: ChatNode?, now: ContinuousClock.Instant = .now, date: Date
+    ) throws(Problem) -> (session: ChatSession, ended: [UInt32]) {
+        let nickname = Self.clean(login.nickname, limit: GlobalTalkChat.maxNicknameLength)
+        guard !nickname.isEmpty else { throw .nickname }
+        let known = usersByID.values.first { AppleTalkNameCodec.equalsCaseInsensitive($0.nickname, nickname) }
+        // Nobody else may speak as the person at this computer.
+        if node != nil, let known, sessionsByID.values.contains(where: { $0.user == known.id && $0.node == nil }) {
+            throw .nickname
+        }
+        try spend(node, now: now)
+
+        var ended: [UInt32] = []
+        if let node {
+            let here = sessionsByID.values.filter { $0.node == node }.sorted { $0.lastSeen < $1.lastSeen }
+            for old in here.dropLast(max(0, limits.sessionsPerNode - 1)) {
+                end(old.id, as: .offline, date: date)
+                ended.append(old.id)
+            }
+        }
+
+        let id: UInt32
+        if let known {
+            id = known.id
+            usersByID[id]?.nickname = nickname
+        } else {
+            try makeRoomForUser()
+            id = freeUserNumber()
+            usersByID[id] = ChatUser(id: id, nickname: nickname, presence: .offline, lastActive: date)
+        }
+        var number = UInt32.random(in: 1...UInt32.max)
+        while sessionsByID[number] != nil { number = .random(in: 1...UInt32.max) }
+        let session = ChatSession(id: number, user: id, node: node, login: login, lastSeen: now)
+        sessionsByID[number] = session
+        usersByID[id]?.lastActive = date
+        setPresence(.online, of: id, date: date)
+        return (session, ended)
+    }
+
+    public mutating func logOut(_ session: UInt32, date: Date) { end(session, as: .offline, date: date) }
+
+    /// Notes that a client is still there.
+    public mutating func keepAlive(_ session: UInt32, now: ContinuousClock.Instant = .now) {
+        sessionsByID[session]?.lastSeen = now
+    }
+
+    /// Ends the sessions that were silent for too long. Returns them.
+    public mutating func endSilentSessions(now: ContinuousClock.Instant = .now, date: Date) -> [UInt32] {
+        let silent = sessionsByID.values.filter { $0.node != nil && now - $0.lastSeen >= limits.sessionTimeout }
+        for session in silent { end(session.id, as: .timedOut, date: date) }
+        let full = limits.interval * limits.burst
+        allowances = allowances.filter { now - $0.value.updated < full }
+        return silent.map(\.id)
+    }
+
+    // MARK: - Talking
+
+    /// Adds a message to the history. Control characters are taken out: they would let someone fake
+    /// other lines, and a line break is one.
+    public mutating func post(
+        _ text: String, isAction: Bool = false, in session: UInt32, now: ContinuousClock.Instant = .now, date: Date
+    ) throws(Problem) {
+        guard let session = sessionsByID[session] else { throw .session }
+        let text = Self.clean(text, limit: GlobalTalkChat.maxTextLength)
+        guard !text.isEmpty else { throw .empty }
+        try spend(session.node, now: now)
+        usersByID[session.user]?.lastActive = date
+        add(isAction ? .action : .message, user: session.user, text: text, date: date)
+    }
+
+    // MARK: - Private
+
+    /// One line of printable text, without spaces around it, that fits when sent as MacRoman. That has
+    /// one byte for each Unicode scalar, also for the ones that it replaces.
+    static func clean(_ text: String, limit: Int) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: scalars.append(" ")
+            // Among them those that reverse the direction of text (Unicode Standard Annex #9).
+            case .format: break
+            default: scalars.append(scalar)
+            }
+        }
+        func trimmed(_ view: Substring.UnicodeScalarView) -> Substring.UnicodeScalarView {
+            var view = view
+            while view.first == " " { view.removeFirst() }
+            while view.last == " " { view.removeLast() }
+            return view
+        }
+        return String(trimmed(trimmed(scalars[...]).prefix(limit)))
+    }
+
+    /// Takes one token from the allowance of a Mac.
+    private mutating func spend(_ node: ChatNode?, now: ContinuousClock.Instant) throws(Problem) {
+        guard let node else { return }
+        var allowance = allowances[node] ?? Allowance(tokens: Double(limits.burst), updated: now)
+        allowance.tokens = min(Double(limits.burst), allowance.tokens + (now - allowance.updated) / limits.interval)
+        allowance.updated = now
+        defer { allowances[node] = allowance }
+        guard allowance.tokens >= 1 else { throw .tooFast }
+        allowance.tokens -= 1
+    }
+
+    private mutating func end(_ id: UInt32, as presence: ChatPresence, date: Date) {
+        guard let session = sessionsByID.removeValue(forKey: id) else { return }
+        guard !sessionsByID.values.contains(where: { $0.user == session.user }) else { return }
+        setPresence(presence, of: session.user, date: date)
+    }
+
+    private mutating func setPresence(_ presence: ChatPresence, of user: UInt32, date: Date) {
+        guard usersByID[user]?.presence != presence else { return }
+        usersByID[user]?.presence = presence
+        add(.presence(presence), user: user, date: date)
+    }
+
+    private mutating func add(_ event: ChatLine.Event, user: UInt32, text: String = "", date: Date) {
+        lines.append(ChatLine(
+            id: nextLine, date: date, event: event, user: user, nickname: usersByID[user]?.nickname ?? "", text: text
+        ))
+        nextLine += 1
+        if lines.count > limits.lines { lines.removeFirst(lines.count - limits.lines) }
+    }
+
+    /// Forgets the user who has been gone for longest if there are too many.
+    private mutating func makeRoomForUser() throws(Problem) {
+        guard usersByID.count >= limits.users else { return }
+        guard let gone = usersByID.values.filter({ $0.presence != .online }).min(by: { $0.lastActive < $1.lastActive })
+        else { throw .full }
+        usersByID[gone.id] = nil
+    }
+
+    private mutating func freeUserNumber() -> UInt32 {
+        // A number is only used again after 32,767 others, when its lines are long gone.
+        while usersByID[nextUser] != nil { nextUser = nextUser % 0x7FFF + 1 }
+        defer { nextUser = nextUser % 0x7FFF + 1 }
+        return nextUser
+    }
+}
