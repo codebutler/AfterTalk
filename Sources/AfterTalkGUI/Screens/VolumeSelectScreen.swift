@@ -2,7 +2,7 @@
 // AfterTalkGUI
 //
 // Movable modal volume selection dialog after successful AFP login.
-// Lets the user choose a volume, destination (AfterTalk vs macOS Finder),
+// Lets the user choose a volume, destination (AfterTalk vs the platform mount),
 // and per-server Read-Only preference with one unambiguous default action.
 
 import SwiftImGui
@@ -112,33 +112,36 @@ struct VolumeSelectScreen: Screen {
 
             Spacing()
 
-            // Destination selection: AfterTalk vs host OS mount (macOS Finder / Linux FUSE)
-            let labels = state.mountLabels
-            Text("Open with:")
-            let destBinding = Binding<Int32>(
-                get: { effectiveDestination },
-                set: { newValue in
-                    volumeState.openDestination = newValue
+            // Destination selection: AfterTalk vs the platform's mount destination (macOS Finder,
+            // Linux FUSE, or the Web Demo desktop). Browser pages with nowhere to mount omit it.
+            if canMountFinder || state.mountUIPlatform != .web {
+                let labels = state.mountLabels
+                Text("Open with:")
+                let destBinding = Binding<Int32>(
+                    get: { effectiveDestination },
+                    set: { newValue in
+                        volumeState.openDestination = newValue
+                    }
+                )
+                RadioButtonInt("AfterTalk", value: destBinding, buttonValue: 0)
+                SameLine(spacing: 16)
+                BeginDisabled(!canMountFinder) {
+                    RadioButtonInt(labels.mountDestinationName, value: destBinding, buttonValue: 1)
                 }
-            )
-            RadioButtonInt("AfterTalk", value: destBinding, buttonValue: 0)
-            SameLine(spacing: 16)
-            BeginDisabled(!canMountFinder) {
-                RadioButtonInt(labels.mountDestinationName, value: destBinding, buttonValue: 1)
-            }
 
-            if !state.fskitService.extensionStatus.isWorking {
+                if !canMountFinder {
+                    Spacing()
+                    Caption(labels.volumeSelectDisabledCaption).alignTextToFramePadding()
+                    SameLine(spacing: 10)
+                    Button(labels.volumeSelectSettingsButton, size: ImVec2(126, 0)) { [self] in
+                        state.openFinderIntegrationWindow()
+                    }
+                }
+
                 Spacing()
-                Caption(labels.volumeSelectDisabledCaption).alignTextToFramePadding()
-                SameLine(spacing: 10)
-                Button(labels.volumeSelectSettingsButton, size: ImVec2(126, 0)) { [self] in
-                    state.openFinderIntegrationWindow()
-                }
             }
 
-            Spacing()
-
-            // Per-volume Read-Only option (supported for both AfterTalk windows and macOS Finder mounts)
+            // Per-volume Read-Only option (supported for both AfterTalk windows and mounts)
             Checkbox("Open read-only", value: volumeState.$openReadOnly)
 
             let primaryLabel: String = {

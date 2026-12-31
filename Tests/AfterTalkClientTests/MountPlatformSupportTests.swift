@@ -25,6 +25,35 @@ struct MountPlatformSupportTests {
         #expect(labels.permissionDeniedError.contains("AfterTalk Helper"))
     }
 
+    @Test("Web labels never name the macOS Finder or FUSE")
+    func webLabelsOmitHostOSCopy() {
+        let labels = MountPlatformLabels(platform: .web)
+        #expect(labels.supportsHelperDaemon == false)
+        #expect(labels.mountDestinationName == "Desktop")
+
+        let mountStrings = [
+            labels.mountDestinationName,
+            labels.toolbarTooltipEmpty,
+            labels.toolbarTooltipMounted(count: 1),
+            labels.mountMenuItemLabel,
+            labels.mountedVolumesHeader,
+            labels.mountedVolumesEmptyHint,
+            labels.mountedVolumesOpenMenuItem,
+            labels.mountedVolumesUnmountAction,
+            labels.volumeSelectDisabledCaption,
+            labels.mountUnavailableAlertTitle,
+            labels.mountUnavailableAlertMessage,
+            labels.ltoUDPCaption,
+            labels.permissionDeniedError,
+            labels.helperUnavailableError
+        ]
+        for text in mountStrings {
+            #expect(!text.contains("macOS"))
+            #expect(!text.contains("Finder"))
+            #expect(!text.contains("FUSE"))
+        }
+    }
+
     @Test("Linux labels use native FUSE / File Manager copy and omit macOS-only terms")
     func linuxLabelsOmitMacOSCopy() {
         let labels = MountPlatformLabels(platform: .linux)

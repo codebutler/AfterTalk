@@ -519,7 +519,9 @@ final class FSKitMountService {
 
     @State var mountedVolumes: [MountedVolumeEntry] = []
     @State var selectedMountID: String? = nil
-    @State var extensionStatus: ExtensionStatusKind = .enabled
+    /// Only the virtual LAN demo hosts YoreFS; standalone and `/admin/` pages reject every mount request.
+    /// The host page selects LAN mode before `wasi_gui_init`, so this is settled when the service is created.
+    @State var extensionStatus: ExtensionStatusKind = WASIVirtualEnvironment.isVirtualLANMode ? .enabled : .unavailable
     @State var helperStatus: HelperDaemonStatusKind = .notFound
     @State var cliSymlinkStatus: CLISymlinkStatus = .notInstalled
     @State var cliInstallError: String = ""
