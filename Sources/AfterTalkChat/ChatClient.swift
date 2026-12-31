@@ -34,6 +34,8 @@ public actor ChatClient {
     /// The time of this computer minus the room's.
     private var clockOffset: TimeInterval = 0
     private var lastLine: UInt32 = 0
+    /// The line with the number ``lastLine``, to recognize the same history after a new login.
+    private var lastWireLine: ChatWireLine?
     private var reader: Task<Void, Never>?
 
     /// - Parameters:
@@ -142,8 +144,8 @@ public actor ChatClient {
             }
         } catch ChatErrorCode.session {
             // The room started again, or did not hear from this computer for too long.
-            lastLine = 0
             try await logIn(login)
+            if try await !isSameHistory() { lastLine = 0 }
             return []
         }
         if wire.contains(where: { usersByID[$0.user] == nil && !$0.isPresence }) { try await readUsers(session.session) }
@@ -151,6 +153,7 @@ public actor ChatClient {
         var lines: [ChatLine] = []
         for line in wire where line.id > lastLine {
             lastLine = line.id
+            lastWireLine = line
             let event: ChatLine.Event
             var nickname = usersByID[line.user]?.nickname ?? "?"
             switch line.event {
@@ -168,6 +171,16 @@ public actor ChatClient {
             ))
         }
         return lines
+    }
+
+    /// Whether the room still has the last line that this client got. A room that started again counts its
+    /// lines from the beginning.
+    private func isSameHistory() async throws -> Bool {
+        guard let session, let lastWireLine else { return false }
+        let lines = try ChatReply.readLines(try await request(
+            .lines(session: session.session, waits: false, after: lastWireLine.id - 1), exactlyOnce: true
+        ))
+        return lines.first == lastWireLine
     }
 
     /// A time of the room, before the difference between the clocks is taken into account.

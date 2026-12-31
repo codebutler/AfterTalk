@@ -275,6 +275,31 @@ struct ChatClientTests {
         nodes.guest.close()
     }
 
+    @Test func aNewLoginDoesNotRepeatTheHistory() async throws {
+        let ether = VirtualEthernet()
+        let nodes = (host: ether.node(1), guest: ether.node(2))
+        try await nodes.host.start()
+        try await nodes.guest.start()
+        var configuration = try ChatServerConfiguration(roomName: "Test", nickname: "Host", socket: 205)
+        configuration.pollTimeout = .seconds(1)
+        // The sweep after five seconds ends every session.
+        configuration.limits.sessionTimeout = .zero
+        let server = ChatServer(node: nodes.host, configuration: configuration)
+        let socket = try await nodes.guest.openSocket(nil)
+        let client = ChatClient(io: socket, socket: socket.number, room: try await server.start())
+        var lines = try await client.join(as: "Ada").makeAsyncIterator()
+        try await server.post("Once")
+        #expect(await eventually(within: .seconds(20)) { await server.snapshot().lines.count { $0.nickname == "Ada" } >= 3 })
+        try await server.post("End")
+        var texts: [String] = []
+        while let line = try await lines.next(), line.text != "End" { texts.append(line.text) }
+        #expect(texts.count { $0 == "Once" } == 1)
+        await client.leave()
+        await server.stop()
+        nodes.host.close()
+        nodes.guest.close()
+    }
+
     @Test(arguments: ["", "日本", String(repeating: "x", count: 31)])
     func aNicknameIsNotChanged(nickname: String) async throws {
         let client = ChatClient(io: FakeLink(address: nil), socket: 200, room: AppleTalkAddress(network: 1, node: 5, socket: 205))
