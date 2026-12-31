@@ -211,7 +211,7 @@ struct TimbuktuRemoteScreenView: Screen {
             ) { [self] toolsX, toolsY in
                 SetCursorPos(ImVec2(toolsX, toolsY))
                 RemoteToolbarIconButton(
-                    "##tb_fn_btn_\(window.id.uuidString)",
+                    id: "##tb_fn_btn_\(window.id.uuidString)",
                     icon: icons.remoteFlashNote16,
                     tooltip: "Send FlashNote…"
                 ) { [self] in

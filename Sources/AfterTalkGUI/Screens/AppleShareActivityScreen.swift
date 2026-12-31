@@ -156,24 +156,18 @@ struct AppleShareActivityScreen: Screen {
                 let uptimeText = sharing.startedAt.map { PlatinumForm.formatDuration(Date().timeIntervalSince($0)) } ?? "Stopped"
 
                 GenevaScope { [self] in
-                    let leftLabelRightX: Float = 104
-                    let rightLabelRightX: Float = 360
+                    let leftLabelRightX = UI.cursorPos.x + 104
+                    let rightLabelRightX = UI.cursorPos.x + 360
 
-                    renderInfoRow(
-                        leftLabel: "AppleTalk Name:", leftValue: sharing.serverName,
-                        rightLabel: "Status:", rightValue: sharing.isRunning ? "Running" : "Stopped",
-                        leftRightX: leftLabelRightX, rightRightX: rightLabelRightX
-                    )
-                    renderInfoRow(
-                        leftLabel: "Interface:", leftValue: activeIface,
-                        rightLabel: "Guest Access:", rightValue: sharing.allowGuest ? "On" : "Off",
-                        leftRightX: leftLabelRightX, rightRightX: rightLabelRightX
-                    )
-                    renderInfoRow(
-                        leftLabel: "Address:", leftValue: addrText,
-                        rightLabel: "Read-Only:", rightValue: sharing.readOnly ? "On" : "Off",
-                        leftRightX: leftLabelRightX, rightRightX: rightLabelRightX
-                    )
+                    LabelValueRow("AppleTalk Name:", sharing.serverName, labelRightX: leftLabelRightX)
+                    SameLine(spacing: 0)
+                    LabelValueRow("Status:", sharing.isRunning ? "Running" : "Stopped", labelRightX: rightLabelRightX)
+                    LabelValueRow("Interface:", activeIface, labelRightX: leftLabelRightX)
+                    SameLine(spacing: 0)
+                    LabelValueRow("Guest Access:", sharing.allowGuest ? "On" : "Off", labelRightX: rightLabelRightX)
+                    LabelValueRow("Address:", addrText, labelRightX: leftLabelRightX)
+                    SameLine(spacing: 0)
+                    LabelValueRow("Read-Only:", sharing.readOnly ? "On" : "Off", labelRightX: rightLabelRightX)
                     let tmCount = sharing.volumes.filter { $0.isTimeMachineTarget && !sharing.effectiveReadOnly(for: $0) }.count
                     if !sharing.boundTCPAddress.isEmpty {
                         let bonjourText: String = {
@@ -184,45 +178,17 @@ struct AppleShareActivityScreen: Screen {
                             guard sharing.enableSLP else { return "Off" }
                             return sharing.slpActive ? "On" : "Unavailable"
                         }()
-                        renderInfoRow(
-                            leftLabel: "TCP/IP Address:", leftValue: sharing.boundTCPAddress,
-                            rightLabel: "Bonjour / SLP:", rightValue: "\(bonjourText) / \(slpText)",
-                            leftRightX: leftLabelRightX, rightRightX: rightLabelRightX
-                        )
+                        LabelValueRow("TCP/IP Address:", sharing.boundTCPAddress, labelRightX: leftLabelRightX)
+                        SameLine(spacing: 0)
+                        LabelValueRow("Bonjour / SLP:", "\(bonjourText) / \(slpText)", labelRightX: rightLabelRightX)
                     }
-                    renderInfoRow(
-                        leftLabel: "Shared Folders:", leftValue: "\(sharing.volumes.count)",
-                        rightLabel: "Running Time:", rightValue: uptimeText,
-                        leftRightX: leftLabelRightX, rightRightX: rightLabelRightX
-                    )
+                    LabelValueRow("Shared Folders:", "\(sharing.volumes.count)", labelRightX: leftLabelRightX)
+                    SameLine(spacing: 0)
+                    LabelValueRow("Running Time:", uptimeText, labelRightX: rightLabelRightX)
                 }
             }
 
             Spacing()
         }
-    }
-
-    @UIBuilder private func renderInfoRow(
-        leftLabel: String,
-        leftValue: String,
-        rightLabel: String,
-        rightValue: String,
-        leftRightX: Float,
-        rightRightX: Float
-    ) -> Void {
-        let originX = UI.cursorPos.x
-        let leftW = UI.calcTextSize(leftLabel).x
-        SetCursorPosX(originX + max(0, leftRightX - leftW))
-        Text(leftLabel)
-        SameLine(spacing: 0)
-        SetCursorPosX(originX + leftRightX + 8)
-        Text(leftValue)
-        SameLine(spacing: 0)
-        let rightW = UI.calcTextSize(rightLabel).x
-        SetCursorPosX(originX + max(leftRightX + 120, rightRightX - rightW))
-        Text(rightLabel)
-        SameLine(spacing: 0)
-        SetCursorPosX(originX + rightRightX + 8)
-        Text(rightValue)
     }
 }

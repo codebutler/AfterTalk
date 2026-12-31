@@ -20,55 +20,6 @@ import AppleTalkCore
 import AppleNetworkAssistant
 import Utilities
 
-// MARK: - Shared Inventory Report Body
-
-@MainActor
-struct ANAInventoryReportBody: Screen {
-    let report: ANAInventoryReport
-    let modalWidth: Float
-
-    @UIBuilder var body: Void {
-        Image(textureID: SystemIconTextures.shared.monitor32, size: ImVec2(32, 32))
-        SameLine(spacing: 12)
-        Group {
-            Text(report.computerName)
-            Caption("\(report.osVersion), \(report.networkAssistantVersion)")
-        }
-
-        Spacing()
-        PlatinumGroupBox("Hardware & Network", width: modalWidth) {
-            GenevaScope {
-                let labelX: Float = 112
-                if !report.cpuDescription.isEmpty {
-                    PlatinumKeyValueRow(label: "Processor:", value: report.cpuDescription, labelRightX: labelX)
-                }
-                if report.ramMegabytes > 0 {
-                    PlatinumKeyValueRow(label: "Memory:", value: "\(report.ramMegabytes) MB", labelRightX: labelX)
-                }
-                if report.screenWidth > 0 {
-                    PlatinumKeyValueRow(label: "Display:", value: "\(report.screenWidth) × \(report.screenHeight) (\(report.colorDepthBits)-bit)", labelRightX: labelX)
-                }
-                PlatinumKeyValueRow(label: "AppleTalk:", value: report.appleTalkAddress.isEmpty ? "—" : report.appleTalkAddress, labelRightX: labelX)
-                PlatinumKeyValueRow(label: "IP Address:", value: report.ipAddress.isEmpty ? "—" : report.ipAddress, labelRightX: labelX)
-            }
-        }
-
-        Spacing()
-        PlatinumGroupBox("Software & Session", width: modalWidth) {
-            GenevaScope {
-                let labelX: Float = 112
-                PlatinumKeyValueRow(label: "Screen Lock:", value: report.isScreenLocked ? "Locked (\(report.curtainMessage))" : "Unlocked", labelRightX: labelX)
-                if !report.frontmostApplication.isEmpty {
-                    PlatinumKeyValueRow(label: "Frontmost App:", value: report.frontmostApplication, labelRightX: labelX)
-                }
-                if !report.mountedVolumes.isEmpty {
-                    PlatinumKeyValueRow(label: "Volumes:", value: report.mountedVolumes.joined(separator: ", "), labelRightX: labelX)
-                }
-            }
-        }
-    }
-}
-
 // MARK: - Shared Classic Mac OS 9 Network Assistant Modals (Hosted Inside Chooser)
 
 @MainActor
@@ -87,9 +38,35 @@ struct ANAActionModals: Screen {
     @UIBuilder var body: Void {
         renderConnectIPModal()
         renderPasswordModal()
-        renderSendMessageModal()
-        renderLockModal()
-        renderInventoryModal()
+        let selectedName = ana.selectedMachine?.endpoint.name ?? "Selected Computer"
+        ANAMessageModal(
+            name: "Send Message###ana_send_message_modal",
+            trigger: ana.$showSendMessageModal,
+            computerName: selectedName,
+            draft: ana.$messageBodyDraft
+        ) { [self] in
+            guard let machine = ana.selectedMachine else { return }
+            ana.sendMessage(to: machine, body: ana.messageBodyDraft, useHelper: useHelper(for: machine))
+        }
+        ANALockModal(
+            name: "Lock Screen###ana_lock_modal",
+            trigger: ana.$showLockModal,
+            computerName: selectedName,
+            draft: ana.$lockMessageDraft
+        ) { [self] in
+            guard let machine = ana.selectedMachine else { return }
+            ana.setScreenLocked(
+                for: machine,
+                locked: true,
+                message: ana.lockMessageDraft,
+                useHelper: useHelper(for: machine)
+            )
+        }
+        ANAInventoryModal(
+            name: "Computer Info###ana_inventory_modal",
+            trigger: ana.$showInventoryModal,
+            report: ana.inventoryModalReport
+        )
         renderLaunchAppModal()
         ANACopyItemsModal(
             appState: appState,
@@ -260,106 +237,6 @@ struct ANAActionModals: Screen {
         }
     }
 
-    @UIBuilder private func renderSendMessageModal() -> Void {
-        OpenPopupTrigger("Send Message###ana_send_message_modal", trigger: ana.$showSendMessageModal)
-        PopupModal("Send Message###ana_send_message_modal") { [self] in
-            let startX = UI.cursorPos.x
-            let modalW: Float = 400
-            let fieldColX = startX + 72
-            let targetName = ana.selectedMachine?.endpoint.name ?? "Selected Computer"
-            Text("Send a text message to \"\(targetName)\":")
-            Spacing()
-
-            Text("Message:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: fieldColX)
-            SetNextItemWidth(modalW - 72)
-            InputText("##ana_msg_body", text: ana.$messageBodyDraft)
-
-            let canSend = !ana.messageBodyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("Cancel", minWidth: 84) { [self] in
-                        ana.showSendMessageModal = false
-                        CloseCurrentPopup.now()
-                    },
-                    DialogButton("Send", minWidth: 84, enabled: canSend, isDefault: true) { [self] in
-                        if let m = ana.selectedMachine {
-                            ana.sendMessage(
-                                to: m,
-                                body: ana.messageBodyDraft,
-                                useHelper: useHelper(for: m)
-                            )
-                        }
-                        ana.showSendMessageModal = false
-                        CloseCurrentPopup.now()
-                    },
-                ],
-                width: modalW
-            )
-        }
-    }
-
-    @UIBuilder private func renderLockModal() -> Void {
-        OpenPopupTrigger("Lock Screen###ana_lock_modal", trigger: ana.$showLockModal)
-        PopupModal("Lock Screen###ana_lock_modal") { [self] in
-            let startX = UI.cursorPos.x
-            let modalW: Float = 400
-            let fieldColX = startX + 76
-            let targetName = ana.selectedMachine?.endpoint.name ?? "Selected Computer"
-            Text("Lock the screen on \"\(targetName)\" with a curtain message:")
-            Spacing()
-
-            Text("Message:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: fieldColX)
-            SetNextItemWidth(modalW - 76)
-            InputText("##ana_lock_msg", text: ana.$lockMessageDraft)
-
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("Cancel", minWidth: 84) { [self] in
-                        ana.showLockModal = false
-                        CloseCurrentPopup.now()
-                    },
-                    DialogButton("Lock", minWidth: 84, isDefault: true) { [self] in
-                        if let m = ana.selectedMachine {
-                            ana.setScreenLocked(
-                                for: m,
-                                locked: true,
-                                message: ana.lockMessageDraft,
-                                useHelper: useHelper(for: m)
-                            )
-                        }
-                        ana.showLockModal = false
-                        CloseCurrentPopup.now()
-                    },
-                ],
-                width: modalW
-            )
-        }
-    }
-
-    @UIBuilder private func renderInventoryModal() -> Void {
-        OpenPopupTrigger("Computer Info###ana_inventory_modal", trigger: ana.$showInventoryModal)
-        PopupModal("Computer Info###ana_inventory_modal") { [self] in
-            let modalW: Float = 440
-            if let report = ana.inventoryModalReport {
-                ANAInventoryReportBody(report: report, modalWidth: modalW)
-            } else {
-                TextDisabled("No inventory report available.")
-            }
-
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("OK", minWidth: 80, isDefault: true) { [self] in
-                        ana.showInventoryModal = false
-                        CloseCurrentPopup.now()
-                    },
-                ],
-                width: modalW
-            )
-        }
-    }
-
     @UIBuilder private func renderLaunchAppModal() -> Void {
         OpenPopupTrigger("Open Application###ana_launch_modal", trigger: ana.$showLaunchAppModal)
         PopupModal("Open Application###ana_launch_modal") { [self] in
@@ -504,7 +381,7 @@ struct ANARemoteScreenView: Screen {
             ) { [self] toolsX, toolsY in
                 SetCursorPos(ImVec2(toolsX, toolsY))
                 RemoteToolbarIconButton(
-                    "##ana_lock_btn_\(window.id.uuidString)",
+                    id: "##ana_lock_btn_\(window.id.uuidString)",
                     icon: window.isScreenLocked ? icons.remoteLock16 : icons.remoteUnlock16,
                     enabled: machine != nil,
                     toggled: window.isScreenLocked,
@@ -520,9 +397,8 @@ struct ANARemoteScreenView: Screen {
                 }
 
                 SetCursorPos(ImVec2(toolsX + RemoteToolbarMetrics.iconButtonWidth + RemoteToolbarMetrics.itemSpacing, toolsY))
-                RemoteToolbarDropdownButton(
-                    "##ana_actions_btn_\(window.id.uuidString)",
-                    popupID: "##ana_win_actions_\(window.id.uuidString)",
+                RemoteToolbarMenuButton(
+                    id: "##ana_actions_btn_\(window.id.uuidString)",
                     icon: icons.remoteActions16,
                     tooltip: "Actions"
                 ) { [self] in
@@ -627,8 +503,29 @@ struct ANARemoteScreenView: Screen {
             // without advancing the parent window's auto-resize cursor by an extra ItemSpacing.y below the well.
             SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y))
             Group { [self] in
-                renderWindowMessageModal(machine: machine)
-                renderWindowLockModal(machine: machine)
+                ANAMessageModal(
+                    name: "Send Message###ana_win_msg_\(window.id.uuidString)",
+                    trigger: window.$showSendMessageModal,
+                    computerName: window.computerName,
+                    draft: window.$messageBodyDraft
+                ) { [self] in
+                    guard let machine else { return }
+                    ana.sendMessage(to: machine, body: window.messageBodyDraft, useHelper: useHelper(for: machine))
+                }
+                ANALockModal(
+                    name: "Lock Screen###ana_win_lock_\(window.id.uuidString)",
+                    trigger: window.$showLockCurtainModal,
+                    computerName: window.computerName,
+                    draft: window.$curtainMessageDraft
+                ) { [self] in
+                    guard let machine else { return }
+                    ana.setScreenLocked(
+                        for: machine,
+                        locked: true,
+                        message: window.curtainMessageDraft,
+                        useHelper: useHelper(for: machine)
+                    )
+                }
                 ANACopyItemsModal(
                     appState: appState,
                     popupID: "Copy Items###ana_win_copy_\(window.id.uuidString)",
@@ -641,7 +538,11 @@ struct ANARemoteScreenView: Screen {
                     trigger: window.$showQuitAppsModal,
                     targetMachine: machine
                 )
-                renderWindowInventoryModal()
+                ANAInventoryModal(
+                    name: "Computer Info###ana_win_inv_\(window.id.uuidString)",
+                    trigger: window.$showInventoryModal,
+                    report: ana.inventoryModalReport
+                )
                 if !appState.showMainWindow {
                     ANAShareScreenModal(appState: appState)
                 }
@@ -754,99 +655,6 @@ struct ANARemoteScreenView: Screen {
             ana.forwardKeyEvent(
                 ANAKeyEvent(virtualKeyCode: adbCode, macRomanChar: macChar, action: .keyDown, modifiers: mods),
                 to: window
-            )
-        }
-    }
-
-    @UIBuilder private func renderWindowMessageModal(machine: ANALabMachine?) -> Void {
-        let popupID = "Send Message###ana_win_msg_\(window.id.uuidString)"
-        OpenPopupTrigger(popupID, trigger: window.$showSendMessageModal)
-        PopupModal(popupID) { [self] in
-            let startX = UI.cursorPos.x
-            let modalW: Float = 380
-            let fieldColX = startX + 70
-            Text("Send a text message to \"\(window.computerName)\":")
-            Spacing()
-            Text("Message:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: fieldColX)
-            SetNextItemWidth(modalW - 70)
-            InputText("##ana_wmsg_body", text: window.$messageBodyDraft)
-
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("Cancel", minWidth: 84) { [self] in
-                        window.showSendMessageModal = false
-                        CloseCurrentPopup.now()
-                    },
-                    DialogButton("Send", minWidth: 84, isDefault: true) { [self] in
-                        if let m = machine {
-                            ana.sendMessage(
-                                to: m,
-                                body: window.messageBodyDraft,
-                                useHelper: useHelper(for: m)
-                            )
-                        }
-                        window.showSendMessageModal = false
-                        CloseCurrentPopup.now()
-                    },
-                ],
-                width: modalW
-            )
-        }
-    }
-
-    @UIBuilder private func renderWindowLockModal(machine: ANALabMachine?) -> Void {
-        let popupID = "Lock Screen###ana_win_lock_\(window.id.uuidString)"
-        OpenPopupTrigger(popupID, trigger: window.$showLockCurtainModal)
-        PopupModal(popupID) { [self] in
-            let modalW: Float = 380
-            Text("Curtain message for \"\(window.computerName)\":")
-            Spacing()
-            SetNextItemWidth(modalW)
-            InputText("##ana_wlock_msg", text: window.$curtainMessageDraft)
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("Cancel", minWidth: 84) { [self] in
-                        window.showLockCurtainModal = false
-                        CloseCurrentPopup.now()
-                    },
-                    DialogButton("Lock", minWidth: 84, isDefault: true) { [self] in
-                        if let m = machine {
-                            ana.setScreenLocked(
-                                for: m,
-                                locked: true,
-                                message: window.curtainMessageDraft,
-                                useHelper: useHelper(for: m)
-                            )
-                        }
-                        window.showLockCurtainModal = false
-                        CloseCurrentPopup.now()
-                    },
-                ],
-                width: modalW
-            )
-        }
-    }
-
-    @UIBuilder private func renderWindowInventoryModal() -> Void {
-        let popupID = "Computer Info###ana_win_inv_\(window.id.uuidString)"
-        OpenPopupTrigger(popupID, trigger: window.$showInventoryModal)
-        PopupModal(popupID) { [self] in
-            let modalW: Float = 440
-            if let report = ana.inventoryModalReport {
-                ANAInventoryReportBody(report: report, modalWidth: modalW)
-            } else {
-                TextDisabled("No inventory report available.")
-            }
-
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("OK", minWidth: 80, isDefault: true) { [self] in
-                        window.showInventoryModal = false
-                        CloseCurrentPopup.now()
-                    },
-                ],
-                width: modalW
             )
         }
     }
