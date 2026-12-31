@@ -21,6 +21,11 @@ import TestSupport
 import AppleTalkCore
 import Utilities
 
+private func hexData(_ hex: String) -> Data {
+    let digits = hex.compactMap { $0.hexDigitValue }
+    return Data(stride(from: 0, to: digits.count, by: 2).map { UInt8(digits[$0] << 4 | digits[$0 + 1]) })
+}
+
 @Suite("Authentic NetCommander Crypto, Wire Codecs & Tile/ARQ Engine")
 struct ANAWireAndFramebufferTests {
 
@@ -76,6 +81,26 @@ struct ANAWireAndFramebufferTests {
         #expect(ct == expectedCT)
         let recovered = try #require(aes.decryptECB(ct))
         #expect(recovered == pt)
+    }
+
+    /// Values computed with Python's `pow` and `hashlib`. Both public keys and the shared secret
+    /// cover the two ways a number shorter than 64 bytes is written: public keys are padded on the
+    /// left, and the secret on the right before MD5 (`Remote Desktop` `FUN_00016f6c`).
+    @Test func ard12DiffieHellmanKnownAnswers() {
+        let agentPrivate = hexData("34af85f5107debb35e42a987f195aa4b3ebbbc7b60cbd6c7ba65d67d971af3b83a5f560271b1cdc9b0291b7976ee202299d4437d10cb81715e461e9f6617357bd71d29169f8cdfbe7406c70a39c8b9c7a2b43f28d177d8474859f35b862350ab373cb24d7cbc3dfc442f93b6706c202e07a1feef2b087ce8067e8d7b13146514")
+        let agentPublic = hexData("00e7afdfb0744ca469a4ec4b9d19b1322179cf91544cd4125d47359566526cdb5418406d1d94062713e0c248e5e0d52df2724a70eda69e1a67a1480b1e582cef")
+        let adminPrivate = hexData("67fe1f6ba1ad35716d369fc4893691c54c69eecbe8bd7c5eb575b889446e8ff336e5e6a3553b63ac9878a4b2168caab7fb9f0aa4b03f567ea6cc1298a3dc11e744d6f3fd4c885db026f2241fce5059a0afad917fc5f6d0e8ec5279e4d141376091653edc0c11836a3f5ac6c31b588679f7a3b833de1f2180bda4aa230995d23b")
+        let adminPublic = hexData("946f98b9d0a73377802287aeb0c098fec984d27188d41160fc47ace03d907be95d6d3bdb501813fa8e33b39733385ee759598df38d9f6a1776b0aaf36631b665")
+        // The shared secret is 63 bytes long.
+        let sessionKey = hexData("da1671ffab00ac28d7b26dff359b0670")
+
+        #expect(ANACrypto.DiffieHellman.computePublicKey(privateKey: agentPrivate) == agentPublic)
+        #expect(ANACrypto.DiffieHellman.computePublicKey(privateKey: adminPrivate) == adminPublic)
+        #expect(ANACrypto.DiffieHellman.deriveAES128Key(peerPublicKey: agentPublic, privateKey: adminPrivate) == sessionKey)
+        #expect(ANACrypto.DiffieHellman.deriveAES128Key(peerPublicKey: adminPublic, privateKey: agentPrivate) == sessionKey)
+        // A public key of zero gives a secret of zero, hashed as 64 zero bytes.
+        #expect(ANACrypto.DiffieHellman.deriveAES128Key(peerPublicKey: Data(count: 64), privateKey: agentPrivate)
+            == MD5Hash.hash(Data(count: 64)))
     }
 
     @Test func ard12DiffieHellman512BitSharedAESKeyAgreement() throws {
