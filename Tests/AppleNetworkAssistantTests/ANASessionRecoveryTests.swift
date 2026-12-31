@@ -289,9 +289,14 @@ struct ANASessionRecoveryTests {
         )
         await session.startReaderLoop()
         await session.setCopyWaitLimit(waitLimit)
-        let result = await Result { try await session.copyItem(ANACopyItem(name: "Big", dataFork: Data(repeating: 7, count: 300_000))) }
-        await session.disconnect()
-        return UInt64(try result.get().totalDataForkBytes)
+        do {
+            let result = try await session.copyItem(ANACopyItem(name: "Big", dataFork: Data(repeating: 7, count: 300_000)))
+            await session.disconnect()
+            return UInt64(result.totalDataForkBytes)
+        } catch {
+            await session.disconnect()
+            throw error
+        }
     }
 
     @Test("A copy waits for a Mac with a slow disk, but not for ever")
