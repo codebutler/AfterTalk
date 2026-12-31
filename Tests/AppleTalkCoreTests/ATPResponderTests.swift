@@ -59,6 +59,18 @@ struct ATPResponderTests {
         _ = try new(responder.receive(request(1, exactlyOnce: false), now: start + .seconds(31)))
     }
 
+    @Test("replies to at-least-once requests do not push out the ones of exactly-once requests")
+    func separateLimits() throws {
+        var responder = ATPResponder(limit: 2, atLeastOnceHold: .seconds(30))
+        responder.reply(to: try new(responder.receive(request(1), now: start)), packets: [Data([1])], now: start)
+        for id in 2...9 as ClosedRange<UInt16> {
+            let poll = try new(responder.receive(request(id, exactlyOnce: false), now: start + .seconds(1)))
+            responder.reply(to: poll, packets: [Data([2])], now: start + .seconds(1))
+        }
+        #expect(responder.keptReplyCount == 3)
+        #expect(isRepeat(responder.receive(request(1), now: start + .seconds(2))))
+    }
+
     @Test("a repeat gets the kept packets that it asks for, until the TRel")
     func repeatsAndRelease() throws {
         var responder = ATPResponder()

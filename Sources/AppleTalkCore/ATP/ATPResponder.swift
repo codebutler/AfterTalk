@@ -79,6 +79,7 @@ public struct ATPResponder: Sendable {
         /// its transaction ID may come back with another request.
         let userBytes: UInt32
         let data: Data
+        let isExactlyOnce: Bool
         let hold: Duration
         /// When it was last sent.
         var lastSent: ContinuousClock.Instant
@@ -94,7 +95,8 @@ public struct ATPResponder: Sendable {
 
     /// - Parameters:
     ///   - limit: The most replies to keep. Anyone can send requests and never release them, so the
-    ///     oldest reply makes room for a new one.
+    ///     oldest reply makes room for a new one. Exactly-once and at-least-once requests are counted
+    ///     separately: many polls must not push out the reply that keeps a request from being done twice.
     ///   - extraHold: How much longer than the requester's release timer to keep a reply.
     ///   - atLeastOnceHold: How long to keep the replies to at-least-once requests, to answer repeats of
     ///     the same request from them. `nil` hands the repeats over as new requests.
@@ -171,12 +173,14 @@ public struct ATPResponder: Sendable {
         inProgress.remove(key)
         if kept.count >= limit, kept[key] == nil {
             removeExpired(now: now)
-            if kept.count >= limit, let oldest = kept.min(by: { $0.value.lastSent < $1.value.lastSent }) {
+            let sameKind = kept.filter { $0.value.isExactlyOnce == request.packet.isExactlyOnce }
+            if sameKind.count >= limit, let oldest = sameKind.min(by: { $0.value.lastSent < $1.value.lastSent }) {
                 kept.removeValue(forKey: oldest.key)
             }
         }
         kept[key] = KeptReply(
-            packets: packets, userBytes: request.packet.userBytes, data: request.packet.payload, hold: hold, lastSent: now
+            packets: packets, userBytes: request.packet.userBytes, data: request.packet.payload,
+            isExactlyOnce: request.packet.isExactlyOnce, hold: hold, lastSent: now
         )
         return packets
     }
