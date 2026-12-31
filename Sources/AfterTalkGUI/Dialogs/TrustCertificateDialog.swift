@@ -19,13 +19,6 @@ struct TrustCertificateDialog: Screen {
     let prompt: PendingTLSTrustPrompt
 
     private let dialogWidth: Float = 520
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
 
     @UIBuilder var body: Void {
         let isChanged = prompt.isCertificateChanged
@@ -41,12 +34,12 @@ struct TrustCertificateDialog: Screen {
 
         Window(
             title,
+            style: .dialog,
             open: isOpenBinding,
             size: ImVec2(dialogWidth, 0),
             sizeCondition: .always,
             minSize: ImVec2(dialogWidth, 0),
-            maxSize: ImVec2(dialogWidth, 900),
-            flags: windowFlags
+            maxSize: ImVec2(dialogWidth, 900)
         ) { [self] in
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) { [self] in
                 appState.remoteHost.cancelTrustPrompt()
@@ -56,14 +49,14 @@ struct TrustCertificateDialog: Screen {
             let iconColW: Float = 44
 
             let rowOrigin = UI.cursorPos
-            Image(textureID: SystemIconTextures.shared.remoteManagement32, size: ImVec2(32, 32))
+            let icons = SystemIconTextures.shared
+            Image(textureID: isChanged ? icons.caution32 : icons.remoteManagement32, size: ImVec2(32, 32))
             SetCursorPos(ImVec2(rowOrigin.x + iconColW, rowOrigin.y))
 
             Group {
                 if isChanged {
                     Text("Certificate changed for \(prompt.host):\(prompt.port)")
                         .wrapped()
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                     Spacing()
                     Caption(
                         "This host's certificate no longer matches the trusted fingerprint. Only continue if you regenerated its certificate.",
@@ -126,7 +119,6 @@ struct TrustCertificateDialog: Screen {
                 width: innerW
             )
         }
-        .dialogPadding()
     }
 
     @UIBuilder private func renderCertificateDetailsBox(width: Float) -> Void {

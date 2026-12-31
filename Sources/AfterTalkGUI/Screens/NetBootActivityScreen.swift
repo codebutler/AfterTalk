@@ -24,11 +24,6 @@ struct NetBootActivityScreen: Screen {
 
     private static let filterLabels = ["All", "BSDP", "TFTP", "NetBoot 1.0", "Apple II"]
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     private var filteredRows: [NetBootActivityRow] {
         switch netBoot.activityFilterIndex {
         case 1:
@@ -46,12 +41,12 @@ struct NetBootActivityScreen: Screen {
 
     @UIBuilder var body: Void {
         Window("NetBoot Activity\(AfterTalkWindowID.netBootActivity)",
+               style: .utility,
                open: appState.$showNetBootActivity,
                size: ImVec2(760, 360),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(560, 250),
-               maxSize: ImVec2(1400, 1000),
-               flags: windowFlags) { [self] in
+               maxSize: ImVec2(1400, 1000)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .netBootActivity }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
@@ -114,46 +109,40 @@ struct NetBootActivityScreen: Screen {
                 let footerReserve: Float = 30
                 let tableH = max(110, avail.y - footerReserve)
 
-                ListFontScope {
-                    Table(
-                        "##netboot_live_activity_table",
-                        columns: 5,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(avail.x, tableH)
-                    ) {
-                        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 62)
-                        TableSetupColumn("Protocol", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                        TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 136)
-                        TableSetupColumn("Hardware / Transfer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.43)
-                        TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.57)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##netboot_live_activity_table",
+                    columns: 5,
+                    size: ImVec2(avail.x, tableH)
+                ) {
+                    TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 62)
+                    TableSetupColumn("Protocol", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                    TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 136)
+                    TableSetupColumn("Hardware / Transfer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.43)
+                    TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.57)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        ForEachIndex(0..<rows.count) { i in
-                            let row = rows[i]
-                            TableNextRow()
+                    ForEachIndex(0..<rows.count) { i in
+                        let row = rows[i]
+                        TableNextRow()
 
-                            TableNextColumn()
-                            Text(Self.timeFormatter.string(from: row.timestamp))
+                        TableNextColumn()
+                        Text(Self.timeFormatter.string(from: row.timestamp))
 
-                            TableNextColumn()
-                            Text(row.protocolLabel)
+                        TableNextColumn()
+                        Text(row.protocolLabel)
 
-                            TableNextColumn()
-                            Image(textureID: SystemIconTextures.shared.finder16, size: ImVec2(14, 14))
-                            SameLine(spacing: 4)
-                            Text(row.clientLabel)
+                        TableNextColumn()
+                        Image(textureID: SystemIconTextures.shared.finder16, size: ImVec2(14, 14))
+                        SameLine(spacing: 4)
+                        Text(row.clientLabel)
 
-                            TableNextColumn()
-                            Text(row.hardwareOrIPLabel).tooltip(row.hardwareOrIPLabel)
+                        TableNextColumn()
+                        Text(row.hardwareOrIPLabel).tooltip(row.hardwareOrIPLabel)
 
-                            TableNextColumn()
-                            Text(row.detailLabel).tooltip(row.detailLabel)
-                        }
+                        TableNextColumn()
+                        Text(row.detailLabel).tooltip(row.detailLabel)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
 

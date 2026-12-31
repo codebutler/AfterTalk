@@ -17,19 +17,14 @@ struct MountedVolumesScreen: Screen {
 
     private var fskit: FSKitMountService { appState.fskitService }
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     @UIBuilder var body: Void {
         Window("Mounted Volumes\(AfterTalkWindowID.mountedVolumes)",
+               style: .utility,
                open: appState.$showMountedVolumes,
                size: ImVec2(520, 310),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(440, 240),
-               maxSize: ImVec2(1200, 900),
-               flags: windowFlags) { [self] in
+               maxSize: ImVec2(1200, 900)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .mountedVolumes }
 
             let labels = appState.mountLabels
@@ -52,92 +47,76 @@ struct MountedVolumesScreen: Screen {
             let bottomReserve: Float = DialogButtonBar.reservedHeight(hasDefaultButton: false) + (showStatusRow ? 22 : 0)
 
             if fskit.mountedVolumes.isEmpty {
-                Child("##mounted_volumes_empty", size: ImVec2(-1, -bottomReserve),
-                      childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+                ListWell("##mounted_volumes_empty", size: ImVec2(-1, -bottomReserve)) {
                     TextDisabled("No AfterTalk volumes are currently mounted.")
                     TextDisabled(canOfferMount ? labels.mountedVolumesEmptyHint : labels.mountUnavailableAlertMessage)
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
-                ListFontScope { [self] in
-                    Table(
-                        "##mounted_volumes_table",
-                        columns: 4,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(-1, -bottomReserve)
-                    ) { [self] in
-                        TableSetupColumn("Volume", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
-                        TableSetupColumn("Server", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                        TableSetupColumn("Available", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                        TableSetupColumn("Capacity", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##mounted_volumes_table",
+                    columns: 4,
+                    size: ImVec2(-1, -bottomReserve)
+                ) { [self] in
+                    TableSetupColumn("Volume", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
+                    TableSetupColumn("Server", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                    TableSetupColumn("Available", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                    TableSetupColumn("Capacity", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        ForEachIndex(0..<fskit.mountedVolumes.count) { [self] i in
-                            let vol = fskit.mountedVolumes[i]
-                            let isSelected = (fskit.selectedMountID == vol.id)
-                            let textCol = UI.platinumRowTextColor(selected: isSelected)
+                    ForEachIndex(0..<fskit.mountedVolumes.count) { [self] i in
+                        let vol = fskit.mountedVolumes[i]
+                        let isSelected = (fskit.selectedMountID == vol.id)
+                        let textCol = UI.platinumRowTextColor(selected: isSelected)
 
-                            TableNextRow()
-                            if isSelected {
-                                TableSetBgColor(
-                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                    color: UI.platinumRowHighlightU32()
-                                )
+                        ListTableRow(selected: isSelected)
+
+                        TableNextColumn()
+                        Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(14, 14))
+                        SameLine(spacing: 5)
+                        let roSuffix = vol.isReadOnly ? " (Read-Only)" : ""
+                        let selFlags = ImGuiSelectableFlags(
+                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                            ImGuiSelectableFlags_AllowOverlap.rawValue
+                        )
+                        let selBinding = Binding<Bool>(
+                            get: { isSelected },
+                            set: { if $0 { fskit.selectedMountID = vol.id } }
+                        )
+                        Selectable("\(vol.name)\(roSuffix)##mv_\(i)", selected: selBinding, flags: selFlags)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            .onDoubleClicked { [self] in
+                                fskit.revealInFinder(vol)
                             }
-
-                            TableNextColumn()
-                            Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(14, 14))
-                            SameLine(spacing: 5)
-                            let roSuffix = vol.isReadOnly ? " (Read-Only)" : ""
-                            let selFlags = ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue
-                            )
-                            let selBinding = Binding<Bool>(
-                                get: { isSelected },
-                                set: { if $0 { fskit.selectedMountID = vol.id } }
-                            )
-                            Selectable("\(vol.name)\(roSuffix)##mv_\(i)", selected: selBinding, flags: selFlags)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                .onDoubleClicked { [self] in
+                            .contextMenu { [self] in
+                                let _ = { fskit.selectedMountID = vol.id }()
+                                MenuItem(labels.mountedVolumesOpenMenuItem) {
                                     fskit.revealInFinder(vol)
                                 }
-                                .contextMenu { [self] in
-                                    let _ = { fskit.selectedMountID = vol.id }()
-                                    MenuItem(labels.mountedVolumesOpenMenuItem) {
-                                        fskit.revealInFinder(vol)
-                                    }
-                                    Separator()
-                                    MenuItem(labels.mountedVolumesUnmountAction) {
-                                        fskit.unmountVolume(vol)
-                                    }
+                                Separator()
+                                MenuItem(labels.mountedVolumesUnmountAction) {
+                                    fskit.unmountVolume(vol)
                                 }
+                            }
 
-                            TableNextColumn()
-                            Text(vol.serverHost).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        Text(vol.serverHost).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                            TableNextColumn()
-                            let freeStr = vol.totalBytes > 0 ? Formatters.formatSize(Int64(clamping: vol.freeBytes)) : "—"
-                            rightAlignedCellText(freeStr, color: textCol)
+                        TableNextColumn()
+                        let freeStr = vol.totalBytes > 0 ? Formatters.formatSize(Int64(clamping: vol.freeBytes)) : "—"
+                        rightAlignedCellText(freeStr, color: textCol)
 
-                            TableNextColumn()
-                            let totalStr = vol.totalBytes > 0 ? Formatters.formatSize(Int64(clamping: vol.totalBytes)) : "—"
-                            rightAlignedCellText(totalStr, color: textCol)
-                        }
+                        TableNextColumn()
+                        let totalStr = vol.totalBytes > 0 ? Formatters.formatSize(Int64(clamping: vol.totalBytes)) : "—"
+                        rightAlignedCellText(totalStr, color: textCol)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
 
             if showStatusRow {
                 Spacing()
                 if !fskit.errorMessage.isEmpty {
-                    Text(fskit.errorMessage)
-                        .wrapped()
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                    ErrorText(fskit.errorMessage)
                 } else {
                     Caption(fskit.statusMessage)
                 }

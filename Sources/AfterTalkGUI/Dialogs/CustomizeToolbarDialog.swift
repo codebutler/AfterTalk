@@ -15,22 +15,14 @@ struct CustomizeToolbarDialog: Screen {
 
     private let dialogWidth: Float = 396
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         if appState.showCustomizeToolbar {
             Window(
                 "Customize Toolbar\(AfterTalkWindowID.customizeToolbar)",
+                style: .dialog,
                 open: appState.$showCustomizeToolbar,
                 size: ImVec2(dialogWidth, 0),
-                sizeCondition: .always,
-                flags: windowFlags
+                sizeCondition: .always
             ) { [self] in
                 OnWindowFocused { [self] in
                     appState._focusedWindow = .customizeToolbar
@@ -80,7 +72,6 @@ struct CustomizeToolbarDialog: Screen {
                     width: availW
                 )
             }
-            .dialogPadding()
         }
     }
 

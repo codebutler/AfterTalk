@@ -95,16 +95,6 @@ private enum ResEditCanvasStyle {
             }
         }
     }
-
-    static var standardTableFlags: ImGuiTableFlags {
-        ImGuiTableFlags(
-            ImGuiTableFlags_BordersInnerV.rawValue |
-            ImGuiTableFlags_BordersInnerH.rawValue |
-            ImGuiTableFlags_BordersOuter.rawValue |
-            ImGuiTableFlags_RowBg.rawValue |
-            ImGuiTableFlags_SizingStretchProp.rawValue
-        )
-    }
 }
 
 // MARK: - Interactive Miniature Dialog / Alert / Window Wireframe
@@ -410,24 +400,20 @@ enum ResourceViewerPreviews {
             }
         }
         Spacing()
-        ListFontScope {
-            Table("##alrt_stages", columns: 4, flags: ResEditCanvasStyle.standardTableFlags) {
-                TableSetupColumn("Stage", flags: 0, initWidthOrWeight: 0.18)
-                TableSetupColumn("Default Button", flags: 0, initWidthOrWeight: 0.30)
-                TableSetupColumn("Draw Alert", flags: 0, initWidthOrWeight: 0.24)
-                TableSetupColumn("Sound Beeps", flags: 0, initWidthOrWeight: 0.28)
-                TableHeadersRow()
-                ForEachIndex(0..<alrt.stages.count) { i in
-                    let s = alrt.stages[i]
-                    TableNextRow()
-                    TableNextColumn(); Text("Stage \(s.stageNumber)")
-                    TableNextColumn(); Text(s.boldOutlineCancel ? "Cancel (Item 2)" : "OK (Item 1)")
-                    TableNextColumn(); Text(s.drawAlert ? "Visible" : "Invisible")
-                    TableNextColumn(); Text(s.soundCount == 0 ? "Silent" : "\(s.soundCount) beep\(s.soundCount == 1 ? "" : "s")")
-                }
+        ListTable("##alrt_stages", columns: 4, style: .unscrolled) {
+            TableSetupColumn("Stage", flags: 0, initWidthOrWeight: 0.18)
+            TableSetupColumn("Default Button", flags: 0, initWidthOrWeight: 0.30)
+            TableSetupColumn("Draw Alert", flags: 0, initWidthOrWeight: 0.24)
+            TableSetupColumn("Sound Beeps", flags: 0, initWidthOrWeight: 0.28)
+            TableHeadersRow()
+            ForEachIndex(0..<alrt.stages.count) { i in
+                let s = alrt.stages[i]
+                TableNextRow()
+                TableNextColumn(); Text("Stage \(s.stageNumber)")
+                TableNextColumn(); Text(s.boldOutlineCancel ? "Cancel (Item 2)" : "OK (Item 1)")
+                TableNextColumn(); Text(s.drawAlert ? "Visible" : "Invisible")
+                TableNextColumn(); Text(s.soundCount == 0 ? "Silent" : "\(s.soundCount) beep\(s.soundCount == 1 ? "" : "s")")
             }
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
         if let ditl {
             Spacing()
@@ -463,40 +449,36 @@ enum ResourceViewerPreviews {
 
     @UIBuilder private static func renderDITLItemTable(_ ditl: MacDITLResource, state: ResourceViewerState) -> Void {
         Caption("Dialog Items (\(ditl.items.count)) — click a row to highlight in wireframe:")
-        ListFontScope {
-            Table("##ditl_items", columns: 5, flags: ResEditCanvasStyle.standardTableFlags) {
-                TableSetupColumn("#", flags: 0, initWidthOrWeight: 0.06)
-                TableSetupColumn("Kind", flags: 0, initWidthOrWeight: 0.16)
-                TableSetupColumn("Bounds", flags: 0, initWidthOrWeight: 0.30)
-                TableSetupColumn("State", flags: 0, initWidthOrWeight: 0.13)
-                TableSetupColumn("Title / Payload", flags: 0, initWidthOrWeight: 0.35)
-                TableHeadersRow()
-                ForEachIndex(0..<ditl.items.count) { i in
-                    let item = ditl.items[i]
-                    let isSel = (state.selectedDITLItemIndex == item.index)
-                    TableNextRow()
-                    TableNextColumn()
-                    Selectable("\(item.index)##ditl_row_\(item.index)",
-                               selected: .constant(isSel),
-                               flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue)) {
-                        state.selectedDITLItemIndex = isSel ? -1 : item.index
-                    }
-                    TableNextColumn(); Text(item.kind.rawValue)
-                    TableNextColumn(); Text("(\(item.bounds.left),\(item.bounds.top))-(\(item.bounds.right),\(item.bounds.bottom))")
-                    TableNextColumn(); Text(item.isEnabled ? "Enabled" : "Disabled")
-                    TableNextColumn()
-                    let payload: String = if !item.text.isEmpty {
-                        item.text.replacingOccurrences(of: "\n", with: " ")
-                    } else if let rid = item.resourceID {
-                        "Res ID #\(rid)"
-                    } else {
-                        "—"
-                    }
-                    Text(payload)
+        ListTable("##ditl_items", columns: 5, style: .unscrolled) {
+            TableSetupColumn("#", flags: 0, initWidthOrWeight: 0.06)
+            TableSetupColumn("Kind", flags: 0, initWidthOrWeight: 0.16)
+            TableSetupColumn("Bounds", flags: 0, initWidthOrWeight: 0.30)
+            TableSetupColumn("State", flags: 0, initWidthOrWeight: 0.13)
+            TableSetupColumn("Title / Payload", flags: 0, initWidthOrWeight: 0.35)
+            TableHeadersRow()
+            ForEachIndex(0..<ditl.items.count) { i in
+                let item = ditl.items[i]
+                let isSel = (state.selectedDITLItemIndex == item.index)
+                TableNextRow()
+                TableNextColumn()
+                Selectable("\(item.index)##ditl_row_\(item.index)",
+                           selected: .constant(isSel),
+                           flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue)) {
+                    state.selectedDITLItemIndex = isSel ? -1 : item.index
                 }
+                TableNextColumn(); Text(item.kind.rawValue)
+                TableNextColumn(); Text("(\(item.bounds.left),\(item.bounds.top))-(\(item.bounds.right),\(item.bounds.bottom))")
+                TableNextColumn(); Text(item.isEnabled ? "Enabled" : "Disabled")
+                TableNextColumn()
+                let payload: String = if !item.text.isEmpty {
+                    item.text.replacingOccurrences(of: "\n", with: " ")
+                } else if let rid = item.resourceID {
+                    "Res ID #\(rid)"
+                } else {
+                    "—"
+                }
+                Text(payload)
             }
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 
@@ -508,35 +490,31 @@ enum ResourceViewerPreviews {
             Caption("\(menu.items.count) item\(menu.items.count == 1 ? "" : "s"), Menu \(menu.isMenuEnabled ? "Enabled" : "Disabled"), Enable Mask: 0x\(menu.enableFlags.hex(8))")
         }
         Spacing()
-        ListFontScope {
-            Table("##menu_items", columns: 6, flags: ResEditCanvasStyle.standardTableFlags) {
-                TableSetupColumn("#", flags: 0, initWidthOrWeight: 0.08)
-                TableSetupColumn("Title", flags: 0, initWidthOrWeight: 0.34)
-                TableSetupColumn("Key", flags: 0, initWidthOrWeight: 0.12)
-                TableSetupColumn("Mark / Sub", flags: 0, initWidthOrWeight: 0.16)
-                TableSetupColumn("Style", flags: 0, initWidthOrWeight: 0.16)
-                TableSetupColumn("State", flags: 0, initWidthOrWeight: 0.14)
-                TableHeadersRow()
-                ForEachIndex(0..<menu.items.count) { i in
-                    let item = menu.items[i]
-                    TableNextRow()
-                    TableNextColumn(); Text("\(item.index)")
-                    TableNextColumn(); Text(item.isSeparator ? "──────────" : item.title)
-                    TableNextColumn(); Text(item.keyEquivalent.map { "Cmd-\($0)" } ?? "—")
-                    TableNextColumn()
-                    if let sub = item.submenuID {
-                        Text("Sub #\(sub)")
-                    } else if let mk = item.markChar {
-                        Text(mk)
-                    } else {
-                        Text("—")
-                    }
-                    TableNextColumn(); Text(item.styleLabel)
-                    TableNextColumn(); Text(item.isSeparator ? "Divider" : (item.isEnabled ? "Enabled" : "Disabled"))
+        ListTable("##menu_items", columns: 6, style: .unscrolled) {
+            TableSetupColumn("#", flags: 0, initWidthOrWeight: 0.08)
+            TableSetupColumn("Title", flags: 0, initWidthOrWeight: 0.34)
+            TableSetupColumn("Key", flags: 0, initWidthOrWeight: 0.12)
+            TableSetupColumn("Mark / Sub", flags: 0, initWidthOrWeight: 0.16)
+            TableSetupColumn("Style", flags: 0, initWidthOrWeight: 0.16)
+            TableSetupColumn("State", flags: 0, initWidthOrWeight: 0.14)
+            TableHeadersRow()
+            ForEachIndex(0..<menu.items.count) { i in
+                let item = menu.items[i]
+                TableNextRow()
+                TableNextColumn(); Text("\(item.index)")
+                TableNextColumn(); Text(item.isSeparator ? "──────────" : item.title)
+                TableNextColumn(); Text(item.keyEquivalent.map { "Cmd-\($0)" } ?? "—")
+                TableNextColumn()
+                if let sub = item.submenuID {
+                    Text("Sub #\(sub)")
+                } else if let mk = item.markChar {
+                    Text(mk)
+                } else {
+                    Text("—")
                 }
+                TableNextColumn(); Text(item.styleLabel)
+                TableNextColumn(); Text(item.isSeparator ? "Divider" : (item.isEnabled ? "Enabled" : "Disabled"))
             }
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 
@@ -569,25 +547,21 @@ enum ResourceViewerPreviews {
             }
         }
         Spacing()
-        ListFontScope {
-            Table("##mbar_list", columns: 4, flags: ResEditCanvasStyle.standardTableFlags) {
-                TableSetupColumn("Order", flags: 0, initWidthOrWeight: 0.14)
-                TableSetupColumn("MENU ID", flags: 0, initWidthOrWeight: 0.18)
-                TableSetupColumn("Menu Title", flags: 0, initWidthOrWeight: 0.44)
-                TableSetupColumn("Items", flags: 0, initWidthOrWeight: 0.24)
-                TableHeadersRow()
-                ForEachIndex(0..<mbar.menuIDs.count) { i in
-                    let mid = mbar.menuIDs[i]
-                    let resolved = byID[mid]
-                    TableNextRow()
-                    TableNextColumn(); Text("\(i + 1)")
-                    TableNextColumn(); Text("\(mid)")
-                    TableNextColumn(); Text(resolved?.title ?? "(MENU #\(mid) not in fork)")
-                    TableNextColumn(); Text(resolved.map { "\($0.items.count)" } ?? "—")
-                }
+        ListTable("##mbar_list", columns: 4, style: .unscrolled) {
+            TableSetupColumn("Order", flags: 0, initWidthOrWeight: 0.14)
+            TableSetupColumn("MENU ID", flags: 0, initWidthOrWeight: 0.18)
+            TableSetupColumn("Menu Title", flags: 0, initWidthOrWeight: 0.44)
+            TableSetupColumn("Items", flags: 0, initWidthOrWeight: 0.24)
+            TableHeadersRow()
+            ForEachIndex(0..<mbar.menuIDs.count) { i in
+                let mid = mbar.menuIDs[i]
+                let resolved = byID[mid]
+                TableNextRow()
+                TableNextColumn(); Text("\(i + 1)")
+                TableNextColumn(); Text("\(mid)")
+                TableNextColumn(); Text(resolved?.title ?? "(MENU #\(mid) not in fork)")
+                TableNextColumn(); Text(resolved.map { "\($0.items.count)" } ?? "—")
             }
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 
@@ -794,13 +768,10 @@ enum ResourceViewerPreviews {
             let imgH = state.primaryTextureSize.y
             ContentRegion { avail in
                 let boxH = max(110, min(avail.y - 4, imgH + 16))
-                Child("##nfnt_preview_scroll", size: ImVec2(-1, boxH),
-                      childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
-                      windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_HorizontalScrollbar.rawValue)) {
+                ListWell("##nfnt_preview_scroll", size: ImVec2(-1, boxH), scrollsHorizontally: true) {
                     Image(textureID: state.primaryTextureID, size: ImVec2(imgW, imgH))
                         .pixelArt()
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             }
         }
     }
@@ -887,8 +858,7 @@ enum ResourceViewerPreviews {
             let gridH = Float(rows) * step + gap
             let boxH = max(96, min(avail.y - 4, gridH + 12))
 
-            Child("##palette_grid_scroll", size: ImVec2(-1, boxH),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+            ListWell("##palette_grid_scroll", size: ImVec2(-1, boxH)) {
                 let borderCol = UI.platinumSwatchBorderU32
                 let selCol = UI.colorU32(UI.platinumHighlightColor)
                 let origin = UI.cursorScreenPos
@@ -926,7 +896,6 @@ enum ResourceViewerPreviews {
                         }
                     }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
@@ -952,19 +921,15 @@ enum ResourceViewerPreviews {
     @UIBuilder static func renderSTRList(_ list: MacSTRListResource) -> Void {
         Caption("\(list.strings.count) Pascal string\(list.strings.count == 1 ? "" : "s")")
         Spacing()
-        ListFontScope {
-            Table("##str_list_table", columns: 2, flags: ResEditCanvasStyle.standardTableFlags) {
-                TableSetupColumn("Index", flags: 0, initWidthOrWeight: 0.14)
-                TableSetupColumn("String (MacRoman)", flags: 0, initWidthOrWeight: 0.86)
-                TableHeadersRow()
-                ForEachIndex(0..<list.strings.count) { i in
-                    TableNextRow()
-                    TableNextColumn(); Text("\(i + 1)")
-                    TableNextColumn(); TextWrapped(list.strings[i])
-                }
+        ListTable("##str_list_table", columns: 2, style: .unscrolled) {
+            TableSetupColumn("Index", flags: 0, initWidthOrWeight: 0.14)
+            TableSetupColumn("String (MacRoman)", flags: 0, initWidthOrWeight: 0.86)
+            TableHeadersRow()
+            ForEachIndex(0..<list.strings.count) { i in
+                TableNextRow()
+                TableNextColumn(); Text("\(i + 1)")
+                TableNextColumn(); TextWrapped(list.strings[i])
             }
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 
@@ -975,25 +940,21 @@ enum ResourceViewerPreviews {
             ("Mapped Types", "\(bndl.tables.count)"),
         ])
         Spacing()
-        ListFontScope {
-            Table("##bndl_map", columns: 3, flags: ResEditCanvasStyle.standardTableFlags) {
-                TableSetupColumn("Resource Type", flags: 0, initWidthOrWeight: 0.34)
-                TableSetupColumn("Local ID", flags: 0, initWidthOrWeight: 0.33)
-                TableSetupColumn("Actual Resource ID", flags: 0, initWidthOrWeight: 0.33)
-                TableHeadersRow()
-                ForEachIndex(0..<bndl.tables.count) { ti in
-                    let tbl = bndl.tables[ti]
-                    ForEachIndex(0..<tbl.mappings.count) { mi in
-                        let pair = tbl.mappings[mi]
-                        TableNextRow()
-                        TableNextColumn(); Text("'\(tbl.resourceType)'")
-                        TableNextColumn(); Text("\(pair.localID)")
-                        TableNextColumn(); Text("\(pair.resourceID)")
-                    }
+        ListTable("##bndl_map", columns: 3, style: .unscrolled) {
+            TableSetupColumn("Resource Type", flags: 0, initWidthOrWeight: 0.34)
+            TableSetupColumn("Local ID", flags: 0, initWidthOrWeight: 0.33)
+            TableSetupColumn("Actual Resource ID", flags: 0, initWidthOrWeight: 0.33)
+            TableHeadersRow()
+            ForEachIndex(0..<bndl.tables.count) { ti in
+                let tbl = bndl.tables[ti]
+                ForEachIndex(0..<tbl.mappings.count) { mi in
+                    let pair = tbl.mappings[mi]
+                    TableNextRow()
+                    TableNextColumn(); Text("'\(tbl.resourceType)'")
+                    TableNextColumn(); Text("\(pair.localID)")
+                    TableNextColumn(); Text("\(pair.resourceID)")
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 
@@ -1013,45 +974,37 @@ enum ResourceViewerPreviews {
         ])
         Spacing()
         let rows = size.flagRows
-        ListFontScope {
-            Table("##size_flags", columns: 2, flags: ResEditCanvasStyle.standardTableFlags) {
-                TableSetupColumn("MultiFinder / Process Manager Flag", flags: 0, initWidthOrWeight: 0.78)
-                TableSetupColumn("Value", flags: 0, initWidthOrWeight: 0.22)
-                TableHeadersRow()
-                ForEachIndex(0..<rows.count) { i in
-                    TableNextRow()
-                    TableNextColumn(); Text(rows[i].name)
-                    TableNextColumn(); Text(rows[i].enabled ? "Enabled" : "Off")
-                }
+        ListTable("##size_flags", columns: 2, style: .unscrolled) {
+            TableSetupColumn("MultiFinder / Process Manager Flag", flags: 0, initWidthOrWeight: 0.78)
+            TableSetupColumn("Value", flags: 0, initWidthOrWeight: 0.22)
+            TableHeadersRow()
+            ForEachIndex(0..<rows.count) { i in
+                TableNextRow()
+                TableNextColumn(); Text(rows[i].name)
+                TableNextColumn(); Text(rows[i].enabled ? "Enabled" : "Off")
             }
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 
     @UIBuilder static func renderCFRG(_ cfrg: MacCFRGResource) -> Void {
         Caption("Code Fragment Manager ('cfrg') v\(cfrg.version), \(cfrg.members.count) member\(cfrg.members.count == 1 ? "" : "s")")
         Spacing()
-        ListFontScope {
-            Table("##cfrg_table", columns: 5, flags: ResEditCanvasStyle.standardTableFlags) {
-                TableSetupColumn("Fragment Name", flags: 0, initWidthOrWeight: 0.24)
-                TableSetupColumn("Architecture", flags: 0, initWidthOrWeight: 0.20)
-                TableSetupColumn("Usage", flags: 0, initWidthOrWeight: 0.18)
-                TableSetupColumn("Location", flags: 0, initWidthOrWeight: 0.26)
-                TableSetupColumn("Version", flags: 0, initWidthOrWeight: 0.12)
-                TableHeadersRow()
-                ForEachIndex(0..<cfrg.members.count) { i in
-                    let m = cfrg.members[i]
-                    TableNextRow()
-                    TableNextColumn(); Text(m.name.isEmpty ? "(unnamed)" : m.name)
-                    TableNextColumn(); Text(m.architectureLabel)
-                    TableNextColumn(); Text(m.usageLabel)
-                    TableNextColumn(); Text(m.locationLabel)
-                    TableNextColumn(); Text("0x\(m.currentVersion.hex(8))")
-                }
+        ListTable("##cfrg_table", columns: 5, style: .unscrolled) {
+            TableSetupColumn("Fragment Name", flags: 0, initWidthOrWeight: 0.24)
+            TableSetupColumn("Architecture", flags: 0, initWidthOrWeight: 0.20)
+            TableSetupColumn("Usage", flags: 0, initWidthOrWeight: 0.18)
+            TableSetupColumn("Location", flags: 0, initWidthOrWeight: 0.26)
+            TableSetupColumn("Version", flags: 0, initWidthOrWeight: 0.12)
+            TableHeadersRow()
+            ForEachIndex(0..<cfrg.members.count) { i in
+                let m = cfrg.members[i]
+                TableNextRow()
+                TableNextColumn(); Text(m.name.isEmpty ? "(unnamed)" : m.name)
+                TableNextColumn(); Text(m.architectureLabel)
+                TableNextColumn(); Text(m.usageLabel)
+                TableNextColumn(); Text(m.locationLabel)
+                TableNextColumn(); Text("0x\(m.currentVersion.hex(8))")
             }
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 
@@ -1108,52 +1061,42 @@ enum ResourceViewerPreviews {
 
         // Flush scrollable Platinum data-browser table (zero outer wrapper padding,
         // single crisp sunken border, sticky header row, no blank label rows).
-        let disasmTableFlags = ImGuiTableFlags(
-            PlatinumForm.tableFlags |
-            Int32(ImGuiTableFlags_SizingStretchProp.rawValue)
-        )
-
         ContentRegion { avail in
             let listH = max(120, avail.y)
-            MonospaceScope {
-                Table("##disasm_table", columns: 4, flags: disasmTableFlags, outerSize: ImVec2(avail.x, listH)) {
-                    TableSetupColumn("Offset", flags: 0, initWidthOrWeight: 0.11)
-                    TableSetupColumn("Bytes", flags: 0, initWidthOrWeight: 0.21)
-                    TableSetupColumn("Instruction", flags: 0, initWidthOrWeight: 0.39)
-                    TableSetupColumn("Comment / Mac Trap", flags: 0, initWidthOrWeight: 0.29)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable("##disasm_table", columns: 4, size: ImVec2(avail.x, listH), isMonospaced: true) {
+                TableSetupColumn("Offset", flags: 0, initWidthOrWeight: 0.11)
+                TableSetupColumn("Bytes", flags: 0, initWidthOrWeight: 0.21)
+                TableSetupColumn("Instruction", flags: 0, initWidthOrWeight: 0.39)
+                TableSetupColumn("Comment / Mac Trap", flags: 0, initWidthOrWeight: 0.29)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    ForEachIndex(0..<filtered.count) { i in
-                        let ins = filtered[i]
-                        TableNextRow()
-                        TableNextColumn(); Text(ins.offset.hex(6))
-                        TableNextColumn(); Text(ins.hexWords)
-                        TableNextColumn()
-                        if ins.operands.isEmpty {
-                            Text(ins.mnemonic)
-                        } else {
-                            Text("\(ins.mnemonic)  \(ins.operands)")
-                        }
-                        TableNextColumn()
-                        let annotation: String = {
-                            switch (ins.label, ins.comment) {
-                            case (let lbl?, let c?) where !c.isEmpty:
-                                return "; \(lbl), \(c)"
-                            case (let lbl?, _):
-                                return "; \(lbl)"
-                            case (nil, let c?) where !c.isEmpty:
-                                return "; \(c)"
-                            default:
-                                return ""
-                            }
-                        }()
-                        Text(annotation)
+                ForEachIndex(0..<filtered.count) { i in
+                    let ins = filtered[i]
+                    TableNextRow()
+                    TableNextColumn(); Text(ins.offset.hex(6))
+                    TableNextColumn(); Text(ins.hexWords)
+                    TableNextColumn()
+                    if ins.operands.isEmpty {
+                        Text(ins.mnemonic)
+                    } else {
+                        Text("\(ins.mnemonic)  \(ins.operands)")
                     }
+                    TableNextColumn()
+                    let annotation: String = {
+                        switch (ins.label, ins.comment) {
+                        case (let lbl?, let c?) where !c.isEmpty:
+                            return "; \(lbl), \(c)"
+                        case (let lbl?, _):
+                            return "; \(lbl)"
+                        case (nil, let c?) where !c.isEmpty:
+                            return "; \(c)"
+                        default:
+                            return ""
+                        }
+                    }()
+                    Text(annotation)
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }
@@ -1161,19 +1104,15 @@ enum ResourceViewerPreviews {
     // MARK: - Key-Value Table Helper
 
     @UIBuilder static func renderKeyValueTable(id: String, rows: [(String, String)]) -> Void {
-        ListFontScope {
-            Table(id, columns: 2, flags: ResEditCanvasStyle.standardTableFlags) {
-                TableSetupColumn("Property", flags: 0, initWidthOrWeight: 0.32)
-                TableSetupColumn("Value", flags: 0, initWidthOrWeight: 0.68)
-                TableHeadersRow()
-                ForEachIndex(0..<rows.count) { i in
-                    TableNextRow()
-                    TableNextColumn(); Text(rows[i].0)
-                    TableNextColumn(); TextWrapped(rows[i].1)
-                }
+        ListTable(id, columns: 2, style: .unscrolled) {
+            TableSetupColumn("Property", flags: 0, initWidthOrWeight: 0.32)
+            TableSetupColumn("Value", flags: 0, initWidthOrWeight: 0.68)
+            TableHeadersRow()
+            ForEachIndex(0..<rows.count) { i in
+                TableNextRow()
+                TableNextColumn(); Text(rows[i].0)
+                TableNextColumn(); TextWrapped(rows[i].1)
             }
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 }

@@ -25,14 +25,6 @@ struct SetupWizardScreen: Screen {
     private let bannerHeight: Float = 62
     private let bodyHeight: Float = 316
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         let openBinding = Binding<Bool>(
             get: { appState.showSetupWizard },
@@ -45,10 +37,10 @@ struct SetupWizardScreen: Screen {
 
         Window(
             "AfterTalk Setup Assistant\(AfterTalkWindowID.setupWizard)",
+            style: .dialog,
             open: openBinding,
             size: ImVec2(windowWidth, 0),
-            sizeCondition: .always,
-            flags: windowFlags
+            sizeCondition: .always
         ) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .setupWizard }
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) { [self] in
@@ -72,7 +64,7 @@ struct SetupWizardScreen: Screen {
             // Help popover triggered by the header [?] button
             renderHelpPopup()
         }
-        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
+        .edgeToEdge()
     }
 
     // MARK: - Header Banner
@@ -268,9 +260,7 @@ struct SetupWizardScreen: Screen {
 
         if !appState.remoteHost.errorMessage.isEmpty {
             Spacing()
-            Text(appState.remoteHost.errorMessage)
-                .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+            ErrorText(appState.remoteHost.errorMessage)
         }
     }
 
@@ -403,9 +393,7 @@ struct SetupWizardScreen: Screen {
 
                 if !fskit.errorMessage.isEmpty {
                     Spacing()
-                    Text(fskit.errorMessage)
-                        .wrapped()
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                    ErrorText(fskit.errorMessage)
                 }
             }
         }
@@ -445,9 +433,7 @@ struct SetupWizardScreen: Screen {
 
             if !fskit.cliInstallError.isEmpty {
                 Spacing()
-                Text(fskit.cliInstallError)
-                    .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(fskit.cliInstallError)
             }
         }
     }
@@ -708,69 +694,63 @@ struct SetupWizardScreen: Screen {
         Spacing()
 
         let tableHeight = max(180, UI.contentRegionAvail.y)
-        ListFontScope { [self] in
-            Table(
-                "##wiz_extras_table",
-                columns: 2,
-                flags: PlatinumForm.tableFlags,
-                outerSize: ImVec2(width, tableHeight)
-            ) { [self] in
-                TableSetupColumn(
-                    "Service",
-                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                    initWidthOrWeight: 224
-                )
-                TableSetupColumn(
-                    "Summary",
-                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                    initWidthOrWeight: 1.0
-                )
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
+        ListTable(
+            "##wiz_extras_table",
+            columns: 2,
+            size: ImVec2(width, tableHeight)
+        ) { [self] in
+            TableSetupColumn(
+                "Service",
+                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                initWidthOrWeight: 224
+            )
+            TableSetupColumn(
+                "Summary",
+                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                initWidthOrWeight: 1.0
+            )
+            TableSetupScrollFreeze(cols: 0, rows: 1)
+            TableHeadersRow()
 
-                renderExtraServiceRow(
-                    id: "time",
-                    name: "Network Time Server",
-                    configSummary: "Syncs Classic Mac clocks",
-                    checked: Binding<Bool>(
-                        get: { wizard.draft.enableTimeServer },
-                        set: { wizard.draft.enableTimeServer = $0 }
-                    )
+            renderExtraServiceRow(
+                id: "time",
+                name: "Network Time Server",
+                configSummary: "Syncs Classic Mac clocks",
+                checked: Binding<Bool>(
+                    get: { wizard.draft.enableTimeServer },
+                    set: { wizard.draft.enableTimeServer = $0 }
                 )
+            )
 
-                renderExtraServiceRow(
-                    id: "macip",
-                    name: "MacIP Internet Gateway",
-                    configSummary: "Internet access over AppleTalk",
-                    checked: Binding<Bool>(
-                        get: { wizard.draft.enableMacIPGateway },
-                        set: { wizard.draft.enableMacIPGateway = $0 }
-                    )
+            renderExtraServiceRow(
+                id: "macip",
+                name: "MacIP Internet Gateway",
+                configSummary: "Internet access over AppleTalk",
+                checked: Binding<Bool>(
+                    get: { wizard.draft.enableMacIPGateway },
+                    set: { wizard.draft.enableMacIPGateway = $0 }
                 )
+            )
 
-                renderExtraServiceRow(
-                    id: "arap",
-                    name: "Dial-In Server (ARAP)",
-                    configSummary: "Remote Access over serial or TCP",
-                    checked: Binding<Bool>(
-                        get: { wizard.draft.enableARAPServer },
-                        set: { wizard.draft.enableARAPServer = $0 }
-                    )
+            renderExtraServiceRow(
+                id: "arap",
+                name: "Dial-In Server (ARAP)",
+                configSummary: "Remote Access over serial or TCP",
+                checked: Binding<Bool>(
+                    get: { wizard.draft.enableARAPServer },
+                    set: { wizard.draft.enableARAPServer = $0 }
                 )
+            )
 
-                renderExtraServiceRow(
-                    id: "netboot",
-                    name: "NetBoot Server",
-                    configSummary: "Boot PowerPC Macs over Ethernet",
-                    checked: Binding<Bool>(
-                        get: { wizard.draft.enableNetBootServer },
-                        set: { wizard.draft.enableNetBootServer = $0 }
-                    )
+            renderExtraServiceRow(
+                id: "netboot",
+                name: "NetBoot Server",
+                configSummary: "Boot PowerPC Macs over Ethernet",
+                checked: Binding<Bool>(
+                    get: { wizard.draft.enableNetBootServer },
+                    set: { wizard.draft.enableNetBootServer = $0 }
                 )
-            }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
+            )
         }
     }
 
@@ -851,53 +831,47 @@ struct SetupWizardScreen: Screen {
         }()
 
         let tableHeight = max(180, UI.contentRegionAvail.y)
-        ListFontScope {
-            Table(
-                "##wiz_summary_table",
-                columns: 3,
-                flags: PlatinumForm.tableFlags,
-                outerSize: ImVec2(width, tableHeight)
-            ) {
-                TableSetupColumn(
-                    "Service",
-                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                    initWidthOrWeight: 162
-                )
-                TableSetupColumn(
-                    "Status",
-                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                    initWidthOrWeight: 54
-                )
-                TableSetupColumn(
-                    "Configuration",
-                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                    initWidthOrWeight: 1.0
-                )
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
+        ListTable(
+            "##wiz_summary_table",
+            columns: 3,
+            size: ImVec2(width, tableHeight)
+        ) {
+            TableSetupColumn(
+                "Service",
+                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                initWidthOrWeight: 162
+            )
+            TableSetupColumn(
+                "Status",
+                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                initWidthOrWeight: 54
+            )
+            TableSetupColumn(
+                "Configuration",
+                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                initWidthOrWeight: 1.0
+            )
+            TableSetupScrollFreeze(cols: 0, rows: 1)
+            TableHeadersRow()
 
-                ForEachIndex(rows.indices) { i in
-                    let row = rows[i]
-                    TableNextRow()
-                    TableSetColumnIndex(0)
-                    Text(row.service)
-                    TableSetColumnIndex(1)
-                    if row.status == "On" {
-                        Text(row.status)
-                    } else {
-                        TextDisabled(row.status)
-                    }
-                    TableSetColumnIndex(2)
-                    if row.status == "On" {
-                        Text(row.details)
-                    } else {
-                        TextDisabled(row.details)
-                    }
+            ForEachIndex(rows.indices) { i in
+                let row = rows[i]
+                TableNextRow()
+                TableSetColumnIndex(0)
+                Text(row.service)
+                TableSetColumnIndex(1)
+                if row.status == "On" {
+                    Text(row.status)
+                } else {
+                    TextDisabled(row.status)
+                }
+                TableSetColumnIndex(2)
+                if row.status == "On" {
+                    Text(row.details)
+                } else {
+                    TextDisabled(row.details)
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 

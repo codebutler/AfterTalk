@@ -32,13 +32,18 @@ struct CloseDuringTransferAlert: Screen {
 
     @UIBuilder var body: Void {
         if let prompt = state.closeDuringTransferPrompt {
-            CautionAlert(
+            AlertWindow(
                 windowID: AfterTalkWindowID.closeDuringTransfer,
-                message: prompt.message,
-                detail: prompt.detail,
-                actionTitle: prompt.isQuitting ? "Quit" : "Close",
                 onFocused: { state._focusedWindow = .closeDuringTransfer },
-                answer: { state.answerCloseDuringTransferPrompt($0) }
+                alert: Alert(
+                    icon: .caution,
+                    message: prompt.message,
+                    detail: prompt.detail,
+                    action: Alert.Action(title: prompt.isQuitting ? "Quit" : "Close") {
+                        state.answerCloseDuringTransferPrompt(true)
+                    },
+                    dismiss: { state.answerCloseDuringTransferPrompt(false) }
+                )
             )
         }
     }

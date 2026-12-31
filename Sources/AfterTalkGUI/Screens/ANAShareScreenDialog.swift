@@ -41,11 +41,7 @@ struct ANAShareScreenModal: Screen {
 
     @UIBuilder var body: Void {
         OpenPopupTrigger("Share Screen###ana_share_screen_modal", trigger: share.$showModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal("Share Screen###ana_share_screen_modal", flags: modalFlags) { [self] in
+        PopupModal("Share Screen###ana_share_screen_modal") { [self] in
             let startX = UI.cursorPos.x
             let modalW: Float = 472
             let labelColW: Float = 72

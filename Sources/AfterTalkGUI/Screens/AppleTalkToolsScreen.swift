@@ -30,24 +30,14 @@ struct AppleTalkToolsScreen: Screen {
     private var routerService: AppleTalkRouterService { appState.routerService }
     private var macipService: MacIPGatewayService { appState.macIPGatewayService }
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
-    private let sortableTableFlags: Int32 = Int32(
-        PlatinumForm.tableFlags |
-        Int32(ImGuiTableFlags_Sortable.rawValue)
-    )
-
     @UIBuilder var body: Void {
         Window("AppleTalk Tools\(AfterTalkWindowID.appleTalkTools)",
+               style: .utility,
                open: appState.$showAppleTalkTools,
                size: ImVec2(900, 620),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(760, 500),
-               maxSize: ImVec2(1440, 1080),
-               flags: windowFlags) { [self] in
+               maxSize: ImVec2(1440, 1080)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .appleTalkTools }
 
             let ifaceBinding = Binding<String>(
@@ -216,9 +206,7 @@ struct AppleTalkToolsScreen: Screen {
 
         // Status / Error line
         if !inspector.errorMessage.isEmpty {
-            Text(inspector.errorMessage)
-                .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+            ErrorText(inspector.errorMessage)
         } else {
             let summaryText: String = {
                 if !inspector.statusMessage.isEmpty {
@@ -249,10 +237,9 @@ struct AppleTalkToolsScreen: Screen {
                     get: { inspector.selectedZoneIndex },
                     set: { newIdx in inspector.selectZone(at: newIdx) }
                 )
-                Child(
+                ListWell(
                     "##inspector_zones_list",
-                    size: ImVec2(zonePaneW, max(90, splitH - 20)),
-                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    size: ImVec2(zonePaneW, max(90, splitH - 20))
                 ) {
                     ListFontScope {
                         SelectableList(count: zones.count, selection: zoneSelection) { i in
@@ -263,7 +250,6 @@ struct AppleTalkToolsScreen: Screen {
                         }
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             }
 
             SameLine(spacing: 8)
@@ -280,10 +266,9 @@ struct AppleTalkToolsScreen: Screen {
 
                 let tableH = max(90, splitH - 20)
                 if filtered.isEmpty {
-                    Child(
+                    ListWell(
                         "##inspector_entities_empty",
-                        size: ImVec2(entityPaneW, tableH),
-                        childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                        size: ImVec2(entityPaneW, tableH)
                     ) { [self] in
                         if inspector.isScanning {
                             TextDisabled("Querying zones and NBP entities on \(NetworkInterfaceDisplay.shortLabel(for: ifaceName))...")
@@ -293,99 +278,87 @@ struct AppleTalkToolsScreen: Screen {
                             TextDisabled("No NBP entities match the selected zone, type, or text filter.")
                         }
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 } else {
-                    ListFontScope { [self] in
-                        Table(
-                            "##inspector_entities_table",
-                            columns: 4,
-                            flags: sortableTableFlags,
-                            outerSize: ImVec2(entityPaneW, tableH)
-                        ) { [self] in
-                            TableSetupColumn(
-                                "Name",
-                                flags: ImGuiTableColumnFlags(
-                                    ImGuiTableColumnFlags_WidthStretch.rawValue |
-                                    ImGuiTableColumnFlags_DefaultSort.rawValue |
-                                    ImGuiTableColumnFlags_PreferSortAscending.rawValue
-                                ),
-                                initWidthOrWeight: 0.34,
-                                userId: UInt32(NBPEntitySortField.name.rawValue)
-                            )
-                            TableSetupColumn(
-                                "Type",
-                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                                initWidthOrWeight: 0.25,
-                                userId: UInt32(NBPEntitySortField.type.rawValue)
-                            )
-                            TableSetupColumn(
-                                "Zone",
-                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                                initWidthOrWeight: 0.21,
-                                userId: UInt32(NBPEntitySortField.zone.rawValue)
-                            )
-                            TableSetupColumn(
-                                "Address",
-                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                                initWidthOrWeight: 98,
-                                userId: UInt32(NBPEntitySortField.address.rawValue)
-                            )
-                            TableSetupScrollFreeze(cols: 0, rows: 1)
-                            TableHeadersRow()
+                    ListTable(
+                        "##inspector_entities_table",
+                        columns: 4,
+                        size: ImVec2(entityPaneW, tableH),
+                        isSortable: true
+                    ) { [self] in
+                        TableSetupColumn(
+                            "Name",
+                            flags: ImGuiTableColumnFlags(
+                                ImGuiTableColumnFlags_WidthStretch.rawValue |
+                                ImGuiTableColumnFlags_DefaultSort.rawValue |
+                                ImGuiTableColumnFlags_PreferSortAscending.rawValue
+                            ),
+                            initWidthOrWeight: 0.34,
+                            userId: UInt32(NBPEntitySortField.name.rawValue)
+                        )
+                        TableSetupColumn(
+                            "Type",
+                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                            initWidthOrWeight: 0.25,
+                            userId: UInt32(NBPEntitySortField.type.rawValue)
+                        )
+                        TableSetupColumn(
+                            "Zone",
+                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                            initWidthOrWeight: 0.21,
+                            userId: UInt32(NBPEntitySortField.zone.rawValue)
+                        )
+                        TableSetupColumn(
+                            "Address",
+                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                            initWidthOrWeight: 98,
+                            userId: UInt32(NBPEntitySortField.address.rawValue)
+                        )
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
 
-                            OnTableSortSpecs { [self] colID, ascending in
-                                let newField = NBPEntitySortField(rawValue: Int(colID)) ?? .name
-                                if newField != inspector.sortField || ascending != inspector.sortAscending {
-                                    inspector.sortField = newField
-                                    inspector.sortAscending = ascending
-                                }
-                            }
-
-                            ForEachIndex(0..<filtered.count) { [self] i in
-                                let entity = filtered[i]
-                                let isSelected = inspector.selectedEntityID == entity.id
-                                let textCol = UI.platinumRowTextColor(selected: isSelected)
-
-                                TableNextRow()
-                                if isSelected {
-                                    TableSetBgColor(
-                                        target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                        color: UI.platinumRowHighlightU32()
-                                    )
-                                }
-
-                                TableNextColumn()
-                                Image(textureID: iconTexture(for: entity), size: ImVec2(14, 14))
-                                SameLine(spacing: 5)
-                                let selFlags = ImGuiSelectableFlags(
-                                    ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                    ImGuiSelectableFlags_AllowOverlap.rawValue
-                                )
-                                let selBinding = Binding<Bool>(
-                                    get: { isSelected },
-                                    set: { if $0 { inspector.selectedEntityID = entity.id } }
-                                )
-                                Selectable("\(entity.object)##insp_\(i)", selected: selBinding, flags: selFlags)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                    .onDoubleClicked { [self] in
-                                        if AppleTalkNameCodec.equalsCaseInsensitive(entity.type, "AFPServer") {
-                                            connectToEntity(entity, fallbackInterface: ifaceName)
-                                        }
-                                    }
-
-                                TableNextColumn()
-                                Text(entity.type).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                                TableNextColumn()
-                                Text(entity.zone).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                                TableNextColumn()
-                                Text(entity.addressString).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        OnTableSortSpecs { [self] colID, ascending in
+                            let newField = NBPEntitySortField(rawValue: Int(colID)) ?? .name
+                            if newField != inspector.sortField || ascending != inspector.sortAscending {
+                                inspector.sortField = newField
+                                inspector.sortAscending = ascending
                             }
                         }
-                        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                        .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                        .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
+
+                        ForEachIndex(0..<filtered.count) { [self] i in
+                            let entity = filtered[i]
+                            let isSelected = inspector.selectedEntityID == entity.id
+                            let textCol = UI.platinumRowTextColor(selected: isSelected)
+
+                            ListTableRow(selected: isSelected)
+
+                            TableNextColumn()
+                            Image(textureID: iconTexture(for: entity), size: ImVec2(14, 14))
+                            SameLine(spacing: 5)
+                            let selFlags = ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue
+                            )
+                            let selBinding = Binding<Bool>(
+                                get: { isSelected },
+                                set: { if $0 { inspector.selectedEntityID = entity.id } }
+                            )
+                            Selectable("\(entity.object)##insp_\(i)", selected: selBinding, flags: selFlags)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                .onDoubleClicked { [self] in
+                                    if AppleTalkNameCodec.equalsCaseInsensitive(entity.type, "AFPServer") {
+                                        connectToEntity(entity, fallbackInterface: ifaceName)
+                                    }
+                                }
+
+                            TableNextColumn()
+                            Text(entity.type).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                            TableNextColumn()
+                            Text(entity.zone).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                            TableNextColumn()
+                            Text(entity.addressString).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        }
                     }
                 }
             }
@@ -464,10 +437,7 @@ struct AppleTalkToolsScreen: Screen {
             // so selecting another entity in the table never misattributes retained ping results.
             let targetPrefix = inspector.pingTargetLabel.isEmpty ? "" : "Target: \(inspector.pingTargetLabel), "
             if !inspector.pingError.isEmpty {
-                GenevaScope {
-                    Text("\(targetPrefix)\(inspector.pingError)")
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                }
+                ErrorText("\(targetPrefix)\(inspector.pingError)")
             } else if let stats = inspector.pingStatistics {
                 Caption("\(targetPrefix)\(inspector.formatPingStatsSummary(stats))")
             } else if !inspector.pingStatus.isEmpty {
@@ -477,10 +447,9 @@ struct AppleTalkToolsScreen: Screen {
             }
 
             // Row 3: Compact live reply log
-            Child(
+            ListWell(
                 "##aep_ping_replies",
-                size: ImVec2(innerW, 76),
-                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                size: ImVec2(innerW, 76)
             ) { [self] in
                 if inspector.pingReplies.isEmpty {
                     TextDisabled("AEP Echo replies (sequence number, responder address, and RTT ms) appear here.")
@@ -489,12 +458,7 @@ struct AppleTalkToolsScreen: Screen {
                         ForEachIndex(inspector.pingReplies.indices) { i in
                             let reply = inspector.pingReplies[i]
                             let line = inspector.formatPingReplyLine(reply)
-                            if reply.succeeded {
-                                Text(line)
-                            } else {
-                                Text(line)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                            }
+                            StatusText(line, isError: !reply.succeeded)
                         }
                         if inspector.isPinging {
                             ScrollHereY(1.0)
@@ -502,7 +466,6 @@ struct AppleTalkToolsScreen: Screen {
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
@@ -542,10 +505,9 @@ struct AppleTalkToolsScreen: Screen {
 
             Text("RTMP Routing Table (\(snap.routes.count))")
             if snap.routes.isEmpty {
-                Child(
+                ListWell(
                     "##insp_rtmp_empty",
-                    size: ImVec2(-1, rtmpH),
-                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    size: ImVec2(-1, rtmpH)
                 ) {
                     TextDisabled(
                         snap.isRunning
@@ -553,54 +515,47 @@ struct AppleTalkToolsScreen: Screen {
                             : "AppleTalk Router is off. Open Network > AppleTalk Router to view active RTMP routing entries."
                     )
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
-                ListFontScope {
-                    Table(
-                        "##insp_rtmp_table",
-                        columns: 6,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(-1, rtmpH)
-                    ) {
-                        TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 92)
-                        TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                        TableSetupColumn("Next Hop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                        TableSetupColumn("Hops", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 46)
-                        TableSetupColumn("State", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                        TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##insp_rtmp_table",
+                    columns: 6,
+                    size: ImVec2(-1, rtmpH)
+                ) {
+                    TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 92)
+                    TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                    TableSetupColumn("Next Hop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                    TableSetupColumn("Hops", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 46)
+                    TableSetupColumn("State", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                    TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        ForEachIndex(0..<snap.routes.count) { i in
-                            let r = snap.routes[i]
-                            TableNextRow()
-                            TableNextColumn()
-                            Text(r.networkDisplay)
+                    ForEachIndex(0..<snap.routes.count) { i in
+                        let r = snap.routes[i]
+                        TableNextRow()
+                        TableNextColumn()
+                        Text(r.networkDisplay)
 
-                            TableNextColumn()
-                            Text(r.portID)
+                        TableNextColumn()
+                        Text(r.portID)
 
-                            TableNextColumn()
-                            Text(r.nextHopDisplay)
+                        TableNextColumn()
+                        Text(r.nextHopDisplay)
 
-                            TableNextColumn()
-                            Text("\(r.hops)")
+                        TableNextColumn()
+                        Text("\(r.hops)")
 
-                            TableNextColumn()
-                            if r.state == .good {
-                                Text(r.state.rawValue)
-                            } else {
-                                Text(r.state.rawValue)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumWarningTextColor)
-                            }
-
-                            TableNextColumn()
-                            Text(r.zones.isEmpty ? "Querying..." : r.zones.joined(separator: ", "))
+                        TableNextColumn()
+                        if r.state == .good {
+                            Text(r.state.rawValue)
+                        } else {
+                            Text(r.state.rawValue)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumWarningTextColor)
                         }
+
+                        TableNextColumn()
+                        Text(r.zones.isEmpty ? "Querying..." : r.zones.joined(separator: ", "))
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
 
@@ -608,10 +563,9 @@ struct AppleTalkToolsScreen: Screen {
 
             Text("ZIP Zone Information Table (\(snap.zones.count))")
             if snap.zones.isEmpty {
-                Child(
+                ListWell(
                     "##insp_zip_empty",
-                    size: ImVec2(-1, zipH),
-                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    size: ImVec2(-1, zipH)
                 ) {
                     TextDisabled(
                         snap.isRunning
@@ -619,42 +573,35 @@ struct AppleTalkToolsScreen: Screen {
                             : "ZIP zone-to-network mappings appear here when AppleTalk Router is running."
                     )
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
-                ListFontScope {
-                    Table(
-                        "##insp_zip_table",
-                        columns: 3,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(-1, zipH)
-                    ) {
-                        TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.32)
-                        TableSetupColumn("Networks", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
-                        TableSetupColumn("Ports", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##insp_zip_table",
+                    columns: 3,
+                    size: ImVec2(-1, zipH)
+                ) {
+                    TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.32)
+                    TableSetupColumn("Networks", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                    TableSetupColumn("Ports", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        ForEachIndex(0..<snap.zones.count) { i in
-                            let z = snap.zones[i]
-                            TableNextRow()
-                            TableNextColumn()
-                            Image(textureID: SystemIconTextures.shared.appleTalk16, size: ImVec2(14, 14))
-                            SameLine(spacing: 5)
-                            Text(z.zoneName)
+                    ForEachIndex(0..<snap.zones.count) { i in
+                        let z = snap.zones[i]
+                        TableNextRow()
+                        TableNextColumn()
+                        Image(textureID: SystemIconTextures.shared.appleTalk16, size: ImVec2(14, 14))
+                        SameLine(spacing: 5)
+                        Text(z.zoneName)
 
-                            TableNextColumn()
-                            let netsText = z.networks.map {
-                                $0.start == $0.end ? "\($0.start)" : "\($0.start)–\($0.end)"
-                            }.joined(separator: ", ")
-                            Text(netsText)
+                        TableNextColumn()
+                        let netsText = z.networks.map {
+                            $0.start == $0.end ? "\($0.start)" : "\($0.start)–\($0.end)"
+                        }.joined(separator: ", ")
+                        Text(netsText)
 
-                            TableNextColumn()
-                            Text(z.portIDs.joined(separator: ", "))
-                        }
+                        TableNextColumn()
+                        Text(z.portIDs.joined(separator: ", "))
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
         }
@@ -693,10 +640,9 @@ struct AppleTalkToolsScreen: Screen {
         Spacing()
 
         if !snap.isRunning || snap.leases.isEmpty {
-            Child(
+            ListWell(
                 "##insp_macip_empty",
-                size: ImVec2(-1, -4),
-                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                size: ImVec2(-1, -4)
             ) {
                 if snap.isRunning {
                     TextDisabled("No Classic Mac clients have acquired a MacIP IPv4 lease yet.")
@@ -706,7 +652,6 @@ struct AppleTalkToolsScreen: Screen {
                     TextDisabled("Click MacIP Settings... above to start the gateway and inspect active IPv4-to-AppleTalk leases here.")
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
             let now = Date()
             GenevaScope {
@@ -716,59 +661,53 @@ struct AppleTalkToolsScreen: Screen {
             }
             Spacing()
 
-            ListFontScope {
-                Table(
-                    "##insp_macip_leases_table",
-                    columns: 6,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(-1, -4)
-                ) {
-                    TableSetupColumn("Client IP", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 124)
-                    TableSetupColumn("AppleTalk", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 102)
-                    TableSetupColumn("Kind", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 74)
-                    TableSetupColumn("Packets (Rx / Tx)", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 118)
-                    TableSetupColumn("Traffic (Rx / Tx)", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupColumn("Lease Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##insp_macip_leases_table",
+                columns: 6,
+                size: ImVec2(-1, -4)
+            ) {
+                TableSetupColumn("Client IP", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 124)
+                TableSetupColumn("AppleTalk", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 102)
+                TableSetupColumn("Kind", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 74)
+                TableSetupColumn("Packets (Rx / Tx)", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 118)
+                TableSetupColumn("Traffic (Rx / Tx)", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                TableSetupColumn("Lease Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    ForEachIndex(0..<snap.leases.count) { i in
-                        let lease = snap.leases[i]
-                        TableNextRow()
+                ForEachIndex(0..<snap.leases.count) { i in
+                    let lease = snap.leases[i]
+                    TableNextRow()
 
-                        TableNextColumn()
-                        Image(textureID: SystemIconTextures.shared.finder16, size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        Text(lease.ipAddress.description)
+                    TableNextColumn()
+                    Image(textureID: SystemIconTextures.shared.finder16, size: ImVec2(14, 14))
+                    SameLine(spacing: 5)
+                    Text(lease.ipAddress.description)
 
-                        TableNextColumn()
-                        Text(lease.appleTalkAddressString)
+                    TableNextColumn()
+                    Text(lease.appleTalkAddressString)
 
-                        TableNextColumn()
-                        Text(lease.kind.displayLabel)
+                    TableNextColumn()
+                    Text(lease.kind.displayLabel)
 
-                        TableNextColumn()
-                        Text("\(lease.packetsRx) / \(lease.packetsTx)")
+                    TableNextColumn()
+                    Text("\(lease.packetsRx) / \(lease.packetsTx)")
 
-                        TableNextColumn()
-                        let rx = Formatters.formatSize(Int64(min(lease.bytesRx, UInt64(Int64.max))))
-                        let tx = Formatters.formatSize(Int64(min(lease.bytesTx, UInt64(Int64.max))))
-                        Text("\(rx) / \(tx)")
+                    TableNextColumn()
+                    let rx = Formatters.formatSize(Int64(min(lease.bytesRx, UInt64(Int64.max))))
+                    let tx = Formatters.formatSize(Int64(min(lease.bytesTx, UInt64(Int64.max))))
+                    Text("\(rx) / \(tx)")
 
-                        TableNextColumn()
-                        let statusText: String = {
-                            if let expires = lease.expiresAt {
-                                let remaining = max(0, expires.timeIntervalSince(now))
-                                return "Expires in \(PlatinumForm.formatDuration(remaining))"
-                            }
-                            return "Static (no expiry)"
-                        }()
-                        Text(statusText)
-                    }
+                    TableNextColumn()
+                    let statusText: String = {
+                        if let expires = lease.expiresAt {
+                            let remaining = max(0, expires.timeIntervalSince(now))
+                            return "Expires in \(PlatinumForm.formatDuration(remaining))"
+                        }
+                        return "Static (no expiry)"
+                    }()
+                    Text(statusText)
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }
@@ -808,16 +747,13 @@ struct AppleTalkToolsScreen: Screen {
                         PlatinumKeyValueRow(label: "Hardware MAC:", value: resolver.resolvedMAC, labelRightX: 118)
                     }
                 } else if !resolver.errorMessage.isEmpty {
-                    Text(resolver.errorMessage)
-                        .wrapped()
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                    ErrorText(resolver.errorMessage)
                 }
             }
         }
 
         Spacing()
-        Child("##at_resolver_log", size: ImVec2(-1, -34),
-              childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+        ListWell("##at_resolver_log", size: ImVec2(-1, -34)) { [self] in
             if resolver.outputLines.isEmpty {
                 TextDisabled("Enter an NBP name or AppleTalk address (65280.128.250) and click Resolve.")
             } else {
@@ -828,7 +764,6 @@ struct AppleTalkToolsScreen: Screen {
                 }
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
         Spacing()
         BeginDisabled(resolver.resolvedAddress.isEmpty) { [self] in
@@ -907,80 +842,70 @@ struct AppleTalkToolsScreen: Screen {
         }
 
         if !pingService.errorMessage.isEmpty {
-            Text(pingService.errorMessage)
-                .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+            ErrorText(pingService.errorMessage)
         }
 
         Spacing()
 
         if pingService.replies.isEmpty {
-            Child("##aep_replies_empty", size: ImVec2(-1, -34),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+            ListWell("##aep_replies_empty", size: ImVec2(-1, -34)) { [self] in
                 if pingService.isPinging {
                     TextDisabled("Waiting for AEP echo replies...")
                 } else {
                     TextDisabled("Enter an AppleTalk address (65280.128) or NBP name (Mac7) and click Ping.")
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
-            ListFontScope { [self] in
-                Table(
-                    "##aep_replies_table",
-                    columns: 5,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(-1, -34)
-                ) { [self] in
-                    TableSetupColumn("Seq", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 48)
-                    TableSetupColumn("From", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupColumn("Bytes", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                    TableSetupColumn("RTT", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 92)
-                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##aep_replies_table",
+                columns: 5,
+                size: ImVec2(-1, -34)
+            ) { [self] in
+                TableSetupColumn("Seq", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 48)
+                TableSetupColumn("From", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                TableSetupColumn("Bytes", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                TableSetupColumn("RTT", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 92)
+                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    ForEachIndex(0..<pingService.replies.count) { [self] i in
-                        let reply = pingService.replies[i]
-                        let isTimeout = !reply.succeeded
-                        let rowColor = isTimeout
-                            ? UI.platinumErrorTextColor
-                            : UI.platinumRowTextColor(selected: false)
+                ForEachIndex(0..<pingService.replies.count) { [self] i in
+                    let reply = pingService.replies[i]
+                    let isTimeout = !reply.succeeded
+                    let rowColor = isTimeout
+                        ? UI.platinumErrorTextColor
+                        : UI.platinumRowTextColor(selected: false)
 
-                        TableNextRow()
+                    TableNextRow()
 
-                        TableNextColumn()
-                        Text("\(reply.sequence)").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
+                    TableNextColumn()
+                    Text("\(reply.sequence)").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
 
-                        TableNextColumn()
-                        Text(reply.responder?.description ?? reply.target.description)
+                    TableNextColumn()
+                    Text(reply.responder?.description ?? reply.target.description)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
+
+                    TableNextColumn()
+                    Text(isTimeout ? "—" : "\(reply.ddpPayloadSize) B")
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
+
+                    TableNextColumn()
+                    if let ms = reply.roundTripMilliseconds {
+                        Text(String(format: "%.2f ms", ms))
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
-
-                        TableNextColumn()
-                        Text(isTimeout ? "—" : "\(reply.ddpPayloadSize) B")
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
-
-                        TableNextColumn()
-                        if let ms = reply.roundTripMilliseconds {
-                            Text(String(format: "%.2f ms", ms))
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
-                        } else {
-                            Text("—").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
-                        }
-
-                        TableNextColumn()
-                        Text(isTimeout ? "Request timeout" : "Echo reply")
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
+                    } else {
+                        Text("—").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
                     }
 
-                    if pingService.autoScroll && pingService.needsScrollToBottom {
-                        ScrollHereY(1.0)
-                        let _ = { pingService.needsScrollToBottom = false }()
-                    }
+                    TableNextColumn()
+                    Text(isTimeout ? "Request timeout" : "Echo reply")
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
+
+                if pingService.autoScroll && pingService.needsScrollToBottom {
+                    ScrollHereY(1.0)
+                    let _ = { pingService.needsScrollToBottom = false }()
+                }
             }
         }
 
@@ -1088,9 +1013,7 @@ struct AppleTalkToolsScreen: Screen {
         }
 
         if !monitor.errorMessage.isEmpty {
-            Text(monitor.errorMessage)
-                .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+            ErrorText(monitor.errorMessage)
         }
 
         Spacing()
@@ -1104,8 +1027,7 @@ struct AppleTalkToolsScreen: Screen {
             let inspectorH = max(90, splitH - tableH - 6)
 
             if filtered.isEmpty {
-                Child("##pkt_table_empty", size: ImVec2(-1, tableH),
-                      childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+                ListWell("##pkt_table_empty", size: ImVec2(-1, tableH)) { [self] in
                     if monitor.isCapturing {
                         TextDisabled("Listening for AppleTalk packets on \(NetworkInterfaceDisplay.shortLabel(for: ifaceName))...")
                     } else if monitor.packets.isEmpty {
@@ -1114,83 +1036,70 @@ struct AppleTalkToolsScreen: Screen {
                         TextDisabled("No packets match the active protocol and text filters.")
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
-                ListFontScope { [self] in
-                    Table(
-                        "##pkt_monitor_table",
-                        columns: 7,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(-1, tableH)
-                    ) { [self] in
-                        TableSetupColumn("#", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 28)
-                        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                        TableSetupColumn("Proto", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
-                        TableSetupColumn("Source", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 86)
-                        TableSetupColumn("Destination", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 96)
-                        TableSetupColumn("Len", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 34)
-                        TableSetupColumn("Summary", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##pkt_monitor_table",
+                    columns: 7,
+                    size: ImVec2(-1, tableH)
+                ) { [self] in
+                    TableSetupColumn("#", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 28)
+                    TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                    TableSetupColumn("Proto", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
+                    TableSetupColumn("Source", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 86)
+                    TableSetupColumn("Destination", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 96)
+                    TableSetupColumn("Len", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 34)
+                    TableSetupColumn("Summary", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        ForEachIndex(0..<filtered.count) { [self] i in
-                            let pkt = filtered[i]
-                            let isSelected = monitor.selectedPacketID == pkt.id
-                            let textCol = UI.platinumRowTextColor(selected: isSelected)
+                    ForEachIndex(0..<filtered.count) { [self] i in
+                        let pkt = filtered[i]
+                        let isSelected = monitor.selectedPacketID == pkt.id
+                        let textCol = UI.platinumRowTextColor(selected: isSelected)
 
-                            TableNextRow()
-                            if isSelected {
-                                TableSetBgColor(
-                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                    color: UI.platinumRowHighlightU32()
-                                )
-                            }
+                        ListTableRow(selected: isSelected)
 
-                            TableNextColumn()
-                            let selFlags = ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue
-                            )
-                            let selBinding = Binding<Bool>(
-                                get: { isSelected },
-                                set: { if $0 { monitor.selectedPacketID = pkt.id } }
-                            )
-                            Selectable("\(pkt.id)##pkt_\(pkt.id)", selected: selBinding, flags: selFlags)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        let selFlags = ImGuiSelectableFlags(
+                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                            ImGuiSelectableFlags_AllowOverlap.rawValue
+                        )
+                        let selBinding = Binding<Bool>(
+                            get: { isSelected },
+                            set: { if $0 { monitor.selectedPacketID = pkt.id } }
+                        )
+                        Selectable("\(pkt.id)##pkt_\(pkt.id)", selected: selBinding, flags: selFlags)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                            TableNextColumn()
-                            Text(monitor.formatTimestamp(pkt.timestamp))
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        Text(monitor.formatTimestamp(pkt.timestamp))
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                            TableNextColumn()
-                            Text(pkt.protocolKind.displayLabel)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        Text(pkt.protocolKind.displayLabel)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                            TableNextColumn()
-                            Text(pkt.sourceAddress)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        Text(pkt.sourceAddress)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                            TableNextColumn()
-                            Text(pkt.destinationAddress)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        Text(pkt.destinationAddress)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                            TableNextColumn()
-                            Text("\(pkt.length)")
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        Text("\(pkt.length)")
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                            TableNextColumn()
-                            Text(pkt.summary)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        }
-
-                        if monitor.autoScroll && monitor.needsScrollToBottom {
-                            ScrollHereY(1.0)
-                            let _ = { monitor.needsScrollToBottom = false }()
-                        }
+                        TableNextColumn()
+                        Text(pkt.summary)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
+
+                    if monitor.autoScroll && monitor.needsScrollToBottom {
+                        ScrollHereY(1.0)
+                        let _ = { monitor.needsScrollToBottom = false }()
+                    }
                 }
             }
 
@@ -1200,8 +1109,7 @@ struct AppleTalkToolsScreen: Screen {
             let detailW = floor((avail.x - 6) * 0.46)
             let hexW = max(140, avail.x - detailW - 6)
 
-            Child("##pkt_details", size: ImVec2(detailW, inspectorH),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+            ListWell("##pkt_details", size: ImVec2(detailW, inspectorH)) {
                 if let pkt = selected {
                     GenevaScope {
                         Text("#\(pkt.id) \(pkt.protocolKind.displayLabel) — \(pkt.summary)").wrapped()
@@ -1215,13 +1123,10 @@ struct AppleTalkToolsScreen: Screen {
                     TextDisabled("Select a packet above to inspect its decoded protocol fields.")
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
             SameLine(spacing: 6)
 
-            Child("##pkt_hex", size: ImVec2(hexW, inspectorH),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
-                  windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_HorizontalScrollbar.rawValue)) {
+            ListWell("##pkt_hex", size: ImVec2(hexW, inspectorH), scrollsHorizontally: true) {
                 if let pkt = selected {
                     let bytesPerLine = hexW >= 500 ? 16 : 8
                     let lines = pkt.formattedHexDump(bytesPerLine: bytesPerLine)
@@ -1235,7 +1140,6 @@ struct AppleTalkToolsScreen: Screen {
                     TextDisabled("Hex / ASCII payload dump appears here.")
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
 
         Spacing()

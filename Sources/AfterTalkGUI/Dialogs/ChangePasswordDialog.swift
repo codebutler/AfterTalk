@@ -22,14 +22,6 @@ struct ChangePasswordDialog: Screen {
     // Outer 416pt with comfortable 14pt horizontal Platinum dialog padding
     private let dialogWidth: Float = 416
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         // The close box does what Cancel does, and like Cancel it waits while the server is answering.
         let openBinding = Binding<Bool>(
@@ -40,11 +32,11 @@ struct ChangePasswordDialog: Screen {
         )
 
         Window("Change Password\(AfterTalkWindowID.changePassword)",
+               style: .dialog,
                open: openBinding,
                size: ImVec2(dialogWidth, 0),
                sizeCondition: .always,
-               isModal: true,
-               flags: windowFlags) { [self] in
+               isModal: true) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .changePassword }
 
             let trimmedUser = state.login.username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -122,17 +114,12 @@ struct ChangePasswordDialog: Screen {
                 }
             }
 
-            // Classic Mac inline error / mismatch feedback (Stop icon + black Geneva text, no modern banners)
             if !state.login.changePassword.errorMessage.isEmpty {
                 Spacing()
-                Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(16, 16))
-                SameLine(spacing: 8)
-                Caption(state.login.changePassword.errorMessage, wrapped: true)
+                ErrorText(state.login.changePassword.errorMessage)
             } else if mismatch {
                 Spacing()
-                Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(16, 16))
-                SameLine(spacing: 8)
-                Caption("The new passwords do not match.", wrapped: true)
+                ErrorText("The new passwords do not match.")
             }
 
             DialogButtonBar(
@@ -147,6 +134,5 @@ struct ChangePasswordDialog: Screen {
                 width: availW
             )
         }
-        .dialogPadding()
     }
 }

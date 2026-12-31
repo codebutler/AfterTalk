@@ -224,8 +224,8 @@ chore: prune stale screenshot fixtures
    - Always use commas (`", "`) as inline UI text delimiters in labels, status bars, subtitles, tooltips, inspector details, and table cells — **never** middots (`" · "`) or bullets (`" • "`) as inline separators (no mixing commas and middots).
 8. **Consistent Dialog & Modal Footers (`DialogButtonBar`)**:
    - **No horizontal `Separator()` above the bottom button bar** on standard dialogs and modals (authentic Classic Mac OS 8/9 HIG; reserve the full-bleed etched bottom navigation strip strictly for multi-step **Setup Assistant**). Keep internal dividers only between distinct body sections.
-   - Always use `DialogButtonBar` (uniform `12pt` top spacing, `12pt` inter-button spacing, automatic `3pt` default-button ring clearance) and uniform `12pt` dialog `WindowPadding` (`Window.dialogPadding()` / default `PopupModal` padding).
-   - Use `ImGuiWindowFlags_AlwaysAutoResize` (with pinned min/max width) on non-resizable form modals so there is never dead empty space below buttons.
+   - Always use `DialogButtonBar` (uniform `12pt` top spacing, `12pt` inter-button spacing, automatic `3pt` default-button ring clearance) and uniform `12pt` dialog `WindowPadding` (`Window(style: .dialog)` and `PopupModal` set it).
+   - Use `Window(style: .dialog)` or `PopupModal` (with pinned min/max width) for non-resizable forms so there is never dead empty space below buttons.
    - Every dismissible modal (`PopupModal` / dialog) must display a working top-left Platinum close box (`[ ]`).
 9. **Remote Management & Browser `/admin/` Rules**:
    - **NEVER** use the term `"air-gapped"` anywhere in Remote Management UI copy.

@@ -17,14 +17,6 @@ struct VolumeSelectScreen: Screen {
 
     private let dialogWidth: Float = 428
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         // Movable modal: the close box, Cancel and Escape all dismiss it.
         let openBinding = Binding<Bool>(
@@ -35,11 +27,11 @@ struct VolumeSelectScreen: Screen {
         )
 
         Window("Select Volume\(AfterTalkWindowID.volumeSelect)",
+               style: .dialog,
                open: openBinding,
                size: ImVec2(dialogWidth, 0),
                sizeCondition: .always,
-               isModal: true,
-               flags: windowFlags) { [self] in
+               isModal: true) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .volumeSelect }
 
             let canMountFinder = state.fskitService.extensionStatus.isWorking
@@ -75,8 +67,7 @@ struct VolumeSelectScreen: Screen {
             Spacing()
 
             // White Platinum volume list box aligned to availW
-            Child("##volumes", size: ImVec2(availW, 140),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+            ListWell("##volumes", size: ImVec2(availW, 140)) { [self] in
                 if volumeState.volumes.isEmpty {
                     TextDisabled("No volumes available on this server.")
                 } else {
@@ -100,7 +91,6 @@ struct VolumeSelectScreen: Screen {
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
             // Password field for protected volumes
             if hasPasswordVolume {
@@ -170,7 +160,6 @@ struct VolumeSelectScreen: Screen {
                 width: availW
             )
         }
-        .dialogPadding()
     }
 
     private var hasPasswordVolume: Bool {

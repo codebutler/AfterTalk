@@ -22,18 +22,6 @@ import CImGui
 struct MainWindowScreen: Screen {
     let state: AppState
 
-    private let expandedWindowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
-    private let compactWindowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         let isCompact = state.isMainWindowCompact
         let serviceStates = state.allToolbarServiceStates
@@ -55,6 +43,7 @@ struct MainWindowScreen: Screen {
 
         Window(
             state.windowTitle("AfterTalk", windowID: AfterTalkWindowID.main),
+            style: isCompact ? .fitted : .utility,
             open: state.$showMainWindow,
             size: isCompact ? nil : targetExpandedSize,
             sizeCondition: restoreSizeNow ? .always : .firstUseEver,
@@ -62,8 +51,6 @@ struct MainWindowScreen: Screen {
             positionCondition: .firstUseEver,
             minSize: isCompact ? nil : ImVec2(minExpandedW, 404),
             maxSize: isCompact ? nil : ImVec2(1400, 960),
-            isPalette: false,
-            flags: isCompact ? compactWindowFlags : expandedWindowFlags,
             onZoom: { [self] in
                 state.toggleMainWindowCompactMode()
             }
@@ -142,9 +129,6 @@ struct MainWindowScreen: Screen {
                 TimbuktuActionModals(appState: state)
             }
         }
-        .styleVar(
-            ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue),
-            ImVec2(0, 0)
-        )
+        .edgeToEdge()
     }
 }

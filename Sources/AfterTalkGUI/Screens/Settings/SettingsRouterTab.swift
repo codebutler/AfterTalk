@@ -99,95 +99,83 @@ extension SettingsScreen {
         // Add/Edit/Remove row (~26) + Spacing (8)
         let tableHeight = max(140, (UI.contentRegionAvail.y - 34 - errorReserve).rounded(.down))
 
-        ListFontScope { [self] in
-            Table(
-                "##settings_router_ports_table",
-                columns: 5,
-                flags: PlatinumForm.tableFlags,
-                outerSize: ImVec2(innerWidth, tableHeight)
-            ) { [self] in
-                TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 136)
-                TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
-                TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
+        ListTable(
+            "##settings_router_ports_table",
+            columns: 5,
+            size: ImVec2(innerWidth, tableHeight)
+        ) { [self] in
+            TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+            TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 136)
+            TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+            TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
+            TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+            TableSetupScrollFreeze(cols: 0, rows: 1)
+            TableHeadersRow()
 
-                if localIndices.isEmpty {
-                    TableNextRow()
-                    TableNextColumn()
-                    TextDisabled("No local ports configured. Click Add Port... to begin.")
-                    TableNextColumn()
-                    TableNextColumn()
-                    TableNextColumn()
-                    TableNextColumn()
-                } else {
-                    ForEachIndex(0..<localIndices.count) { [self] rowIdx in
-                        let portIdx = localIndices[rowIdx]
-                        let draft = router.ports[portIdx]
-                        let live: RouterPortSnapshot? = portIdx < snapPorts.count ? snapPorts[portIdx] : nil
-                        let isSelected = selIdx == portIdx
-                        let textCol = UI.platinumRowTextColor(selected: isSelected)
+            if localIndices.isEmpty {
+                TableNextRow()
+                TableNextColumn()
+                TextDisabled("No local ports configured. Click Add Port... to begin.")
+                TableNextColumn()
+                TableNextColumn()
+                TableNextColumn()
+                TableNextColumn()
+            } else {
+                ForEachIndex(0..<localIndices.count) { [self] rowIdx in
+                    let portIdx = localIndices[rowIdx]
+                    let draft = router.ports[portIdx]
+                    let live: RouterPortSnapshot? = portIdx < snapPorts.count ? snapPorts[portIdx] : nil
+                    let isSelected = selIdx == portIdx
+                    let textCol = UI.platinumRowTextColor(selected: isSelected)
 
-                        TableNextRow()
-                        if isSelected {
-                            TableSetBgColor(
-                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                color: UI.platinumRowHighlightU32()
-                            )
+                    ListTableRow(selected: isSelected)
+
+                    TableNextColumn()
+                    let selFlags = ImGuiSelectableFlags(
+                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                        ImGuiSelectableFlags_AllowOverlap.rawValue |
+                        ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                    )
+                    let selBinding = Binding<Bool>(
+                        get: { isSelected },
+                        set: { if $0 { router.selectedPortIndex = Int32(portIdx) } }
+                    )
+                    Selectable("\(draft.displayPortName)##srport_\(portIdx)", selected: selBinding, flags: selFlags)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                        .onDoubleClicked { [self] in
+                            guard canEdit else { return }
+                            router.openEditPortModal(at: portIdx)
                         }
 
-                        TableNextColumn()
-                        let selFlags = ImGuiSelectableFlags(
-                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                            ImGuiSelectableFlags_AllowOverlap.rawValue |
-                            ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                        )
-                        let selBinding = Binding<Bool>(
-                            get: { isSelected },
-                            set: { if $0 { router.selectedPortIndex = Int32(portIdx) } }
-                        )
-                        Selectable("\(draft.displayPortName)##srport_\(portIdx)", selected: selBinding, flags: selFlags)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                            .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                            .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-                            .onDoubleClicked { [self] in
-                                guard canEdit else { return }
-                                router.openEditPortModal(at: portIdx)
-                            }
+                    TableNextColumn()
+                    Text(draft.kind.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                        TableNextColumn()
-                        Text(draft.kind.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    TableNextColumn()
+                    Text(draft.kind.isExterior ? "Peer" : draft.seedMode.displayName)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                        TableNextColumn()
-                        Text(draft.kind.isExterior ? "Peer" : draft.seedMode.displayName)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    TableNextColumn()
+                    let netText: String = {
+                        if let r = live?.networkRange {
+                            return r.start == r.end ? "\(r.start)" : "\(r.start)–\(r.end)"
+                        }
+                        return draft.displayRange
+                    }()
+                    Text(netText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                        TableNextColumn()
-                        let netText: String = {
-                            if let r = live?.networkRange {
-                                return r.start == r.end ? "\(r.start)" : "\(r.start)–\(r.end)"
-                            }
-                            return draft.displayRange
-                        }()
-                        Text(netText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        let zoneText: String = {
-                            if let zs = live?.zones, !zs.isEmpty {
-                                return zs.joined(separator: ", ")
-                            }
-                            return draft.zones.isEmpty ? "—" : draft.zones
-                        }()
-                        Text(zoneText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                    }
+                    TableNextColumn()
+                    let zoneText: String = {
+                        if let zs = live?.zones, !zs.isEmpty {
+                            return zs.joined(separator: ", ")
+                        }
+                        return draft.zones.isEmpty ? "—" : draft.zones
+                    }()
+                    Text(zoneText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
 
         Spacing()
@@ -251,79 +239,67 @@ extension SettingsScreen {
             // Spacing (8) + Button row (26) + Classic Mac software footer (Spacing 4 + Geneva 13 = 17)
             let tableH = max(140, (rem.y - 51 - errorReserve).rounded(.down))
 
-            ListFontScope { [self] in
-                Table(
-                    "##settings_router_aurp_table",
-                    columns: 3,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(innerWidth, tableH)
-                ) { [self] in
-                    TableSetupColumn("Remote Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.48)
-                    TableSetupColumn("Local Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
-                    TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##settings_router_aurp_table",
+                columns: 3,
+                size: ImVec2(innerWidth, tableH)
+            ) { [self] in
+                TableSetupColumn("Remote Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.48)
+                TableSetupColumn("Local Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
+                TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    if aurpIndices.isEmpty {
-                        TableNextRow()
-                        TableNextColumn()
-                        TextDisabled("No AURP tunnels configured.")
-                        TableNextColumn()
-                        TableNextColumn()
-                    } else {
-                        ForEachIndex(0..<aurpIndices.count) { [self] rowIdx in
-                            let portIdx = aurpIndices[rowIdx]
-                            let draft = router.ports[portIdx]
-                            let live: RouterPortSnapshot? = portIdx < snapPorts.count ? snapPorts[portIdx] : nil
-                            let isSelected = router.selectedAURPIndex == Int32(rowIdx)
-                            let textCol = UI.platinumRowTextColor(selected: isSelected)
+                if aurpIndices.isEmpty {
+                    TableNextRow()
+                    TableNextColumn()
+                    TextDisabled("No AURP tunnels configured.")
+                    TableNextColumn()
+                    TableNextColumn()
+                } else {
+                    ForEachIndex(0..<aurpIndices.count) { [self] rowIdx in
+                        let portIdx = aurpIndices[rowIdx]
+                        let draft = router.ports[portIdx]
+                        let live: RouterPortSnapshot? = portIdx < snapPorts.count ? snapPorts[portIdx] : nil
+                        let isSelected = router.selectedAURPIndex == Int32(rowIdx)
+                        let textCol = UI.platinumRowTextColor(selected: isSelected)
 
-                            TableNextRow()
-                            if isSelected {
-                                TableSetBgColor(
-                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                    color: UI.platinumRowHighlightU32()
-                                )
+                        ListTableRow(selected: isSelected)
+
+                        TableNextColumn()
+                        let selFlags = ImGuiSelectableFlags(
+                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                            ImGuiSelectableFlags_AllowOverlap.rawValue |
+                            ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                        )
+                        let selBinding = Binding<Bool>(
+                            get: { isSelected },
+                            set: { if $0 { router.selectedAURPIndex = Int32(rowIdx) } }
+                        )
+                        Selectable("\(draft.displayPortName)##raurp_\(rowIdx)", selected: selBinding, flags: selFlags)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                            .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                            .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                            .onDoubleClicked { [self] in
+                                guard canEdit else { return }
+                                router.openEditAURPModal(rowIndex: rowIdx)
                             }
 
-                            TableNextColumn()
-                            let selFlags = ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue |
-                                ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                            )
-                            let selBinding = Binding<Bool>(
-                                get: { isSelected },
-                                set: { if $0 { router.selectedAURPIndex = Int32(rowIdx) } }
-                            )
-                            Selectable("\(draft.displayPortName)##raurp_\(rowIdx)", selected: selBinding, flags: selFlags)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                                .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                                .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-                                .onDoubleClicked { [self] in
-                                    guard canEdit else { return }
-                                    router.openEditAURPModal(rowIndex: rowIdx)
-                                }
+                        TableNextColumn()
+                        let portStr = draft.localPort.isEmpty ? "\(AURPConstants.defaultPort)" : draft.localPort
+                        Text("UDP \(portStr)").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                            TableNextColumn()
-                            let portStr = draft.localPort.isEmpty ? "\(AURPConstants.defaultPort)" : draft.localPort
-                            Text("UDP \(portStr)").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                            TableNextColumn()
-                            let zonesStr: String = {
-                                if let zs = live?.zones, !zs.isEmpty {
-                                    return zs.joined(separator: ", ")
-                                }
-                                return router.isRunning ? "Connecting..." : "—"
-                            }()
-                            Text(zonesStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        }
+                        TableNextColumn()
+                        let zonesStr: String = {
+                            if let zs = live?.zones, !zs.isEmpty {
+                                return zs.joined(separator: ", ")
+                            }
+                            return router.isRunning ? "Connecting..." : "—"
+                        }()
+                        Text(zonesStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             Spacing()
@@ -363,11 +339,7 @@ extension SettingsScreen {
         let isEditing = router.editingPortIndex != nil
         let modalTitle = isEditing ? "Edit Router Port###router_port_modal" : "Add Router Port###router_port_modal"
         OpenPopupTrigger(modalTitle, trigger: router.$showPortModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal(modalTitle, flags: modalFlags) { [self] in
+        PopupModal(modalTitle) { [self] in
             let startX = UI.cursorPos.x
             let modalW: Float = 456
             let labelColX = PlatinumForm.labelColumnX(
@@ -580,9 +552,7 @@ extension SettingsScreen {
 
             if !router.portModalError.isEmpty {
                 Spacing()
-                Text(router.portModalError)
-                    .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(router.portModalError)
             }
 
             DialogButtonBar(
@@ -609,11 +579,7 @@ extension SettingsScreen {
         let isEditing = router.editingAURPPortIndex != nil
         let modalTitle = isEditing ? "Edit AURP Tunnel###router_aurp_modal" : "Add AURP Tunnel###router_aurp_modal"
         OpenPopupTrigger(modalTitle, trigger: router.$showAURPModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal(modalTitle, flags: modalFlags) { [self] in
+        PopupModal(modalTitle) { [self] in
             let startX = UI.cursorPos.x
             let modalW: Float = 416
             let lblX = PlatinumForm.labelColumnX(
@@ -641,9 +607,7 @@ extension SettingsScreen {
 
             if !router.aurpModalError.isEmpty {
                 Spacing()
-                Text(router.aurpModalError)
-                    .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(router.aurpModalError)
             }
 
             let canSubmit = !router.aurpModalPeer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

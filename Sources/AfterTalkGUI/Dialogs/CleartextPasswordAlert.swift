@@ -42,13 +42,16 @@ struct CleartextPasswordAlert: Screen {
 
     @UIBuilder var body: Void {
         if let prompt = state.login.cleartextPasswordPrompt {
-            CautionAlert(
+            AlertWindow(
                 windowID: AfterTalkWindowID.cleartextPassword,
-                message: "This server accepts passwords only in a form others can read. Anyone on the network could read yours.",
-                detail: prompt.serverName,
-                actionTitle: "Connect",
                 onFocused: { state._focusedWindow = .cleartextPassword },
-                answer: { state.login.answerCleartextPasswordPrompt($0) }
+                alert: Alert(
+                    icon: .caution,
+                    message: "This server accepts passwords only in a form others can read. Anyone on the network could read yours.",
+                    detail: prompt.serverName,
+                    action: Alert.Action(title: "Connect") { state.login.answerCleartextPasswordPrompt(true) },
+                    dismiss: { state.login.answerCleartextPasswordPrompt(false) }
+                )
             )
         }
     }
