@@ -565,7 +565,7 @@ public actor ASPServer: AFPServerTransport {
 
         logger.debug("OpenSession request: userBytes=0x\(header.userBytes.hex(8)) WSS=\(wssSocket) version=0x\(version.hex(4)) tid=\(header.transactionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
-        // OpenSess is an exactly-once request (Inside AppleTalk, 2nd Ed., Ch. 11 p. 11-24). One sent
+        // OpenSess is an exactly-once request (Inside AppleTalk, 2nd Ed., Ch. 11 p. 11-27). One sent
         // without the XO bit is handled as such too: a repeat must not open a second session.
         let incoming = ATPRequest(
             packet: ATPHeader(
