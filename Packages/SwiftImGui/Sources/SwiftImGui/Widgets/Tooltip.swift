@@ -95,9 +95,9 @@ public enum Tooltip {
     static func withWindowStyle(_ body: () -> Void) {
         let dark = PlatinumIsDarkMode()
         ImGui.PushStyleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), padding)
-        ImGui.PushStyleColor(ImGuiCol(ImGuiCol_PopupBg.rawValue), dark ? color(0x38, 0x3B, 0x4A) : color(0xFF, 0xFF, 0xD8))
-        ImGui.PushStyleColor(ImGuiCol(ImGuiCol_Border.rawValue), dark ? color(0x7B, 0x81, 0x99) : color(0x22, 0x22, 0x22))
-        ImGui.PushStyleColor(ImGuiCol(ImGuiCol_Text.rawValue), dark ? color(0xF0, 0xF2, 0xF8) : color(0x11, 0x11, 0x11))
+        ImGui.PushStyleColor(ImGuiCol(ImGuiCol_PopupBg.rawValue), dark ? IM_COL32(0x38, 0x3B, 0x4A) : IM_COL32(0xFF, 0xFF, 0xD8))
+        ImGui.PushStyleColor(ImGuiCol(ImGuiCol_Border.rawValue), dark ? IM_COL32(0x7B, 0x81, 0x99) : IM_COL32(0x22, 0x22, 0x22))
+        ImGui.PushStyleColor(ImGuiCol(ImGuiCol_Text.rawValue), dark ? IM_COL32(0xF0, 0xF2, 0xF8) : IM_COL32(0x11, 0x11, 0x11))
         body()
         ImGui.PopStyleColor(3)
         ImGui.PopStyleVar(1)
@@ -160,14 +160,10 @@ public enum Tooltip {
         let pos = ImGui.GetWindowPos()
         let size = ImGui.GetWindowSize()
         let (right, bottom) = (pos.x + size.x, pos.y + size.y)
-        let shadow = color(0, 0, 0, alpha: PlatinumIsDarkMode() ? 0x88 : 0x48)
+        let shadow = IM_COL32(0, 0, 0, PlatinumIsDarkMode() ? 0x88 : 0x48)
         CImGui_DrawListPushClipRect(list, 0, 0, limit.x, limit.y, false)
         CImGui_DrawListAddRectFilled(list, right, pos.y + 2, right + 2, bottom + 2, shadow)
         CImGui_DrawListAddRectFilled(list, pos.x + 2, bottom, right, bottom + 2, shadow)
         CImGui_DrawListPopClipRect(list)
-    }
-
-    private static func color(_ r: UInt32, _ g: UInt32, _ b: UInt32, alpha: UInt32 = 0xFF) -> ImU32 {
-        alpha << 24 | b << 16 | g << 8 | r
     }
 }

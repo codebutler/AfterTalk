@@ -258,18 +258,18 @@ final class ScriptEditorService {
         let tsColor = color(for: .comment, darkMode: darkMode)
         let plainColor = color(for: .plain, darkMode: darkMode)
         let sentColor = darkMode
-            ? CodeEditorSpan.packColor(r: 0x7A, g: 0xA8, b: 0xFF)
-            : CodeEditorSpan.packColor(r: 0x00, g: 0x44, b: 0xAA)
+            ? IM_COL32(0x7A, 0xA8, 0xFF)
+            : IM_COL32(0x00, 0x44, 0xAA)
         let replyColor = darkMode
-            ? CodeEditorSpan.packColor(r: 0x5C, g: 0xD6, b: 0xA8)
-            : CodeEditorSpan.packColor(r: 0x00, g: 0x6B, b: 0x4F)
+            ? IM_COL32(0x5C, 0xD6, 0xA8)
+            : IM_COL32(0x00, 0x6B, 0x4F)
         let logBadgeColor = darkMode
-            ? CodeEditorSpan.packColor(r: 0xE8, g: 0xC4, b: 0x68)
-            : CodeEditorSpan.packColor(r: 0x7A, g: 0x54, b: 0x00)
+            ? IM_COL32(0xE8, 0xC4, 0x68)
+            : IM_COL32(0x7A, 0x54, 0x00)
         let dictColor = color(for: .dictionaryTerm, darkMode: darkMode)
         let errorColor = darkMode
-            ? CodeEditorSpan.packColor(r: 0xFF, g: 0x7B, b: 0x7B)
-            : CodeEditorSpan.packColor(r: 0xB0, g: 0x00, b: 0x00)
+            ? IM_COL32(0xFF, 0x7B, 0x7B)
+            : IM_COL32(0xB0, 0x00, 0x00)
 
         var text = ""
         var spans: [CodeEditorSpan] = []
@@ -483,25 +483,25 @@ final class ScriptEditorService {
     private static func color(for kind: AppleScriptHighlightKind, darkMode: Bool) -> ImU32 {
         if darkMode {
             switch kind {
-            case .keyword:             return CodeEditorSpan.packColor(r: 0x7A, g: 0xA8, b: 0xFF) // Crisp periwinkle blue
-            case .dictionaryTerm:      return CodeEditorSpan.packColor(r: 0x56, g: 0xD4, b: 0xE8) // Bright sky cyan
-            case .string:              return CodeEditorSpan.packColor(r: 0xFF, g: 0x85, b: 0x7A) // Warm coral red
-            case .number:              return CodeEditorSpan.packColor(r: 0x7D, g: 0xE2, b: 0xB8) // Mint emerald
-            case .comment:             return CodeEditorSpan.packColor(r: 0x8E, g: 0x96, b: 0xA4) // Soft cool gray
-            case .operatorPunctuation: return CodeEditorSpan.packColor(r: 0xD0, g: 0xD2, b: 0xDC) // Light silver
-            case .identifier:          return CodeEditorSpan.packColor(r: 0xB5, g: 0xE8, b: 0x77) // Chartreuse green
-            case .plain:               return CodeEditorSpan.packColor(r: 0xEC, g: 0xEC, b: 0xF2)
+            case .keyword:             return IM_COL32(0x7A, 0xA8, 0xFF) // Crisp periwinkle blue
+            case .dictionaryTerm:      return IM_COL32(0x56, 0xD4, 0xE8) // Bright sky cyan
+            case .string:              return IM_COL32(0xFF, 0x85, 0x7A) // Warm coral red
+            case .number:              return IM_COL32(0x7D, 0xE2, 0xB8) // Mint emerald
+            case .comment:             return IM_COL32(0x8E, 0x96, 0xA4) // Soft cool gray
+            case .operatorPunctuation: return IM_COL32(0xD0, 0xD2, 0xDC) // Light silver
+            case .identifier:          return IM_COL32(0xB5, 0xE8, 0x77) // Chartreuse green
+            case .plain:               return IM_COL32(0xEC, 0xEC, 0xF2)
             }
         } else {
             switch kind {
-            case .keyword:             return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0xA8) // Classic Script Editor navy
-            case .dictionaryTerm:      return CodeEditorSpan.packColor(r: 0x00, g: 0x5A, b: 0x8D) // Royal blue-teal
-            case .string:              return CodeEditorSpan.packColor(r: 0xA3, g: 0x15, b: 0x15) // Deep crimson
-            case .number:              return CodeEditorSpan.packColor(r: 0x09, g: 0x69, b: 0x5B) // Deep emerald teal
-            case .comment:             return CodeEditorSpan.packColor(r: 0x5C, g: 0x66, b: 0x70) // Muted slate gray
-            case .operatorPunctuation: return CodeEditorSpan.packColor(r: 0x33, g: 0x33, b: 0x33) // Charcoal
-            case .identifier:          return CodeEditorSpan.packColor(r: 0x38, g: 0x61, b: 0x0B) // Classic variable olive-green
-            case .plain:               return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0x00)
+            case .keyword:             return IM_COL32(0x00, 0x00, 0xA8) // Classic Script Editor navy
+            case .dictionaryTerm:      return IM_COL32(0x00, 0x5A, 0x8D) // Royal blue-teal
+            case .string:              return IM_COL32(0xA3, 0x15, 0x15) // Deep crimson
+            case .number:              return IM_COL32(0x09, 0x69, 0x5B) // Deep emerald teal
+            case .comment:             return IM_COL32(0x5C, 0x66, 0x70) // Muted slate gray
+            case .operatorPunctuation: return IM_COL32(0x33, 0x33, 0x33) // Charcoal
+            case .identifier:          return IM_COL32(0x38, 0x61, 0x0B) // Classic variable olive-green
+            case .plain:               return IM_COL32(0x00, 0x00, 0x00)
             }
         }
     }

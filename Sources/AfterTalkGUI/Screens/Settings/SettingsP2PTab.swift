@@ -288,24 +288,7 @@ extension SettingsScreen {
                     let textCol = UI.platinumRowTextColor(selected: isSel)
                     ListTableRow(selected: isSel)
                     TableNextColumn()
-                    let dotColor = p2pStatusColor(for: connState)
-                    let peerIcon = SystemIconTextures.shared.peer16
-                    Canvas(width: 26, height: 14) { dl, rect in
-                        dl.pointee.AddCircleFilled(
-                            ImVec2(rect.minX + 4, rect.minY + 7),
-                            3.5,
-                            dotColor,
-                            12
-                        )
-                        dl.pointee.AddImage(
-                            ImTextureRef(peerIcon),
-                            ImVec2(rect.minX + 12, rect.minY),
-                            ImVec2(rect.minX + 26, rect.minY + 14),
-                            ImVec2(0, 0),
-                            ImVec2(1, 1),
-                            0xFFFFFFFF
-                        )
-                    }
+                    PeerIcon(state: connState)
                     SameLine(spacing: 5)
                     Selectable(
                         "\(peer.displayName)##trusted_\(peer.peerID)",
@@ -1175,15 +1158,5 @@ extension SettingsScreen {
             return icons.volume16
         }
         return ImTextureID_Invalid
-    }
-
-    private func p2pStatusColor(for state: PeerConnectionState) -> ImU32 {
-        switch state {
-        case .connectedDirect: return 0xFF3CB844
-        case .connectedRelayed: return 0xFF289EE0
-        case .connecting: return 0xFF33B8E8
-        case .natBlockedTurnNeeded, .incompatible: return 0xFF2A2ACC
-        case .offline: return 0xFF999999
-        }
     }
 }

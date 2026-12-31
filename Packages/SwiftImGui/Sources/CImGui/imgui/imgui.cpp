@@ -8434,6 +8434,9 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
         window->InnerClipRect.Min.y = ImFloor(0.5f + window->InnerRect.Min.y + top_border_size * 0.5f);
         window->InnerClipRect.Max.x = ImFloor(window->InnerRect.Max.x - window->WindowBorderSize * 0.5f);
         window->InnerClipRect.Max.y = ImFloor(window->InnerRect.Max.y - window->WindowBorderSize * 0.5f);
+        // The WDEF 64 frame lies outside InnerRect, so contents reach its black inner line as on Mac OS 8/9.
+        if (platinum_frame)
+            window->InnerClipRect = window->InnerRect;
         window->InnerClipRect.ClipWithFull(host_rect);
 
         // SCROLLING

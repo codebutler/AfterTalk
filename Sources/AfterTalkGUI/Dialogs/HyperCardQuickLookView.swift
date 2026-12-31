@@ -312,32 +312,34 @@ struct HyperCardQuickLookView: UIComponent {
 
     @UIBuilder private func renderStackInfoTab() -> Void {
         let stack = preview.stack
-        let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
-        let valueFont = AppFonts.genevaList ?? AppFonts.geneva
+        let labelFont = FieldLabel.font
         let widestLabel = Self.infoLabels.map { UI.calcTextSize($0, font: labelFont).x }.max() ?? 88
         let labelRightX = 14 + widestLabel
-        let valueX = labelRightX + 10
 
         Child("##hc_info_pane", size: ImVec2(0, 0), childFlags: 0) { [self] in
             Spacing()
             let fmtLabel = stack.isHyperCard2
                 ? "HyperCard 2.x (format v\(stack.formatVersion))"
                 : "HyperCard 1.x (format v\(stack.formatVersion))"
-            infoRow("Format:", fmtLabel, labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
-            infoRow("Created By:", "HyperCard \(stack.createdByVersion)", labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
-            infoRow("Modified By:", "HyperCard \(stack.modifiedByVersion)", labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
-            infoRow("Card Size:", "\(stack.cardWidth) x \(stack.cardHeight) pixels", labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+            LabelValueRow("Format:", fmtLabel, labelRightX: labelRightX)
+            LabelValueRow("Created By:", "HyperCard \(stack.createdByVersion)", labelRightX: labelRightX)
+            LabelValueRow("Modified By:", "HyperCard \(stack.modifiedByVersion)", labelRightX: labelRightX)
+            LabelValueRow(
+                "Card Size:",
+                "\(stack.cardWidth) x \(stack.cardHeight) pixels",
+                labelRightX: labelRightX
+            )
 
             let cardWord = stack.cards.count == 1 ? "card" : "cards"
             let bgWord = stack.backgrounds.count == 1 ? "background" : "backgrounds"
             let bmWord = stack.bitmaps.count == 1 ? "bitmap" : "bitmaps"
             let scWord = preview.scripts.count == 1 ? "script" : "scripts"
-            infoRow(
+            LabelValueRow(
                 "Contents:",
                 "\(stack.cards.count) \(cardWord), \(stack.backgrounds.count) \(bgWord), \(stack.bitmaps.count) \(bmWord), \(preview.scripts.count) \(scWord)",
-                labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont
+                labelRightX: labelRightX
             )
-            infoRow("User Level:", stack.userLevelLabel, labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+            LabelValueRow("User Level:", stack.userLevelLabel, labelRightX: labelRightX)
 
             var flagNames: [String] = []
             if stack.isPasswordProtected { flagNames.append("Password Protected") }
@@ -347,32 +349,13 @@ struct HyperCardQuickLookView: UIComponent {
             if stack.cantAbort { flagNames.append("Can't Abort") }
             if stack.cantPeek { flagNames.append("Can't Peek") }
             let protText = flagNames.isEmpty ? "None" : flagNames.joined(separator: ", ")
-            infoRow("Protection:", protText, labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+            LabelValueRow("Protection:", protText, labelRightX: labelRightX)
 
             let blocksSummary = stack.blockCounts
                 .sorted { $0.key < $1.key }
                 .map { "\($0.key): \($0.value)" }
                 .joined(separator: ", ")
-            infoRow("Blocks:", blocksSummary, labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
-        }
-    }
-
-    @UIBuilder private func infoRow(
-        _ label: String,
-        _ value: String,
-        labelRightX: Float,
-        valueX: Float,
-        labelFont: UnsafeMutablePointer<ImFont>?,
-        valueFont: UnsafeMutablePointer<ImFont>?
-    ) -> Void {
-        let w = UI.calcTextSize(label, font: labelFont).x
-        SetCursorPosX(max(8, labelRightX - w))
-        WithFont(labelFont) {
-            Text(label)
-        }
-        SameLine(offsetFromStartX: valueX)
-        WithFont(valueFont) {
-            TextWrapped(value)
+            LabelValueRow("Blocks:", blocksSummary, labelRightX: labelRightX)
         }
     }
 
@@ -393,25 +376,25 @@ struct HyperCardQuickLookView: UIComponent {
     private static func hyperTalkColor(for kind: HyperTalkTokenKind, darkMode: Bool) -> ImU32 {
         if darkMode {
             switch kind {
-            case .keyword:        return CodeEditorSpan.packColor(r: 0x7A, g: 0xA8, b: 0xFF) // Crisp periwinkle blue
-            case .handlerName:    return CodeEditorSpan.packColor(r: 0xD2, g: 0x9B, b: 0xFF) // Soft lavender
-            case .builtin:        return CodeEditorSpan.packColor(r: 0x56, g: 0xD4, b: 0xE8) // Bright sky cyan
-            case .string:         return CodeEditorSpan.packColor(r: 0xFF, g: 0x85, b: 0x7A) // Warm coral red
-            case .number:         return CodeEditorSpan.packColor(r: 0x7D, g: 0xE2, b: 0xB8) // Mint emerald
-            case .comment:        return CodeEditorSpan.packColor(r: 0x8E, g: 0x96, b: 0xA4) // Soft cool gray
-            case .operatorSymbol: return CodeEditorSpan.packColor(r: 0xA6, g: 0xAA, b: 0xBB) // Cool silver
-            case .plain:          return CodeEditorSpan.packColor(r: 0xEC, g: 0xEC, b: 0xF2) // Crisp off-white
+            case .keyword:        return IM_COL32(0x7A, 0xA8, 0xFF) // Crisp periwinkle blue
+            case .handlerName:    return IM_COL32(0xD2, 0x9B, 0xFF) // Soft lavender
+            case .builtin:        return IM_COL32(0x56, 0xD4, 0xE8) // Bright sky cyan
+            case .string:         return IM_COL32(0xFF, 0x85, 0x7A) // Warm coral red
+            case .number:         return IM_COL32(0x7D, 0xE2, 0xB8) // Mint emerald
+            case .comment:        return IM_COL32(0x8E, 0x96, 0xA4) // Soft cool gray
+            case .operatorSymbol: return IM_COL32(0xA6, 0xAA, 0xBB) // Cool silver
+            case .plain:          return IM_COL32(0xEC, 0xEC, 0xF2) // Crisp off-white
             }
         } else {
             switch kind {
-            case .keyword:        return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0xA8) // Classic Script Editor navy
-            case .handlerName:    return CodeEditorSpan.packColor(r: 0x6B, g: 0x3F, b: 0xA0) // Deep plum
-            case .builtin:        return CodeEditorSpan.packColor(r: 0x00, g: 0x5A, b: 0x8D) // Royal blue-teal
-            case .string:         return CodeEditorSpan.packColor(r: 0xA3, g: 0x15, b: 0x15) // Deep crimson
-            case .number:         return CodeEditorSpan.packColor(r: 0x09, g: 0x69, b: 0x5B) // Deep emerald teal
-            case .comment:        return CodeEditorSpan.packColor(r: 0x5C, g: 0x66, b: 0x70) // Muted slate gray
-            case .operatorSymbol: return CodeEditorSpan.packColor(r: 0x4A, g: 0x4A, b: 0x52) // Crisp slate
-            case .plain:          return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0x00) // Black
+            case .keyword:        return IM_COL32(0x00, 0x00, 0xA8) // Classic Script Editor navy
+            case .handlerName:    return IM_COL32(0x6B, 0x3F, 0xA0) // Deep plum
+            case .builtin:        return IM_COL32(0x00, 0x5A, 0x8D) // Royal blue-teal
+            case .string:         return IM_COL32(0xA3, 0x15, 0x15) // Deep crimson
+            case .number:         return IM_COL32(0x09, 0x69, 0x5B) // Deep emerald teal
+            case .comment:        return IM_COL32(0x5C, 0x66, 0x70) // Muted slate gray
+            case .operatorSymbol: return IM_COL32(0x4A, 0x4A, 0x52) // Crisp slate
+            case .plain:          return IM_COL32(0x00, 0x00, 0x00) // Black
             }
         }
     }

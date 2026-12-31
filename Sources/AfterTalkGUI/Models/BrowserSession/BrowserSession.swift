@@ -293,6 +293,12 @@ final class BrowserSession: Identifiable {
         selectedItems.first
     }
 
+    /// The selected item, if exactly one is selected and it is a file.
+    var selectedFile: AFPFileInfo? {
+        let selected = selectedItems
+        return selected.count == 1 && !selected[0].isDirectory ? selected[0] : nil
+    }
+
     /// Directory ID containing `item` (handles items inside expanded List View subfolders)
     func directoryID(for item: AFPFileInfo) -> UInt32 {
         if viewMode == .list,
@@ -637,9 +643,10 @@ final class BrowserSession: Identifiable {
 
     // MARK: - Clean Up Icons (Mac OS 9 View -> Clean Up)
 
-    func cleanUpIcons(columns: Int = 5) {
+    /// Lines the icons up in as many columns as fit in the window.
+    func cleanUpIcons() {
         guard !items.isEmpty, !refuseIfReadOnly() else { return }
-        let cols = max(1, columns)
+        let cols = lastScreenRect.map { max(1, Int(($0.maxX - $0.minX) / 90)) } ?? 5
         let targetDirID = currentDirectoryID
         var updates: [(name: String, finderInfo: FinderInfo)] = []
 

@@ -157,8 +157,19 @@ struct TransferSafetyTests {
         #expect(prompt?.detail == "System.img")
         #expect(prompt?.isQuitting == false)
         #expect(idle.isOpen && busy.isOpen)
-        #expect(CloseDuringTransferPrompt(closing: [idle, busy], isQuitting: true)?.message.contains("quit AfterTalk") == true)
-        #expect(CloseDuringTransferPrompt(closing: [], isQuitting: true) == nil)
+        let quit = CloseDuringTransferPrompt(quittingWith: [idle, busy], services: ["AppleShare"])
+        #expect(quit?.message.contains("quit AfterTalk") == true)
+        #expect(quit?.message.contains("services are running") == true)
+        #expect(quit?.detail == "System.img, AppleShare")
+        #expect(CloseDuringTransferPrompt(quittingWith: [busy], services: [])?.detail == "System.img")
+        #expect(CloseDuringTransferPrompt(quittingWith: [], services: []) == nil)
+    }
+
+    @Test("Quitting asks while a service is running")
+    func quitWithServices() {
+        let quit = CloseDuringTransferPrompt(quittingWith: [], services: ["AppleShare", "Retro Proxy"])
+        #expect(quit?.detail == "AppleShare, Retro Proxy")
+        #expect(quit?.isQuitting == true)
     }
 
     @Test("A password is sent unencrypted only after the server requires it and the user agrees")
@@ -208,9 +219,13 @@ struct TransferSafetyTests {
     }
 
     @Test("AppleShare is off as soon as it is stopped, and can start again at once", .timeLimit(.minutes(1)))
-    func restartFileSharing() async {
-        let sharing = FileSharingService()
-        sharing.volumes = [SharedVolumeConfig(name: "Files", path: NSTemporaryDirectory())]
+    func restartFileSharing() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sharing = FileSharingService(persistsSettings: false)
+        sharing.selectedInterface = FileSharingService.tcpOnlyInterface
+        sharing.volumes = [SharedVolumeConfig(name: "Files", path: folder.path)]
         sharing.enableTCP = true
         sharing.tcpHost = "127.0.0.1"
         sharing.tcpPort = "0"
@@ -220,16 +235,22 @@ struct TransferSafetyTests {
         var servers = 0
         sharing.onServerStateChanged = { if $0 != nil { servers += 1 } }
         for round in 1...2 {
-            sharing.start(availableInterfaces: [], enableAppleTalk: false, allowEphemeralPort: true)
+            sharing.start(availableInterfaces: ["en0"], allowEphemeralPort: true)
             while sharing.isStarting { try? await Task.sleep(for: .milliseconds(5)) }
             #expect(sharing.isRunning && sharing.boundTCPPort != 0)
-            #expect(servers == round)
-            if round == 2 {
+            #expect(sharing.boundInterface.isEmpty)
+            if round == 1 {
+                #expect(servers == 1)
                 // Keeps the options, without which port 0 would be refused.
-                sharing.restart(availableInterfaces: [])
+                sharing.restart(availableInterfaces: ["en0"])
                 #expect(sharing.errorMessage.isEmpty)
                 while sharing.isStarting { try? await Task.sleep(for: .milliseconds(5)) }
-                #expect(sharing.isRunning && servers == 3)
+                #expect(sharing.isRunning && servers == 2)
+                // Stop and immediately rebind this same port with Ethernet available.
+                sharing.tcpPort = String(sharing.boundTCPPort)
+            } else {
+                #expect(servers == 3)
+                #expect(String(sharing.boundTCPPort) == sharing.tcpPort)
             }
             sharing.stop(persistStop: false)
             #expect(!sharing.isRunning && sharing.serverCore == nil && sharing.statusMessage == "AppleShare is off.")

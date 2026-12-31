@@ -22,160 +22,23 @@ import SwiftImGui
 import CImGui
 import AppleTalkP2P
 
-// MARK: - Icon-Only `Map | Chooser` Segmented Platinum Bevel Toggle
-
-/// 2-segment Classic Mac OS 9 Platinum icon-only bevel toggle (`networkMap_32` | `chooser_32`)
-/// matching the exact 48x42 height and chrome of adjacent `PlatinumBevelButton` controls.
-/// The active half renders pressed with a subtle `PlatinumTheme` accent tint.
+/// The line where a toolbar strip ends and the window's contents begin. Draw it last inside the strip.
 @MainActor
-private struct ToolbarViewModeSegmentedToggle: Screen {
-    static let segmentWidth: Float = 48
-    static let height: Float = 42
-    static let totalWidth: Float = segmentWidth * 2
-
-    let appState: AppState
+struct ToolbarEdge: Screen {
+    let width: Float
+    let stripHeight: Float
 
     @UIBuilder var body: Void {
-        let icons = SystemIconTextures.shared
-        let mode = appState.mainWindowViewMode
-        let isDark = UI.isDarkMode
-        let winActive = UI.isWindowActive
-        let accent = UI.platinumHighlightColor
-        let segW = Self.segmentWidth
-        let h = Self.height
-        let totalW = Self.totalWidth
-
-        Group {
-            let origin = UI.cursorPos
-            Canvas(width: totalW, height: h) { dl, rect in
-                let x0 = rect.minX.rounded()
-                let y0 = rect.minY.rounded()
-                let midX = (x0 + segW).rounded()
-                let x1 = (x0 + totalW).rounded()
-                let y1 = (y0 + h).rounded()
-
-                Self.drawSegment(
-                    dl: dl,
-                    bounds: (x0, y0, midX, y1),
-                    icon: icons.networkMap32,
-                    isSelected: mode == .map,
-                    isLeftCap: true,
-                    winActive: winActive,
-                    isDark: isDark,
-                    accent: accent
-                )
-                Self.drawSegment(
-                    dl: dl,
-                    bounds: (midX, y0, x1, y1),
-                    icon: icons.chooser32,
-                    isSelected: mode == .chooser,
-                    isLeftCap: false,
-                    winActive: winActive,
-                    isDark: isDark,
-                    accent: accent
-                )
-            }
-            SetCursorPos(origin)
-            TapArea("##tb_view_mode_map", size: ImVec2(segW, h))
-                .onTap { appState.setMainWindowViewMode(.map) }
-                .tooltip("Network Map (⌘1)")
-            SetCursorPos(ImVec2(origin.x + segW, origin.y))
-            TapArea("##tb_view_mode_chooser", size: ImVec2(segW, h))
-                .onTap { appState.setMainWindowViewMode(.chooser) }
-                .tooltip("Chooser (⌘2)")
-            let _ = {
-                appState.networkMapState.lastToolbarNavID = ImGui.GetItemID()
-            }()
-        }
-    }
-
-    private static func blendU32(
-        base: (Float, Float, Float),
-        tint: (Float, Float, Float),
-        factor: Float
-    ) -> ImU32 {
-        let t = min(max(factor, 0.0), 1.0)
-        let r = UInt8(min(255, max(0, Int(((base.0 * (1.0 - t) + tint.0 * t) * 255.0).rounded()))))
-        let g = UInt8(min(255, max(0, Int(((base.1 * (1.0 - t) + tint.1 * t) * 255.0).rounded()))))
-        let b = UInt8(min(255, max(0, Int(((base.2 * (1.0 - t) + tint.2 * t) * 255.0).rounded()))))
-        return IM_COL32(r, g, b, 0xFF)
-    }
-
-    private static func drawSegment(
-        dl: UnsafeMutablePointer<ImDrawList>,
-        bounds: (minX: Float, minY: Float, maxX: Float, maxY: Float),
-        icon: ImTextureID,
-        isSelected: Bool,
-        isLeftCap: Bool,
-        winActive: Bool,
-        isDark: Bool,
-        accent: ImVec4
-    ) {
-        let l = Int32(bounds.minX.rounded())
-        let t = Int32(bounds.minY.rounded())
-        let r = Int32(bounds.maxX.rounded())
-        let b = Int32(bounds.maxY.rounded())
-
-        // Base authentic CDEF 2 Platinum bevel button chrome
-        platinum_draw_bevel_button(dl, l, t, r, b, winActive, isSelected && winActive, isSelected, 0)
-
-        // When selected in an active window, apply pressed PlatinumTheme accent tinting inside the bevel
-        if isSelected && winActive {
-            let acc = (accent.x, accent.y, accent.z)
-            let fillCol: ImU32
-            let tlShadow: ImU32
-            let brHighlight: ImU32
-
-            if isDark {
-                let darkBase: (Float, Float, Float) = (0.145, 0.155, 0.200)
-                let darkShade: (Float, Float, Float) = (0.075, 0.082, 0.110)
-                let brightAcc: (Float, Float, Float) = (
-                    min(1.0, acc.0 * 1.15 + 0.18),
-                    min(1.0, acc.1 * 1.15 + 0.18),
-                    min(1.0, acc.2 * 1.15 + 0.18)
-                )
-                fillCol = blendU32(base: darkBase, tint: acc, factor: 0.36)
-                tlShadow = blendU32(base: darkShade, tint: acc, factor: 0.20)
-                brHighlight = blendU32(base: darkBase, tint: brightAcc, factor: 0.44)
-            } else {
-                let lightPressed: (Float, Float, Float) = (0.76, 0.77, 0.80)
-                let darkEdge: (Float, Float, Float) = (0.34, 0.35, 0.40)
-                let lightEdge: (Float, Float, Float) = (0.94, 0.95, 0.98)
-                fillCol = blendU32(base: lightPressed, tint: acc, factor: 0.36)
-                tlShadow = blendU32(base: darkEdge, tint: acc, factor: 0.42)
-                brHighlight = blendU32(base: lightEdge, tint: acc, factor: 0.20)
-            }
-
-            let ix0 = bounds.minX + 1
-            let iy0 = bounds.minY + 1
-            let ix1 = bounds.maxX - 1
-            let iy1 = bounds.maxY - 1
-
-            // Pressed accent-tinted fill
-            CImGui_DrawListAddRectFilled(dl, ix0, iy0, ix1, iy1, fillCol)
-            // Crisp 1px inner recessed bevel (top/left shadow, bottom/right highlight)
-            CImGui_DrawListAddRectFilled(dl, ix0, iy0, ix1, iy0 + 1, tlShadow)
-            CImGui_DrawListAddRectFilled(dl, ix0, iy0, ix0 + 1, iy1, tlShadow)
-            CImGui_DrawListAddRectFilled(dl, ix0 + 1, iy1 - 1, ix1, iy1, brHighlight)
-            CImGui_DrawListAddRectFilled(dl, ix1 - 1, iy0 + 1, ix1, iy1, brHighlight)
-        }
-
-        // Crisp 1px shared center seam uniting the two segments without double-thick borders
-        if !isLeftCap {
-            let seamCol: ImU32 = !winActive
-                ? (isDark ? IM_COL32(0x46, 0x48, 0x52, 0xFF) : IM_COL32(0x99, 0x99, 0x99, 0xFF))
-                : (isDark ? IM_COL32(0x12, 0x13, 0x18, 0xFF) : IM_COL32(0x44, 0x44, 0x44, 0xFF))
-            CImGui_DrawListAddRectFilled(dl, bounds.minX, bounds.minY + 1, bounds.minX + 1, bounds.maxY - 1, seamCol)
-        }
-
-        // Centered 32x32 icon (+1px pressed nudge when selected & active)
-        if icon != ImTextureID_Invalid {
-            let iconSize: Float = 32
-            let pressShift: Float = (isSelected && winActive) ? 1.0 : 0.0
-            let ix = (bounds.minX + (bounds.maxX - bounds.minX - iconSize) * 0.5).rounded() + pressShift
-            let iy = (bounds.minY + (bounds.maxY - bounds.minY - iconSize) * 0.5).rounded() + pressShift
-            let iconTint: ImU32 = !winActive ? 0x99FFFFFF : 0xFFFFFFFF
-            CImGui_DrawListAddImage(dl, icon, ix, iy, ix + iconSize, iy + iconSize, iconTint)
+        DrawList(.window) { dl in
+            let origin = ImGui.GetWindowPos()
+            let y = (origin.y + stripHeight - 2).rounded()
+            let isDark = UI.isDarkMode
+            let bevel = isDark ? IM_COL32(0x1C, 0x1E, 0x28) : IM_COL32(0xBB, 0xBB, 0xBB)
+            let border = UI.isWindowActive
+                ? (isDark ? IM_COL32(0x0E, 0x10, 0x16) : IM_COL32(0x00, 0x00, 0x00))
+                : (isDark ? IM_COL32(0x36, 0x38, 0x44) : IM_COL32(0x77, 0x77, 0x77))
+            CImGui_DrawListAddRectFilled(dl, origin.x, y, origin.x + width, y + 1, bevel)
+            CImGui_DrawListAddRectFilled(dl, origin.x, y + 1, origin.x + width, y + 2, border)
         }
     }
 }
@@ -214,7 +77,7 @@ struct MainToolbarStrip: Screen {
         let toolsGroupW = buttonSize.x * 3 // Connect... + Mounts + Utilities
         let servicesGroupW = Float(serviceCount) * buttonSize.x
         let leftGroupW = toolsGroupW + (serviceCount > 0 ? connectGap + servicesGroupW : 0)
-        let rightGroupW = ToolbarViewModeSegmentedToggle.totalWidth
+        let rightGroupW = buttonSize.x * 2
         return (padX * 2 + leftGroupW + utilitiesGap + rightGroupW).rounded(.up)
     }
 
@@ -224,7 +87,7 @@ struct MainToolbarStrip: Screen {
         let toolsGroupW = btnSize.x * 3 // Connect... + Mounts + Utilities
         let servicesGroupW = Float(visibleServices.count) * btnSize.x
         let leftGroupW = toolsGroupW + (visibleServices.isEmpty ? 0 : Self.connectGap + servicesGroupW)
-        let rightGroupW: Float = isCompact ? 0 : ToolbarViewModeSegmentedToggle.totalWidth
+        let rightGroupW: Float = isCompact ? 0 : btnSize.x * 2
 
         let currentStripHeight = isCompact ? Self.compactStripHeight : Self.expandedStripHeight
         let availW = UI.contentRegionAvail.x
@@ -322,24 +185,24 @@ struct MainToolbarStrip: Screen {
             // 3. Right-aligned (when expanded): icon-only Map | Chooser toggle
             if !isCompact {
                 SetCursorPos(ImVec2(rightClusterX, rowY))
-                ToolbarViewModeSegmentedToggle(appState: appState)
+                let viewMode = SegmentedControl("##tb_view_mode", segmentSize: btnSize, iconSize: 32, segments: [
+                    SegmentedControl.Segment(
+                        .icon(icons.networkMap32),
+                        isSelected: appState.mainWindowViewMode == .map,
+                        tooltip: "Network Map (⌘1)"
+                    ) { appState.setMainWindowViewMode(.map) },
+                    SegmentedControl.Segment(
+                        .icon(icons.chooser32),
+                        isSelected: appState.mainWindowViewMode == .chooser,
+                        tooltip: "Chooser (⌘2)"
+                    ) { appState.setMainWindowViewMode(.chooser) },
+                ])
+                viewMode
+                let _ = {
+                    appState.networkMapState.lastToolbarNavID = viewMode.lastItemID
+                }()
 
-                // Crisp Classic Mac OS 9 CDEF 21 window-header separation bar between toolbar and canvas
-                if let dl = ImGui.GetWindowDrawList() {
-                    let wp = ImGui.GetWindowPos()
-                    let yBevel = (wp.y + currentStripHeight - 2).rounded()
-                    let yBorder = (wp.y + currentStripHeight - 1).rounded()
-                    let isDark = UI.isDarkMode
-                    let winActive = UI.isWindowActive
-                    let bevelCol: ImU32 = isDark
-                        ? IM_COL32(0x1C, 0x1E, 0x28, 0xFF)
-                        : IM_COL32(0xBB, 0xBB, 0xBB, 0xFF)
-                    let borderCol: ImU32 = !winActive
-                        ? (isDark ? IM_COL32(0x36, 0x38, 0x44, 0xFF) : IM_COL32(0x77, 0x77, 0x77, 0xFF))
-                        : (isDark ? IM_COL32(0x0E, 0x10, 0x16, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF))
-                    CImGui_DrawListAddRectFilled(dl, wp.x, yBevel, wp.x + stripWidth, yBevel + 1, bevelCol)
-                    CImGui_DrawListAddRectFilled(dl, wp.x, yBorder, wp.x + stripWidth, yBorder + 1, borderCol)
-                }
+                ToolbarEdge(width: stripWidth, stripHeight: currentStripHeight)
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
@@ -347,9 +210,9 @@ struct MainToolbarStrip: Screen {
     }
 
     /// Only show a top-right status LED when a service is NOT healthy/running (i.e. error, starting, or stopped).
-    private func serviceStatusDot(_ state: ToolbarServiceRuntimeState) -> PlatinumStatusDot? {
+    private func serviceStatusDot(_ state: ToolbarServiceRuntimeState) -> StatusDot.State? {
         if state.hasError { return .error }
-        if state.isStarting { return .starting }
+        if state.isStarting { return .caution }
         if !state.isRunning { return .inactive }
         return nil
     }

@@ -142,15 +142,7 @@ struct RouterActivityScreen: Screen {
                         TableNextRow()
 
                         TableNextColumn()
-                        let dotColor: ImU32 = port.isActive ? 0xFF3CB844 : 0xFF999999
-                        Canvas(width: 12, height: 14) { dl, rect in
-                            dl.pointee.AddCircleFilled(
-                                ImVec2(rect.minX + 5, rect.minY + 7),
-                                3.5,
-                                dotColor,
-                                12
-                            )
-                        }
+                        StatusDot(port.isActive ? .active : .inactive)
                         SameLine(spacing: 5)
                         Text(port.id).tooltip(port.id)
 

@@ -45,13 +45,22 @@ sudo systemctl reload aftertalk-daemon
 
 ## macOS (`launchd`)
 
+Run these commands from the repository root. SwiftPM links `aft` against
+`SentryWithoutUIKit.framework` on macOS. Install the matching framework next
+to the executable so dyld can resolve it through `@loader_path`. For a debug
+build, use `debug` for both SwiftPM commands.
+
 ```bash
+swift build -c release --product aft
+bin_dir="$(swift build -c release --show-bin-path)"
 # launchd starts the daemon as root, so the program goes where only root can replace it.
 sudo install -d -o root -g wheel -m 0755 /Library/PrivilegedHelperTools/AfterTalk
 sudo install -d -o root -g wheel -m 0700 "/Library/Application Support/AfterTalk"
-sudo install -o root -g wheel -m 0755 aft /Library/PrivilegedHelperTools/AfterTalk/aft
+sudo cp -R "$bin_dir/SentryWithoutUIKit.framework" /Library/PrivilegedHelperTools/AfterTalk/
+sudo install -o root -g wheel -m 0755 "$bin_dir/aft" /Library/PrivilegedHelperTools/AfterTalk/aft
 sudo install -o root -g wheel -m 0644 deploy/launchd/com.codebutler.aftertalk.daemon.plist /Library/LaunchDaemons/
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.codebutler.aftertalk.daemon.plist
+sudo launchctl print system/com.codebutler.aftertalk.daemon
 ```
 
 ## Docker

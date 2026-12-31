@@ -78,7 +78,7 @@ struct GetInfoDialog: Screen {
 
     @UIBuilder var body: Void {
         let item = entry.item
-        let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+        let labelFont = FieldLabel.font
         let valueFont = AppFonts.genevaList ?? AppFonts.geneva
         let widestLabel = Self.infoLabels.map { UI.calcTextSize($0, font: labelFont).x }.max() ?? 84
         let labelRightX = PlatinumForm.windowPadX + widestLabel + 4
@@ -117,18 +117,22 @@ struct GetInfoDialog: Screen {
             Dummy(size: ImVec2(0, 4))
 
             // ── General Information (right-aligned bold 13px labels + regular 13px Geneva values) ──
-            infoRow("Kind:", Formatters.kindString(for: item), labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+            LabelValueRow("Kind:", Formatters.kindString(for: item), labelRightX: labelRightX)
 
             if item.isDirectory {
                 let countStr = item.offspringCount == 1 ? "1 item" : "\(item.offspringCount) items"
-                infoRow("Size:", countStr, labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+                LabelValueRow("Size:", countStr, labelRightX: labelRightX)
             } else {
                 let totalBytes = item.totalForkLength
                 let formattedSize = Formatters.formatSize(totalBytes)
                 let exactBytes = Formatters.formatNumber(totalBytes)
-                infoRow("Size:", "\(formattedSize) (\(exactBytes) bytes)", labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
-                infoRow("Data Fork:", Formatters.formatSize(item.dataForkLength), labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
-                infoRow("Resource Fork:", Formatters.formatSize(item.resourceForkLength), labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+                LabelValueRow("Size:", "\(formattedSize) (\(exactBytes) bytes)", labelRightX: labelRightX)
+                LabelValueRow("Data Fork:", Formatters.formatSize(item.dataForkLength), labelRightX: labelRightX)
+                LabelValueRow(
+                    "Resource Fork:",
+                    Formatters.formatSize(item.resourceForkLength),
+                    labelRightX: labelRightX
+                )
             }
 
             Dummy(size: ImVec2(0, 6))
@@ -136,15 +140,15 @@ struct GetInfoDialog: Screen {
             let whereLabel = entry.session.serverName.isEmpty
                 ? entry.session.hfsPath
                 : "\(entry.session.serverName) — \(entry.session.hfsPath)"
-            infoRow("Where:", whereLabel, labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+            LabelValueRow("Where:", whereLabel, labelRightX: labelRightX)
 
             Dummy(size: ImVec2(0, 6))
 
             if let date = item.creationDate {
-                infoRow("Created:", Formatters.formatDate(date), labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+                LabelValueRow("Created:", Formatters.formatDate(date), labelRightX: labelRightX)
             }
             if let date = item.modificationDate {
-                infoRow("Modified:", Formatters.formatDate(date), labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
+                LabelValueRow("Modified:", Formatters.formatDate(date), labelRightX: labelRightX)
             }
 
             Dummy(size: ImVec2(0, 4))
@@ -157,7 +161,7 @@ struct GetInfoDialog: Screen {
             // ── Type / Creator + Detect on one tidy row (files only) ──
             if !item.isDirectory {
                 Dummy(size: ImVec2(0, 4))
-                rightAlignedLabel("Type:", rightX: labelRightX, font: labelFont, alignToFrame: true)
+                FieldLabel("Type:", rightX: labelRightX)
                 SameLine(offsetFromStartX: valueX)
                 WithFont(valueFont) { [self] in
                     SetNextItemWidth(48)
@@ -243,7 +247,7 @@ struct GetInfoDialog: Screen {
         labelFont: UnsafeMutablePointer<ImFont>?,
         valueFont: UnsafeMutablePointer<ImFont>?
     ) -> Void {
-        rightAlignedLabel("Label:", rightX: labelRightX, font: labelFont, alignToFrame: true)
+        FieldLabel("Label:", rightX: labelRightX)
         SameLine(offsetFromStartX: valueX)
 
         let pos = Int(entry.selectedLabelPos)
@@ -283,38 +287,6 @@ struct GetInfoDialog: Screen {
                 }
             }
         }()
-    }
-
-    @UIBuilder private func rightAlignedLabel(
-        _ label: String,
-        rightX: Float,
-        font: UnsafeMutablePointer<ImFont>?,
-        alignToFrame: Bool = false
-    ) -> Void {
-        let width = UI.calcTextSize(label, font: font).x
-        SetCursorPosX(max(PlatinumForm.windowPadX, rightX - width))
-        WithFont(font) {
-            if alignToFrame {
-                Text(label).alignTextToFramePadding()
-            } else {
-                Text(label)
-            }
-        }
-    }
-
-    @UIBuilder private func infoRow(
-        _ label: String,
-        _ value: String,
-        labelRightX: Float,
-        valueX: Float,
-        labelFont: UnsafeMutablePointer<ImFont>?,
-        valueFont: UnsafeMutablePointer<ImFont>?
-    ) -> Void {
-        rightAlignedLabel(label, rightX: labelRightX, font: labelFont, alignToFrame: false)
-        SameLine(offsetFromStartX: valueX)
-        WithFont(valueFont) {
-            TextWrapped(value)
-        }
     }
 
     private func applyTypeCreator() {

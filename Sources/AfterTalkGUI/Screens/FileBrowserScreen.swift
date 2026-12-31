@@ -569,27 +569,6 @@ struct FileBrowserScreen: Screen {
         }
     }
 
-    private func triggerDownload(items: [AFPFileInfo]) {
-        guard !items.isEmpty else { return }
-        let session = self.session
-        if items.count == 1, let single = items.first, !single.isDirectory {
-            PlatformBridge.chooseSaveURLAsync(title: "Download File", defaultName: single.name) { url in
-                if let url {
-                    session.downloadItem(single, to: url)
-                }
-            }
-        } else {
-            PlatformBridge.chooseExportDirectoryAsync(
-                title: "Download Items",
-                prompt: "Download Here"
-            ) { dirURL in
-                if let dirURL {
-                    session.downloadItems(items, to: dirURL)
-                }
-            }
-        }
-    }
-
     // MARK: - Context Menu
 
     @UIBuilder private func fileContextMenuItems(item: AFPFileInfo) -> Void {
@@ -615,79 +594,21 @@ struct FileBrowserScreen: Screen {
                 MenuItem("View Resources", enabled: item.resourceForkLength > 0) { [self] in
                     session.openResourceViewer(for: item)
                 }
-                if archiveFormat == .macBinary || archiveFormat == .binHex {
-                    MenuItem("Decode MacBinary/BinHex...", enabled: !session.isTransferring) { [self] in
-                        let session = self.session
-                        if session.isReadOnly {
-                            PlatformBridge.chooseExportDirectoryAsync(
-                                title: "Decode Archive Into Folder",
-                                prompt: "Decode Here"
-                            ) { dirURL in
-                                if let dirURL {
-                                    session.decodeArchiveItem(item, toLocalDirectory: dirURL)
-                                }
-                            }
-                        } else {
-                            session.decodeArchiveItem(item)
-                        }
+                if let archiveFormat {
+                    let title = switch archiveFormat {
+                    case .macBinary, .binHex: "Decode MacBinary/BinHex..."
+                    case .stuffIt: "Extract StuffIt Archive..."
+                    case .macZip: "Unpack Mac .zip..."
+                    case .diskImage: "Browse Disk Image..."
                     }
-                } else if archiveFormat == .stuffIt {
-                    MenuItem("Extract StuffIt Archive...", enabled: !session.isTransferring) { [self] in
-                        let session = self.session
-                        if session.isReadOnly {
-                            PlatformBridge.chooseExportDirectoryAsync(
-                                title: "Extract StuffIt Archive",
-                                prompt: "Extract Here"
-                            ) { dirURL in
-                                if let dirURL {
-                                    session.extractStuffItItem(item, toLocalDirectory: dirURL)
-                                }
-                            }
-                        } else {
-                            session.extractStuffItItem(item)
-                        }
+                    MenuItem(title, enabled: !session.isTransferring) { [self] in
+                        session.openArchive(item, format: archiveFormat, appState: appState)
                     }
-                } else if archiveFormat == .macZip {
-                    MenuItem("Unpack Mac .zip...", enabled: !session.isTransferring) { [self] in
-                        let session = self.session
-                        if session.isReadOnly {
-                            PlatformBridge.chooseExportDirectoryAsync(
-                                title: "Unpack Mac .zip Into Folder",
-                                prompt: "Unpack Here"
-                            ) { dirURL in
-                                if let dirURL {
-                                    session.unpackMacZipItem(item, toLocalDirectory: dirURL)
-                                }
-                            }
-                        } else {
-                            session.unpackMacZipItem(item)
-                        }
-                    }
-                } else if archiveFormat == .diskImage {
-                    MenuItem("Browse Disk Image...", enabled: !session.isTransferring) { [self] in
-                        if let appState {
-                            session.openDiskImageItem(item, appState: appState)
-                        }
-                    }
-                }
-                if archiveFormat != nil {
                     MenuItem(
                         session.isReadOnly ? "Unpack All Layers to Folder..." : "Unpack All Layers Here",
                         enabled: !session.isTransferring
                     ) { [self] in
-                        let session = self.session
-                        if session.isReadOnly {
-                            PlatformBridge.chooseExportDirectoryAsync(
-                                title: "Unpack All Archive Layers",
-                                prompt: "Unpack Here"
-                            ) { dirURL in
-                                if let dirURL {
-                                    session.unpackAllLayersRemoteItem(item, toLocalDirectory: dirURL)
-                                }
-                            }
-                        } else {
-                            session.unpackAllLayersRemoteItem(item)
-                        }
+                        session.unpackAllLayers(of: item)
                     }
                 }
             }
@@ -695,32 +616,15 @@ struct FileBrowserScreen: Screen {
         Separator()
         MenuItem(isMulti ? "Download \(selected.count) Items..." : (item.isDirectory ? "Download Folder..." : "Download..."),
                  enabled: !session.isTransferring) { [self] in
-            triggerDownload(items: selected)
+            session.askWhereToDownload(selected)
         }
         if !isMulti && !item.isDirectory {
             MenuItem("Export as MacBinary (.bin)...", enabled: !session.isTransferring) { [self] in
-                let session = self.session
-                PlatformBridge.chooseSaveURLAsync(title: "Export as MacBinary", defaultName: "\(item.name).bin") { url in
-                    if let url {
-                        session.exportAsMacBinary(item, to: url)
-                    }
-                }
+                session.askWhereToExportMacBinary(item)
             }
         }
         MenuItem("Export as Mac .zip...", enabled: !session.isTransferring) { [self] in
-            let session = self.session
-            let defaultZipName: String = {
-                if selected.count == 1, let single = selected.first {
-                    return "\(single.name).zip"
-                }
-                let base = session.windowTitle.isEmpty ? "Archive" : session.windowTitle
-                return "\(base).zip"
-            }()
-            PlatformBridge.chooseSaveURLAsync(title: "Export as Mac .zip", defaultName: defaultZipName) { url in
-                if let url {
-                    session.exportAsMacZip(selected, to: url)
-                }
-            }
+            session.askWhereToExportMacZip(selected)
         }
         MenuItem(isMulti ? "Duplicate \(selected.count) Items" : "Duplicate",
                  enabled: !session.isTransferring && !session.isReadOnly) { [self] in
@@ -743,33 +647,10 @@ struct FileBrowserScreen: Screen {
             session.showNewFolderDialog = true
         }
         MenuItem("Upload Files...", enabled: !session.isTransferring && !session.isReadOnly) { [self] in
-            let session = self.session
-            let autoDecode = appState?.autoDecodeArchivesOnUpload ?? true
-            PlatformBridge.chooseOpenURLsAsync(
-                title: "Upload Files",
-                prompt: "Upload",
-                canChooseFiles: true,
-                canChooseDirectories: true,
-                allowsMultipleSelection: true
-            ) { urls in
-                if !urls.isEmpty {
-                    session.uploadURLs(urls, autoDecodeArchives: autoDecode)
-                }
-            }
+            session.askWhatToUpload(autoDecodeArchives: appState?.autoDecodeArchivesOnUpload ?? true)
         }
         MenuItem("Unpack Local Archive Here...", enabled: !session.isReadOnly && !session.isTransferring) { [self] in
-            let session = self.session
-            PlatformBridge.chooseOpenURLsAsync(
-                title: "Unpack Local Classic Mac Archive",
-                prompt: "Unpack Here",
-                canChooseFiles: true,
-                canChooseDirectories: false,
-                allowsMultipleSelection: false
-            ) { urls in
-                if let url = urls.first {
-                    session.unpackLocalArchive(at: url)
-                }
-            }
+            session.askWhatToUnpackHere()
         }
         Separator()
         MenuItem("Refresh") { [self] in
@@ -780,8 +661,7 @@ struct FileBrowserScreen: Screen {
         }
         if session.viewMode == .icon {
             MenuItem("Clean Up") { [self] in
-                let cols = max(1, Int((session.lastScreenRect.map { $0.maxX - $0.minX } ?? 480) / 90))
-                session.cleanUpIcons(columns: cols)
+                session.cleanUpIcons()
             }
         }
     }
