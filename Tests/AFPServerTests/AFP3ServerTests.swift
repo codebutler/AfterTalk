@@ -78,6 +78,7 @@ struct AFP3ServerTests {
         let freeBytesValue: UInt64
         let totalBytesValue: UInt64
         let blockSizeValue: UInt32
+        let isWholeHostDisk: Bool
 
         private var fileLengths: [String: Int64] = ["huge.bin": 0]
         private var rsrcLengths: [String: Int64] = ["huge.bin": 0]
@@ -89,7 +90,8 @@ struct AFP3ServerTests {
             isReadOnly: Bool = false,
             freeBytes: UInt64 = 5_000_000_000_000,   // 5 TB
             totalBytes: UInt64 = 10_000_000_000_000, // 10 TB
-            blockSize: UInt32 = 4096
+            blockSize: UInt32 = 4096,
+            isWholeHostDisk: Bool = false
         ) {
             self.name = name
             self.volumeID = volumeID
@@ -97,6 +99,7 @@ struct AFP3ServerTests {
             self.freeBytesValue = freeBytes
             self.totalBytesValue = totalBytes
             self.blockSizeValue = blockSize
+            self.isWholeHostDisk = isWholeHostDisk
         }
 
         func getVolumeInfo() async throws -> VolumeInfo {
@@ -104,6 +107,7 @@ struct AFP3ServerTests {
             info.freeBytes = freeBytesValue
             info.totalBytes = totalBytesValue
             info.blockSize = blockSizeValue
+            info.isWholeHostDisk = isWholeHostDisk
             return info
         }
 
@@ -807,10 +811,10 @@ struct AFP3ServerTests {
 
     /// FPGetVolParms. Mac OS 8.1 takes ExtBytesTotal minus ExtBytesFree for the size of the shared
     /// files when a volume is copied by its icon; a shared folder knows only its whole host disk.
-    @Test("AFP 2.2 clients do not see the whole host disk as used", arguments: ["AFP2.2", "AFP3.2"])
-    func usedSpaceForClassicMacs(version: String) async throws {
+    @Test("AFP 2.2 clients do not see the whole host disk as used", arguments: ["AFP2.2", "AFP3.2"], [true, false])
+    func usedSpaceForClassicMacs(version: String, wholeHostDisk: Bool) async throws {
         let free: UInt64 = 80 << 30, total: UInt64 = 145 << 30
-        let volume = Sparse64Volume(name: "Vol", volumeID: 1, freeBytes: free, totalBytes: total, blockSize: 4096)
+        let volume = Sparse64Volume(name: "Vol", freeBytes: free, totalBytes: total, isWholeHostDisk: wholeHostDisk)
         let config = AFPServerConfig(serverName: "Host", enableAppleTalk: false, enableTCP: true, allowGuest: true)
         let shared = AFPServerSharedState(volumes: [volume], volumeAccess: config.volumeAccess)
         let session = StubSession()
@@ -824,7 +828,7 @@ struct AFP3ServerTests {
         let reply = await send(buildGetVolParms(volID: 1, bitmap: 0x0600), to: handler, session: session)
         #expect(reply.errorCode == 0)
         #expect(readBE64(reply.payload, at: 2) == free)
-        #expect(readBE64(reply.payload, at: 10) == (version == "AFP2.2" ? free : total))
+        #expect(readBE64(reply.payload, at: 10) == (version == "AFP2.2" && wholeHostDisk ? free : total))
     }
 
     @Test("64-bit >4 GB FPWriteExt, FPReadExt, FPByteRangeLockExt, FPSetForkParms, FPGetForkParms, and FPGetVolParms")
