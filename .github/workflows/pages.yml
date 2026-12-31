@@ -177,8 +177,11 @@ jobs:
           fi
           echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
 
+      # Only main saves this. Every pull request used to save its own copy, about 2 GB that no
+      # other branch can read, which pushed main's copy out of the 10 GB the repository gets.
       - name: Cache SwiftPM WASI GUI build
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: spm-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-wasm-gui
           key: ${{ runner.os }}-swift-6.4.4-wasm-gui-v2-${{ hashFiles('Package.swift', 'Package.resolved') }}
@@ -199,6 +202,13 @@ jobs:
           fi
           mkdir -p .cache-wasm-gui-bin
           cp .build-wasm-demo/dist/AfterTalkGUI.wasm .cache-wasm-gui-bin/AfterTalkGUI.wasm
+
+      - name: Save SwiftPM WASI GUI build
+        if: github.ref == 'refs/heads/main' && steps.spm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .build-wasm-gui
+          key: ${{ steps.spm-cache.outputs.cache-primary-key }}
 
       - name: Save compiled AfterTalkGUI.wasm binary to cache
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

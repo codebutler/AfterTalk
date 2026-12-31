@@ -23,10 +23,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  live:
-    name: Emulated Macs against real aft
+  build:
+    name: Build aft for the emulated Macs
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -47,22 +47,14 @@ jobs:
           sudo find .build/debug/ -maxdepth 1 -name '*.resources' -exec cp -r {} aft-bin/ \;
           du -sh aft-bin
 
-      # Saved right away so a failing test does not cost the next run a rebuild.
+      # Only main saves it, for pull requests that change the tests but not aft. The test jobs
+      # get it as an artifact, also when only they are started again.
       - name: Save aft
-        if: steps.aft.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.aft.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: aft-bin
           key: ${{ steps.aft.outputs.cache-primary-key }}
-
-      - name: Install emulator
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            basilisk2 hfsutils xvfb xdotool imagemagick ghostscript socat \
-            fuse3 qemu-system-ppc openbios-ppc seabios genisoimage \
-            nftables ethtool \
-            g++ make tcpdump libpcap-dev libxext-dev libx11-dev xfonts-base
 
       - name: Restore SheepShaver
         id: sheepshaver
@@ -75,6 +67,7 @@ jobs:
       - name: Build SheepShaver
         if: steps.sheepshaver.outputs.cache-hit != 'true'
         run: |
+          sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool pkg-config libsdl2-dev
           git init -q /tmp/macemu && cd /tmp/macemu
           git fetch -q --depth 1 https://github.com/kanjitalk755/macemu 1087827042c35d83b0098dd44c6bb04d92791519
@@ -87,30 +80,79 @@ jobs:
           mkdir "$GITHUB_WORKSPACE/sheepshaver"
           cp SheepShaver "$GITHUB_WORKSPACE/sheepshaver/"
 
+      # A tar file, because artifacts lose the permission to execute.
+      - name: Pack aft and SheepShaver
+        run: tar --zstd -cf live-bin.tar.zst aft-bin sheepshaver
+
+      - name: Upload aft and SheepShaver
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: live-bin
+          path: live-bin.tar.zst
+          compression-level: 0
+          retention-days: 3
+
+  # Each entry gets its own machine, so the slowest one sets the time, not the sum.
+  live:
+    name: Emulated Macs (${{ matrix.name }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: desktop 1
+            id: desktop-1
+            run: live_tests.py --shard 1/2 --print-screenshots
+          - name: desktop 2
+            id: desktop-2
+            run: live_tests.py --shard 2/2 --print-screenshots
+          - name: start from the network
+            id: netboot
+            run: live_netboot_test.py --print-screenshots
+          - name: Apple IIgs and Linux mount
+            id: apple2
+            fuse: true
+            run: live_apple2_test.py --print-screenshots
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download aft and SheepShaver
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: live-bin
+
+      - name: Unpack aft and SheepShaver
+        run: tar -xf live-bin.tar.zst
+
+      - name: Install emulator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            basilisk2 hfsutils xvfb xdotool imagemagick ghostscript socat \
+            fuse3 qemu-system-ppc openbios-ppc seabios genisoimage \
+            nftables ethtool \
+            libsdl2-2.0-0 \
+            g++ make tcpdump libpcap-dev libxext-dev libx11-dev xfonts-base
+
       - name: Install SheepShaver
         run: |
           sudo cp sheepshaver/SheepShaver /usr/local/bin/
           sudo sysctl vm.mmap_min_addr=0  # It puts the Mac's memory at address 0
 
       - name: Mount a server on Linux
+        if: matrix.fuse
         run: sudo python3 -u scripts/vm-lab/live_fuse_test.py --aft aft-bin/aft
 
       - name: Run tests
         if: success() || failure()
-        run: sudo python3 -u scripts/vm-lab/live_tests.py --aft aft-bin/aft --print-screenshots
-
-      - name: Start a Mac from the network
-        if: success() || failure()
-        run: sudo python3 -u scripts/vm-lab/live_netboot_test.py --aft aft-bin/aft --print-screenshots
-
-      - name: Start an Apple IIgs from the network
-        if: success() || failure()
-        run: sudo python3 -u scripts/vm-lab/live_apple2_test.py --aft aft-bin/aft --print-screenshots
+        run: sudo python3 -u scripts/vm-lab/${{ matrix.run }} --aft aft-bin/aft
 
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: classic-mac-screenshots
+          name: classic-mac-screenshots-${{ matrix.id }}
           path: /var/cache/aft-live/shots
           if-no-files-found: ignore
