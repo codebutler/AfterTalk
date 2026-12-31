@@ -350,9 +350,10 @@ struct P2PAutoLANBridgeTests {
             id: 77,
             address: AppleTalkAddress(network: localMacAT.network, node: localMacAT.node, socket: 0x25)
         )
-        // Like a Mac, ask again until an answer comes (Inside AppleTalk, 2nd Ed., Ch. 7: a
-        // lookup "can be repeated several times" against lost packets). A machine that stalls for a second
-        // loses the answer: the responder's AARP requests for its router run out.
+        // Like a Mac, ask again until an answer comes: DDP "provides only a best-effort delivery
+        // service", so NBP "sends the LkUp packet several times" (Inside AppleTalk, 2nd Ed., Ch. 7,
+        // Name lookup). On a machine that stalls for a second the responder's AARP requests can run
+        // out, and its answer is dropped.
         var discoveredRemoteAddr: AppleTalkAddress?
         var nextLookup = ContinuousClock.now
         let nbpDeadline = ContinuousClock.now + patience
