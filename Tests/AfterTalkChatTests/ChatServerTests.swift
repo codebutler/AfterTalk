@@ -1,0 +1,224 @@
+// ChatServerTests.swift
+// AfterTalkChatTests
+
+import AppleTalkCore
+import Foundation
+import Synchronization
+import Testing
+import TestSupport
+@testable import AfterTalkChat
+import Utilities
+
+/// A room on a fake link, with a clock that the test turns.
+private final class Fixture: Sendable {
+    let link = FakeLink(address: AppleTalkAddress(network: 1, node: 5, socket: 0))
+    let sleeps = ManualSleep()
+    let server: ChatServer
+    private let elapsed = Mutex(Duration.zero)
+    private let nextTransaction = Mutex(UInt16(0))
+
+    init(nickname: String? = nil) async throws {
+        let start = ContinuousClock.now
+        let box = Box()
+        server = ChatServer(
+            link: AppleTalkServerLink(io: link, interface: "test"), socketNumber: 205,
+            configuration: try ChatServerConfiguration(roomName: "Test", nickname: nickname),
+            clock: { Date(timeIntervalSince1970: 0) },
+            now: { start + (box.fixture?.elapsed.withLock { $0 } ?? .zero) },
+            sleep: sleeps.sleep, timeZone: TimeZone(secondsFromGMT: 3600)!
+        )
+        box.fixture = self
+        try await server.start()
+    }
+
+    private final class Box: @unchecked Sendable { weak var fixture: Fixture? }
+
+    func advance(_ duration: Duration) { elapsed.withLock { $0 += duration } }
+
+    /// Sends a request from a Mac and returns its transaction ID.
+    @discardableResult
+    func ask(_ data: Data, node: UInt8 = 10, userBytes: UInt32 = GlobalTalkChat.userBytes, exactlyOnce: Bool = false, id: UInt16? = nil) -> UInt16 {
+        let id = id ?? nextTransaction.withLock { $0 += 1; return $0 }
+        link.deliver(AppleTalkDatagram(
+            destinationNet: 1, destinationNode: 5, destinationSocket: 205, sourceNet: 1, sourceNode: node, sourceSocket: 250,
+            protocolType: DDPConstants.protocolATP,
+            payload: ATPPacketBuilder.requestPacket(transactionID: id, userBytes: userBytes, payload: data, exactlyOnce: exactlyOnce)
+        ))
+        return id
+    }
+
+    /// The data of the whole answer to a transaction, if it has arrived.
+    func answer(_ id: UInt16) async -> Data? {
+        var assembler = ATPResponseAssembler()
+        for sent in await link.sent(type: DDPConstants.protocolATP) {
+            guard let packet = ATPHeader(data: sent.payload), packet.isResponse, packet.transactionID == id else { continue }
+            _ = assembler.receive(sequence: packet.bitmapOrSeq, userBytes: 0, data: packet.payload, isEOM: packet.isEndOfMessage)
+        }
+        return assembler.isComplete ? assembler.payload : nil
+    }
+
+    func wait(for id: UInt16) async throws -> Data {
+        _ = await eventually { await self.answer(id) != nil }
+        return try #require(await answer(id))
+    }
+
+    func ask(_ request: ChatRequest, node: UInt8 = 10) async throws -> Data {
+        try await wait(for: ask(request.encoded(), node: node))
+    }
+
+    func logIn(_ name: String, node: UInt8 = 10) async throws -> ChatLoginReply {
+        try ChatReply.readLogin(await ask(.login(ChatLogin(nickname: name)), node: node))
+    }
+}
+
+@Suite("Chat server", .timeLimit(.minutes(1)))
+struct ChatServerTests {
+    @Test func aWaitingClientGetsAMessageAtOnce() async throws {
+        let room = try await Fixture()
+        let ada = try await room.logIn("Ada")
+        let ben = try await room.logIn("Ben", node: 11)
+        #expect(ada.sessionTimeout == 90 && ada.pollTimeout == 7 && ada.user != ben.user)
+        let history = try ChatReply.readLines(await room.ask(.lines(session: ada.session, waits: true, after: 0)))
+        #expect(history.map(\.text) == ["Ada", "Ben"])
+        // 1970 in seconds since 1904, by the clock of a room one hour east of Greenwich.
+        #expect(history.first?.time == 2_082_848_400)
+
+        let poll = room.ask(ChatRequest.lines(session: ada.session, waits: true, after: 2).encoded())
+        #expect(await eventually { room.sleeps.pending.contains(.seconds(7)) })
+        #expect(await room.answer(poll) == nil)
+        #expect(try await room.ask(.message(session: ben.session, isAction: false, text: "Hi"), node: 11) == ChatReply.done)
+        let news = try ChatReply.readLines(await room.wait(for: poll))
+        #expect(news.map(\.text) == ["Hi"])
+        #expect(news.first?.user == ben.user)
+        await room.server.stop()
+    }
+
+    @Test func aRequestForLinesEndsAfterAWhile() async throws {
+        let room = try await Fixture()
+        let ada = try await room.logIn("Ada")
+        let poll = room.ask(ChatRequest.lines(session: ada.session, waits: true, after: 1).encoded())
+        #expect(await room.sleeps.finish(.seconds(7)))
+        #expect(try ChatReply.readLines(await room.wait(for: poll)) == [])
+        // A client that does not want to wait gets its answer at once.
+        #expect(try ChatReply.readLines(await room.ask(.lines(session: ada.session, waits: false, after: 1))) == [])
+        await room.server.stop()
+    }
+
+    @Test func aMessageSentTwiceAppearsOnce() async throws {
+        let room = try await Fixture()
+        let ada = try await room.logIn("Ada")
+        let message = ChatRequest.message(session: ada.session, isAction: false, text: "Once").encoded()
+        room.ask(message, exactlyOnce: true, id: 900)
+        room.ask(message, exactlyOnce: true, id: 900)
+        #expect(await eventually { await room.link.sent(type: 3).count { ATPHeader(data: $0.payload)?.transactionID == 900 } == 2 })
+        #expect(await room.server.snapshot().lines.map(\.text) == ["", "Once"])
+        #expect(await room.server.snapshot().messageCount == 1)
+        await room.server.stop()
+    }
+
+    @Test func strangersAreRefused() async throws {
+        let room = try await Fixture()
+        let ada = try await room.logIn("Ada")
+        let stolen = ChatRequest.message(session: ada.session, isAction: false, text: "I am Ada")
+        #expect(try await room.ask(stolen, node: 66) == ChatReply.error(.session))
+        #expect(try await room.ask(.keepAlive(session: ada.session &+ 1)) == ChatReply.error(.session))
+        #expect(try await room.ask(.login(ChatLogin(nickname: ""))) == ChatReply.error(.nickname))
+        #expect(try await room.ask(.login(ChatLogin(nickname: "New", protocolVersion: 6))).prefix(4) == Data([0, 1, 0, 5]))
+        // Not a chat request at all.
+        let other = room.ask(ChatRequest.time.encoded(), userBytes: 1)
+        _ = try await room.ask(.time)
+        #expect(await room.answer(other) == nil)
+        await room.server.stop()
+    }
+
+    @Test func aSilentClientTimesOut() async throws {
+        let room = try await Fixture()
+        let ada = try await room.logIn("Ada")
+        room.advance(.seconds(91))
+        #expect(await room.sleeps.finish(.seconds(5)))
+        #expect(await eventually { await room.server.snapshot().users.first?.presence == .timedOut })
+        #expect(try await room.ask(.keepAlive(session: ada.session)) == ChatReply.error(.session))
+        await room.server.stop()
+    }
+
+    @Test func aClientOfVersionOneNeedNotCountLines() async throws {
+        let room = try await Fixture()
+        let reply = try await room.ask(.login(ChatLogin(nickname: "Old", protocolVersion: 1)))
+        #expect(reply.count == 10)
+        let request = ChatRequest.lines(session: reply.readUInt32(at: 2), waits: false, after: nil).encoded(version: 1)
+        #expect(try ChatReply.readLines(await room.wait(for: room.ask(request))).map(\.text) == ["Old"])
+        #expect(try ChatReply.readLines(await room.wait(for: room.ask(request))) == [])
+        await room.server.stop()
+    }
+
+    @Test func theHostWritesInTheRoom() async throws {
+        let room = try await Fixture(nickname: "Host")
+        try await room.server.post("/me opens the door")
+        #expect(await room.server.snapshot().lines.map(\.summary) == ["Host joined", "* Host opens the door"])
+        await #expect(throws: ChatServerError.emptyMessage) { try await room.server.post(" ") }
+        #expect(try await room.ask(.login(ChatLogin(nickname: "HOST"))) == ChatReply.error(.nickname))
+        await room.server.stop()
+        await #expect(throws: ChatServerError.notRunning) { try await room.server.post("Hello?") }
+        let silent = try await Fixture()
+        await #expect(throws: ChatServerError.noNickname) { try await silent.server.post("Hello?") }
+        await silent.server.stop()
+    }
+
+    @Test func usersAndTheirMacsAreListed() async throws {
+        let room = try await Fixture()
+        let ada = try await room.logIn("Ada")
+        let ben = try await room.logIn("Ben", node: 11)
+        _ = try await room.ask(.logout(session: ben.session), node: 11)
+        func names(_ filter: ChatUserFilter) async throws -> [String] {
+            try ChatReply.readUsers(await room.ask(.users(session: ada.session, filter: filter))).map(\.nickname)
+        }
+        #expect(try await names(.online) == ["Ada"])
+        #expect(try await names(.active) == ["Ada", "Ben"])
+        #expect(try await names(.all) == ["Ada", "Ben"])
+        let info = try ChatReply.readUserInfo(await room.ask(.userInfo(session: ada.session, user: ada.user)))
+        #expect(info.nickname == "Ada" && info.sessions.map(\.node) == [10])
+        #expect(try await room.ask(.userInfo(session: ada.session, user: 99)) == ChatReply.error(.parameters))
+        await room.server.stop()
+    }
+
+    @Test(arguments: ["", "a:b", "a=b", "=", "two@home", "an ≈ sign", "日本", String(repeating: "x", count: 27)])
+    func badRoomNamesAreRefused(name: String) {
+        #expect(throws: ChatServerError.invalidRoomName) { try ChatServerConfiguration(roomName: name) }
+    }
+}
+
+@Suite("Chat client and server", .timeLimit(.minutes(1)))
+struct ChatClientTests {
+    /// Three clients of the real client code, each on a node of its own.
+    @Test func threePeopleTalk() async throws {
+        let ether = VirtualEthernet()
+        func node(_ number: UInt8) async throws -> AppleTalkNode {
+            let node = ether.node(number)
+            try await node.start()
+            return node
+        }
+        let server = ChatServer(node: try await node(1), configuration: try ChatServerConfiguration(roomName: "Test"))
+        let address = try await server.start()
+        var visits: [(client: ChatClient, lines: AsyncThrowingStream<ChatLine, any Error>, node: AppleTalkNode)] = []
+        for (number, name) in [(UInt8(2), "Ada"), (3, "Ben"), (4, "Cem")] {
+            let node = try await node(number)
+            let socket = try await node.openSocket(nil)
+            let client = ChatClient(io: socket, socket: socket.number, room: address)
+            visits.append((client, try await client.join(as: name), node))
+        }
+        for visit in visits { try await visit.client.send("Hello") }
+        for visit in visits {
+            var greetings: [String] = []
+            for try await line in visit.lines where line.event == .message {
+                greetings.append(line.nickname)
+                if greetings.count == 3 { break }
+            }
+            #expect(greetings == ["Ada", "Ben", "Cem"])
+            #expect(await visit.client.users.count == 3)
+        }
+        for visit in visits { await visit.client.leave() }
+        #expect(await server.snapshot().sessionCount == 0)
+        await server.stop()
+        for visit in visits { await visit.node.close() }
+    }
+}

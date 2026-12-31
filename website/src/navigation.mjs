@@ -24,6 +24,7 @@ export const sidebar = [
       'docs/routing',
       'docs/dial-in',
       'docs/time',
+      'docs/chat',
       'docs/netboot',
       'docs/network-tools',
       'docs/customization',

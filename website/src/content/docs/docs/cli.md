@@ -423,6 +423,24 @@ aft time query --sntp 127.0.0.1 --port 123
 
 ---
 
+## `aft chat` — Chat rooms for classic Macs
+
+| Subcommand | Description | Key flags |
+| --- | --- | --- |
+| `aft chat serve` | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `-n/--nickname <name>` (to write in it), `--zone <*>`, `-i/--interface <iface>`, `--transport <ethertalk\|ltoudp\|aurp>`, `--socket <205>` |
+| `aft chat rooms` | List the chat rooms on the network | `--zone <*>`, `-i/--interface <iface>`, `--transport` |
+| `aft chat join <room>` | Take part in a room, one message per line | `-n/--nickname <name>` (required), `--zone <*>`, `-i/--interface <iface>`, `--transport` |
+| `aft chat send <room> <message>` | Send one message and leave | the same as `join` |
+
+```bash
+aft chat serve --interface en0 --name "Lounge" --nickname Ada
+aft chat join "Lounge" --nickname Ben --interface en0
+```
+
+See [Chat Rooms](/AfterTalk/docs/chat/) for how to join from a vintage Mac.
+
+---
+
 ## `aft netboot` — Classic Mac & Apple II NetBoot server
 
 | Subcommand | Description | Key flags |

@@ -208,6 +208,17 @@ var packageTargets: [Target] = [
         ]
     ),
 
+    // Chat rooms for classic Macs, in the protocol of GlobalTalk Chat
+    .target(
+        name: "AfterTalkChat",
+        dependencies: [
+            "AppleTalkCore",
+            "TimeServer",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+        ]
+    ),
+
     // AppleTalk Remote Access Protocol (ARAP 1.0/2.0) & PPP (RFC 1661/1662/1332) dial-in server
     .target(
         name: "ARAPServer",
@@ -369,6 +380,7 @@ var packageTargets: [Target] = [
             "AirPrintBridge",
             "PPCToolbox",
             "AppleScriptEngine",
+            "AfterTalkChat",
             "TimeServer",
             "ARAPServer",
             "NetBootServer",
@@ -408,6 +420,7 @@ var packageTargets: [Target] = [
             "AirPrintBridge",
             "PPCToolbox",
             "AppleScriptEngine",
+            "AfterTalkChat",
             "TimeServer",
             "ARAPServer",
             "NetBootServer",
@@ -480,6 +493,7 @@ var packageTargets: [Target] = [
             "AirPrintBridge",
             "PPCToolbox",
             "AppleScriptEngine",
+            "AfterTalkChat",
             "TimeServer",
             "ARAPServer",
             "NetBootServer",
@@ -633,6 +647,10 @@ var packageTargets: [Target] = [
         ]
     ),
     .testTarget(
+        name: "AfterTalkChatTests",
+        dependencies: ["TestSupport", "AfterTalkChat", "AppleTalkCore", "Utilities"]
+    ),
+    .testTarget(
         name: "ARAPServerTests",
         dependencies: [
             "ARAPServer", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "MacIPGateway", "Utilities",
@@ -724,6 +742,7 @@ var packageTargets: [Target] = [
             "PPCToolbox",
             "TimbuktuProtocol",
             "RetroProxy",
+            "AfterTalkChat",
             "TimeServer",
             "Utilities",
             "Shared",
@@ -766,6 +785,7 @@ var packageTargets: [Target] = [
             "PPCToolbox",
             "AppleScriptEngine",
             "RetroProxy",
+            "AfterTalkChat",
             "TimeServer",
             "Utilities",
             "Shared",
@@ -999,6 +1019,7 @@ let strictMemorySafetyTargets: Set<String> = [
     "NetBootServer",
     "MacIPGateway",
     "ARAPServer",
+    "AfterTalkChat",
 ]
 
 /// Targets audited and enabled for SE-0461 (`NonisolatedNonsendingByDefault`).
@@ -1011,6 +1032,7 @@ let nonisolatedNonsendingTargets: Set<String> = [
     "ClassicMacArchives",
     "RetroProxy",
     "TimeServer",
+    "AfterTalkChat",
 ]
 
 /// Linux GUI Wayland CI optimization (`AFTERTALK_ONLY_GUI_TESTS=1`): omit the non-GUI
@@ -1130,6 +1152,11 @@ let package = Package(
         .library(
             name: "TimeServer",
             targets: ["TimeServer"]
+        ),
+        // Chat rooms for classic Macs, in the protocol of GlobalTalk Chat
+        .library(
+            name: "AfterTalkChat",
+            targets: ["AfterTalkChat"]
         ),
         // AppleTalk Remote Access Protocol (ARAP) dial-in & serial server
         .library(
