@@ -54,7 +54,14 @@ struct Get: AsyncParsableCommand {
         let afpPath = await state.withoutParentRefs(AFPPath(remotePath))
 
         // Convert Mac filename to local filesystem name
-        let localName = afpPath.isEmpty ? await state.session.currentVolumeName.map(AFPPath.typed) ?? "" : afpPath.localName
+        var localName = afpPath.localName
+        if afpPath.isEmpty, localPath == nil {
+            // The whole volume. The server chose this name, so it must not lead to another folder.
+            guard let name = await sanitizeLocalComponent(state.session.currentVolumeName ?? "") else {
+                throw ValidationError("The volume's name cannot be used on this computer. Add a local path.")
+            }
+            localName = name
+        }
         let targetPath = localPath ?? (zip ? "\(localName).zip" : localName)
 
         // Check if it's a directory
