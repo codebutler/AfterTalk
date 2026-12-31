@@ -447,7 +447,7 @@ extension ANAHostScreenCapture {
             }
 
             // 2. Clean GNOME / KDE Wayland fallbacks when compositor does not implement `wlr-screencopy`.
-            if let fallbackImage = try captureWaylandDesktopFallback() {
+            if let fallbackImage = captureWaylandDesktopFallback() {
                 return fallbackImage
             }
 
@@ -511,7 +511,7 @@ extension ANAHostScreenCapture {
     }
 
     /// Fallback for GNOME / KDE Wayland desktops where `wlr-screencopy` (`grim`) is not available.
-    private static func captureWaylandDesktopFallback() throws -> ANARGBAImage? {
+    private static func captureWaylandDesktopFallback() -> ANARGBAImage? {
         let tmpURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("aftertalk-ana-wl-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: tmpURL) }
@@ -525,8 +525,9 @@ extension ANAHostScreenCapture {
             let result = SubprocessRunner.run(
                 executablePath: path, arguments: cand.args, limits: .init(timeout: captureToolTimeout)
             )
-            if result.succeeded, let data = try? Data(contentsOf: tmpURL), !data.isEmpty {
-                return try ANAPNGDecoder.decode(data)
+            if result.succeeded, let data = try? Data(contentsOf: tmpURL), !data.isEmpty,
+               let image = try? ANAPNGDecoder.decode(data) {
+                return image
             }
         }
         return nil

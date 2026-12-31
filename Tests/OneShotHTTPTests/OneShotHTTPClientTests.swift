@@ -136,6 +136,9 @@ struct OneShotHTTPClientTests {
         let ipv6 = try target("https://[::1]:8443")
         #expect(ipv6.host == "::1" && ipv6.port == 8443 && ipv6.hostHeader == "[::1]:8443")
         #expect(ipv6.requestTarget == "/" && ipv6.serverName == nil)
+        let international = try target("https://xn--bcher-kva.example/")
+        #expect(international.host == "xn--bcher-kva.example" && international.hostHeader == international.host)
+        #expect(international.serverName == international.host)
         #expect(try target("http://10.0.0.1/a").serverName == nil)
         #expect(throws: OneShotHTTPClient.Failure.invalidURL("ftp://example.com/")) {
             try target("ftp://example.com/")

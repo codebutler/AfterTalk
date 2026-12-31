@@ -146,7 +146,8 @@ public enum OneShotHTTPClient {
         init(_ url: URL) throws(Failure) {
             guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
                   let scheme = parts.scheme?.lowercased(), scheme == "https" || scheme == "http",
-                  let urlHost = parts.host, !urlHost.isEmpty else {
+                  // `host` would decode an internationalized name, which DNS and TLS need in ASCII (RFC 5890).
+                  let urlHost = parts.encodedHost, !urlHost.isEmpty else {
                 throw .invalidURL(url.absoluteString)
             }
             usesTLS = scheme == "https"
