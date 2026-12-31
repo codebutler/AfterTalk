@@ -144,7 +144,7 @@ public actor TunneledAFPTransport: AFPTransport {
                     guard let self else { break }
                     await self.handleIncoming(raw)
                 }
-                await self?.failAllPending("AFP tunnel closed.")
+                await self?.channelEnded(ch)
             }
         }
         _ = try await call { .connect(reqID: $0) }
@@ -229,6 +229,15 @@ public actor TunneledAFPTransport: AFPTransport {
 
     private func failOne(_ id: UInt64, error: any Error) {
         pending.removeValue(forKey: id)?.resume(throwing: error)
+    }
+
+    /// Fails what still waits for a reply when its channel ends.
+    ///
+    /// ``AFPClient`` disconnects and connects again to log in. The first channel's reader can end
+    /// after that, and must leave the requests of the new channel alone.
+    private func channelEnded(_ ended: BinaryTunnelChannel) {
+        guard channel === ended else { return }
+        failAllPending("AFP tunnel closed.")
     }
 
     private func failAllPending(_ message: String) {
