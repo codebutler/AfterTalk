@@ -1051,6 +1051,9 @@ export class BrowserP2PBridge {
       const existing = this._webrtcSessions.get(key);
       if (existing) {
         if (existing.sessionNonce === signal.sessionNonce && existing.answered) return;
+        // The peer gave this offer up when it answered ours; relays do not keep the order (NIP-01).
+        // Both times are from the peer's clock.
+        if (signal.timestamp <= existing.answerTimestamp) return;
         if (existing.isOfferer && !existing.answered) {
           const iAmInitiator = isInitiator(this.identity.peerID, key);
           if (iAmInitiator && Date.now() - existing.createdAtMs > OFFER_LIFETIME_MS) {
@@ -1146,6 +1149,7 @@ export class BrowserP2PBridge {
         return;
       }
       existing.answered = true;
+      existing.answerTimestamp = signal.timestamp;
       try {
         await existing.pc.setRemoteDescription({ type: 'answer', sdp: signal.sdp });
       } catch {}

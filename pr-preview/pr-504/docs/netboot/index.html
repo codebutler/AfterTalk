@@ -75,16 +75,24 @@
 <div class="sl-heading-wrapper level-h2"><h2 id="apple-iigs--apple-iie-a2boot--prodos--gsos">Apple IIgs &#x26; Apple IIe (<code dir="auto">a2boot</code> / ProDOS &#x26; GS/OS)</h2><a class="sl-anchor-link" href="#apple-iigs--apple-iie-a2boot--prodos--gsos"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Apple IIgs &#x26; Apple IIe (a2boot / ProDOS &#x26; GS/OS)”</span></a></div>
 <p>AfterTalk implements the Apple II Workstation Card and Apple IIgs ROM 01/03 diskless boot protocol (<code dir="auto">a2boot</code>) over AppleTalk NBP and ATP (default DDP socket <code dir="auto">3</code>), paired with AfterTalk’s built-in AppleTalk AFP 1.1/2.0 server (<code dir="auto">ProDOS Info</code> + <code dir="auto">HasConfigInfo</code>). It works over <strong>TashTalk</strong> USB LocalTalk, zero-privilege <strong>LToUDP</strong> (e.g., GSport / KEGS), or <strong>EtherTalk</strong> — with no Linux kernel <code dir="auto">atalkd</code> required.</p>
 <ol>
-<li>Place your AppleShare Stage 0–2 boot block files in a boot folder (for example <code dir="auto">~/NetBoot/a2boot</code>):
+<li>
+<p>Place your AppleShare Stage 0–2 boot block files in a boot folder (for example <code dir="auto">~/NetBoot/a2boot</code>):</p>
 <ul>
 <li><code dir="auto">ProDOS16 Boot Blocks</code> — advertised as NBP <code dir="auto">Apple //gs</code> (Apple IIgs Stage 0/1)</li>
 <li><code dir="auto">Apple //e Boot Blocks</code> (or Netatalk’s <code dir="auto">Apple :2f:2fe Boot Blocks</code>) — advertised as NBP <code dir="auto">Apple //e Boot</code> (Apple IIe Workstation Card / Mac LC //e Card)</li>
 <li><code dir="auto">ProDOS16 Image</code> — advertised as NBP <code dir="auto">ProDOS16 Image</code> (Apple IIgs Stage 2 “Fizzy”)</li>
 </ul>
 </li>
-<li>Place your ProDOS 8 or GS/OS startup files in an <code dir="auto">A2FILES</code> subfolder (or choose a custom <strong>Volume Folder</strong>). Without either, the boot folder itself is shared read-only.</li>
-<li>Open <strong>Settings → NetBoot → Apple IIgs / IIe</strong>, select <strong>Enable Apple IIgs / Apple IIe NetBoot (a2boot over AppleTalk ATP)</strong>, pick your <strong>Boot Folder</strong> and AppleTalk <strong>Interface</strong>, and click <strong>Rescan</strong> to verify the Stage 0–2 boot files.</li>
-<li>Keep <strong>Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)</strong> checked, click <strong>Start</strong>, and in the Apple IIgs Control Panel → <strong>Slots</strong> set <strong>Slot 1</strong> (or <strong>Slot 2</strong>) to <strong>AppleTalk</strong>, <strong>Slot 7</strong> to <strong>AppleTalk</strong>, and <strong>StartUp</strong> to <strong>AppleTalk</strong>.</li>
+<li>
+<p>Place your ProDOS 8 or GS/OS startup files in an <code dir="auto">A2FILES</code> subfolder (or choose a custom <strong>Volume Folder</strong>). Without either, the boot folder itself is shared read-only. The volume is named <code dir="auto">A2BOOT</code>; if you change that, ProDOS 8 needs a letter followed by up to 14 letters, digits or periods.</p>
+<p>To start ProDOS 8, each user needs a startup settings file at <code dir="auto">USERS/&#x3C;name>/SETUP/ATINIT</code>, where the folder for guests is literally named <code dir="auto">&#x3C;ANY USER></code>. The file names the program to start, such as <code dir="auto">/A2BOOT/BASIC.SYSTEM</code>.</p>
+</li>
+<li>
+<p>Open <strong>Settings → NetBoot → Apple IIgs / IIe</strong>, select <strong>Enable Apple IIgs / Apple IIe NetBoot (a2boot over AppleTalk ATP)</strong>, pick your <strong>Boot Folder</strong> and AppleTalk <strong>Interface</strong>, and click <strong>Rescan</strong> to verify the Stage 0–2 boot files.</p>
+</li>
+<li>
+<p>Keep <strong>Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)</strong> checked, click <strong>Start</strong>, and in the Apple IIgs Control Panel → <strong>Slots</strong> set <strong>Slot 1</strong> (or <strong>Slot 2</strong>) to <strong>AppleTalk</strong>, <strong>Slot 7</strong> to <strong>AppleTalk</strong>, and <strong>StartUp</strong> to <strong>AppleTalk</strong>.</p>
+</li>
 </ol>
 <blockquote>
 <p><strong>Live-verified on Apple IIgs ROM 03:</strong> Diskless <code dir="auto">a2boot</code> Stage 0–2 (<code dir="auto">ProDOS16 Boot Blocks</code> + <code dir="auto">ProDOS16 Image</code>) through <em>File Server Log On V1.5</em>, AFP 2.0 Guest login, <code dir="auto">ATINIT</code> startup, <code dir="auto">BASIC.SYSTEM</code> boot, <code dir="auto">CAT</code> listing, and bidirectional ProDOS file reads/writes have been verified live end-to-end in headless GSport over LToUDP (<code dir="auto">239.192.76.84:1954</code>).</p>
