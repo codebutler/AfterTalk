@@ -211,31 +211,75 @@ struct MonospaceScope: Screen {
     }
 }
 
-/// Right-aligned Geneva label + left-aligned value row (AppleShare IP Server Info style).
-/// Uses consistent window-local coordinates so nesting inside `PlatinumTabView` / `Group`
-/// never introduces extra offset drift.
+/// The label of a form field or a value: Charcoal, right-aligned so that the labels above and below line up.
 @MainActor
-struct PlatinumKeyValueRow: Screen {
+struct FieldLabel: Screen {
+    let text: String
+    let rightX: Float
+    let alignsToFrame: Bool
+
+    /// - Parameters:
+    ///   - rightX: where the label ends, in the window's coordinates (`UI.cursorPos`).
+    ///   - alignsToFrame: lines the text up with a field or pop-up menu beside it.
+    init(_ text: String, rightX: Float, alignsToFrame: Bool = true) {
+        self.text = text
+        self.rightX = rightX
+        self.alignsToFrame = alignsToFrame
+    }
+
+    /// Labels to measure for `rightX` use this font.
+    static var font: UnsafeMutablePointer<ImFont>? { AppFonts.charcoalSmall ?? AppFonts.charcoal }
+
+    @UIBuilder var body: Void {
+        SetCursorPosX(max(UI.cursorPos.x, rightX - UI.calcTextSize(text, font: Self.font).x))
+        WithFont(Self.font) {
+            if alignsToFrame {
+                Text(text).alignTextToFramePadding()
+            } else {
+                Text(text)
+            }
+        }
+    }
+}
+
+/// A label with a value the reader can't change, as in the Finder's Get Info window.
+@MainActor
+struct LabelValueRow: Screen {
+    /// Space between the label and the value.
+    static let gap: Float = 8
+
     let label: String
     let value: String
     let labelRightX: Float
-    let gap: Float
+    let isMonospaced: Bool
+    let alignsToFrame: Bool
 
-    init(label: String, value: String, labelRightX: Float, gap: Float = 8) {
+    /// - Parameter labelRightX: where the label ends, in the window's coordinates (`UI.cursorPos`).
+    init(
+        _ label: String,
+        _ value: String,
+        labelRightX: Float,
+        isMonospaced: Bool = false,
+        alignsToFrame: Bool = false
+    ) {
         self.label = label
         self.value = value
         self.labelRightX = labelRightX
-        self.gap = gap
+        self.isMonospaced = isMonospaced
+        self.alignsToFrame = alignsToFrame
     }
 
     @UIBuilder var body: Void {
-        let originX = UI.cursorPos.x
-        let labelW = UI.calcTextSize(label).x
-        SetCursorPosX(originX + max(0, labelRightX - labelW))
-        Text(label)
+        FieldLabel(label, rightX: labelRightX, alignsToFrame: alignsToFrame)
         SameLine(spacing: 0)
-        SetCursorPosX(originX + labelRightX + gap)
-        Text(value)
+        SetCursorPosX(labelRightX + Self.gap)
+        WithFont(isMonospaced ? AppFonts.monospace ?? AppFonts.geneva : AppFonts.genevaList ?? AppFonts.geneva) {
+            if alignsToFrame {
+                Text(value).alignTextToFramePadding()
+            } else {
+                TextWrapped(value)
+            }
+        }
     }
 }
 
@@ -321,7 +365,8 @@ struct ServiceHeaderBar: Screen {
         Text(title)
 
         SetCursorPos(ImVec2(textX, startLocal.y + 20))
-        let (fittedSubtitle, wasTruncated) = Self.ellipsizeGeneva(subtitle, maxWidth: textMaxW)
+        let fittedSubtitle = TextFit.line(subtitle, font: AppFonts.geneva, maxWidth: textMaxW)
+        let wasTruncated = fittedSubtitle != subtitle
         if wasTruncated {
             GenevaScope {
                 Text(fittedSubtitle).tooltip(subtitle)
@@ -383,37 +428,6 @@ struct ServiceHeaderBar: Screen {
         }
 
         SetCursorPos(ImVec2(startLocal.x, startLocal.y + Self.height))
-    }
-
-    private static func ellipsizeGeneva(_ text: String, maxWidth: Float) -> (String, Bool) {
-        if let geneva = AppFonts.geneva {
-            ImGui.PushFont(geneva)
-        }
-        defer {
-            if AppFonts.geneva != nil {
-                ImGui.PopFont()
-            }
-        }
-        if UI.calcTextSize(text).x <= maxWidth {
-            return (text, false)
-        }
-        let ellipsis = "…"
-        let ellipsisW = UI.calcTextSize(ellipsis).x
-        let targetW = max(24, maxWidth - ellipsisW)
-        let chars = Array(text)
-        var lo = 0
-        var hi = chars.count
-        while lo < hi {
-            let mid = (lo + hi + 1) / 2
-            let candidate = String(chars[0..<mid])
-            if UI.calcTextSize(candidate).x <= targetW {
-                lo = mid
-            } else {
-                hi = mid - 1
-            }
-        }
-        let prefix = String(chars[0..<lo]).trimmingCharacters(in: .whitespaces)
-        return ("\(prefix)\(ellipsis)", true)
     }
 }
 

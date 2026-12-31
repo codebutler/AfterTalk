@@ -175,11 +175,10 @@ struct LaserWriterUtilityScreen: Screen {
 
                 // Row 1: Product | Memory (VM)
                 let row1Y = UI.cursorPos.y
-                renderDiagnosticField(
-                    label: "Product:",
-                    value: diag?.product ?? (selected != nil ? "—" : "No printer selected"),
-                    originX: originX,
-                    labelWidth: labelColW
+                LabelValueRow(
+                    "Product:",
+                    diag?.product ?? (selected != nil ? "—" : "No printer selected"),
+                    labelRightX: originX + labelColW - 8, alignsToFrame: true
                 )
                 SameLine(spacing: 0)
                 SetCursorPos(ImVec2(originX + col2X, row1Y))
@@ -192,20 +191,14 @@ struct LaserWriterUtilityScreen: Screen {
                     }
                     return "—"
                 }()
-                renderDiagnosticField(
-                    label: "Memory (VM):",
-                    value: vmText,
-                    originX: originX + col2X,
-                    labelWidth: labelColW
-                )
+                LabelValueRow("Memory (VM):", vmText, labelRightX: originX + col2X + labelColW - 8, alignsToFrame: true)
 
                 // Row 2: PostScript | PAP Status
                 let row2Y = UI.cursorPos.y
-                renderDiagnosticField(
-                    label: "PostScript:",
-                    value: diag?.formattedPostScriptVersion ?? "—",
-                    originX: originX,
-                    labelWidth: labelColW
+                LabelValueRow(
+                    "PostScript:",
+                    diag?.formattedPostScriptVersion ?? "—",
+                    labelRightX: originX + labelColW - 8, alignsToFrame: true
                 )
                 SameLine(spacing: 0)
                 SetCursorPos(ImVec2(originX + col2X, row2Y))
@@ -215,11 +208,10 @@ struct LaserWriterUtilityScreen: Screen {
                     }
                     return "—"
                 }()
-                renderDiagnosticField(
-                    label: "PAP Status:",
-                    value: statusStr,
-                    originX: originX + col2X,
-                    labelWidth: labelColW
+                LabelValueRow(
+                    "PAP Status:",
+                    statusStr,
+                    labelRightX: originX + col2X + labelColW - 8, alignsToFrame: true
                 )
 
                 // Row 3: Engine Pages | Startup Page toggle
@@ -230,15 +222,10 @@ struct LaserWriterUtilityScreen: Screen {
                     }
                     return "—"
                 }()
-                renderDiagnosticField(
-                    label: "Engine Pages:",
-                    value: pagesText,
-                    originX: originX,
-                    labelWidth: labelColW
-                )
+                LabelValueRow("Engine Pages:", pagesText, labelRightX: originX + labelColW - 8, alignsToFrame: true)
                 SameLine(spacing: 0)
                 SetCursorPos(ImVec2(originX + col2X, row3Y))
-                Text("Startup Page:").alignTextToFramePadding()
+                FieldLabel("Startup Page:", rightX: originX + col2X + labelColW - 8)
                 SameLine(spacing: 0)
                 SetCursorPosX(originX + col2X + labelColW)
 
@@ -256,20 +243,6 @@ struct LaserWriterUtilityScreen: Screen {
                     }
                 }
             }
-        }
-    }
-
-    @UIBuilder private func renderDiagnosticField(
-        label: String,
-        value: String,
-        originX: Float,
-        labelWidth: Float
-    ) -> Void {
-        Text(label).alignTextToFramePadding()
-        SameLine(spacing: 0)
-        SetCursorPosX(originX + labelWidth)
-        GenevaScope {
-            Text(value).alignTextToFramePadding()
         }
     }
 

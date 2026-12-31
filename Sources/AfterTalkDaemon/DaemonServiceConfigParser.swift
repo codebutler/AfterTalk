@@ -79,7 +79,7 @@ public enum DaemonServiceConfigParser {
     }
 
     /// The value of a field that has two names. JSON `null` counts as absent, so the other name is used.
-    private static func firstSet(_ preferred: DaemonValue?, _ other: DaemonValue?) -> DaemonValue? {
+    static func firstSet(_ preferred: DaemonValue?, _ other: DaemonValue?) -> DaemonValue? {
         if let preferred, !preferred.isNull { return preferred }
         return other
     }
@@ -762,29 +762,6 @@ public enum DaemonServiceConfigParser {
             serviceTCPPorts: serviceHostPorts
         )
         return ParsedMacIPConfig(config: config, transportSpec: try DaemonTransportSpec.decodeChecked(from: cfg["transport"]))
-    }
-
-    /// TCP ports that a service with this configuration listens on for classic Macs: AFP, LPR,
-    /// Retro Proxy and TLS bridge. Empty for other kinds, for port 0 (chosen at start) and for a
-    /// configuration that is not valid.
-    static func macServicePorts(kind: DaemonServiceKind, _ cfg: [String: DaemonValue]) -> [UInt16] {
-        let ports: [UInt16?]
-        switch kind {
-        case .afpServer:
-            guard cfg["enable_tcp"]?.boolValue != false else { return [] }
-            ports = [try? optionalInteger(cfg["tcp_port"], "tcp_port")]
-        case .printServer:
-            let lpr = cfg["lpr"]?.objectValue
-            guard lpr?["enabled"]?.boolValue ?? cfg["enable_lpr"]?.boolValue ?? false else { return [] }
-            ports = [try? optionalInteger(firstSet(lpr?["port"], cfg["lpr_port"]), "lpr_port")]
-        case .retroProxy:
-            guard let proxy = try? parseRetroProxy(cfg) else { return [] }
-            ports = (proxy.enableHTTP ? [proxy.httpConfig.port] : [])
-                + (proxy.enableTLS ? proxy.tlsRules.map(\.localPort) : [])
-        default:
-            return []
-        }
-        return ports.compactMap { $0 }.filter { $0 != 0 }
     }
 
     // MARK: 6. ARAP Dial-In Server
