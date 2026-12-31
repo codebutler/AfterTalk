@@ -100,82 +100,24 @@ struct ANACommand: AsyncParsableCommand {
         var timeout: Double = 3.0
 
         func makeDatagramIO(globalOptions: GlobalOptions, localSocket: UInt8) throws -> (io: any AppleTalkDatagramIO, spec: String, displayInterface: String) {
-            if let serial = serialDevice?.trimmingCharacters(in: .whitespacesAndNewlines), !serial.isEmpty {
-                let spec = TashTalkConstants.interfaceString(device: serial)
-                return (TashTalkService(devicePath: serial), spec, spec)
-            }
-            if ltoudp {
-                let spec = LToUDPConstants.interfaceString()
-                return (LToUDPService(), spec, spec)
-            }
-            if let peer = aurp?.trimmingCharacters(in: .whitespacesAndNewlines), !peer.isEmpty {
-                let raw = peer.lowercased().hasPrefix(AURPConstants.interfacePrefix) ? peer : "aurp://\(peer)"
-                guard let parsed = AURPConstants.parseSpec(raw) else {
-                    throw ValidationError("Invalid --aurp peer '\(peer)'. Expected host or host:port.")
-                }
-                let spec = AURPConstants.interfaceString(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
+            let network: NetworkTransport
+            do {
+                network = try AppleTalkDatagramOpener.resolveTransport(
+                    interface: interface,
+                    ltoudp: ltoudp,
+                    aurp: aurp,
+                    serialDevice: serialDevice
                 )
-                return (
-                    AURPTunnelService(
-                        peerHost: parsed.peerHost,
-                        peerPort: parsed.peerPort,
-                        localPort: parsed.localPort
-                    ),
-                    spec,
-                    spec
-                )
+            } catch {
+                throw ValidationError(error.localizedDescription)
             }
-
-            let rawIface = interface?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let lowerIface = rawIface.lowercased()
-            if TashTalkConstants.isTashTalkInterface(rawIface),
-               let devPath = TashTalkConstants.parseSpec(rawIface) {
-                let spec = TashTalkConstants.interfaceString(device: devPath)
-                return (TashTalkService(devicePath: devPath), spec, spec)
-            }
-            if lowerIface == "ltoudp" || lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
-                let parsed = lowerIface == "ltoudp" ? nil : LToUDPConstants.parseSpec(rawIface)
-                let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
-                let port = parsed?.port ?? LToUDPConstants.defaultPort
-                let spec = LToUDPConstants.interfaceString(group: group, port: port)
-                return (LToUDPService(group: group, port: port), spec, spec)
-            }
-            if lowerIface.hasPrefix(AURPConstants.interfacePrefix) {
-                guard let parsed = AURPConstants.parseSpec(rawIface) else {
-                    throw ValidationError("Invalid AURP interface '\(rawIface)'.")
-                }
-                let spec = AURPConstants.interfaceString(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
-                )
-                return (
-                    AURPTunnelService(
-                        peerHost: parsed.peerHost,
-                        peerPort: parsed.peerPort,
-                        localPort: parsed.localPort
-                    ),
-                    spec,
-                    spec
-                )
-            }
-
-            let effectiveInterface = rawIface.isEmpty ? NetworkInterfaces.defaultEthernetInterface() : rawIface
-            let io: any AppleTalkDatagramIO
-            #if os(macOS)
-            if globalOptions.mode == .xpc {
-                io = XPCDDPDatagramIO(socket: localSocket)
-            } else {
-                io = LocalAppleTalkService()
-            }
-            #else
-            io = LocalAppleTalkService()
-            #endif
-            let openSpec = globalOptions.receiveInterface.map { "\(effectiveInterface),\($0)" } ?? effectiveInterface
-            return (io, openSpec, effectiveInterface)
+            let built = try AppleTalkDatagramOpener.make(
+                transport: network,
+                mode: globalOptions.mode,
+                replySocket: localSocket,
+                receiveInterface: globalOptions.receiveInterface
+            )
+            return (built.io, built.openSpec, built.interface)
         }
     }
 

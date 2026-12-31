@@ -21,6 +21,7 @@ public import Foundation
 import Logging
 #if !os(WASI)
 import AFPServer
+import AFPSession
 public import AppleTalkCore
 public import Utilities
 #endif
@@ -1090,6 +1091,12 @@ public struct NetBootServerSnapshot: Sendable, Equatable {
 /// ``BSDPServer``, AFP-over-TCP) and Apple IIgs / Apple IIe ``A2BootServer`` + paired AppleTalk
 /// AFP 1.1/2.0 server with ProDOS metadata & `HasConfigInfo`.
 public actor NetBootServerCoordinator {
+    /// Creates the connection to the AppleTalk network that an interface setting names, such as `"en0"`
+    /// or `"ltoudp"`. It returns the connection, not open yet, and the name to open it with.
+    public typealias AppleTalkIOFactory = @Sendable (_ interface: String) throws -> (
+        io: any AppleTalkDatagramIO, interfaceSpec: String
+    )
+
     public let configuration: NetBootServerConfiguration
     public let imageManager: NetBootImageManager
 
@@ -1105,14 +1112,14 @@ public actor NetBootServerCoordinator {
     private var isRunning = false
     private var boundAFPPort: UInt16?
 
-    private let appleTalkIOFactory: (@Sendable (String) throws -> (io: any AppleTalkDatagramIO, interfaceSpec: String))?
+    private let appleTalkIOFactory: AppleTalkIOFactory
     private let onTFTPEvent: (@Sendable (TFTPServerEvent) async -> Void)?
     private let onBSDPEvent: (@Sendable (BSDPServerEvent) async -> Void)?
     private let onA2BootEvent: (@Sendable (A2BootServerEvent) async -> Void)?
 
     public init(
         configuration: NetBootServerConfiguration,
-        appleTalkIOFactory: (@Sendable (String) throws -> (io: any AppleTalkDatagramIO, interfaceSpec: String))? = nil,
+        appleTalkIOFactory: AppleTalkIOFactory? = nil,
         onTFTPEvent: (@Sendable (TFTPServerEvent) async -> Void)? = nil,
         onBSDPEvent: (@Sendable (BSDPServerEvent) async -> Void)? = nil,
         onA2BootEvent: (@Sendable (A2BootServerEvent) async -> Void)? = nil
@@ -1123,7 +1130,12 @@ public actor NetBootServerCoordinator {
             clientsDirectory: configuration.clientsDirectory,
             defaultShadowSizeBytes: configuration.defaultShadowSizeBytes
         )
-        self.appleTalkIOFactory = appleTalkIOFactory
+        self.appleTalkIOFactory = appleTalkIOFactory ?? { interface in
+            let built = try AppleTalkDatagramOpener.make(
+                transport: AppleTalkDatagramOpener.resolveTransport(interface: interface)
+            )
+            return (built.io, built.openSpec)
+        }
         self.onTFTPEvent = onTFTPEvent
         self.onBSDPEvent = onBSDPEvent
         self.onA2BootEvent = onA2BootEvent
@@ -1306,8 +1318,7 @@ public actor NetBootServerCoordinator {
                 if a2Cfg.bootDirectory == nil {
                     a2Cfg.bootDirectory = configuration.imagesDirectory
                 }
-                let (rawIO, ifaceSpec) = try (appleTalkIOFactory?(a2Cfg.appleTalkInterface)
-                    ?? A2BootTransportFactory.makeDatagramIO(for: a2Cfg.appleTalkInterface))
+                let (rawIO, ifaceSpec) = try appleTalkIOFactory(a2Cfg.appleTalkInterface)
 
                 let mux = AppleTalkDatagramMultiplexer(io: rawIO, interface: ifaceSpec, ownsIO: true)
                 _ = try await mux.start()

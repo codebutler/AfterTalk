@@ -600,52 +600,12 @@ final class FSKitMountService {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let transport: any AFPTransport
-                let hostLabel: String
-                switch selection.transport {
-                case .tcp(let host, let port):
-                    transport = DSITransport(host: host, port: port)
-                    hostLabel = port == 548 ? host : "\(host):\(port)"
-                case .etherTalk(let interface, let address):
-                    transport = AppleTalkTransport(
-                        interface: interface,
-                        serverSLS: address,
-                        localNode: 1,
-                        ioFactory: { @Sendable () in LocalAppleTalkService() }
-                    )
-                    hostLabel = "\(address.network).\(address.node).\(address.socket)"
-                case .ltoUDP(let group, let port, let address):
-                    transport = AppleTalkTransport(
-                        interface: LToUDPConstants.interfaceString(group: group, port: port),
-                        serverSLS: address,
-                        localNode: 1,
-                        ioFactory: { @Sendable () in LToUDPService(group: group, port: port) }
-                    )
-                    hostLabel = "\(address.network).\(address.node).\(address.socket)"
-                case .aurp(let peerHost, let peerPort, let localPort, let address):
-                    transport = AppleTalkTransport(
-                        interface: AURPConstants.interfaceString(
-                            peerHost: peerHost,
-                            peerPort: peerPort,
-                            localPort: localPort
-                        ),
-                        serverSLS: address,
-                        localNode: 1,
-                        ioFactory: { @Sendable () in
-                            AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-                        }
-                    )
-                    hostLabel = "\(address.network).\(address.node).\(address.socket)"
-                case .tashTalk(let device, let address):
-                    transport = AppleTalkTransport(
-                        interface: TashTalkConstants.interfaceString(device: device),
-                        serverSLS: address,
-                        localNode: 1,
-                        ioFactory: { @Sendable () in
-                            TashTalkService(devicePath: device)
-                        }
-                    )
-                    hostLabel = "\(address.network).\(address.node).\(address.socket)"
+                let transport = try PlatformBridge.makeAFPTransport(for: selection, localNode: 1, useXPC: false)
+                let hostLabel = switch selection.transport {
+                case .tcp(let host, let port): port == 548 ? host : "\(host):\(port)"
+                case .etherTalk(_, let address), .ltoUDP(_, _, let address), .tashTalk(_, let address),
+                     .aurp(_, _, _, let address):
+                    "\(address.network).\(address.node).\(address.socket)"
                 }
 
                 let client = AFPClient(transport: transport)

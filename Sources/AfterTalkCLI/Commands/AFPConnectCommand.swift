@@ -47,44 +47,8 @@ struct AFPCommand: AsyncParsableCommand {
         )
         var host: String
 
-        @Option(name: .shortAndLong, help: "Port number (default: 548)")
-        var port: UInt16 = 548
-
-        @Option(name: .long, help: "Transport: tcp, ethertalk, ltoudp, tashtalk, or aurp (auto-detected from host format)")
-        var transport: String?
-
-        @Flag(name: .long, help: "Shortcut for --transport ltoudp (LocalTalk over UDP 239.192.76.84:1954)")
-        var ltoudp: Bool = false
-
-        @Option(name: .long, help: "LToUDP multicast group (default: 239.192.76.84)")
-        var ltoudpGroup: String = LToUDPConstants.defaultMulticastGroup
-
-        @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
-        var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
-
-        @Option(name: .long, help: "TashTalk USB serial device path or 'auto' for v2 Self-ID discovery (implies --transport tashtalk)")
-        var serialDevice: String?
-
-        @Option(name: .long, help: "AURP tunnel peer host[:port] (implies --transport aurp, default port 387)")
-        var aurp: String?
-
-        @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
-        var aurpLocalPort: UInt16 = AURPConstants.defaultPort
-
-        @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
-        var interface: String?
-
-        @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/ltoudp (default: auto)")
-        var localNode: UInt8?
-
-        @Option(name: .shortAndLong, help: "Username for authentication")
-        var user: String?
-
-        @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD)")
-        var passwordStdin: Bool = false
-
-        @Flag(name: .shortAndLong, help: "Connect as guest")
-        var guest: Bool = false
+        @OptionGroup var connection: AFPConnectionOptions
+        @OptionGroup var login: AFPLoginOptions
 
         @Option(name: .long, help: "Explicit UAM to use (guest, cleartext, randnum, 2way, dhcast128, dhx2). An unencrypted password is sent only with --uam cleartext")
         var uam: String?
@@ -102,121 +66,19 @@ struct AFPCommand: AsyncParsableCommand {
         var readOnly: Bool = false
 
         func validate() throws {
-            if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "ltoudp" && t != "tashtalk" && t != "aurp" {
-                throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', 'ltoudp', 'tashtalk', or 'aurp'.")
-            }
-            if transport?.lowercased() == "ethertalk" && interface == nil {
-                throw ValidationError("--interface is required when using --transport ethertalk.")
-            }
-            if transport?.lowercased() == "aurp" && aurp == nil {
-                throw ValidationError("--aurp <peer-host[:387]> is required when using --transport aurp.")
-            }
-            if let rawUAM = uam {
-                guard let parsedUAM = Self.parseLoginMethod(rawUAM) else {
-                    throw ValidationError(
-                        "Invalid --uam '\(rawUAM)'. Use 'guest', 'cleartext', 'randnum', '2way', 'dhcast128', or 'dhx2'."
-                    )
-                }
-                if parsedUAM != .guest && user == nil {
-                    throw ValidationError("--user is required when specifying --uam '\(rawUAM)'.")
-                }
-            }
-        }
-
-        static func parseLoginMethod(_ raw: String) -> AFPLoginMethod? {
-            let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            switch normalized {
-            case "guest", "no user authent", "nouserauthent":
-                return .guest
-            case "cleartext", "cleartxt", "cleartxt passwrd", "cleartext password":
-                return .cleartext
-            case "randnum", "randnum exchange":
-                return .randnum
-            case "2way", "2-way", "twoway", "2-way randnum", "2-way randnum exchange":
-                return .twoWayRandnum
-            case "dhcast128", "dhx":
-                return .dhcast128
-            case "dhx2":
-                return .dhx2
-            default:
-                return nil
-            }
+            try AFPLoginMethod.validate(uam: uam, user: login.user)
         }
 
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            let transportMode: String
-            if aurp != nil {
-                transportMode = "aurp"
-            } else if serialDevice != nil || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
-                transportMode = "tashtalk"
-            } else if ltoudp {
-                transportMode = "ltoudp"
-            } else if transport == nil && (interface.map { UDPEthernetSpec.isUDPEthernetInterface($0) } ?? false) {
-                transportMode = "ethertalk"
-            } else {
-                transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
-            }
-
-            let factory = try parent.root.globalOptions.makeServiceFactory()
-
-            // Build NetworkTransport based on mode
-            let networkTransport: NetworkTransport
-            let serverAddress: AppleTalkAddress?
-            let node: UInt8?
-
-            switch transportMode {
-            case "ethertalk":
-                let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
-                let address = try AddressParser.parseAddress(host)
-                networkTransport = .etherTalk(interface: interfaceName)
-                serverAddress = address
-                node = localNode ?? 1
-
-            case "ltoudp":
-                let address = try AddressParser.parseAddress(host)
-                networkTransport = .ltoUDP(group: ltoudpGroup, port: ltoudpPort)
-                serverAddress = address
-                node = localNode
-
-            case "tashtalk":
-                let rawDev = serialDevice ?? interface ?? TashTalkConstants.autoDeviceToken
-                let trimmed = rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
-                let devPath = TashTalkConstants.isAutoSpec(trimmed)
-                    ? TashTalkConstants.autoDeviceToken
-                    : (TashTalkConstants.parseSpec(trimmed) ?? trimmed)
-                let address = try AddressParser.parseAddress(host)
-                networkTransport = .tashTalk(device: devPath)
-                serverAddress = address
-                node = localNode
-
-            case "aurp":
-                guard let aurpSpec = aurp, let parsed = AURPConstants.parseSpec(aurpSpec) else {
-                    throw ValidationError("Invalid --aurp peer specification.")
-                }
-                let address = try AddressParser.parseAddress(host)
-                networkTransport = .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: aurpLocalPort)
-                serverAddress = address
-                node = localNode ?? 1
-
-            default:  // tcp
-                networkTransport = .tcp(host: host, port: port)
-                serverAddress = nil
-                node = nil
-            }
-
-            // Create transport via ServiceFactory (unified path for all transports)
-            let afpTransport = factory.createTransport(
-                transport: networkTransport,
-                serverAddress: serverAddress,
-                localNode: node
-            )
+            let (network, afpTransport) = try connection.makeTransport(host: host, options: parent.root.globalOptions)
+            let isTCP = if case .tcp = network { true } else { false }
             let state = CLIState(transport: afpTransport, readOnly: readOnly)
             let nonInteractive = command != nil || listVolumes
 
             // Connect
-            if !nonInteractive { print("Connecting to \(host):\(port)...") }
+            if !nonInteractive { print("Connecting to \(host)\(isTCP ? ":\(connection.port)" : "")...") }
             try await state.connect()
             let connectedServerName = await state.serverName
             if !nonInteractive {
@@ -238,33 +100,17 @@ struct AFPCommand: AsyncParsableCommand {
             // The session is open from here: a failure before the volume is
             // open closes it with the server (CloseSess) before the error.
             do {
-                let explicitMethod = uam.flatMap(Self.parseLoginMethod)
+                let explicitMethod = uam.flatMap(AFPLoginMethod.init(name:))
 
                 // Authenticate
-                if guest || explicitMethod == .guest {
+                if login.guest || explicitMethod == .guest {
                     if !nonInteractive { print("Logging in as guest...") }
                     try await state.loginGuest()
-                } else if let username = user {
-                    let password: String
-                    if passwordStdin {
-                        guard let stdinPass = await TerminalHelpers.readPasswordFromStdinAsync() else {
-                            await state.disconnect()
-                            serverEventTask.cancel()
-                            throw ValidationError("Failed to read password from stdin")
-                        }
-                        password = stdinPass
-                    } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
-                        password = envPass
-                    } else {
-                        // Prompt for password
-                        print("Password: ", terminator: "")
-                        fflush(nil)
-                        guard let prompted = await TerminalHelpers.readPasswordAsync() else {
-                            await state.disconnect()
-                            serverEventTask.cancel()
-                            return
-                        }
-                        password = prompted
+                } else if let username = login.user {
+                    guard let password = try await login.password() else {
+                        await state.disconnect()
+                        serverEventTask.cancel()
+                        return
                     }
                     if let method = explicitMethod {
                         if !nonInteractive { print("Logging in as \(username.sanitizedForDisplay()) (\(method.uamName))...") }
@@ -491,35 +337,7 @@ struct AFPCommand: AsyncParsableCommand {
         )
         var host: String
 
-        @Option(name: .shortAndLong, help: "Port number (default: 548)")
-        var port: UInt16 = 548
-
-        @Option(name: .long, help: "Transport: tcp, ethertalk, ltoudp, tashtalk, or aurp (auto-detected from host format)")
-        var transport: String?
-
-        @Flag(name: .long, help: "Shortcut for --transport ltoudp (LocalTalk over UDP 239.192.76.84:1954)")
-        var ltoudp: Bool = false
-
-        @Option(name: .long, help: "LToUDP multicast group (default: 239.192.76.84)")
-        var ltoudpGroup: String = LToUDPConstants.defaultMulticastGroup
-
-        @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
-        var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
-
-        @Option(name: .long, help: "TashTalk USB serial device path (implies --transport tashtalk)")
-        var serialDevice: String?
-
-        @Option(name: .long, help: "AURP tunnel peer host[:port] (implies --transport aurp, default port 387)")
-        var aurp: String?
-
-        @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
-        var aurpLocalPort: UInt16 = AURPConstants.defaultPort
-
-        @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
-        var interface: String?
-
-        @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/ltoudp (default: auto)")
-        var localNode: UInt8?
+        @OptionGroup var connection: AFPConnectionOptions
 
         @Option(name: .shortAndLong, help: "Username whose password to change. The passwords come from AFTERTALK_PASSWORD (current) and AFTERTALK_NEW_PASSWORD, or a prompt")
         var user: String
@@ -531,15 +349,6 @@ struct AFPCommand: AsyncParsableCommand {
         var allowCleartextPassword: Bool = false
 
         func validate() throws {
-            if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "ltoudp" && t != "tashtalk" && t != "aurp" {
-                throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', 'ltoudp', 'tashtalk', or 'aurp'.")
-            }
-            if transport?.lowercased() == "ethertalk" && interface == nil {
-                throw ValidationError("--interface is required when using --transport ethertalk.")
-            }
-            if transport?.lowercased() == "aurp" && aurp == nil {
-                throw ValidationError("--aurp <peer-host[:387]> is required when using --transport aurp.")
-            }
             if user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 throw ValidationError("--user must not be empty.")
             }
@@ -577,68 +386,14 @@ struct AFPCommand: AsyncParsableCommand {
                 updatedPwd = first
             }
 
-            let transportMode: String
-            if aurp != nil {
-                transportMode = "aurp"
-            } else if serialDevice != nil || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
-                transportMode = "tashtalk"
-            } else if ltoudp {
-                transportMode = "ltoudp"
-            } else if transport == nil && (interface.map { UDPEthernetSpec.isUDPEthernetInterface($0) } ?? false) {
-                transportMode = "ethertalk"
-            } else {
-                transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
-            }
-
-            let factory = try parent.root.globalOptions.makeServiceFactory()
-            let networkTransport: NetworkTransport
-            let serverAddress: AppleTalkAddress?
-            let node: UInt8?
-
-            switch transportMode {
-            case "ethertalk":
-                let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
-                networkTransport = .etherTalk(interface: interfaceName)
-                serverAddress = try AddressParser.parseAddress(host)
-                node = localNode ?? 1
-            case "ltoudp":
-                networkTransport = .ltoUDP(group: ltoudpGroup, port: ltoudpPort)
-                serverAddress = try AddressParser.parseAddress(host)
-                node = localNode
-            case "tashtalk":
-                let rawDev = serialDevice ?? interface ?? TashTalkConstants.autoDeviceToken
-                let trimmed = rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
-                let devPath = TashTalkConstants.isAutoSpec(trimmed)
-                    ? TashTalkConstants.autoDeviceToken
-                    : (TashTalkConstants.parseSpec(trimmed) ?? trimmed)
-                networkTransport = .tashTalk(device: devPath)
-                serverAddress = try AddressParser.parseAddress(host)
-                node = localNode
-            case "aurp":
-                guard let aurpSpec = aurp, let parsed = AURPConstants.parseSpec(aurpSpec) else {
-                    throw ValidationError("Invalid --aurp peer specification.")
-                }
-                networkTransport = .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: aurpLocalPort)
-                serverAddress = try AddressParser.parseAddress(host)
-                node = localNode ?? 1
-            default:
-                networkTransport = .tcp(host: host, port: port)
-                serverAddress = nil
-                node = nil
-            }
-
-            let afpTransport = factory.createTransport(
-                transport: networkTransport,
-                serverAddress: serverAddress,
-                localNode: node
-            )
+            let (_, afpTransport) = try connection.makeTransport(host: host, options: parent.root.globalOptions)
             let client = AFPClient(transport: afpTransport)
             try await client.connect()
             do {
                 let serverDisplayName = await client.serverName
                 do {
                     let allowCleartext = allowCleartextPassword
-                        || uam.flatMap(Connect.parseLoginMethod) == .cleartext
+                        || uam.flatMap(AFPLoginMethod.init(name:)) == .cleartext
                     try await explainingCleartextRefusal(repeatWith: "--allow-cleartext-password") {
                         try await client.login(username: user, password: currentPwd, allowCleartext: allowCleartext)
                     }

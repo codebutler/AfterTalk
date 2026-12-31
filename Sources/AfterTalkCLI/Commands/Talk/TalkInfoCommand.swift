@@ -61,11 +61,7 @@ extension TalkCommand {
             let isTCP = Self.shouldUseTCP(
                 explicitTCPFlag: tcp,
                 explicitTransport: parent.transport,
-                hasAppleTalkTransportOption: parent.interface != nil
-                    || parent.ltoudp
-                    || parent.ltoudpGroup != nil
-                    || parent.serialDevice != nil
-                    || parent.aurp != nil,
+                hasAppleTalkTransportOption: parent.link.isGiven,
                 target: target
             )
             var probeTarget: RemoteHostProbeTarget
@@ -85,26 +81,14 @@ extension TalkCommand {
                     eppcPort: 3031
                 )
             } else {
-                let tx = parent.resolveTransport()
+                let tx = try parent.resolveTransport()
                 let runtimeMode = parent.root.globalOptions.mode
-                let iface: String
-                let fabricLabel: String
-                switch tx {
-                case .etherTalk(let i):
-                    iface = i
-                    fabricLabel = "EtherTalk"
-                case .ltoUDP(let g, let p):
-                    iface = LToUDPConstants.interfaceString(group: g, port: p)
-                    fabricLabel = "LocalTalk (LToUDP)"
-                case .tashTalk(let dev):
-                    iface = TashTalkConstants.interfaceString(device: dev)
-                    fabricLabel = "LocalTalk (TashTalk)"
-                case .aurp(let host, let port, let localPort):
-                    iface = AURPConstants.interfaceString(peerHost: host, peerPort: port, localPort: localPort)
-                    fabricLabel = "Router / AURP"
-                default:
-                    iface = parent.resolveInterface()
-                    fabricLabel = "EtherTalk"
+                let iface = tx.appleTalkInterface ?? ""
+                let fabricLabel = switch tx {
+                case .tcp, .etherTalk: "EtherTalk"
+                case .ltoUDP: "LocalTalk (LToUDP)"
+                case .tashTalk: "LocalTalk (TashTalk)"
+                case .aurp: "Router / AURP"
                 }
 
                 var net: UInt16?

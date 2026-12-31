@@ -19,6 +19,17 @@ import PPCToolbox
 import TimbuktuProtocol
 import Utilities
 
+extension RuntimeMode {
+    /// The macOS helper when `useXPC` asks for it. Other systems have no helper.
+    init(useXPC: Bool) {
+        #if os(macOS)
+        self = useXPC ? .xpc : .standalone
+        #else
+        self = .standalone
+        #endif
+    }
+}
+
 // MARK: - PlatformBridge Transport Helpers (Native)
 
 extension PlatformBridge {
@@ -28,26 +39,41 @@ extension PlatformBridge {
         AFPServerProber.evaluateUAMCompatibility(supportedUAMs, transportKind: .tcp)
     }
 
+    /// Creates the connection to the AppleTalk network that `interface` names, without opening it.
+    nonisolated static func makeAppleTalkIO(
+        interface: String,
+        useXPC: Bool,
+        replySocket: UInt8,
+        isServerNode: Bool = false
+    ) throws -> ConstructedAppleTalkIO {
+        try AppleTalkDatagramOpener.make(
+            transport: AppleTalkDatagramOpener.resolveTransport(interface: interface),
+            mode: RuntimeMode(useXPC: useXPC),
+            replySocket: replySocket,
+            isServerNode: isServerNode
+        )
+    }
+
+    /// Opens the AppleTalk network that `interface` names, with an address for this computer.
+    private nonisolated static func openAppleTalkNode(
+        interface: String,
+        useXPC: Bool,
+        replySocket: UInt8
+    ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
+        let (opened, address) = try await AppleTalkDatagramOpener.openNode(
+            transport: AppleTalkDatagramOpener.resolveTransport(interface: interface),
+            mode: RuntimeMode(useXPC: useXPC),
+            replySocket: replySocket
+        )
+        return (opened.io, address)
+    }
+
     nonisolated static func makeOptionalAppleTalkDatagramIO(
         interface: String,
         replySocket: UInt8,
         useXPC: Bool
     ) -> (any AppleTalkDatagramIO)? {
-        guard let transport = try? AppleTalkDatagramOpener.resolveTransport(interface: interface) else {
-            return nil
-        }
-        let mode: RuntimeMode
-        #if os(macOS)
-        mode = useXPC ? .xpc : .standalone
-        #else
-        _ = useXPC
-        mode = .standalone
-        #endif
-        return try? AppleTalkDatagramOpener.make(
-            transport: transport,
-            mode: mode,
-            replySocket: replySocket
-        ).io
+        try? makeAppleTalkIO(interface: interface, useXPC: useXPC, replySocket: replySocket).io
     }
 
     nonisolated static func makeAppleTalkToolDatagramIO(
@@ -55,19 +81,10 @@ extension PlatformBridge {
         socket: UInt8,
         preferredNode: UInt8? = nil
     ) -> any AppleTalkDatagramIO {
-        let mode: RuntimeMode
-        if case .etherTalk(_, let useXPC) = spec, useXPC {
-            #if os(macOS)
-            mode = .xpc
-            #else
-            mode = .standalone
-            #endif
-        } else {
-            mode = .standalone
-        }
+        let useXPC = if case .etherTalk(_, true) = spec { true } else { false }
         return (try? AppleTalkDatagramOpener.make(
             transport: spec.networkTransport,
-            mode: mode,
+            mode: RuntimeMode(useXPC: useXPC),
             replySocket: socket,
             preferredNode: preferredNode
         ).io) ?? LocalAppleTalkService()
@@ -82,33 +99,7 @@ extension PlatformBridge {
         guard !trimmed.isEmpty, trimmed != "(none)" else {
             throw AppleScriptError.transportError(message: "No active AppleTalk interface is configured in Settings -> Network.")
         }
-        let transport = try AppleTalkDatagramOpener.resolveTransport(interface: trimmed)
-        let runtimeMode: RuntimeMode
-        #if os(macOS)
-        runtimeMode = useXPC ? .xpc : .standalone
-        #else
-        _ = useXPC
-        runtimeMode = .standalone
-        #endif
-        let opened = try await AppleTalkDatagramOpener.open(
-            transport: transport,
-            mode: runtimeMode,
-            replySocket: replySocket,
-            promiscuous: true
-        )
-        let io = opened.io
-        let localAddr: AppleTalkAddress
-        if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-           let acquired = await selfAddr.acquiredLocalAddress() {
-            let effectiveSocket = acquired.socket != 0 ? acquired.socket : replySocket
-            localAddr = AppleTalkAddress(network: acquired.network, node: acquired.node, socket: effectiveSocket)
-        } else {
-            let net: UInt16 = 65280
-            let node = UInt8.random(in: 1...253)
-            try await io.setLocalAddress(network: net, node: node)
-            localAddr = AppleTalkAddress(network: net, node: node, socket: replySocket)
-        }
-        return (io, localAddr)
+        return try await openAppleTalkNode(interface: trimmed, useXPC: useXPC, replySocket: replySocket)
     }
 
     nonisolated static func loadLocalANACopyItem(
@@ -170,51 +161,8 @@ extension PlatformBridge {
         useHelper: Bool,
         localSocket: UInt8
     ) throws -> (io: any AppleTalkDatagramIO, openSpec: String, displayIface: String) {
-        let lower = interface.lowercased()
-        if TashTalkConstants.isTashTalkInterface(interface),
-           let devPath = TashTalkConstants.parseSpec(interface) {
-            let spec = TashTalkConstants.interfaceString(device: devPath)
-            return (TashTalkService(devicePath: devPath), spec, spec)
-        }
-        if lower == "ltoudp" || lower.hasPrefix(LToUDPConstants.interfacePrefix) {
-            let parsed = lower == "ltoudp" ? nil : LToUDPConstants.parseSpec(interface)
-            let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
-            let port = parsed?.port ?? LToUDPConstants.defaultPort
-            let spec = LToUDPConstants.interfaceString(group: group, port: port)
-            return (LToUDPService(group: group, port: port), spec, spec)
-        }
-        if lower.hasPrefix(AURPConstants.interfacePrefix),
-           let parsed = AURPConstants.parseSpec(interface) {
-            let spec = AURPConstants.interfaceString(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort
-            )
-            return (
-                AURPTunnelService(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
-                ),
-                spec,
-                spec
-            )
-        }
-
-        #if os(macOS)
-        let defaultIface = "en0"
-        #else
-        let defaultIface = "eth0"
-        #endif
-        let effective = interface.isEmpty ? defaultIface : interface
-        #if os(macOS)
-        if useHelper {
-            return (XPCDDPDatagramIO(socket: localSocket), effective, effective)
-        }
-        #else
-        _ = (useHelper, localSocket)
-        #endif
-        return (LocalAppleTalkService(), effective, effective)
+        let built = try makeAppleTalkIO(interface: interface, useXPC: useHelper, replySocket: localSocket)
+        return (built.io, built.openSpec, built.interface)
     }
 
     nonisolated static func openEPPCByteStream(
@@ -304,33 +252,7 @@ extension PlatformBridge {
         guard !trimmed.isEmpty, trimmed != "(none)" else {
             throw PPCError.protocolError("No active AppleTalk interface is configured in Settings.")
         }
-        let transport = try AppleTalkDatagramOpener.resolveTransport(interface: trimmed)
-        let runtimeMode: RuntimeMode
-        #if os(macOS)
-        runtimeMode = useXPC ? .xpc : .standalone
-        #else
-        _ = useXPC
-        runtimeMode = .standalone
-        #endif
-        let opened = try await AppleTalkDatagramOpener.open(
-            transport: transport,
-            mode: runtimeMode,
-            replySocket: replySocket,
-            promiscuous: true
-        )
-        let io = opened.io
-        let localAddr: AppleTalkAddress
-        if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-           let acquired = await selfAddr.acquiredLocalAddress() {
-            let effectiveSocket = acquired.socket != 0 ? acquired.socket : replySocket
-            localAddr = AppleTalkAddress(network: acquired.network, node: acquired.node, socket: effectiveSocket)
-        } else {
-            let net: UInt16 = 65280
-            let node = UInt8.random(in: 1...253)
-            try await io.setLocalAddress(network: net, node: node)
-            localAddr = AppleTalkAddress(network: net, node: node, socket: replySocket)
-        }
-        return (io, localAddr)
+        return try await openAppleTalkNode(interface: trimmed, useXPC: useXPC, replySocket: replySocket)
     }
 
     nonisolated static func discoverTimbuktuAppleTalkHosts(
