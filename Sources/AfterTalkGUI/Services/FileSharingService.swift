@@ -310,9 +310,13 @@ final class FileSharingService {
         config rawConfig: RemoteAFPProxyConfig,
         password: String? = nil,
         p2pAudience: AFPP2PAudience = .localLANOnly,
-        guestReadOnly: Bool = true
+        guestReadOnly: Bool = true,
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none
     ) async -> (volume: SharedVolumeConfig, volumeID: UInt16?) {
-        let vol = saveNewProxyVolume(config: rawConfig, password: password, p2pAudience: p2pAudience, guestReadOnly: guestReadOnly)
+        let vol = saveNewProxyVolume(
+            config: rawConfig, password: password, p2pAudience: p2pAudience, guestReadOnly: guestReadOnly,
+            legacyVolumeSizeCap: legacyVolumeSizeCap
+        )
         if isRunning, let core = serverCore {
             let vid = await registerLiveVolume(
                 vol,
@@ -331,7 +335,8 @@ final class FileSharingService {
         config rawConfig: RemoteAFPProxyConfig,
         password: String?,
         p2pAudience: AFPP2PAudience,
-        guestReadOnly: Bool
+        guestReadOnly: Bool,
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none
     ) -> SharedVolumeConfig {
         let sanitized = rawConfig.withoutSecrets()
         let vol = SharedVolumeConfig(
@@ -340,6 +345,7 @@ final class FileSharingService {
             kind: .remoteAFP,
             p2pAudience: p2pAudience,
             isReadOnly: sanitized.isReadOnly,
+            legacyVolumeSizeCap: legacyVolumeSizeCap,
             remoteAFPConfig: sanitized,
             guestReadOnly: guestReadOnly
         )
@@ -525,6 +531,8 @@ final class FileSharingService {
         p2pAudience: AFPP2PAudience = .localLANOnly,
         isTimeMachineTarget: Bool = false,
         quotaMegabytes: UInt64? = nil,
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
+        autoRestoreTypeCreator: Bool = false,
         guestReadOnly: Bool = true
     ) async -> (volume: SharedVolumeConfig, volumeID: UInt16?)? {
         guard !volumes.contains(where: { $0.path == path }) else { return nil }
@@ -556,6 +564,8 @@ final class FileSharingService {
             isReadOnly: effectiveRO,
             isTimeMachineTarget: (kind == .diskImage) ? false : (isTimeMachineTarget && !effectiveRO),
             quotaMegabytes: (kind == .diskImage) ? nil : quotaMegabytes,
+            legacyVolumeSizeCap: legacyVolumeSizeCap,
+            autoRestoreTypeCreator: autoRestoreTypeCreator,
             guestReadOnly: guestReadOnly
         )
         errorMessage = ""
@@ -625,22 +635,28 @@ final class FileSharingService {
         }
     }
 
-    /// Remove a shared folder by live `volumeID` or `name` (used by MCP `remove_volume`).
+    /// Finds a volume by the ID that ``activeVolumeSnapshots()`` gives it, or by name when there is no ID.
+    /// Names can occur twice, so an unknown ID finds nothing.
+    private func volumeIndex(volumeID: UInt16?, name: String?) -> Int? {
+        if let volumeID {
+            guard serverCore == nil else {
+                guard let id = liveVolumeIDs.first(where: { $0.value == volumeID })?.key else { return nil }
+                return volumes.firstIndex { $0.id == id }
+            }
+            let index = Int(volumeID) - 1
+            return volumes.indices.contains(index) ? index : nil
+        }
+        guard let name else { return nil }
+        return volumes.firstIndex { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    /// Remove a shared folder by `volumeID` or `name` (used by MCP `remove_volume`).
     @discardableResult
     func removeVolumeLive(volumeID: UInt16? = nil, name: String? = nil) async -> Bool {
         if (isRunning || isStarting) && volumes.count <= 1 {
             return false
         }
-        let matchIndex: Int? = {
-            if let vid = volumeID, let uuid = liveVolumeIDs.first(where: { $0.value == vid })?.key {
-                return volumes.firstIndex(where: { $0.id == uuid })
-            }
-            if let name {
-                return volumes.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
-            }
-            return nil
-        }()
-        guard let idx = matchIndex else { return false }
+        guard let idx = volumeIndex(volumeID: volumeID, name: name) else { return false }
         let removed = volumes.remove(at: idx)
         if removed.isRemoteAFP {
             proxyVolumePasswords.removeValue(forKey: removed.id)
@@ -754,7 +770,7 @@ final class FileSharingService {
         }
     }
 
-    /// Update a shared folder asynchronously by live `volumeID` or `name` (used by MCP `update_volume`).
+    /// Update a shared folder asynchronously by `volumeID` or `name` (used by MCP `update_volume`).
     @discardableResult
     func updateVolumeLive(
         volumeID: UInt16? = nil,
@@ -764,18 +780,11 @@ final class FileSharingService {
         p2pAudience: AFPP2PAudience? = nil,
         isTimeMachineTarget: Bool? = nil,
         quotaMegabytes: UInt64?? = nil,
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap? = nil,
+        autoRestoreTypeCreator: Bool? = nil,
         guestReadOnly: Bool? = nil
     ) async -> Bool {
-        let matchIndex: Int? = {
-            if let vid = volumeID, let uuid = liveVolumeIDs.first(where: { $0.value == vid })?.key {
-                return volumes.firstIndex(where: { $0.id == uuid })
-            }
-            if let name {
-                return volumes.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
-            }
-            return nil
-        }()
-        guard let idx = matchIndex else { return false }
+        guard let idx = volumeIndex(volumeID: volumeID, name: name) else { return false }
         let isImage = volumes[idx].isDiskImage
         let previousName = newName.flatMap { renameShare(at: idx, to: $0) }
         if let isReadOnly { volumes[idx].isReadOnly = isImage ? true : isReadOnly }
@@ -784,6 +793,10 @@ final class FileSharingService {
         if let isTimeMachineTarget { volumes[idx].isTimeMachineTarget = isImage ? false : isTimeMachineTarget }
         if let quotaMegabytes {
             volumes[idx].quotaMegabytes = isImage ? nil : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
+        }
+        if let legacyVolumeSizeCap { volumes[idx].legacyVolumeSizeCap = legacyVolumeSizeCap }
+        if let autoRestoreTypeCreator {
+            volumes[idx].autoRestoreTypeCreator = volumes[idx].kind == .folder && autoRestoreTypeCreator
         }
         let updated = volumes[idx]
         persistConfig()
@@ -809,7 +822,9 @@ final class FileSharingService {
             isReadOnly: effectiveRO,
             access: access,
             isTimeMachineTarget: effectiveTM,
-            quotaMegabytes: quotaUpdate
+            quotaMegabytes: quotaUpdate,
+            legacyVolumeSizeCap: legacyVolumeSizeCap,
+            autoRestoreTypeCreator: autoRestoreTypeCreator
         )
     }
 
@@ -829,7 +844,9 @@ final class FileSharingService {
                 quotaMegabytes: (vol.isDiskImage || vol.isRemoteAFP) ? nil : vol.quotaMegabytes,
                 isDiskImage: vol.isDiskImage,
                 isRemoteAFP: vol.isRemoteAFP,
-                remoteAFPConfig: vol.remoteAFPConfig?.withoutSecrets()
+                remoteAFPConfig: vol.remoteAFPConfig?.withoutSecrets(),
+                legacyVolumeSizeCap: vol.legacyVolumeSizeCap,
+                autoRestoreTypeCreator: vol.autoRestoreTypeCreator
             )
         }
     }

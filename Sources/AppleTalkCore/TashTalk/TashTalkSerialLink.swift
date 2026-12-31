@@ -19,7 +19,7 @@ private let linkLogger = Logger(label: "com.codebutler.aftertalk.tashtalk.link")
 /// recovery loop. Its owner keeps the AppleTalk side: address, node probing and DDP.
 ///
 /// Protocol reference: `lampmerchant/tashtalk/documentation/protocol.md` (commands `0x00` reset,
-/// `0x01` transmit, `0x02` node IDs, `0x04` Self-ID, and the `0x00` escapes in what is received).
+/// `0x01` transmit, `0x02` node IDs, and the `0x00` escapes in what is received).
 public actor TashTalkSerialLink {
     private let name: String
     private let configuration: SerialPortConfiguration
@@ -36,13 +36,13 @@ public actor TashTalkSerialLink {
     /// Node IDs the adapter should answer for. Programmed again after a reconnect.
     private var nodeIDs = TashTalkNodeBitmap()
     private var isAutomatic = false
+    /// Serial ports of other devices, seen when the adapter was unplugged. `auto` must not take them for its return.
+    private var otherPorts: Set<String> = []
     /// Changes on every open and close, so that work begun before notices.
     private var generation: UInt64 = 0
 
     /// Whether the adapter is connected, being looked for again, or closed.
     public private(set) var state: TashTalkLinkState = .disconnected
-    /// The firmware's answer to the Self-ID query, if it supports `0x04`.
-    public private(set) var selfID: TashTalkSelfID?
     /// Times the connection was restored after an unplug.
     public private(set) var reconnectCount: UInt64 = 0
     /// Path of the serial device in use. Empty with an injected stream.
@@ -80,13 +80,14 @@ public actor TashTalkSerialLink {
     /// ``setNodeIDs(_:)``, so that a node can be probed for first.
     ///
     /// - Parameters:
-    ///   - device: Path of the serial device, or `nil` to look for an adapter.
+    ///   - device: Path of the serial device, or `nil` for the only USB serial port.
     ///   - onFrame: Called for each frame with a valid FCS, one at a time and in order.
     public func open(device: String?, onFrame: @escaping @Sendable (LLAPFrame) async -> Void) async throws {
         guard stream == nil, reconnectTask == nil else { return }
         generation &+= 1
         let mine = generation
         isAutomatic = device == nil
+        otherPorts = []
 
         let opened = try await makeStream(device: device)
         guard generation == mine else { throw CancellationError() }
@@ -134,9 +135,6 @@ public actor TashTalkSerialLink {
             try await opened.write(TashTalkFrameCodec.encodeSetNodeIDs(TashTalkNodeBitmap()))
             try checkActive(opened, generation: mine)
             startReceiving(from: opened)
-            // Firmware 1.x ignores the query (`lampmerchant/tashtalk #2`).
-            try? await opened.write(TashTalkFrameCodec.encodeSelfIDQuery())
-            try checkActive(opened, generation: mine)
         } catch {
             await abandon(opened, generation: mine)
             throw error
@@ -172,14 +170,7 @@ public actor TashTalkSerialLink {
         throw AppleTalkIOError.rawDevicesUnavailable
         #else
         guard let device else {
-            // Prefer an adapter that answers the Self-ID query over the first serial port, which
-            // may have firmware 1.x.
-            if let found = await discover() { return found }
-            guard let fallback = SerialPortDiscovery.availableDevices().first else {
-                throw SerialPortError.emptyDevicePath
-            }
-            devicePath = fallback.path
-            return POSIXSerialPort(path: fallback.path, configuration: configuration)
+            return try onlySerialPort()
         }
         guard !device.isEmpty else { throw SerialPortError.emptyDevicePath }
         devicePath = device
@@ -187,16 +178,15 @@ public actor TashTalkSerialLink {
         #endif
     }
 
-    /// The stream for a reconnect: the same device, or a new search if the first was found by one,
-    /// since the system may give the adapter another path.
+    /// The stream for a reconnect: the same device. With `auto` it is the only one besides
+    /// ``otherPorts``, since the system may give the adapter another path.
     private func makeStreamForReconnect() async throws -> any SerialByteStream {
         if let streamFactory { return try await streamFactory() }
         #if os(WASI)
         throw AppleTalkIOError.rawDevicesUnavailable
         #else
         if isAutomatic {
-            guard let found = await discover() else { throw SerialPortError.notOpen }
-            return found
+            return try onlySerialPort()
         }
         guard !devicePath.isEmpty else { throw SerialPortError.emptyDevicePath }
         return POSIXSerialPort(path: devicePath, configuration: configuration)
@@ -204,14 +194,9 @@ public actor TashTalkSerialLink {
     }
 
     #if !os(WASI)
-    private func discover() async -> (any SerialByteStream)? {
-        guard let found = await TashTalkDiscovery.autoDiscoverFirstDevice(
-            timeout: hotplugPolicy.selfIDProbeTimeout
-        ) else { return nil }
-        devicePath = found.device.path
-        selfID = found.selfID
-        linkLogger.info("Found \(found.displayLabel) at \(found.device.path) for '\(name)'")
-        return POSIXSerialPort(path: found.device.path, configuration: configuration)
+    private func onlySerialPort() throws -> any SerialByteStream {
+        devicePath = try SerialPortDiscovery.onlyDevice(among: SerialPortDiscovery.availableDevices(), besides: &otherPorts).path
+        return POSIXSerialPort(path: devicePath, configuration: configuration)
     }
     #endif
 
@@ -258,9 +243,6 @@ public actor TashTalkSerialLink {
             switch event {
             case .frame(let frame):
                 await onFrame?(frame)
-            case .selfID(let answer):
-                selfID = answer
-                linkLogger.debug("TashTalk '\(name)' has firmware \(answer.displayVersion)")
             case .crcError:
                 linkLogger.debug("TashTalk '\(name)' dropped a frame with a wrong FCS")
             case .framingError:
@@ -291,6 +273,7 @@ public actor TashTalkSerialLink {
         // While a reconnect is still running, it notices by itself that its stream is gone.
         if reconnectTask == nil, state == .connected {
             state = .reconnecting(attempt: 1)
+            otherPorts = Set(SerialPortDiscovery.availableDevices().map(\.path)).subtracting([devicePath])
             linkLogger.warning("TashTalk '\(name)' was disconnected (\(failed.deviceDescription)); waiting for it to return")
             let mine = generation
             reconnectTask = Task { [weak self] in
@@ -336,14 +319,6 @@ public actor TashTalkSerialLink {
     private func restore(generation mine: UInt64) async throws {
         let opened = try await makeStreamForReconnect()
         guard generation == mine else { throw CancellationError() }
-        if hotplugPolicy.verifySelfIDOnReconnect {
-            // The probe opens the stream and closes it again.
-            guard let answer = await TashTalkDiscovery.probe(
-                stream: opened, timeout: hotplugPolicy.selfIDProbeTimeout
-            ) else { throw SerialPortError.notOpen }
-            guard generation == mine else { throw CancellationError() }
-            selfID = answer
-        }
         try await connect(opened, generation: mine)
         do {
             try await setNodeIDs(nodeIDs)

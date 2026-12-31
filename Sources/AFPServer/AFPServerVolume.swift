@@ -337,7 +337,7 @@ extension AFPServerVolume {
 /// calls can rename, toggle read-only/Time Machine status, or change volume quotas without
 /// replacing the volume actor or discarding its assigned AFP directory NodeIDs (`CNID`s).
 private final class LocalVolumeMetadataBox: @unchecked Sendable {
-    private let lock = ServerLock()
+    private let lock = PlatformLock()
     private var _name: String
     private var _isReadOnly: Bool
     private var _isTimeMachineTarget: Bool
@@ -403,7 +403,7 @@ final class VolumeQuotaTracker: @unchecked Sendable {
     /// Bytes per megabyte (1 MiB = 1,048,576 bytes, matching AFP/Netatalk `vol size limit`).
     static let bytesPerMegabyte: UInt64 = 1_048_576
 
-    private let lock = ServerLock()
+    private let lock = PlatformLock()
     private let rootPath: URL
     private var _quotaBytes: UInt64?
     private var _usedBytes: UInt64?

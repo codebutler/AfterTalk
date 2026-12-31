@@ -465,23 +465,15 @@ extension ScreenshotCapture {
 
         let iface = appState.links.defaultInterface.isEmpty ? "vmenet0" : appState.links.defaultInterface
         appState.resolverService.selectedInterface = iface
-        appState.resolverService.lookupResults = [
-            NBPLookupEntry(id: "1", object: "Mac7", type: "AFPServer", zone: "*", network: 65280, node: 226, socket: 251),
-            NBPLookupEntry(id: "2", object: "Mac9", type: "AFPServer", zone: "*", network: 65280, node: 142, socket: 254),
-        ]
-        appState.resolverService.selectedLookupIndex = 0
-        appState.resolverService.lookupStatus = "Found 2 services."
         appState.resolverService.selectedTabIndex = 0
         appState.showAppleTalkTools = true
         SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
         await waitFrames(350)
         await snap("appletalk-tools-nbp.png", in: outputDir, focusedOnly: true)
 
-        appState.resolverService.seedZonesDemo()
         appState.resolverService.selectedTabIndex = 1
         await waitFrames(350)
         await snap("appletalk-tools-zones.png", in: outputDir, focusedOnly: true)
-        appState.resolverService.clearZones()
 
         appState.pingService.seedDemo()
         appState.resolverService.transportMode = AppleTalkToolTransportMode.ltoUDP.rawValue

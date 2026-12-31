@@ -144,7 +144,7 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
     /// Maximum total locks permitted server-wide before returning `kFPNoMoreLocks` (`-5015`).
     static let maxLocks = 4096
 
-    private let lock = ServerLock()
+    private let lock = PlatformLock()
     private var entriesByFork: [ForkKey: [LockEntry]] = [:]
     private var totalLocks = 0
     private var opensByFork: [ForkKey: [OpenEntry]] = [:]
@@ -446,7 +446,7 @@ final class AFPServerSharedState: @unchecked Sendable {
         let isGuest: Bool
     }
 
-    private let lock = ServerLock()
+    private let lock = PlatformLock()
     private var message = ""
     private var loginGreeting = ""
     private var goingDown = false
@@ -834,20 +834,6 @@ final class AFPServerSharedState: @unchecked Sendable {
             updatedUsers = list
         }
     }
-}
-
-/// A lock; WASI has no threads, so there it is a no-op.
-final class ServerLock: @unchecked Sendable {
-    #if os(WASI)
-    func withLock<T>(_ body: () throws -> T) rethrows -> T { try body() }
-    #else
-    private let lock = NSLock()
-    func withLock<T>(_ body: () throws -> T) rethrows -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return try body()
-    }
-    #endif
 }
 
 /// AFP attention codes (*AFP Version 2.1* pp. 10–12, "New AFPUserBytes definitions")
@@ -1971,14 +1957,6 @@ public actor AFPServerCore {
         guard sessionHandlers.removeValue(forKey: id) != nil else { return }
         logger.debug("Session \(id) removed (\(reason))")
         observer?(.closed(id: id, reason: reason))
-    }
-
-    /// Run session maintenance now (tickles, expiry) instead of on the timer.
-    func maintainSessionsNow() async {
-        for listener in aspListeners { await listener.maintainSessions() }
-        #if !os(WASI)
-        await dsiTransport?.maintainSessions()
-        #endif
     }
 
     // MARK: - Server Info Building

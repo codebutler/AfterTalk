@@ -299,7 +299,7 @@ class Lab:
         script = Path(__file__).with_name("tashtalk_cable.py")
         cable = Server("LocalTalk cable", ["python3", "-u", str(script), *map(str, paths)], self.dir / "cable.log")
         self.servers.append(cable)
-        cable.wait_for("ready", 10)
+        cable.wait_for("ready", 180)  # The first start builds the firmware and the simulator
         return cable
 
     def start_macip(self) -> Server:
@@ -675,7 +675,8 @@ def test_tashtalk(lab: Lab) -> None:
     for program in (router, server):
         program.wait_for("is connected again", 30)
     lab.mount(server, zone_row=1)
-    copy_both_ways(lab)
+    # The line runs at LocalTalk's speed, so the 512 KB the Finder copies between two progress updates take 26 seconds.
+    copy_both_ways(lab, quiet=45)
 
 
 SERVED, DATA, RESOURCE = payload(8, 700_001), payload(9, 500_003), payload(10, 40_001)
@@ -687,15 +688,18 @@ def add_files(lab: Lab) -> None:
         disk.add_file(":Desktop Folder:", "Upload Me", DATA, RESOURCE)
 
 
-def copy_both_ways(lab: Lab) -> None:
-    """Copy the mounted volume to the Mac and a file from the Mac to it, then compare every byte."""
+def copy_both_ways(lab: Lab, quiet: float = 8) -> None:
+    """Copy the mounted volume to the Mac and a file from the Mac to it, then compare every byte.
+
+    A copy counts as finished when the screen has not changed for `quiet` seconds.
+    """
     mac = lab.mac
     log("Copying the shared volume to the Mac's hard disk")
     mac.act(lambda: mac.drag(lab.at.shared_volume, lab.at.hard_disk), 120)
-    mac.wait_stable(8, 240)
+    mac.wait_stable(quiet, 240)
     mac.screenshot("downloaded")
     mac.act(lambda: mac.drag(lab.at.upload, lab.at.shared_volume), 120)
-    mac.wait_stable(8, 240)
+    mac.wait_stable(quiet, 240)
     mac.screenshot("uploaded")
     expect_same("Uploaded data fork", (lab.share / "Upload Me").read_bytes(), DATA)
     expect_same("Uploaded resource fork", appledouble_resource((lab.share / "._Upload Me").read_bytes()), RESOURCE)
@@ -1157,8 +1161,12 @@ def main() -> int:
     parser.add_argument("--cache", type=Path, default=ROOT / "assets", help="downloaded ROMs and disk images")
     parser.add_argument("--shots", type=Path, default=ROOT / "shots", help="screenshot directory")
     parser.add_argument("--print-screenshots", action="store_true", help="also write screenshots to the log as base64")
+    parser.add_argument("--shard", default="1/1", metavar="N/COUNT", help="run only the Nth of COUNT parts of the tests")
     args = parser.parse_args()
-    names = args.tests or list(TESTS)
+    shard, _, shards = args.shard.partition("/")
+    if not (shard.isdecimal() and shards.isdecimal() and 1 <= int(shard) <= int(shards)):
+        parser.error(f"--shard must look like 1/2, not '{args.shard}'")
+    names = (args.tests or list(TESTS))[int(shard) - 1 :: int(shards)]
     for name in names:
         if name not in TESTS:
             parser.error(f"unknown test '{name}'")

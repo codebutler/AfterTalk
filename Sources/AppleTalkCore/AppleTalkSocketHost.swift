@@ -20,6 +20,7 @@ public import FoundationEssentials
 public import Foundation
 #endif
 import Logging
+import Utilities
 
 private let logger = Logger(label: "com.codebutler.aftertalk.host")
 
@@ -81,7 +82,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     private let options: Options
     private let sleep: @Sendable (Duration) async throws -> Void
 
-    private let lock = FrameDeviceLock()
+    private let lock = PlatformLock()
     private var phase = Phase.stopped
     private var currentAddress: AppleTalkAddress?
     private var learnedZone: String?
@@ -504,7 +505,7 @@ public final class AppleTalkHostSocket: AppleTalkServerSocket, AppleTalkSelfAddr
     let queue: DatagramQueue
     fileprivate let belongsToPrinter: Bool
     private let host: AppleTalkSocketHost
-    private let lock = FrameDeviceLock()
+    private let lock = PlatformLock()
     private var address: AppleTalkAddress
     private var pacer = BurstPacer()
     private var destinationCheck: (@Sendable (AppleTalkAddress) throws -> Void)?

@@ -198,7 +198,7 @@ public final class AppleTalkNode: @unchecked Sendable {
 
     public let limits: Limits
     let service: LocalAppleTalkService
-    private let lock = FrameDeviceLock()
+    private let lock = PlatformLock()
     private let servicesQueue: DatagramQueue
 
     private var sockets: [UInt8: AppleTalkSocket] = [:]
@@ -949,7 +949,7 @@ public final class AppleTalkSocket: AppleTalkServerSocket, AppleTalkDeliveryFeed
     public let address: AppleTalkAddress
     let queue: DatagramQueue
     private weak var node: AppleTalkNode?
-    private let paceLock = FrameDeviceLock()
+    private let paceLock = PlatformLock()
     private var pacer = BurstPacer()
 
     init(node: AppleTalkNode, address: AppleTalkAddress, capacity: Int) {

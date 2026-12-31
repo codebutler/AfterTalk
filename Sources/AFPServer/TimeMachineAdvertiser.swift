@@ -18,6 +18,7 @@ import AppleTalkCore
 import Dispatch
 #endif
 import Logging
+import Utilities
 
 /// Descriptor for a single AFP volume advertised in `_adisk._tcp.` TXT records (`dk<N>`).
 ///
@@ -411,7 +412,7 @@ public enum AFPTimeMachineAdvertisement {
 final class LinuxAvahiAdvertiser: @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.avahi")
     private let queue = DispatchQueue(label: "com.codebutler.aftertalk.avahi", qos: .utility)
-    private let lock = ServerLock()
+    private let lock = PlatformLock()
     private var afpProcess: Process?
     private var adiskProcess: Process?
     private var serviceName: String = ""

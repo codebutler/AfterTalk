@@ -9,7 +9,7 @@
 public import AFPServer
 public import AfterTalkClient
 public import AirPrintBridge
-import AppleTalkCore
+public import AppleTalkCore
 public import AppleTalkP2P
 public import AppleTalkRouter
 public import ARAPServer
@@ -110,16 +110,39 @@ public enum DaemonServiceSnapshots {
         return .object(dict)
     }
 
-    /// The answer to `add_volume`. Its keys depend on the kind of volume.
+    /// The answer to `add_volume` for a volume that a running server shares.
     static func encodeAddedVolume(
         _ volume: any AFPServerVolume, settings: AFPSharedVolumeConfig, serviceID: String
     ) -> DaemonValue {
+        encodeAddedVolume(
+            named: volume.name,
+            volumeID: volume.volumeID,
+            isReadOnly: volume.isReadOnly,
+            containerFormat: (volume as? DiskImageVolume)?.containerFormat.rawValue,
+            settings: settings,
+            serviceID: serviceID
+        )
+    }
+
+    /// The answer to `add_volume`. Its keys depend on the kind of volume.
+    ///
+    /// - Parameters:
+    ///   - volumeID: `nil` while no server shares the volume.
+    ///   - containerFormat: The format of a disk image.
+    public static func encodeAddedVolume(
+        named name: String,
+        volumeID: UInt16?,
+        isReadOnly: Bool,
+        containerFormat: String?,
+        settings: AFPSharedVolumeConfig,
+        serviceID: String
+    ) -> DaemonValue {
         var dict: [String: DaemonValue] = [
             "service_id": .string(serviceID),
-            "volume_id": .int(Int(volume.volumeID)),
-            "name": .string(volume.name),
+            "volume_id": volumeID.map { .int(Int($0)) } ?? .null,
+            "name": .string(name),
             "kind": .string(settings.kind.rawValue),
-            "is_read_only": .bool(volume.isReadOnly),
+            "is_read_only": .bool(isReadOnly),
             "p2p_audience": .string(settings.p2pAudience.rawValue),
             "ok": .bool(true),
         ]
@@ -131,8 +154,8 @@ public enum DaemonServiceSnapshots {
         dict["is_disk_image"] = .bool(settings.isDiskImage)
         dict["time_machine"] = .bool(settings.isTimeMachineTarget)
         dict["quota_mb"] = settings.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null
-        if let image = volume as? DiskImageVolume {
-            dict["container_format"] = .string(image.containerFormat.rawValue)
+        if let containerFormat {
+            dict["container_format"] = .string(containerFormat)
         } else {
             dict["legacy_volume_cap"] = .string(settings.legacyVolumeSizeCap.rawValue)
             dict["fix_a_fork"] = .bool(settings.autoRestoreTypeCreator)
@@ -228,7 +251,7 @@ public enum DaemonServiceSnapshots {
     }
 
     /// One printer in the answer to `list_printers`.
-    static func encodeAirPrintPrinter(
+    public static func encodeAirPrintPrinter(
         _ p: AirPrintBridgedPrinterConfig, of snap: AirPrintBridgeSnapshot
     ) -> [String: DaemonValue] {
         [
@@ -236,13 +259,15 @@ public enum DaemonServiceSnapshots {
             "display_name": .string(p.displayName),
             "appletalk_target": .string(p.appleTalkTarget),
             "printer_type": .string(p.printerType.rawValue),
-            "ipp_uri": .string("ipp://\(snap.advertisedHost):\(snap.boundPort)/\(p.resourcePath)"),
+            // A bridge that is off has no address.
+            "ipp_uri": snap.boundPort == 0
+                ? .null : .string("ipp://\(snap.advertisedHost):\(snap.boundPort)/\(p.resourcePath)"),
             "color_supported": .bool(p.colorSupported),
         ]
     }
 
     /// One job in the answer to `list_jobs`.
-    static func encodeAirPrintJob(_ j: AirPrintJobEvent) -> [String: DaemonValue] {
+    public static func encodeAirPrintJob(_ j: AirPrintJobEvent) -> [String: DaemonValue] {
         [
             "job_id": .int(Int(j.jobID)),
             "printer": .string(j.printerName),
@@ -538,7 +563,7 @@ public enum DaemonServiceSnapshots {
     }
 
     /// The answer to `list_jobs`.
-    static func encodeBackupJobs(_ snap: AFPBackupManagerSnapshot, serviceID: String) -> [String: DaemonValue] {
+    public static func encodeBackupJobs(_ snap: AFPBackupManagerSnapshot, serviceID: String) -> [String: DaemonValue] {
         [
             "service_id": .string(serviceID),
             "is_scheduler_running": .bool(snap.isSchedulerRunning),
@@ -562,23 +587,43 @@ public enum DaemonServiceSnapshots {
         ])
     }
 
-    /// The packets that the monitor holds, the last 50 of them in detail.
+    /// One packet.
+    ///
+    /// - Parameter redactCredentials: Hides passwords in the hex dump.
+    public static func encodePacket(
+        _ packet: DecodedAppleTalkPacket,
+        includeDetails: Bool,
+        includeHex: Bool,
+        redactCredentials: Bool
+    ) -> DaemonValue {
+        var dict: [String: DaemonValue] = [
+            "id": .int(Int(packet.id)),
+            "timestamp": .string(ISO8601DateFormatter().string(from: packet.timestamp)),
+            "interface": .string(packet.interface),
+            "protocol": .string(packet.protocolKind.displayLabel),
+            "source": .string(packet.sourceAddress),
+            "destination": .string(packet.destinationAddress),
+            "length": .int(packet.length),
+            "summary": .string(packet.summary),
+            "has_redacted_credentials": .bool(!packet.redactedByteRanges.isEmpty),
+        ]
+        if let address = packet.sourceMAC { dict["source_mac"] = .string(address) }
+        if let address = packet.destinationMAC { dict["destination_mac"] = .string(address) }
+        if includeDetails {
+            dict["details"] = .array(packet.details.map { .object(["field": .string($0.field), "value": .string($0.value)]) })
+        }
+        if includeHex {
+            dict["hex_dump"] = .string(redactCredentials
+                ? packet.formattedHexDump()
+                : DecodedAppleTalkPacket.formatHexDump(packet.rawPayload, redactedRanges: []))
+        }
+        return .object(dict)
+    }
+
+    /// The packets that the monitor holds, the last 50 of them one by one.
     public static func encodePacketBuffer(_ buffer: DaemonSupervisor.PacketBufferSnapshot) -> DaemonValue {
-        let recent = buffer.packets.suffix(50).map { pkt -> DaemonValue in
-            var obj: [String: DaemonValue] = [
-                "id": .int(Int(pkt.id)),
-                "timestamp": .string(ISO8601DateFormatter().string(from: pkt.timestamp)),
-                "interface": .string(pkt.interface),
-                "protocol": .string(pkt.protocolKind.displayLabel),
-                "source": .string(pkt.sourceAddress),
-                "destination": .string(pkt.destinationAddress),
-                "length": .int(pkt.length),
-                "summary": .string(pkt.summary),
-                "has_redacted_credentials": .bool(!pkt.redactedByteRanges.isEmpty),
-            ]
-            if let sMac = pkt.sourceMAC { obj["source_mac"] = .string(sMac) }
-            if let dMac = pkt.destinationMAC { obj["destination_mac"] = .string(dMac) }
-            return .object(obj)
+        let recent = buffer.packets.suffix(50).map {
+            encodePacket($0, includeDetails: false, includeHex: false, redactCredentials: true)
         }
         return .object([
             "is_capturing": .bool(buffer.isCapturing),

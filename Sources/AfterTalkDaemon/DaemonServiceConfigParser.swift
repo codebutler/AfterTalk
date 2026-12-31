@@ -128,7 +128,7 @@ public enum DaemonServiceConfigParser {
     }
 
     /// Reads a `legacy_volume_cap` field. `nil` when it is absent.
-    static func legacyVolumeCap(_ value: DaemonValue?) throws -> AFPLegacyVolumeSizeCap? {
+    public static func legacyVolumeCap(_ value: DaemonValue?) throws -> AFPLegacyVolumeSizeCap? {
         guard let raw = value?.stringValue else { return nil }
         guard let cap = AFPLegacyVolumeSizeCap.parse(raw) else {
             throw DaemonError.invalidArgument("Invalid legacy_volume_cap '\(raw)'. Expected 'none', '2gb', or '4gb'.")

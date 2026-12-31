@@ -22,7 +22,10 @@ public enum MCPToolRegistrar {
     /// enforcement, and activity logging stay completely uniform across all tools.
     struct Context: Sendable {
         let server: Server
+        /// For the tools whose answer depends on the desktop app.
         let backend: any AfterTalkMCPBackend
+        /// For all other tools.
+        let standalone: StandaloneMCPBackend
         let approvalStore: MCPApprovalStore?
         let defaultClientName: String
         let resolveClientName: (@Sendable (Server.HandlerContext) async -> String)?
@@ -33,7 +36,7 @@ public enum MCPToolRegistrar {
             isMutating: (@Sendable ([String: Value]) -> Bool)? = nil,
             handler: @escaping @Sendable ([String: Value], Server.HandlerContext) async throws -> CallTool.Result
         ) async {
-            let backend = self.backend
+            let readOnly = standalone.configuration.readOnly
             let approvalStore = self.approvalStore
             let defaultClientName = self.defaultClientName
             let resolveClientName = self.resolveClientName
@@ -50,7 +53,7 @@ public enum MCPToolRegistrar {
 
                 let effectiveMutating = isMutating?(args) ?? mutating
                 let clientReadOnly = await approvalStore?.isClientReadOnly(resolvedClientName) ?? false
-                let isReadOnly = backend.configuration.readOnly || clientReadOnly
+                let isReadOnly = readOnly || clientReadOnly
                 if effectiveMutating && isReadOnly {
                     throw AfterTalkMCPError.readOnlyMode(tool.name)
                 }
@@ -86,10 +89,12 @@ public enum MCPToolRegistrar {
         defaultClientName: String,
         resolveClientName: (@Sendable (Server.HandlerContext) async -> String)? = nil
     ) async {
-        let profiles = backend.configuration.enabledProfiles
+        let standalone = backend.standalone
+        let profiles = standalone.configuration.enabledProfiles
         let ctx = Context(
             server: server,
             backend: backend,
+            standalone: standalone,
             approvalStore: approvalStore,
             defaultClientName: defaultClientName,
             resolveClientName: resolveClientName

@@ -222,7 +222,7 @@ python3 -m http.server -d docs/test-matrix 8080
 
 ## 7. Automated Live Tests (Linux, No Local Media)
 
-`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and SheepShaver and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve`, `aft p2p run`, `aft router start`, `aft macip start`, `aft talk dialin` and `aft ana` processes. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`.
+`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and SheepShaver and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve`, `aft p2p run`, `aft router start`, `aft macip start`, `aft talk dialin` and `aft ana` processes. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`, split over several machines.
 
 | Test | What it proves | System 7.5.5 | Mac OS 8.1 |
 | :--- | :--- | :--- | :--- |
@@ -232,7 +232,7 @@ python3 -m http.server -d docs/test-matrix 8080
 | `friends` | Two P2P peers with the same network number connect at once; pick each one's zone in the Chooser and copy its files | `friends-7.5.5` | `friends-8.1` |
 | `tunnel` | Two `aft router` processes joined by an AURP tunnel; pick the far zone in the Chooser and copy both ways | `tunnel-7.5.5` | `tunnel-8.1` |
 | `ltoudp` | `aft router` between the Mac's Ethernet and LocalTalk over UDP, with the file server on the LocalTalk side; copy both ways | `ltoudp-7.5.5` | |
-| `tashtalk` | The same over two TashTalk adapters, simulated on terminal devices by `tashtalk_cable.py`; both are unplugged and plugged in again before the copy | | `tashtalk-8.1` |
+| `tashtalk` | The same over two TashTalk adapters. `tashtalk_cable.py` runs the adapter's real firmware in two simulated microcontrollers on one LocalTalk line, at the speed of real LocalTalk; both are unplugged and plugged in again before the copy | | `tashtalk-8.1` |
 | `killed` | Kill the server with `SIGKILL` and start it again; the file's Get Info comment and lock look the same | `killed-7.5.5` | `killed-8.1` |
 | `macip` | Get an IP address from the MacIP gateway, connect to a TCP-only server on a nearly full disk by address and copy both ways | | `macip-8.1` |
 | `dial` | Dial `aft talk dialin` with Open Transport/PPP over a serial cable, connect by address and copy both ways | | `dial-8.1` |
@@ -243,14 +243,26 @@ To run it on Linux (x86_64, root needed for network interfaces):
 
 ```bash
 sudo apt-get install -y basilisk2 hfsutils xvfb xdotool imagemagick ghostscript nodejs socat
+sudo apt-get install -y gpsim-dev gputils g++ pkg-config libglib2.0-dev  # for the tashtalk test
 swift build --product aft
 sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft              # all tests, two per processor at a time
 sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft copy-7.5.5   # one test
+sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft --shard 1/2  # every other test, as each CI machine does
 ```
 
 The ROM and disk images are the browser demo's, listed in `scripts/wasm/demo/machines.json`. They are downloaded to `/var/cache/aft-live/assets` and never committed. Network Assistant 4.0's client installer comes from the same place and is checked against its SHA-256. Every test gets its own bridge, servers and copy of the disk, so the tests cannot affect each other.
 
-Screenshots of each step go to `/var/cache/aft-live/shots`, and the workflow uploads them as the `classic-mac-screenshots` artifact. `--print-screenshots` also writes them to the log as base64, for places that can read job logs but not artifacts.
+Screenshots of each step go to `/var/cache/aft-live/shots`, and the workflow uploads them as the `classic-mac-screenshots-*` artifacts, one per machine. `--print-screenshots` also writes them to the log as base64, for places that can read job logs but not artifacts.
+
+`tashtalk_cable.py` also works on its own, for trying `aft` without an adapter:
+
+```bash
+sudo python3 scripts/vm-lab/tashtalk_cable.py /tmp/adapter-a /tmp/adapter-b   # wait for "ready"
+.build/debug/aft afp serve --transport tashtalk --serial-device /tmp/adapter-a --volume ~/Share:Share
+.build/debug/aft talk discover --transport tashtalk --serial-device /tmp/adapter-b
+```
+
+It simulates the chip with [gpsim](https://gpsim.sourceforge.net) and downloads the firmware, which is GPL-3.0, instead of keeping a copy here. It does not model the line's electrical side (noise, termination, clocks that drift apart), so it does not replace a test with a real adapter and a real Mac.
 
 Three more scripts test what these emulators cannot:
 

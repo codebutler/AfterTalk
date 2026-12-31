@@ -28,7 +28,7 @@ struct AppleTalkLinkOptions: ParsableArguments {
     @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
     var aurpLocalPort: UInt16?
 
-    @Option(name: .long, help: "TashTalk USB serial device path or 'auto' for v2 Self-ID discovery (e.g. /dev/cu.usbserial-... or /dev/ttyUSB0)")
+    @Option(name: .long, help: "TashTalk USB serial device path or 'auto' for the only one (e.g. /dev/cu.usbserial-... or /dev/ttyUSB0)")
     var serialDevice: String?
 
     /// Whether any option asks for a certain AppleTalk network.

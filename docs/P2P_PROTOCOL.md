@@ -458,7 +458,6 @@ Backed by vendored `libdatachannel` (`CLibDataChannel`, wrapping `libjuice` + `C
   - STUN (when `enableSTUN == true && !turnConfig.relayOnly`): `stun:stun.l.google.com:19302`, `stun:stun.cloudflare.com:3478`
   - Optional TURN (`TURNServerConfig`): `turn:<username>:<password>@<host>:<port>` with user name and password percent-encoded (RFC 3986 §3.2.1) (or `turn:<host>:<port>`, default port `3478`). Setting `relayOnly = true` suppresses all host and STUN reflexive candidates so peer IP addresses are never exposed.
 - **Vanilla ICE Gathering Window:** Waits until `RTC_GATHERING_COMPLETE` or `gatherTimeoutMs` (`2500 ms` with STUN enabled; `800 ms` when `--no-stun` / localhost testing), then fetches the gathered SDP via `rtcGetLocalDescription`.
-- **Stand-alone RFC 5389 STUN Codec (`STUNClient` in `PeerTransport.swift`):** Provides a pure-Swift 20-byte Binding Request (`0x0001`, magic cookie `0x2112A442`, 12-byte random `txID`) and Binding Success Response (`0x0101`) parser supporting `XOR-MAPPED-ADDRESS` (`0x0020`, IPv4) with fallback to `MAPPED-ADDRESS` (`0x0001`).
 - **Connection State & Relay Detection:**
   - Reports `.connectedDirect(latencyMs:)` or `.connectedRelayed(latencyMs:)` once `"ddp"` opens, inspecting `rtcGetSelectedCandidatePair` for `"typ relay"` (or `turnConfig.relayOnly`).
   - Transitions to `.natBlockedTurnNeeded` on `RTC_FAILED` / `RTC_ICE_FAILED` if no TURN server is configured.

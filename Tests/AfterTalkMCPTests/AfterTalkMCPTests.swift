@@ -10,7 +10,7 @@
 // - Classic Mac FileTarget archives (.bin/.hqx), resource forks (vers/STR/STR#/snd WAV), & icons (PNG)
 // - Packet dissector (talk_decode_packet) + AFP Cleartxt Passwrd credential redaction
 // - Managed service lifecycle (retro_proxy, time_server SNTP)
-// - Generic MCPInspectable GUI state slicing, gui_dispatch, gui_screenshot PNG, & MCPEventBus
+// - Generic GUI state slicing, gui_dispatch, gui_screenshot PNG, & MCPEventBus
 // - Shared library helpers (NBPNameParser, MCPPathNormalizer, LocalMCPHTTPServer guards)
 
 import AfterTalkDaemon
@@ -665,7 +665,7 @@ struct AfterTalkMCPTests {
         await backend.shutdown()
     }
 
-    // MARK: - 7. Generic MCPInspectable GUI State, Dispatch, Screenshot & EventBus
+    // MARK: - 7. Generic GUI State, Dispatch, Screenshot & EventBus
 
     @Test("GUI-attached backend exposes gui_get_state slicing, gui_dispatch, gui_screenshot, and aftertalk://gui/state")
     func testGUIBackendAndStateSlicing() async throws {
@@ -709,6 +709,53 @@ struct AfterTalkMCPTests {
         eventTask.cancel()
         await client.disconnect()
         await server.stop()
+    }
+
+    @Test("Every call that depends on the desktop app reaches it")
+    func appDependentCalls() async throws {
+        let app = MockGUIMCPBackend()
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: app)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "Calls", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+
+        let tools: [(name: String, arguments: [String: Value], call: String)] = [
+            ("afp_connect", ["transport": .object(["type": .string("tcp"), "host": .string("127.0.0.1")])], "connectAFP"),
+            ("mount_list", [:], "listMounts"),
+            ("talk_packets", [:], "queryPackets"),
+            ("service_list", [:], "listServices"),
+            ("service_start", ["kind": .string("router")], "startService"),
+            ("service_stop", ["service_id": .string("gui:router")], "stopService"),
+            ("service_status", ["service_id": .string("gui:router")], "serviceStatus"),
+            ("service_action", ["service_id": .string("gui:router"), "action": .string("broadcast_rtmp")], "serviceAction"),
+            ("p2p_status", [:], "p2pStatus"),
+            ("p2p_configure", [:], "p2pConfigure"),
+            ("p2p_peer", ["action": .string("block"), "peer_id": .string("p")], "p2pPeerAction"),
+            ("gui_get_state", [:], "guiGetState"),
+            ("gui_dispatch", ["action": .string("window.open")], "guiDispatch"),
+            ("gui_screenshot", [:], "guiScreenshot"),
+        ]
+        for tool in tools {
+            #expect(!app.calls.contains(tool.call))
+            let answer = try await client.callTool(name: tool.name, arguments: tool.arguments)
+            #expect(answer.isError != true, "\(tool.name): \(answer.content)")
+            #expect(app.calls.contains(tool.call), "\(tool.name)")
+        }
+        for (uri, call) in [
+            "aftertalk://capabilities": "capabilitiesSnapshot",
+            "aftertalk://sessions": "sessionsSnapshot",
+            "aftertalk://packets": "packetsResourceSnapshot",
+        ] {
+            _ = try await client.readResource(uri: uri)
+            #expect(app.calls.contains(call), "\(uri)")
+        }
+        #expect(app.calls.count == 17)
+
+        eventTask.cancel()
+        await client.disconnect()
+        await server.stop()
+        await app.standalone.shutdown()
     }
 
     // MARK: - 8. Shared Library Helpers & HTTP Guards
@@ -1799,14 +1846,18 @@ struct AfterTalkMCPTests {
         #expect(props["checks"] != nil)
 
         let res = try await client.callTool(name: "talk_probe", arguments: [
-            "target": .string("Quadra 800"),
-            "checks": .array([.string("resolve"), .string("afp"), .string("ana"), .string("ppc")]),
+            "target": .string("127.0.0.1"),
+            // Nothing listens on port 9.
+            "transport": .object(["type": .string("tcp"), "host": .string("127.0.0.1"), "port": .int(9)]),
+            "checks": .array([.string("afp")]),
             "deep": .bool(true),
         ])
         #expect(res.isError != true)
         let body = try #require(res.structuredContent?.objectValue)
-        #expect(body["target"]?.stringValue == "Quadra 800")
-        #expect(body["deep"]?.boolValue == true)
+        #expect(body["target"]?.stringValue == "127.0.0.1")
+        // Only the deep check asks the Finder.
+        let sources = body["host_info"]?.objectValue?["sourceStatus"]?.objectValue
+        #expect(sources?["finder_ae"] != nil)
         await client.disconnect()
         await server.stop()
     }
@@ -1825,97 +1876,38 @@ private actor ProgressRecorder {
     func all() -> [ProgressNotification.Parameters] { items }
 }
 
-/// Minimal mock GUI backend verifying `gui_get_state`, `gui_dispatch`, and `gui_screenshot`.
+/// Stands in for the desktop app and notes what it is asked.
 private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
-    let configuration = MCPConfiguration(mode: .guiAttached, enabledProfiles: MCPProfile.defaultGUI)
-    let eventBus = MCPEventBus()
-    var coordinator: MachineCoordinator { standalone.coordinator }
-    private let standalone: StandaloneMCPBackend
+    let standalone = StandaloneMCPBackend(
+        configuration: MCPConfiguration(mode: .guiAttached, enabledProfiles: Set(MCPProfile.allCases))
+    )
+    private let lock = NSLock()
+    private var recorded: Set<String> = []
+    /// The names of the calls that arrived here.
+    var calls: Set<String> { lock.withLock { recorded } }
 
-    init() {
-        self.standalone = StandaloneMCPBackend(configuration: configuration, eventBus: eventBus)
+    private func record(_ name: String = #function) -> Value {
+        lock.withLock { _ = recorded.insert(String(name.prefix { $0 != "(" })) }
+        return .object(["answered_by": .string("app")])
     }
 
-    func capabilitiesSnapshot() async -> Value { await standalone.capabilitiesSnapshot() }
-    func listInterfaces() async -> Value { await standalone.listInterfaces() }
-    func savedServersSnapshot() async -> Value { .object([:]) }
-    func listZones(transport: TransportSpec?, localOnly: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func discoverNetwork(transport: TransportSpec?, nbpObject: String?, nbpType: String?, zone: String?, probeAFP: Bool, groupByMachine: Bool, timeoutSeconds: Double, gamesOnly: Bool) async throws -> Value { .object([:]) }
-    func probeTarget(
-        target: String,
-        transport: TransportSpec?,
-        checks: [String]?,
-        pingCount: Int,
-        payloadSize: Int,
-        deep: Bool,
-        username: String?,
-        password: String?
-    ) async throws -> Value {
-        .object([
-            "target": .string(target),
-            "deep": .bool(deep),
-            "reachable": .bool(true),
-        ])
-    }
-    func networkTopologySnapshot() async -> Value { .object([:]) }
-    func sniffPackets(transport: TransportSpec?, protocols: [String]?, maxPackets: Int, durationSeconds: Double, includeHex: Bool, redactCredentials: Bool) async throws -> Value { .object([:]) }
-    func queryPackets(packetID: String?, protocols: [String]?, search: String?, source: String?, destination: String?, sinceID: UInt64?, limit: Int, includeDetails: Bool, includeHex: Bool, redactCredentials: Bool) async throws -> Value { .object([:]) }
-    func decodeRawPacket(data: String, layer: String, redactCredentials: Bool) throws -> Value { .object([:]) }
-    func packetsResourceSnapshot() async -> Value { .object([:]) }
-    func sessionsSnapshot() async -> Value { .object([:]) }
-    func sessionMessagesSnapshot(sessionID: String) async throws -> Value { .object([:]) }
-    func transfersSnapshot() async -> Value { .object(["active_count": .int(0), "recent_count": .int(0), "active": .array([]), "recent": .array([])]) }
-    func connectAFP(savedServer: String?, transport: TransportSpec?, credentials: CredentialRef?, volume: String?, readOnly: Bool?, openInGUI: Bool, uam: String?) async throws -> Value { .object([:]) }
-    func changeAFPPassword(savedServer: String?, transport: TransportSpec?, username: String, oldPasswordEnv: String?, newPasswordEnv: String?, uam: String?) async throws -> Value { .object([:]) }
-    func disconnectAFP(sessionID: String) async throws -> Value { .object([:]) }
-    func manageVolumes(sessionID: String, action: String, volume: String?, volumePasswordEnv: String?) async throws -> Value { .object([:]) }
-    func listFiles(target: FileTarget, includeHidden: Bool) async throws -> Value { .object([:]) }
-    func statFile(target: FileTarget, includeRecursiveSize: Bool) async throws -> Value { .object([:]) }
-    func readFile(target: FileTarget, fork: String, encoding: String, offset: Int?, length: Int?) async throws -> Value { .object([:]) }
-    func writeFile(sessionID: String, volume: String?, path: String, content: String, encoding: String, fileType: String?, creator: String?, overwrite: Bool, createParents: Bool) async throws -> Value { .object([:]) }
-    func transferFile(source: FileTarget, destination: FileTarget, preserveMetadata: Bool, overwrite: Bool, createParents: Bool, clearHasBeenInited: Bool, progress: MCPProgressReporter?) async throws -> Value { .object([:]) }
-    func manageEntry(sessionID: String, action: String, path: String, destination: String?, volume: String?, recursive: Bool) async throws -> Value { .object([:]) }
-    func macMetadata(action: String, target: FileTarget, fileType: String?, creator: String?) async throws -> Value { .object([:]) }
-    func listResources(target: FileTarget, resourceType: String?) async throws -> Value { .object([:]) }
-    func readResource(target: FileTarget, resourceType: String, resourceID: Int16, format: String) async throws -> (payload: Value, mediaContent: [Tool.Content]) { (.object([:]), []) }
-    func getIcon(target: FileTarget?, sessionID: String?, creator: String?, fileType: String?, size: Int) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
-    func encodeArchive(source: FileTarget, outputLocalPath: String, format: String, macBinaryVersion: Int?, overwrite: Bool) async throws -> Value { .object([:]) }
-    func unpackArchive(source: FileTarget, destination: FileTarget?, maxDepth: Int, maxTotalBytes: Int64, maxFileCount: Int, unpackDiskImages: Bool, unpackZip: Bool, strictDepth: Bool, dryRun: Bool, wrapMultipleRoots: Bool, clearHasBeenInited: Bool, createParents: Bool) async throws -> Value { .object([:]) }
-    func queryTime(protocolMode: String, target: String?, transport: TransportSpec?, zone: String?, port: UInt16?, ntpVersion: UInt8?, localTime: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func queryPrinters(printer: String?, transport: TransportSpec?, zone: String?, printerTypes: [String]?, queryStatus: Bool) async throws -> Value { .object([:]) }
-    func sendPrintJob(printer: String, localPath: String?, textContent: String?, postscriptContent: String?, printerType: String?, transport: TransportSpec?, zone: String?, color: Bool) async throws -> Value { .object([:]) }
-    func laserWriterUtility(printer: String, action: String, params: [String: Value]?, transport: TransportSpec?, zone: String?) async throws -> Value { .object([:]) }
-    func listServices(kind: String?) async -> Value { .object([:]) }
-    func startService(kind: String, config: [String: Value]?, serviceID: String?) async throws -> Value { .object([:]) }
-    func stopService(serviceID: String, graceSeconds: Int?, message: String?) async throws -> Value { .object([:]) }
-    func serviceStatus(serviceID: String) async throws -> Value { .object([:]) }
-    func serviceAction(serviceID: String, action: String, params: [String: Value]?) async throws -> Value { .object([:]) }
-    func p2pStatus(includeDirectory: Bool, query: String?, accessFilter: String?) async throws -> Value { .object([:]) }
-    func p2pConfigure(params: [String: Value]) async throws -> Value { .object([:]) }
-    func p2pPeerAction(action: String, peerID: String?, greeting: String?, expiresHours: Double?, permissions: [String: Value]?, shareOverrides: [String: String]?) async throws -> Value { .object([:]) }
-    func listMounts() async -> Value { .object([:]) }
-    func mountVolume(mountPoint: String, savedServer: String?, transport: TransportSpec?, credentials: CredentialRef?, volume: String?, readOnly: Bool) async throws -> Value { .object([:]) }
-    func unmountVolume(mountPoint: String) async throws -> Value { .object([:]) }
-    func ppcListPorts(target: String, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value { .object([:]) }
-    func ppcGetDictionary(target: String, portName: String, transport: TransportSpec?, credentials: CredentialRef?, language: Int16) async throws -> Value { .object([:]) }
-    func ppcSendEvent(target: String, portName: String, eventClass: String, eventID: String, parameters: [String: Value]?, waitReply: Bool, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value { .object([:]) }
-    func applescriptRun(script: String, defaultTarget: String?, zone: String?, checkOnly: Bool, timeoutSeconds: Double, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value { .object(["ok": .bool(true)]) }
-    func anaDiscover(transport: TransportSpec?, host: String?, port: UInt16?, zone: String?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func anaCommand(target: String?, action: String, anaSessionID: String?, params: [String: Value]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func anaScreenshot(_ request: ANAScreenshotRequest) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
-    func anaInput(_ request: ANAInputRequest) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
-    func anaShareScreen(_ request: ANAShareScreenRequest) async throws -> Value { .object(["ok": .bool(true)]) }
-    func anaCopyItems(_ request: ANACopyItemsRequest) async throws -> Value { .object([:]) }
-    func anaQuitApps(target: String?, anaSessionID: String?, appName: String?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func anaAnnounceAudio(target: String?, anaSessionID: String?, filePath: String?, chime: Bool, toneHz: Double?, durationSeconds: Double?, codec: String?, sampleRateHz: Double?, gain: Double?, paceRealTime: Bool, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object(["ok": .bool(true)]) }
-    func anaChat(action: String, target: String?, anaSessionID: String?, message: String?, adminName: String?, sinceSequence: UInt64?, waitSeconds: Double?, disconnectSession: Bool, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func timbuktuDiscover(transport: TransportSpec?, zone: String?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func timbuktuInfo(target: String, service: String?, transport: TransportSpec?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func timbuktuScreenshot(target: String, transport: TransportSpec?, credentials: CredentialRef?, settleMilliseconds: Int?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
-    func timbuktuInput(target: String, action: String, x: Int?, y: Int?, key: String?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
-    func timbuktuFlashNote(target: String, message: String, attachments: [String]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
+    func capabilitiesSnapshot() async -> Value { record() }
+    func sessionsSnapshot() async -> Value { record() }
+    func connectAFP(savedServer: String?, transport: TransportSpec?, credentials: CredentialRef?, volume: String?, readOnly: Bool?, openInGUI: Bool, uam: String?) async throws -> Value { record() }
+    func listMounts() async -> Value { record() }
+    func queryPackets(packetID: String?, protocols: [String]?, search: String?, source: String?, destination: String?, sinceID: UInt64?, limit: Int, includeDetails: Bool, includeHex: Bool, redactCredentials: Bool) async throws -> Value { record() }
+    func packetsResourceSnapshot() async -> Value { record() }
+    func listServices(kind: String?) async -> Value { record() }
+    func startService(kind: String, config: [String: Value]?, serviceID: String?) async throws -> Value { record() }
+    func stopService(serviceID: String, graceSeconds: Int?, message: String?) async throws -> Value { record() }
+    func serviceStatus(serviceID: String) async throws -> Value { record() }
+    func serviceAction(serviceID: String, action: String, params: [String: Value]?) async throws -> Value { record() }
+    func p2pStatus(includeDirectory: Bool, query: String?, accessFilter: String?) async throws -> Value { record() }
+    func p2pConfigure(params: [String: Value]) async throws -> Value { record() }
+    func p2pPeerAction(action: String, peerID: String?, greeting: String?, expiresHours: Double?, permissions: [String: Value]?, shareOverrides: [String: String]?) async throws -> Value { record() }
 
     func guiGetState(path: String?) async throws -> Value {
+        _ = record()
         let root: Value = .object([
             "focused": .string("chooser"),
             "windows": .object(["chooser": .bool(true), "mcp_activity": .bool(false)]),
@@ -1927,14 +1919,14 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     }
 
     func guiDispatch(action: String, params: [String: Value]?) async throws -> Value {
-        .object(["action": .string(action), "ok": .bool(true)])
+        _ = record()
+        return .object(["action": .string(action), "ok": .bool(true)])
     }
 
     func guiScreenshot(windowID: String?) async throws -> (payload: Value, pngData: Data) {
+        _ = record()
         let icon = MacIconParser.MacIcon(width: 2, height: 2, rgba: Data(repeating: 0xFF, count: 16))
         let png = icon.toPNG() ?? Data([0x89, 0x50, 0x4E, 0x47])
         return (.object(["window_id": .string(windowID ?? "all")]), png)
     }
-
-    func shutdown() async {}
 }

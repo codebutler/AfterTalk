@@ -1,8 +1,7 @@
 // PeerTransport.swift
 // AppleTalkP2P
 //
-// Shared P2P transport utilities & deterministic in-memory test transport:
-// - RFC 5389 STUN client packet codecs (XOR-MAPPED-ADDRESS encode/decode)
+// Deterministic in-memory test transport:
 // - `InMemoryPeerNetwork` / `InMemoryPeerChannelLink`: deterministic zero-network
 //   bidirectional link factory for fast unit & E2E tests
 //
@@ -13,106 +12,6 @@
 #if !os(WASI)
 
 public import Foundation
-
-// MARK: - RFC 5389 STUN Client
-
-/// This computer's address as the STUN server sees it (RFC 8489, XOR-MAPPED-ADDRESS).
-public struct STUNMappedAddress: Equatable, Sendable {
-    public let host: String
-    public let port: UInt16
-
-    public init(host: String, port: UInt16) {
-        self.host = host
-        self.port = port
-    }
-}
-
-/// RFC 5389 STUN Binding Request/Response codec (Section 6 & Section 15.2 `XOR-MAPPED-ADDRESS`).
-public enum STUNClient {
-    public static let magicCookie: UInt32 = 0x2112A442
-    public static let defaultServers: [(host: String, port: UInt16)] = [
-        ("stun.l.google.com", 19302),
-        ("stun.cloudflare.com", 3478),
-    ]
-
-    /// Build a 20-byte RFC 5389 Binding Request with a random 12-byte transaction ID.
-    public static func buildBindingRequest(transactionID: Data? = nil) -> (packet: Data, txID: Data) {
-        let txID: Data
-        if let transactionID, transactionID.count == 12 {
-            txID = transactionID
-        } else {
-            txID = Data((0..<12).map { _ in UInt8.random(in: 0...255) })
-        }
-        var pkt = Data(capacity: 20)
-        pkt.append(contentsOf: [0x00, 0x01]) // Binding Request
-        pkt.append(contentsOf: [0x00, 0x00]) // Length = 0
-        pkt.append(contentsOf: [0x21, 0x12, 0xA4, 0x42]) // Magic Cookie
-        pkt.append(txID)
-        return (pkt, txID)
-    }
-
-    /// Parse an RFC 5389 Binding Success Response (`0x0101`), extracting `XOR-MAPPED-ADDRESS` (`0x0020`)
-    /// or falling back to `MAPPED-ADDRESS` (`0x0001`).
-    public static func parseBindingResponse(_ data: Data, expectedTxID: Data) -> STUNMappedAddress? {
-        guard data.count >= 20 else { return nil }
-        let bytes = Array(data)
-        let msgType = (UInt16(bytes[0]) << 8) | UInt16(bytes[1])
-        let msgLen = Int((UInt16(bytes[2]) << 8) | UInt16(bytes[3]))
-        guard msgType == 0x0101, 20 + msgLen <= bytes.count else { return nil }
-        let cookie = (UInt32(bytes[4]) << 24) | (UInt32(bytes[5]) << 16) | (UInt32(bytes[6]) << 8) | UInt32(bytes[7])
-        guard cookie == magicCookie else { return nil }
-        guard Data(bytes[8..<20]) == expectedTxID else { return nil }
-
-        var offset = 20
-        var fallback: STUNMappedAddress?
-        while offset + 4 <= 20 + msgLen {
-            let attrType = (UInt16(bytes[offset]) << 8) | UInt16(bytes[offset + 1])
-            let attrLen = Int((UInt16(bytes[offset + 2]) << 8) | UInt16(bytes[offset + 3]))
-            offset += 4
-            guard offset + attrLen <= 20 + msgLen else { break }
-
-            if attrType == 0x0020 && attrLen >= 8 && bytes[offset + 1] == 0x01 {
-                // XOR-MAPPED-ADDRESS IPv4
-                let xPort = ((UInt16(bytes[offset + 2]) << 8) | UInt16(bytes[offset + 3])) ^ UInt16(magicCookie >> 16)
-                let a = bytes[offset + 4] ^ 0x21
-                let b = bytes[offset + 5] ^ 0x12
-                let c = bytes[offset + 6] ^ 0xA4
-                let d = bytes[offset + 7] ^ 0x42
-                return STUNMappedAddress(host: "\(a).\(b).\(c).\(d)", port: xPort)
-            } else if attrType == 0x0001 && attrLen >= 8 && bytes[offset + 1] == 0x01 {
-                let port = (UInt16(bytes[offset + 2]) << 8) | UInt16(bytes[offset + 3])
-                fallback = STUNMappedAddress(
-                    host: "\(bytes[offset + 4]).\(bytes[offset + 5]).\(bytes[offset + 6]).\(bytes[offset + 7])",
-                    port: port
-                )
-            }
-            // Attributes are 4-byte padded
-            offset += (attrLen + 3) & ~3
-        }
-        return fallback
-    }
-
-    /// Build a Binding Success Response (used in tests and loopback verification).
-    public static func buildBindingResponse(txID: Data, mappedHost: String, mappedPort: UInt16) -> Data {
-        let parts = mappedHost.split(separator: ".").compactMap { UInt8($0) }
-        guard parts.count == 4, txID.count == 12 else { return Data() }
-        var pkt = Data(capacity: 32)
-        pkt.append(contentsOf: [0x01, 0x01]) // Binding Success
-        pkt.append(contentsOf: [0x00, 0x0C]) // 12 bytes attribute
-        pkt.append(contentsOf: [0x21, 0x12, 0xA4, 0x42])
-        pkt.append(txID)
-        // XOR-MAPPED-ADDRESS (0x0020), len 8
-        pkt.append(contentsOf: [0x00, 0x20, 0x00, 0x08, 0x00, 0x01])
-        let xPort = mappedPort ^ UInt16(magicCookie >> 16)
-        pkt.append(UInt8(xPort >> 8))
-        pkt.append(UInt8(xPort & 0xFF))
-        pkt.append(parts[0] ^ 0x21)
-        pkt.append(parts[1] ^ 0x12)
-        pkt.append(parts[2] ^ 0xA4)
-        pkt.append(parts[3] ^ 0x42)
-        return pkt
-    }
-}
 
 // MARK: - InMemoryPeerNetwork (Deterministic Zero-Network Link Factory for Unit & E2E Tests)
 

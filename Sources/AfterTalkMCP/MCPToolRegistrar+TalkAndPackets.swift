@@ -13,33 +13,15 @@ import MCP
 extension MCPToolRegistrar {
     static func registerTalkAndPackets(_ ctx: Context) async {
         let backend = ctx.backend
+        let standalone = ctx.standalone
 
         await ctx.add(Tool(
             name: "talk_list_interfaces",
-            description: "List host Ethernet interfaces (with default route & BPF/XPC status) and USB serial devices (for TashTalk LocalTalk and ARAP dial-in). Optionally probes serial devices via TashTalk v2 Self-ID (0x04) when probe_tashtalk=true. Host-only; requires no software on any remote Mac. Call first when choosing an interface for AppleTalk operations.",
-            inputSchema: objSchema(properties: [
-                "probe_tashtalk": ["type": "boolean", "description": "Probe attached USB serial devices via TashTalk v2 Self-ID (0x04) to identify LocalTalk bridges and firmware versions (default false)."],
-            ]),
+            description: "List host Ethernet interfaces (with default route & BPF/XPC status) and USB serial devices (for TashTalk LocalTalk and ARAP dial-in). Host-only; requires no software on any remote Mac. Call first when choosing an interface for AppleTalk operations.",
+            inputSchema: objSchema(properties: [:]),
             annotations: [.readOnly, .idempotent, .closedWorld]
-        )) { args, _ in
-            var value = await backend.listInterfaces()
-            if args["probe_tashtalk"]?.boolValue == true {
-                let bridges = await TashTalkDiscovery.discoverDevices()
-                let encoded: [Value] = bridges.map { bridge in
-                    .object([
-                        "path": .string(bridge.device.path),
-                        "name": .string(bridge.device.name),
-                        "display_label": .string(bridge.displayLabel),
-                        "firmware_version": .string(bridge.selfID.displayVersion),
-                        "raw_identifier": .string("\(bridge.selfID.magic)\(bridge.selfID.rawVersion)"),
-                    ])
-                }
-                if case .object(var dict) = value {
-                    dict["tashtalk_bridges"] = .array(encoded)
-                    value = .object(dict)
-                }
-            }
-            return MCPValueCodec.result(value)
+        )) { _, _ in
+            MCPValueCodec.result(await standalone.listInterfaces())
         }
 
         await ctx.add(Tool(
@@ -52,7 +34,7 @@ extension MCPToolRegistrar {
             ]),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            let val = try await backend.listZones(
+            let val = try await standalone.listZones(
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 localOnly: args["local_only"]?.boolValue ?? false,
                 timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 2.0)
@@ -75,7 +57,7 @@ extension MCPToolRegistrar {
             ]),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            let val = try await backend.discoverNetwork(
+            let val = try await standalone.discoverNetwork(
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 nbpObject: args["nbp_object"]?.stringValue,
                 nbpType: args["nbp_type"]?.stringValue,
@@ -106,7 +88,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.readOnly, .idempotent, .openWorld]
         )) { args, _ in
-            let val = try await backend.probeTarget(
+            let val = try await standalone.probeTarget(
                 target: try reqString(args, "target"),
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 checks: args["checks"]?.arrayValue?.compactMap(\.stringValue),
@@ -135,7 +117,7 @@ extension MCPToolRegistrar {
             annotations: [.readOnly, .idempotent, .openWorld]
         )) { args, _ in
             let proto = args["protocol"]?.stringValue ?? "timelord"
-            let val = try await backend.queryTime(
+            let val = try await standalone.queryTime(
                 protocolMode: proto,
                 target: args["target"]?.stringValue,
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
@@ -161,7 +143,7 @@ extension MCPToolRegistrar {
             ]),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            let val = try await backend.sniffPackets(
+            let val = try await standalone.sniffPackets(
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 protocols: args["protocols"]?.arrayValue?.compactMap(\.stringValue),
                 maxPackets: min(500, max(1, args["max_packets"]?.intValue ?? 50)),
@@ -226,7 +208,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.readOnly, .idempotent, .closedWorld]
         )) { args, _ in
-            let val = try backend.decodeRawPacket(
+            let val = try standalone.decodeRawPacket(
                 data: try reqString(args, "data"),
                 layer: args["layer"]?.stringValue ?? "ethernet_frame",
                 redactCredentials: args["redact_credentials"]?.boolValue ?? true
@@ -245,7 +227,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            let val = try await backend.appUpdateCheck(
+            let val = try await standalone.appUpdateCheck(
                 channel: args["channel"]?.stringValue,
                 manifestURL: args["manifest_url"]?.stringValue
             )

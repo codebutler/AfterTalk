@@ -451,7 +451,7 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
         var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
 
-        @Option(name: .long, help: "TashTalk USB serial device path or 'auto' for v2 Self-ID discovery (e.g. /dev/cu.usbserial-... or auto)")
+        @Option(name: .long, help: "TashTalk USB serial device path or 'auto' for the only one (e.g. /dev/cu.usbserial-... or auto)")
         var serialDevice: String?
 
         @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk or serial path for TashTalk (default: auto)")

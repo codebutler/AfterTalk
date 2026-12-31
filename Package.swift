@@ -896,6 +896,7 @@ if enableGUI {
             "Services/GUIMCPBackend+GUIBridge.swift",
             "Services/GUIMCPBackend+PacketMonitor.swift",
             "Services/GUIMCPBackend+ServiceActions.swift",
+            "Services/GUIMCPBackend+ServiceStatus.swift",
             "Services/GUIMCPBackend+Services.swift",
             "Services/FSKitMountService.swift",
         ])

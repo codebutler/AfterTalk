@@ -1391,35 +1391,6 @@ final class WASIVirtualEnvironment {
         )
     }
 
-    private func populateG4Volume(_ volume: WASIVFSVolume) async {
-        let note = """
-        Power Mac G4 (AGP Graphics) — Mac OS 9.2.2
-        ==========================================
-        Served live over AfterTalk's real AFP 2.2 server core inside WebAssembly!
-        """
-        await volume.seedFile(
-            parentID: 2,
-            name: "System Read Me.txt",
-            fileType: "TEXT",
-            creator: "ttxt",
-            dataFork: Data(note.utf8)
-        )
-        let apps = await volume.seedFolder(parentID: 2, name: "Applications (Mac OS 9)")
-        await volume.seedFile(
-            parentID: apps,
-            name: "SimpleText",
-            fileType: "APPL",
-            creator: "ttxt",
-            dataFork: Data("SimpleText 1.4".utf8),
-            resourceFork: Self.buildRichScrapbookResourceFork(
-                pict: Self.buildDemoPICTResource(),
-                sound: Self.buildDemoSoundResource(),
-                styl: Self.buildWelcomeSimpleText().styl,
-                text: Self.buildWelcomeSimpleText().text
-            )
-        )
-    }
-
     // MARK: - Spec-Authentic Classic Mac Binary Builders
 
     private static func appendU16(_ d: inout Data, _ v: UInt16) {

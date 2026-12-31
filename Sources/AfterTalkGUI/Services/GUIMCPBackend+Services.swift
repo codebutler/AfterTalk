@@ -4,7 +4,7 @@
 // Live GUI-mirrored background service lifecycle (`service_list`, `service_start`,
 // `service_stop`). A `service_start` with settings goes to `StandaloneMCPBackend`, so the
 // settings the user saved in the app stay as they are.
-// Status snapshots and live actions live in `GUIMCPBackend+ServiceActions.swift`.
+// The status is in `GUIMCPBackend+ServiceStatus.swift`, the actions in `GUIMCPBackend+ServiceActions.swift`.
 
 import Foundation
 import MCP
@@ -40,14 +40,11 @@ extension GUIMCPBackend {
         return k
     }
 
-    // MARK: - List Services
-
-    func listServices(kind: String?) async -> Value {
-        let filterKind = Self.canonicalKind(for: kind)
-        let base = await standalone.listServices(kind: filterKind)
-        let guiServices = await MainActor.run { [weak appState] () -> [(id: String, kind: String, running: Bool)] in
+    /// The services of the app, running or not.
+    func appServices() async -> [(id: String, kind: String, running: Bool)] {
+        await MainActor.run { [weak appState] in
             guard let appState else { return [] }
-            let all: [(id: String, kind: String, running: Bool)] = [
+            return [
                 ("gui:file_sharing", "afp_server", appState.fileSharingService.isRunning),
                 ("gui:backup", "backup", appState.backupService.isSchedulerRunning),
                 ("gui:print_sharing", "print_server", appState.printSharingService.isRunning),
@@ -60,8 +57,15 @@ extension GUIMCPBackend {
                 ("gui:arap", "arap", appState.arapService.isRunning),
                 ("gui:packet_monitor", "packet_monitor", appState.packetMonitor.isCapturing),
             ]
-            return all.filter { filterKind == nil || $0.kind == filterKind }
         }
+    }
+
+    // MARK: - List Services
+
+    func listServices(kind: String?) async -> Value {
+        let filterKind = Self.canonicalKind(for: kind)
+        let base = await standalone.listServices(kind: filterKind)
+        let guiServices = await appServices().filter { filterKind == nil || $0.kind == filterKind }
 
         let guiValues: [Value] = guiServices.map { svc in
             .object([
@@ -119,22 +123,9 @@ extension GUIMCPBackend {
             throw AfterTalkMCPError.invalidArgument("The service ID '\(serviceID)' is in use. Choose another ID.")
         }
 
-        let alreadyRunning = await MainActor.run { () -> Bool in
-            switch guiID {
-            case "gui:file_sharing": return appState.fileSharingService.isRunning
-            case "gui:backup": return appState.backupService.isSchedulerRunning
-            case "gui:print_sharing": return appState.printSharingService.isRunning
-            case "gui:airprint_bridge": return appState.printSharingService.isAirPrintRunning
-            case "gui:router": return appState.routerService.isRunning
-            case "gui:macip": return appState.macIPGatewayService.isRunning
-            case "gui:time_server": return appState.timeServerService.isRunning
-            case "gui:netboot": return appState.netBootService.isRunning
-            case "gui:retro_proxy": return appState.retroProxyService.isHTTPRunning
-            case "gui:arap": return appState.arapService.isRunning
-            case "gui:packet_monitor": return appState.packetMonitor.isCapturing
-            default: return false
-            }
-        }
+        let alreadyRunning = guiID == "gui:retro_proxy"
+            ? await appState.retroProxyService.isHTTPRunning
+            : await appServices().contains { $0.id == guiID && $0.running }
 
         if alreadyRunning {
             if cfg.isEmpty {

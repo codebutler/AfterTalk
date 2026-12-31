@@ -464,9 +464,9 @@ extension PrintSharingService {
             return
         }
 
-        let io: any AppleTalkDatagramIO
+        let connection: ConstructedAppleTalkIO
         do {
-            io = try PlatformBridge.makeAppleTalkIO(interface: interfaceName, useXPC: useXPC, replySocket: 0x24).io
+            connection = try PlatformBridge.makeAppleTalkIO(interface: interfaceName, useXPC: useXPC, replySocket: 0x24)
         } catch {
             airPrintErrorMessage = error.localizedDescription
             return
@@ -477,6 +477,7 @@ extension PrintSharingService {
         }
         persistConfig()
 
+        let io = connection.io
         airPrintRunToken &+= 1
         let myToken = airPrintRunToken
         let priorStop = pendingAirPrintStopTask
@@ -507,6 +508,7 @@ extension PrintSharingService {
             self.airPrintBridge = bridge
 
             do {
+                try await io.open(interface: connection.openSpec, promiscuous: true)
                 let boundPort = try await bridge.start()
                 let advertisedHost = await bridge.advertisedHost
                 guard self.airPrintRunToken == myToken, !Task.isCancelled else {

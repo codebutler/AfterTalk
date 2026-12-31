@@ -11,7 +11,7 @@ import MCP
 
 extension MCPToolRegistrar {
     static func registerPrinting(_ ctx: Context) async {
-        let backend = ctx.backend
+        let standalone = ctx.standalone
 
         await ctx.add(Tool(
             name: "print_printers",
@@ -25,7 +25,7 @@ extension MCPToolRegistrar {
             ]),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            MCPValueCodec.result(try await backend.queryPrinters(
+            MCPValueCodec.result(try await standalone.queryPrinters(
                 printer: args["printer"]?.stringValue,
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 zone: args["zone"]?.stringValue,
@@ -52,7 +52,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.nonDestructive, .openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.sendPrintJob(
+            MCPValueCodec.result(try await standalone.sendPrintJob(
                 printer: try reqString(args, "printer"),
                 localPath: args["local_path"]?.stringValue,
                 textContent: args["text_content"]?.stringValue,
@@ -84,7 +84,7 @@ extension MCPToolRegistrar {
             if action == "startup_page", args["params"]?.objectValue?["enabled"] == nil { return false }
             return true
         }) { args, _ in
-            MCPValueCodec.result(try await backend.laserWriterUtility(
+            MCPValueCodec.result(try await standalone.laserWriterUtility(
                 printer: try reqString(args, "printer"),
                 action: try reqString(args, "action"),
                 params: args["params"]?.objectValue,
