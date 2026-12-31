@@ -109,11 +109,7 @@ struct ANAActionModals: Screen {
 
     @UIBuilder private func renderConnectIPModal() -> Void {
         OpenPopupTrigger("Add Computer by IP###ana_connect_ip_modal", trigger: ana.$showConnectIPModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal("Add Computer by IP###ana_connect_ip_modal", flags: modalFlags) { [self] in
+        PopupModal("Add Computer by IP###ana_connect_ip_modal") { [self] in
             let startX = UI.cursorPos.x
             let modalW: Float = 436
             let fieldColX = startX + 76
@@ -203,13 +199,8 @@ struct ANAActionModals: Screen {
 
     @UIBuilder private func renderPasswordModal() -> Void {
         OpenPopupTrigger("Connect to Client###ana_password_modal", trigger: ana.$showPasswordModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
         PopupModal(
             "Connect to Client###ana_password_modal",
-            flags: modalFlags,
             onDismiss: { ana.cancelPasswordPrompt() }
         ) { [self] in
             let startX = UI.cursorPos.x
@@ -246,8 +237,7 @@ struct ANAActionModals: Screen {
 
             if !ana.passwordPromptError.isEmpty {
                 Spacing()
-                TextWrapped(ana.passwordPromptError)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(ana.passwordPromptError)
             }
 
             DialogButtonBar(
@@ -272,11 +262,7 @@ struct ANAActionModals: Screen {
 
     @UIBuilder private func renderSendMessageModal() -> Void {
         OpenPopupTrigger("Send Message###ana_send_message_modal", trigger: ana.$showSendMessageModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal("Send Message###ana_send_message_modal", flags: modalFlags) { [self] in
+        PopupModal("Send Message###ana_send_message_modal") { [self] in
             let startX = UI.cursorPos.x
             let modalW: Float = 400
             let fieldColX = startX + 72
@@ -315,11 +301,7 @@ struct ANAActionModals: Screen {
 
     @UIBuilder private func renderLockModal() -> Void {
         OpenPopupTrigger("Lock Screen###ana_lock_modal", trigger: ana.$showLockModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal("Lock Screen###ana_lock_modal", flags: modalFlags) { [self] in
+        PopupModal("Lock Screen###ana_lock_modal") { [self] in
             let startX = UI.cursorPos.x
             let modalW: Float = 400
             let fieldColX = startX + 76
@@ -358,11 +340,7 @@ struct ANAActionModals: Screen {
 
     @UIBuilder private func renderInventoryModal() -> Void {
         OpenPopupTrigger("Computer Info###ana_inventory_modal", trigger: ana.$showInventoryModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal("Computer Info###ana_inventory_modal", flags: modalFlags) { [self] in
+        PopupModal("Computer Info###ana_inventory_modal") { [self] in
             let modalW: Float = 440
             if let report = ana.inventoryModalReport {
                 ANAInventoryReportBody(report: report, modalWidth: modalW)
@@ -384,11 +362,7 @@ struct ANAActionModals: Screen {
 
     @UIBuilder private func renderLaunchAppModal() -> Void {
         OpenPopupTrigger("Open Application###ana_launch_modal", trigger: ana.$showLaunchAppModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal("Open Application###ana_launch_modal", flags: modalFlags) { [self] in
+        PopupModal("Open Application###ana_launch_modal") { [self] in
             let modalW: Float = 380
             Text("Application name or Classic Mac path:")
             Spacing()
@@ -414,38 +388,18 @@ struct ANAActionModals: Screen {
     }
 
     @UIBuilder private func renderPowerConfirmModal() -> Void {
-        OpenPopupTrigger("Confirm Power Action###ana_power_modal", trigger: ana.$showPowerConfirmModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal("Confirm Power Action###ana_power_modal", flags: modalFlags) { [self] in
-            let modalW: Float = 380
-            let targetName = ana.selectedMachine?.endpoint.name ?? "Selected Computer"
+        AlertModal(name: "Confirm Power Action###ana_power_modal", trigger: ana.$showPowerConfirmModal) { [self] in
+            let machine = ana.selectedMachine
             let actionName = ana.pendingPowerAction.description
-
-            Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(32, 32))
-            SameLine(spacing: 12)
-            Group {
-                Text("\(actionName) \"\(targetName)\"?")
-                Caption("Unsaved work on the remote Classic Mac may be lost.")
-            }
-
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("Cancel", minWidth: 96) { [self] in
-                        ana.showPowerConfirmModal = false
-                        CloseCurrentPopup.now()
-                    },
-                    DialogButton(actionName, minWidth: 96, isDefault: true) { [self] in
-                        if let m = ana.selectedMachine {
-                            ana.performPowerAction(ana.pendingPowerAction, on: m, useHelper: useHelper(for: m))
-                        }
-                        ana.showPowerConfirmModal = false
-                        CloseCurrentPopup.now()
-                    },
-                ],
-                width: modalW
+            return Alert(
+                icon: .caution,
+                message: "\(actionName) \"\(machine?.endpoint.name ?? "Selected Computer")\"?",
+                detail: "Unsaved work on the remote Classic Mac may be lost.",
+                action: Alert.Action(title: actionName, isEnabled: machine != nil) { [self] in
+                    guard let machine else { return }
+                    ana.performPowerAction(ana.pendingPowerAction, on: machine, useHelper: useHelper(for: machine))
+                },
+                dismiss: {}
             )
         }
     }
@@ -467,13 +421,6 @@ struct ANARemoteScreenView: Screen {
         return appState.shouldUseHelper(forInterface: iface)
     }
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         let displayW: Float = 640
         let displayH: Float = 480
@@ -490,15 +437,12 @@ struct ANARemoteScreenView: Screen {
         let capturingRemoteKeys = window.isControlMode && !window.isScreenLocked && !hasRemoteModal
         // Disable ImGui keyboard nav only while actively forwarding keystrokes to the remote Classic Mac
         // so Tab, Space, Return, Escape, Cmd+., and Arrow keys are never stolen from the remote session.
-        let effectiveFlags = capturingRemoteKeys
-            ? (windowFlags | ImGuiWindowFlags(ImGuiWindowFlags_NoNavInputs.rawValue))
-            : windowFlags
 
         Window("\(window.windowTitle)\(window.windowID)",
+               style: .fitted,
                open: window.$isOpen,
                size: ImVec2(outerW, 0),
-               sizeCondition: .always,
-               flags: effectiveFlags) { [self] in
+               sizeCondition: .always) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .anaRemoteScreen(window) }
 
             // Keyboard-accessible toggle out of Control Mode back to Observe Mode (Cmd+Shift+O)
@@ -708,10 +652,8 @@ struct ANARemoteScreenView: Screen {
             )
             SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + stripHeight + displayH))
         }
-        .styleVar(
-            ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue),
-            ImVec2(0, 0)
-        )
+        .forwardsKeyboard(capturingRemoteKeys)
+        .edgeToEdge()
     }
 
     // MARK: - Remote Input Mapping (Control Mode)
@@ -819,11 +761,7 @@ struct ANARemoteScreenView: Screen {
     @UIBuilder private func renderWindowMessageModal(machine: ANALabMachine?) -> Void {
         let popupID = "Send Message###ana_win_msg_\(window.id.uuidString)"
         OpenPopupTrigger(popupID, trigger: window.$showSendMessageModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal(popupID, flags: modalFlags) { [self] in
+        PopupModal(popupID) { [self] in
             let startX = UI.cursorPos.x
             let modalW: Float = 380
             let fieldColX = startX + 70
@@ -860,11 +798,7 @@ struct ANARemoteScreenView: Screen {
     @UIBuilder private func renderWindowLockModal(machine: ANALabMachine?) -> Void {
         let popupID = "Lock Screen###ana_win_lock_\(window.id.uuidString)"
         OpenPopupTrigger(popupID, trigger: window.$showLockCurtainModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal(popupID, flags: modalFlags) { [self] in
+        PopupModal(popupID) { [self] in
             let modalW: Float = 380
             Text("Curtain message for \"\(window.computerName)\":")
             Spacing()
@@ -897,11 +831,7 @@ struct ANARemoteScreenView: Screen {
     @UIBuilder private func renderWindowInventoryModal() -> Void {
         let popupID = "Computer Info###ana_win_inv_\(window.id.uuidString)"
         OpenPopupTrigger(popupID, trigger: window.$showInventoryModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal(popupID, flags: modalFlags) { [self] in
+        PopupModal(popupID) { [self] in
             let modalW: Float = 440
             if let report = ana.inventoryModalReport {
                 ANAInventoryReportBody(report: report, modalWidth: modalW)

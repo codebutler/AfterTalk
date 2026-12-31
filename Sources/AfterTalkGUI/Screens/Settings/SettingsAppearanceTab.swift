@@ -143,9 +143,7 @@ extension SettingsScreen {
 
             if !appState.loginItemError.isEmpty {
                 Spacing()
-                Text(appState.loginItemError)
-                    .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(appState.loginItemError)
             }
 
             Spacing()
@@ -277,10 +275,9 @@ extension SettingsScreen {
             Caption("Choose the Classic Mac OS 9 highlight and accent color scheme:", wrapped: true)
             Spacing()
             let boxInnerWidth = innerWidth - 20
-            Child(
+            ListWell(
                 "##settings_schemes_list",
-                size: ImVec2(boxInnerWidth, listHeight),
-                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                size: ImVec2(boxInnerWidth, listHeight)
             ) {
                 ListFontScope {
                     SelectableList(count: totalSchemeRows, selection: schemeBinding) { i in
@@ -296,7 +293,6 @@ extension SettingsScreen {
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
             if isLinuxUI {
                 Spacing()

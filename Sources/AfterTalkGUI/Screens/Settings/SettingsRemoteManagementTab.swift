@@ -152,56 +152,47 @@ extension SettingsScreen {
         let errorReserve: Float = rm.errorMessage.isEmpty ? 0 : 24
         let tableH = max(112, (UI.contentRegionAvail.y - 34 - errorReserve).rounded(.down))
 
-        ListFontScope {
-            Table(
-                "##rm_authorized_admins_table",
-                columns: 4,
-                flags: PlatinumForm.tableFlags,
-                outerSize: ImVec2(innerWidth, tableH)
-            ) {
-                TableSetupColumn("Label", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                TableSetupColumn("Fingerprint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 104)
-                TableSetupColumn("Role", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                TableSetupColumn("Last Seen", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
+        ListTable(
+            "##rm_authorized_admins_table",
+            columns: 4,
+            size: ImVec2(innerWidth, tableH)
+        ) {
+            TableSetupColumn("Label", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+            TableSetupColumn("Fingerprint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 104)
+            TableSetupColumn("Role", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+            TableSetupColumn("Last Seen", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
+            TableSetupScrollFreeze(cols: 0, rows: 1)
+            TableHeadersRow()
 
-                if rm.authorizedAdmins.isEmpty {
-                    TableNextRow()
+            if rm.authorizedAdmins.isEmpty {
+                TableNextRow()
+                TableNextColumn()
+                TextDisabled("No authorized keys yet. Click Add... to pair a client.")
+                TableNextColumn()
+                TableNextColumn()
+                TableNextColumn()
+            } else {
+                ForEachIndex(0..<rm.authorizedAdmins.count) { i in
+                    let admin = rm.authorizedAdmins[i]
+                    let isSelected = (rm.selectedAdminIndex == Int32(i))
+                    let textCol = UI.platinumRowTextColor(selected: isSelected)
+                    ListTableRow(selected: isSelected)
                     TableNextColumn()
-                    TextDisabled("No authorized keys yet. Click Add... to pair a client.")
-                    TableNextColumn()
-                    TableNextColumn()
-                    TableNextColumn()
-                } else {
-                    ForEachIndex(0..<rm.authorizedAdmins.count) { i in
-                        let admin = rm.authorizedAdmins[i]
-                        let isSelected = (rm.selectedAdminIndex == Int32(i))
-                        let textCol = UI.platinumRowTextColor(selected: isSelected)
-                        TableNextRow()
-                        if isSelected {
-                            TableSetBgColor(
-                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                color: UI.platinumRowHighlightU32()
-                            )
-                        }
-                        TableNextColumn()
-                        Selectable(
-                            "\(admin.label)##rm_admin_\(admin.id)",
-                            selected: .constant(isSelected),
-                            flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue)
-                        ) {
-                            rm.selectedAdminIndex = Int32(i)
-                        }
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        TableNextColumn()
-                        Text(admin.fingerprint).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        TableNextColumn()
-                        Text(admin.role.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        TableNextColumn()
-                        let seenStr = admin.lastSeenAt.map { Self.remoteAdminDateFormatter.string(from: $0) } ?? "Never"
-                        Text(seenStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    Selectable(
+                        "\(admin.label)##rm_admin_\(admin.id)",
+                        selected: .constant(isSelected),
+                        flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue)
+                    ) {
+                        rm.selectedAdminIndex = Int32(i)
                     }
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    TableNextColumn()
+                    Text(admin.fingerprint).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    TableNextColumn()
+                    Text(admin.role.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    TableNextColumn()
+                    let seenStr = admin.lastSeenAt.map { Self.remoteAdminDateFormatter.string(from: $0) } ?? "Never"
+                    Text(seenStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                 }
             }
         }
@@ -232,39 +223,30 @@ extension SettingsScreen {
         let errorReserve: Float = rm.errorMessage.isEmpty ? 0 : 24
         let tableH = max(112, (UI.contentRegionAvail.y - 34 - errorReserve).rounded(.down))
 
-        ListFontScope {
-            Table(
-                "##rm_browse_roots_table",
-                columns: 1,
-                flags: PlatinumForm.tableFlags,
-                outerSize: ImVec2(innerWidth, tableH)
-            ) {
-                TableSetupColumn("Allowed Folder Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
+        ListTable(
+            "##rm_browse_roots_table",
+            columns: 1,
+            size: ImVec2(innerWidth, tableH)
+        ) {
+            TableSetupColumn("Allowed Folder Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+            TableSetupScrollFreeze(cols: 0, rows: 1)
+            TableHeadersRow()
 
-                if rm.allowedBrowseRoots.isEmpty {
-                    TableNextRow()
+            if rm.allowedBrowseRoots.isEmpty {
+                TableNextRow()
+                TableNextColumn()
+                TextDisabled("Default (Home and Shared Folders)")
+            } else {
+                ForEachIndex(0..<rm.allowedBrowseRoots.count) { i in
+                    let rootPath = rm.allowedBrowseRoots[i]
+                    let isSelected = (rm.selectedRootIndex == Int32(i))
+                    let textCol = UI.platinumRowTextColor(selected: isSelected)
+                    ListTableRow(selected: isSelected)
                     TableNextColumn()
-                    TextDisabled("Default (Home and Shared Folders)")
-                } else {
-                    ForEachIndex(0..<rm.allowedBrowseRoots.count) { i in
-                        let rootPath = rm.allowedBrowseRoots[i]
-                        let isSelected = (rm.selectedRootIndex == Int32(i))
-                        let textCol = UI.platinumRowTextColor(selected: isSelected)
-                        TableNextRow()
-                        if isSelected {
-                            TableSetBgColor(
-                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                color: UI.platinumRowHighlightU32()
-                            )
-                        }
-                        TableNextColumn()
-                        Selectable("\(rootPath)##rm_root_\(i)", selected: .constant(isSelected)) {
-                            rm.selectedRootIndex = Int32(i)
-                        }
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    Selectable("\(rootPath)##rm_root_\(i)", selected: .constant(isSelected)) {
+                        rm.selectedRootIndex = Int32(i)
                     }
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                 }
             }
         }

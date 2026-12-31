@@ -16,14 +16,6 @@ struct LoginScreen: Screen {
 
     private let dialogWidth: Float = 444
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         // The close box does what Cancel does, and like Cancel it waits while Change Password is open.
         let openBinding = Binding<Bool>(
@@ -34,11 +26,11 @@ struct LoginScreen: Screen {
         )
 
         Window("Connect to Server\(AfterTalkWindowID.login)",
+               style: .dialog,
                open: openBinding,
                size: ImVec2(dialogWidth, 0),
                sizeCondition: .always,
-               isModal: true,
-               flags: windowFlags) { [self] in
+               isModal: true) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .login }
 
             let trimmedUser = state.login.username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -145,6 +137,5 @@ struct LoginScreen: Screen {
                 width: availW
             )
         }
-        .dialogPadding()
     }
 }

@@ -23,11 +23,6 @@ struct TimeActivityScreen: Screen {
 
     private static let filterLabels = ["All", "TimeLord", "SNTP"]
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     private var effectiveTimeInterface: String {
         let timeInterfaces = appState.printSharingInterfaces
         if !timeServer.selectedInterface.isEmpty && timeInterfaces.contains(timeServer.selectedInterface) {
@@ -52,12 +47,12 @@ struct TimeActivityScreen: Screen {
 
     @UIBuilder var body: Void {
         Window("Time Activity\(AfterTalkWindowID.timeActivity)",
+               style: .utility,
                open: appState.$showTimeActivity,
                size: ImVec2(680, 340),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(500, 240),
-               maxSize: ImVec2(1400, 1000),
-               flags: windowFlags) { [self] in
+               maxSize: ImVec2(1400, 1000)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .timeActivity }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
@@ -111,40 +106,34 @@ struct TimeActivityScreen: Screen {
                 let footerReserve: Float = 30
                 let tableH = max(110, avail.y - footerReserve)
 
-                ListFontScope {
-                    Table(
-                        "##time_live_activity_table",
-                        columns: 4,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(avail.x, tableH)
-                    ) {
-                        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                        TableSetupColumn("Protocol", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 86)
-                        TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.54)
-                        TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.46)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##time_live_activity_table",
+                    columns: 4,
+                    size: ImVec2(avail.x, tableH)
+                ) {
+                    TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                    TableSetupColumn("Protocol", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 86)
+                    TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.54)
+                    TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.46)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        ForEachIndex(0..<rows.count) { i in
-                            let row = rows[i]
-                            TableNextRow()
+                    ForEachIndex(0..<rows.count) { i in
+                        let row = rows[i]
+                        TableNextRow()
 
-                            TableNextColumn()
-                            Text(Self.timeFormatter.string(from: row.timestamp))
+                        TableNextColumn()
+                        Text(Self.timeFormatter.string(from: row.timestamp))
 
-                            TableNextColumn()
-                            Text(row.protocolLabel)
+                        TableNextColumn()
+                        Text(row.protocolLabel)
 
-                            TableNextColumn()
-                            Text(row.clientLabel)
+                        TableNextColumn()
+                        Text(row.clientLabel)
 
-                            TableNextColumn()
-                            Text(row.detailLabel)
-                        }
+                        TableNextColumn()
+                        Text(row.detailLabel)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
 

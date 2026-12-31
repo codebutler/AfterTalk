@@ -17,6 +17,38 @@ public enum WindowCondition {
     }
 }
 
+/// The kinds of window AfterTalk has. Pick one; there is no way to pass raw window flags.
+public enum WindowStyle {
+    /// A document window: the reader can resize it, and it scrolls when its contents don't fit.
+    case document
+    /// An activity or utility window: resizable, and its lists scroll instead of the window.
+    case utility
+    /// A window of one exact size, given with `size:`.
+    case fixed
+    /// A window that is always as large as its contents, with a collapse box.
+    case fitted
+    /// A dialog or alert: as large as its contents, no collapse box, `12pt` padding.
+    case dialog
+    /// A resizable panel without a title bar. Give it a `dragStrip` to move it by.
+    case panel
+
+    var flags: ImGuiWindowFlags {
+        let noWindowScroll = ImGuiWindowFlags_NoScrollbar.rawValue | ImGuiWindowFlags_NoScrollWithMouse.rawValue
+        let fitted = noWindowScroll | ImGuiWindowFlags_NoResize.rawValue | ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        switch self {
+        case .document: return 0
+        case .utility: return ImGuiWindowFlags(noWindowScroll)
+        case .fixed: return ImGuiWindowFlags(noWindowScroll | ImGuiWindowFlags_NoResize.rawValue)
+        case .fitted: return ImGuiWindowFlags(fitted)
+        case .dialog: return ImGuiWindowFlags(fitted | ImGuiWindowFlags_NoCollapse.rawValue)
+        case .panel:
+            return ImGuiWindowFlags(
+                noWindowScroll | ImGuiWindowFlags_NoTitleBar.rawValue | ImGuiWindowFlags_NoCollapse.rawValue
+            )
+        }
+    }
+}
+
 /// A top-level ImGui window created with `Begin`/`End`.
 ///
 /// In native multi-window mode (`NativeWindowManager.shared.isEnabled`), each top-level
@@ -35,7 +67,7 @@ public struct Window: UIComponent {
 
     let name: String
     var open: Binding<Bool>?
-    var flags: ImGuiWindowFlags
+    private(set) var flags: ImGuiWindowFlags
     var isPalette: Bool
     var isModal: Bool
     var nextSize: (size: ImVec2, cond: ImGuiCond)?
@@ -50,6 +82,7 @@ public struct Window: UIComponent {
     @discardableResult
     public init(
         _ name: String,
+        style: WindowStyle = .document,
         open: Binding<Bool>? = nil,
         size: ImVec2? = nil,
         sizeCondition: WindowCondition = .always,
@@ -61,13 +94,15 @@ public struct Window: UIComponent {
         contentSize: ImVec2? = nil,
         isPalette: Bool = false,
         isModal: Bool = false,
-        flags: ImGuiWindowFlags = 0,
         onZoom: (() -> Void)? = nil,
         @UIBuilder content: @escaping () -> Void
     ) {
         self.name = name
         self.open = open
-        self.flags = flags
+        self.flags = style.flags
+        if case .dialog = style {
+            styleOverrides = [Self.padding(DialogButtonBar.dialogWindowPadding)]
+        }
         self.isPalette = isPalette
         self.isModal = isModal
         if let size { self.nextSize = (size, sizeCondition.rawValue) }
@@ -161,7 +196,7 @@ public struct Window: UIComponent {
         return copy
     }
 
-    /// Defines a draggable top strip for borderless (`ImGuiWindowFlags_NoTitleBar`) floating panels.
+    /// Defines a draggable top strip for `.panel` windows.
     public func dragStrip(height: Float, leftExclude: Float = 0, rightExclude: Float = 0) -> Window {
         var copy = self
         copy.customDragStrip = PlatinumDragStrip(
@@ -172,10 +207,11 @@ public struct Window: UIComponent {
         return copy
     }
 
-    /// Returns a copy with the specified window flags.
-    public func windowFlags(_ flags: ImGuiWindowFlags) -> Window {
+    /// Leaves Tab, Space, Return, Escape and the arrow keys to the window's own key handling while `active`.
+    public func forwardsKeyboard(_ active: Bool) -> Window {
+        guard active else { return self }
         var copy = self
-        copy.flags = flags
+        copy.flags |= ImGuiWindowFlags(ImGuiWindowFlags_NoNavInputs.rawValue)
         return copy
     }
 
@@ -257,8 +293,14 @@ public struct Window: UIComponent {
         return copy
     }
 
-    /// Applies standard Classic Mac OS 8/9 Platinum dialog interior padding (`12pt` on all sides).
-    public func dialogPadding(_ padding: ImVec2 = DialogButtonBar.dialogWindowPadding) -> Window {
-        styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), padding)
+    /// Lets the contents reach the window frame (no interior padding).
+    public func edgeToEdge() -> Window {
+        var copy = self
+        copy.styleOverrides.append(Self.padding(ImVec2(0, 0)))
+        return copy
+    }
+
+    private static func padding(_ padding: ImVec2) -> WindowStyleOverride {
+        .vec2Var(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), padding)
     }
 }

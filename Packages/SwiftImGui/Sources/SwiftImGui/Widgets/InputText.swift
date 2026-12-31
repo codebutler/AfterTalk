@@ -217,6 +217,7 @@ public struct InputText: UIComponent {
 /// A multi-line text input widget backed by a `Binding<String>`.
 public struct InputTextMultiline: UIComponent {
     private let label: String
+    private let hint: String
     private let text: Binding<String>
     private var bufferSize: Int
     private var size: ImVec2
@@ -227,12 +228,14 @@ public struct InputTextMultiline: UIComponent {
     /// Creates a multi-line text input.
     /// - Parameters:
     ///   - label: The widget label.
+    ///   - hint: Placeholder text shown while the text is empty.
     ///   - text: A binding to the string value.
     ///   - bufferSize: Maximum buffer size in bytes (default 1024).
     ///   - size: The widget size (default 0,0 = auto).
     ///   - flags: ImGui input text flags.
-    public init(_ label: String, text: Binding<String>, bufferSize: Int = 1024, size: ImVec2 = ImVec2(0, 0), flags: ImGuiInputTextFlags = ImGuiInputTextFlags(0)) {
+    public init(_ label: String, hint: String = "", text: Binding<String>, bufferSize: Int = 1024, size: ImVec2 = ImVec2(0, 0), flags: ImGuiInputTextFlags = ImGuiInputTextFlags(0)) {
         self.label = label
+        self.hint = hint
         self.text = text
         self.bufferSize = bufferSize
         self.size = size
@@ -269,6 +272,10 @@ public struct InputTextMultiline: UIComponent {
         let padY = ImGui.GetStyle().pointee.FramePadding.y
         ImGui.PushStyleVar(ImGuiStyleVar(ImGuiStyleVar_FramePadding.rawValue), ImVec2(5.0, padY))
         defer { ImGui.PopStyleVar(1) }
+        let origin = ImGui.GetCursorScreenPos()
+        defer {
+            if text.value.isEmpty && !hint.isEmpty { drawHint(at: origin) }
+        }
         let result: (Bool, String?) = withUTF8InputBuffer(currentValue, bufferSize: bufferSize) { buffer, safeSize in
             let changed: Bool
             if let callback = callback {
@@ -286,6 +293,18 @@ public struct InputTextMultiline: UIComponent {
         if result.0, let newValue = result.1, newValue != currentValue {
             text.value = newValue
             onChange?(newValue)
+        }
+    }
+
+    /// Dear ImGui has placeholder text for single-line fields only.
+    private func drawHint(at origin: ImVec2) {
+        let padding = ImGui.GetStyle().pointee.FramePadding
+        let color = ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue), 1.0)
+        guard let drawList = ImGui.GetWindowDrawList() else { return }
+        hint.withCString {
+            drawList.pointee.AddText(
+                ImVec2((origin.x + padding.x).rounded(), (origin.y + padding.y).rounded()), color, $0, nil
+            )
         }
     }
 }

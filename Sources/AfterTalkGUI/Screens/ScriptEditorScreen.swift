@@ -24,19 +24,14 @@ struct ScriptEditorScreen: Screen {
     private var editor: ScriptEditorService { appState.scriptEditorService }
     private var ppc: PPCService { appState.ppcService }
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     @UIBuilder var body: Void {
         Window("Script Editor\(AfterTalkWindowID.scriptEditor)",
+               style: .utility,
                open: appState.$showScriptEditor,
                size: ImVec2(760, 580),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(620, 440),
-               maxSize: ImVec2(1440, 1080),
-               flags: windowFlags) { [self] in
+               maxSize: ImVec2(1440, 1080)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .scriptEditor }
 
             // 1. Top Platinum action toolbar: Check Syntax | Run | Stop | Open Dictionary...
@@ -177,32 +172,21 @@ struct ScriptEditorScreen: Screen {
     // MARK: - Bottom Tab 0: Result Pane
 
     @UIBuilder private func renderResultPane() -> Void {
-        let icons = SystemIconTextures.shared
         let isDark = UI.isDarkMode
         ContentRegion { [self] avail in
             let wellHeight = max(56, avail.y - 2)
             if !editor.errorMessage.isEmpty {
-                Child(
+                ListWell(
                     "##script_result_error_well",
-                    size: ImVec2(avail.x, wellHeight),
-                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    size: ImVec2(avail.x, wellHeight)
                 ) { [self] in
-                    if icons.stop32 != ImTextureID_Invalid {
-                        Image(textureID: icons.stop32, size: ImVec2(16, 16))
-                        SameLine(spacing: 8)
-                    }
-                    MonospaceScope { [self] in
-                        Text(editor.errorMessage)
-                            .wrapped()
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                    }
+                    ErrorText(editor.errorMessage)
                     PopupContextWindow("##script_result_err_ctx", allowOverItems: true) { [self] in
                         MenuItem("Copy Error") { [self] in
                             PlatformBridge.copyToClipboard(editor.errorMessage)
                         }
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else if !editor.resultText.isEmpty {
                 MonospaceScope { [self] in
                     HighlightedTextView(
@@ -222,16 +206,14 @@ struct ScriptEditorScreen: Screen {
                     .styleColor(ImGuiCol(ImGuiCol_FrameBgActive.rawValue), UI.platinumDocumentBgColor)
                 }
             } else {
-                Child(
+                ListWell(
                     "##script_result_empty_well",
-                    size: ImVec2(avail.x, wellHeight),
-                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    size: ImVec2(avail.x, wellHeight)
                 ) {
                     GenevaScope {
                         TextDisabled("Run a script to see its formatted AppleScript result here.")
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             }
         }
     }
@@ -243,16 +225,14 @@ struct ScriptEditorScreen: Screen {
         ContentRegion { [self] avail in
             let wellHeight = max(56, avail.y - 2)
             if editor.eventLog.isEmpty {
-                Child(
+                ListWell(
                     "##script_event_log_empty_well",
-                    size: ImVec2(avail.x, wellHeight),
-                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    size: ImVec2(avail.x, wellHeight)
                 ) {
                     GenevaScope {
                         TextDisabled("Sent Apple Events, decoded replies, and `log` output will appear here.")
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
                 let formatted = editor.formattedEventLog(darkMode: isDark)
                 MonospaceScope {
@@ -279,13 +259,12 @@ struct ScriptEditorScreen: Screen {
     // MARK: - Bottom Status Footer
 
     @UIBuilder private func renderStatusFooter() -> Void {
-        let icons = SystemIconTextures.shared
-        let hasErrorIcon = !editor.errorMessage.isEmpty && icons.stop32 != ImTextureID_Invalid
-        if hasErrorIcon {
-            Image(textureID: icons.stop32, size: ImVec2(14, 14))
-            SameLine(spacing: 6)
+        let hasError = !editor.errorMessage.isEmpty
+        if hasError {
+            ErrorText(editor.statusMessage, wrapped: false)
+        } else {
+            Caption(editor.statusMessage)
         }
-        Caption(editor.statusMessage)
 
         let authText: String = switch ppc.currentAuth {
         case .guest: "Guest"
@@ -293,7 +272,7 @@ struct ScriptEditorScreen: Screen {
         }
         let rightText = "\(authText), Ln \(editor.cursorLine), Col \(editor.cursorColumn)"
         let rightWidth = UI.calcTextSize(rightText, font: AppFonts.geneva).x
-        let iconWidth: Float = hasErrorIcon ? 20 : 0
+        let iconWidth: Float = hasError ? ErrorText.textIndent : 0
         let leftWidth = iconWidth + UI.calcTextSize(editor.statusMessage, font: AppFonts.geneva).x
         let contentStartX = UI.cursorPos.x
         let contentRightEdge = contentStartX + UI.contentRegionAvail.x

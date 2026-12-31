@@ -54,13 +54,9 @@ struct ConnectionInfoDialog: Screen {
         let valueX = labelRightX + 8
 
         Window("\(session.volumeName) Info###conninfo_\(entry.windowID)",
+               style: .fitted,
                open: entry.$isOpen,
-               contentSize: ImVec2(contentWidth, 0),
-               flags: ImGuiWindowFlags(
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-            | ImGuiWindowFlags_NoScrollbar.rawValue
-            | ImGuiWindowFlags_NoResize.rawValue
-        )) { [self] in
+               contentSize: ImVec2(contentWidth, 0)) { [self] in
             OnWindowFocused { [self] in
                 appState?._focusedWindow = .connectionInfo(entry)
             }
@@ -144,82 +140,68 @@ struct ConnectionInfoDialog: Screen {
 
             // Classic AppleShare IP–style multi-column Platinum table (Time | Type | Message)
             if history.isEmpty {
-                Child("##conn_msg_empty_\(entry.windowID)",
-                      size: ImVec2(-1, 168),
-                      childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+                ListWell("##conn_msg_empty_\(entry.windowID)",
+                      size: ImVec2(-1, 168)) {
                     Dummy(size: ImVec2(0, 4))
                     SetCursorPosX(8)
                     WithFont(valueFont) {
                         TextDisabled("No server messages received during this session.")
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
                 let ordered = Array(history.reversed())
-                ListFontScope { [self] in
-                    Table(
-                        "##conn_msg_table_\(entry.windowID)",
-                        columns: 3,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(-1, 168)
-                    ) { [self] in
-                        TableSetupColumn(
-                            "Time",
-                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                            initWidthOrWeight: 78
+                ListTable(
+                    "##conn_msg_table_\(entry.windowID)",
+                    columns: 3,
+                    size: ImVec2(-1, 168)
+                ) { [self] in
+                    TableSetupColumn(
+                        "Time",
+                        flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                        initWidthOrWeight: 78
+                    )
+                    TableSetupColumn(
+                        "Type",
+                        flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                        initWidthOrWeight: 112
+                    )
+                    TableSetupColumn(
+                        "Message",
+                        flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                        initWidthOrWeight: 1.0
+                    )
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
+
+                    ForEachIndex(0..<ordered.count) { [self] idx in
+                        let notice = ordered[idx]
+                        let isSelected = (entry.selectedNoticeID == notice.id)
+                        let textCol = UI.platinumRowTextColor(selected: isSelected)
+                        let timeStr = Self.timeFormatter.string(from: notice.receivedAt)
+                        let selFlags = ImGuiSelectableFlags(
+                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                            ImGuiSelectableFlags_AllowOverlap.rawValue
                         )
-                        TableSetupColumn(
-                            "Type",
-                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                            initWidthOrWeight: 112
+                        let selBinding = Binding<Bool>(
+                            get: { isSelected },
+                            set: { if $0 { entry.selectedNoticeID = notice.id } }
                         )
-                        TableSetupColumn(
-                            "Message",
-                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                            initWidthOrWeight: 1.0
-                        )
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
 
-                        ForEachIndex(0..<ordered.count) { [self] idx in
-                            let notice = ordered[idx]
-                            let isSelected = (entry.selectedNoticeID == notice.id)
-                            let textCol = UI.platinumRowTextColor(selected: isSelected)
-                            let timeStr = Self.timeFormatter.string(from: notice.receivedAt)
-                            let selFlags = ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue
-                            )
-                            let selBinding = Binding<Bool>(
-                                get: { isSelected },
-                                set: { if $0 { entry.selectedNoticeID = notice.id } }
-                            )
+                        ListTableRow(selected: isSelected)
 
-                            TableNextRow()
-                            if isSelected {
-                                TableSetBgColor(
-                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                    color: UI.platinumRowHighlightU32()
-                                )
-                            }
+                        TableNextColumn()
+                        Selectable("\(timeStr)##msg_row_\(idx)", selected: selBinding, flags: selFlags)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                            TableNextColumn()
-                            Selectable("\(timeStr)##msg_row_\(idx)", selected: selBinding, flags: selFlags)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        Text(notice.categoryLabel)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                            TableNextColumn()
-                            Text(notice.categoryLabel)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                            TableNextColumn()
-                            Text(notice.summaryText)
-                                .wrapped()
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        }
+                        TableNextColumn()
+                        Text(notice.summaryText)
+                            .wrapped()
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
 

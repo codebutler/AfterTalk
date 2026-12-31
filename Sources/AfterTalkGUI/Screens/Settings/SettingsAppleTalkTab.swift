@@ -116,87 +116,81 @@ extension SettingsScreen {
             let items = appState.links.interfaceItems
 
             BeginDisabled(isAutomaticScope) { [self] in
-                ListFontScope { [self] in
-                    Table(
-                        "##network_interfaces_table",
-                        columns: 3,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(innerWidth, tableH)
-                    ) { [self] in
-                        TableSetupColumn("On", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 32)
-                        TableSetupColumn("Interface", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.44)
-                        TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.56)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##network_interfaces_table",
+                    columns: 3,
+                    size: ImVec2(innerWidth, tableH)
+                ) { [self] in
+                    TableSetupColumn("On", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 32)
+                    TableSetupColumn("Interface", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.44)
+                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.56)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        if items.isEmpty {
-                            TableNextRow()
-                            TableNextColumn()
-                            TableNextColumn()
-                            TextDisabled("No active network interfaces detected.")
-                            TableNextColumn()
-                        } else {
-                            ForEachIndex(items.indices) { i in
-                                let item = items[i]
-                                let isChecked = appState.links.isBrowsed(item.bsdName)
-                                let checkBinding = Binding<Bool>(
-                                    get: { isChecked },
-                                    set: { newVal in
-                                        guard newVal != isChecked else { return }
-                                        appState.links.setBrowsed(item.bsdName, newVal)
-                                    }
-                                )
-                                let st = statusByInterface[item.bsdName]
-
-                                TableNextRow()
-
-                                TableNextColumn()
-                                Checkbox("##iface_chk_\(i)", value: checkBinding)
-
-                                TableNextColumn()
-                                Text(item.label).alignTextToFramePadding()
-
-                                TableNextColumn()
-                                if !isChecked {
-                                    TextDisabled("Off").alignTextToFramePadding()
-                                } else if let st {
-                                    let detail: String = {
-                                        switch st.state {
-                                        case .browsing:
-                                            let base = st.serverCount > 0
-                                                ? "Browsing (\(PlatinumForm.plural(st.serverCount, "server")))"
-                                                : "Browsing"
-                                            if let router = appState.discovery.nbp.routerInfo(for: st.interface) {
-                                                if let zone = router.defaultZone, !zone.isEmpty {
-                                                    return "\(base), Zone: \(zone)"
-                                                }
-                                                return "\(base), Net \(router.networkRange.start)–\(router.networkRange.end)"
-                                            }
-                                            return base
-                                        case .starting:
-                                            return "Starting..."
-                                        case .needsHelper:
-                                            return "Needs AfterTalk Helper"
-                                        case .failed(let msg):
-                                            return PlatinumForm.friendlyError(msg)
-                                        }
-                                    }()
-                                    if st.state == .needsHelper {
-                                        Text(detail)
-                                            .alignTextToFramePadding()
-                                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumWarningTextColor)
-                                    } else {
-                                        Text(detail).alignTextToFramePadding()
-                                    }
-                                } else {
-                                    TextDisabled("Ready").alignTextToFramePadding()
+                    if items.isEmpty {
+                        TableNextRow()
+                        TableNextColumn()
+                        TableNextColumn()
+                        TextDisabled("No active network interfaces detected.")
+                        TableNextColumn()
+                    } else {
+                        ForEachIndex(items.indices) { i in
+                            let item = items[i]
+                            let isChecked = appState.links.isBrowsed(item.bsdName)
+                            let checkBinding = Binding<Bool>(
+                                get: { isChecked },
+                                set: { newVal in
+                                    guard newVal != isChecked else { return }
+                                    appState.links.setBrowsed(item.bsdName, newVal)
                                 }
+                            )
+                            let st = statusByInterface[item.bsdName]
+
+                            TableNextRow()
+
+                            TableNextColumn()
+                            Checkbox("##iface_chk_\(i)", value: checkBinding)
+
+                            TableNextColumn()
+                            Text(item.label).alignTextToFramePadding()
+
+                            TableNextColumn()
+                            if !isChecked {
+                                TextDisabled("Off").alignTextToFramePadding()
+                            } else if let st {
+                                let detail: String = {
+                                    switch st.state {
+                                    case .browsing:
+                                        let base = st.serverCount > 0
+                                            ? "Browsing (\(PlatinumForm.plural(st.serverCount, "server")))"
+                                            : "Browsing"
+                                        if let router = appState.discovery.nbp.routerInfo(for: st.interface) {
+                                            if let zone = router.defaultZone, !zone.isEmpty {
+                                                return "\(base), Zone: \(zone)"
+                                            }
+                                            return "\(base), Net \(router.networkRange.start)–\(router.networkRange.end)"
+                                        }
+                                        return base
+                                    case .starting:
+                                        return "Starting..."
+                                    case .needsHelper:
+                                        return "Needs AfterTalk Helper"
+                                    case .failed(let msg):
+                                        return PlatinumForm.friendlyError(msg)
+                                    }
+                                }()
+                                if st.state == .needsHelper {
+                                    Text(detail)
+                                        .alignTextToFramePadding()
+                                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumWarningTextColor)
+                                } else {
+                                    Text(detail).alignTextToFramePadding()
+                                }
+                            } else {
+                                TextDisabled("Ready").alignTextToFramePadding()
                             }
                         }
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
 
@@ -319,9 +313,8 @@ extension SettingsScreen {
         if appState.links.isLocalNodeValid {
             Caption("1–254 (default 1)").alignTextToFramePadding()
         } else {
-            Text("Enter 1–254")
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                .alignTextToFramePadding()
+            SetCursorPosY(UI.cursorPos.y + (UI.frameHeight - 16) / 2)
+            ErrorText("Enter 1–254", wrapped: false)
         }
     }
 

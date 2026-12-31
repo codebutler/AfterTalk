@@ -155,10 +155,9 @@ struct ChooserBodyView: Screen {
     }
 
     @UIBuilder private func renderIconWellBox(height: Float) -> Void {
-        Child(
+        ListWell(
             "##chooser_service_well",
-            size: ImVec2(leftWidth, height),
-            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+            size: ImVec2(leftWidth, height)
         ) { [self] in
             // Classic 2-column Mac OS 9 Chooser icon grid (scrollable if needed when zones are shown)
             ContentRegion { [self] wellAvail in
@@ -213,7 +212,6 @@ struct ChooserBodyView: Screen {
                 Dummy(size: ImVec2(1, 2))
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     @UIBuilder private func renderZonesList(zones: [String], height: Float) -> Void {
@@ -231,18 +229,16 @@ struct ChooserBodyView: Screen {
             }
         )
 
-        Child(
+        ListWell(
             "##chooser_zones",
             size: ImVec2(leftWidth, height),
-            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+            padding: ImVec2(6, 4)
         ) {
             SelectableList(count: zones.count, selection: zoneSelection) { i in
                 Text(zones[i])
             }
             .typeAheadLabels { i in zones[i] }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 4))
     }
 
     @UIBuilder private func renderServiceTile(
@@ -333,10 +329,10 @@ struct ChooserBodyView: Screen {
         // Compute name collisions across live rows so transport/interface suffixes appear only when needed
         let collision = LiveNameCollisionInfo(rows: rows)
 
-        Child(
+        ListWell(
             "##chooser_servers",
             size: ImVec2(width, height),
-            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+            padding: ImVec2(6, 4)
         ) { [self] in
             if rows.isEmpty {
                 if state.discovery.isBrowsing {
@@ -411,8 +407,6 @@ struct ChooserBodyView: Screen {
                 }
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 4))
     }
 
     private struct LiveNameCollisionInfo {
@@ -535,10 +529,10 @@ struct ChooserBodyView: Screen {
             countsByName[p.displayName.lowercased(), default: 0] += 1
         }
 
-        Child(
+        ListWell(
             "##chooser_printers",
             size: ImVec2(width, height),
-            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+            padding: ImVec2(6, 4)
         ) { [self] in
             if printers.isEmpty {
                 if state.discovery.nbp.isBrowsing {
@@ -597,8 +591,6 @@ struct ChooserBodyView: Screen {
                 }
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 4))
     }
 
     // MARK: - Unified Remote Control Computer List (ANA/ARD + Program Linking)
@@ -608,10 +600,10 @@ struct ChooserBodyView: Screen {
         let selectedHost = state.selectedRemoteControlHost
 
         if hosts.isEmpty {
-            Child(
+            ListWell(
                 "##chooser_rc_empty",
                 size: ImVec2(width, height),
-                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                padding: ImVec2(6, 4)
             ) { [self] in
                 if state.isDiscoveringRemoteControl {
                     TextDisabled("Looking for Remote Control computers...")
@@ -631,92 +623,78 @@ struct ChooserBodyView: Screen {
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 4))
         } else {
             var countsByName: [String: Int] = [:]
             for h in hosts {
                 countsByName[h.name.lowercased(), default: 0] += 1
             }
 
-            ListFontScope { [self] in
-                Table(
-                    "##chooser_rc_table",
-                    columns: 3,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(width, height)
-                ) { [self] in
-                    TableSetupColumn("Computer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.43)
-                    TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
-                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.57)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##chooser_rc_table",
+                columns: 3,
+                size: ImVec2(width, height)
+            ) { [self] in
+                TableSetupColumn("Computer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.43)
+                TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
+                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.57)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    ForEachIndex(0..<hosts.count) { [self] i in
-                        let host = hosts[i]
-                        let isSel = (selectedHost?.id == host.id)
-                        let textCol = UI.platinumRowTextColor(selected: isSel)
-                        let nameKey = host.name.lowercased()
-                        let displayName: String = {
-                            if (countsByName[nameKey] ?? 0) > 1 {
-                                if host.isIPOnly {
-                                    return "\(host.name) (IP)"
-                                } else if !host.primaryInterface.isEmpty {
-                                    let shortIface = NetworkInterfaceDisplay.shortLabel(for: host.primaryInterface)
-                                    return "\(host.name) (\(shortIface))"
-                                }
+                ForEachIndex(0..<hosts.count) { [self] i in
+                    let host = hosts[i]
+                    let isSel = (selectedHost?.id == host.id)
+                    let textCol = UI.platinumRowTextColor(selected: isSel)
+                    let nameKey = host.name.lowercased()
+                    let displayName: String = {
+                        if (countsByName[nameKey] ?? 0) > 1 {
+                            if host.isIPOnly {
+                                return "\(host.name) (IP)"
+                            } else if !host.primaryInterface.isEmpty {
+                                let shortIface = NetworkInterfaceDisplay.shortLabel(for: host.primaryInterface)
+                                return "\(host.name) (\(shortIface))"
                             }
-                            return host.name
-                        }()
-
-                        let detailTooltip = remoteControlTooltip(for: host)
-
-                        TableNextRow()
-                        if isSel {
-                            TableSetBgColor(
-                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                color: UI.platinumRowHighlightU32()
-                            )
                         }
+                        return host.name
+                    }()
 
-                        TableNextColumn()
-                        Image(textureID: state.resolvedChooserRemoteHostIcon(for: host), size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        Selectable(
-                            "\(displayName)##chooser_rc_row_\(i)",
-                            selected: .constant(isSel),
-                            flags: ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue |
-                                ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                            )
-                        ) { [self] in
-                            state.selectRemoteControlHost(host)
-                        }
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        .onDoubleClicked { [self] in
-                            state.selectRemoteControlHost(host)
-                            handlePrimaryRemoteControlAction(for: host)
-                        }
-                        .contextMenu { [self] in
-                            let _ = { state.selectRemoteControlHost(host) }()
-                            renderRemoteControlContextMenuItems(for: host)
-                        }
+                    let detailTooltip = remoteControlTooltip(for: host)
 
-                        TableNextColumn()
-                        Text(host.addressDisplayString)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            .tooltip(detailTooltip)
+                    ListTableRow(selected: isSel)
 
-                        TableNextColumn()
-                        Text(host.capabilitiesSummary)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            .tooltip(detailTooltip)
+                    TableNextColumn()
+                    Image(textureID: state.resolvedChooserRemoteHostIcon(for: host), size: ImVec2(14, 14))
+                    SameLine(spacing: 5)
+                    Selectable(
+                        "\(displayName)##chooser_rc_row_\(i)",
+                        selected: .constant(isSel),
+                        flags: ImGuiSelectableFlags(
+                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                            ImGuiSelectableFlags_AllowOverlap.rawValue |
+                            ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                        )
+                    ) { [self] in
+                        state.selectRemoteControlHost(host)
                     }
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    .onDoubleClicked { [self] in
+                        state.selectRemoteControlHost(host)
+                        handlePrimaryRemoteControlAction(for: host)
+                    }
+                    .contextMenu { [self] in
+                        let _ = { state.selectRemoteControlHost(host) }()
+                        renderRemoteControlContextMenuItems(for: host)
+                    }
+
+                    TableNextColumn()
+                    Text(host.addressDisplayString)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .tooltip(detailTooltip)
+
+                    TableNextColumn()
+                    Text(host.capabilitiesSummary)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .tooltip(detailTooltip)
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }

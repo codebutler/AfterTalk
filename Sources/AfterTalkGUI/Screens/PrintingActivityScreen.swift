@@ -26,19 +26,14 @@ struct PrintingActivityScreen: Screen {
         return df
     }()
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     @UIBuilder var body: Void {
         Window("Printing Activity\(AfterTalkWindowID.printers)",
+               style: .utility,
                open: appState.$showPrinters,
                size: ImVec2(760, 460),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(640, 360),
-               maxSize: ImVec2(1400, 1000),
-               flags: windowFlags) { [self] in
+               maxSize: ImVec2(1400, 1000)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .printers }
 
             let printInterfaces = appState.printSharingInterfaces
@@ -253,159 +248,143 @@ struct PrintingActivityScreen: Screen {
                 let tableH = max(110, avail.y - bottomReserve)
 
                 if printing.receivedJobs.isEmpty {
-                    Child(
+                    ListWell(
                         "##printers_jobs_empty",
-                        size: ImVec2(avail.x, tableH),
-                        childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                        size: ImVec2(avail.x, tableH)
                     ) {
                         TextDisabled("No print jobs received yet.")
                         TextDisabled("Print from a Classic Mac (PAP/LPR) or an iOS/macOS device (AirPrint).")
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 } else {
-                    ListFontScope { [self] in
-                        Table(
-                            "##printers_recent_jobs_table",
-                            columns: 6,
-                            flags: PlatinumForm.tableFlags,
-                            outerSize: ImVec2(avail.x, tableH)
-                        ) { [self] in
-                            TableSetupColumn("Job Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.27)
-                            TableSetupColumn("Printer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 124)
-                            TableSetupColumn("Transport", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                            TableSetupColumn("Source / User", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.21)
-                            TableSetupColumn("Format / Output", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.21)
-                            TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                            TableSetupScrollFreeze(cols: 0, rows: 1)
-                            TableHeadersRow()
+                    ListTable(
+                        "##printers_recent_jobs_table",
+                        columns: 6,
+                        size: ImVec2(avail.x, tableH)
+                    ) { [self] in
+                        TableSetupColumn("Job Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.27)
+                        TableSetupColumn("Printer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 124)
+                        TableSetupColumn("Transport", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                        TableSetupColumn("Source / User", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.21)
+                        TableSetupColumn("Format / Output", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.21)
+                        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
 
-                            ForEachIndex(0..<printing.receivedJobs.count) { [self] i in
-                                let job = printing.receivedJobs[i]
-                                let isSelected = (printing.selectedJobIndex == Int32(i))
-                                let textCol = UI.platinumRowTextColor(selected: isSelected)
+                        ForEachIndex(0..<printing.receivedJobs.count) { [self] i in
+                            let job = printing.receivedJobs[i]
+                            let isSelected = (printing.selectedJobIndex == Int32(i))
+                            let textCol = UI.platinumRowTextColor(selected: isSelected)
 
-                                TableNextRow()
-                                if isSelected {
-                                    TableSetBgColor(
-                                        target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                        color: UI.platinumRowHighlightU32()
-                                    )
+                            ListTableRow(selected: isSelected)
+
+                            // Column 1: Job Name
+                            TableNextColumn()
+                            Image(textureID: SystemIconTextures.shared.document16, size: ImVec2(14, 14))
+                            SameLine(spacing: 5)
+                            let selFlags = ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue |
+                                ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                            )
+                            let selBinding = Binding<Bool>(
+                                get: { isSelected },
+                                set: { if $0 { printing.selectedJobIndex = Int32(i) } }
+                            )
+                            Selectable("\(job.title)##pjob_\(i)", selected: selBinding, flags: selFlags)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                .onDoubleClicked { [self] in
+                                    printing.selectedJobIndex = Int32(i)
+                                    printing.openSelectedJob()
                                 }
-
-                                // Column 1: Job Name
-                                TableNextColumn()
-                                Image(textureID: SystemIconTextures.shared.document16, size: ImVec2(14, 14))
-                                SameLine(spacing: 5)
-                                let selFlags = ImGuiSelectableFlags(
-                                    ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                    ImGuiSelectableFlags_AllowOverlap.rawValue |
-                                    ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                                )
-                                let selBinding = Binding<Bool>(
-                                    get: { isSelected },
-                                    set: { if $0 { printing.selectedJobIndex = Int32(i) } }
-                                )
-                                Selectable("\(job.title)##pjob_\(i)", selected: selBinding, flags: selFlags)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                    .onDoubleClicked { [self] in
-                                        printing.selectedJobIndex = Int32(i)
+                                .contextMenu { [self] in
+                                    let _ = { printing.selectedJobIndex = Int32(i) }()
+                                    let hasOutput = (job.outputPath != nil)
+                                    MenuItem("Open Output", enabled: hasOutput) {
                                         printing.openSelectedJob()
                                     }
-                                    .contextMenu { [self] in
-                                        let _ = { printing.selectedJobIndex = Int32(i) }()
-                                        let hasOutput = (job.outputPath != nil)
-                                        MenuItem("Open Output", enabled: hasOutput) {
-                                            printing.openSelectedJob()
-                                        }
-                                        MenuItem("Reveal Output", enabled: hasOutput) {
-                                            printing.revealSelectedJob()
-                                        }
-                                        if destKind != .cupsPrinter {
-                                            MenuItem("Open Output Folder") {
-                                                printing.openOutputFolder()
-                                            }
-                                        }
-                                        Separator()
-                                        MenuItem("Clear History") {
-                                            printing.clearJobHistory()
+                                    MenuItem("Reveal Output", enabled: hasOutput) {
+                                        printing.revealSelectedJob()
+                                    }
+                                    if destKind != .cupsPrinter {
+                                        MenuItem("Open Output Folder") {
+                                            printing.openOutputFolder()
                                         }
                                     }
-
-                                // Column 2: Printer Type
-                                TableNextColumn()
-                                Image(
-                                    textureID: SystemIconTextures.shared.printerIcon(for: job.printerType, large: false),
-                                    size: ImVec2(14, 14)
-                                )
-                                SameLine(spacing: 5)
-                                Text(job.printerType.displayName)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                                // Column 3: Transport (PAP / LPR / AirPrint)
-                                TableNextColumn()
-                                Text(job.transport.rawValue)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                                // Column 4: Source / User
-                                TableNextColumn()
-                                let sourceText: String = {
-                                    if job.transport == .lpr || job.transport == .airPrint {
-                                        return job.userHost ?? job.fromAddress
+                                    Separator()
+                                    MenuItem("Clear History") {
+                                        printing.clearJobHistory()
                                     }
-                                    return job.fromAddress
-                                }()
-                                let sourceTooltip: String = {
-                                    switch job.transport {
-                                    case .lpr:
-                                        let queueName = (job.queue?.isEmpty == false) ? job.queue! : "lp"
-                                        return "LPR from \(sourceText), Queue: \(queueName)"
-                                    case .airPrint:
-                                        let targetName = (job.queue?.isEmpty == false) ? job.queue! : job.printerType.displayName
-                                        return "AirPrint (IPP 2.0) from \(sourceText) to \(targetName)"
-                                    case .pap:
-                                        return "AppleTalk PAP from \(job.fromAddress)"
-                                    }
-                                }()
-                                Text(sourceText)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                    .tooltip(sourceTooltip)
+                                }
 
-                                // Column 5: Format / Output
-                                TableNextColumn()
-                                let formatSummary: String = {
-                                    if job.format == "Error" {
-                                        return "Error"
-                                    }
-                                    if job.byteCount > 0 {
-                                        return "\(job.format), \(Formatters.formatSize(Int64(job.byteCount)))"
-                                    }
-                                    return job.format
-                                }()
-                                let formatColor: ImVec4 = (!isSelected && job.format == "Error")
-                                    ? UI.platinumErrorTextColor
-                                    : textCol
-                                Text(formatSummary)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), formatColor)
-                                    .tooltip(job.detail)
+                            // Column 2: Printer Type
+                            TableNextColumn()
+                            Image(
+                                textureID: SystemIconTextures.shared.printerIcon(for: job.printerType, large: false),
+                                size: ImVec2(14, 14)
+                            )
+                            SameLine(spacing: 5)
+                            Text(job.printerType.displayName)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                                // Column 6: Time
-                                TableNextColumn()
-                                Text(Self.timeFormatter.string(from: job.receivedAt))
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            }
+                            // Column 3: Transport (PAP / LPR / AirPrint)
+                            TableNextColumn()
+                            Text(job.transport.rawValue)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                            // Column 4: Source / User
+                            TableNextColumn()
+                            let sourceText: String = {
+                                if job.transport == .lpr || job.transport == .airPrint {
+                                    return job.userHost ?? job.fromAddress
+                                }
+                                return job.fromAddress
+                            }()
+                            let sourceTooltip: String = {
+                                switch job.transport {
+                                case .lpr:
+                                    let queueName = (job.queue?.isEmpty == false) ? job.queue! : "lp"
+                                    return "LPR from \(sourceText), Queue: \(queueName)"
+                                case .airPrint:
+                                    let targetName = (job.queue?.isEmpty == false) ? job.queue! : job.printerType.displayName
+                                    return "AirPrint (IPP 2.0) from \(sourceText) to \(targetName)"
+                                case .pap:
+                                    return "AppleTalk PAP from \(job.fromAddress)"
+                                }
+                            }()
+                            Text(sourceText)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                .tooltip(sourceTooltip)
+
+                            // Column 5: Format / Output
+                            TableNextColumn()
+                            let formatSummary: String = {
+                                if job.format == "Error" {
+                                    return "Error"
+                                }
+                                if job.byteCount > 0 {
+                                    return "\(job.format), \(Formatters.formatSize(Int64(job.byteCount)))"
+                                }
+                                return job.format
+                            }()
+                            let formatColor: ImVec4 = (!isSelected && job.format == "Error")
+                                ? UI.platinumErrorTextColor
+                                : textCol
+                            Text(formatSummary)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), formatColor)
+                                .tooltip(job.detail)
+
+                            // Column 6: Time
+                            TableNextColumn()
+                            Text(Self.timeFormatter.string(from: job.receivedAt))
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         }
-                        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                        .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                        .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                     }
                 }
             }
 
             if showError {
                 Spacing()
-                Text(combinedError)
-                    .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(combinedError)
             }
 
             let canOpenJob = (printing.selectedJob?.outputPath != nil)

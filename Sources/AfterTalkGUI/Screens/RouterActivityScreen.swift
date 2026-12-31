@@ -27,19 +27,14 @@ struct RouterActivityScreen: Screen {
         return df
     }()
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     @UIBuilder var body: Void {
         Window("Router Activity\(AfterTalkWindowID.routerActivity)",
+               style: .utility,
                open: appState.$showRouterActivity,
                size: ImVec2(840, 500),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(640, 400),
-               maxSize: ImVec2(1400, 1000),
-               flags: windowFlags) { [self] in
+               maxSize: ImVec2(1400, 1000)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .routerActivity }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
@@ -80,8 +75,7 @@ struct RouterActivityScreen: Screen {
             }
 
             if !router.errorMessage.isEmpty {
-                Text(router.errorMessage)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(router.errorMessage)
                 Spacing()
             }
 
@@ -120,92 +114,84 @@ struct RouterActivityScreen: Screen {
             let tableH = max(120, avail.y - footerReserve)
 
             if snapPorts.isEmpty {
-                Child("##router_act_ports_empty", size: ImVec2(tableW, tableH),
-                      childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+                ListWell("##router_act_ports_empty", size: ImVec2(tableW, tableH)) {
                     TextDisabled(router.isRunning
                         ? "No active router ports."
                         : "Start the router to view live port telemetry. Configure ports in Settings > Router.")
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
-                ListFontScope {
-                    Table(
-                        "##router_act_ports_table",
-                        columns: 9,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(tableW, tableH)
-                    ) {
-                        TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
-                        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 126)
-                        TableSetupColumn("Phase", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
-                        TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 42)
-                        TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 52)
-                        TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
-                        TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                        TableSetupColumn("RX / TX", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                        TableSetupColumn("Fwd / Drop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 62)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##router_act_ports_table",
+                    columns: 9,
+                    size: ImVec2(tableW, tableH)
+                ) {
+                    TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
+                    TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 126)
+                    TableSetupColumn("Phase", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
+                    TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 42)
+                    TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 52)
+                    TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
+                    TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                    TableSetupColumn("RX / TX", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                    TableSetupColumn("Fwd / Drop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 62)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        ForEachIndex(0..<snapPorts.count) { i in
-                            let port = snapPorts[i]
-                            TableNextRow()
+                    ForEachIndex(0..<snapPorts.count) { i in
+                        let port = snapPorts[i]
+                        TableNextRow()
 
-                            TableNextColumn()
-                            let dotColor: ImU32 = port.isActive ? 0xFF3CB844 : 0xFF999999
-                            Canvas(width: 12, height: 14) { dl, rect in
-                                dl.pointee.AddCircleFilled(
-                                    ImVec2(rect.minX + 5, rect.minY + 7),
-                                    3.5,
-                                    dotColor,
-                                    12
-                                )
-                            }
-                            SameLine(spacing: 5)
-                            Text(port.id).tooltip(port.id)
-
-                            TableNextColumn()
-                            Text(port.kind.displayName)
-
-                            TableNextColumn()
-                            if !port.isExtended {
-                                Text("Phase 1")
-                                    .tooltip("Non-extended AppleTalk Phase 1 port (single network, 3-byte RTMP tuples, single-zone ZIP)")
-                            } else if port.phase1TransitionEnabled {
-                                Text("Phase 1/2")
-                                    .tooltip("EtherTalk Phase 1 (0x809B / 0x80F3) & Phase 2 transition routing active")
-                            } else {
-                                Text("Phase 2")
-                                    .tooltip("Extended AppleTalk Phase 2 port")
-                            }
-
-                            TableNextColumn()
-                            Text(port.kind.isExterior ? "Peer" : port.seedMode.displayName)
-
-                            TableNextColumn()
-                            Text(port.address.map { "\($0.network).\($0.node)" } ?? "—")
-
-                            TableNextColumn()
-                            let netText: String = {
-                                guard let r = port.networkRange else { return "—" }
-                                return r.start == r.end ? "\(r.start)" : "\(r.start)–\(r.end)"
-                            }()
-                            Text(netText)
-
-                            TableNextColumn()
-                            let zonesDisplay = port.zones.isEmpty ? "—" : port.zones.joined(separator: ", ")
-                            Text(zonesDisplay).tooltip(zonesDisplay)
-
-                            TableNextColumn()
-                            Text("\(port.rxPackets) / \(port.txPackets)")
-
-                            TableNextColumn()
-                            Text("\(port.forwardedPackets) / \(port.droppedPackets)")
+                        TableNextColumn()
+                        let dotColor: ImU32 = port.isActive ? 0xFF3CB844 : 0xFF999999
+                        Canvas(width: 12, height: 14) { dl, rect in
+                            dl.pointee.AddCircleFilled(
+                                ImVec2(rect.minX + 5, rect.minY + 7),
+                                3.5,
+                                dotColor,
+                                12
+                            )
                         }
+                        SameLine(spacing: 5)
+                        Text(port.id).tooltip(port.id)
+
+                        TableNextColumn()
+                        Text(port.kind.displayName)
+
+                        TableNextColumn()
+                        if !port.isExtended {
+                            Text("Phase 1")
+                                .tooltip("Non-extended AppleTalk Phase 1 port (single network, 3-byte RTMP tuples, single-zone ZIP)")
+                        } else if port.phase1TransitionEnabled {
+                            Text("Phase 1/2")
+                                .tooltip("EtherTalk Phase 1 (0x809B / 0x80F3) & Phase 2 transition routing active")
+                        } else {
+                            Text("Phase 2")
+                                .tooltip("Extended AppleTalk Phase 2 port")
+                        }
+
+                        TableNextColumn()
+                        Text(port.kind.isExterior ? "Peer" : port.seedMode.displayName)
+
+                        TableNextColumn()
+                        Text(port.address.map { "\($0.network).\($0.node)" } ?? "—")
+
+                        TableNextColumn()
+                        let netText: String = {
+                            guard let r = port.networkRange else { return "—" }
+                            return r.start == r.end ? "\(r.start)" : "\(r.start)–\(r.end)"
+                        }()
+                        Text(netText)
+
+                        TableNextColumn()
+                        let zonesDisplay = port.zones.isEmpty ? "—" : port.zones.joined(separator: ", ")
+                        Text(zonesDisplay).tooltip(zonesDisplay)
+
+                        TableNextColumn()
+                        Text("\(port.rxPackets) / \(port.txPackets)")
+
+                        TableNextColumn()
+                        Text("\(port.forwardedPackets) / \(port.droppedPackets)")
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
 
@@ -225,71 +211,63 @@ struct RouterActivityScreen: Screen {
 
         let routes = router.snapshot.routes
         if routes.isEmpty {
-            Child("##router_act_routes_empty", size: ImVec2(-1, -4),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+            ListWell("##router_act_routes_empty", size: ImVec2(-1, -4)) {
                 TextDisabled(router.isRunning ? "No routes learned yet." : "Start the router to view live routing table entries.")
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
-            ListFontScope {
-                Table(
-                    "##router_act_routes_table",
-                    columns: 7,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(-1, -4)
-                ) {
-                    TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 88)
-                    TableSetupColumn("Phase", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 64)
-                    TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupColumn("Next Hop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                    TableSetupColumn("Hops", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
-                    TableSetupColumn("State", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                    TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##router_act_routes_table",
+                columns: 7,
+                size: ImVec2(-1, -4)
+            ) {
+                TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 88)
+                TableSetupColumn("Phase", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 64)
+                TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                TableSetupColumn("Next Hop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                TableSetupColumn("Hops", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
+                TableSetupColumn("State", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    ForEachIndex(0..<routes.count) { i in
-                        let r = routes[i]
-                        TableNextRow()
-                        TableNextColumn()
-                        let rangeText = r.networkRange.start == r.networkRange.end
-                            ? "\(r.networkRange.start)"
-                            : "\(r.networkRange.start)–\(r.networkRange.end)"
-                        Text(rangeText)
+                ForEachIndex(0..<routes.count) { i in
+                    let r = routes[i]
+                    TableNextRow()
+                    TableNextColumn()
+                    let rangeText = r.networkRange.start == r.networkRange.end
+                        ? "\(r.networkRange.start)"
+                        : "\(r.networkRange.start)–\(r.networkRange.end)"
+                    Text(rangeText)
 
-                        TableNextColumn()
-                        if !r.isExtended {
-                            Text("Phase 1")
-                                .tooltip("Non-extended AppleTalk Phase 1 route (single network number)")
-                        } else {
-                            Text("Phase 2")
-                                .tooltip("Extended AppleTalk Phase 2 route")
-                        }
-
-                        TableNextColumn()
-                        Text(r.portID)
-
-                        TableNextColumn()
-                        Text(r.nextHop.map { "\($0.network).\($0.node)" } ?? "Direct")
-
-                        TableNextColumn()
-                        Text("\(r.hops)")
-
-                        TableNextColumn()
-                        if r.state == .good {
-                            Text(r.state.rawValue)
-                        } else {
-                            Text(r.state.rawValue)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumWarningTextColor)
-                        }
-
-                        TableNextColumn()
-                        Text(r.zones.isEmpty ? "Querying..." : r.zones.joined(separator: ", "))
+                    TableNextColumn()
+                    if !r.isExtended {
+                        Text("Phase 1")
+                            .tooltip("Non-extended AppleTalk Phase 1 route (single network number)")
+                    } else {
+                        Text("Phase 2")
+                            .tooltip("Extended AppleTalk Phase 2 route")
                     }
+
+                    TableNextColumn()
+                    Text(r.portID)
+
+                    TableNextColumn()
+                    Text(r.nextHop.map { "\($0.network).\($0.node)" } ?? "Direct")
+
+                    TableNextColumn()
+                    Text("\(r.hops)")
+
+                    TableNextColumn()
+                    if r.state == .good {
+                        Text(r.state.rawValue)
+                    } else {
+                        Text(r.state.rawValue)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumWarningTextColor)
+                    }
+
+                    TableNextColumn()
+                    Text(r.zones.isEmpty ? "Querying..." : r.zones.joined(separator: ", "))
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }
@@ -299,46 +277,38 @@ struct RouterActivityScreen: Screen {
     @UIBuilder private func renderZonesTab() -> Void {
         let zones = router.snapshot.zones
         if zones.isEmpty {
-            Child("##router_act_zones_empty", size: ImVec2(-1, -4),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+            ListWell("##router_act_zones_empty", size: ImVec2(-1, -4)) {
                 TextDisabled(router.isRunning ? "No zones learned yet." : "Start the router to view active AppleTalk zones.")
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
-            ListFontScope {
-                Table(
-                    "##router_act_zones_table",
-                    columns: 3,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(-1, -4)
-                ) {
-                    TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupColumn("Networks", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
-                    TableSetupColumn("Ports", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##router_act_zones_table",
+                columns: 3,
+                size: ImVec2(-1, -4)
+            ) {
+                TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                TableSetupColumn("Networks", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                TableSetupColumn("Ports", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    ForEachIndex(0..<zones.count) { i in
-                        let z = zones[i]
-                        TableNextRow()
-                        TableNextColumn()
-                        Image(textureID: SystemIconTextures.shared.appleTalk16, size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        Text(z.zoneName)
+                ForEachIndex(0..<zones.count) { i in
+                    let z = zones[i]
+                    TableNextRow()
+                    TableNextColumn()
+                    Image(textureID: SystemIconTextures.shared.appleTalk16, size: ImVec2(14, 14))
+                    SameLine(spacing: 5)
+                    Text(z.zoneName)
 
-                        TableNextColumn()
-                        let netsText = z.networks.map {
-                            $0.start == $0.end ? "\($0.start)" : "\($0.start)–\($0.end)"
-                        }.joined(separator: ", ")
-                        Text(netsText)
+                    TableNextColumn()
+                    let netsText = z.networks.map {
+                        $0.start == $0.end ? "\($0.start)" : "\($0.start)–\($0.end)"
+                    }.joined(separator: ", ")
+                    Text(netsText)
 
-                        TableNextColumn()
-                        Text(z.portIDs.joined(separator: ", "))
-                    }
+                    TableNextColumn()
+                    Text(z.portIDs.joined(separator: ", "))
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }
@@ -351,51 +321,40 @@ struct RouterActivityScreen: Screen {
             let footerReserve: Float = 30
             let tableH = max(120, avail.y - footerReserve)
 
-            ListFontScope { [self] in
-                Table(
-                    "##router_act_log_table",
-                    columns: 4,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(tableW, tableH)
-                ) { [self] in
-                    TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 70)
-                    TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                    TableSetupColumn("Source", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                    TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.56)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##router_act_log_table",
+                columns: 4,
+                size: ImVec2(tableW, tableH)
+            ) { [self] in
+                TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 70)
+                TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                TableSetupColumn("Source", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.56)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    let entries = router.activityLog
-                    if entries.isEmpty {
+                let entries = router.activityLog
+                if entries.isEmpty {
+                    TableNextRow()
+                    TableNextColumn()
+                    TextDisabled("No router events recorded yet.")
+                    TableNextColumn()
+                    TableNextColumn()
+                    TableNextColumn()
+                } else {
+                    ForEachIndex(0..<entries.count) { i in
+                        let entry = entries[i]
                         TableNextRow()
                         TableNextColumn()
-                        TextDisabled("No router events recorded yet.")
+                        Text(Self.timeFormatter.string(from: entry.timestamp))
                         TableNextColumn()
+                        StatusText(entry.category, isError: entry.category == "Error")
                         TableNextColumn()
+                        Text(entry.source)
                         TableNextColumn()
-                    } else {
-                        ForEachIndex(0..<entries.count) { i in
-                            let entry = entries[i]
-                            TableNextRow()
-                            TableNextColumn()
-                            Text(Self.timeFormatter.string(from: entry.timestamp))
-                            TableNextColumn()
-                            if entry.category == "Error" {
-                                Text(entry.category)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                            } else {
-                                Text(entry.category)
-                            }
-                            TableNextColumn()
-                            Text(entry.source)
-                            TableNextColumn()
-                            Text(entry.message).tooltip(entry.message)
-                        }
+                        Text(entry.message).tooltip(entry.message)
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             Spacing()

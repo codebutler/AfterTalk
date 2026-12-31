@@ -22,19 +22,12 @@ struct AppleShareActivityScreen: Screen {
     private let panelWidth: Float = 600
     private let contentWidth: Float = 571
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         Window("AppleShare Activity\(AfterTalkWindowID.appleShareActivity)",
+               style: .fitted,
                open: appState.$showAppleShareActivity,
                size: ImVec2(panelWidth, 0),
-               sizeCondition: .always,
-               flags: windowFlags) { [self] in
+               sizeCondition: .always) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .appleShareActivity }
 
             let headerTitle: String
@@ -77,54 +70,48 @@ struct AppleShareActivityScreen: Screen {
 
             let boxInnerWidth: Float = contentWidth - 20
             PlatinumGroupBox("Connected Users", width: contentWidth) { [self] in
-                ListFontScope { [self] in
-                    Table(
-                        "##fs_connected_users",
-                        columns: 4,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(boxInnerWidth, 148)
-                    ) { [self] in
-                        TableSetupColumn("User", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                        TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.26)
-                        TableSetupColumn("Open Volumes", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                        TableSetupColumn("Connected", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 72)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##fs_connected_users",
+                    columns: 4,
+                    size: ImVec2(boxInnerWidth, 148)
+                ) { [self] in
+                    TableSetupColumn("User", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                    TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.26)
+                    TableSetupColumn("Open Volumes", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                    TableSetupColumn("Connected", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 72)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        let sessions = sharing.connectedSessions
-                        ForEachIndex(0..<sessions.count) { i in
-                            let s = sessions[i]
-                            TableNextRow()
-                            TableNextColumn()
-                            let userDisplay: String = {
-                                if let peerName = s.peerDisplayName, !peerName.isEmpty {
-                                    return peerName
-                                }
-                                return s.isGuest ? "Guest" : (s.userName.isEmpty ? "(signing in)" : s.userName)
-                            }()
-                            let rowIcon = s.peerID != nil ? SystemIconTextures.shared.peer16 : SystemIconTextures.shared.finder16
-                            Image(textureID: rowIcon, size: ImVec2(14, 14))
-                            SameLine(spacing: 5)
-                            Text(userDisplay)
+                    let sessions = sharing.connectedSessions
+                    ForEachIndex(0..<sessions.count) { i in
+                        let s = sessions[i]
+                        TableNextRow()
+                        TableNextColumn()
+                        let userDisplay: String = {
+                            if let peerName = s.peerDisplayName, !peerName.isEmpty {
+                                return peerName
+                            }
+                            return s.isGuest ? "Guest" : (s.userName.isEmpty ? "(signing in)" : s.userName)
+                        }()
+                        let rowIcon = s.peerID != nil ? SystemIconTextures.shared.peer16 : SystemIconTextures.shared.finder16
+                        Image(textureID: rowIcon, size: ImVec2(14, 14))
+                        SameLine(spacing: 5)
+                        Text(userDisplay)
 
-                            TableNextColumn()
-                            let addrStr = s.peerID != nil
-                                ? "P2P Peer"
-                                : (s.client.map { "\($0.network).\($0.node).\($0.socket)" }
-                                   ?? (s.clientDescription.isEmpty ? "—" : s.clientDescription))
-                            Text(addrStr)
+                        TableNextColumn()
+                        let addrStr = s.peerID != nil
+                            ? "P2P Peer"
+                            : (s.client.map { "\($0.network).\($0.node).\($0.socket)" }
+                               ?? (s.clientDescription.isEmpty ? "—" : s.clientDescription))
+                        Text(addrStr)
 
-                            TableNextColumn()
-                            let volsStr = s.openVolumes.isEmpty ? "—" : s.openVolumes.joined(separator: ", ")
-                            Text(volsStr)
+                        TableNextColumn()
+                        let volsStr = s.openVolumes.isEmpty ? "—" : s.openVolumes.joined(separator: ", ")
+                        Text(volsStr)
 
-                            TableNextColumn()
-                            Text(PlatinumForm.formatDuration(Date().timeIntervalSince(s.connectedSince)))
-                        }
+                        TableNextColumn()
+                        Text(PlatinumForm.formatDuration(Date().timeIntervalSince(s.connectedSince)))
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
 
                 Spacing()

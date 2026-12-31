@@ -283,76 +283,61 @@ struct FileBrowserScreen: Screen {
             Child("##list_error", size: ImVec2(-1, -1)) {
                 Spacing()
                 SetCursorPosX(12)
-                TextWrapped(session.error)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(session.error)
             }
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
             let availHeight = max(1, UI.contentRegionAvail.y)
             let _ = updateListDragState()
-            let tableFlags = ImGuiTableFlags(
-                ImGuiTableFlags_BordersInnerV.rawValue |
-                ImGuiTableFlags_PadOuterX.rawValue |
-                ImGuiTableFlags_RowBg.rawValue |
-                ImGuiTableFlags_Sortable.rawValue |
-                ImGuiTableFlags_ScrollY.rawValue |
-                ImGuiTableFlags_Resizable.rawValue |
-                ImGuiTableFlags_SizingStretchProp.rawValue
-            )
 
-            ListFontScope { [self] in
-                Table("##files", columns: 4, flags: tableFlags, outerSize: ImVec2(0, availHeight)) { [self] in
-                    TableSetupColumn("Name", flags: ImGuiTableColumnFlags(
-                        ImGuiTableColumnFlags_DefaultSort.rawValue |
-                        ImGuiTableColumnFlags_PreferSortAscending.rawValue
-                    ), initWidthOrWeight: 0.37, userId: 0)
-                    TableSetupColumn("Size", flags: ImGuiTableColumnFlags(
-                        ImGuiTableColumnFlags_PreferSortDescending.rawValue
-                    ), initWidthOrWeight: 0.14, userId: 1)
-                    TableSetupColumn("Kind", flags: 0, initWidthOrWeight: 0.22, userId: 2)
-                    TableSetupColumn("Date Modified", flags: ImGuiTableColumnFlags(
-                        ImGuiTableColumnFlags_PreferSortDescending.rawValue
-                    ), initWidthOrWeight: 0.27, userId: 3)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable("##files", columns: 4, size: ImVec2(0, availHeight), style: .fullWindow, isSortable: true) { [self] in
+                TableSetupColumn("Name", flags: ImGuiTableColumnFlags(
+                    ImGuiTableColumnFlags_DefaultSort.rawValue |
+                    ImGuiTableColumnFlags_PreferSortAscending.rawValue
+                ), initWidthOrWeight: 0.37, userId: 0)
+                TableSetupColumn("Size", flags: ImGuiTableColumnFlags(
+                    ImGuiTableColumnFlags_PreferSortDescending.rawValue
+                ), initWidthOrWeight: 0.14, userId: 1)
+                TableSetupColumn("Kind", flags: 0, initWidthOrWeight: 0.22, userId: 2)
+                TableSetupColumn("Date Modified", flags: ImGuiTableColumnFlags(
+                    ImGuiTableColumnFlags_PreferSortDescending.rawValue
+                ), initWidthOrWeight: 0.27, userId: 3)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    OnTableSortSpecs { [self] colID, ascending in
-                        let newColumn = SortColumn(rawValue: Int(colID)) ?? .name
-                        if newColumn != session.sortColumn || ascending != session.sortAscending {
-                            session.sortColumn = newColumn
-                            session.sortAscending = ascending
-                            session.resort()
-                        }
-                    }
-
-                    let rows = session.listRows
-                    ForEachIndex(0..<rows.count) { [self] i in
-                        renderFileTableRow(rowIndex: i, row: rows[i])
-                    }
-
-                    if UI.isWindowHovered()
-                        && UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue))
-                        && !UI.isAnyItemHovered {
-                        let _ = { OpenPopup.now("##list_empty_ctx") }()
-                    }
-                    Popup("##list_empty_ctx") { [self] in
-                        emptySpaceContextMenuItems()
-                    }
-                    if let appState, appState.isSessionHoveredByCrossWindowDrag(session) {
-                        let winPos = UI.windowPos
-                        let winSize = UI.windowSize
-                        DrawList(.window) { dl in
-                            dl.pointee.AddRect(
-                                ImVec2(winPos.x + 1, winPos.y + 1),
-                                ImVec2(winPos.x + winSize.x - 1, winPos.y + winSize.y - 1),
-                                UI.platinumHighlightU32(alpha: 220), 0.0, Float(2.0), ImDrawFlags(0)
-                            )
-                        }
+                OnTableSortSpecs { [self] colID, ascending in
+                    let newColumn = SortColumn(rawValue: Int(colID)) ?? .name
+                    if newColumn != session.sortColumn || ascending != session.sortAscending {
+                        session.sortColumn = newColumn
+                        session.sortAscending = ascending
+                        session.resort()
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
+
+                let rows = session.listRows
+                ForEachIndex(0..<rows.count) { [self] i in
+                    renderFileTableRow(rowIndex: i, row: rows[i])
+                }
+
+                if UI.isWindowHovered()
+                    && UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue))
+                    && !UI.isAnyItemHovered {
+                    let _ = { OpenPopup.now("##list_empty_ctx") }()
+                }
+                Popup("##list_empty_ctx") { [self] in
+                    emptySpaceContextMenuItems()
+                }
+                if let appState, appState.isSessionHoveredByCrossWindowDrag(session) {
+                    let winPos = UI.windowPos
+                    let winSize = UI.windowSize
+                    DrawList(.window) { dl in
+                        dl.pointee.AddRect(
+                            ImVec2(winPos.x + 1, winPos.y + 1),
+                            ImVec2(winPos.x + winSize.x - 1, winPos.y + winSize.y - 1),
+                            UI.platinumHighlightU32(alpha: 220), 0.0, Float(2.0), ImDrawFlags(0)
+                        )
+                    }
+                }
             }
         }
     }
@@ -366,19 +351,8 @@ struct FileBrowserScreen: Screen {
             ImGuiSelectableFlags_AllowOverlap.rawValue
         )
 
-        TableNextRow()
-
-        if isSelected {
-            TableSetBgColor(
-                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                color: UI.platinumRowHighlightU32()
-            )
-        } else if let labelInfo = finderLabelInfo(for: item.finderInfo?.finderFlags.labelColor ?? 0) {
-            TableSetBgColor(
-                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                color: labelInfo.tintU32
-            )
-        }
+        let label = finderLabelInfo(for: item.finderInfo?.finderFlags.labelColor ?? 0)
+        ListTableRow(selected: isSelected, tint: label?.tintU32)
 
         TableNextColumn()
 

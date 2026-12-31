@@ -33,11 +33,7 @@ struct ANACopyItemsModal: Screen {
 
     @UIBuilder var body: Void {
         OpenPopupTrigger(popupID, trigger: trigger)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal(popupID, flags: modalFlags, onDismiss: { ana.discardStagedCopyItem() }) { [self] in
+        PopupModal(popupID, onDismiss: { ana.discardStagedCopyItem() }) { [self] in
             let modalW: Float = 468
             let resolvedMachine = targetMachine
                 ?? ana.machines.first(where: { $0.id == ana.copyItemsTargetMachineID })

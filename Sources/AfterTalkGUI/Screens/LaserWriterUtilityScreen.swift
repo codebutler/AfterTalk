@@ -27,21 +27,16 @@ struct LaserWriterUtilityScreen: Screen {
 
     private var utility: LaserWriterUtilityService { appState.laserWriterUtility }
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     private static let renameModalID = "Rename Printer###lw_rename_modal"
 
     @UIBuilder var body: Void {
         Window("LaserWriter Utility\(AfterTalkWindowID.laserWriterUtility)",
+               style: .utility,
                open: appState.$showLaserWriterUtility,
                size: ImVec2(720, 560),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(620, 470),
-               maxSize: ImVec2(1280, 960),
-               flags: windowFlags) { [self] in
+               maxSize: ImVec2(1280, 960)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .laserWriterUtility }
 
             let printers = utility.availablePrinters(from: appState)
@@ -314,10 +309,9 @@ struct LaserWriterUtilityScreen: Screen {
         ContentRegion { [self] avail in
             let wellH = max(84, avail.y - 2)
             if filtered.isEmpty {
-                Child(
+                ListWell(
                     "##lw_fonts_empty",
-                    size: ImVec2(avail.x, wellH),
-                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    size: ImVec2(avail.x, wellH)
                 ) { [self] in
                     GenevaScope { [self] in
                         if utility.fonts.isEmpty {
@@ -328,12 +322,10 @@ struct LaserWriterUtilityScreen: Screen {
                         }
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
-                Child(
+                ListWell(
                     "##lw_fonts_list",
-                    size: ImVec2(avail.x, wellH),
-                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    size: ImVec2(avail.x, wellH)
                 ) { [self] in
                     ListFontScope { [self] in
                         SelectableList(count: filtered.count, selection: utility.$selectedFontIndex) { i in
@@ -354,7 +346,6 @@ struct LaserWriterUtilityScreen: Screen {
                         }
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             }
         }
     }
@@ -424,16 +415,14 @@ struct LaserWriterUtilityScreen: Screen {
             Spacing()
 
             if utility.consoleOutput.isEmpty {
-                Child(
+                ListWell(
                     "##lw_ps_console_output_empty",
-                    size: ImVec2(avail.x, outputH),
-                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    size: ImVec2(avail.x, outputH)
                 ) {
                     GenevaScope {
                         TextDisabled("PostScript %stdout and %%[ Error: ... ]%% output will appear here.")
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
                 MonospaceScope { [self] in
                     HighlightedTextView(
@@ -459,16 +448,8 @@ struct LaserWriterUtilityScreen: Screen {
     // MARK: - Inline Error / Active Progress Banner
 
     @UIBuilder private func renderInlineBanner() -> Void {
-        let icons = SystemIconTextures.shared
         if !utility.errorMessage.isEmpty {
-            if icons.stop32 != ImTextureID_Invalid {
-                Image(textureID: icons.stop32, size: ImVec2(14, 14))
-                SameLine(spacing: 6)
-            }
-            GenevaScope {
-                Text(utility.errorMessage)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-            }
+            ErrorText(utility.errorMessage, wrapped: false)
         } else if utility.isBusy && !utility.statusMessage.isEmpty {
             Caption(utility.statusMessage)
         }
@@ -477,11 +458,7 @@ struct LaserWriterUtilityScreen: Screen {
     // MARK: - Classic Mac Rename Printer Modal
 
     @UIBuilder private func renderRenameModal(selected: LaserWriterTargetPrinter?) -> Void {
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue |
-            ImGuiWindowFlags_NoResize.rawValue
-        )
-        PopupModal(Self.renameModalID, flags: modalFlags) { [self] in
+        PopupModal(Self.renameModalID) { [self] in
             let modalW: Float = 380
             let icons = SystemIconTextures.shared
             if icons.laserWriter32 != ImTextureID_Invalid {
@@ -509,12 +486,7 @@ struct LaserWriterUtilityScreen: Screen {
             ).count
             let counterText = "\(byteCount) / \(LaserWriterPostScriptBuilder.maxNBPNameBytes) MacRoman bytes (NBP limit; no : @ = * ≈)"
             GenevaScope {
-                if byteCount > LaserWriterPostScriptBuilder.maxNBPNameBytes {
-                    Text(counterText)
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                } else {
-                    TextDisabled(counterText)
-                }
+                StatusText(counterText, isError: byteCount > LaserWriterPostScriptBuilder.maxNBPNameBytes)
             }
 
             Spacing()
@@ -527,11 +499,7 @@ struct LaserWriterUtilityScreen: Screen {
 
             if !utility.renameError.isEmpty {
                 Spacing()
-                GenevaScope {
-                    Text(utility.renameError)
-                        .wrapped()
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                }
+                ErrorText(utility.renameError)
             }
 
             let canSubmit = !utility.renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

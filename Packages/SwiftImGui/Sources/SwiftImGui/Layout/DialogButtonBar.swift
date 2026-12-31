@@ -7,6 +7,8 @@ public struct DialogButton {
     public let minWidth: Float
     public let isEnabled: Bool
     public let isDefault: Bool
+    /// The first press of Tab goes to this button, wherever it stands in the row.
+    public let isFocusedFirst: Bool
     public let tooltip: String?
     public let action: () -> Void
 
@@ -15,6 +17,7 @@ public struct DialogButton {
         minWidth: Float = 76,
         enabled: Bool = true,
         isDefault: Bool = false,
+        isFocusedFirst: Bool = false,
         tooltip: String? = nil,
         action: @escaping () -> Void
     ) {
@@ -22,6 +25,7 @@ public struct DialogButton {
         self.minWidth = minWidth
         self.isEnabled = enabled
         self.isDefault = isDefault
+        self.isFocusedFirst = isFocusedFirst
         self.tooltip = tooltip
         self.action = action
     }
@@ -217,16 +221,7 @@ public struct DialogButtonBar: UIComponent {
             } else {
                 SetCursorPosX(layout.leadingX[i])
             }
-            BeginDisabled(!btn.isEnabled) {
-                if let tip = btn.tooltip {
-                    Button(btn.title, size: ImVec2(leadingW[i], 0), action: btn.action)
-                        .isDefault(btn.isDefault && btn.isEnabled)
-                        .tooltip(tip, allowWhenDisabled: true)
-                } else {
-                    Button(btn.title, size: ImVec2(leadingW[i], 0), action: btn.action)
-                        .isDefault(btn.isDefault && btn.isEnabled)
-                }
-            }
+            renderButton(btn, width: leadingW[i])
         }
 
         for (i, btn) in trailing.enumerated() {
@@ -235,15 +230,22 @@ public struct DialogButtonBar: UIComponent {
             } else {
                 SetCursorPosX(layout.trailingX[i])
             }
-            BeginDisabled(!btn.isEnabled) {
-                if let tip = btn.tooltip {
-                    Button(btn.title, size: ImVec2(trailingW[i], 0), action: btn.action)
-                        .isDefault(btn.isDefault && btn.isEnabled)
-                        .tooltip(tip, allowWhenDisabled: true)
-                } else {
-                    Button(btn.title, size: ImVec2(trailingW[i], 0), action: btn.action)
-                        .isDefault(btn.isDefault && btn.isEnabled)
-                }
+            renderButton(btn, width: trailingW[i])
+        }
+    }
+
+    @UIBuilder
+    private func renderButton(_ btn: DialogButton, width: Float) -> Void {
+        BeginDisabled(!btn.isEnabled) {
+            let button = Button(btn.title, size: ImVec2(width, 0), action: btn.action)
+                .isDefault(btn.isDefault && btn.isEnabled)
+            if let tip = btn.tooltip {
+                button.tooltip(tip, allowWhenDisabled: true)
+            } else {
+                button
+            }
+            if btn.isFocusedFirst {
+                let _ = ImGui.SetItemDefaultFocus()
             }
         }
     }

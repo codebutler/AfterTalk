@@ -90,8 +90,7 @@ struct ResourceViewerBody: UIComponent {
             let paneHeight = max(160, avail.y)
 
             // Column 1: Resource Types ('CODE', 'DLOG', 'DITL', 'PICT', 'snd ', 'vers', ...)
-            Child("##rsrc_types", size: ImVec2(typesWidth, paneHeight),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+            ListWell("##rsrc_types", size: ImVec2(typesWidth, paneHeight)) { [self] in
                 let prevType = state.selectedTypeIndex
                 ListFontScope { [self] in
                     SelectableList(count: state.resourceTypes.count,
@@ -108,14 +107,12 @@ struct ResourceViewerBody: UIComponent {
                     }
                 }()
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
             SameLine(spacing: 8)
 
             // Column 2: Resource IDs & Names for Selected Type
             let resources = state.resourcesForSelectedType()
-            Child("##rsrc_ids", size: ImVec2(listWidth, paneHeight),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+            ListWell("##rsrc_ids", size: ImVec2(listWidth, paneHeight)) { [self] in
                 let prevRes = state.selectedResIndex
                 ListFontScope { [self] in
                     SelectableList(count: resources.count,
@@ -135,7 +132,6 @@ struct ResourceViewerBody: UIComponent {
                     }
                 }()
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
             SameLine(spacing: 8)
 
@@ -396,10 +392,7 @@ struct ResourceViewerBody: UIComponent {
                 .alignTextToFramePadding()
         } else if !player.statusMessage.isEmpty {
             Spacing()
-            GenevaScope {
-                TextWrapped(player.statusMessage)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-            }
+            ErrorText(player.statusMessage)
         }
     }
 
@@ -430,9 +423,7 @@ struct ResourceViewerBody: UIComponent {
                 let drawW = imgW * scale
                 let drawH = imgH * scale
                 let boxH = max(120, avail.y - 4)
-                Child("##rsrc_pict_scroll", size: ImVec2(-1, boxH),
-                      childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
-                      windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_HorizontalScrollbar.rawValue)) { [self] in
+                ListWell("##rsrc_pict_scroll", size: ImVec2(-1, boxH), scrollsHorizontally: true) { [self] in
                     ContentRegion { inner in
                         let padX = max(4, (inner.x - drawW) / 2)
                         let padY = max(4, (inner.y - drawH) / 2)
@@ -440,7 +431,6 @@ struct ResourceViewerBody: UIComponent {
                         Image(textureID: state.primaryTextureID, size: ImVec2(drawW, drawH))
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             }
         }
     }
@@ -466,50 +456,41 @@ struct ResourceViewerBody: UIComponent {
                 StyledTextView(document: doc, availableWidth: avail.x)
             }
         } else {
-            let tableFlags = ImGuiTableFlags(
-                PlatinumForm.tableFlags |
-                Int32(ImGuiTableFlags_SizingStretchProp.rawValue)
-            )
             ContentRegion { avail in
-                ListFontScope {
-                    Table("##styl_runs", columns: 5, flags: tableFlags, outerSize: ImVec2(avail.x, max(120, avail.y))) {
-                        TableSetupColumn("Offset", flags: 0, initWidthOrWeight: 0.11)
-                        TableSetupColumn("Font", flags: 0, initWidthOrWeight: 0.24)
-                        TableSetupColumn("Size", flags: 0, initWidthOrWeight: 0.12)
-                        TableSetupColumn("Style", flags: 0, initWidthOrWeight: 0.27)
-                        TableSetupColumn("Color", flags: 0, initWidthOrWeight: 0.26)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable("##styl_runs", columns: 5, size: ImVec2(avail.x, max(120, avail.y))) {
+                    TableSetupColumn("Offset", flags: 0, initWidthOrWeight: 0.11)
+                    TableSetupColumn("Font", flags: 0, initWidthOrWeight: 0.24)
+                    TableSetupColumn("Size", flags: 0, initWidthOrWeight: 0.12)
+                    TableSetupColumn("Style", flags: 0, initWidthOrWeight: 0.27)
+                    TableSetupColumn("Color", flags: 0, initWidthOrWeight: 0.26)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        ForEachIndex(0..<records.count) { i in
-                            let rec = records[i]
-                            TableNextRow()
-                            TableNextColumn(); Text("\(rec.startChar)")
-                            TableNextColumn(); Text(rec.fontName)
-                            TableNextColumn(); Text("\(rec.fontSize) pt")
-                            TableNextColumn(); Text(rec.face.label)
-                            TableNextColumn()
-                            let colU32 = IM_COL32(rec.color.r, rec.color.g, rec.color.b, 255)
-                            let swatchBorderCol = UI.platinumSwatchBorderU32
-                            Canvas(width: 12, height: 12) { dl, rect in
-                                dl.pointee.AddRectFilled(
-                                    ImVec2(rect.minX, rect.minY + 1),
-                                    ImVec2(rect.maxX, rect.maxY - 1),
-                                    colU32, 0, 0
-                                )
-                                dl.pointee.AddRect(
-                                    ImVec2(rect.minX, rect.minY + 1),
-                                    ImVec2(rect.maxX, rect.maxY - 1),
-                                    swatchBorderCol, 0, 0, 1.0
-                                )
-                            }
-                            SameLine(spacing: 4)
-                            Text(rec.color.hexString)
+                    ForEachIndex(0..<records.count) { i in
+                        let rec = records[i]
+                        TableNextRow()
+                        TableNextColumn(); Text("\(rec.startChar)")
+                        TableNextColumn(); Text(rec.fontName)
+                        TableNextColumn(); Text("\(rec.fontSize) pt")
+                        TableNextColumn(); Text(rec.face.label)
+                        TableNextColumn()
+                        let colU32 = IM_COL32(rec.color.r, rec.color.g, rec.color.b, 255)
+                        let swatchBorderCol = UI.platinumSwatchBorderU32
+                        Canvas(width: 12, height: 12) { dl, rect in
+                            dl.pointee.AddRectFilled(
+                                ImVec2(rect.minX, rect.minY + 1),
+                                ImVec2(rect.maxX, rect.maxY - 1),
+                                colU32, 0, 0
+                            )
+                            dl.pointee.AddRect(
+                                ImVec2(rect.minX, rect.minY + 1),
+                                ImVec2(rect.maxX, rect.maxY - 1),
+                                swatchBorderCol, 0, 0, 1.0
+                            )
                         }
+                        SameLine(spacing: 4)
+                        Text(rec.color.hexString)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
         }
@@ -517,13 +498,11 @@ struct ResourceViewerBody: UIComponent {
 
     @UIBuilder private func renderPlainTextPreview(_ text: String) -> Void {
         ContentRegion { avail in
-            Child("##rsrc_plain_text", size: ImVec2(-1, max(120, avail.y - 4)),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+            ListWell("##rsrc_plain_text", size: ImVec2(-1, max(120, avail.y - 4))) {
                 GenevaScope {
                     TextWrapped(text)
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
@@ -531,8 +510,7 @@ struct ResourceViewerBody: UIComponent {
 
     @UIBuilder private func renderHexDumpWell(_ res: ResourceFork.Resource) -> Void {
         ContentRegion { avail in
-            Child("##rsrc_hex_scroll", size: ImVec2(-1, max(120, avail.y - 4)),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+            ListWell("##rsrc_hex_scroll", size: ImVec2(-1, max(120, avail.y - 4))) { [self] in
                 MonospaceScope {
                     Text(state.selectedHexDump)
                 }
@@ -541,7 +519,6 @@ struct ResourceViewerBody: UIComponent {
                     Caption("... \(res.data.count - 8192) more bytes not shown (use Export Hex... or Export Raw...) ...")
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
@@ -550,8 +527,7 @@ struct ResourceViewerBody: UIComponent {
         Separator()
 
         let paneHeight = max(120, UI.usableContentRegionAvail.y)
-        Child("##hexdump", size: ImVec2(-1, paneHeight),
-              childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+        ListWell("##hexdump", size: ImVec2(-1, paneHeight)) { [self] in
             MonospaceScope {
                 Text(state.forkHexDump)
             }
@@ -560,6 +536,5 @@ struct ResourceViewerBody: UIComponent {
                 Caption("... \(state.rawForkData.count - 8192) more bytes not shown ...")
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 }

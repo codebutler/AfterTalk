@@ -42,8 +42,7 @@ struct IconGridView: Screen {
             Child("##icon_error", size: ImVec2(-1, -1)) {
                 Spacing()
                 SetCursorPosX(12)
-                TextWrapped(session.error)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(session.error)
             }
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {

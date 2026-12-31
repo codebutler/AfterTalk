@@ -3,9 +3,10 @@
 //
 // Shared Classic Mac OS 9 Platinum layout, typography, formatting, and error helpers:
 // - `Caption`: black small-system-font (Geneva) captions instead of dimmed gray
+// - `ErrorText` / `StatusText`: failure messages, and list cells that report a failure
 // - `GenevaScope` / `ListFontScope` / `MonospaceScope`: consistent Classic Mac typography
 // - `PlatinumKeyValueRow`: right-aligned Geneva label + value pair with accurate local coordinates
-// - `PlatinumForm`: dynamic label column width, table styling, durations, and friendly errors
+// - `PlatinumForm`: dynamic label column width, durations, and friendly errors
 
 import Foundation
 import SwiftImGui
@@ -44,6 +45,49 @@ struct Caption: Screen {
             base.alignTextToFramePadding()
         } else {
             base
+        }
+    }
+}
+
+/// The one way to say that something failed, below the fields or list it is about:
+/// a small Stop icon and black Geneva text.
+@MainActor
+struct ErrorText: Screen {
+    /// Width of the icon and the gap after it.
+    static let textIndent: Float = 24
+
+    let message: String
+    /// `false` keeps the message on one line, for a footer or beside a field.
+    let wrapped: Bool
+
+    init(_ message: String, wrapped: Bool = true) {
+        self.message = message
+        self.wrapped = wrapped
+    }
+
+    @UIBuilder var body: Void {
+        Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(16, 16))
+        SameLine(spacing: Self.textIndent - 16)
+        Caption(message, wrapped: wrapped)
+    }
+}
+
+/// Text in a list or log that turns red when its row reports a failure.
+@MainActor
+struct StatusText: Screen {
+    let text: String
+    let isError: Bool
+
+    init(_ text: String, isError: Bool) {
+        self.text = text
+        self.isError = isError
+    }
+
+    @UIBuilder var body: Void {
+        if isError {
+            Text(text).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+        } else {
+            Text(text)
         }
     }
 }
@@ -382,16 +426,6 @@ enum PlatinumForm {
     /// Note: ImGui already reserves this gutter in `window->DecoOuterSizeY2`, so
     /// `UI.contentRegionAvail.y` already excludes it — do not subtract it again from `avail.y`.
     static let resizableBottomGutter: Float = Window.resizableBottomGutter
-
-    /// Standard multi-column Platinum data-browser table flags.
-    static let tableFlags: Int32 = Int32(
-        ImGuiTableFlags_BordersInnerH.rawValue |
-        ImGuiTableFlags_BordersInnerV.rawValue |
-        ImGuiTableFlags_BordersOuter.rawValue |
-        ImGuiTableFlags_RowBg.rawValue |
-        ImGuiTableFlags_ScrollY.rawValue |
-        ImGuiTableFlags_Resizable.rawValue
-    )
 
     /// Compute a window-local `SameLine(offsetFromStartX:)` value from the widest label
     /// plus a comfortable gap so labels never collide with adjacent inputs or popups.

@@ -28,14 +28,6 @@ struct MCPAgentInstructionsScreen: Screen {
 
     private let windowWidth: Float = 648
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         let openBinding = Binding<Bool>(
             get: { appState.showMCPAgentInstructions },
@@ -48,10 +40,10 @@ struct MCPAgentInstructionsScreen: Screen {
 
         Window(
             "Agent Setup Instructions\(AfterTalkWindowID.mcpAgentInstructions)",
+            style: .dialog,
             open: openBinding,
             size: ImVec2(windowWidth, 0),
-            sizeCondition: .always,
-            flags: windowFlags
+            sizeCondition: .always
         ) { [self] in
             OnWindowFocused { [self] in
                 appState._focusedWindow = .mcpAgentInstructions
@@ -87,7 +79,6 @@ struct MCPAgentInstructionsScreen: Screen {
                 }
             ])
         }
-        .dialogPadding()
     }
 }
 

@@ -23,14 +23,6 @@ struct UpdateDialog: Screen {
 
     private let windowWidth: Float = 484
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     private var service: UpdateService { appState.updateService }
 
     @UIBuilder var body: Void {
@@ -46,10 +38,10 @@ struct UpdateDialog: Screen {
 
         Window(
             "Software Update\(AfterTalkWindowID.updateDialog)",
+            style: .dialog,
             open: openBinding,
             size: ImVec2(windowWidth, 0),
-            sizeCondition: .always,
-            flags: windowFlags
+            sizeCondition: .always
         ) { [self] in
             OnWindowFocused { [self] in
                 appState._focusedWindow = .updateDialog
@@ -90,14 +82,11 @@ struct UpdateDialog: Screen {
                 Caption(reason, wrapped: true)
 
             case .failed(let message):
-                Text(message)
-                    .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(message)
             }
 
             renderButtonBar()
         }
-        .dialogPadding()
     }
 
     // MARK: - Header
@@ -187,16 +176,14 @@ struct UpdateDialog: Screen {
             Spacing()
             Text("What's New:")
             Spacing()
-            Child(
+            ListWell(
                 "##update_release_notes",
-                size: ImVec2(availW, 118),
-                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                size: ImVec2(availW, 118)
             ) {
                 GenevaScope {
                     TextWrapped(notes)
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 

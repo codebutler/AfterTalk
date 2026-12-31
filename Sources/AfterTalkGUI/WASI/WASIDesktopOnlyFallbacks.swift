@@ -249,30 +249,24 @@ extension SettingsScreen {
         let tools = WASIMCPBridge.shared.toolDescriptors
         let tableH = max(140, (UI.contentRegionAvail.y - 28).rounded(.down))
         PlatinumGroupBox("Registered Tools (\(tools.count))", width: width) {
-            ListFontScope {
-                Table(
-                    "##wasi_mcp_tools_table",
-                    columns: 2,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, tableH)
-                ) {
-                    TableSetupColumn("Tool", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 160)
-                    TableSetupColumn("Description", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##wasi_mcp_tools_table",
+                columns: 2,
+                size: ImVec2(boxInnerWidth, tableH)
+            ) {
+                TableSetupColumn("Tool", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 160)
+                TableSetupColumn("Description", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    ForEachIndex(0..<tools.count) { i in
-                        let tool = tools[i]
-                        TableNextRow()
-                        TableNextColumn()
-                        Text(tool.name)
-                        TableNextColumn()
-                        Text(tool.description).tooltip(tool.description)
-                    }
+                ForEachIndex(0..<tools.count) { i in
+                    let tool = tools[i]
+                    TableNextRow()
+                    TableNextColumn()
+                    Text(tool.name)
+                    TableNextColumn()
+                    Text(tool.description).tooltip(tool.description)
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }
