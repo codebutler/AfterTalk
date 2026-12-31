@@ -3,6 +3,7 @@
 //
 // Persisted server connection history (metadata in 0600 JSON, secrets in Keychain)
 
+import AppleTalkCore
 import Foundation
 import Utilities
 import AfterTalkClient
