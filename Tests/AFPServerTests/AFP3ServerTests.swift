@@ -764,11 +764,14 @@ struct AFP3ServerTests {
         #expect(reply.payload == contents.dropFirst(4_096).prefix(quantum))
     }
 
-    /// FPGetVolParms. Mac OS 8.1 takes ExtBytesTotal minus ExtBytesFree for the size of the shared
-    /// files when a volume is copied by its icon; a shared folder knows only its whole host disk.
-    @Test("AFP 2.2 clients do not see the whole host disk as used", arguments: ["AFP2.2", "AFP3.2"], [true, false])
-    func usedSpaceForClassicMacs(version: String, wholeHostDisk: Bool) async throws {
-        let free: UInt64 = 80 << 30, total: UInt64 = 145 << 30
+    /// FPGetVolParms. Mac OS 8.1 takes total minus free for the size of the shared files when a
+    /// volume is copied by its icon; a shared folder knows only its whole host disk. With less
+    /// than 2 GB free, the host's used space would also show in the 32-bit fields.
+    @Test("AFP 2.2 clients do not see the whole host disk as used", arguments: ["AFP2.2", "AFP3.2"], [
+        (free: UInt64(80) << 30, wholeHostDisk: true), (80 << 30, false), (1 << 30, true), (1 << 30, false),
+    ])
+    func usedSpaceForClassicMacs(version: String, disk: (free: UInt64, wholeHostDisk: Bool)) async throws {
+        let (free, wholeHostDisk) = disk, total: UInt64 = 145 << 30
         let volume = Sparse64Volume(name: "Vol", freeBytes: free, totalBytes: total, isWholeHostDisk: wholeHostDisk)
         let config = AFPServerConfig(serverName: "Host", enableAppleTalk: false, enableTCP: true, allowGuest: true)
         let shared = AFPServerSharedState(volumes: [volume], volumeAccess: config.volumeAccess)
@@ -783,7 +786,14 @@ struct AFP3ServerTests {
         let reply = await send(buildGetVolParms(volID: 1, bitmap: 0x0600), to: handler, session: session)
         #expect(reply.errorCode == 0)
         #expect(readBE64(reply.payload, at: 2) == free)
-        #expect(readBE64(reply.payload, at: 10) == (version == "AFP2.2" && wholeHostDisk ? free : total))
+        let hidesUsed = version == "AFP2.2" && wholeHostDisk
+        #expect(readBE64(reply.payload, at: 10) == (hidesUsed ? free : total))
+
+        let reply32 = await send(buildGetVolParms(volID: 1, bitmap: 0x00C0), to: handler, session: session)
+        #expect(reply32.errorCode == 0)
+        let limit = UInt64(Int32.max)
+        #expect(readBE32(reply32.payload, at: 2) == UInt32(min(free, limit)))
+        #expect(readBE32(reply32.payload, at: 6) == UInt32(hidesUsed ? min(free, limit) : limit))
     }
 
     @Test("64-bit >4 GB FPWriteExt, FPReadExt, FPByteRangeLockExt, FPSetForkParms, FPGetForkParms, and FPGetVolParms")

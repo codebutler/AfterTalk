@@ -327,11 +327,13 @@ extension AFPSessionHandler {
         // and Mac OS 8–9 / AppleShare 3.7.4 receive consistent, non-overflowing 32-bit & 64-bit sizes.
         var sizes = entry.legacyVolumeSizeCap.apply(free: info.freeBytes, total: info.totalBytes)
         if !isAFP3, info.isWholeHostDisk {
-            // Before it copies a volume by its icon, the Finder checks that ExtBytesTotal minus
-            // ExtBytesFree fits on the destination. With the figures of the whole host disk, Mac
-            // OS 8.1 (AFP 2.2) refused with "the disk is too small". Show the same used space as
-            // in the 32-bit fields, which AppleTalk clients get.
-            sizes.extTotal = sizes.extFree + UInt64(sizes.total32 - sizes.free32)
+            // Before it copies a volume by its icon, the Finder checks that the used space, total
+            // minus free, fits on the destination. With the figures of the whole host disk, Mac OS
+            // 8.1 (AFP 2.2) refused with "the disk is too small". The 32-bit fields would also show
+            // the host's used space once it has less than 2 GB free. The size of the shared files
+            // is not known, so show no used space, but never a volume without any size.
+            sizes.total32 = max(sizes.free32, info.blockSize)
+            sizes.extTotal = max(sizes.extFree, UInt64(info.blockSize))
         }
         if bitmap & 0x0040 != 0 {  // Bit 6: Bytes free (4B)
             response.append(contentsOf: sizes.free32.bigEndianBytes)

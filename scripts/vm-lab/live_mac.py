@@ -211,14 +211,10 @@ class HFSDisk:
                 return folder + name
         return None
 
-    def copy_out(self, path: str, target: Path) -> None:
-        """Save a file with both forks and its type, as MacBinary."""
-        self._run("hcopy", "-m", path, str(target))
-
     def replace_file(self, folder: str, name: str, source: Path) -> None:
         """Put a MacBinary file in place of the one with the same name."""
         self._run("hdel", folder + name)
-        self._run("hcopy", "-m", str(source), folder)
+        self.add_macbinary(folder, source)
 
     def listing(self, folder: str) -> str:
         return self._run("hls", "-la", folder).decode("mac_roman")
