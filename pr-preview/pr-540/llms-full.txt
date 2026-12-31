@@ -569,7 +569,7 @@ Get Info progressively enriches each host concurrently across every protocol it 
 
 - **Identity & Network:** Host name, zone, AppleTalk `net.node`, transport fabric, AARP Ethernet MAC address with IEEE OUI vendor hint (Apple, Asante, Farallon, Dayna, QEMU, and more), active MacIP IPv4 lease, advertised TCP/IP addresses, and live AEP Echo ping RTT. Click the 32×32 host icon to customize its vintage hardware silhouette or reset to **Automatic**.
 - **Services & Capabilities:** Multi-column Geneva list summarizing AFP `FPGetSrvrInfo` / `DSIGetStatus` (versions, UAMs, capabilities, and custom 32×32 `ICN#` server icon), Apple Network Assistant / ARD status, Timbuktu Pro `GetHostInfo`, Program Linking `IPCListPorts` running apps, active AppleTalk LAN game lobbies, and PAP printer status (including ImageWriter II/LQ 2-byte binary bitmask decoding and a quick link into LaserWriter Utility).
-- **System & Software:** OS version, hardware model, CPU, RAM, display resolution and color depth, current user, frontmost application, screen lock state, startup disk, mounted volumes, and running processes — populated automatically from unauthenticated beacons (`0x01` / `0x23`) and optionally expanded via **Deep Probe…** (authenticated ANA `0x16` inventory or Classic Mac OS `Finder` Apple Events on stock System 7–9 Macs).
+- **System & Software:** OS version, hardware model, CPU, RAM, display resolution and color depth, current user, frontmost application, screen lock state, startup disk, mounted volumes, and running processes — populated automatically from unauthenticated beacons (`0x01` / `0x23`) and optionally expanded via **Actions → Deep Probe…** (authenticated ANA `0x16` inventory or Classic Mac OS `Finder` Apple Events on stock System 7–9 Macs).
 
 ![Remote Computer Get Info window in AfterTalk showing Identity and Network, Services and Capabilities, and System and Software for a Classic Mac](https://codebutler.github.io/AfterTalk/pr-preview/pr-540/gui/light/remote-get-info.png)
 ![Remote Computer Get Info window in AfterTalk showing Identity and Network, Services and Capabilities, and System and Software for a Classic Mac](https://codebutler.github.io/AfterTalk/pr-preview/pr-540/gui/dark/remote-get-info.png)
@@ -596,7 +596,7 @@ AfterTalk works in both directions over AFP 1.1 through 3.2 (AppleTalk and TCP/I
 Share local folders and classic Mac disk images as AppleShare volumes for System 6 through Mac OS X and Apple IIgs clients. AfterTalk also automatically advertises server-side catalog search (`FPCatSearch` / `FPCatSearchExt`) on AFP 2.1+ volumes so Classic Mac **Find File / Sherlock (⌘F)** and Mac OS X Finder searches run fast on the server.
 
 1. Open **Settings → AppleShare** (click **Stop** first if the server is already running).
-2. Set **Server Name** (for example `AfterTalk`) and choose the transport(s) under **Share on**.
+2. Set **Server Name** (for example `AfterTalk`) and choose the transport(s) under **Share on**. **TCP/IP Only** shares without AppleTalk. On macOS it needs neither the helper nor access to the Ethernet device, but only Macs that can reach AppleShare over TCP/IP find the server.
 3. Under **Shared Volumes**, click **Add…** to add a local **Folder…**, a read-only classic **Disk Image…** (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, or Disk Copy 6.x NDIF — or drag and drop a disk image onto the window), or a bridged **Remote AFP Server…** (picking a compatible TCP saved server or choosing **Add New Server…** for Mac OS X 10.6+, Netatalk, or NAS — with zero host OS mounting, Keychain password storage, and lossless dual-fork and FinderInfo preservation).
 4. Double-click any shared volume (or click **Edit…**) to customize its **Volume Name**, read-only flag, peer access rules, optional **Max Size (GB)** cap, or **Time Machine Target** (advertises `_adisk._tcp` via Bonjour for Mac OS X 10.5–10.7 Time Machine backups when TCP/IP and Bonjour are enabled on a read-write folder).
 5. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests**; guests can open and copy files, but change them only on volumes where you turn on **Guests can change files** in **Edit…**), then click **Start**. An account needs a password: sharing does not start while one is empty. Passwords are kept in the Keychain on macOS and in an encrypted file on Linux, and restored at launch.
@@ -677,7 +677,7 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 
 Aging vintage Mac SCSI drives fail regularly. AfterTalk can automatically pull incremental backups from your classic Macs over AFP (AppleTalk or TCP/IP) into timestamped local snapshot folders while preserving 100% of data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates.
 
-1. Open **Settings → Backups**, click **Add Target…** (to create a custom target or import a saved server with its Keychain credentials), and choose the volume, local snapshot folder, schedule (**Manual Only**, **Hourly**, **Daily**, or **Weekly**), and optional retention count.
+1. Open **Settings → Backups**, click **Add…** (to create a custom target or import a saved server with its Keychain credentials), and choose the volume, local snapshot folder, schedule (**Manual Only**, **Hourly**, **Daily**, or **Weekly**), and optional retention count.
 2. Click **Start** to enable the background backup scheduler.
 3. Click **Activity…** (or **Network → Backup Activity…**) to inspect overdue warnings, watch live incremental transfers, trigger **Back Up Now**, and click **Reveal Snapshot** on any historical snapshot.
 
@@ -776,8 +776,9 @@ Inspect classic Mac documents, graphics, MacPaint art, HyperCard stacks, sounds,
 
 Select any item in the **File Browser** or **Disk Image Browser** and press **Space** (or choose **File → Quick Look** or right-click **Quick Look**) to open Finder-style Quick Look:
 
-- **Minimal draggable Platinum header strip:** Features a close box, **`◀ | ▶`** file-cycling buttons (**← / ↑** and **→ / ↓** keys also cycle while keeping selection in sync), the filename and metadata (index, dimensions, format, duration, or card number), and contextual actions (**100% / Fit**, **Export PNG**, **Play / Stop**, **Export WAV**, **Open in Browser**, **Extract… / Unpack… / Decode…**, **Export .txt**, **Resources**, or **Get Info**).
-- **Supported previews:** QuickDraw `PICT` v1/v2, **MacPaint (`PNTG`)**, **HyperCard (`STAK`)**, standard raster images (PNG, JPEG, GIF, WebP, BMP, TIFF), SimpleText `'TEXT'` + `'styl'` rich text, plain text (up to 256 KB with **Load All**), Classic Mac `'sfil'`/`'snd '` audio with live waveform, top-level listings for StuffIt / MacBinary / BinHex / Mac `.zip` / Classic HFS disk images, and a metadata info card for folders and binaries (with one-click access to the [3-pane Resource Fork Viewer](https://codebutler.github.io/AfterTalk/pr-preview/pr-540/docs/file-sharing/#3-pane-resource-fork-viewer--68k-disassembler) for icons and hex dumps).
+- **Minimal draggable Platinum header strip:** Features a close box, **`◀ | ▶`** file-cycling buttons (**← / ↑** and **→ / ↓** keys also cycle while keeping selection in sync), the filename and metadata (index, dimensions, format, duration, or card number), and contextual actions (**100% / Fit**, **Export PNG**, **Play / Stop**, **Export WAV**, **Open in Browser**, **Extract… / Unpack… / Decode…**, **Export .txt**, or **Resources**).
+- **Supported previews:** QuickDraw `PICT` v1/v2, **MacPaint (`PNTG`)**, **HyperCard (`STAK`)**, standard raster images (PNG, JPEG, GIF, WebP, BMP, TIFF), SimpleText `'TEXT'` + `'styl'` rich text (right-click and turn off **Fonts and Colors** to see it as plain text), plain text (up to 256 KB with **Load All**), Classic Mac `'sfil'`/`'snd '` audio with live waveform, top-level listings for StuffIt / MacBinary / BinHex / Mac `.zip` / Classic HFS disk images, and a metadata info card for folders and binaries (with one-click access to the [3-pane Resource Fork Viewer](https://codebutler.github.io/AfterTalk/pr-preview/pr-540/docs/file-sharing/#3-pane-resource-fork-viewer--68k-disassembler) for icons and hex dumps).
+- **Copy text:** Drag over text to select it, then press **⌘C** or right-click and choose **Copy**.
 - Press **Space** again or **Escape** to close Quick Look and return focus to the browser.
 
 ### MacPaint (`'PNTG'`) previewer
@@ -794,7 +795,7 @@ MacPaint (`'PNTG'`, `.pntg`/`.mpnt`/`.mac`, raw or MacBinary-wrapped) 576×720 1
 HyperCard 1.x and 2.x stacks (`'STAK'`, `.stak`/`.hc`/`.stack`, raw or MacBinary-wrapped) open in Quick Look with three tabs:
 
 - **Card:** Displays each card’s composited 1-bit WOBA background and card artwork with **Prev / Next** card navigation, an **Overlays** toggle (rendering classic buttons, checkboxes, radio buttons, and fields with resolved text), and **1:1 / Fit** scaling.
-- **Scripts:** Searchable 2-pane HyperTalk script inspector listing every scripted stack, background, card, button, and field with one-click **Copy**.
+- **Scripts:** Searchable 2-pane HyperTalk script inspector listing every scripted stack, background, card, button, and field, with text you can select and copy.
 - **Stack Info:** Inspects format version, creator/modifier builds, card dimensions, block/object counts, user level, and protection flags.
 - **Export:** Click **Export PNG** in the header strip to save the current card (honoring the **Overlays** toggle) or **Export .txt** to dump all HyperTalk scripts in the stack.
 
@@ -805,7 +806,7 @@ HyperCard 1.x and 2.x stacks (`'STAK'`, `.stak`/`.hc`/`.stack`, raw or MacBinary
 
 ### SimpleText & TeachText rich-text viewer
 
-When a `TEXT` document includes a `'styl'` (`StScrpRec`) resource, AfterTalk renders its classic typography directly: classic Font Manager IDs (Chicago, Charcoal, Geneva, Monaco, New York, Times, Helvetica, Courier, Palatino, Symbol, and more), **bold**, *italic*, underline, outline, shadow, and 48-bit `RGBColor` text inks (contrast-lifted in Dark Platinum). Toggle **Styled View**, switch character encoding (**Auto**, **MacRoman**, **UTF-8**), load files up to 16 MB, or click **Copy All**.
+When a `TEXT` document includes a `'styl'` (`StScrpRec`) resource, AfterTalk renders its classic typography directly: classic Font Manager IDs (Chicago, Charcoal, Geneva, Monaco, New York, Times, Helvetica, Courier, Palatino, Symbol, and more), **bold**, *italic*, underline, outline, shadow, and 48-bit `RGBColor` text inks (contrast-lifted in Dark Platinum). Select text and copy it with **⌘C** or the right-click menu, where you can also turn off **Fonts and Colors**.
 
 ![AfterTalk Content Viewer rendering a SimpleText styled document with Chicago, Helvetica, Geneva, and Monaco fonts, colors, underline, outline, and shadow](https://codebutler.github.io/AfterTalk/pr-preview/pr-540/gui/light/viewer-simpletext.png)
 ![AfterTalk Content Viewer rendering a SimpleText styled document with Chicago, Helvetica, Geneva, and Monaco fonts, colors, underline, outline, and shadow](https://codebutler.github.io/AfterTalk/pr-preview/pr-540/gui/dark/viewer-simpletext.png)
@@ -1382,7 +1383,7 @@ Connections are end-to-end encrypted, also against future quantum computers, and
 
 ### Visit a public peer
 
-**Settings → Peers → Directory** lists people who are online now. Double-click one whose **Access** is **Public** and click **Connect** to visit as a guest, with no approval needed. The **Status** column changes to **Connecting…** and then **Connected**; double-click the peer again and click **Open in Chooser** to browse the folders it shares with everyone.
+**Settings → Peers → Directory** lists people who are online now. Select one whose **Access** is **Public**, click **Connect…** (or double-click it), then click **Connect** to visit as a guest, with no approval needed. The **Status** column changes to **Connecting…** and then **Connected**; double-click the peer again and click **Open in Chooser** to browse the folders it shares with everyone.
 
 Both sides need matching versions of AfterTalk. A peer whose **Status** is **Incompatible** cannot be reached until one side updates; double-click it to see which one. If yours is the outdated side, update AfterTalk, or reload the page if you use it in a browser.
 
@@ -1645,6 +1646,8 @@ aft daemon remote ws-status wss://192.168.1.50:8749/ws \
   --identity-path ~/.config/aftertalk/client-id.json
 ```
 
+In the desktop app, open **Switch Host… → Add…**, expand **Direct LAN Connection (Advanced)**, and enter the daemon's `wss://` address and an Admin Key. Compare the certificate fingerprint with the one that the daemon printed before you trust it. AfterTalk then saves the host, and **Connect** checks later that it still accepts this computer. The desktop app's controls keep applying to this computer: to manage the daemon, use its admin page in a browser or `aft daemon remote`.
+
 Supported `--tls-mode` values:
 
 - `auto` *(default)* — generates and persists a self-signed X.509 v3 ECDSA P-384 certificate (`lan-tls-cert.pem` / `0600` `lan-tls-key.pem`) next to `daemon.json` and reports its SHA-256 fingerprint in `daemon-status.json` and `/healthz`.
@@ -1668,7 +1671,7 @@ Before configuring ports, it helps to know the concepts AppleTalk routers use:
 ## Connect local networks
 
 1. Open **Settings → Router → Ports**. If the router is running, click **Stop** before editing.
-2. Select an existing port or click **Add Port**. For the Ethernet side, choose **EtherTalk** under **Type** and select the wired **Interface**.
+2. Select an existing port or click **Add…**. For the Ethernet side, choose **EtherTalk** under **Type** and select the wired **Interface**.
 3. For a network you’re setting up from scratch, set **Mode** to **Seed**. Give this port a **Network** range, such as `100` to `105`, and a zone name such as `Studio`.
 4. Add a second port. For a USB LocalTalk adapter, choose **TashTalk (LocalTalk)** and select the **USB Device**. For an emulator using **LocalTalk over UDP**, match its multicast address and port. For a zero-root QEMU Classic Mac VM (`-netdev dgram` / `l2_hub.py`), choose **UDP Ethernet (QEMU)**, enter its **UDP Endpoint** (such as `udp://127.0.0.1:15000`), and assign a Phase 2 network range (such as `110` to `115`) and zone. Assign a different single network number to each Phase 1 LocalTalk port, such as `200`, and a zone such as `Workshop`. The Web Demo offers only **EtherTalk** ports and AURP tunnels, because browsers can’t open the others.
 5. Click **Start**, then **Activity…** to check the ports and zones. On the vintage Mac, open the Chooser, select AppleShare, and look for a server in the other zone.
@@ -2177,7 +2180,7 @@ Connect to classic AFP 1.1–3.2 servers, share local folders, change AFP user p
 Open an interactive AFP prompt or execute a single command and exit.
 
 - **Connection:** `-H, --host <host|net.node.socket>` (required), `-p, --port <548>`, `--transport`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <group[:port]>`, `--ltoudp-port <1954>`, `--serial-device`, `--aurp`, `--aurp-local-port`, `--local-node`
-- **Authentication:** `-u, --user <name>`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `-g, --guest`, `--uam <guest|cleartext|randnum|2way|dhcast128|dhx2>`. If a server accepts passwords only unencrypted, `aft` does not send yours unless you pass `--uam cleartext`.
+- **Authentication:** `-u, --user <name>`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `-g, --guest`, `--uam <guest|cleartext|randnum|2way|dhcast128|dhx2>`. If a server accepts passwords only unencrypted, `aft` does not send yours unless you pass `--uam cleartext`. Over TCP/IP, without a password from you, `aft` uses the one that the desktop app saved for the same host, port, and user name, and asks only if there is none. macOS may ask you to allow access to the Keychain.
 - **Volume & execution:** `-v, --volume <name>`, `--list-volumes`, `-c, --command <cmd>`, `--read-only`
 
 ```bash
