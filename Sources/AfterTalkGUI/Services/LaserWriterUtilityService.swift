@@ -642,32 +642,14 @@ final class LaserWriterUtilityService {
                 useXPC: useXPC
             )
         }
-        try await io.open(interface: target.interface, promiscuous: true)
-        do {
-            let effectiveSocket: UInt8
-            if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-               let acquired = await selfAddr.acquiredLocalAddress(),
-               acquired.socket != 0 {
-                effectiveSocket = acquired.socket
-            } else {
-                _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: target.interface,
-                    io: io,
-                    replySocket: replySocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(300)
-                )
-                effectiveSocket = replySocket
-            }
-
-            let client = PAPClient(io: io, localSocket: effectiveSocket)
-            let utility = LaserWriterUtility(client: client, sls: target.address)
-            let result = try await operation(utility)
-            await io.close()
-            return result
-        } catch {
-            await io.close()
-            throw error
+        return try await withAppleTalkClient(
+            io,
+            interface: target.interface,
+            replySocket: replySocket,
+            setup: AppleTalkClientSetup(probeTimeout: .milliseconds(300))
+        ) { client in
+            let pap = PAPClient(io: client.io, localSocket: client.socket)
+            return try await operation(LaserWriterUtility(client: pap, sls: target.address))
         }
     }
 }

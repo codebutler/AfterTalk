@@ -66,6 +66,9 @@ final class ChooserPrinters {
         }
     }
 
+    /// A printer is on the network the Chooser found it on, so a router gets little time to answer.
+    private static let setup = AppleTalkClientSetup(probeTimeout: .milliseconds(300))
+
     func refreshStatus() {
         guard let printer = selected else { return }
         let iface = printer.interface.isEmpty ? defaultInterface() : printer.interface
@@ -83,28 +86,17 @@ final class ChooserPrinters {
 
         statusTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let replySocket: UInt8 = 0x24
-            let io = PlatformBridge.makeAppleTalkDatagramIO(interface: iface, replySocket: replySocket, useXPC: useXPC)
+            let io = PlatformBridge.makeAppleTalkDatagramIO(interface: iface, replySocket: 0x24, useXPC: useXPC)
 
             do {
-                try await io.open(interface: iface, promiscuous: true)
-                _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: iface,
-                    io: io,
-                    replySocket: replySocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(300)
-                )
-                let client = PAPClient(io: io, localSocket: replySocket)
-                let reported = try await client.getStatus(at: sls)
-                await io.close()
+                let reported = try await withAppleTalkClient(io, interface: iface, replySocket: 0x24, setup: Self.setup) {
+                    try await PAPClient(io: $0.io, localSocket: $0.socket).getStatus(at: sls)
+                }
                 guard !Task.isCancelled, self.selectedID == targetID else { return }
                 self.status = reported.isEmpty ? "Ready" : reported
             } catch is CancellationError {
-                await io.close()
                 return
             } catch {
-                await io.close()
                 guard !Task.isCancelled, self.selectedID == targetID else { return }
                 self.status = PlatinumForm.friendlyError(error)
             }
@@ -168,46 +160,36 @@ final class ChooserPrinters {
                 return
             }
 
-            let replySocket: UInt8 = 0x25
-            let io = PlatformBridge.makeAppleTalkDatagramIO(interface: iface, replySocket: replySocket, useXPC: useXPC)
+            let io = PlatformBridge.makeAppleTalkDatagramIO(interface: iface, replySocket: 0x25, useXPC: useXPC)
 
             do {
                 self.jobStatus = "Connecting to \(printerName)..."
-                try await io.open(interface: iface, promiscuous: true)
-                _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: iface,
-                    io: io,
-                    replySocket: replySocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(300)
-                )
-                let client = PAPClient(io: io, localSocket: replySocket)
-                try await client.sendJob(
-                    jobData,
-                    to: sls,
-                    statusHandler: { [weak self] reported in
-                        guard !reported.isEmpty else { return }
-                        Task { @MainActor [weak self] in
-                            self?.status = reported
+                try await withAppleTalkClient(io, interface: iface, replySocket: 0x25, setup: Self.setup) { client in
+                    let pap = PAPClient(io: client.io, localSocket: client.socket)
+                    try await pap.sendJob(
+                        jobData,
+                        to: sls,
+                        statusHandler: { [weak self] reported in
+                            guard !reported.isEmpty else { return }
+                            Task { @MainActor [weak self] in
+                                self?.status = reported
+                            }
+                        },
+                        progress: { [weak self] sent, total in
+                            let pct = total > 0 ? Int((Double(sent) / Double(total) * 100.0).rounded()) : 100
+                            Task { @MainActor [weak self] in
+                                self?.jobStatus = "Printing \(fileName)... \(pct)%"
+                            }
                         }
-                    },
-                    progress: { [weak self] sent, total in
-                        let pct = total > 0 ? Int((Double(sent) / Double(total) * 100.0).rounded()) : 100
-                        Task { @MainActor [weak self] in
-                            self?.jobStatus = "Printing \(fileName)... \(pct)%"
-                        }
-                    }
-                )
-                await io.close()
+                    )
+                }
                 self.isPrinting = false
                 self.jobStatus = ""
                 self.status = "Printed \(fileName) to \(printerName)."
             } catch is CancellationError {
-                await io.close()
                 self.isPrinting = false
                 self.jobStatus = ""
             } catch {
-                await io.close()
                 self.isPrinting = false
                 self.jobStatus = ""
                 self.onError("Print Failed", "\(error)")

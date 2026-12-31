@@ -656,6 +656,55 @@ struct DaemonCommand: AsyncParsableCommand {
             ]
         )
 
+        /// Which paired host to connect to, and how.
+        struct RemoteHostOptions: ParsableArguments {
+            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
+            @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
+            @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
+            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
+
+            /// Connects, runs `body`, and has closed the connection when it returns or throws.
+            func withClient<Result>(_ body: (RemoteAdminClient) async throws -> Result) async throws -> Result {
+                let identity = try Remote.loadIdentity(at: identityPath)
+                let client: RemoteAdminClient
+                if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    client = try await Remote.connectDirectly(to: endpoint, peer: peer, identity: identity)
+                } else {
+                    (client, _) = try await P2PAdminSignalingClient.connectAuthenticated(
+                        daemonPeerID: peer,
+                        clientIdentity: identity,
+                        relayURLs: P2PAdminSignalingConfig.resolveRelays(explicit: relays)
+                    )
+                }
+                return try await withCleanup({ await client.close() }) { try await body(client) }
+            }
+        }
+
+        private static func loadIdentity(at path: String) throws -> NodeIdentity {
+            try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(path)))
+        }
+
+        /// Connects to a paired host at `endpoint` ("host:port"), without P2P.
+        private static func connectDirectly(
+            to endpoint: String, peer: String, identity: NodeIdentity
+        ) async throws -> RemoteAdminClient {
+            let (host, port) = try parseHostPort(endpoint)
+            return try await LocalAdminControlClientConnector.connectAuthenticated(
+                host: host,
+                port: port,
+                clientIdentity: identity,
+                daemonPeerID: peer
+            ).client
+        }
+
+        /// Runs `body` with tunnels through the remote host, and has closed them when it returns or throws.
+        private static func withTunnels<Result>(
+            through client: RemoteAdminClient, _ body: (BinaryTunnelMultiplexer) async throws -> Result
+        ) async throws -> Result {
+            let mux = await client.makeBinaryTunnelMultiplexer()
+            return try await withCleanup({ await mux.closeAll() }) { try await body(mux) }
+        }
+
         struct Pair: AsyncParsableCommand {
             static let configuration = CommandConfiguration(commandName: "pair", abstract: "Pair using a single-use aftadmin1... key")
             @OptionGroup var root: AFTCommand
@@ -668,7 +717,7 @@ struct DaemonCommand: AsyncParsableCommand {
             func run() async throws {
                 root.globalOptions.configureLogging()
                 let parsedKey = try AdminPairingKey.parse(adminKey)
-                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
+                let clientIdentity = try Remote.loadIdentity(at: identityPath)
                 let (client, ack): (RemoteAdminClient, AdminHandshakeAck)
                 if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let (host, port) = try parseHostPort(endpoint)
@@ -687,8 +736,7 @@ struct DaemonCommand: AsyncParsableCommand {
                         relayURLs: P2PAdminSignalingConfig.resolveRelays(explicit: relays)
                     )
                 }
-                let statusResp = try await client.call(.getStatus)
-                await client.close()
+                let statusResp = try await withCleanup({ await client.close() }) { try await client.call(.getStatus) }
                 if case .accepted(let hostName, _, let daemonPeerID, let role, _) = ack {
                     print("Paired with '\(hostName)' (\(daemonPeerID)) as \(role.displayName).")
                 }
@@ -701,32 +749,11 @@ struct DaemonCommand: AsyncParsableCommand {
         struct RemoteStatus: AsyncParsableCommand {
             static let configuration = CommandConfiguration(commandName: "status", abstract: "Show status of a paired remote AfterTalk host")
             @OptionGroup var root: AFTCommand
-            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
-            @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
-            @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
-            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
+            @OptionGroup var remote: RemoteHostOptions
 
             func run() async throws {
                 root.globalOptions.configureLogging()
-                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
-                let client: RemoteAdminClient
-                if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let (host, port) = try parseHostPort(endpoint)
-                    (client, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
-                        host: host,
-                        port: port,
-                        clientIdentity: clientIdentity,
-                        daemonPeerID: peer
-                    )
-                } else {
-                    (client, _) = try await P2PAdminSignalingClient.connectAuthenticated(
-                        daemonPeerID: peer,
-                        clientIdentity: clientIdentity,
-                        relayURLs: P2PAdminSignalingConfig.resolveRelays(explicit: relays)
-                    )
-                }
-                let resp = try await client.call(.getStatus)
-                await client.close()
+                let resp = try await remote.withClient { try await $0.call(.getStatus) }
                 if case .status(let st) = resp {
                     let enc = JSONEncoder()
                     enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -742,33 +769,12 @@ struct DaemonCommand: AsyncParsableCommand {
         struct Browse: AsyncParsableCommand {
             static let configuration = CommandConfiguration(commandName: "browse", abstract: "List a directory on a paired remote daemon host")
             @OptionGroup var root: AFTCommand
-            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
-            @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
-            @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
-            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
+            @OptionGroup var remote: RemoteHostOptions
             @Option(name: .long, help: "Remote folder path to list (defaults to first allowed root)") var path: String?
 
             func run() async throws {
                 root.globalOptions.configureLogging()
-                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
-                let client: RemoteAdminClient
-                if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let (host, port) = try parseHostPort(endpoint)
-                    (client, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
-                        host: host,
-                        port: port,
-                        clientIdentity: clientIdentity,
-                        daemonPeerID: peer
-                    )
-                } else {
-                    (client, _) = try await P2PAdminSignalingClient.connectAuthenticated(
-                        daemonPeerID: peer,
-                        clientIdentity: clientIdentity,
-                        relayURLs: P2PAdminSignalingConfig.resolveRelays(explicit: relays)
-                    )
-                }
-                let resp = try await client.call(.browseHostPath(path: path))
-                await client.close()
+                let resp = try await remote.withClient { try await $0.call(.browseHostPath(path: path)) }
                 switch resp {
                 case .hostDirectory(let listing):
                     print("Path: \(listing.path)")
@@ -791,35 +797,16 @@ struct DaemonCommand: AsyncParsableCommand {
             @OptionGroup var root: AFTCommand
             @Argument(help: "Local file path to upload") var localPath: String
             @Argument(help: "Destination path on the remote daemon host") var remotePath: String
-            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
-            @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
-            @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
-            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
+            @OptionGroup var remote: RemoteHostOptions
 
             func run() async throws {
                 root.globalOptions.configureLogging()
-                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
-                let client: RemoteAdminClient
-                if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let (host, port) = try parseHostPort(endpoint)
-                    (client, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
-                        host: host,
-                        port: port,
-                        clientIdentity: clientIdentity,
-                        daemonPeerID: peer
-                    )
-                } else {
-                    (client, _) = try await P2PAdminSignalingClient.connectAuthenticated(
-                        daemonPeerID: peer,
-                        clientIdentity: clientIdentity,
-                        relayURLs: P2PAdminSignalingConfig.resolveRelays(explicit: relays)
-                    )
-                }
-                let mux = await client.makeBinaryTunnelMultiplexer()
                 let localURL = URL(fileURLWithPath: DaemonConfigStore.expandPath(localPath))
-                let summary = try await ChunkedFileTransfer.uploadFile(localURL: localURL, toRemotePath: remotePath, via: mux)
-                await mux.closeAll()
-                await client.close()
+                let summary = try await remote.withClient { client in
+                    try await Remote.withTunnels(through: client) {
+                        try await ChunkedFileTransfer.uploadFile(localURL: localURL, toRemotePath: remotePath, via: $0)
+                    }
+                }
                 print("Uploaded \(summary.bytesTransferred) bytes to \(summary.path) (sha256: \(summary.sha256Hex))")
             }
         }
@@ -829,35 +816,16 @@ struct DaemonCommand: AsyncParsableCommand {
             @OptionGroup var root: AFTCommand
             @Argument(help: "Source file path on the remote daemon host") var remotePath: String
             @Argument(help: "Destination local file path") var localPath: String
-            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
-            @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
-            @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
-            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
+            @OptionGroup var remote: RemoteHostOptions
 
             func run() async throws {
                 root.globalOptions.configureLogging()
-                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
-                let client: RemoteAdminClient
-                if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let (host, port) = try parseHostPort(endpoint)
-                    (client, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
-                        host: host,
-                        port: port,
-                        clientIdentity: clientIdentity,
-                        daemonPeerID: peer
-                    )
-                } else {
-                    (client, _) = try await P2PAdminSignalingClient.connectAuthenticated(
-                        daemonPeerID: peer,
-                        clientIdentity: clientIdentity,
-                        relayURLs: P2PAdminSignalingConfig.resolveRelays(explicit: relays)
-                    )
-                }
-                let mux = await client.makeBinaryTunnelMultiplexer()
                 let localURL = URL(fileURLWithPath: DaemonConfigStore.expandPath(localPath))
-                let summary = try await ChunkedFileTransfer.downloadFile(fromRemotePath: remotePath, toLocalURL: localURL, via: mux)
-                await mux.closeAll()
-                await client.close()
+                let summary = try await remote.withClient { client in
+                    try await Remote.withTunnels(through: client) {
+                        try await ChunkedFileTransfer.downloadFile(fromRemotePath: remotePath, toLocalURL: localURL, via: $0)
+                    }
+                }
                 print("Downloaded \(summary.bytesTransferred) bytes to \(summary.path) (sha256: \(summary.sha256Hex))")
             }
         }
@@ -878,41 +846,37 @@ struct DaemonCommand: AsyncParsableCommand {
 
             func run() async throws {
                 root.globalOptions.configureLogging()
-                let (host, port) = try parseHostPort(endpoint)
-                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
-                let (client, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
-                    host: host,
-                    port: port,
-                    clientIdentity: clientIdentity,
-                    daemonPeerID: peer
-                )
-                let mux = await client.makeBinaryTunnelMultiplexer()
-                let transport = TunneledAFPTransport(mux: mux, host: afpHost, port: afpPort, transportType: "tcp")
-                let afpClient = AFPClient(transport: transport)
-                try await afpClient.connect()
-                let serverName = await afpClient.serverInfo?.serverName ?? afpHost
-                try await afpClient.loginGuest()
-                let volID = try await afpClient.openVolume(name: volume)
-                let items = try await afpClient.enumerate(volumeID: volID, directoryID: 2)
-                print("Tunneled AFP server '\(serverName)', volume '\(volume)', items: \(items.map(\.name).joined(separator: ", "))")
-                if let name = testFile, !name.isEmpty {
-                    let payload = Data("Tunneled AFP write proof via AfterTalk Phase 3!\n".utf8)
-                    try await afpClient.createFile(volumeID: volID, directoryID: 2, name: name)
-                    let forkRef = try await afpClient.openFork(volumeID: volID, directoryID: 2, path: name, resourceFork: false, accessMode: .readWrite)
-                    _ = try await afpClient.write(forkRefNum: forkRef, offset: 0, data: payload)
-                    try await afpClient.closeFork(forkRef)
-                    let readRef = try await afpClient.openFork(volumeID: volID, directoryID: 2, path: name, resourceFork: false, accessMode: .readOnly)
-                    let readBack = try await afpClient.read(forkRefNum: readRef, offset: 0, length: Int32(payload.count))
-                    try await afpClient.closeFork(readRef)
-                    guard readBack == payload else {
-                        throw ValidationError("Tunneled AFP readback mismatch!")
+                let clientIdentity = try Remote.loadIdentity(at: identityPath)
+                let client = try await Remote.connectDirectly(to: endpoint, peer: peer, identity: clientIdentity)
+                try await withCleanup({ await client.close() }) {
+                    try await Remote.withTunnels(through: client) { mux in
+                        let transport = TunneledAFPTransport(mux: mux, host: afpHost, port: afpPort, transportType: "tcp")
+                        let afpClient = AFPClient(transport: transport)
+                        try await withCleanup({ await afpClient.disconnect() }) {
+                            try await afpClient.connect()
+                            let serverName = await afpClient.serverInfo?.serverName ?? afpHost
+                            try await afpClient.loginGuest()
+                            let volID = try await afpClient.openVolume(name: volume)
+                            let items = try await afpClient.enumerate(volumeID: volID, directoryID: 2)
+                            print("Tunneled AFP server '\(serverName)', volume '\(volume)', items: \(items.map(\.name).joined(separator: ", "))")
+                            if let name = testFile, !name.isEmpty {
+                                let payload = Data("Tunneled AFP write proof via AfterTalk Phase 3!\n".utf8)
+                                try await afpClient.createFile(volumeID: volID, directoryID: 2, name: name)
+                                let forkRef = try await afpClient.openFork(volumeID: volID, directoryID: 2, path: name, resourceFork: false, accessMode: .readWrite)
+                                _ = try await afpClient.write(forkRefNum: forkRef, offset: 0, data: payload)
+                                try await afpClient.closeFork(forkRef)
+                                let readRef = try await afpClient.openFork(volumeID: volID, directoryID: 2, path: name, resourceFork: false, accessMode: .readOnly)
+                                let readBack = try await afpClient.read(forkRefNum: readRef, offset: 0, length: Int32(payload.count))
+                                try await afpClient.closeFork(readRef)
+                                guard readBack == payload else {
+                                    throw ValidationError("Tunneled AFP readback mismatch!")
+                                }
+                                print("Tunneled AFP write+read verified (\(readBack.count) bytes).")
+                            }
+                            try await afpClient.closeVolume(volID)
+                        }
                     }
-                    print("Tunneled AFP write+read verified (\(readBack.count) bytes).")
                 }
-                try await afpClient.closeVolume(volID)
-                await afpClient.disconnect()
-                await mux.closeAll()
-                await client.close()
             }
         }
 
@@ -931,7 +895,7 @@ struct DaemonCommand: AsyncParsableCommand {
 
             func run() async throws {
                 root.globalOptions.configureLogging()
-                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
+                let clientIdentity = try Remote.loadIdentity(at: identityPath)
                 let client: RemoteAdminClient
                 let ack: AdminHandshakeAck
                 if let keyStr = pair, !keyStr.isEmpty {
@@ -982,7 +946,7 @@ struct DaemonCommand: AsyncParsableCommand {
 
             func run() async throws {
                 root.globalOptions.configureLogging()
-                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
+                let clientIdentity = try Remote.loadIdentity(at: identityPath)
                 let client: RemoteAdminClient
                 if endpoint.hasPrefix("ws://") || endpoint.hasPrefix("wss://") {
                     (client, _) = try await LANWebSocketClientConnector.connectAuthenticated(
@@ -992,50 +956,46 @@ struct DaemonCommand: AsyncParsableCommand {
                         expectedTLSFingerprint: tlsFingerprint
                     )
                 } else {
-                    let (host, port) = try parseHostPort(endpoint)
-                    (client, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
-                        host: host,
-                        port: port,
-                        clientIdentity: clientIdentity,
-                        daemonPeerID: peer
-                    )
+                    client = try await Remote.connectDirectly(to: endpoint, peer: peer, identity: clientIdentity)
                 }
-                let mux = await client.makeBinaryTunnelMultiplexer()
-                let forwarder = RemoteAFPMountForwarder(
-                    mux: mux,
-                    remoteHost: afpHost,
-                    remotePort: afpPort,
-                    bindHost: "127.0.0.1",
-                    localPort: localPort
-                )
-                let boundPort = try await forwarder.start()
-                let url = await forwarder.localMountURL(volume: volume) ?? "afp://127.0.0.1:\(boundPort)"
-                print("Remote AFP mount proxy listening at \(url)")
-                print("Mount in Finder (macOS FSKit) or Linux FUSE 3: aft afp mount --host 127.0.0.1 --port \(boundPort) --volume <Volume> <mountpoint>")
-                print("Press Ctrl-C to stop.")
-                fflush(nil)
+                try await withCleanup({ await client.close() }) {
+                    try await Remote.withTunnels(through: client) { mux in
+                        let forwarder = RemoteAFPMountForwarder(
+                            mux: mux,
+                            remoteHost: afpHost,
+                            remotePort: afpPort,
+                            bindHost: "127.0.0.1",
+                            localPort: localPort
+                        )
+                        try await withCleanup({ await forwarder.stop() }) {
+                            let boundPort = try await forwarder.start()
+                            let url = await forwarder.localMountURL(volume: volume) ?? "afp://127.0.0.1:\(boundPort)"
+                            print("Remote AFP mount proxy listening at \(url)")
+                            print("Mount in Finder (macOS FSKit) or Linux FUSE 3: aft afp mount --host 127.0.0.1 --port \(boundPort) --volume <Volume> <mountpoint>")
+                            print("Press Ctrl-C to stop.")
+                            fflush(nil)
 
-                var intSrc: (any DispatchSourceSignal)?
-                var termSrc: (any DispatchSourceSignal)?
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    let lock = NSLock()
-                    nonisolated(unsafe) var resumed = false
-                    let resumeOnce: @Sendable () -> Void = {
-                        let go = lock.withLock {
-                            if resumed { return false }
-                            resumed = true
-                            return true
+                            var intSrc: (any DispatchSourceSignal)?
+                            var termSrc: (any DispatchSourceSignal)?
+                            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                                let lock = NSLock()
+                                nonisolated(unsafe) var resumed = false
+                                let resumeOnce: @Sendable () -> Void = {
+                                    let go = lock.withLock {
+                                        if resumed { return false }
+                                        resumed = true
+                                        return true
+                                    }
+                                    if go { continuation.resume() }
+                                }
+                                intSrc = installSignalSource(signalNumber: SIGINT, onSignal: resumeOnce)
+                                termSrc = installSignalSource(signalNumber: SIGTERM, onSignal: resumeOnce)
+                            }
+                            intSrc?.cancel()
+                            termSrc?.cancel()
                         }
-                        if go { continuation.resume() }
                     }
-                    intSrc = installSignalSource(signalNumber: SIGINT, onSignal: resumeOnce)
-                    termSrc = installSignalSource(signalNumber: SIGTERM, onSignal: resumeOnce)
                 }
-                intSrc?.cancel()
-                termSrc?.cancel()
-                await forwarder.stop()
-                await mux.closeAll()
-                await client.close()
             }
         }
     }

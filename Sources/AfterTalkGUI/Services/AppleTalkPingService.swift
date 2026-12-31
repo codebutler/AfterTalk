@@ -98,69 +98,56 @@ final class AppleTalkPingService {
         pingTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let io = transport.makeDatagramIO(socket: clientSocket, preferredNode: localNode)
-            var isOpen = false
-
             do {
-                try await io.open(interface: ifaceSpec, promiscuous: true)
-                isOpen = true
-                guard !Task.isCancelled, self.pingGeneration == gen else { throw CancellationError() }
-
-                let (acquired, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                try await withAppleTalkClient(
+                    io,
                     interface: ifaceSpec,
-                    io: io,
                     replySocket: clientSocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-                guard !Task.isCancelled, self.pingGeneration == gen else { throw CancellationError() }
+                    setup: AppleTalkClientSetup(node: localNode == 1 ? nil : localNode)
+                ) { client in
+                    guard !Task.isCancelled, self.pingGeneration == gen else { throw CancellationError() }
 
-                var localAddress = acquired
-                if !(io is any AppleTalkSelfAddressingIO) && localNode != 1 {
-                    localAddress = AppleTalkAddress(network: localAddress.network, node: localNode, socket: 0)
-                    try await io.setLocalAddress(network: localAddress.network, node: localNode)
-                }
+                    let (resolvedAddr, resolvedNBPName) = try await AEPPingClient.resolveTarget(
+                        parsedTarget,
+                        io: client.io,
+                        localAddress: client.address,
+                        replySocket: client.socket,
+                        router: client.router,
+                        timeout: .seconds(3)
+                    )
+                    guard !Task.isCancelled, self.pingGeneration == gen else { throw CancellationError() }
 
-                let (resolvedAddr, resolvedNBPName) = try await AEPPingClient.resolveTarget(
-                    parsedTarget,
-                    io: io,
-                    localAddress: localAddress,
-                    replySocket: clientSocket,
-                    router: discovery.router,
-                    timeout: .seconds(3)
-                )
-                guard !Task.isCancelled, self.pingGeneration == gen else { throw CancellationError() }
-
-                self.resolvedAddress = resolvedAddr
-                if let nbp = resolvedNBPName {
-                    self.resolvedTargetLabel = "\(nbp) (\(resolvedAddr))"
-                } else {
-                    self.resolvedTargetLabel = "\(resolvedAddr)"
-                }
-                self.statusMessage = "Pinging \(self.resolvedTargetLabel) (\(parsedSize) B data)..."
-
-                let config = AEPPingConfiguration(
-                    count: parsedCount,
-                    interval: Self.duration(fromSeconds: intervalSec),
-                    timeout: Self.duration(fromSeconds: timeoutSec),
-                    payloadSize: parsedSize,
-                    sourceSocket: clientSocket
-                )
-
-                let client = AEPPingClient(io: io)
-                let stream = client.pingStream(target: resolvedAddr, configuration: config)
-                for try await reply in stream {
-                    if Task.isCancelled || self.pingGeneration != gen { break }
-                    self.replies.append(reply)
-                    self.needsScrollToBottom = true
-                }
-
-                if self.pingGeneration == gen {
-                    if Task.isCancelled {
-                        self.statusMessage = "Stopped."
-                    } else if let stats = self.statistics {
-                        self.statusMessage = "Done — \(stats.received)/\(stats.transmitted) replies received."
+                    self.resolvedAddress = resolvedAddr
+                    if let nbp = resolvedNBPName {
+                        self.resolvedTargetLabel = "\(nbp) (\(resolvedAddr))"
                     } else {
-                        self.statusMessage = "Done."
+                        self.resolvedTargetLabel = "\(resolvedAddr)"
+                    }
+                    self.statusMessage = "Pinging \(self.resolvedTargetLabel) (\(parsedSize) B data)..."
+
+                    let config = AEPPingConfiguration(
+                        count: parsedCount,
+                        interval: Self.duration(fromSeconds: intervalSec),
+                        timeout: Self.duration(fromSeconds: timeoutSec),
+                        payloadSize: parsedSize,
+                        sourceSocket: client.socket
+                    )
+
+                    let stream = AEPPingClient(io: client.io).pingStream(target: resolvedAddr, configuration: config)
+                    for try await reply in stream {
+                        if Task.isCancelled || self.pingGeneration != gen { break }
+                        self.replies.append(reply)
+                        self.needsScrollToBottom = true
+                    }
+
+                    if self.pingGeneration == gen {
+                        if Task.isCancelled {
+                            self.statusMessage = "Stopped."
+                        } else if let stats = self.statistics {
+                            self.statusMessage = "Done — \(stats.received)/\(stats.transmitted) replies received."
+                        } else {
+                            self.statusMessage = "Done."
+                        }
                     }
                 }
             } catch is CancellationError {
@@ -174,9 +161,6 @@ final class AppleTalkPingService {
                 }
             }
 
-            if isOpen {
-                await io.close()
-            }
             if self.pingGeneration == gen {
                 self.isPinging = false
             }

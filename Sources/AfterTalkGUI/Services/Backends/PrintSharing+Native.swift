@@ -590,16 +590,9 @@ extension PrintSharingService {
             defer { self.isScanningAirPrintPrinters = false }
             do {
                 let io = try PlatformBridge.makeAppleTalkIO(interface: interfaceName, useXPC: useXPC, replySocket: 0x25).io
-                defer {
-                    Task { await io.close() }
+                let discovered = try await withAppleTalkClient(io, interface: interfaceName, replySocket: 0x25) {
+                    try await AirPrintBridge.discoverAppleTalkPrinters(with: $0, zone: scanZone, timeout: .seconds(2))
                 }
-                let discovered = try await AirPrintBridge.discoverAppleTalkPrinters(
-                    io: io,
-                    interface: interfaceName,
-                    zone: scanZone,
-                    replySocket: 0x25,
-                    timeout: .seconds(2)
-                )
                 let servers: [DiscoveredServer] = discovered.compactMap { item in
                     guard let addr = try? AddressParser.parseAddress(item.address) else { return nil }
                     return DiscoveredServer(

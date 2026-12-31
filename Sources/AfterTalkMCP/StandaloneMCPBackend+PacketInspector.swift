@@ -30,7 +30,7 @@ extension StandaloneMCPBackend {
         let deadline = ContinuousClock.now + MCPArgument.duration(seconds: durationSeconds)
         var nextID: UInt64 = 1
 
-        do {
+        try await withCleanup({ await opened.io.close() }) {
             while captured.count < maxPackets && ContinuousClock.now < deadline && !Task.isCancelled {
                 if let localEther = opened.localEtherTalk {
                     if let frame = try await localEther.readFrame() {
@@ -66,10 +66,6 @@ extension StandaloneMCPBackend {
                     }
                 }
             }
-            await opened.io.close()
-        } catch {
-            await opened.io.close()
-            throw error
         }
 
         return .object([
@@ -247,3 +243,4 @@ extension StandaloneMCPBackend {
 }
 #endif
 import AFPSession
+import Utilities

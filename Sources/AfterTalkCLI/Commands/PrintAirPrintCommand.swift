@@ -72,23 +72,17 @@ extension PrintCommand {
                     ? []
                     : try PrintCommand.parsePrinterTypes(type)
 
-                let replySocket: UInt8 = 0x24
-                let (io, iface) = try await parent.openDatagramIO(replySocket: replySocket)
-
-                var bridge: AirPrintBridge?
-                do {
+                try await parent.withClient(replySocket: 0x24) { client in
                     var bridgedPrinters: [AirPrintBridgedPrinterConfig] = []
 
                     if all || printer.isEmpty {
                         let typeFilter: Set<ClassicPrinterType>? = parsedTypes.isEmpty ? nil : Set(parsedTypes)
                         let lookupMs = max(500, Int((timeout * 1000.0).rounded()))
-                        print("Discovering AppleTalk printers in zone '\(zone.sanitizedForDisplay())' on \(iface)...")
+                        print("Discovering AppleTalk printers in zone '\(zone.sanitizedForDisplay())' on \(client.interface)...")
                         fflush(nil)
                         let discovered = try await AirPrintBridge.discoverAppleTalkPrinters(
-                            io: io,
-                            interface: iface,
+                            with: client,
                             zone: zone,
-                            replySocket: replySocket,
                             timeout: .milliseconds(lookupMs),
                             typeFilter: typeFilter
                         )
@@ -101,23 +95,13 @@ extension PrintCommand {
                     }
 
                     if !printer.isEmpty {
-                        let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                            interface: iface,
-                            io: io,
-                            replySocket: replySocket,
-                            fetchZoneList: false,
-                            probeTimeout: .milliseconds(350)
-                        )
                         let explicitType = parsedTypes.count == 1 ? parsedTypes[0] : nil
                         for (idx, target) in printer.enumerated() {
                             let resolved = try await PrintCommand.resolvePrinter(
                                 target: target,
                                 explicitType: explicitType,
                                 zone: zone,
-                                io: io,
-                                localAddress: localAddr,
-                                replySocket: replySocket,
-                                router: discovery.router
+                                client: client
                             )
                             let display = (printer.count == 1 && idx == 0)
                                 ? (name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? name! : resolved.name)
@@ -135,8 +119,7 @@ extension PrintCommand {
                     }
 
                     guard !bridgedPrinters.isEmpty else {
-                        await io.close()
-                        throw ValidationError("No AppleTalk printers found to share. Pass --printer <name-or-address> or ensure a printer is reachable on \(iface).")
+                        throw ValidationError("No AppleTalk printers found to share. Pass --printer <name-or-address> or ensure a printer is reachable on \(client.interface).")
                     }
 
                     let config = try AirPrintBridgeConfiguration.build(
@@ -149,10 +132,10 @@ extension PrintCommand {
 
                     let activeBridge = AirPrintBridge(
                         configuration: config,
-                        io: io,
-                        interface: iface,
+                        io: client.io,
+                        interface: client.interface,
                         ownsIO: false,
-                        replySocket: replySocket,
+                        replySocket: client.socket,
                         onJobEvent: { event in
                             let stateLabel: String
                             switch event.state {
@@ -166,36 +149,30 @@ extension PrintCommand {
                             fflush(nil)
                         }
                     )
-                    bridge = activeBridge
+                    try await withCleanup({ await activeBridge.stop() }) {
+                        let shutdown = ShutdownSignal()
+                        let boundPort = try await activeBridge.start()
+                        let advertisedHost = await activeBridge.advertisedHost
 
-                    let shutdown = ShutdownSignal()
-                    let boundPort = try await activeBridge.start()
-                    let advertisedHost = await activeBridge.advertisedHost
-
-                    print("AirPrint / IPP 2.0 bridge listening on \(bind):\(boundPort) (Bonjour: \(bonjour ? "_ipp._tcp + _universal._sub._ipp._tcp" : "off"))")
-                    for p in config.activePrinters {
-                        let addrStr = p.address.isEmpty ? p.appleTalkTarget : "\(p.appleTalkTarget) (\(p.address))"
-                        print("  • \(p.displayName.sanitizedForDisplay()) [\(p.printerType.displayName)\(p.colorSupported ? ", Color" : ", Mono")] -> ipp://\(advertisedHost):\(boundPort)/\(p.resourcePath)  (AppleTalk: \(addrStr.sanitizedForDisplay()))")
-                    }
-                    print("Press Ctrl+C to stop.")
-                    fflush(nil)
-
-                    await CLIServerTelemetry.withHeartbeat {
-                        await shutdown.wait()
-                    }
-
-                    let unprinted = await activeBridge.unprintedJobCount()
-                    if unprinted > 0 {
-                        print("Printing \(unprinted) accepted job\(unprinted == 1 ? "" : "s") before stopping. Press Ctrl+C again to discard \(unprinted == 1 ? "it" : "them").")
+                        print("AirPrint / IPP 2.0 bridge listening on \(bind):\(boundPort) (Bonjour: \(bonjour ? "_ipp._tcp + _universal._sub._ipp._tcp" : "off"))")
+                        for p in config.activePrinters {
+                            let addrStr = p.address.isEmpty ? p.appleTalkTarget : "\(p.appleTalkTarget) (\(p.address))"
+                            print("  • \(p.displayName.sanitizedForDisplay()) [\(p.printerType.displayName)\(p.colorSupported ? ", Color" : ", Mono")] -> ipp://\(advertisedHost):\(boundPort)/\(p.resourcePath)  (AppleTalk: \(addrStr.sanitizedForDisplay()))")
+                        }
+                        print("Press Ctrl+C to stop.")
                         fflush(nil)
+
+                        await CLIServerTelemetry.withHeartbeat {
+                            await shutdown.wait()
+                        }
+
+                        let unprinted = await activeBridge.unprintedJobCount()
+                        if unprinted > 0 {
+                            print("Printing \(unprinted) accepted job\(unprinted == 1 ? "" : "s") before stopping. Press Ctrl+C again to discard \(unprinted == 1 ? "it" : "them").")
+                            fflush(nil)
+                        }
+                        await activeBridge.finishAcceptedJobs()
                     }
-                    await activeBridge.finishAcceptedJobs()
-                    await activeBridge.stop()
-                    await io.close()
-                } catch {
-                    await bridge?.stop()
-                    await io.close()
-                    throw error
                 }
             }
         }
@@ -229,37 +206,29 @@ extension PrintCommand {
                     ? nil
                     : Set(try PrintCommand.parsePrinterTypes(type))
 
-                let replySocket: UInt8 = 0x24
-                let (io, iface) = try await parent.openDatagramIO(replySocket: replySocket)
-                do {
-                    let lookupMs = max(500, Int((timeout * 1000.0).rounded()))
-                    let printers = try await AirPrintBridge.discoverAppleTalkPrinters(
-                        io: io,
-                        interface: iface,
+                let lookupMs = max(500, Int((timeout * 1000.0).rounded()))
+                let printers = try await parent.withClient(replySocket: 0x24) { client in
+                    try await AirPrintBridge.discoverAppleTalkPrinters(
+                        with: client,
                         zone: zone,
-                        replySocket: replySocket,
                         timeout: .milliseconds(lookupMs),
                         typeFilter: typeFilter
                     )
-                    await io.close()
+                }
 
-                    if printers.isEmpty {
-                        print("No AppleTalk printers found.")
-                        return
-                    }
+                if printers.isEmpty {
+                    print("No AppleTalk printers found.")
+                    return
+                }
 
-                    let host = LPRNetworkHelper.localIPv4Addresses().first ?? "127.0.0.1"
-                    for p in printers {
-                        let txt = AirPrintAdvertisement.txtRecords(for: p, host: host, port: port)
-                        let txtSummary = txt.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
-                        print("\(p.displayName.sanitizedForDisplay()) [\(p.printerType.displayName)] (\(p.address))")
-                        print("  IPP URI:  ipp://\(host):\(port)/\(p.resourcePath)")
-                        print("  Bonjour:  \(AirPrintAdvertisement.serviceType) (subtype \(AirPrintAdvertisement.airPrintSubtype))")
-                        print("  TXT:      \(txtSummary)")
-                    }
-                } catch {
-                    await io.close()
-                    throw error
+                let host = LPRNetworkHelper.localIPv4Addresses().first ?? "127.0.0.1"
+                for p in printers {
+                    let txt = AirPrintAdvertisement.txtRecords(for: p, host: host, port: port)
+                    let txtSummary = txt.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+                    print("\(p.displayName.sanitizedForDisplay()) [\(p.printerType.displayName)] (\(p.address))")
+                    print("  IPP URI:  ipp://\(host):\(port)/\(p.resourcePath)")
+                    print("  Bonjour:  \(AirPrintAdvertisement.serviceType) (subtype \(AirPrintAdvertisement.airPrintSubtype))")
+                    print("  TXT:      \(txtSummary)")
                 }
             }
         }
