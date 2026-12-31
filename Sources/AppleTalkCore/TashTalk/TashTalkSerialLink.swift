@@ -195,9 +195,7 @@ public actor TashTalkSerialLink {
 
     #if !os(WASI)
     private func onlySerialPort() throws -> any SerialByteStream {
-        devicePath = try SerialPortDiscovery.onlyDevice(
-            among: SerialPortDiscovery.availableDevices().filter { !otherPorts.contains($0.path) }
-        ).path
+        devicePath = try SerialPortDiscovery.onlyDevice(among: SerialPortDiscovery.availableDevices(), besides: &otherPorts).path
         return POSIXSerialPort(path: devicePath, configuration: configuration)
     }
     #endif

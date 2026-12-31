@@ -159,7 +159,12 @@ public enum SerialPortDiscovery {
     }
 
     /// The device that `auto` stands for. TashTalk firmware can't identify itself, so with several there is no telling.
-    static func onlyDevice(among devices: [SerialPortDevice]) throws -> SerialPortDevice {
+    ///
+    /// - Parameter others: Paths of other devices, which don't count. A path is dropped once its device is gone,
+    ///   because the system may give it to the next one.
+    static func onlyDevice(among all: [SerialPortDevice], besides others: inout Set<String>) throws -> SerialPortDevice {
+        others.formIntersection(all.map(\.path))
+        let devices = all.filter { !others.contains($0.path) }
         guard let device = devices.first else { throw SerialPortError.noDevice }
         guard devices.count == 1 else { throw SerialPortError.severalDevices(devices.map(\.path)) }
         return device

@@ -32,11 +32,22 @@ struct RealHardwareQuirkGuardTests {
     @Test("'auto' means the only USB serial port, and names the ports when there are several")
     func onlySerialPort() throws {
         let one = SerialPortDevice(path: "/dev/ttyUSB0"), other = SerialPortDevice(path: "/dev/ttyACM0", kind: .usbModem)
-        #expect(try SerialPortDiscovery.onlyDevice(among: [one]) == one)
-        #expect(throws: SerialPortError.noDevice) { try SerialPortDiscovery.onlyDevice(among: []) }
+        var others: Set<String> = []
+        #expect(try SerialPortDiscovery.onlyDevice(among: [one], besides: &others) == one)
+        #expect(throws: SerialPortError.noDevice) { try SerialPortDiscovery.onlyDevice(among: [], besides: &others) }
         #expect(throws: SerialPortError.severalDevices([one.path, other.path])) {
-            try SerialPortDiscovery.onlyDevice(among: [one, other])
+            try SerialPortDiscovery.onlyDevice(among: [one, other], besides: &others)
         }
+    }
+
+    @Test("After an unplug, 'auto' leaves another adapter alone, but takes its path once that one is gone")
+    func returningSerialPort() throws {
+        let other = SerialPortDevice(path: "/dev/ttyUSB0"), returned = SerialPortDevice(path: "/dev/ttyUSB1")
+        var others: Set<String> = [other.path]
+        #expect(throws: SerialPortError.noDevice) { try SerialPortDiscovery.onlyDevice(among: [other], besides: &others) }
+        #expect(try SerialPortDiscovery.onlyDevice(among: [other, returned], besides: &others) == returned)
+        #expect(throws: SerialPortError.noDevice) { try SerialPortDiscovery.onlyDevice(among: [], besides: &others) }
+        #expect(try SerialPortDiscovery.onlyDevice(among: [other], besides: &others) == other)
     }
 
     // MARK: - TashTalk USB Hotplug Recovery & Non-Hanging Shutdown (tashrouter #12)
