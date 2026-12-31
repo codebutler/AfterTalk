@@ -507,7 +507,7 @@ public actor AFPSession {
             resourceFork: false,
             accessMode: .readOnly
         )
-        defer { try? await client.closeFork(forkRef) }
+        defer { Task { try? await client.closeFork(forkRef) } }
 
         return try await client.read(
             forkRefNum: forkRef,
@@ -546,7 +546,7 @@ public actor AFPSession {
             resourceFork: true,
             accessMode: .readOnly
         )
-        defer { try? await client.closeFork(forkRef) }
+        defer { Task { try? await client.closeFork(forkRef) } }
 
         return try await client.read(forkRefNum: forkRef, offset: offset, length: length)
     }
@@ -562,7 +562,7 @@ public actor AFPSession {
             resourceFork: true,
             accessMode: .readOnly
         )
-        defer { try? await client.closeFork(forkRef) }
+        defer { Task { try? await client.closeFork(forkRef) } }
 
         var results: [Data] = []
         for range in ranges {
@@ -977,27 +977,31 @@ public actor AFPSession {
 
         // Closed before this returns: a caller that deletes the file after a failed upload would
         // otherwise find it still open (`kFPFileBusy`, -5010).
-        defer { try? await client.closeFork(forkRef) }
+        do {
+            var offset = 0
+            let chunkSize = max(1, min(AFPConstants.writeChunkSize, await client.maximumWriteSize))
 
-        var offset = 0
-        let chunkSize = max(1, min(AFPConstants.writeChunkSize, await client.maximumWriteSize))
+            while offset < data.count {
+                let start = data.index(data.startIndex, offsetBy: offset)
+                let chunk = Data(data[start...].prefix(chunkSize))
 
-        while offset < data.count {
-            let start = data.index(data.startIndex, offsetBy: offset)
-            let chunk = Data(data[start...].prefix(chunkSize))
+                // A server may take less than it was sent (FPWrite returns the offset after the last
+                // byte written); `writeExt` sends the rest again until all of the chunk is stored.
+                _ = try await client.writeExt(forkRefNum: forkRef, offset: Int64(offset), data: chunk)
 
-            // A server may take less than it was sent (FPWrite returns the offset after the last
-            // byte written); `writeExt` sends the rest again until all of the chunk is stored.
-            _ = try await client.writeExt(forkRefNum: forkRef, offset: Int64(offset), data: chunk)
+                offset += chunk.count
+                progress?.update(
+                    bytesTransferred: baseProgress + Int64(offset),
+                    totalBytes: totalSize
+                )
+            }
 
-            offset += chunk.count
-            progress?.update(
-                bytesTransferred: baseProgress + Int64(offset),
-                totalBytes: totalSize
-            )
+            try await client.flushFork(forkRef)
+        } catch {
+            try? await client.closeFork(forkRef)
+            throw error
         }
-
-        try await client.flushFork(forkRef)
+        try? await client.closeFork(forkRef)
     }
 }
 
