@@ -739,6 +739,7 @@ struct AdminTunnelTests {
         let cases: [(BinaryTunnelChannelKind, [String: DaemonValue])] = [
             (.afp, target.merging(["mode": .string("raw_dsi")]) { $1 }),
             (.afp, target), (.ddp, [:]), (.timbuktu, target), (.eppc, target), (.anaUDP, target),
+            (.packetMonitor, [:]),
         ]
         for (kind, params) in cases {
             do {
