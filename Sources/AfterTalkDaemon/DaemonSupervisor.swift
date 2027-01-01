@@ -777,18 +777,21 @@ public actor DaemonSupervisor {
         params: [String: DaemonValue]? = nil,
         secrets: ServiceSecretSource? = nil
     ) async throws -> DaemonValue {
-        let request = ServiceAction(
+        var request = ServiceAction(
             name: action.lowercased(),
             params: params ?? [:],
             secrets: secrets ?? .owner(credentialStore: credentialStore)
         )
         let running = services[serviceID]
-        try refusePrivateFiles(
-            in: request.params,
-            for: running.map { type(of: $0.service) }
-                ?? DaemonServiceKind(rawValue: serviceID.lowercased()).flatMap(managedServiceType(of:)),
-            from: request.secrets
-        )
+        let type = running.map { type(of: $0.service) }
+            ?? DaemonServiceKind(rawValue: serviceID.lowercased()).flatMap(managedServiceType(of:))
+        try refusePrivateFiles(in: request.params, for: type, from: request.secrets)
+        if request.secrets.isRemote {
+            for name in type?.fileParameters ?? [] {
+                guard let path = request.params[name]?.stringValue else { continue }
+                request.params[name] = .string(try ChunkedFileTransfer.validatePath(path, config: config).path)
+            }
+        }
         if let answer = try await running?.service.perform(request) { return answer }
         // Some actions need no running service. They take the kind of service in place of an ID.
         guard let kind = running?.kind ?? DaemonServiceKind(rawValue: serviceID.lowercased()) else {

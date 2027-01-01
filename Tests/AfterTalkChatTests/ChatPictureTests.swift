@@ -33,6 +33,11 @@ struct ChatPictureTests {
         #expect(ChatPicture(file: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) == nil)
     }
 
+    @Test func aScreenshotOfA5KDisplayIsTaken() throws {
+        let file = try #require(MacIconParser.encodePNG(rgba: Data(repeating: 0xFF, count: 5_120 * 16 * 4), width: 5_120, height: 16))
+        #expect(ChatPicture(file: file)?.size == .init(width: 640, height: 2))
+    }
+
     @Test func whatIsTransparentIsWhite() throws {
         let picture = try #require(ChatPicture(rgba: [0, 0, 0, 0, 0, 0, 0, 0xFF], width: 2, height: 1))
         #expect(picture.rgb == [0xFF, 0xFF, 0xFF, 0, 0, 0])

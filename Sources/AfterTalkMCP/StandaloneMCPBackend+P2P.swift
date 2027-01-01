@@ -209,7 +209,11 @@ extension StandaloneMCPBackend {
     }
 
     public func p2pLobby(action: String, params: [String: Value]) async throws -> Value {
-        try await Self.performInLobby(action, params, of: try ensureP2PManager())
+        var params = params
+        for name in ["picture"] {
+            if let path = params[name]?.stringValue { params[name] = .string(try resolveLocalPath(path)) }
+        }
+        return try await Self.performInLobby(action, params, of: try ensureP2PManager())
     }
 
     /// Reads or writes in the Lobby. Shared by both backends.

@@ -331,7 +331,7 @@ extension PlatformBridge {
         }
         return nil
         #else
-        return nil
+        return Application.clipboardPNG()
         #endif
     }
 

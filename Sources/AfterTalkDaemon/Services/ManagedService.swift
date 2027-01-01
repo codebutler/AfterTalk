@@ -42,6 +42,10 @@ protocol ManagedService: AnyObject, Sendable {
     /// port that is chosen at start and for a configuration that is not valid.
     static func macPorts(in config: [String: DaemonValue]) -> [UInt16]
 
+    /// The parameters of an action that name a file whose content others get to see. For a client on another computer
+    /// they must be in a folder that it may use.
+    static var fileParameters: [String] { get }
+
     /// Runs an action that needs no running service, also when ``perform(_:)`` of a running one does
     /// not know it. Nil if there is no such action.
     static func performWithoutService(_ action: ServiceAction) async throws -> DaemonValue?
@@ -66,6 +70,7 @@ protocol ManagedService: AnyObject, Sendable {
 extension ManagedService {
     static var otherNames: [String] { [] }
     static func macPorts(in config: [String: DaemonValue]) -> [UInt16] { [] }
+    static var fileParameters: [String] { [] }
     static func performWithoutService(_ action: ServiceAction) async throws -> DaemonValue? { nil }
 
     var restartSettings: [String: DaemonValue] { [:] }
@@ -90,7 +95,7 @@ protocol WarningService: ManagedService {
 struct ServiceAction: Sendable {
     /// In lower case.
     let name: String
-    let params: [String: DaemonValue]
+    var params: [String: DaemonValue]
     /// Where the passwords named in ``params`` may come from.
     let secrets: ServiceSecretSource
 }

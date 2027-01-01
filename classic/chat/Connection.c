@@ -690,7 +690,10 @@ static void DropUpload(Connection *connection, ConstStringPtr why) {
 
 Boolean SendDots(Connection *connection, long to, unsigned long about, Handle dots, short width, short height, short depth) {
     Upload *upload = &connection->upload;
+    short i;
     if (connection->isOver || upload->dots != NULL) return false;
+    // The room keeps one picture for each Mac, until the message with its number is there.
+    for (i = 0; i < connection->queued; i++) if (connection->queue[i].kind == kPostPicture) return false;
     upload->dots = dots;
     upload->width = width;
     upload->height = height;

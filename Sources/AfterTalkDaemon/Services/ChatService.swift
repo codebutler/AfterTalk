@@ -11,6 +11,7 @@ public import AppleTalkP2P
 /// A chat room that classic Macs join with GlobalTalk Chat.
 final class ChatService: ManagedService {
     static let kind = DaemonServiceKind.chat
+    static let fileParameters = ["picture"]
 
     let id: String
     private let server: ChatServer

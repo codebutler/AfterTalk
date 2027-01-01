@@ -91,11 +91,11 @@ enum RoomRequest: Equatable {
         case 7: self = .typing(session: try reader.long(), to: try reader.long(), isTyping: try reader.byte() & 1 != 0)
         case 8:
             let (session, event) = (try reader.long(), try reader.long())
-            self = .getPicture(session: session, event: event, depth: try reader.depth(), offset: Int(try reader.long()))
+            self = .getPicture(session: session, event: event, depth: try reader.depth(), offset: try reader.offset())
         case 9:
             let (session, number) = (try reader.long(), try reader.long())
             let size = ChatPicture.Size(width: Int(try reader.short()), height: Int(try reader.short()))
-            let depth = try reader.depth(), offset = Int(try reader.long())
+            let depth = try reader.depth(), offset = try reader.offset()
             self = .putPicture(session: session, number: number, size: size, depth: depth, offset: offset, data: reader.rest)
         default: throw .request
         }
@@ -117,6 +117,8 @@ enum RoomRequest: Equatable {
         mutating func byte() throws(RoomProtocol.Result) -> UInt8 { UInt8(try number(1)) }
         mutating func short() throws(RoomProtocol.Result) -> UInt16 { UInt16(try number(2)) }
         mutating func long() throws(RoomProtocol.Result) -> UInt32 { try number(4) }
+        /// Any number may come, and an `Int` has only 32 bits in the browser.
+        mutating func offset() throws(RoomProtocol.Result) -> Int { Int(clamping: try long()) }
         mutating func depth() throws(RoomProtocol.Result) -> ChatPicture.Depth {
             guard let depth = ChatPicture.Depth(rawValue: try byte()) else { throw .request }
             return depth
