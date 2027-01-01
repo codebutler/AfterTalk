@@ -83,12 +83,14 @@ public struct AdminPairingKey: Equatable, Hashable, Sendable {
     public func encodedURI() -> String {
         var uri = "aftertalk://admin/\(encodedKey())"
         var queryItems: [String] = []
+        // `urlQueryAllowed` keeps the characters that separate query items (RFC 3986 section 3.4).
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+;"))
         if let name = hostNameHint?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
-           let escaped = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+           let escaped = name.addingPercentEncoding(withAllowedCharacters: allowed) {
             queryItems.append("name=\(escaped)")
         }
         for relay in relayHints {
-            if let escaped = relay.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            if let escaped = relay.addingPercentEncoding(withAllowedCharacters: allowed) {
                 queryItems.append("relay=\(escaped)")
             }
         }

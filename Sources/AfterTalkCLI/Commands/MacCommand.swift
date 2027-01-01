@@ -114,9 +114,10 @@ struct MacCommand: AsyncParsableCommand {
                 return
             }
 
-            // 3. Classic HFS disk image (.dsk, .img, .smi, Disk Copy 4.2, APM)
-            if HFSVolume.isSupportedDiskImage(data) {
-                let volume = try HFSVolume.parse(data)
+            // 3. Classic HFS disk image (.dsk, .img, .smi, Disk Copy 4.2 and 6, APM)
+            let resourceFork = MetadataPreserver.readResourceFork(at: url.path)
+            if HFSVolume.isSupportedDiskImage(dataFork: data, resourceFork: resourceFork) {
+                let volume = try HFSVolume.parse(dataFork: data, resourceFork: resourceFork)
                 print("Format:        Classic HFS Disk Image (\(volume.containerFormat.rawValue))")
                 MacCommandHelpers.printHFSVolumeHeader(volume)
                 let rootItems = volume.contents(ofDirectoryID: HFSVolume.rootDirectoryID)
@@ -448,7 +449,7 @@ struct MacCommand: AsyncParsableCommand {
 
             @OptionGroup var parent: DiskImage
 
-            @Argument(help: "Path to HFS disk image (.dsk, .img, .smi, Disk Copy 4.2, or MacBinary-wrapped)")
+            @Argument(help: "Path to HFS disk image (.dsk, .img, .smi, Disk Copy 4.2 or 6, or MacBinary-wrapped)")
             var image: String
 
             @Option(name: [.short, .long], help: "Inner HFS directory path to list (default: root '/')")
@@ -457,8 +458,7 @@ struct MacCommand: AsyncParsableCommand {
             func run() async throws {
                 parent.parent.root.globalOptions.configureLogging()
                 let imageURL = MacCommandHelpers.expandURL(image)
-                let data = try MacCommandHelpers.readFileData(at: imageURL)
-                let volume = try HFSVolume.parse(data)
+                let volume = try MacCommandHelpers.openDiskImage(at: imageURL)
 
                 let dirID = try volume.directoryID(at: AFPPath.names(inSlashOrColonPath: path, volumeName: volume.volumeName))
                 let items = volume.contents(ofDirectoryID: dirID)
@@ -478,7 +478,7 @@ struct MacCommand: AsyncParsableCommand {
 
             @OptionGroup var parent: DiskImage
 
-            @Argument(help: "Path to HFS disk image (.dsk, .img, .smi, Disk Copy 4.2, or MacBinary-wrapped)")
+            @Argument(help: "Path to HFS disk image (.dsk, .img, .smi, Disk Copy 4.2 or 6, or MacBinary-wrapped)")
             var image: String
 
             @Argument(help: "Inner path to the file inside the HFS volume (e.g. 'System Folder/Finder' or '/Read Me')")
@@ -490,8 +490,7 @@ struct MacCommand: AsyncParsableCommand {
             func run() async throws {
                 parent.parent.root.globalOptions.configureLogging()
                 let imageURL = MacCommandHelpers.expandURL(image)
-                let data = try MacCommandHelpers.readFileData(at: imageURL)
-                let volume = try HFSVolume.parse(data)
+                let volume = try MacCommandHelpers.openDiskImage(at: imageURL)
 
                 let item = try volume.item(at: AFPPath.names(inSlashOrColonPath: innerPath, volumeName: volume.volumeName))
                 guard !item.isDirectory else {
@@ -535,7 +534,7 @@ struct MacCommand: AsyncParsableCommand {
         @Option(name: [.short, .long], help: "Filter and decode resources of a specific 4-character type (e.g. 'DLOG', 'CODE', 'vers', 'PICT', 'snd ', 'cicn')")
         var type: String?
 
-        @Option(name: .long, help: "Filter to a specific signed 16-bit resource ID")
+        @Option(name: .long, parsing: .unconditional, help: "Filter to a specific signed 16-bit resource ID")
         var id: Int16?
 
         @Flag(name: .long, help: "Force Motorola 68000 disassembly of the matching resource(s)")
@@ -675,7 +674,7 @@ struct MacCommand: AsyncParsableCommand {
         @Option(name: [.short, .long], help: "4-character code resource type (default: all 68K code resource types)")
         var type: String?
 
-        @Option(name: .long, help: "Specific signed 16-bit resource ID")
+        @Option(name: .long, parsing: .unconditional, help: "Specific signed 16-bit resource ID")
         var id: Int16?
 
         @Option(name: .long, help: "Maximum number of decoded instructions per resource (default: 2000)")
@@ -964,6 +963,15 @@ enum MacCommandHelpers {
         } catch {
             throw ValidationError("Could not read '\(url.path)': \(error.localizedDescription)")
         }
+    }
+
+    /// The HFS volume in the disk image at `url`. A Disk Copy 6 (NDIF) image has its chunk map in the
+    /// resource fork (docs/reverse-engineering/08-archives-media.md, section 3.2), so both forks are read.
+    static func openDiskImage(at url: URL) throws -> HFSVolume {
+        try HFSVolume.parse(
+            dataFork: readFileData(at: url),
+            resourceFork: MetadataPreserver.readResourceFork(at: url.path)
+        )
     }
 
     /// Load data fork, resource fork, and optional HFS File Type from a local file,

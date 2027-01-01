@@ -145,6 +145,7 @@ extension FileSharingService {
             guard await core.waitUntilListening() else { return try await serving.value }
             let slp = await core.isSLPActive
             let actualPort = tcpEnabled ? (await core.boundTCPPort ?? parsedTCPPort) : 0
+            let served = await core.servedNetworks()
             try run.checkWanted()
             isStarting = false
             isRunning = true
@@ -154,8 +155,7 @@ extension FileSharingService {
                 let host = DSINetworkAddressHelper.localIPv4Addresses().first ?? "127.0.0.1"
                 boundTCPAddress = actualPort == 548 ? host : "\(host):\(actualPort)"
             }
-            showNetworks(await core.servedNetworks())
-            try run.checkWanted()
+            showNetworks(served)
             let watching = Task {
                 await run.poll { await core.servedNetworks() } show: { self.showNetworks($0) }
             }

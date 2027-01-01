@@ -164,7 +164,7 @@ Dispatched in `UnStuffEnginePPC.pef` (`FUN_10012154`, 16-entry method table mask
         range -= renormFactor * symLow;   // last symbol absorbs division remainder!
     ```
     Empirically verified on `Stuffit Deluxe 7.sit` entry 2 (`StuffIt Deluxe 7 sn`): omitting the `else` branch causes immediate arithmetic desynchronization (`tidx=262904 >= n=25`), whereas applying `FUN_1002b9d4` decompresses both data fork (`87 B`, CRC-32 `0xF90449D7`) and resource fork (`332 B`, CRC-32 `0xB723E7D3`) cleanly.
-  - Zero-run decoding (`FUN_1002edb0`), O(n) inverse BWT, 256-entry randomization table, RLE4 post-pass, trailing 32-bit IEEE 802.3 CRC.
+  - Zero-run decoding (`FUN_1002edb0`), O(n) inverse BWT, 256-entry randomization table, RLE4 post-pass, trailing 32-bit IEEE 802.3 CRC. Open question: whether the RLE4 state starts afresh in each block, as in bzip2, or is kept, as AfterTalk does. It matters only when a run of equal bytes crosses the end of a block. None of the 26 block ends in 16 real disk images from 4 archives has one, so they decode either way.
 
 ### 2.5 Fork Unpacking, Finder Metadata, MacBinary & BinHex Quirks
 - **StuffIt Unpacking (`FUN_1000a970`):** Unpacks Resource Fork first, verifies CRC-16-IBM, then Data Fork, verifies CRC-16-IBM. Restores `FInfo` + `FXInfo`, masks `fdFlags` with `0xFEFE` (clearing `fInited`/`fOnDesk`), applies `HSetFLock` if locked (`0x800000`), restores Desktop DB comments (`PBDTSetCommentSync`), and converts UTC timestamps from DOS/Unix (`version == 2 || 3`) to local time via `ReadLocation` (`FUN_10006eac`).

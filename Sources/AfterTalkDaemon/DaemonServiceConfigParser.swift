@@ -917,9 +917,17 @@ public enum DaemonServiceConfigParser {
                     var aurpCfg = try RouterPortConfig.parseAURPPeerSpec(peer, localPort: localPort)
                     aurpCfg.passiveOnly = obj["passive_only"]?.boolValue ?? false
                     structuredPorts.append(aurpCfg)
-                } else if let kindRaw = obj["kind"]?.stringValue,
-                          let kind = Self.parseRouterPortKind(kindRaw),
-                          let rawIface = obj["interface"]?.stringValue {
+                } else {
+                    let name = obj["id"]?.stringValue.map { " '\($0)'" } ?? ""
+                    guard let kindRaw = obj["kind"]?.stringValue, let kind = Self.parseRouterPortKind(kindRaw) else {
+                        throw DaemonError.invalidArgument(
+                            "Router port\(name) needs a valid 'kind', not '\(obj["kind"]?.stringValue ?? "")'. "
+                                + "Use one of: \(RouterPortKind.allCases.map(\.rawValue).joined(separator: ", "))."
+                        )
+                    }
+                    guard let rawIface = obj["interface"]?.stringValue else {
+                        throw DaemonError.invalidArgument("Router port\(name) of kind '\(kindRaw)' needs an 'interface'.")
+                    }
                     let iface: String
                     if kind == .udpEthernet, let resolved = UDPEthernetSpec.resolve(rawIface) {
                         iface = UDPEthernetSpec.isUDPEthernetInterface(rawIface)
@@ -959,6 +967,8 @@ public enum DaemonServiceConfigParser {
                         tashTalkHotplugEnabled: tashTalkHotplug
                     ))
                 }
+            } else {
+                throw DaemonError.invalidArgument("Each entry of router config.ports must be a text or an object.")
             }
         }
 

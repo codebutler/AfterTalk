@@ -14,6 +14,8 @@ AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.
 3. Restart or reload your assistant. The first time it connects, select it in AfterTalk’s **Clients** list and click **Approve**.
 4. Click **Activity…** to audit every tool call, or select a client and click **Revoke** to withdraw access and end its open sessions.
 
+AfterTalk remembers an approved assistant by the name it gives. The question is there so that no assistant starts using your Macs without you noticing. It does not protect against other programs running under your user account.
+
 To require the desktop app’s approval and access policies (failing instead of falling back to standalone mode when the app is closed), add `"--require-gui"` to the `args` array (for example `["mcp", "--require-gui"]`).
 
 ![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](/AfterTalk/gui/light/mcp.png)
@@ -225,6 +227,7 @@ AI assistants can inspect active Classic Mac multiplayer game lobbies, AEP laten
 - `talk_discover` with `games_only: true` filters NBP discovery to active LAN game lobbies (`game_lobbies`).
 - `talk_probe` includes `jitter_ms` and `lockstep_stall_risk` inside its `ping` AEP Echo report.
 - `p2p_status` reports read-only `ddp_priority_queue` counters (`always_on`, `realtime_dispatched`, `interactive_dispatched`, `background_dispatched`, `background_anti_starvation_dispatched`, and `dropped_background`) and live `auto_lan_bridge` status (`enabled`, `state`, `bridged_interfaces`, `configured_interfaces`, `joined_existing_router`, `summary`, and optional `detail`). Each trusted peer, outgoing request, and Directory entry has a `version_problem`: null, or why the peer cannot be reached because one side runs an incompatible version of AfterTalk.
+- `p2p_configure` accepts `lobby` (boolean, default `true`) to turn this computer's part in the chat Lobby on or off.
 - `p2p_configure` accepts `auto_lan_bridge` (boolean, default `true`) and optional `auto_lan_bridge_interfaces` (array of local AppleTalk interfaces such as `en0`, `ltoudp`, or `tashtalk@/dev/...`) to control automatic safe soft-seed LAN bridging for bridged trusted peers.
 
 Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. With the `services` or `all` profile, assistants can start, stop, inspect, and control background services — including AppleShare, **Scheduled Incremental Backups** (`kind: "backup"`, with `list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, and `refresh` via `service_action`), virtual printers, the **AirPrint / IPP 2.0 Bridge** (`kind: "airprint_bridge"`, with `list_printers` and `list_jobs` actions via `service_action`), Retro Proxy, MacIP, Time, NetBoot, Router, and Dial-In. See [`aft mcp`](/AfterTalk/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.

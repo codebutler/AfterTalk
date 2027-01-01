@@ -32,7 +32,10 @@ private final class TunnelPair: Sendable {
                 return BinaryTunnelOpenAck(ok: true)
             }
         )
-        let client = BinaryTunnelMultiplexer(isClient: true, sendRawFrame: { serverIn.yield($0) })
+        let client = BinaryTunnelMultiplexer(isClient: true, sendRawFrame: {
+            serverIn.yield($0)
+            await Task.yield() // A real connection lets other tasks run here.
+        })
         self.client = client
         self.farEnds = farEnds
         pumps = [
@@ -65,6 +68,31 @@ private final class Flag: Sendable {
     private let value = Atomic(false)
     var isSet: Bool { value.load(ordering: .acquiring) }
     func set() { value.store(true, ordering: .releasing) }
+}
+
+@Suite("Writers of protocol tunnels", .timeLimit(.minutes(1)))
+struct TunnelWriterTests {
+    @Test("Messages that several tasks send at once arrive whole, and the end comes last")
+    func simultaneousSends() async throws {
+        let pair = TunnelPair()
+        let (near, _) = try await pair.client.openChannel(kind: .timbuktu)
+        let far = try await pair.farEnd()
+        let size = 200_000
+        async let sent: Void = {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for value in 1...8 { group.addTask { try await near.send(Data(repeating: UInt8(value), count: size)) } }
+                try await group.waitForAll()
+            }
+            try await near.sendEOF()
+        }()
+        var received = Data()
+        while let chunk = try await far.nextChunk() { received.append(chunk) }
+        try await sent
+        #expect(received.count == 8 * size)
+        for start in stride(from: 0, to: received.count, by: size) {
+            #expect(Set(received[start..<min(start + size, received.count)]).count == 1)
+        }
+    }
 }
 
 @Suite("Readers of protocol tunnels", .timeLimit(.minutes(1)))

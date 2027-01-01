@@ -261,32 +261,15 @@ extension PlatformBridge {
     }
 
     nonisolated static func discoverTimbuktuAppleTalkHosts(
-        interfaces: [String],
+        interfaces: [(interface: String, useXPC: Bool)],
         zone: String
     ) async -> [TimbuktuEndpoint] {
         var found: [TimbuktuEndpoint] = []
-        for iface in interfaces {
+        for (interface, useXPC) in interfaces {
             guard !Task.isCancelled else { break }
             do {
-                let device = try await PlatformFactory.createRawEthernetDeviceAsync(
-                    interface: iface,
-                    promiscuous: true,
-                    enableSNAPFilter: true
-                )
-                let mac = try PlatformFactory.macAddress(for: iface)
-                let node = AppleTalkNode(device: device, mac: mac)
-                defer {
-                    node.close()
-                    device.close()
-                }
-                _ = try await node.start()
-                let discovered = try await TimbuktuClient.discoverHosts(
-                    on: node,
-                    zone: zone,
-                    interface: iface,
-                    timeout: .seconds(2)
-                )
-                found.append(contentsOf: discovered)
+                let connector = try timbuktuConnector(interface: interface, useXPC: useXPC)
+                found += try await connector.discoverHosts(zone: zone, timeout: .seconds(2))
             } catch {
                 // Continue scanning remaining interfaces
             }
@@ -295,33 +278,28 @@ extension PlatformBridge {
     }
 
     nonisolated static func makeTimbuktuTransportProvider(
-        for endpoint: TimbuktuEndpoint
+        for endpoint: TimbuktuEndpoint,
+        useXPC: Bool
     ) async throws -> (any TimbuktuTransportProvider, @Sendable () async -> Void) {
         switch endpoint.address {
         case .ip(let host, let port):
             return (TimbuktuTCPIPTransportProvider(host: host, udpPort: port), {})
-        case .appleTalk(let addr):
-            let iface = endpoint.interface.isEmpty ? PlatformFactory.defaultEthernetInterface() ?? "en0" : endpoint.interface
-            let device = try await PlatformFactory.createRawEthernetDeviceAsync(
-                interface: iface,
-                promiscuous: true,
-                enableSNAPFilter: true
-            )
-            let mac = try PlatformFactory.macAddress(for: iface)
-            let node = AppleTalkNode(device: device, mac: mac)
-            do {
-                _ = try await node.start()
-                let provider = TimbuktuAppleTalkTransportProvider(node: node, hostAddress: addr)
-                return (provider, {
-                    node.close()
-                    device.close()
-                })
-            } catch {
-                node.close()
-                device.close()
-                throw error
-            }
+        case .appleTalk(let address):
+            let interface = endpoint.interface.isEmpty
+                ? PlatformFactory.defaultEthernetInterface() ?? "en0" : endpoint.interface
+            let connection = try await timbuktuConnector(interface: interface, useXPC: useXPC).connect(to: address)
+            return (connection.provider, connection.close)
         }
+    }
+
+    private nonisolated static func timbuktuConnector(
+        interface: String, useXPC: Bool
+    ) throws -> TimbuktuAppleTalkConnector {
+        TimbuktuAppleTalkConnector(
+            transport: try AppleTalkDatagramOpener.resolveTransport(interface: interface),
+            mode: RuntimeMode(useXPC: useXPC),
+            interfaceName: interface
+        )
     }
 }
 

@@ -10,6 +10,7 @@
 import Foundation
 public import MCP
 import AfterTalkDaemon
+import AppleTalkP2P
 
 extension StandaloneMCPBackend {
 
@@ -36,6 +37,12 @@ extension StandaloneMCPBackend {
                     _ = try? await daemonSupervisor.stopService(serviceID: sid, graceSeconds: 0, message: nil)
                 }
                 throw AfterTalkMCPError.operationFailed("Backend is shutting down.")
+            }
+            if kind == "p2p", p2pStarted {
+                // The service has a node of its own. Nobody could stop this one any more.
+                p2pDesiredEnabled = false
+                p2pStarted = false
+                await p2pManager?.stop()
             }
             return started.toMCPValue()
         } catch {

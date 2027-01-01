@@ -4,6 +4,7 @@
 // Native `P2PManager`: what it keeps per peer, start and stop, snapshot, and network changes.
 
 #if !os(WASI)
+import AfterTalkChat
 import AFPServer
 import AppleTalkCore
 import AppleTalkRouter
@@ -29,6 +30,8 @@ extension P2PManager {
         /// Whether `.peerConnected` was sent for this session. A session exists while its link is
         /// still being set up, also for a peer that is offline.
         var isAnnounced = false
+        /// The link in the ``P2PManager/lobby``. Only trusted peers have one.
+        var lobbyLink: UUID?
 
         /// Whether the router treats the peer as a guest.
         var isBridgedAsGuest: Bool { isPublicGuest }
@@ -153,6 +156,10 @@ extension P2PManager {
             }
         }
 
+        // Before the links, which join it.
+        if linksToPeers { await applyLobbySettings() }
+        guard isRunning, lifecycleGeneration == gen else { return }
+
         // Ensure safe `.softSeed` local LAN bridge is active if any trusted peer has Bridge enabled
         await reconcileAutoLANBridge()
         guard isRunning, lifecycleGeneration == gen else { return }
@@ -203,6 +210,8 @@ extension P2PManager {
         let wasRunning = isRunning
         isRunning = false
         stopNetworkPathMonitor()
+        // While the links still are there, so that the others see that everybody here has left.
+        await lobby.stop()
         // Before the peers' networks are released: without them their file sessions count as local.
         await stopAppleTalkNode()
         let hbTask = heartbeatTask
@@ -274,6 +283,7 @@ extension P2PManager {
             keyCardSchedule.relaysChanged()
             if isRunning { await publishKeyCardIfNeeded() }
         }
+        if isRunning, linksToPeers { await applyLobbySettings() }
         guard isRunning, announce || relaysChanged || new.visibility != old.visibility else { return }
         await publishPresenceIfVisible()
     }

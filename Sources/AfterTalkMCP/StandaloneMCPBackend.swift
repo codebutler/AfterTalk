@@ -66,6 +66,8 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         let id: String
         let session: AFPSession
         let serverName: String
+        /// How the server was reached.
+        let transport: TransportSpec
         let hostDescription: String
         let transportType: String
         let serverKey: String?
@@ -282,12 +284,15 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
     }
 
     /// Opens the network that `spec` names. The caller closes the connection.
-    func openClient(transport spec: TransportSpec?, replySocket: UInt8) async throws -> AppleTalkClient {
+    func openClient(
+        transport spec: TransportSpec?, replySocket: UInt8, setup: AppleTalkClientSetup = AppleTalkClientSetup()
+    ) async throws -> AppleTalkClient {
         try await AppleTalkDatagramOpener.openClient(
             transport: resolveAppleTalkTransport(spec),
             mode: configuration.useXPC ? .xpc : .standalone,
             replySocket: replySocket,
-            receiveInterface: configuration.defaultReceiveInterface
+            receiveInterface: configuration.defaultReceiveInterface,
+            setup: setup
         )
     }
 

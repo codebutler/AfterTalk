@@ -258,10 +258,10 @@ private func show(_ line: ChatLine) {
 ///
 /// A line that cannot be written, as on a full disk, is lost: the room matters more than its log.
 /// `write(_:)` without `contentsOf` would end the program.
-private func printAtOnce(_ line: String) {
+func printAtOnce(_ line: String) {
     try? FileHandle.standardOutput.write(contentsOf: Data((line.sanitizedForDisplay() + "\n").utf8))
 }
 
-private func complain(_ error: any Error) {
+func complain(_ error: any Error) {
     FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
 }

@@ -141,6 +141,7 @@ var packageTargets: [Target] = [
     .target(
         name: "AppleTalkP2P",
         dependencies: [
+            "AfterTalkChat",
             "AppleTalkCore",
             "AppleTalkRouter",
             "AFPServer",
@@ -689,6 +690,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AppleTalkP2PTests",
         dependencies: [
+            "AfterTalkChat",
             "TestSupport",
             "HybridCrypto",
             "AppleTalkP2P", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
@@ -794,6 +796,8 @@ var packageTargets: [Target] = [
             "Utilities",
             "Shared",
             .product(name: "MCP", package: "swift-sdk", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "Logging", package: "swift-log"),
         ]
     ),
