@@ -3,6 +3,7 @@
 //
 // The parts AppState is made of, each tested without the rest of the app.
 
+import AfterTalkClient
 import AppleTalkCore
 import AppleTalkP2P
 import Foundation
@@ -215,7 +216,7 @@ struct AppStatePartsTests {
         try withDefaults { defaults in
             defaults.set(1, forKey: "AfterTalkGUI.NetworkAccessMode")
             defaults.set("eth1", forKey: "AfterTalkGUI.DefaultInterface")
-            defaults.set(Data(#"["eth0"]"#.utf8), forKey: "AfterTalkGUI.OffInterfaces")
+            defaults.setStrings(["eth0"], forKey: "AfterTalkGUI.OffInterfaces")
             defaults.set("7", forKey: "AfterTalkGUI.LocalNode")
             defaults.set(false, forKey: "AfterTalkGUI.EnableLToUDP")
             defaults.set(true, forKey: "AfterTalkGUI.EnableTashTalk")
