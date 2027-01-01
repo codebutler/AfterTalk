@@ -77,9 +77,11 @@ public enum PAPPrinterResolver {
                 object: "=", type: "=", zone: zone, timeout: .seconds(3), retryInterval: .seconds(1)
             ).filter { AppleTalkAddress(network: $0.network, node: $0.node, socket: $0.socket) == addr }
             // A socket can have several names (*Inside AppleTalk, 2nd Ed.*, Ch. 7 p. 7-4). A printer's comes first.
-            // Only the kinds that were asked for count.
+            // Only the kinds that were asked for count, under any name that such a printer uses.
             guard let match = registered.first(where: { entity in
                 nbpTypes.contains { AppleTalkNameCodec.equalsCaseInsensitive($0, entity.type) }
+            }) ?? registered.first(where: { entity in
+                ClassicPrinterType.from(nbpType: entity.type).map { families.contains($0) } ?? false
             }) else {
                 throw PAPPrinterResolutionError.unknownType(address: name, zone: zone)
             }
