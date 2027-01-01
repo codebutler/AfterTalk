@@ -290,6 +290,10 @@ struct PeerServicesTests {
         try await act("add_volume", ["local_path": .string(folder), "name": .string("Friends")])
         try await act("remove_volume", ["name": .string("Friends")])
         #expect(levels() == ["Friends": .hidden])
+        // That is also so for a folder that was added to a running server.
+        try await act("add_volume", ["local_path": .string(folder), "name": .string("Later")])
+        #expect(await !pair.supervisor.peers.takesName(AFPSharedVolumeConfig(name: "Later", path: folder)))
+        #expect(await pair.supervisor.peers.takesName(AFPSharedVolumeConfig(name: "later", path: "/other")))
         _ = try await pair.supervisor.restartService(serviceID: "afp_server")
         #expect(await pair.daemonPeers.attachedAFPServer?.activeVolumes().contains { $0.name == "Friends" } == true)
         #expect(levels() == ["Friends": .hidden])
@@ -298,6 +302,16 @@ struct PeerServicesTests {
         #expect(await pair.supervisor.peers.takesName(AFPSharedVolumeConfig(name: "Friends", path: "/other")))
         _ = try await pair.supervisor.stopService(serviceID: "afp_server")
         #expect(await !pair.supervisor.peers.takesName(AFPSharedVolumeConfig(name: "Friends", path: "/other")))
+        // Its level stays for the same folder, but ends when another one takes the name.
+        await pair.supervisor.peers.claimName(for: AFPSharedVolumeConfig(name: "Friends", path: folder), volumeID: 9, of: "gone")
+        #expect(levels() == ["Friends": .hidden])
+        // Also one that had the name only in the settings of a disabled service.
+        let other = AFPSharedVolumeConfig(name: "Friends", path: "/other")
+        for volumes in [[AFPSharedVolumeConfig(name: "Friends", path: folder)], [other], []] {
+            await pair.supervisor.peers.forget("afp_server", keeping: volumes)
+        }
+        await pair.supervisor.peers.claimName(for: other, volumeID: 9, of: "gone")
+        #expect(levels() == [:])
         await pair.stop()
     }
 

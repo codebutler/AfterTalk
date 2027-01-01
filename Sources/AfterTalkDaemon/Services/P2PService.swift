@@ -49,12 +49,21 @@ actor DaemonPeers {
     /// The volumes that each file server had when it was started, by name. Renaming and removing a volume last only
     /// until the service starts again, so these names come back. That is also true for a stopped service.
     private var startVolumes: [String: [String: StartVolume]] = [:]
+    /// Volumes that don't come back, by name and with their source. What was set for single peers stays under their
+    /// names, in case the owner puts them back into the settings, but no other volume gets it (``claimName(for:)``).
+    private var retiredVolumes: [String: String] = [:]
 
     private struct StartVolume {
+        /// 0 for one that is only in the settings of a disabled service.
         let volumeID: UInt16
         /// What the volume shows, see ``DaemonPeers/source(of:)``.
         let source: String
+        /// The settings give a disk image no name, so it has the one that is in it.
+        let hasOwnName: Bool
     }
+
+    /// What the volumes of the running file servers show, by service ID and volume ID.
+    private var sources: [String: [UInt16: String]] = [:]
 
     /// The one that was added last.
     var offered: AFPServerCore? { places.last { servers[$0] != nil }.flatMap { servers[$0] } }
@@ -70,20 +79,25 @@ actor DaemonPeers {
     /// - Parameter volumes: What the service was started with, in the order of the volume IDs 1, 2, ...
     func offer(_ server: AFPServerCore, of serviceID: String, volumes: [AFPSharedVolumeConfig]) async {
         servers[serviceID] = server
+        sources[serviceID] = Dictionary(uniqueKeysWithValues: zip(UInt16(1)..., volumes.map(Self.source(of:))))
         startVolumes[serviceID] = Dictionary(
             await server.activeVolumes().compactMap { volume in
                 let index = Int(volume.volumeID) - 1
                 guard volumes.indices.contains(index) else { return nil }
-                return (volume.name, StartVolume(volumeID: volume.volumeID, source: Self.source(of: volumes[index])))
+                let settings = volumes[index]
+                return (volume.name, StartVolume(
+                    volumeID: volume.volumeID, source: Self.source(of: settings), hasOwnName: settings.name.isEmpty
+                ))
             },
             uniquingKeysWith: { first, _ in first }
         )
+        for name in startVolumes[serviceID, default: [:]].keys { retiredVolumes[name] = nil }
         if !places.contains(serviceID) { places.append(serviceID) }
         await attachServer()
     }
 
     func withdraw(_ server: AFPServerCore, of serviceID: String) async {
-        if servers[serviceID] === server { servers[serviceID] = nil }
+        if servers[serviceID] === server { (servers[serviceID], sources[serviceID]) = (nil, nil) }
         await attachServer()
     }
 
@@ -110,13 +124,27 @@ actor DaemonPeers {
         return false
     }
 
-    /// Whether `volume` would get the name, and so the peers, of another volume that a service was started with.
-    /// What was set for those peers stays when that volume is removed, because it comes back.
-    func takesName(_ volume: AFPSharedVolumeConfig) -> Bool {
+    /// Whether `volume` would get the name, and so the peers, of another volume that is shared now or that a service
+    /// was started with. What was set for those peers stays when that one is removed, because it comes back.
+    func takesName(_ volume: AFPSharedVolumeConfig) async -> Bool {
         let source = Self.source(of: volume)
+        for (serviceID, server) in servers {
+            for other in await server.activeVolumes() where other.name.caseInsensitiveCompare(volume.name) == .orderedSame {
+                if sources[serviceID]?[other.volumeID] != source { return true }
+            }
+        }
         return startVolumes.values.contains { volumes in
             volumes.contains { $0.key.caseInsensitiveCompare(volume.name) == .orderedSame && $0.value.source != source }
         }
+    }
+
+    /// Call it before `volume` is added to the running server of `serviceID` with the ID `volumeID`: if its name was
+    /// that of another volume, which is gone, that one's peers must not have the access to this one.
+    func claimName(for volume: AFPSharedVolumeConfig, volumeID: UInt16, of serviceID: String) async {
+        sources[serviceID]?[volumeID] = Self.source(of: volume)
+        guard let source = retiredVolumes[volume.name], source != Self.source(of: volume) else { return }
+        retiredVolumes[volume.name] = nil
+        await dropPeerAccess(to: volume.name)
     }
 
     private static func source(of volume: AFPSharedVolumeConfig) -> String {
@@ -141,11 +169,31 @@ actor DaemonPeers {
 
     /// Ends the place of a service that was stopped for good: its next start counts as a new one.
     ///
-    /// - Parameter isRemoved: It is not in the settings any more, so its volumes don't come back either.
-    func forget(_ serviceID: String, isRemoved: Bool) {
-        if isRemoved, servers[serviceID] == nil { startVolumes[serviceID] = nil }
+    /// - Parameter volumes: Those that it still has in the settings, and that can come back; `nil` for all.
+    func forget(_ serviceID: String, keeping volumes: [AFPSharedVolumeConfig]?) {
         // It may have been started again already.
-        if servers[serviceID] == nil { places.removeAll { $0 == serviceID } }
+        guard servers[serviceID] == nil else { return }
+        places.removeAll { $0 == serviceID }
+        guard let volumes else { return }
+        let known = startVolumes[serviceID] ?? [:]
+        var kept: [String: StartVolume] = [:]
+        // The settings can have new names too.
+        for volume in volumes {
+            let source = Self.source(of: volume)
+            if volume.name.isEmpty {
+                // Its own name is only known if it had no other one before. Without it, all its names may be the one.
+                let names = known.filter { $0.value.source == source }
+                let own = names.filter(\.value.hasOwnName)
+                kept.merge(own.isEmpty ? names : own) { first, _ in first }
+            } else {
+                kept[volume.name] = StartVolume(volumeID: 0, source: source, hasOwnName: false)
+            }
+        }
+        startVolumes[serviceID] = kept.isEmpty ? nil : kept
+        for (name, volume) in known where kept[name]?.source != volume.source && retiredVolumes[name] == nil {
+            // An earlier entry is the last volume of that name that peers could open. This one never started.
+            retiredVolumes[name] = volume.source
+        }
     }
 
     private func attachServer() async {

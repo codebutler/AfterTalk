@@ -181,6 +181,8 @@ final class AFPServerService: WarningService {
         } catch where settings.isDiskImage {
             throw DaemonError.invalidArgument("Failed to open classic disk image '\(settings.path)': \(error)")
         }
+        settings.name = share.volume.name
+        await peers.claimName(for: settings, volumeID: share.volume.volumeID, of: id)
         await server.addVolume(share.volume, access: share.access)
         await Self.update(audiences, from: server)
         return DaemonServiceSnapshots.encodeAddedVolume(share.volume, settings: settings, serviceID: id)

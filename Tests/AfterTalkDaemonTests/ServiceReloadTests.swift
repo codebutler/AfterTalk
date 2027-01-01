@@ -111,7 +111,7 @@ struct ServiceReloadTests {
         #expect(await peers.offered === last)
         // Stopped and started again, it is the last one.
         await peers.withdraw(restarted, of: "first")
-        await peers.forget("first", isRemoved: false)
+        await peers.forget("first", keeping: nil)
         await peers.offer(first, of: "first", volumes: [])
         #expect(await peers.offered === first)
         await peers.withdraw(first, of: "first")
@@ -149,9 +149,21 @@ struct ServiceReloadTests {
         config.services[0].enabled = false
         _ = await supervisor.reloadConfig(config)
         #expect(await supervisor.peers.takesName(taker), "a disabled service can come back with its volumes")
+        // A folder that is taken out of the settings does not come back.
+        let settings = config.services[0].config
+        config.services[0].config = Self.share(folder, name: "D").config
+        _ = await supervisor.reloadConfig(config)
+        #expect(await !supervisor.peers.takesName(taker))
+        #expect(await supervisor.peers.takesName(AFPSharedVolumeConfig(name: "d", path: "/other")), "its new name is taken")
+        config.services[0].config["volumes"] = .array([])
+        _ = await supervisor.reloadConfig(config)
+        config.services[0].config = settings
+        _ = await supervisor.reloadConfig(config)
+        #expect(await supervisor.peers.takesName(taker), "also a folder that is new in a disabled service")
         config.services[0].enabled = true
         #expect(await supervisor.reloadConfig(config).startedIDs == ["first"])
         #expect(await offered() == "first")
+        #expect(await supervisor.peers.takesName(taker))
         config.services.removeFirst()
         _ = await supervisor.reloadConfig(config)
         #expect(await !supervisor.peers.takesName(taker))
