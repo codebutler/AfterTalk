@@ -169,6 +169,12 @@ ci: upgrade Linux CI containers to Swift 6.4.4
 chore: prune stale screenshot fixtures
 ```
 
+### Checks That Run on `main` Only
+On a pull request the macOS job compiles everything but runs only the tests of the Mac-only code it changes, and the emulated Macs run only when `classic/`, `scripts/vm-lab/live_*` or their workflow change. `main` runs all of them after the merge.
+1. **Before you merge or turn on auto-merge, look for an open issue with the label `main-broken`** (`.github/workflows/main-health.yml` opens one when `main` fails, and closes it when `main` passes again). Fix that break before anything else merges.
+2. **Changing what a Classic Mac sees on the network?** Start the emulated Macs for your branch by hand: `gh api -X POST repos/codebutler/AfterTalk/actions/workflows/classic-mac.yml/dispatches -f ref=<branch>`.
+3. Keep the names of the required checks. Don't move the Linux tests, the website build or the title check off pull requests.
+
 ### Pull Requests - ALWAYS Include Screenshots / Media for UI Changes & Bug/Crash Fixes
 **IMPORTANT**: Every PR that touches GUI/visual code (`Sources/AfterTalkGUI/`, `Packages/SwiftImGui/`, icons, themes, layout, dialogs, web dashboards such as `docs/test-matrix/`) **OR** fixes a crash or user-visible/VM-reproducible bug:
 1. **UI / visual changes**: **MUST** capture and visually inspect screenshots (and/or short screen-recording videos/GIFs for animations, interactions, or multi-step flows) of every affected window/state (using `./scripts/capture-readme-screenshots.sh qa`, `AFTERTALK_CAPTURE_DIR=/tmp/shots .build/debug/AfterTalkGUI`, or live VM captures) before opening or merging the PR.

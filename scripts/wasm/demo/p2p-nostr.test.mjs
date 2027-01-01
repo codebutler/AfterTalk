@@ -523,10 +523,29 @@ test('a stored inbox message is handled once, also after a restart', async () =>
     const got = [];
     const bridge = makeBridge(bob, MockNostrWebSocket, { storage, onInboxMessage: (m) => got.push(m.kind) });
     bridge.start();
+    bridge._registerPairwisePeer(alice.peerID, 'A', false);
     for (const content of [revoked, accepted, revoked, accepted]) await bridge._handleInboxEvent(content);
     assert.deepEqual(got, expected);
     bridge.stop();
   }
+});
+
+test('answers of unknown peers are handled once, but not saved', async () => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const bob = seededIdentity(2);
+  let writes = 0;
+  const storage = { getItem: () => null, setItem: (key) => { if (key === bridge._inboxMarksKey) writes += 1; } };
+  const got = [];
+  const bridge = makeBridge(bob, MockNostrWebSocket, { storage, onInboxMessage: (m) => got.push(m.kind) });
+  bridge.start();
+  const revoked = await createInboxMessage({
+    kind: 'trust_revoked', identity: seededIdentity(3), recipient: bob.keys.publicKeys, displayName: 'A', powDifficulty: 4,
+    nowSeconds: seconds(),
+  });
+  for (const content of [revoked, revoked]) await bridge._handleInboxEvent(content);
+  assert.deepEqual(got, ['trust_revoked']);
+  assert.equal(writes, 0);
+  bridge.stop();
 });
 
 /** A bridge that knows `peer`, and `send`, which delivers a signal as if `peer` had sent it. */

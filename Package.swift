@@ -698,6 +698,7 @@ var packageTargets: [Target] = [
         name: "AppleTalkP2PTests",
         dependencies: [
             "AfterTalkChat",
+            .product(name: "CLibDataChannel", package: "CLibDataChannel", condition: .when(platforms: nonWASI)),
             "TestSupport",
             "HybridCrypto",
             "AppleTalkP2P", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",

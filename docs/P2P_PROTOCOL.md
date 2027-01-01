@@ -366,7 +366,7 @@ A signed message with the sender's keys, sealed to the recipient (§3.2), on `in
 - **Field bounds:** `displayName` max `48` chars, `zoneName` max `32` chars, `note` max `140` chars.
 - **`viaDirectory`** (optional, `false` if absent): the sender picked the recipient from the public Directory instead of using a Peer Code or Invite Link.
 - **Receiver validation:** the seal opens; proof of work and signature are valid for the receiver's own ID; `version` is the receiver's own (§3.0); the timestamp is at most **7 days** old (the inbox retention; **300 seconds** for the ephemeral kinds) and at most **300 seconds** in the future.
-- **Once only:** Relays keep inbox messages and deliver them again on every subscription. A receiver remembers what it has handled, across restarts, and ignores a message that it has seen or that is older than the newest one handled from the same peer. Otherwise an old `trust_accepted` could undo a later revocation.
+- **Once only:** Relays keep inbox messages and deliver them again on every subscription. A receiver remembers what it has handled, across restarts, and ignores a message that it has seen or that is older than the newest one handled from the same peer. Otherwise an old `trust_accepted` could undo a later revocation. An unasked `trust_accepted` or `trust_revoked` from a peer that is neither trusted nor asked changes nothing, and is remembered only until the next restart or the next saved change.
 
 #### 3.4.1 Version Notice
 
@@ -462,7 +462,8 @@ Backed by vendored `libdatachannel` (`CLibDataChannel`, wrapping `libjuice` + `C
   - `maxMessageSize = 262_144` (256 KiB SCTP max message size; DDP records are at most 623 bytes and never require SCTP fragmentation)
 - **Default ICE Servers:**
   - STUN (when `enableSTUN == true && !turnConfig.relayOnly`): `stun:stun.l.google.com:19302`, `stun:stun.cloudflare.com:3478`
-  - Optional TURN (`TURNServerConfig`): `turn:<username>:<password>@<host>:<port>` with user name and password percent-encoded (RFC 3986 §3.2.1) (or `turn:<host>:<port>`, default port `3478`). Setting `relayOnly = true` suppresses all host and STUN reflexive candidates so peer IP addresses are never exposed.
+  - Optional TURN (`TURNServerConfig`): `turn:<username>:<password>@<host>:<port>` with user name and password percent-encoded (RFC 3986 §3.2.1) (or `turn:<host>:<port>`, default port `3478`). With `relayOnly = true`, the offer and answer name only the relay's address, every candidate pair goes through the relay, and connectivity checks that arrive any other way are ignored (`relay_only`, a local change to libjuice, see `Packages/CLibDataChannel/VENDORED.md`). So the peer never sees this node's IP address, and without a reachable relay there is no connection.
+- **The peer's candidates (`RemoteCandidates`):** Of a peer's SDP, a native node keeps at most 30 candidates with an IP address and a port number. Of host names it keeps only the `<UUID>.local` names with which browsers hide local addresses, at most 4, and none with `relayOnly`. Other names are never looked up.
 - **Vanilla ICE Gathering Window:** Waits until `RTC_GATHERING_COMPLETE` or `gatherTimeoutMs` (`2500 ms` with STUN enabled; `800 ms` when `--no-stun` / localhost testing), then fetches the gathered SDP via `rtcGetLocalDescription`.
 - **Connection State & Relay Detection:**
   - Reports `.connectedDirect(latencyMs:)` or `.connectedRelayed(latencyMs:)` once `"ddp"` opens, inspecting `rtcGetSelectedCandidatePair` for `"typ relay"` (or `turnConfig.relayOnly`).
@@ -481,6 +482,8 @@ The offerer opens two DCEP-negotiated DataChannels:
 | **`"ctrl"`** | `true` (`unordered = false`) | Reliable (`unreliable = false`) | Encrypted record (§4.4) with UTF-8 JSON | Up to `64` messages | `P2PControlMessage` handshake, route sync, capabilities, teardown |
 
 A native node closes the connection when more than **8 MiB** or **4096 messages** wait unread, counted over all channels. It drops `"ddp"` records longer than 623 bytes and deletes incoming channels with another label or a repeated one.
+
+What the peer does not take piles up in the sender, so a native node looks at how much is waiting (`rtcGetBufferedAmount`) before it sends. Above **1 MiB**, `"ddp"` loses datagrams and `"admin"` (§10) waits. Above **8 MiB** on `"ctrl"`, which must not lose anything, the node closes the connection.
 
 > **Why unordered + zero retransmits for `"ddp"`?** AppleTalk DDP is a best-effort datagram layer; higher layers (ATP, ASP, PAP, ADSP) implement their own retransmission and sequencing, while real-time LAN games (Marathon, Bolo, Spectre) require immediate delivery without SCTP head-of-line blocking.
 

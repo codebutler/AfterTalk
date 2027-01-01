@@ -92,7 +92,7 @@ aft daemon invite --role admin --label "MacBook Pro"
 
 Each key pairs one computer or browser and stops working once it’s been used. Paste it into the [admin page](#manage-it-from-your-browser) or pass it to one of the commands below.
 
-There are two kinds of key. An `admin` key gives full control. A `read_only` key only lets someone look: they see the state of the services and can download files from the folders in `allowed_browse_roots`, but can’t connect to other computers through the daemon.
+There are two kinds of key. An `admin` key gives full control. A `read_only` key only lets someone look: they see the state of the services and can download files from the folders in `allowed_browse_roots`, but can’t connect to other computers through the daemon or watch its network traffic.
 
 To see who has access, or take it away:
 

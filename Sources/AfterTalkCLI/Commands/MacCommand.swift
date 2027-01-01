@@ -342,7 +342,7 @@ struct MacCommand: AsyncParsableCommand {
             )
             let result = try ClassicMacUnpacker.unpack(fileURL: inputURL, options: options)
             let summary = try ClassicMacLocalUnpackWriter.write(result, to: folder, wrapMultipleRoots: true)
-            print("Unpacked [\(result.layerChainSummary)] -> \(folder.path)")
+            printLine("Unpacked [\(result.layerChainSummary)] -> \(folder.path)")
             print("  Extracted \(summary.filesWritten) file\(summary.filesWritten == 1 ? "" : "s"), \(summary.directoriesCreated) folder\(summary.directoriesCreated == 1 ? "" : "s") (\(SizeFormatter.formatLong(summary.totalBytes)))")
             for warning in result.warnings {
                 print("  Note: \(warning.sanitizedForDisplay())")
@@ -392,7 +392,7 @@ struct MacCommand: AsyncParsableCommand {
                         print("Extracted \(destination.relativePath(of: targetURL).sanitizedForDisplay()) (\(file.dataFork.count)B data, \(file.resourceFork.count)B rsrc)")
                     }
                 }
-                print("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
+                printLine("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
                 // What could be read is written, but the command must not look complete.
                 if let truncation = archive.truncation {
                     throw CLIError.commandFailed(truncation.localizedDescription)
@@ -407,6 +407,15 @@ struct MacCommand: AsyncParsableCommand {
                     maxEntryBytes: sizeLimit.givenBytes.map { Int($0) } ?? MacZipArchive.defaultMaxEntryBytes,
                     maxTotalBytes: sizeLimit.givenBytes.map { Int($0) } ?? MacZipArchive.defaultMaxTotalBytes
                 )
+                // The parser lets each AppleDouble file be a little larger, for what is not part of a fork, so the
+                // exact limit is checked here.
+                let limit = sizeLimit.givenBytes ?? Int64(MacZipArchive.defaultMaxTotalBytes)
+                let total = archive.entries.reduce(0) { $0 + $1.dataFork.count + $1.resourceFork.count }
+                guard total <= limit else {
+                    throw CLIError.commandFailed(
+                        "The unpacked files are larger than \(limit / 1_048_576) MB. Set --max-size-mb to allow more."
+                    )
+                }
                 var destination = try ExtractionFolder(destDir)
                 var extractedFiles = 0
                 for entry in archive.entries {
@@ -425,7 +434,7 @@ struct MacCommand: AsyncParsableCommand {
                         print("Extracted \(destination.relativePath(of: targetURL).sanitizedForDisplay()) (\(file.dataFork.count)B data, \(file.resourceFork.count)B rsrc)")
                     }
                 }
-                print("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
+                printLine("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
                 return
             }
 
@@ -441,8 +450,10 @@ struct MacCommand: AsyncParsableCommand {
             let decoded: ClassicMacFile
             let formatLabel: String
             if BinHex4.isBinHex(data) {
+                // The decoder also counts the header (at most 83 bytes, with a 63-byte name) and three
+                // 2-byte checksums (RFC 1741 Section 3). The size of the forks is checked below.
                 decoded = try BinHex4.decode(
-                    data, maxDecodedBytes: sizeLimit.givenBytes.map { Int($0) } ?? BinHex4.defaultMaxDecodedBytes
+                    data, maxDecodedBytes: sizeLimit.givenBytes.map { Int($0) + 128 } ?? BinHex4.defaultMaxDecodedBytes
                 )
                 formatLabel = "BinHex 4.0"
             } else if let version = MacBinary.detectVersion(data) {
@@ -459,7 +470,7 @@ struct MacCommand: AsyncParsableCommand {
             var destination = try ExtractionFolder(destDir)
             let targetURL = try destination.url(for: [decoded.filename], isDirectory: false)
             try MacCommandHelpers.writeClassicMacFile(decoded, to: targetURL)
-            print("Decoded [\(formatLabel)] -> \(targetURL.path)")
+            printLine("Decoded [\(formatLabel)] -> \(targetURL.path)")
             print("  Type/Creator: \(MacCommandHelpers.formatFourCC(decoded.fileType)) / \(MacCommandHelpers.formatFourCC(decoded.creator))  data=\(decoded.dataFork.count)B  rsrc=\(decoded.resourceFork.count)B")
         }
     }
@@ -518,7 +529,7 @@ struct MacCommand: AsyncParsableCommand {
             @Argument(help: "Inner path to the file inside the HFS volume (e.g. 'System Folder/Finder' or '/Read Me')")
             var innerPath: String
 
-            @Option(name: [.short, .long], help: "Output local file path (default: ./<filename>)")
+            @Option(name: [.short, .long], help: "Output local file path (default: ./<filename>, with a number when that is already there)")
             var output: String?
 
             func run() async throws {
@@ -536,9 +547,11 @@ struct MacCommand: AsyncParsableCommand {
                 if let output, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     destURL = MacCommandHelpers.expandURL(output)
                 } else {
-                    let safeName = MacCommandHelpers.sanitizePathComponent(file.filename)
-                    destURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-                        .appendingPathComponent(safeName)
+                    // The disk image chose this name, so it must not replace anything.
+                    var destination = try ExtractionFolder(
+                        URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+                    )
+                    destURL = try destination.url(for: [file.filename], isDirectory: false)
                 }
 
                 try FileManager.default.createDirectory(
@@ -546,7 +559,7 @@ struct MacCommand: AsyncParsableCommand {
                     withIntermediateDirectories: true
                 )
                 try MacCommandHelpers.writeClassicMacFile(file, to: destURL)
-                print("Extracted '\(innerPath)' -> \(destURL.path)")
+                printLine("Extracted '\(innerPath)' -> \(destURL.path)")
                 print("  Type/Creator: \(MacCommandHelpers.formatFourCC(file.fileType)) / \(MacCommandHelpers.formatFourCC(file.creator))  data=\(file.dataFork.count)B  rsrc=\(file.resourceFork.count)B")
             }
         }
@@ -659,7 +672,7 @@ struct MacCommand: AsyncParsableCommand {
                     withIntermediateDirectories: true
                 )
                 try payload.write(to: outURL, options: .atomic)
-                print("Exported '\(typeStr)' ID \(first.id) (\(kindDesc), \(payload.count) bytes) -> \(outURL.path)")
+                printLine("Exported '\(typeStr)' ID \(first.id) (\(kindDesc), \(payload.count) bytes) -> \(outURL.path)")
                 return
             }
 
@@ -768,7 +781,7 @@ struct MacCommand: AsyncParsableCommand {
                     withIntermediateDirectories: true
                 )
                 try Data(combined.utf8).write(to: outURL, options: .atomic)
-                print("Disassembled \(matching.count) resource(s) -> \(outURL.path)")
+                printLine("Disassembled \(matching.count) resource(s) -> \(outURL.path)")
             } else {
                 print(combined)
             }
@@ -838,7 +851,7 @@ struct MacCommand: AsyncParsableCommand {
             )
             try pngData.write(to: outputURL, options: .atomic)
 
-            print("Rendered Classic Mac icon -> \(outputURL.path)")
+            printLine("Rendered Classic Mac icon -> \(outputURL.path)")
             print("  Resource: '\(extracted.resourceType)' ID \(extracted.resourceID) (\(extracted.icon.width)x\(extracted.icon.height), \(pngData.count) bytes PNG)")
         }
     }
@@ -880,7 +893,7 @@ struct MacCommand: AsyncParsableCommand {
                     withIntermediateDirectories: true
                 )
                 try pngData.write(to: outputURL, options: .atomic)
-                print("Exported PNG:  \(outputURL.path) (\(pngData.count) bytes)")
+                printLine("Exported PNG:  \(outputURL.path) (\(pngData.count) bytes)")
             }
         }
     }
@@ -953,7 +966,7 @@ struct MacCommand: AsyncParsableCommand {
                         withIntermediateDirectories: true
                     )
                     try pngData.write(to: pngURL, options: .atomic)
-                    print("Exported PNG:  \(pngURL.path) (\(pngData.count) bytes)")
+                    printLine("Exported PNG:  \(pngURL.path) (\(pngData.count) bytes)")
                 }
             }
 
@@ -970,7 +983,7 @@ struct MacCommand: AsyncParsableCommand {
                     withIntermediateDirectories: true
                 )
                 try Data(txt.utf8).write(to: txtURL, options: .atomic)
-                print("Exported Scripts: \(txtURL.path) (\(stack.allScripts().count) script(s))")
+                printLine("Exported Scripts: \(txtURL.path) (\(stack.allScripts().count) script(s))")
             }
         }
     }
@@ -1136,7 +1149,14 @@ enum MacCommandHelpers {
 
     static func sanitizePathComponent(_ raw: String) -> String {
         let cleaned = raw
-            .replacingScalars { $0 == "/" || $0 == "\\" ? "-" : $0 == "\0" ? nil : $0 }
+            .replacingScalars {
+                switch $0.value {
+                case 0x2F, 0x5C: "-"
+                // Control characters would reach the terminal whenever the folder is listed.
+                case 0..<0x20, 0x7F...0x9F: nil
+                default: $0
+                }
+            }
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
             return "Untitled"
