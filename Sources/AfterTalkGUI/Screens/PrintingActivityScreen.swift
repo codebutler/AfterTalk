@@ -76,14 +76,14 @@ struct PrintingActivityScreen: Screen {
                 } else if printing.isAnyStarting {
                     headerTitle = printing.isAirPrintStarting && !printing.isStarting
                         ? "Starting AirPrint Bridge..."
-                        : "Starting Printing Services..."
+                        : "Starting Virtual Printers and AirPrint..."
                     headerSubtitle = printing.isAirPrintStarting && !printing.isStarting
                         ? "Binding IPP 2.0 listener and advertising via Bonjour..."
                         : "Registering AppleTalk printers via NBP..."
                     headerControl = .starting { [self] in printing.stopAllPrintServices() }
                 } else {
-                    headerTitle = "Printing Services are off."
-                    if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual printers are off." {
+                    headerTitle = "Virtual Printers and AirPrint are off."
+                    if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual Printers are off." {
                         headerSubtitle = printing.statusMessage
                     } else {
                         headerSubtitle = "Start virtual printers or AirPrint Bridge here, or configure in Settings > Printing."
@@ -239,7 +239,7 @@ struct PrintingActivityScreen: Screen {
                         size: ImVec2(avail.x, tableH)
                     ) {
                         TextDisabled("No print jobs received yet.")
-                        TextDisabled("Print from a Classic Mac (PAP/LPR) or an iOS/macOS device (AirPrint).")
+                        TextDisabled("Print from a vintage Mac (PAP/LPR) or an iOS/macOS device (AirPrint).")
                     }
                 } else {
                     ListTable(

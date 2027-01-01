@@ -111,7 +111,7 @@ extension ANAService {
 
         var consequence: String {
             switch self {
-            case .power, .logoutUser: "Unsaved work on the remote Classic Mac may be lost."
+            case .power, .logoutUser: "Unsaved work on the vintage Mac may be lost."
             case .emptyTrash: "The items in the Trash will be deleted permanently."
             }
         }
