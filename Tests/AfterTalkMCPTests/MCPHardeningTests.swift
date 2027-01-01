@@ -855,6 +855,13 @@ struct MCPHardeningTests {
         #expect(!genuine.contains("\"error\""))
         #expect(await store.snapshot().recentActivity.first?.clientName == "A")
 
+        // A handshake session that sends A's token is A without a prompt.
+        let session = Task { try await post(port, Self.initialize, authorization: "Bearer \(tokenA)") }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(await store.snapshot().pendingApprovals.isEmpty)
+        for pending in await store.snapshot().pendingApprovals { await store.deny(requestID: pending.id) }
+        #expect(try await session.value.statusCode == 200)
+
         // Another approved client claiming A's name stays itself.
         _ = try await statelessCall(id: 3, claiming: "A", bearer: tokenViewer)
         #expect(await store.snapshot().recentActivity.first?.clientName == "Viewer")
