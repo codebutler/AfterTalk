@@ -7,6 +7,10 @@
 
 const DEFAULT_R2_GS_BASE = 'https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/demo/gs/';
 
+// Longest time Ghostscript may work on one job, the same as in the desktop app. A PostScript job is a program, which
+// may never end.
+const CONVERSION_TIMEOUT_MS = 2 * 60 * 1000;
+
 function ensurePDFFilename(name) {
   const cleaned = String(name || 'AfterTalk_Print_Job')
     .replace(/[\x00-\x1f\x7f/\\:*?"<>|]+/g, '_')
@@ -48,7 +52,10 @@ export class PrintPDFManager {
     this.onOpenQueue = onOpenQueue;
 
     this.worker = null;
-    this.pendingConversions = new Map();
+    /** The job that the worker converts now: `{ jobID, psBytes, resolve, reject, timer }`. */
+    this.conversion = null;
+    /** The jobs after it. */
+    this.waitingConversions = [];
     this.jobs = new Map();
     this.jobOrder = [];
     this.activeBannerJobID = null;
@@ -61,11 +68,7 @@ export class PrintPDFManager {
     worker.onerror = (err) => {
       const msg = `Ghostscript worker failed: ${err?.message || 'unknown error'}`;
       console.error('[AfterTalk Print]', msg, err);
-      for (const [jobID, pending] of this.pendingConversions.entries()) {
-        this.pendingConversions.delete(jobID);
-        pending.reject(new Error(msg));
-      }
-      this.worker = null;
+      this._stopWorker(new Error(msg));
     };
     this.worker = worker;
     return worker;
@@ -74,9 +77,15 @@ export class PrintPDFManager {
   _handleWorkerMessage(msg) {
     if (!msg || !msg.jobID) return;
     const rec = this.jobs.get(msg.jobID);
-    const pending = this.pendingConversions.get(msg.jobID);
 
     if (msg.type === 'progress') {
+      if (msg.isConverting && this.conversion?.jobID === msg.jobID) {
+        // Only now, because loading Ghostscript can take longer on a slow connection.
+        clearTimeout(this.conversion.timer);
+        this.conversion.timer = setTimeout(
+          () => this._stopWorker(new Error('The print job took too long to convert.')), CONVERSION_TIMEOUT_MS,
+        );
+      }
       if (rec) {
         rec.detail = msg.message || 'Converting PostScript to PDF...';
         this.onJobStatus?.(rec.jobID, 0, 0, rec.detail, rec.filename);
@@ -86,14 +95,12 @@ export class PrintPDFManager {
     }
 
     if (msg.type === 'done') {
-      this.pendingConversions.delete(msg.jobID);
-      pending?.resolve(msg.pdfBytes);
+      this._finishConversion(msg.jobID)?.resolve(msg.pdfBytes);
       return;
     }
 
     if (msg.type === 'error') {
-      this.pendingConversions.delete(msg.jobID);
-      pending?.reject(new Error(msg.message || 'PostScript to PDF conversion failed.'));
+      this._finishConversion(msg.jobID)?.reject(new Error(msg.message || 'PostScript to PDF conversion failed.'));
     }
   }
 
@@ -168,22 +175,46 @@ export class PrintPDFManager {
   }
 
   _convertViaWorker(jobID, psBytes) {
-    const worker = this._ensureWorker();
     const copy = new Uint8Array(psBytes.byteLength);
     copy.set(psBytes);
     return new Promise((resolve, reject) => {
-      this.pendingConversions.set(jobID, { resolve, reject });
-      worker.postMessage(
-        {
-          type: 'convert',
-          jobID,
-          psBytes: copy,
-          gsBaseUrl: this.gsBaseUrl,
-          fallbackGsBaseUrl: this.fallbackGsBaseUrl,
-        },
-        [copy.buffer],
-      );
+      this.waitingConversions.push({ jobID, psBytes: copy, resolve, reject, timer: null });
+      this._startNextConversion();
     });
+  }
+
+  /** Gives the worker the next job. It gets one at a time, so that stopping it loses no other. */
+  _startNextConversion() {
+    if (this.conversion || this.waitingConversions.length === 0) return;
+    this.conversion = this.waitingConversions.shift();
+    const { jobID, psBytes } = this.conversion;
+    this._ensureWorker().postMessage(
+      {
+        type: 'convert',
+        jobID,
+        psBytes,
+        gsBaseUrl: this.gsBaseUrl,
+        fallbackGsBaseUrl: this.fallbackGsBaseUrl,
+      },
+      [psBytes.buffer],
+    );
+  }
+
+  /** Ends the job that is being converted, if it is `jobID`, and starts the next. */
+  _finishConversion(jobID) {
+    const finished = this.conversion;
+    if (!finished || finished.jobID !== jobID) return null;
+    clearTimeout(finished.timer);
+    this.conversion = null;
+    this._startNextConversion();
+    return finished;
+  }
+
+  /** Stops the worker, whose job fails with `error`. Nothing else interrupts Ghostscript. The next job gets a new worker. */
+  _stopWorker(error) {
+    this.worker?.terminate();
+    this.worker = null;
+    if (this.conversion) this._finishConversion(this.conversion.jobID).reject(error);
   }
 
   _triggerDownload(record) {
