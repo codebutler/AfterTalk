@@ -1,6 +1,7 @@
 // P2PConfigureTests.swift
 // The order in which `p2p_configure` applies the settings of one call.
 
+import Foundation
 import MCP
 import Testing
 @testable import AfterTalkMCP
@@ -66,6 +67,11 @@ struct P2PConfigureTests {
         #expect(store.trustedPeers.map(\.peerID) == [friend])
         #expect(try await act("block", stranger) == stranger)
         #expect(store.blockedPeers.map(\.peerID) == [stranger])
+        // The fingerprint is resolved, so what fails is that this peer's keys are not known.
+        let error = await #expect(throws: P2PIdentityError.self) {
+            try await act("request", NodeIdentity.fingerprint(forPeerID: stranger))
+        }
+        #expect(error?.localizedDescription.contains("not in the Directory") == true)
     }
 }
 

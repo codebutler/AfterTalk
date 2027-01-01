@@ -377,6 +377,8 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
     /// Closes the connection when no complete request arrives. `nil` while a request is answered, which
     /// may take long: an event stream stays open.
     private var requestDeadline: Scheduled<Void>?
+    /// Counts the requests. The next one can arrive before the task of the one before it has ended.
+    private var requestNumber = 0
 
     init(server: LocalMCPHTTPServer, requestTimeout: TimeAmount) {
         self.server = server
@@ -403,10 +405,12 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
     private func respond(on channel: any Channel, _ answer: @escaping @Sendable () async -> Void) {
         requestDeadline?.cancel()
         requestDeadline = nil
+        requestNumber += 1
+        let number = requestNumber
         Task {
             await answer()
             channel.eventLoop.execute {
-                if channel.isActive { self.waitForRequest(on: channel) }
+                if channel.isActive, number == self.requestNumber { self.waitForRequest(on: channel) }
             }
         }
     }

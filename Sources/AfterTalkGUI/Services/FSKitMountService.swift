@@ -485,6 +485,7 @@ final class FSKitMountService {
             return
         }
         let request: AFPMountRequest
+        let temporaryLogin: AFPTemporaryMountLogin
         do {
             request = try AFPMountRequest(
                 network: selection.transport.network,
@@ -493,20 +494,20 @@ final class FSKitMountService {
                 username: isGuest ? nil : username,
                 readOnly: readOnly
             )
+            // Without "keep password" they are saved only for the mount.
+            temporaryLogin = try AFPTemporaryMountLogin(
+                serverKey: request.keychainKey,
+                username: isGuest ? nil : username,
+                password: password,
+                volumeName: volumeName,
+                volumePassword: volumePassword
+            )
         } catch {
             isMounting = false
             errorMessage = error.localizedDescription
             statusMessage = ""
             return
         }
-        // Without "keep password" they are saved only for the mount.
-        let temporaryLogin = AFPTemporaryMountLogin(
-            serverKey: request.keychainKey,
-            username: isGuest ? nil : username,
-            password: password,
-            volumeName: volumeName,
-            volumePassword: volumePassword
-        )
         func restoreKeychain() {
             if keepPasswordInKeychain { temporaryLogin.keep() } else { temporaryLogin.restore() }
         }

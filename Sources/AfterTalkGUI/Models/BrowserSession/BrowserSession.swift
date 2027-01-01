@@ -36,6 +36,7 @@ enum BrowserTransferError: LocalizedError {
     case pathEscape(String)
     case maxDepthExceeded
     case fileTooLarge(Int64)
+    case tooLargeToOpen(String)
     case incompleteTransfer(name: String, expected: Int64, received: Int64)
     case wouldReplaceFolder(String)
     case linkLoop(String)
@@ -53,6 +54,8 @@ enum BrowserTransferError: LocalizedError {
             return "Directory nesting depth limit exceeded"
         case .fileTooLarge(let size):
             return "File exceeds AFP 2.x 2 GB fork limit (\(size) bytes)"
+        case .tooLargeToOpen(let name):
+            return "\"\(name)\" is too large to open here. Download it instead."
         case .incompleteTransfer(let name, let expected, let received):
             return "\"\(name)\" was not copied completely: \(received) of \(expected) bytes arrived."
         case .wouldReplaceFolder(let name):

@@ -290,6 +290,8 @@ struct ReplyDrainingTests {
         let ltoUDP = TransportSpec(type: "ltoudp"), tcp = TransportSpec(type: "tcp", host: "127.0.0.1")
         #expect(StandaloneMCPBackend.defaultTimeProtocol(target: "a.b", transport: ltoUDP) == "timelord")
         #expect(StandaloneMCPBackend.defaultTimeProtocol(target: nil, transport: tcp) == "sntp")
+        // The host is in the target then.
+        #expect(StandaloneMCPBackend.defaultTimeProtocol(target: "127.0.0.1", transport: TransportSpec(type: "tcp")) == "sntp")
     }
 
     @Test("A Finder mount has the user, volume and network of the call")

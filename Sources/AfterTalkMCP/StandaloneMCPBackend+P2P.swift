@@ -289,7 +289,11 @@ extension StandaloneMCPBackend {
             guard let ref = peerID, !ref.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'peer_id' (aft1... code or invite URI) is required for 'request'.")
             }
-            let request = try await mgr.sendTrustRequest(peerReference: ref, note: greeting ?? "")
+            // A link goes through unchanged, because it can carry an invitation.
+            let isReference = (try? NodeIdentity.parsePeerReference(ref)) != nil
+            let request = try await mgr.sendTrustRequest(
+                peerReference: isReference ? ref : try resolvePeerQuery(ref, among: nil), note: greeting ?? ""
+            )
             return .object([
                 "action": .string("request"), "reference": .string(ref), "peer_id": .string(request.peerID),
                 // False while the peer's keys are looked up on the relays; `p2p_status` shows when it left.

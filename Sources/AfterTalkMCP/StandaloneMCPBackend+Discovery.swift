@@ -435,6 +435,8 @@ extension StandaloneMCPBackend {
     static func defaultTimeProtocol(target: String?, transport: TransportSpec?) -> String {
         let target = target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if let transport {
+            // SNTP takes the host from the target, so a TCP transport may come without one.
+            if transport.type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "tcp" { return "sntp" }
             let network = try? transport.resolveNetworkTransport().transport
             if case .tcp? = network { return "sntp" }
             return "timelord"

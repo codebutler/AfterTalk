@@ -80,31 +80,42 @@ public struct AFPTemporaryMountLogin: Sendable {
     private let login: (username: String, password: String)?
     private let volume: (name: String, password: String)?
 
+    /// Another mount is using a different password for the same login.
+    public struct InUse: LocalizedError {
+        public var errorDescription: String? {
+            "Another volume is being mounted with a different password for the same server. Try again when it is mounted."
+        }
+    }
+
     /// Saves the passwords that are given, over those saved before.
     public init(
         serverKey: String, username: String?, password: String?, volumeName: String, volumePassword: String?
-    ) {
+    ) throws {
         self.serverKey = serverKey
         if let username, !username.isEmpty, let password, !password.isEmpty {
             login = (username, password)
-            Self.values.begin(Self.loginKey(serverKey, username)) {
+            guard Self.values.begin(Self.loginKey(serverKey, username), value: password, load: {
                 AFPKeychainStore.loadPassword(serverKey: serverKey, username: username)
-            } store: {
+            }, store: {
                 AFPKeychainStore.savePassword(password, serverKey: serverKey, username: username)
-            }
+            }) else { throw InUse() }
         } else {
             login = nil
         }
-        if let volumePassword, !volumePassword.isEmpty {
-            volume = (volumeName, volumePassword)
-            Self.values.begin(Self.volumeKey(serverKey, volumeName)) {
-                AFPKeychainStore.loadVolumePassword(serverKey: serverKey, volumeName: volumeName)
-            } store: {
-                AFPKeychainStore.saveVolumePassword(volumePassword, serverKey: serverKey, volumeName: volumeName)
-            }
-        } else {
+        guard let volumePassword, !volumePassword.isEmpty else {
             volume = nil
+            return
         }
+        guard Self.values.begin(Self.volumeKey(serverKey, volumeName), value: volumePassword, load: {
+            AFPKeychainStore.loadVolumePassword(serverKey: serverKey, volumeName: volumeName)
+        }, store: {
+            AFPKeychainStore.saveVolumePassword(volumePassword, serverKey: serverKey, volumeName: volumeName)
+        }) else {
+            volume = nil
+            restore()
+            throw InUse()
+        }
+        volume = (volumeName, volumePassword)
     }
 
     /// Puts back what was in the Keychain before, once no other mount uses the same login.
@@ -131,8 +142,8 @@ public struct AFPTemporaryMountLogin: Sendable {
 
     /// Leaves the passwords in the Keychain.
     public func keep() {
-        if let login { Self.values.keep(Self.loginKey(serverKey, login.username), value: login.password) }
-        if let volume { Self.values.keep(Self.volumeKey(serverKey, volume.name), value: volume.password) }
+        if let login { Self.values.keep(Self.loginKey(serverKey, login.username)) }
+        if let volume { Self.values.keep(Self.volumeKey(serverKey, volume.name)) }
     }
 
     private static func loginKey(_ serverKey: String, _ username: String) -> String { "login \(username)@\(serverKey)" }

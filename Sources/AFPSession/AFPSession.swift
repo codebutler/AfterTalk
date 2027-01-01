@@ -829,8 +829,12 @@ public actor AFPSession {
         }
     }
 
+    /// The largest resource fork that ``writeDataFork`` keeps, because it holds it in memory.
+    /// Real ones are far smaller.
+    static let maxKeptResourceForkBytes: Int64 = 128 * 1024 * 1024
+
     /// Writes the data fork of a file, for callers that have only that. Replacing a file keeps its resource
-    /// fork, Finder information and creation date, except for what is given.
+    /// fork and Finder information, except for what is given, and its creation date if the server can set it.
     ///
     /// - Parameters:
     ///   - resourceFork: Replaces the resource fork.
@@ -869,6 +873,9 @@ public actor AFPSession {
         }
         var fork = resourceFork ?? Data()
         if resourceFork == nil, let existing, !existing.isDirectory, existing.resourceForkLength > 0 {
+            guard existing.resourceForkLength <= Self.maxKeptResourceForkBytes else {
+                throw AFPSessionError.resourceForkTooLarge(name, existing.resourceForkLength)
+            }
             fork = try await Self.readWholeFork(
                 client: client, volumeID: volume.volumeID, directoryID: directoryID, path: name,
                 resourceFork: true, size: existing.resourceForkLength
@@ -879,9 +886,14 @@ public actor AFPSession {
         let write: @Sendable (String) async throws -> Void = { [self] target in
             try await upload(dataFork, resourceFork: newFork, finderInfo: newInfo, to: target, in: directoryID)
             if let creationDate {
-                try? await client.setFileDirParams(
-                    volumeID: volume.volumeID, directoryID: directoryID, path: target, creationDate: creationDate
-                )
+                // The new contents matter more than the date, so a server that refuses it still gets them.
+                do {
+                    try await client.setFileDirParams(
+                        volumeID: volume.volumeID, directoryID: directoryID, path: target, creationDate: creationDate
+                    )
+                } catch {
+                    logger.warning("Could not keep the creation date of '\(name)': \(error)")
+                }
             }
         }
         if existing != nil {
@@ -1156,6 +1168,8 @@ public enum AFPSessionError: Error, LocalizedError {
     case fileNotFound(String)
     /// A fork ended before the length the server gave for it.
     case incompleteTransfer(String, expected: Int64, transferred: Int64)
+    /// The resource fork of a file to overwrite is too large to be kept.
+    case resourceForkTooLarge(String, Int64)
 
     public var errorDescription: String? {
         switch self {
@@ -1175,6 +1189,8 @@ public enum AFPSessionError: Error, LocalizedError {
             return "File not found: \(path)"
         case .incompleteTransfer(let path, let expected, let transferred):
             return "'\(path)' was not transferred completely: the server sent \(transferred) of \(expected) bytes."
+        case .resourceForkTooLarge(let path, let size):
+            return "'\(path)' was not replaced: its resource fork (\(size) bytes) is too large to be kept."
         }
     }
 }

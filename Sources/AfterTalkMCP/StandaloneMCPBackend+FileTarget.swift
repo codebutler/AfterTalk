@@ -620,6 +620,11 @@ extension StandaloneMCPBackend {
     /// Reads a host file. Devices and pipes are refused: they can be endless, or never answer, and the
     /// backend serves no one else meanwhile.
     static func readLocalFile(_ path: String) throws -> Data {
+        try Data(contentsOf: try readableLocalFile(path))
+    }
+
+    /// The file at `path`, when ``readLocalFile(_:)`` would read it.
+    static func readableLocalFile(_ path: String) throws -> URL {
         let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         guard attributes[.type] as? FileAttributeType == .typeRegular else {
@@ -628,7 +633,7 @@ extension StandaloneMCPBackend {
         guard (attributes[.size] as? NSNumber)?.int64Value ?? 0 <= maxLocalFileBytes else {
             throw AfterTalkMCPError.invalidArgument("'\(path)' is larger than 2 GB.")
         }
-        return try Data(contentsOf: url)
+        return url
     }
 
     /// The HFS volume in a disk image. A Disk Copy 6 (NDIF) image has its chunk map in the resource fork

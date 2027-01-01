@@ -392,7 +392,7 @@ extension WASIMCPBridge {
             "session_id": .string(sid),
             "path": .string(path),
             "bytes_written": .int(payloadData.count),
-            "resource_fork_bytes_written": .int(written.resourceForkLength),
+            "resource_fork_bytes": .int(written.resourceForkLength),
             "encoding": .string(encoding),
         ]))
     }

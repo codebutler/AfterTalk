@@ -12,6 +12,7 @@ import Synchronization
 public final class TemporaryValues: Sendable {
     private struct Entry {
         var original: String?
+        var current: String
         var users: Int
     }
 
@@ -19,12 +20,19 @@ public final class TemporaryValues: Sendable {
 
     public init() {}
 
-    /// Replaces the value of `key`. Call ``end(_:restore:)`` or ``keep(_:value:)`` later.
-    public func begin(_ key: String, load: () -> String?, store: () -> Void) {
+    /// Replaces the value of `key`. Call ``end(_:restore:)`` or ``keep(_:)`` later.
+    ///
+    /// - Returns: `false`, with nothing changed, while another user needs a different value there.
+    public func begin(_ key: String, value: String, load: () -> String?, store: () -> Void) -> Bool {
         entries.withLock { entries in
-            entries[key, default: Entry(original: nil, users: 0)].users += 1
-            if entries[key]?.users == 1 { entries[key]?.original = load() }
-            store()
+            if let entry = entries[key] {
+                guard entry.current == value else { return false }
+                entries[key]?.users += 1
+            } else {
+                entries[key] = Entry(original: load(), current: value, users: 1)
+                store()
+            }
+            return true
         }
     }
 
@@ -39,11 +47,11 @@ public final class TemporaryValues: Sendable {
     }
 
     /// Ends one use whose value stays for good, also after the other uses end.
-    public func keep(_ key: String, value: String) {
+    public func keep(_ key: String) {
         entries.withLock { entries in
             guard var entry = entries[key] else { return }
             entry.users -= 1
-            entry.original = value
+            entry.original = entry.current
             entries[key] = entry.users > 0 ? entry : nil
         }
     }

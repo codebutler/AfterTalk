@@ -135,7 +135,7 @@ extension StandaloneMCPBackend {
             savedServer: savedServer, transport: transport, credentials: credentials, volume: volume, readOnly: readOnly
         )
         // The extension reads the passwords from the Keychain.
-        let temporaryLogin = AFPTemporaryMountLogin(
+        let temporaryLogin = try AFPTemporaryMountLogin(
             serverKey: request.keychainKey,
             username: login.username,
             password: login.password,
