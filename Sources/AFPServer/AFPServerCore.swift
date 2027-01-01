@@ -144,6 +144,10 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
     /// Maximum total locks permitted server-wide before returning `kFPNoMoreLocks` (`-5015`).
     static let maxLocks = 4096
 
+    /// Maximum byte-range locks a single session may hold, so no one session can exhaust the
+    /// server-wide table and starve the others.
+    static let maxLocksPerSession = 1024
+
     private let lock = PlatformLock()
     private var entriesByFork: [ForkKey: [LockEntry]] = [:]
     private var totalLocks = 0
@@ -217,6 +221,16 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
                 }
             }
             guard totalLocks < Self.maxLocks else {
+                return .noMoreLocks
+            }
+            // Per-session cap: without it one logged-in or guest session can take every slot in the
+            // server-wide table and make all other sessions fail with kFPNoMoreLocks. Counting this
+            // session's current locks across all forks is cheap because the table is small (<= maxLocks).
+            var sessionLocks = 0
+            for entries in entriesByFork.values {
+                for entry in entries where entry.sessionID == sessionID { sessionLocks += 1 }
+            }
+            guard sessionLocks < Self.maxLocksPerSession else {
                 return .noMoreLocks
             }
             entriesByFork[forkKey, default: []].append(
@@ -756,7 +770,11 @@ final class AFPServerSharedState: @unchecked Sendable {
     /// Record an AFP 3.1+ session token issued by `FPGetSessionToken` (`0x40`).
     func registerSessionToken(_ token: Data, sessionID: UInt32, username: String, isGuest: Bool) {
         lock.withLock {
-            if sessionTokens.count >= 4096 { sessionTokens.removeAll() }
+            // When the table is full, drop only the requesting session's own tokens rather than
+            // wiping every session's tokens, so one session re-issuing tokens cannot evict others'.
+            if sessionTokens.count >= 4096 {
+                sessionTokens = sessionTokens.filter { $0.value.sessionID != sessionID }
+            }
             sessionTokens[token] = SessionTokenRecord(sessionID: sessionID, username: username, isGuest: isGuest)
         }
     }

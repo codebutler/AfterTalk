@@ -291,7 +291,7 @@ extension StandaloneMCPBackend {
                 case .mbar(let mbar, let menus):
                     payload["decoded_kind"] = .string("MBAR")
                     payload["mbar"] = MCPValueCodec.encodeValue(mbar)
-                    payload["menus"] = MCPValueCodec.encodeValue(menus)
+                    payload["menus"] = MCPValueCodec.encodeValue(mbar.menuIDs.compactMap { menus[$0] })
                     payload["formatted_text"] = .string(MacResourceDecoder.formatText(for: decoded))
                     return (.object(payload), media)
 

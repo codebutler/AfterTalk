@@ -1311,6 +1311,54 @@ extension AFPBackupTests {
         #expect(config.lastSuccess(in: [snapshot]) == nil)
     }
 
+    @Test("A backup folder that disappeared is not made again on the system disk", .timeLimit(.minutes(1)), arguments: [false, true], [false, true])
+    func missingBackupDisk(leavesMountPoint: Bool, jobsAreSaved: Bool) async throws {
+        let root = try makeTempDir("src"), destination = try makeTempDir("dst")
+        let other = destination.appendingPathExtension("other")
+        defer {
+            for folder in [root, destination, other] { try? FileManager.default.removeItem(at: folder) }
+        }
+        try Data("a".utf8).write(to: root.appendingPathComponent("A"))
+        let (server, task, port) = try await startLoopbackAFPServer(volumeRoot: root)
+        let settings = root.appendingPathExtension("json")
+        defer { try? FileManager.default.removeItem(at: settings) }
+        func makeManager() -> AFPBackupManager {
+            AFPBackupManager(
+                configURL: jobsAreSaved ? settings : nil, destinationNotes: jobsAreSaved ? nil : settings,
+                sessionOpener: { _, _ in try await openGuestSession(port: port) })
+        }
+
+        // The first run makes the folder.
+        try FileManager.default.removeItem(at: destination)
+        var config = job(port: port, destination: destination)
+        var manager = makeManager()
+        try await manager.upsertJob(config)
+        try await manager.runBackupNow(jobID: "job")
+        if !jobsAreSaved {
+            // Another service can have a job with the same ID.
+            let second = makeManager()
+            try await second.upsertJob(job(port: port, destination: other))
+            try await second.runBackupNow(jobID: "job")
+            try FileManager.default.removeItem(at: other)
+        }
+
+        try FileManager.default.removeItem(at: destination)
+        if leavesMountPoint { try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false) }
+        // Also after a restart, and when the job is saved again.
+        manager = makeManager()
+        try await manager.upsertJob(config)
+        await #expect(throws: AFPBackupError.self) { try await manager.runBackupNow(jobID: "job") }
+        #expect(await manager.snapshot().jobs.first?.lastError?.contains("Connect its disk") == true)
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: destination.path)) == (leavesMountPoint ? [] : nil))
+
+        if !jobsAreSaved { await manager.removeJob(id: "job") }
+        config.destinationPath = jobsAreSaved ? other.path : destination.path
+        try await manager.upsertJob(config)
+        #expect(try await manager.runBackupNow(jobID: "job").status == .completed)
+        await server.stop()
+        task.cancel()
+    }
+
     @Test("A backup that is changed to another server is due at once")
     func changedSourceIsDue() async throws {
         let root = try makeTempDir("src"), destination = try makeTempDir("dst")

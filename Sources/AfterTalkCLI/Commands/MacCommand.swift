@@ -180,6 +180,13 @@ struct MacCommand: AsyncParsableCommand {
             let fi = MetadataPreserver.getFinderInfo(at: url.path)
             let rsrc = MetadataPreserver.readResourceFork(at: url.path)
             print("Format:        Local file")
+            if HFSVolume.isDiskImage(dataFork: data, resourceFork: rsrc) {
+                do {
+                    _ = try HFSVolume.parse(dataFork: data, resourceFork: rsrc)
+                } catch {
+                    print("Disk Image:    Can't be read. \(error.localizedDescription)")
+                }
+            }
             print("Name:          \(url.lastPathComponent.sanitizedForDisplay())")
             print("Data Fork:     \(data.count) bytes (\(SizeFormatter.formatLong(Int64(data.count))))")
             if let rsrc {
@@ -439,9 +446,8 @@ struct MacCommand: AsyncParsableCommand {
             }
 
             // HFS disk image (.dsk, .img, .smi, Disk Copy 4.2 and 6, APM)
-            if HFSVolume.isSupportedDiskImage(
-                dataFork: data, resourceFork: MetadataPreserver.readResourceFork(at: inputURL.path)
-            ) {
+            let resourceFork = MetadataPreserver.readResourceFork(at: inputURL.path)
+            if HFSVolume.isSupportedDiskImage(dataFork: data, resourceFork: resourceFork) {
                 try unpack(inputURL, maxDepth: 1, to: destDir)
                 return
             }
@@ -460,6 +466,10 @@ struct MacCommand: AsyncParsableCommand {
                 decoded = try MacBinary.decode(data)
                 formatLabel = "MacBinary \(MacCommandHelpers.romanVersion(version))"
             } else {
+                if HFSVolume.isDiskImage(dataFork: data, resourceFork: resourceFork) {
+                    // Says why the image can't be read.
+                    _ = try HFSVolume.parse(dataFork: data, resourceFork: resourceFork)
+                }
                 throw ValidationError("Unsupported archive format in '\(inputURL.lastPathComponent)'. Expected MacBinary (.bin), BinHex 4.0 (.hqx), StuffIt (.sit), a macOS .zip, or an HFS disk image.")
             }
 

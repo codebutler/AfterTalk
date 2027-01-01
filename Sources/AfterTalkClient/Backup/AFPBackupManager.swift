@@ -29,6 +29,8 @@ public actor AFPBackupManager {
     private let logger = Logger(label: "com.codebutler.aftertalk.backup.manager")
 
     private let configURL: URL?
+    /// The folder that keeps the ``AFPBackupJobConfig/lastUsedDestination`` of jobs that are not saved themselves.
+    private let destinationNotes: URL?
     private let credentialsStore: (any CredentialStoring)?
     /// Passwords by job ID that no store keeps, such as those in the daemon's settings. They last as long as the manager.
     private var unsavedCredentials: [String: AFPBackupCredentials] = [:]
@@ -59,17 +61,21 @@ public actor AFPBackupManager {
     ///
     /// - Parameters:
     ///   - configURL: Optional JSON file for persisting configured jobs (`nil` for ephemeral/in-memory).
+    ///   - destinationNotes: Optional folder for notes on which folders had backups. For jobs that come from a command
+    ///     line or the daemon's settings at every start, so that they stop too when their disk is missing.
     ///   - credentialsStore: Optional credential store for saved server secrets. Without one, the passwords of a job
     ///     are kept in memory.
     ///   - pollInterval: How often the background scheduler wakes to check due jobs (default 30 seconds).
     ///   - sessionOpener: Optional custom AFP session opener. Defaults to the native transport opener on macOS/Linux.
     public init(
         configURL: URL? = nil,
+        destinationNotes: URL? = nil,
         credentialsStore: (any CredentialStoring)? = nil,
         pollInterval: Duration = .seconds(30),
         sessionOpener: AFPBackupSessionOpener? = nil
     ) {
         self.configURL = configURL
+        self.destinationNotes = destinationNotes
         self.credentialsStore = credentialsStore
         self.pollInterval = pollInterval
         self.sessionOpener = sessionOpener ?? Self.defaultSessionOpener
@@ -94,6 +100,11 @@ public actor AFPBackupManager {
             .appendingPathComponent("aftertalk", isDirectory: true)
             .appendingPathComponent("backups.json")
         #endif
+    }
+
+    /// Where the command line and the daemon remember the folders that had backups.
+    public static func defaultDestinationNotes() -> URL {
+        defaultConfigURL().deletingLastPathComponent().appendingPathComponent("backup-destinations", isDirectory: true)
     }
 
     /// Registers a reactive state observer invoked whenever jobs, snapshots, progress, or scheduler state change.
@@ -151,10 +162,13 @@ public actor AFPBackupManager {
         if let credentials { keep(credentials, for: job) }
 
         var job = job
+        let hadBackups = await hadBackups(in: job.destinationPath, ofJobID: job.id)
         if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
             job.sourceChangedAt = jobs[idx].source == job.source ? jobs[idx].sourceChangedAt : Date()
+            job.lastUsedDestination = hadBackups ? job.destinationPath : jobs[idx].lastUsedDestination
             jobs[idx] = job
         } else {
+            if hadBackups { job.lastUsedDestination = job.destinationPath }
             jobs.append(job)
         }
         retries.removeValue(forKey: job.id)
@@ -179,6 +193,7 @@ public actor AFPBackupManager {
     @discardableResult
     public func removeJob(id: String) async -> Bool {
         let isKnown = jobs.contains { $0.id == id }
+        let note = jobs.first { $0.id == id }.flatMap { destinationNote($0.destinationPath, ofJobID: id) }
         cancelBackup(jobID: id)
         if let removed = jobs.first(where: { $0.id == id }),
            removed.transport.savedServerKey == nil {
@@ -186,6 +201,7 @@ public actor AFPBackupManager {
         }
         unsavedCredentials.removeValue(forKey: id)
         jobs.removeAll { $0.id == id }
+        if let note { try? await AFPBackupDiskIO.run { try FileManager.default.removeItem(at: note) } }
         snapshotCache.removeValue(forKey: id)
         lastErrors.removeValue(forKey: id)
         retries.removeValue(forKey: id)
@@ -411,6 +427,9 @@ public actor AFPBackupManager {
                     snapshotCache[jobID] = updated
                 }
             }
+            if !dryRun, manifest.status.countsAsSuccess {
+                await rememberDestination(job.destinationPath, ofJobID: jobID)
+            }
             if isCurrentRun && jobs.contains(where: { $0.id == jobID }) {
                 if manifest.status == .failed {
                     lastErrors[jobID] = manifest.errors.first?.message ?? "Backup failed."
@@ -523,6 +542,34 @@ public actor AFPBackupManager {
         guard runningTasks[prog.jobID]?.token == runToken else { return }
         activeProgress[prog.jobID] = prog
         notifyObserver()
+    }
+
+    /// The note that a job had backups in a folder. Each has a file of its own, so that several `aft` and daemon
+    /// services can write at the same time, and can use the same job ID for different folders.
+    private func destinationNote(_ path: String, ofJobID jobID: String) -> URL? {
+        destinationNotes?.appendingPathComponent(AFPBackupJobConfig.hash(of: [jobID, path]))
+    }
+
+    private func hadBackups(in path: String, ofJobID jobID: String) async -> Bool {
+        guard let note = destinationNote(path, ofJobID: jobID) else { return false }
+        return (try? await AFPBackupDiskIO.run { FileManager.default.fileExists(atPath: note.path) }) ?? false
+    }
+
+    private func rememberDestination(_ path: String, ofJobID jobID: String) async {
+        guard let index = jobs.firstIndex(where: { $0.id == jobID }), jobs[index].lastUsedDestination != path else { return }
+        jobs[index].lastUsedDestination = path
+        do {
+            if let note = destinationNote(path, ofJobID: jobID) {
+                try await AFPBackupDiskIO.run {
+                    try FileManager.default.createDirectory(
+                        at: note.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try Data(path.utf8).writeAtomicallyIfSupported(to: note)
+                }
+            }
+            try await persistJobs()
+        } catch {
+            logger.error("The folder of the backup could not be remembered: \(error.localizedDescription)")
+        }
     }
 
     private func notifyObserver() {
