@@ -110,10 +110,17 @@ struct AFPServerConfigTests {
         await #expect(throws: AFPVolumeError.self) {
             try await store.updatePassword(username: "testuser", newPasswordBytes: [UInt8](repeating: 0, count: 8))
         }
+        // Two at once: the one saved last is the one that counts.
+        async let first: Void = store.updatePassword(username: "testuser", newPasswordBytes: Array("one".utf8))
+        async let second: Void = store.updatePassword(username: "testuser", newPasswordBytes: Array("two".utf8))
+        _ = try await (first, second)
+        let last = try #require(await saved.passwords.last)
+        #expect(await current() == last)
+
         await saved.fail()
         await #expect(throws: CancellationError.self) {
             try await store.updatePassword(username: "testuser", newPasswordBytes: Array("other".utf8))
         }
-        #expect(await current()?.hasPrefix("new") == true)
+        #expect(await current() == last)
     }
 }

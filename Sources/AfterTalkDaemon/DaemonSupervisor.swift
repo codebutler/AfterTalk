@@ -408,12 +408,16 @@ public actor DaemonSupervisor {
         // A service is made of several parts, and those that run already must stop when a later one
         // fails.
         var parts = ServiceParts()
+        var secrets = secrets ?? .owner(credentialStore: credentialStore)
+        let others = config.services.filter { $0.id != sid }.map(\.config)
+            + services.filter { $0.key != sid }.map(\.value.config)
+        secrets.keysOfOthers = Set(others.flatMap { ServiceSecretSource.vaultKeys(in: .object($0)) })
         do {
             let service = try await type.init(ServiceStart(
                 id: sid,
                 name: lowerKind,
                 config: cfg,
-                secrets: secrets ?? .owner(credentialStore: credentialStore),
+                secrets: secrets,
                 options: options,
                 defaultInterface: options.defaultInterface ?? config.defaultInterface,
                 defaultTransportType: options.defaultTransportType ?? config.defaultTransport,

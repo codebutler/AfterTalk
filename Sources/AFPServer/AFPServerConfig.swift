@@ -841,6 +841,7 @@ public actor InMemoryAFPUserStore: AFPServerUserStore {
 
     private var users: [AFPServerUser]
     private let save: Save?
+    private var lastChange: Task<Void, any Error>?
 
     public init(users: [AFPServerUser], save: Save? = nil) {
         self.users = users
@@ -856,7 +857,17 @@ public actor InMemoryAFPUserStore: AFPServerUserStore {
         users
     }
 
+    /// Changes follow one another, so that the last one saved is also the one that counts here.
     public func updatePassword(username: String, newPasswordBytes: [UInt8]) async throws {
+        let change = Task { [lastChange] in
+            _ = await lastChange?.result
+            try await saveAndSet(username: username, newPasswordBytes: newPasswordBytes)
+        }
+        lastChange = change
+        try await change.value
+    }
+
+    private func saveAndSet(username: String, newPasswordBytes: [UInt8]) async throws {
         if let save {
             // The UAMs pad a password with zeros. Accounts without a password are refused at the next start.
             let end = newPasswordBytes.lastIndex { $0 != 0 }.map { $0 + 1 } ?? 0

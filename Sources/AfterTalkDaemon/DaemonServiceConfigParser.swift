@@ -449,9 +449,9 @@ public enum DaemonServiceConfigParser {
             try requiredAccountPassword(cfg, field: "auth_pass", username: $0, secrets: secrets)
         } ?? ""
 
-        // The vault keys of the accounts, for passwords that users change.
-        var keysByUser: [(username: String, key: String)] = []
-        if let authUser, let key = secrets.vaultKey(of: "auth_pass", in: cfg) { keysByUser.append((authUser, key)) }
+        // Where a password that a user changes is saved: the vault key of the account, if it has one.
+        var savedKeys: [(username: String, key: String?)] = []
+        if let authUser { savedKeys.append((authUser, secrets.vaultKey(of: "auth_pass", in: cfg, service: cfg))) }
         var extraUsers: [(username: String, password: String)] = []
         if let usersArr = cfg["users"]?.arrayValue {
             for item in usersArr {
@@ -461,24 +461,29 @@ public enum DaemonServiceConfigParser {
                 }
                 let p = try requiredAccountPassword(obj, field: "password", username: u, secrets: secrets)
                 extraUsers.append((username: u, password: p))
-                if let key = secrets.vaultKey(of: "password", in: obj) { keysByUser.append((u.trimmingCharacters(in: .whitespacesAndNewlines), key)) }
+                savedKeys.append((
+                    u.trimmingCharacters(in: .whitespacesAndNewlines),
+                    secrets.vaultKey(of: "password", in: obj, service: cfg)
+                ))
             }
         }
 
-        // Only a password in the vault can be replaced, and only if no other account uses the same entry.
-        let savedKeys = keysByUser.filter { entry in keysByUser.count { $0.key == entry.key } == 1 }
+        // Of two entries for one user the first counts, as in `makeUsers`.
+        let savedKey: @Sendable (String) -> String? = { [savedKeys] username in
+            savedKeys.first { MacRomanFastRelString.equal($0.username, username) }?.key
+        }
         let users = AFPServerConfig.makeUsers(
             username: authUser,
             password: authPass,
             additional: extraUsers
         ).map { user in
             var user = user
-            user.canChangePassword = allowChangePassword && savedKeys.contains { $0.username == user.username }
+            user.canChangePassword = allowChangePassword && savedKey(user.username) != nil
             return user
         }
         if cfg["allow_change_password"]?.boolValue == true, !users.contains(where: \.canChangePassword) {
             throw DaemonError.invalidArgument(
-                "'allow_change_password' needs an account with its password in the credential vault ('auth_pass_secret' or 'password_secret'), where a new one can be saved."
+                "'allow_change_password' needs an account with its password in the credential vault ('auth_pass_secret' or 'password_secret') under a key that nothing else uses, so that a new one can be saved."
             )
         }
         if !allowGuest && users.isEmpty {
@@ -502,11 +507,11 @@ public enum DaemonServiceConfigParser {
             users: users,
             allowChangePassword: allowChangePassword,
             savePassword: { username, password in
-                guard let key = savedKeys.first(where: { $0.username == username })?.key,
+                guard let key = savedKey(username),
                       let text = MacRomanCodec.decode(Data(password)) else {
                     throw DaemonError.operationFailed("The password of this account cannot be saved.")
                 }
-                try secrets.save(text, forKey: key)
+                try await secrets.save(text, forKey: key)
             },
             minimumPasswordLength: minPasswordLength,
             disallowSamePassword: disallowSamePassword,

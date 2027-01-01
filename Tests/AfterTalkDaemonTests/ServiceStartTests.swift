@@ -59,6 +59,27 @@ struct ServiceStartTests {
         #endif
     }
 
+    @Test("A file sharing password that another service uses too can't be changed from a Mac")
+    func passwordOfTwoServices() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("vault-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vault = EncryptedFileCredentialStore(vaultURL: folder.appendingPathComponent("credentials.enc"))
+        for key in ["both", "own"] { try vault.setSecret("old", forKey: key) }
+        let backup = DaemonServiceConfig(
+            id: "backup", kind: .backup, config: ["jobs": [["host": "mac", "password_secret": "both"]]]
+        )
+        for (key, isChangeable) in [("both", false), ("own", true)] {
+            let supervisor = DaemonSupervisor(config: DaemonConfig(services: [backup]), credentialStore: vault)
+            let status = try await supervisor.startService(kind: "afp_server", config: [
+                "enable_appletalk": false, "tcp_host": "127.0.0.1", "tcp_port": 0, "enable_bonjour": false,
+                "enable_slp": false, "auth_user": "pat", "auth_pass_secret": .string(key),
+                "volumes": [["local_path": .string(folder.path), "name": "Work"]],
+            ])
+            #expect(status.objectValue?["config"]?.objectValue?["allow_change_password"]?.boolValue == isChangeable)
+            await supervisor.shutdown()
+        }
+    }
+
     @Test("Users can change a file sharing password only where the vault keeps it")
     func changedFileSharingPassword() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("vault-\(UUID().uuidString)")
@@ -84,5 +105,8 @@ struct ServiceStartTests {
         // One entry for two accounts: a change would give both the new password.
         let shared = try parse(["auth_pass_secret": "shared", "users": [["username": "kim", "password_secret": "shared"]]])
         #expect(!shared.supportsPasswordChange)
+        // The first entry of a user counts, so the key of the second is never read.
+        let twice = try parse(["auth_pass": "literal", "users": [["username": "PAT", "password_secret": "admin"]]])
+        #expect(!twice.supportsPasswordChange)
     }
 }
