@@ -5,7 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from live_mac import HFSDisk, fetch_asset, load_machine, log, print_screenshots, run
 import live_tests as lt
 import time
-import base64, collections, copy, os, pty, signal, subprocess, threading, tty, zlib
+import base64, collections, copy, os, pty, random, re, signal, subprocess, threading, tty, zlib
 from live_mac import Mac
 
 CACHE = Path("/var/cache/aft-live/assets")
@@ -866,7 +866,13 @@ def watch():
             else:
                 port=lab.network.add_host_port("li")
                 job = lab.dir / (sys.argv[3] + ".swraw")
-                job.write_bytes(zlib.decompress(base64.b64decode(JOBS[sys.argv[3]])))
+                size = re.fullmatch(r"noise(\d+)x(\d+)", sys.argv[3])
+                if size:
+                    w, h = map(int, size.groups())
+                    job = lab.dir / "Photo.ppm"
+                    job.write_bytes(b"P6 %d %d 255\n" % (w, h) + random.Random(1).randbytes(w * h * 3))
+                else:
+                    job.write_bytes(zlib.decompress(base64.b64decode(JOBS[sys.argv[3]])))
                 aft(lab, "print", "--interface", port, "send", job, "-p", "Shared Printer:" + {"Color SW 1500": "StyleWriter1200", "Color SW Pro": "ColorStyleWriterPro", "Color SW 2500": "ColorStyleWriter2400"}[model] if model else SHARED)
             log("job sent")
             time.sleep(20)

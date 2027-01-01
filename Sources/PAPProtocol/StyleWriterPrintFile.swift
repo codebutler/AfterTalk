@@ -35,9 +35,11 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     static let paperLeft = -17
     static let paperTop = -19
 
-    /// Resolution of pages that are sent as images. At 180 dpi, five pixels are exactly two points, so
-    /// ``appendImage(_:isSheet:color:)`` can cut an image into bands that meet without a seam.
+    /// Highest resolution of pages that are sent as images.
     public static let imageDPI = 180
+    /// Resolutions of images. In each, ten pixels are a whole number of points, so ``appendImage(_:isSheet:color:)``
+    /// can cut an image into pieces that meet without a seam.
+    private static let imageResolutions = [72, 144, imageDPI]
 
     private static let version: UInt16 = 1
     private static let headerSize = 0x84
@@ -308,16 +310,30 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         var picture = Self.pictureStart()
         // In bands, as the Mac's own files, so that the Mac needs little memory at a time.
         for top in stride(from: 0, to: canvas.height, by: Self.bandHeight) {
-            let bottom = min(top + Self.bandHeight, canvas.height)
-            let band = canvas.rgba[(top * canvas.width * 4)..<(bottom * canvas.width * 4)]
-            if band.allSatisfy({ $0 == 0xFF }) { continue }
+            let rows = top..<min(top + Self.bandHeight, canvas.height)
+            guard let columns = Self.inkedColumns(of: canvas, rows: rows) else { continue }
             if color {
-                Self.appendColorBand(Array(band), canvas: canvas, top: top, bottom: bottom, to: &picture)
+                Self.appendColorBand(of: canvas, rows: rows, columns: columns, to: &picture)
             } else {
-                Self.appendGrayBand(Array(band), canvas: canvas, top: top, bottom: bottom, to: &picture)
+                Self.appendGrayBand(of: canvas, rows: rows, columns: columns, to: &picture)
             }
         }
         try appendPage(Self.finished(picture))
+    }
+
+    /// The part of a band that isn't white, from and to a multiple of 10 pixels. `nil` if all of it is white.
+    private static func inkedColumns(of canvas: RasterPage, rows: Range<Int>) -> Range<Int>? {
+        var first = canvas.width, last = -1
+        for y in rows {
+            let row = canvas.rgba[(y * canvas.width * 4)..<((y + 1) * canvas.width * 4)]
+            guard let start = row.firstIndex(where: { $0 != 0xFF }), let end = row.lastIndex(where: { $0 != 0xFF }) else {
+                continue
+            }
+            first = min(first, (start - row.startIndex) / 4)
+            last = max(last, (end - row.startIndex) / 4)
+        }
+        guard last >= first else { return nil }
+        return (first / 10 * 10)..<min(canvas.width, (last / 10 + 1) * 10)
     }
 
     private mutating func appendPage(_ picture: Data) throws {
@@ -327,9 +343,8 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         pages.append(picture)
     }
 
-    /// The printable area at ``imageDPI``, white, with the image on it.
+    /// The printable area, white, with the image on it. Its resolution is the lowest that keeps the image's pixels.
     private static func canvas(for image: RasterPage, isSheet: Bool) -> RasterPage {
-        let perPoint = Double(imageDPI) / 72
         var width = image.widthPoints, height = image.heightPoints
         var left = 0.0, top = 0.0
         if isSheet, width <= 613, height <= 793 { // US Letter, with a point to spare for rounding
@@ -340,9 +355,10 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
             width *= factor
             height *= factor
         }
-        var canvas = RasterPage(
-            width: pageWidth * imageDPI / 72, height: pageHeight * imageDPI / 72, dpiX: imageDPI, dpiY: imageDPI
-        )
+        let needed = max(Double(image.width) / width, Double(image.height) / height) * 72
+        let dpi = imageResolutions.first { Double($0) >= needed * 0.9 } ?? imageDPI
+        let perPoint = Double(dpi) / 72
+        var canvas = RasterPage(width: pageWidth * dpi / 72, height: pageHeight * dpi / 72, dpiX: dpi, dpiY: dpi)
         let originX = Int((left * perPoint).rounded()), originY = Int((top * perPoint).rounded())
         let columns = max(1, Int((width * perPoint).rounded())), rows = max(1, Int((height * perPoint).rounded()))
         /// The source pixels under one pixel of the canvas: their average when shrinking, the nearest when enlarging.
@@ -376,12 +392,12 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
 
     /// `PackBitsRect` (0x0098) with a gray `PixMap` of 8 bits per pixel (Appendix A p. A-17).
     private static func appendGrayBand(
-        _ rgba: [UInt8], canvas: RasterPage, top: Int, bottom: Int, to picture: inout Data
+        of canvas: RasterPage, rows: Range<Int>, columns: Range<Int>, to picture: inout Data
     ) {
-        let width = canvas.width
+        let width = columns.count
         picture.append(be16: 0x0098)
         picture.append(be16: 0x8000 | UInt16(width)) // rowBytes, with the bit that marks a PixMap
-        appendRect(top: 0, left: 0, bottom: bottom - top, right: width, to: &picture)
+        appendRect(top: 0, left: 0, bottom: rows.count, right: width, to: &picture)
         for value: UInt16 in [0, 0] { picture.append(be16: value) } // pmVersion, packType
         for value: UInt32 in [0, 72 << 16, 72 << 16] { picture.append(be32: value) } // packSize, hRes, vRes
         for value: UInt16 in [0, 8, 1, 8] { picture.append(be16: value) } // pixelType, pixelSize, cmpCount, cmpSize
@@ -393,16 +409,17 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         for level: UInt16 in 0...255 {
             for value in [level, level * 257, level * 257, level * 257] { picture.append(be16: value) }
         }
-        appendPlacement(canvas: canvas, top: top, bottom: bottom, to: &picture)
+        appendPlacement(of: canvas, rows: rows, columns: columns, to: &picture)
         var row = [UInt8](repeating: 0, count: width)
-        for y in 0..<(bottom - top) {
+        for y in rows {
             for x in 0..<width {
-                let at = (y * width + x) * 4
+                let at = (y * canvas.width + columns.lowerBound + x) * 4
                 // Luma of ITU-R BT.601
-                let red = Int(rgba[at]) * 299, green = Int(rgba[at + 1]) * 587, blue = Int(rgba[at + 2]) * 114
+                let red = Int(canvas.rgba[at]) * 299, green = Int(canvas.rgba[at + 1]) * 587
+                let blue = Int(canvas.rgba[at + 2]) * 114
                 row[x] = UInt8((red + green + blue + 500) / 1000)
             }
-            appendPackedRow(row, to: &picture)
+            appendPackedRow(row, rowBytes: width, to: &picture)
         }
         if picture.count % 2 != 0 { picture.append(0) }
     }
@@ -410,44 +427,51 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     /// `DirectBitsRect` (0x009A) with a 32-bit `PixMap`, each row packed as its red, green and blue parts
     /// (Appendix A p. A-18, `packType` 4).
     private static func appendColorBand(
-        _ rgba: [UInt8], canvas: RasterPage, top: Int, bottom: Int, to picture: inout Data
+        of canvas: RasterPage, rows: Range<Int>, columns: Range<Int>, to picture: inout Data
     ) {
-        let width = canvas.width
+        let width = columns.count
         picture.append(be16: 0x009A)
         picture.append(be32: 0x0000_00FF) // baseAddr, always this value in a picture
         picture.append(be16: 0x8000 | UInt16(width * 4))
-        appendRect(top: 0, left: 0, bottom: bottom - top, right: width, to: &picture)
+        appendRect(top: 0, left: 0, bottom: rows.count, right: width, to: &picture)
         for value: UInt16 in [0, 4] { picture.append(be16: value) } // pmVersion, packType
         for value: UInt32 in [0, 72 << 16, 72 << 16] { picture.append(be32: value) } // packSize, hRes, vRes
         for value: UInt16 in [16, 32, 3, 8] { picture.append(be16: value) } // RGBDirect, 32 bits, 3 parts of 8 bits
         for value: UInt32 in [0, 0, 0] { picture.append(be32: value) } // planeBytes, pmTable, pmReserved
-        appendPlacement(canvas: canvas, top: top, bottom: bottom, to: &picture)
+        appendPlacement(of: canvas, rows: rows, columns: columns, to: &picture)
         var row = [UInt8](repeating: 0, count: width * 3)
-        for y in 0..<(bottom - top) {
+        for y in rows {
             for x in 0..<width {
-                let at = (y * width + x) * 4
-                row[x] = rgba[at]
-                row[width + x] = rgba[at + 1]
-                row[2 * width + x] = rgba[at + 2]
+                let at = (y * canvas.width + columns.lowerBound + x) * 4
+                row[x] = canvas.rgba[at]
+                row[width + x] = canvas.rgba[at + 1]
+                row[2 * width + x] = canvas.rgba[at + 2]
             }
-            appendPackedRow(row, to: &picture)
+            appendPackedRow(row, rowBytes: width * 4, to: &picture)
         }
         if picture.count % 2 != 0 { picture.append(0) }
     }
 
     /// Source and destination rectangle, and the transfer mode `srcCopy`.
-    private static func appendPlacement(canvas: RasterPage, top: Int, bottom: Int, to picture: inout Data) {
-        appendRect(top: 0, left: 0, bottom: bottom - top, right: canvas.width, to: &picture)
+    private static func appendPlacement(
+        of canvas: RasterPage, rows: Range<Int>, columns: Range<Int>, to picture: inout Data
+    ) {
+        appendRect(top: 0, left: 0, bottom: rows.count, right: columns.count, to: &picture)
         appendRect(
-            top: top * 72 / imageDPI, left: 0, bottom: bottom * 72 / imageDPI, right: pageWidth, to: &picture
+            top: rows.lowerBound * 72 / canvas.dpiY, left: columns.lowerBound * 72 / canvas.dpiX,
+            bottom: rows.upperBound * 72 / canvas.dpiY, right: columns.upperBound * 72 / canvas.dpiX, to: &picture
         )
         picture.append(be16: 0)
     }
 
-    /// One PackBits row. Its length takes two bytes, because `rowBytes` is over 250 (Appendix A p. A-17).
-    private static func appendPackedRow(_ row: [UInt8], to picture: inout Data) {
+    /// One PackBits row. Its length takes two bytes if `rowBytes` is over 250 (Appendix A p. A-17).
+    private static func appendPackedRow(_ row: [UInt8], rowBytes: Int, to picture: inout Data) {
         let packed = VintagePrinterEncoder.compressPCL3TIFFPackBits(row)
-        picture.append(be16: UInt16(packed.count))
+        if rowBytes > 250 {
+            picture.append(be16: UInt16(packed.count))
+        } else {
+            picture.append(UInt8(packed.count))
+        }
         picture.append(contentsOf: packed)
     }
 

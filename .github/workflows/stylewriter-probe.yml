@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        step: [watch raw gray, watch raw short "Color SW 1500", watch raw color "Color SW 1500", watch raw short "Color SW 2500", watch raw short "Color SW Pro"]
+        step: [watch raw short "Color SW 1500", watch raw short "Color SW 2500", watch raw short "Color SW Pro", watch raw noise576x150, watch raw noise576x300, watch raw noise576x750, watch raw noise600x400 "Color SW 1500"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: aft
