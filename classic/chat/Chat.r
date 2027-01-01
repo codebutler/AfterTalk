@@ -112,7 +112,7 @@ resource 'DITL' (128) {
         { 12, 14, 44, 46 }, Icon { disabled, 128 };
         { 12, 60, 28, 328 }, StaticText { disabled, "AfterTalk Chat" };
         { 34, 60, 100, 328 }, StaticText { disabled, "Chat with the Macs on your AppleTalk network "
-            "and the people linked to them through AfterTalk.\n\n\0xA9 2027 Eric Butler. MIT License." }
+            "and with your trusted peers in AfterTalk.\n\n\0xA9 2027 Eric Butler. MIT License." }
     }
 };
 

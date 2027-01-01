@@ -222,7 +222,7 @@ final class RemoteHostController {
             return false
         }
         guard key != nil || saved?.daemonPeerID.isEmpty == false else {
-            errorMessage = "Paste an Admin Key to connect to this host."
+            errorMessage = "Paste an admin key to connect to this host."
             return false
         }
 
@@ -258,7 +258,7 @@ final class RemoteHostController {
                 try await verifyLANHost(url: trimmedURL, address: address, pin: observed, key: key, saved: saved)
                 try Task.checkCancellation()
                 if keyDraft.filter({ !$0.isWhitespace }) == cleanedKey { keyDraft = "" }
-                let result = key == nil ? "Verified" : "Paired with"
+                let result = key == nil ? "Verified" : "Key accepted by"
                 pairingStatus = "\(result) \(address). Controls still apply to this computer."
             } catch {
                 guard !Task.isCancelled else { return }
@@ -298,7 +298,7 @@ final class RemoteHostController {
                 expectedTLSFingerprint: pin
             )
         } else {
-            throw DaemonError.invalidArgument("This host needs an Admin Key.")
+            throw DaemonError.invalidArgument("This host needs an admin key.")
         }
         await client.close()
         // An accepted invite is spent. Save that pairing even if the dialog

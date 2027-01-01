@@ -453,7 +453,7 @@ final class RemoteManagementService {
                 self.isGeneratingKey = false
                 // The key works only once its invite is in the file.
                 guard self.errorMessage.isEmpty else {
-                    self.errorMessage = "Failed to generate admin key: \(self.errorMessage)"
+                    self.errorMessage = "Could not create an admin key: \(self.errorMessage)"
                     return
                 }
                 self.isRunning = true
@@ -464,7 +464,7 @@ final class RemoteManagementService {
                 self.updatePendingInvite()
             }
         } catch {
-            errorMessage = "Failed to generate admin key: \(error.localizedDescription)"
+            errorMessage = "Could not create an admin key: \(error.localizedDescription)"
         }
         #else
         errorMessage = "Connect to a remote host first to create admin keys."
