@@ -394,6 +394,7 @@ public struct AppleScriptTermResolver: Sendable {
             parametersByLabel: [
                 "new": AETEParameter(name: "new", keyword: "kocl", type: AEConstants.typeType),
                 "at": AETEParameter(name: "at", keyword: "insh", type: "insl"),
+                "with data": AETEParameter(name: "with data", keyword: AEConstants.keyAEData, type: AEConstants.typeWildCard),
                 "with properties": AETEParameter(name: "with properties", keyword: "prdt", type: AEConstants.typeAERecord),
             ]
         ),

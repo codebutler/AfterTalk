@@ -323,7 +323,7 @@ public struct ImageWriterDecoder: Sendable {
             baseLeftX + (Double(leftMarginCols) / pitch.charactersPerInch) * Double(dpi)
         }
 
-        /// Whether the last line feed ejected a full page and nothing has been printed since.
+        /// Whether the last line feed ejected a full page and nothing has moved or printed since.
         var pageEndedByItself = false
 
         func commitPageAndAdvance() throws {
@@ -337,6 +337,7 @@ public struct ImageWriterDecoder: Sendable {
         }
 
         func performLineFeed() throws {
+            pageEndedByItself = false
             let deltaY = lineSpacingInches * Double(dpi)
             if reverseFeed {
                 cursorY = max(0.0, cursorY - deltaY)
