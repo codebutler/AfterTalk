@@ -40,7 +40,7 @@ extension NetworkMapSnapshot {
             return .pap
         }
         switch rawType.lowercased() {
-        case "laserwriter", "imagewriter", "imagewriter ii", "lq", "imagewriter lq", "deskwriter",
+        case "laserwriter", "imagewriter", "imagewriter ii", "lq", "imagewriter lq", "deskwriter", "epsonlq2",
              "color stylewriter", "color stylewriter pro", "colorstylewriter", "stylewriter", "grayshare":
             return .pap
         case "mls 2.0", "network assistant":

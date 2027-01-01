@@ -1017,12 +1017,25 @@ public actor PAPClient {
 
     // MARK: - High-Level Job & Query Helpers
 
+    /// What ``sendJob(_:to:flowQuantum:endOfJobWait:statusHandler:progress:)`` waits for.
+    private enum JobStep {
+        /// The printer has the whole job.
+        case sent
+        /// The printer ended its side, or took too long to.
+        case ended
+    }
+
     /// Send a complete PostScript print job over PAP.
     /// If `sls` is provided and no connection is open, opens a connection and closes it upon completion.
+    ///
+    /// - Parameter endOfJobWait: How long the printer may take to end its side of the connection (EOF) once it has
+    ///   the whole job. `nil` waits for as long as the connection lives, because a LaserWriter reports errors of
+    ///   the job until then.
     public func sendJob(
         _ data: Data,
         to sls: AppleTalkAddress? = nil,
         flowQuantum: UInt8 = PAPConstants.defaultFlowQuantum,
+        endOfJobWait: Duration? = nil,
         statusHandler: (@Sendable (String) -> Void)? = nil,
         progress: (@Sendable (Int, Int) -> Void)? = nil
     ) async throws {
@@ -1035,22 +1048,40 @@ public actor PAPClient {
         guard let conn = connection else { throw PAPError.notConnected }
 
         do {
-            try await withThrowingTaskGroup(of: Void.self) { group in
+            try await withThrowingTaskGroup(of: JobStep.self) { group in
                 group.addTask {
                     try await conn.writeAll(data, eof: true, progress: progress)
+                    return .sent
                 }
                 group.addTask {
                     // Drain any printer status messages until server sends EOF
                     while true {
                         do {
                             let res = try await conn.read()
-                            if res.eof { break }
+                            if res.eof { return .ended }
                         } catch PAPError.connectionClosed {
-                            break
+                            return .ended
                         }
                     }
                 }
-                try await group.waitForAll()
+                var isSent = false
+                var isEnded = false
+                while !(isSent && isEnded), let step = try await group.next() {
+                    switch step {
+                    case .sent:
+                        isSent = true
+                        if let endOfJobWait {
+                            group.addTask {
+                                try await Task.sleep(for: endOfJobWait)
+                                return .ended
+                            }
+                        }
+                    case .ended:
+                        isEnded = true
+                    }
+                }
+                // Stops the wait, or the read that the printer never answered.
+                group.cancelAll()
             }
             if openedHere {
                 await close()

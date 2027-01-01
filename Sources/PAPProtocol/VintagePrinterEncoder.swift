@@ -506,6 +506,14 @@ public enum VintagePrinterEncoder {
         }
     }
 
+    /// The inks that a pixel takes on an inkjet printer with four of them, or whether it is black enough to print
+    /// with black only.
+    static func inks(for pixel: RasterColor, color: Bool) -> (c: Bool, m: Bool, y: Bool, k: Bool) {
+        guard color else { return (false, false, false, pixelFiresPin(pixel, forRibbon: .black, colorMode: false)) }
+        guard pixel.a >= 128 else { return (false, false, false, false) }
+        return separateCMYK(pixel, includeBlack: true)
+    }
+
     /// Simple thresholded RGB -> CMY / CMYK ink separation for vintage 1-bit-per-plane printers.
     private static func separateCMYK(
         _ px: RasterColor,

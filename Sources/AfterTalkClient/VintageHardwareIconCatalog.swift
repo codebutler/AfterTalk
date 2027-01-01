@@ -780,7 +780,7 @@ public enum VintageHardwareIconCatalog {
     }
 
     /// Returns `true` when an AppleTalk NBP type string identifies a StyleWriter,
-    /// Color StyleWriter, GrayShare, or HP DeskWriter inkjet printer.
+    /// Color StyleWriter, GrayShare, HP DeskWriter, or EPSON Stylus inkjet printer.
     public static func isStyleWriterOrDeskWriterNBPType(_ rawType: String) -> Bool {
         classifyPrinterSignal(rawType) == .styleWriter
     }
@@ -802,6 +802,7 @@ public enum VintageHardwareIconCatalog {
             || trimmed.contains("deskwriter")
             || trimmed.contains("desk writer")
             || trimmed.contains("deskjet")
+            || trimmed.contains("epson")
             || trimmed.contains("grayshare") {
             return .styleWriter
         }

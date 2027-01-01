@@ -152,6 +152,7 @@ struct AppleTalkDeviceNode: Identifiable, Equatable {
         case "ImageWriter": return "ImageWriter II"
         case "LQ": return "ImageWriter LQ"
         case "DeskWriter": return "HP DeskWriter"
+        case "EPSONLQ2": return "EPSON Stylus"
         case "Color StyleWriter", "Color StyleWriter Pro", "StyleWriter", "GrayShare":
             return "Color StyleWriter"
         case "PPCToolBox": return "Program Linking"

@@ -209,7 +209,7 @@ public enum AirPrintJobRenderer {
                 title: title,
                 colorMode: colorMode
             )
-        case .imageWriterII, .imageWriterLQ, .deskWriter, .styleWriter:
+        case .imageWriterII, .imageWriterLQ, .deskWriter, .styleWriter, .epsonStylus:
             return try renderForRasterPrinter(
                 documentData: documentData,
                 format: format,
@@ -307,6 +307,8 @@ public enum AirPrintJobRenderer {
                 wire = VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
             case .deskWriter, .styleWriter:
                 wire = VintagePrinterEncoder.encodeTextForDeskWriter(text)
+            case .epsonStylus:
+                wire = ESCP2Encoder.encodeText(text)
             case .laserWriter:
                 wire = PrintOutputBackend.wrapPlainTextAsPostScript(text)
             }
@@ -333,6 +335,9 @@ public enum AirPrintJobRenderer {
             // 8.0 inches at 150 DPI PCL3 raster.
             targetWidth = 1200
             targetDPI = 150
+        case .epsonStylus:
+            targetWidth = ESCP2Encoder.printableWidth
+            targetDPI = ESCP2Encoder.dpi
         case .laserWriter:
             targetWidth = 1200
             targetDPI = 150
@@ -368,6 +373,8 @@ public enum AirPrintJobRenderer {
                     compression: .tiffPackBits,
                     dpi: targetDPI
                 )
+            case .epsonStylus:
+                encoded = ESCP2Encoder.encodeImage(dithered, color: colorMode)
             case .laserWriter:
                 encoded = encodePagesAsPostScript([dithered], title: "AirPrint", colorMode: colorMode)
             }
