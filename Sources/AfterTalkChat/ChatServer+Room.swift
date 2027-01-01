@@ -286,15 +286,23 @@ extension ChatServer {
             let isMine = line.user == user
             return RoomEvent(
                 number: line.id, time: macTime(line.date), kind: kind, isMine: isMine,
-                mentionsMe: !isMine && !ChatMention.ranges(of: nickname, at: computerName, in: line.text).isEmpty, from: line.user,
+                mentionsMe: !isMine && isMentioned(nickname, in: line.text), from: line.user,
                 nickname: line.nickname, text: line.text
             )
         }
         if let client {
-            events += desk.letters(for: client, after: after)
+            events += desk.letters(for: client, after: after).map { letter in
+                var letter = letter
+                letter.mentionsMe = !letter.isMine && isMentioned(nickname, in: letter.text)
+                return letter
+            }
             events.sort { $0.number < $1.number }
         }
         return events
+    }
+
+    private func isMentioned(_ nickname: String, in text: String) -> Bool {
+        !ChatMention.ranges(of: nickname, at: room.isShared ? computerName : nil, in: text).isEmpty
     }
 
     /// The event after which a Mac starts that has nothing of this room yet: it gets the 30 before now that it

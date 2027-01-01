@@ -612,7 +612,11 @@ static Boolean InsertInto(TEHandle field, Handle words, Boolean isText) {
 // Calls a person by name in the message, as `@name`.
 static void Mention(Chat *chat, ConstStringPtr name) {
     Str255 text;
-    CopyString(text, "\p@", 255);
+    TEPtr field = *chat->input;
+    unsigned char before = field->selStart > 0 ? ((unsigned char *)*field->hText)[field->selStart - 1] : ' ';
+    // A name right after a word calls nobody.
+    Boolean isJoined = before >= 0x80 || (before >= '0' && before <= '9') || ((before | 0x20) >= 'a' && (before | 0x20) <= 'z');
+    CopyString(text, isJoined ? "\p @" : "\p@", 255);
     AppendString(text, name, 255);
     AppendString(text, "\p ", 255);
     if (text[0] > SpareBytes(chat->input, kMaxText)) {

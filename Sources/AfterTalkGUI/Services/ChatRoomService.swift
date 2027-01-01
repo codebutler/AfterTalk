@@ -302,7 +302,7 @@ final class ChatRoomService {
             return
         }
         let nickname = nickname
-        window.nickname = nickname
+        window.nickname = Self.shown(nickname: nickname, in: window)
         if window.correspondent != nil {
             window.phase = .joined
             return showConversation(in: window)
@@ -602,6 +602,12 @@ final class ChatRoomService {
 
     // MARK: - Texts
 
+    /// A nickname as the room shows it.
+    static func shown(nickname: String, in window: ChatWindow) -> String {
+        let name = (try? ChatServerConfiguration(roomName: "Room", nickname: nickname))?.nickname ?? nickname
+        return window.isLobby ? name.split(separator: "/", omittingEmptySubsequences: false).joined(separator: "-") : name
+    }
+
     /// Whether someone can use a nickname, in the room of `window` if given. In the Lobby, its own name signs the note.
     static func isUsable(nickname: String, in window: ChatWindow? = nil) -> Bool {
         guard let name = (try? ChatServerConfiguration(roomName: "Room", nickname: nickname))?.nickname else { return false }
@@ -668,7 +674,9 @@ final class ChatWindow: Identifiable {
 
     @State var isOpen: Bool = true
     @State var phase: Phase = .joining {
-        didSet { if phase != .joined { (joinedAt, typing) = (nil, []) } }
+        didSet {
+            if phase != .joined { (joinedAt, isCaughtUp, typing) = (nil, false, []) } else if joinedAt == nil { joinedAt = .now }
+        }
     }
     @State var status: String = ""
     @State var notice: String = ""
@@ -686,7 +694,9 @@ final class ChatWindow: Identifiable {
     var computerName: String?
     /// The last line that was looked at for the user's name.
     private var checkedLine: UInt32 = 0
-    private var joinedAt: ContinuousClock.Instant?
+    private var joinedAt: Date?
+    /// The lines from before the user came are there.
+    private var isCaughtUp = false
     /// Goes up when the program changes the draft. A field with the cursor in it would ignore that, so it
     /// is replaced by a new one.
     var fieldVersion = 0
@@ -766,15 +776,14 @@ final class ChatWindow: Identifiable {
 
     /// The new lines that call the user by name. Without what was said before they came.
     func takeMentions() -> [ChatLine] {
-        let now = ContinuousClock.now, joined = joinedAt ?? now
-        joinedAt = joined
+        // Rooms tell times in whole seconds. Friends can send old lines of the Lobby at any time.
+        let oldest = isLobby && isCaughtUp ? Date.now - 600 : (joinedAt ?? .now) - 2
+        isCaughtUp = true
         let new = lines.filter { $0.id > checkedLine }
         // The numbers start again when the room does.
         checkedLine = lines.last?.id ?? 0
-        guard now - joined >= .seconds(3) else { return [] }
         return new.filter { line in
-            // Peers can send old lines of the Lobby at any time.
-            line.nickname != nickname && !line.text.isEmpty && !(isLobby && Date().timeIntervalSince(line.date) > 600)
+            line.nickname != nickname && !line.text.isEmpty && line.date >= oldest
                 && !ChatMention.ranges(of: nickname, at: computerName, in: line.text).isEmpty
         }
     }

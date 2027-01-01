@@ -37,7 +37,10 @@ final class EmojiInput {
         }
         if let emoji = picked {
             picked = nil
-            replace(selection.clamped(to: 0..<text.count), with: emoji)
+            let range = selection.clamped(to: 0..<text.count)
+            // A name right after a word calls nobody.
+            let isJoined = emoji.first == "@" && String(decoding: text[..<range.lowerBound], as: UTF8.self).last.map(ChatMention.isPartOfWord) == true
+            replace(range, with: isJoined ? " \(emoji)" : emoji)
         } else if !field.hasSelection,
                   Self.isTyped(before: Int(field.cursorPos), in: text, previous: self.text, selection: selection),
                   let (range, emoji) = Self.name(before: Int(field.cursorPos), in: text) {

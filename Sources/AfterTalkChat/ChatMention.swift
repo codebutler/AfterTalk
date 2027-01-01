@@ -17,6 +17,8 @@ public enum ChatMention {
             // Not in the middle of a mail address.
             if at > text.startIndex, isPartOfWord(text[text.index(before: at)]) { continue }
             guard let end = names.lazy.compactMap({ end(of: $0, in: text, from: index) }).first else { continue }
+            // It calls someone else, at a computer with this name.
+            if computer != nil, text[end...].first == "/", text[end...].dropFirst().first.map(isPartOfWord) == true { continue }
             found.append(at..<end)
             index = end
         }
@@ -33,5 +35,6 @@ public enum ChatMention {
         return index < text.endIndex && isPartOfWord(text[index]) ? nil : index
     }
 
-    private static func isPartOfWord(_ character: Character) -> Bool { character.isLetter || character.isNumber }
+    /// A name after such a character is not seen as a call.
+    public static func isPartOfWord(_ character: Character) -> Bool { character.isLetter || character.isNumber }
 }
