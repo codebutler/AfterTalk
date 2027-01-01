@@ -474,8 +474,8 @@ var packageTargets: [Target] = [
         ]
     ),
 
-    // CLI client
-    .executableTarget(
+    // CLI client: everything but the program's entry point
+    .target(
         name: "AfterTalkCLI",
         dependencies: [
             "AFPProtocol",
@@ -509,6 +509,11 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
         ]
     ),
+
+    // The `aft` program. Nothing but `main` may be here, and no test target may depend on it: an asynchronous
+    // `main` has the same inner symbol (`async_Main`) in every module, and macOS links all tests into one program.
+    // In an optimized build the test program then ran `aft` instead of the tests.
+    .executableTarget(name: "AftProgram", dependencies: ["AfterTalkCLI"]),
 
     // Helpers shared by the test targets below. Not a product, so nothing ships it.
     .target(
@@ -765,7 +770,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
         ]
     ),
-    // Runs the built `aft` executable. The dependency on it makes sure that it is built first.
+    // Runs the built `aft` executable, which `swift test` and `swift build --build-tests` build too.
     .testTarget(
         name: "AfterTalkCLITests",
         dependencies: ["TestSupport", "AfterTalkCLI", "AfterTalkClient", "AFPProtocol", "ClassicMacArchives", "Utilities"]
@@ -1207,7 +1212,7 @@ let package = Package(
         // AFP CLI client
         .executable(
             name: "aft",
-            targets: ["AfterTalkCLI"]
+            targets: ["AftProgram"]
         ),
     ],
     dependencies: packageDependencies,
