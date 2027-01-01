@@ -73,6 +73,13 @@ struct StyleInputTests {
         #expect(input.styles.isPlain)
     }
 
+    @Test func undoLeavesTheSelectionAlone() {
+        input.reset("aaa", ChatStyles([ChatRun("a"), ChatRun("a", .bold), ChatRun("a")]))
+        now("aaa", selection: 1..<2)
+        now("aa", isUndo: true)
+        #expect(runs("aa") == [ChatRun("a"), ChatRun("a", .bold)])
+    }
+
     @Test func undoBringsStylesBack() {
         let styles = ChatStyles([ChatRun("one "), ChatRun("two", ChatStyle.plain.with(.red))])
         input.reset("one two", styles)

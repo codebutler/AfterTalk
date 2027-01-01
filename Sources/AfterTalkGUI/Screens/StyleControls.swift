@@ -108,7 +108,7 @@ final class StyleInput {
             var before = zip(text, new).prefix(most - after).prefix { $0 == $1 }.count
             // What was selected is gone as a whole, also if the new text begins or ends like it.
             let old = self.selection, rest = text.count - old.upperBound
-            if !old.isEmpty, old.lowerBound + rest <= new.count, new.starts(with: text[..<old.lowerBound]), new.suffix(rest) == text.suffix(rest) {
+            if !isUndo, !old.isEmpty, old.lowerBound + rest <= new.count, new.starts(with: text[..<old.lowerBound]), new.suffix(rest) == text.suffix(rest) {
                 (before, after) = (old.lowerBound, rest)
             }
             styles.replace(before..<(text.count - after), with: current, count: new.count - after - before)
