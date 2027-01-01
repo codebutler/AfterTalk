@@ -10,6 +10,9 @@ import PAPProtocol
 import Testing
 import Utilities
 @testable import AirPrintBridge
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 @Suite("AirPrint Limits")
 struct AirPrintLimitsTests {
@@ -375,7 +378,7 @@ struct AirPrintLimitsTests {
     }
 
     @Test("AirPrint does not offer a printer without a driver")
-    func styleWriterIsRefused() throws {
+    func refusesPrinterWithoutDriver() throws {
         func build(enabled: Bool) throws -> AirPrintBridgeConfiguration {
             try .build(
                 printers: [AirPrintBridgedPrinterConfig(
@@ -385,7 +388,61 @@ struct AirPrintLimitsTests {
                 requireActivePrinters: false
             )
         }
-        #expect(throws: PrintBackendError.printerNotSupported(.styleWriter)) { try build(enabled: true) }
-        #expect(try build(enabled: false).activePrinters.isEmpty)
+        try PrinterDrivers.$registered.withValue([PAPPrinterDriver()]) {
+            #expect(throws: PrintBackendError.printerNotSupported(.styleWriter)) { try build(enabled: true) }
+            try #expect(build(enabled: false).activePrinters.isEmpty)
+        }
+        #expect(try build(enabled: true).activePrinters.count == 1)
+    }
+
+    @Test("Of the shared StyleWriters, only the StyleWriter II is offered without color")
+    func styleWriterColor() {
+        for (type, color) in [("StyleWriterII", false), ("ColorStyleWriter2400", true)] {
+            let printer = AirPrintBridgedPrinterConfig(
+                displayName: "Inkjet", appleTalkTarget: "Inkjet:\(type)", printerType: .styleWriter
+            )
+            #expect(printer.colorSupported == color)
+        }
+    }
+
+    #if canImport(CoreGraphics)
+    @Test("A wide PDF page keeps its proportions on a StyleWriter")
+    func wideStyleWriterPage() throws {
+        let pdf = NSMutableData()
+        var legal = CGRect(x: 0, y: 0, width: 1008, height: 612)
+        let consumer = try #require(CGDataConsumer(data: pdf as CFMutableData))
+        let context = try #require(CGContext(consumer: consumer, mediaBox: &legal, nil))
+        context.beginPDFPage(nil)
+        context.fill(legal) // Black
+        context.endPDFPage()
+        context.closePDF()
+        let job = try AirPrintJobRenderer.render(
+            documentData: pdf as Data, declaredMimeType: "application/pdf", title: "Wide",
+            targetPrinterType: .styleWriter, colorMode: false
+        )
+        let page = try #require(StyleWriterPrintFile(dataFork: job.wireData)?.pages.first)
+        let picture = try #require(MacPICTDecoder.decode(page))
+        let dark = (0..<picture.height).filter { picture.rgba[($0 * picture.width + 288) * 4] < 100 }.count
+        #expect(abs(dark - 576 * 612 / 1008) <= 2)
+    }
+    #endif
+
+    @Test("A StyleWriter gets one picture per page, in grays or colors")
+    func styleWriterPages() throws {
+        var picture = RasterPage(width: 300, height: 1_500, dpiX: 72, dpiY: 72)
+        for y in 0..<picture.height { picture.setPixel(x: 5, y: y, color: .black) }
+        for color in [false, true] {
+            let job = try AirPrintJobRenderer.render(
+                documentData: RasterPageEncoder.encodePNG(picture), declaredMimeType: "image/png", title: "Tall",
+                targetPrinterType: .styleWriter, colorMode: color
+            )
+            #expect(job.pageCount == 1)
+            #expect(StyleWriterPrintFile(dataFork: job.wireData)?.pages.count == 1)
+        }
+        let text = try AirPrintJobRenderer.render(
+            documentData: Data("One\u{0C}Two".utf8), declaredMimeType: "text/plain", title: "Notes",
+            targetPrinterType: .styleWriter, colorMode: false
+        )
+        #expect(text.pageCount == 2)
     }
 }
