@@ -71,6 +71,17 @@ struct AppleScriptSemanticsTests {
         // Values of this script need no `tell`.
         (#"word 1 of ("a b" & " c")"#, #""a""#),
         (#"count words of "one two three""#, "3"),
+        (#"words 1 thru 2 of "a b c""#, #"{"a", "b"}"#),
+        (#"paragraphs 2 thru -1 of ("a" & return & "b" & return & "c")"#, #"{"b", "c"}"#),
+        // An empty line is a paragraph too.
+        (#"paragraphs 2 thru 3 of ("a" & return & return & "c")"#, #"{"", "c"}"#),
+        (#"count paragraphs of ("a" & return)"#, "2"),
+        // Ranges that count from the end
+        ("items 2 thru -1 of {1, 2, 3}", "{2, 3}"),
+        ("items -2 thru -1 of {1, 2, 3}", "{2, 3}"),
+        ("item -1 of {1, 2, 3}", "3"),
+        (#"characters 1 thru -2 of "abc""#, #""ab""#),
+        (#"text 2 thru -1 of "abc""#, #""bc""#),
     ])
     func localExpression(source: String, expected: String) async throws {
         let result = try await AppleScriptInterpreter.run("return \(source)")
@@ -110,6 +121,116 @@ struct AppleScriptSemanticsTests {
         let (value, sent) = try await tell(body)
         #expect(value == "2")
         #expect(sent.map(\.eventID) == [AEConstants.eventGetData])
+    }
+
+    /// Describes an event as its ID, its direct object and its other parameters.
+    private func describe(_ event: PPCToolbox.AppleEvent?) -> String {
+        guard let event else { return "nothing sent" }
+        func text(_ value: PPCToolbox.AEDesc) -> String {
+            AppleScriptValue.fromAEDesc(value, termResolver: AppleScriptTermResolver()).appleScriptDescription
+        }
+        let object = event.directObject.map { " " + text($0) } ?? ""
+        let others = event.parameters.filter { $0.keyword != AEConstants.keyDirectObject }
+        return "\(event.eventID)\(object)" + others.map { " \($0.keyword)=\(text($0.value))" }.joined()
+    }
+
+    @Test("A command names exactly the objects that the script names", arguments: [
+        // `whose` belongs to the files, not to the folder that holds them.
+        (#"delete every file of folder "Docs" whose name contains "tmp""#, #"delo every «class file» whose (...) of «class cfol» "Docs""#),
+        (#"delete (every file of folder "Docs" whose name contains "tmp")"#, #"delo every «class file» whose (...) of «class cfol» "Docs""#),
+        (#"delete every file whose name contains "tmp" of folder "Docs""#, #"delo every «class file» whose (...) of «class cfol» "Docs""#),
+        (#"get every file of folder "A" of disk "HD" whose name contains "tmp""#, #"getd every «class file» whose (...) of «class cfol» "A" of «class cdis» "HD""#),
+        (#"get name of every file of folder "Docs" whose name contains "tmp""#, #"getd property «pnam» of every «class file» whose (...) of «class cfol» "Docs""#),
+        (#"count files of folder "Docs" whose name contains "tmp""#, #"getd every «class file» whose (...) of «class cfol» "Docs""#),
+        (#"delete every file of (every folder whose name contains "tmp")"#, #"delo every «class file» of every «class cfol» whose (...)"#),
+        // `in` means `of`.
+        (#"delete every file in folder "Old""#, #"delo every «class file» of «class cfol» "Old""#),
+        (#"delete every file in folder "Old" whose name contains "tmp""#, #"delo every «class file» whose (...) of «class cfol» "Old""#),
+        (#"move every file in folder "A" to folder "B" in disk "HD""#, #"move every «class file» of «class cfol» "A" insh=«class cfol» "B" of «class cdis» "HD""#),
+        (#"open file "x" in folder "A""#, #"odoc «class file» "x" of «class cfol» "A""#),
+        (#"save document 1 in file "Copy""#, #"save «class docu» 1 kfil=«class file» "Copy""#),
+        (#"save (document 1 in window 1) in file "Copy""#, #"save «class docu» 1 of «class cwin» 1 kfil=«class file» "Copy""#),
+        // One of the matches, not all of them
+        (#"delete first file of desktop whose name contains "x""#, #"delo first «class file» of every «class file» whose (...) of property «desk»"#),
+        (#"delete last file whose name contains "x""#, #"delo last «class file» of every «class file» whose (...)"#),
+        (#"delete file 2 of desktop whose name contains "x""#, #"delo «class file» 2 of every «class file» whose (...) of property «desk»"#),
+        // `make` has a class and no direct object.
+        ("make new folder", #"crel kocl=«class cfol»"#),
+        ("make folder at desktop", #"crel kocl=«class cfol» insh=property «desk»"#),
+        (#"set f to make new alias file at desktop with properties {name:"X"}"#, #"crel kocl=«class alia» insh=property «desk» prdt={name:"X"}"#),
+        // Parameters to switch on or off
+        (#"move file "a" to folder "B" with replacing"#, #"move «class file» "a" insh=«class cfol» "B" alrp=true"#),
+        (#"duplicate file "a" to folder "B" without replacing"#, #"clon «class file» "a" insh=«class cfol» "B" alrp=false"#),
+        (#"move file "a" to folder "B" replacing true"#, #"move «class file» "a" insh=«class cfol» "B" alrp=true"#),
+        // A command before a parenthesis
+        (#"open (file "x")"#, #"odoc «class file» "x""#),
+        (#"if file "x" exists then beep"#, #"doex «class file» "x""#),
+        (#"get file "x" does not exist"#, #"doex «class file» "x""#),
+        ("if files exists then beep", #"doex every «class file»"#),
+        ("get files does not exist", #"doex every «class file»"#),
+        (#"get name in file "Report""#, #"getd property «pnam» of «class file» "Report""#),
+    ])
+    func commandObjects(body: String, expected: String) async throws {
+        let transport = RecordingTransport()
+        // An error after the first event is fine here: only what was sent matters.
+        _ = try? await AppleScriptInterpreter.run(
+            "tell application \"Finder\" of machine \"m\"\n\(body)\nend tell", transport: transport
+        )
+        let sent = describe(await transport.sent.first)
+        #expect(sent == expected)
+    }
+
+    @Test("A variable in a test does not take the container of the tested files", arguments: ["in", "of"])
+    func variableInTest(preposition: String) async throws {
+        func sent(_ test: String) async -> [PPCToolbox.AppleEvent] {
+            let transport = RecordingTransport()
+            _ = try? await AppleScriptInterpreter.run(
+                "set target to \"Report\"\ntell application \"Finder\" of machine \"m\"\n"
+                    + "get every file whose name is \(test) \(preposition) folder \"Docs\"\nend tell",
+                transport: transport
+            )
+            return await transport.sent
+        }
+        let variable = await sent("target"), text = await sent("\"Report\"")
+        #expect(variable.count == 1)
+        #expect(variable.first?.directObject == text.first?.directObject)
+        #expect(describe(variable.first) == #"getd every «class file» whose (...) of «class cfol» "Docs""#)
+    }
+
+    @Test("A variable named like an expression does not replace the expression in a test")
+    func expressionInTest() async throws {
+        let transport = RecordingTransport()
+        _ = try? await AppleScriptInterpreter.run(
+            "set length to 20\ntell application \"Finder\" of machine \"m\"\n"
+                + "get (every file of folder \"Docs\" whose size is length of \"Report\")\nend tell",
+            transport: transport
+        )
+        #expect(describe(await transport.sent.first) == #"getd every «class file» whose (...) of «class cfol» "Docs""#)
+    }
+
+    @Test("A script that cannot be sent as written sends nothing", arguments: [
+        // `delete` has no such parameter, and without it the command would mean more files.
+        #"delete every file using folder "Old""#,
+        #"delete every file at folder "Old""#,
+        #"delete every file with replacing"#,
+        #"get every file whose name is "a" whose name is "b""#,
+        "make new nonsense at desktop",
+        "make new",
+    ])
+    func refusedCommand(body: String) async throws {
+        let transport = RecordingTransport()
+        await #expect(throws: AppleScriptError.self) {
+            _ = try await AppleScriptInterpreter.run(
+                "tell application \"Finder\" of machine \"m\"\n\(body)\nend tell", transport: transport
+            )
+        }
+        #expect(await transport.sent.isEmpty)
+    }
+
+    @Test("A handler of the script goes before a command of the same name")
+    func handlerNamedLikeCommand() async throws {
+        let result = try await AppleScriptInterpreter.run("open(3)\non open(n)\nreturn n + 1\nend open\nreturn open(4)")
+        #expect(result.value.appleScriptDescription == "5")
     }
 
     @Test("Counting one object counts the items in it")
