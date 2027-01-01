@@ -83,7 +83,7 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
         serialStream: (any SerialByteStream)? = nil,
         streamFactory: (@Sendable () async throws -> any SerialByteStream)? = nil
     ) {
-        self.defaultDevicePath = TashTalkConstants.parseSpec(devicePath) ?? TashTalkConstants.trimWhitespace(devicePath)
+        self.defaultDevicePath = TashTalkConstants.parseSpec(devicePath) ?? devicePath.trimmingWhitespace()
         self.isServerNode = isServerNode
         self.additionalClaimedNodes = additionalClaimedNodes.filter { (1...254).contains($0) }
         self.preferShortDDP = preferShortDDP
@@ -205,7 +205,7 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
     /// The serial device that `interface`, or else the configured path, stands for. `nil` means to
     /// look for an adapter.
     private func serialDevice(forInterface interface: String) -> String? {
-        let candidateSpec = TashTalkConstants.trimWhitespace(interface).isEmpty ? defaultDevicePath : interface
+        let candidateSpec = interface.trimmingWhitespace().isEmpty ? defaultDevicePath : interface
         if TashTalkConstants.isAutoSpec(candidateSpec) { return nil }
         return TashTalkConstants.parseSpec(candidateSpec) ?? defaultDevicePath
     }

@@ -2226,17 +2226,8 @@ public actor AFPServerCore {
             if ipStrings.isEmpty {
                 ipStrings = DSINetworkAddressHelper.localIPv4Addresses()
             }
-            let octetsList = ipStrings.compactMap { DSINetworkAddressHelper.parseIPv4Octets($0) }
-            #else
-            let octetsList: [[UInt8]] = ipStrings.compactMap { ip in
-                let trimmed = ip.trimmingPrefix(while: \.isWhitespace)
-                let clean = trimmed.reversed().trimmingPrefix(while: \.isWhitespace).reversed()
-                let parts = String(clean).split(separator: ".", omittingEmptySubsequences: false)
-                guard parts.count == 4 else { return nil }
-                let bytes = parts.compactMap { UInt8($0) }
-                return bytes.count == 4 ? bytes : nil
-            }
             #endif
+            let octetsList = ipStrings.compactMap { IPv4Text.octets($0.trimmingWhitespace()) }
 
             // AppleShare 3.7.4 ASP single-packet GetStatus framing guard (*Inside AppleTalk* Ch. 9 p. 9-4,
             // Ch. 11 p. 11-28, `docs/reverse-engineering/06-afp-appleshare.md` §5.5):

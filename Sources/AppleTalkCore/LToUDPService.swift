@@ -71,7 +71,7 @@ public enum LToUDPConstants {
 
     /// Parse `"ltoudp://group:port"`, `"ltoudp"`, or `"group:port"` into `(group, port)`.
     public static func parseSpec(_ spec: String) -> (group: String, port: UInt16)? {
-        let trimmed = AURPConstants.trimWhitespace(spec)
+        let trimmed = spec.trimmingWhitespace()
         guard !trimmed.isEmpty else { return nil }
         if trimmed.lowercased() == "ltoudp" {
             return (defaultMulticastGroup, defaultPort)
@@ -87,7 +87,7 @@ public enum LToUDPConstants {
         }
         let parts = body.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         let host = String(parts[0])
-        guard isIPv4Literal(host) else { return nil }
+        guard IPv4Text.parse(host) != nil else { return nil }
         if parts.count == 2 {
             guard let p = UInt16(parts[1]), p > 0 else { return nil }
             return (host, p)
@@ -97,14 +97,8 @@ public enum LToUDPConstants {
 
     /// Whether `group` is an IPv4 multicast address, 224.0.0.0 to 239.255.255.255 (RFC 5771 §3).
     public static func isMulticastGroup(_ group: String) -> Bool {
-        guard isIPv4Literal(group), let first = group.split(separator: ".").first.flatMap({ UInt8($0) }) else { return false }
-        return (224...239).contains(first)
-    }
-
-    private static func isIPv4Literal(_ s: String) -> Bool {
-        let octets = s.split(separator: ".", omittingEmptySubsequences: false)
-        guard octets.count == 4 else { return false }
-        return octets.allSatisfy { UInt8($0) != nil }
+        guard let address = IPv4Text.parse(group) else { return false }
+        return (224...239).contains(address >> 24)
     }
 }
 
