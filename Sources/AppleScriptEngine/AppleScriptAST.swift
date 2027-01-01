@@ -14,10 +14,31 @@
 public struct AppleScriptProgram: Equatable, Sendable {
     /// Ordered top-level statements and handler declarations.
     public let statements: [AppleScriptStatement]
+    /// The `tell application` blocks, apart from those inside a block that could not be parsed yet.
+    let tells: [AppleScriptTellBlock]
 
     /// Create a parsed program.
-    public init(statements: [AppleScriptStatement]) {
+    init(statements: [AppleScriptStatement], tells: [AppleScriptTellBlock]) {
         self.statements = statements
+        self.tells = tells
+    }
+
+    /// Where the parser met words that it doesn't know, inside `tell application` blocks. They can be commands of the
+    /// program or mistakes: that is checked with the program's dictionary before the script starts to run.
+    public var uncheckedLocations: [AppleScriptSourceLocation] {
+        tells.compactMap(\.failure?.location)
+    }
+
+    /// Says for a syntax check which lines could not be checked, or `nil` if all were.
+    public var uncheckedNote: String? {
+        let lines = Array(Set(uncheckedLocations.map(\.line))).sorted().map(String.init)
+        guard !lines.isEmpty else { return nil }
+        return "From line \(lines.joined(separator: ", ")) on, commands are checked with the program's dictionary when the script runs"
+    }
+
+    /// Two programs are equal if their statements are, and the places that are still open.
+    public static func == (left: Self, right: Self) -> Bool {
+        left.statements == right.statements && left.uncheckedLocations == right.uncheckedLocations
     }
 }
 

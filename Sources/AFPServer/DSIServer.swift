@@ -227,8 +227,6 @@ public actor DSIServer: AFPServerTransport {
     private let connectionLimiter = DSIConnectionLimiter()
     /// Time a new connection has to open a session (`DSIGetStatus` connections close at once).
     private static let openSessionDeadline: TimeAmount = .seconds(60)
-    /// Time a session has to log in. Generous: a person may be typing the password.
-    private static let loginDeadline: Duration = .seconds(600)
     private var maintenanceTask: Task<Void, Never>?
 
     private let sessionStream: AsyncStream<any AFPServerSession>
@@ -459,20 +457,19 @@ public actor DSIServer: AFPServerTransport {
         let snapshot = Array(sessions.values)
         var expired: [DSIServerSessionImpl] = []
         for session in snapshot {
-            if await session.isSleeping(now: now) {
-                continue
-            }
-            let idle = await session.idleDuration(now: now)
-            if await session.isOverdue(now: now, limit: Self.loginDeadline) {
+            switch await session.nextAction(timing: timing, now: now) {
+            case .wait:
+                break
+            case .sendTickle:
+                await session.sendTickle()
+            case .closeNeverLoggedIn:
                 logger.info("DSI session \(session.sessionID) never logged in; closing it")
                 removeSession(session.sessionID)
                 expired.append(session)
-            } else if idle >= timing.maintenanceTimeout {
-                logger.info("DSI session \(session.sessionID) timed out after \(idle)")
+            case .closeSilent:
+                logger.info("DSI session \(session.sessionID) has been silent for too long; closing it")
                 removeSession(session.sessionID)
                 expired.append(session)
-            } else {
-                await session.sendTickle()
             }
         }
         // Last, so that no session waits for its tickle behind one that is slow to close.
@@ -825,9 +822,7 @@ actor DSIServerSessionImpl: AFPServerSession {
     private var draining = false
     private var drainReply: Int32 = AFPResultCode.serverGoingDown.rawValue
 
-    private var lastActivity: ContinuousClock.Instant = .now
-    /// Deadline until which this session is exempt from DSI tickle/idle timeout after `FPZzzzz` (`0x7A`).
-    private var sleepDeadline: ContinuousClock.Instant?
+    private var clock = DSISessionClock()
     private var serverRequestID: UInt16 = 1
 
     init(
@@ -859,46 +854,21 @@ actor DSIServerSessionImpl: AFPServerSession {
     /// independently rather than sharing the AppleTalk `nil` bucket.
     public nonisolated var clientThrottleKey: String { "tcp:\(clientIPAddress)" }
 
-    private let openedAt = ContinuousClock.now
-    private var isLoggedIn = false
-
     func noteLogin(_ loggedIn: Bool) {
-        isLoggedIn = loggedIn
-    }
-
-    /// Open for longer than `limit` without a login.
-    func isOverdue(now: ContinuousClock.Instant, limit: Duration) -> Bool {
-        !isLoggedIn && now - openedAt > limit
+        clock.isLoggedIn = loggedIn
     }
 
     func noteActivity() {
-        lastActivity = .now
+        clock.noteActivity()
     }
 
-    /// Enter or exit AFP 3.2 `FPZzzzz` (`0x7A`) sleep mode. While `now < sleepDeadline`,
-    /// `DSIServer.maintainSessions()` will not disconnect this session for tickle inactivity.
+    /// Enter or exit AFP 3.2 `FPZzzzz` (`0x7A`) sleep mode.
     public func setSleepMode(duration: Duration?) async {
-        lastActivity = .now
-        if let duration {
-            sleepDeadline = ContinuousClock.now + duration
-        } else {
-            sleepDeadline = nil
-        }
+        clock.setSleep(duration)
     }
 
-    func isSleeping(now: ContinuousClock.Instant) -> Bool {
-        guard let deadline = sleepDeadline else { return false }
-        if now < deadline {
-            return true
-        }
-        // Sleep window expired; resume normal idle tracking starting from deadline.
-        sleepDeadline = nil
-        lastActivity = deadline
-        return false
-    }
-
-    func idleDuration(now: ContinuousClock.Instant) -> Duration {
-        now - lastActivity
+    func nextAction(timing: ASPServerTiming, now: ContinuousClock.Instant) -> DSISessionClock.Action {
+        clock.nextAction(timing: timing, now: now)
     }
 
     func enqueueCommand(
@@ -908,9 +878,7 @@ actor DSIServerSessionImpl: AFPServerSession {
         writeData: Data?,
         answered: @escaping @Sendable () -> Void
     ) {
-        lastActivity = .now
-        // Any subsequent AFP command wakes the session out of FPZzzzz sleep mode.
-        sleepDeadline = nil
+        clock.noteActivity(isCommand: true)
         guard !isClosed else { return }
 
         guard let afpCode = afpPayload.first else {

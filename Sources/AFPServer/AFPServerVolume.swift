@@ -1140,7 +1140,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         return contents.compactMap { url -> ServerFileInfo? in
             // Skip hidden files starting with .
             let fileName = url.lastPathComponent
-            if Self.isHidden(fileName) { return nil }
+            if AFPHostName.isHidden(fileName) { return nil }
             if isShadowed(fileName) { return nil }
             // A link leading out of the share is not listed.
             guard (try? contained(join(dirPath, fileName))) != nil else { return nil }
@@ -1279,11 +1279,14 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if isDirectory {
             let contents = Set((try? FileManager.default.contentsOfDirectory(atPath: fullPath.path)) ?? [])
             for entry in contents {
+                let url = fullPath.appendingPathComponent(entry)
+                var isFolder: ObjCBool = false
                 guard entry == ".DS_Store" || (entry.utf8.starts(with: "._".utf8)
-                    && !contents.contains(String(Substring(entry.utf8.dropFirst(2))))) else {
-                    throw AFPVolumeError.dirNotEmpty
-                }
-                leftovers.append(fullPath.appendingPathComponent(entry))
+                    && !contents.contains(String(Substring(entry.utf8.dropFirst(2))))),
+                    // A folder with such a name may hold anything.
+                    unsafe !FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) || !isFolder.boolValue
+                else { throw AFPVolumeError.dirNotEmpty }
+                leftovers.append(url)
             }
         }
 
@@ -1357,7 +1360,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         // Allow case-only rename of the same item, but reject colliding with a different entry
         let isSameEntry = macEncoding.equal(
-            Self.macName(Self.leaf(relativePath)),
+            AFPHostName.macName(Self.leaf(relativePath)),
             newName
         )
         if !isSameEntry {
@@ -1400,7 +1403,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         // it originally saw. Detect a move-without-rename and preserve the full host filename!
         let sourceNodeID = try getOrCreateNodeID(for: relativePath)
         let sourceHostLeaf = Self.leaf(relativePath)
-        let sourceHostMacName = Self.macName(sourceHostLeaf)
+        let sourceHostMacName = AFPHostName.macName(sourceHostLeaf)
         let preserveOriginalName = AFPLongNameMangler.isMangledMoveWithoutRename(
             sourceHostMacName: sourceHostMacName,
             sourceNodeID: sourceNodeID,
@@ -1720,65 +1723,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     // MARK: - Containment
 
-    /// The host file name for one name element a client gave. On a Mac `/`
-    /// is an ordinary name character and `:` the separator; here it is the
-    /// reverse, so the two are swapped at this boundary, as Mac file
-    /// systems on POSIX conventionally do (a Mac `Notes 1/2` is the host
-    /// file `Notes 1:2`, and a host `Q3: report` is listed as `Q3/ report`).
-    /// So a client's name can never become a host path separator. A name
-    /// with `:` (which no AFP long name has), NUL, or that is `.` or `..`
-    /// (POSIX path syntax here, and refused rather than given a meaning)
-    /// is ParamErr.
-    ///
-    /// Host files whose names start with a period are hidden from clients, as they are on the host. A client's
-    /// own name that starts with one, such as `.Notes`, is therefore kept as `:2eNotes` and listed as `.Notes`
-    /// again (Netatalk 2 wrote such names the same way). So no name that a client sends means a hidden host file,
-    /// or the AppleDouble file of another one.
+    /// The host name for a name from a client, in the share's Unicode form (see ``AFPHostName``).
     private func hostElement(_ macName: String) throws -> String {
-        guard !macName.isEmpty, macName != ".", macName != "..", !macName.containsASCII(anyOf: ":\0") else {
-            throw AFPVolumeError(.paramErr, "bad name")
-        }
-        let normalized = unicodeNormalization.normalize(macName)
-        return Self.hostName(normalized)
-    }
-
-    /// Mac name → host file name (`/` → `:`, and a period at the start → `:2e`).
-    static func hostName(_ macName: String) -> String {
-        let name = swapSeparators(macName)
-        if isHidden(name) { return ":2e" + String(Substring(name.utf8.dropFirst())) }
-        // A Mac name that looks like one of these two gets its own "/" written out, so that it can be told apart.
-        return escapeCode(name) == nil ? name : ":2f" + String(Substring(name.utf8.dropFirst()))
-    }
-
-    /// Host file name → Mac name, the reverse of ``hostName(_:)``.
-    static func macName(_ hostName: String) -> String {
-        let rest = String(Substring(hostName.utf8.dropFirst(3)))
-        switch escapeCode(hostName) {
-        // Not `.` and `..`, which are no names.
-        case UInt8(ascii: "e") where !rest.isEmpty && rest != ".":
-            return "." + swapSeparators(rest)
-        // Any other name was not written here, such as `:2fNotes` from a host program.
-        case UInt8(ascii: "f") where escapeCode(":" + rest) != nil:
-            return "/" + swapSeparators(rest)
-        default:
-            return swapSeparators(hostName)
-        }
-    }
-
-    /// The last letter of `:2e` or `:2f`, in lower case, if the host name starts with one. In any case,
-    /// because a disk may not tell `:2E` from `:2e`.
-    private static func escapeCode(_ hostName: String) -> UInt8? {
-        let start = Array(hostName.utf8.prefix(3))
-        guard start.count == 3, start[0] == UInt8(ascii: ":"), start[1] == UInt8(ascii: "2") else { return nil }
-        let letter = start[2] | 0x20
-        return letter == UInt8(ascii: "e") || letter == UInt8(ascii: "f") ? letter : nil
-    }
-
-    /// Whether the host hides the name. Looks at bytes, because a period with an accent after it is another `Character`.
-    private static func isHidden(_ hostName: String) -> Bool { hostName.utf8.first == UInt8(ascii: ".") }
-
-    private static func swapSeparators(_ name: String) -> String {
-        name.replacingScalars { $0 == "/" ? ":" : $0 == ":" ? "/" : $0 }
+        try AFPHostName.element(macName, normalize: unicodeNormalization.normalize)
     }
 
     private func join(_ directory: String, _ name: String) -> String {
@@ -1914,7 +1861,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// Key of a path in ``siblingIDs``: the exact folder, and the name folded as the Mac compares
     /// names (`encoding.foldKey`: Shift-JIS trail bytes stay, MacRoman as in `FastRelString`).
     private func siblingKey(_ relativePath: String) -> [UInt8] {
-        pathKey(Self.parentPath(relativePath)) + [0] + macEncoding.foldKey(Self.macName(Self.leaf(relativePath)))
+        pathKey(Self.parentPath(relativePath)) + [0] + macEncoding.foldKey(AFPHostName.macName(Self.leaf(relativePath)))
     }
 
     /// The names in a folder of the volume, byte for byte (`String` treats "é" in one or two
@@ -1967,7 +1914,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         var all: Set<[UInt8]>?
         return { [self] name in
             // Other names have one form only.
-            guard name.utf8.contains(where: { $0 >= 0x80 }) || Self.escapeCode(name) != nil, let sent = try? hostElement(Self.macName(name)),
+            guard name.utf8.contains(where: { $0 >= 0x80 }) || AFPHostName.escapeCode(name) != nil, let sent = try? hostElement(AFPHostName.macName(name)),
                   !sent.utf8.elementsEqual(name.utf8) else { return false }
             if all == nil { all = Set(names.map { Array($0.utf8) }) }
             return all?.contains(Array(sent.utf8)) == true
@@ -1984,14 +1931,14 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
         let canonicalTarget = UnicodeCanonicalNormalizer.toNFC(macName)
         let matches = entries.filter { entry in
-            guard !Self.isHidden(entry) else { return false }
-            let entryMacName = Self.macName(entry)
+            guard !AFPHostName.isHidden(entry) else { return false }
+            let entryMacName = AFPHostName.macName(entry)
             return macEncoding.equal(entryMacName, macName)
                 || macEncoding.equal(UnicodeCanonicalNormalizer.toNFC(entryMacName), canonicalTarget)
         }
         // Several entries can match on a case-sensitive disk. The one with the same case is meant (`==`
         // takes "é" in one or two characters as equal); without one, always the same of them.
-        return matches.filter { Self.macName($0) == macName }.min { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+        return matches.filter { AFPHostName.macName($0) == macName }.min { $0.utf8.lexicographicallyPrecedes($1.utf8) }
             ?? matches.min { $0.utf8.lexicographicallyPrecedes($1.utf8) }
     }
 
@@ -2035,7 +1982,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let mangled = AFPLongNameMangler.nodeID(forMangledName: path, encoding: macEncoding) { cnid in
             guard let candidate = nodeIDToPath[cnid], !candidate.isEmpty, Self.parentPath(candidate) == basePath,
                   let url = try? contained(candidate), FileManager.default.fileExists(atPath: url.path) else { return nil }
-            return Self.macName(Self.leaf(candidate))
+            return AFPHostName.macName(Self.leaf(candidate))
         }
         if let mangled, let candidate = nodeIDToPath[mangled] { return candidate }
         return direct
@@ -2082,7 +2029,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         var info = ServerFileInfo()
         info.nodeID = nodeID
         info.parentDirectoryID = parentID
-        info.name = Self.macName(url.lastPathComponent)
+        info.name = AFPHostName.macName(url.lastPathComponent)
         info.isDirectory = resourceValues.isDirectory ?? false
         info.isLink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? false
 
@@ -2214,7 +2161,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let isShadowed = shadowCheck(contents.lazy.map(\.lastPathComponent))
         return UInt16(clamping: contents.count { item in
             let name = item.lastPathComponent
-            if Self.isHidden(name) || isShadowed(name) { return false }
+            if AFPHostName.isHidden(name) || isShadowed(name) { return false }
             // Only a link can lead out, only one name can be the hidden store, and checking every file would slow down large folders.
             let isLink = (try? item.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? true
             return !(isLink || name == storeGuard?.name) || (try? contained(join(relativePath, name))) != nil

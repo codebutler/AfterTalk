@@ -146,6 +146,9 @@ jobs:
             id: probe
             snow: true
             run: live_chat_probe.py --minutes 4 --interval 2 --print-screenshots
+          - name: lobby
+            id: lobby
+            run: live_tests.py lobby-7.5.5 --print-screenshots
           - name: AfterTalk Chat on four Macs
             id: chat-app
             snow: true
@@ -177,7 +180,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             basilisk2 hfsutils xvfb xdotool imagemagick ghostscript socat \
             fuse3 qemu-system-ppc openbios-ppc seabios genisoimage \
-            nftables ethtool \
+            nftables ethtool dnsmasq-base iputils-ping \
             libsdl2-2.0-0 \
             g++ make tcpdump libpcap-dev libxext-dev libx11-dev xfonts-base \
             gpsim-dev gputils pkg-config libglib2.0-dev

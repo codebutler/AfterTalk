@@ -1098,3 +1098,11 @@ The body of a record is JSON:
 `computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked.
 
 Before showing them, a node removes control and format characters and cuts names to 30 characters and texts to 500. It passes on bodies that it doesn't understand and doesn't show them.
+
+### 11.6 Classic Macs
+
+While the Lobby is turned on, a node opens a room named `Lobby` on its own AppleTalk networks, which Macs enter with GlobalTalk Chat or AfterTalk Chat ([its protocol](CLASSIC_CHAT_PROTOCOL.md)). Whoever is in that room is one of the node's `people`, and what they write becomes a line of the node.
+
+- The Macs see people of other nodes as `node/person`, such as `Anna/Ben`. AfterTalk Chat lists them under their nodes instead. The room shortens the names to 30 characters, at least 12 for the node. A slash in the nickname of someone in the room itself becomes a hyphen, so nobody can look like a person at another node.
+- The first line that a Mac gets is a note that the room reaches people beyond the friends of this node. It is not a line of the Lobby.
+- Only Macs on the same cable as the node find the room or can log in. Requests from networks behind a router are not answered, because they can come from a peer, a Public Guest or a worldwide network, whose people would then speak in the name of this node. A cable's own networks are 0, the node's own number, the startup range and the range that the cable's router tells (*Inside AppleTalk*, 2nd Ed., Ch. 4 pp. 4-7 to 4-9 and Ch. 8 p. 8-9).

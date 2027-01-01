@@ -98,6 +98,7 @@ extension WASIMCPBridge {
                         volumeID: vid,
                         volumeName: vol,
                         serverName: resolved.name,
+                        serverAddress: resolved.address,
                         ownsVolume: true,
                         isReadOnly: readOnly
                     )

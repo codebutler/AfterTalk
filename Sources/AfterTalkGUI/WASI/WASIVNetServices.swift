@@ -105,6 +105,9 @@ actor WASIVNetDSISession: AFPServerSession {
     private var drainReplyCode: Int32?
     private var endReason: AFPServerSessionEndReason = .clientClosed
     private var readerTask: Task<Void, Never>?
+    private var maintenanceTask: Task<Void, Never>?
+    private var clock = DSISessionClock()
+    private var nextTickleID: UInt16 = 1
 
     init(
         sessionID: UInt8,
@@ -131,6 +134,40 @@ actor WASIVNetDSISession: AFPServerSession {
         readerTask = Task { [weak self] in
             await self?.readLoop()
         }
+        maintenanceTask = Task { [weak self] in
+            let timing = ASPServerTiming.standard
+            var last = ContinuousClock.now
+            while (try? await Task.sleep(for: timing.tickleInterval)) != nil {
+                let now = ContinuousClock.now
+                // The browser stopped the whole page, a Mac in it too, so the client was not silent.
+                let pageWasStopped = now - last > timing.tickleInterval * 2
+                last = now
+                await self?.maintain(timing: timing, pageWasStopped: pageWasStopped)
+            }
+        }
+    }
+
+    /// Sends a tickle, or ends the session of a client that is gone.
+    private func maintain(timing: ASPServerTiming, pageWasStopped: Bool) {
+        guard !isClosed else { return }
+        if pageWasStopped { clock.noteActivity() }
+        switch clock.nextAction(timing: timing) {
+        case .wait:
+            break
+        case .sendTickle:
+            try? connection.write(DSIPacketBuilder.ticklePacket(requestID: nextTickleID))
+            nextTickleID &+= 1
+        case .closeNeverLoggedIn, .closeSilent:
+            finish(reason: .timedOut)
+        }
+    }
+
+    func noteLogin(_ loggedIn: Bool) {
+        clock.isLoggedIn = loggedIn
+    }
+
+    func setSleepMode(duration: Duration?) {
+        clock.setSleep(duration)
     }
 
     private func readLoop() async {
@@ -155,13 +192,8 @@ actor WASIVNetDSISession: AFPServerSession {
     private func handlePacket(_ pkt: DSIFramer.Packet) async {
         switch pkt.header.command {
         case .tickle:
-            let reply = DSIPacketBuilder.replyHeader(
-                command: .tickle,
-                requestID: pkt.header.requestID,
-                errorCode: 0,
-                payloadLength: 0
-            )
-            try? connection.write(reply)
+            // No reply (*Apple Filing Protocol Programming Guide*, "DSITickle").
+            clock.noteActivity()
 
         case .closeSession:
             let reply = DSIPacketBuilder.closeSessionReplyPacket(requestID: pkt.header.requestID)
@@ -169,6 +201,7 @@ actor WASIVNetDSISession: AFPServerSession {
             finish(reason: .clientClosed)
 
         case .command, .write:
+            clock.noteActivity(isCommand: true)
             if let drainCode = drainReplyCode {
                 let reply = DSIPacketBuilder.replyHeader(
                     command: pkt.header.command,
@@ -303,6 +336,8 @@ actor WASIVNetDSISession: AFPServerSession {
         endReason = reason
         readerTask?.cancel()
         readerTask = nil
+        maintenanceTask?.cancel()
+        maintenanceTask = nil
         connection.close()
         if let waiter = commandWaiter {
             commandWaiter = nil
@@ -349,6 +384,11 @@ actor WASIVNetDSIServer {
     private func handleConnection(_ conn: WASIVNetTCPConnection) {
         Task { [weak self] in
             guard let self else { conn.close(); return }
+            // A connection that never opens a session is closed, as in the native server.
+            let openLimit = Task {
+                if (try? await Task.sleep(for: .seconds(60))) != nil { conn.close() }
+            }
+            defer { openLimit.cancel() }
             var framer = DSIFramer()
             while let chunk = await conn.read() {
                 let packets: [DSIFramer.Packet]

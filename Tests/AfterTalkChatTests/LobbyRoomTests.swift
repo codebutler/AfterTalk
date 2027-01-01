@@ -1,0 +1,253 @@
+// LobbyRoomTests.swift
+// AfterTalkChatTests
+
+@testable import AppleTalkCore
+import Foundation
+import Testing
+import TestSupport
+@testable import AfterTalkChat
+
+/// A Mac with GlobalTalk Chat, and what it has shown so far.
+private actor Mac {
+    private let node: AppleTalkNode
+    private let client: ChatClient
+    private var reading: Task<Void, Never>?
+    private(set) var lines: [ChatLine] = []
+
+    init(_ name: String, on ether: VirtualEthernet, node number: UInt8, room: AppleTalkAddress) async throws {
+        node = ether.node(number)
+        try await node.start()
+        let socket = try await node.openSocket(nil)
+        client = ChatClient(io: socket, socket: socket.number, room: room)
+        let news = try await client.join(as: name)
+        reading = Task { [weak self] in
+            do { for try await line in news { await self?.add(line) } } catch {}
+        }
+    }
+
+    private func add(_ line: ChatLine) { lines.append(line) }
+    func send(_ text: String) async throws { try await client.send(text) }
+    var messages: [String] { lines.filter { $0.event == .message || $0.event == .action }.map(\.summary) }
+    var people: [String] { get async { await client.users.filter { $0.presence == .online }.map(\.nickname).sorted() } }
+    func leave() async {
+        reading?.cancel()
+        await client.leave()
+        node.close()
+    }
+}
+
+/// An AfterTalk with the Lobby and a network of Macs.
+private struct Computer {
+    let ether = VirtualEthernet()
+    let lobby: LobbyService
+    let room: LobbyRoom
+
+    init(_ number: Int, name: String) {
+        lobby = LobbyService(keys: SimulatedKeys(number), nodeName: name)
+        let ether = ether
+        room = LobbyRoom(lobby, on: AppleTalkNetworks(find: { ["a"] }, make: { interface in
+            let mac: [UInt8] = [2, 0, 0, 0, 0, UInt8(number)]
+            return AppleTalkNetwork(
+                interface: interface, io: LocalAppleTalkService(device: ether.attach(mac: mac), mac: mac)
+            )
+        }))
+    }
+
+    func start() async {
+        await lobby.start()
+        await room.start()
+    }
+
+    func address() async throws -> AppleTalkAddress { try #require(await room.snapshot?.places.first).address }
+
+    func stop() async {
+        await room.stop()
+        await lobby.stop()
+    }
+
+    static func link(_ a: Computer, _ b: Computer) async {
+        let id = UUID(), (a, b) = (a.lobby, b.lobby)
+        await a.connect(id) { await b.receive($0, from: id) }
+        await b.connect(id) { await a.receive($0, from: id) }
+    }
+}
+
+/// A connection to a cable with the networks 100 to 105, whose router answers GetNetInfo.
+private actor RoutedCable: AppleTalkSelfAddressingIO {
+    nonisolated let isNonExtendedLocalTalk = false
+    nonisolated let isSingleSocketBound: Bool
+    private nonisolated let queue = DatagramQueue(capacity: 16)
+
+    init(isSingleSocketBound: Bool) { self.isSingleSocketBound = isSingleSocketBound }
+    func open(interface: String, promiscuous: Bool) {}
+    func close() { queue.close() }
+    func acquiredLocalAddress() -> AppleTalkAddress? { AppleTalkAddress(network: 100, node: 9, socket: 0) }
+    func setLocalAddress(network: UInt16, node: UInt8) {}
+    func readDDP() async throws -> AppleTalkDatagram? { try await queue.pop() }
+    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) {
+        guard protocolType == ZIPConstants.ddpProtocolType, payload.first == 5 else { return }
+        queue.push(AppleTalkDatagram(
+            sourceNet: 100, sourceNode: 1, sourceSocket: 6, destinationNet: 100, destinationNode: 9,
+            destinationSocket: sourceSocket, protocolType: ZIPConstants.ddpProtocolType,
+            payload: ZIPBuilder.getNetInfoReply(
+                flags: ZIPConstants.flagZoneInvalid | ZIPConstants.flagOnlyOneZone,
+                networkRange: AppleTalkNetworkRange(start: 100, end: 105), requestedZoneName: "",
+                multicastAddress: [9, 0, 7, 0, 0, 1], defaultZoneName: "Ether"
+            )
+        ))
+    }
+}
+
+@Suite("Lobby room", .timeLimit(.minutes(1)))
+struct LobbyRoomTests {
+    private static let note = "Lobby: \(LobbyRoom.note)"
+
+    @Test("Macs of two computers and the people at them talk to each other")
+    func conversation() async throws {
+        let (eric, dana) = (Computer(1, name: "Eric"), Computer(2, name: "Dana's Mac"))
+        await eric.start()
+        await dana.start()
+        await Computer.link(eric, dana)
+        let bob = try await Mac("Bob", on: eric.ether, node: 9, room: eric.address())
+        let zoe = try await Mac("Zoe", on: dana.ether, node: 9, room: dana.address())
+        try await dana.room.enter(as: "Dana")
+
+        #expect(await eventually { await bob.people == ["Bob", "Dana's Mac/Dana", "Dana's Mac/Zoe"] })
+        #expect(await eventually { await zoe.people == ["Dana", "Eric/Bob", "Zoe"] })
+        #expect(await eventually {
+            let nodes = await eric.lobby.nodes
+            return nodes.map(\.name) == ["Dana's Mac", "Eric"] && nodes[0].people.map(\.computer) == [nil, "AfterTalk"]
+                && nodes[1].people.map(\.name) == ["Bob"]
+        })
+
+        try await bob.send("Hello")
+        #expect(await eventually { await zoe.messages == [Self.note, "Eric/Bob: Hello"] })
+        try await zoe.send("/me waves")
+        #expect(await eventually { await bob.messages == [Self.note, "Bob: Hello", "* Dana's Mac/Zoe waves"] })
+        try await dana.room.post("Hi Bob")
+        #expect(await eventually { await bob.messages.last == "Dana's Mac/Dana: Hi Bob" })
+        #expect(await eventually { await zoe.messages.count == 4 })
+        #expect(await zoe.messages.last == "Dana: Hi Bob")
+        #expect(await dana.lobby.lines.map(\.text) == ["Hello", "waves", "Hi Bob"])
+
+        await zoe.leave()
+        #expect(await eventually { await bob.people == ["Bob", "Dana's Mac/Dana"] })
+        await bob.leave()
+        await eric.stop()
+        await dana.stop()
+    }
+
+    @Test("Someone who comes later reads the note and then what was said")
+    func history() async throws {
+        let (eric, dana) = (Computer(1, name: "Eric"), Computer(2, name: "Dana"))
+        await eric.lobby.start()
+        await dana.start()
+        await Computer.link(eric, dana)
+        let bob = LobbyPerson(name: "Bob")
+        for number in 1...60 {
+            try await eric.lobby.post("Line \(number) " + String(repeating: "x", count: 200), as: bob)
+        }
+        #expect(await eventually { await dana.room.snapshot?.lines.count == 60 })
+        let zoe = try await Mac("Zoe", on: dana.ether, node: 9, room: dana.address())
+        #expect(await eventually { await zoe.messages.last?.hasPrefix("Eric/Bob: Line 60 ") == true })
+        // Not all of it fits into the one answer, but the note does.
+        #expect(await zoe.messages.first == Self.note)
+
+        // The room of a computer that starts again has its own people's lines too.
+        await eric.room.start()
+        let ben = try await Mac("Ben", on: eric.ether, node: 9, room: eric.address())
+        #expect(await eventually { await ben.messages.last?.hasPrefix("Bob: Line 60 ") == true })
+        await zoe.leave()
+        await ben.leave()
+        await eric.stop()
+        await dana.stop()
+    }
+
+    @Test("Turning the Lobby off closes the room, and turning it on opens it with the same person in it")
+    func offAndOn() async throws {
+        let eric = Computer(1, name: "Eric")
+        await eric.start()
+        try await eric.room.enter(as: "Eric")
+        #expect(await eventually { await eric.lobby.nodes.count == 1 })
+        await eric.lobby.stop()
+        #expect(await eventually { await eric.room.snapshot == nil })
+        await #expect(throws: LobbyService.Problem.isOff) { try await eric.room.post("Anyone?") }
+        await eric.lobby.start()
+        #expect(await eventually { await eric.lobby.nodes.first?.people == [LobbyPerson(name: "Eric")] })
+        await eric.room.leave()
+        #expect(await eventually { await eric.lobby.nodes.isEmpty })
+        await eric.stop()
+    }
+
+    @Test("Macs behind a router neither find the room nor get in")
+    func farMacs() async throws {
+        let link = FakeLink(address: AppleTalkAddress(network: 1, node: 5, socket: 0))
+        var configuration = try ChatServerConfiguration(roomName: LobbyRoom.name)
+        configuration.sharedNote = LobbyRoom.note
+        let server = ChatServer(
+            link: AppleTalkServerLink(io: link, interface: "test"), socketNumber: 205, configuration: configuration
+        )
+        try await server.start()
+        func ask(from network: UInt16) {
+            for type in [GlobalTalkChat.nbpType, RoomProtocol.nbpType] {
+                link.deliver(AppleTalkDatagram(
+                    sourceNet: network, sourceNode: 10, sourceSocket: 250, destinationNet: 1, destinationNode: 5,
+                    destinationSocket: NBPConstants.nisSocket, protocolType: DDPConstants.protocolNBP,
+                    payload: NBPBuilder.lookupPacket(
+                        object: "=", type: type, zone: "*", id: 1,
+                        address: AppleTalkAddress(network: network, node: 10, socket: 250)
+                    )
+                ))
+            }
+            link.deliver(AppleTalkDatagram(
+                sourceNet: network, sourceNode: 10, sourceSocket: 250, destinationNet: 1, destinationNode: 5,
+                destinationSocket: 205, protocolType: DDPConstants.protocolATP,
+                payload: ATPPacketBuilder.requestPacket(
+                    transactionID: network, userBytes: GlobalTalkChat.userBytes,
+                    payload: ChatRequest.login(ChatLogin(nickname: "From \(network)")).encoded(), exactlyOnce: true, bitmap: 1
+                )
+            ))
+        }
+        ask(from: 700)
+        ask(from: 1)
+        #expect(await eventually { await link.sent(type: DDPConstants.protocolATP).count > 0 })
+        #expect(await eventually { await link.sent(type: DDPConstants.protocolNBP).map(\.destination.network) == [1, 1] })
+        #expect(await link.sent(type: DDPConstants.protocolATP).map(\.destination.network) == [1])
+        await server.stop()
+    }
+
+    @Test("Every network number of the cable counts, which the router tells", arguments: [false, true])
+    func cableRange(eachSocketNeedsConnection: Bool) async throws {
+        let network = eachSocketNeedsConnection
+            ? AppleTalkNetwork(interface: "a", openingEachSocket: { _ in RoutedCable(isSingleSocketBound: true) })
+            : AppleTalkNetwork(interface: "a", io: RoutedCable(isSingleSocketBound: false))
+        try await network.start(mark: NBPName(object: "1", type: "Mark", zone: "*"))
+        let socket = try await network.bindSocket(205)
+        let members = CableMembers(of: socket, link: .shared(network))
+        #expect(members.contains(100) && !members.contains(103))
+        #expect(await eventually { members.contains(103) })
+        #expect(!members.contains(106))
+        await network.stop()
+    }
+
+    @Test("Names of guests fit and can't be taken")
+    func names() throws {
+        func name(_ person: String, _ node: String) -> String {
+            LobbyRoom.guest(LobbyPerson(name: person), at: node, Data([1])).nickname
+        }
+        #expect(name("Bob", "Eric") == "Eric/Bob")
+        #expect(name("Bob", "A/C") == "A-C/Bob")
+        #expect(name("Bob", "A very long name of a computer") == "A very long name of a comp/Bob")
+        #expect(name("Someone with quite a long name", "A very long name") == "A very long/Someone with quite")
+        var room = ChatRoom(shared: ("Lobby", "Note"))
+        room.setGuests([ChatGuest(computer: .init(id: "x", name: "Eric"), name: "Bob", nickname: "Eric/Bob")], date: .now)
+        let node = ChatNode(network: 1, node: 2)
+        let session = try room.logIn(ChatLogin(nickname: "Eric/Bob"), from: node, date: .now).session
+        room.keepAlive(session.id, date: .now)
+        #expect(room.user(session.user)?.nickname == "Eric-Bob")
+        #expect(throws: ChatRoom.Problem.nickname) { try room.logIn(ChatLogin(nickname: "lobby"), from: node, date: .now) }
+        room.setGuests([], date: .now)
+        #expect(room.lines.map(\.summary) == ["Eric/Bob joined", "Eric-Bob joined", "Eric/Bob left"])
+        #expect(room.lines.map(\.isRelayed) == [true, false, true])
+    }
+}

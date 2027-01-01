@@ -50,7 +50,10 @@ private final class Cables: Sendable {
         var broken: Set<String> = []
         var opened = 0
         var nextNode: UInt8 = 1
+        /// Cables that a router joins to one zone.
+        var routed: Set<String> = []
     }
+    private static let router = AppleTalkAddress(network: 42, node: 250, socket: 6)
     private let state = Mutex(State())
 
     func port(on cable: String) -> Port {
@@ -70,7 +73,40 @@ private final class Cables: Sendable {
 
     func unplug(_ port: Port) { state.withLock { $0.ports.removeAll { $0 === port } } }
 
+    func join(_ names: Set<String>) { state.withLock { $0.routed = names } }
+
+    /// The router's part: it answers GetNetInfo, repeats lookups on all its cables and passes on replies.
+    private func route(_ datagram: AppleTalkDatagram, from sender: Port) {
+        let (ports, routed) = state.withLock { ($0.ports, $0.routed) }
+        guard routed.contains(sender.cable) else { return }
+        func send(type: UInt8, to destination: AppleTalkAddress, _ payload: Data) -> AppleTalkDatagram {
+            AppleTalkDatagram(
+                sourceNet: Self.router.network, sourceNode: Self.router.node, sourceSocket: Self.router.socket,
+                destinationNet: destination.network, destinationNode: destination.node,
+                destinationSocket: destination.socket, protocolType: type, payload: payload
+            )
+        }
+        let source = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
+        if datagram.protocolType == ZIPConstants.ddpProtocolType, datagram.payload.first == 5 {
+            sender.queue.push(send(type: ZIPConstants.ddpProtocolType, to: source, ZIPBuilder.getNetInfoReply(
+                flags: ZIPConstants.flagZoneInvalid | ZIPConstants.flagOnlyOneZone,
+                networkRange: AppleTalkNetworkRange(start: 42, end: 42), requestedZoneName: "",
+                multicastAddress: [9, 0, 7, 0, 0, 1], defaultZoneName: "*"
+            )))
+        } else if datagram.destinationNode == Self.router.node, datagram.protocolType == DDPConstants.protocolNBP {
+            // A broadcast request becomes a lookup (Inside AppleTalk, Ch. 7 pp. 7-11 to 7-12).
+            var lookup = datagram.payload
+            lookup[lookup.startIndex] = 0x20 | (lookup[lookup.startIndex] & 0x0F)
+            for port in ports where routed.contains(port.cable) {
+                port.queue.push(send(type: DDPConstants.protocolNBP, to: AppleTalkAddress(network: 0, node: 0xFF, socket: 2), lookup))
+            }
+        } else if datagram.destinationNode != 0xFF {
+            for port in ports where port.cable != sender.cable && routed.contains(port.cable) { port.queue.push(datagram) }
+        }
+    }
+
     func carry(_ datagram: AppleTalkDatagram, from sender: Port) {
+        route(datagram, from: sender)
         for port in state.withLock({ $0.ports }) where port !== sender && port.cable == sender.cable {
             port.queue.push(datagram)
         }
@@ -286,6 +322,46 @@ struct AppleTalkNetworksTests {
         await networks.refresh()
         #expect(await eventually { (try? await self.chooser(on: "office")) == ["Files"] })
         #expect(await networks.statuses.map(\.sameNetworkAs) == [nil, nil])
+        await service.stop()
+    }
+
+    @Test("A name for one cable is shown on each cable of a zone, and once where two interfaces share a cable")
+    func namesForOneCable() async throws {
+        cables.join(["office", "lab"])
+        let networks = networks(Interfaces(["en0@office", "en1@lab", "en2@lab"]))
+        let service = files(on: networks)
+        try await service.start()
+        for place in await service.places {
+            let socket = try #require(place.server)
+            try socket.answerNBPLookups { request in
+                let name = NBPRegisteredName(
+                    object: "Lobby", type: "Room", zone: "*", socket: socket.boundAddress.socket, isForCableOnly: true
+                )
+                return name.matches(object: request.object, type: request.type) ? [name] : []
+            }
+        }
+        #expect(await eventually {
+            await networks.statuses.map(\.sameNetworkAs) == [nil, "en0@office", "en0@office"]
+        })
+        for _ in 0..<2 {
+            for cable in ["office", "lab"] {
+                let rooms = try await withAppleTalkClient(cables.port(on: cable), interface: cable, replySocket: 200) {
+                    try await $0.lookUp(type: "Room", timeout: .milliseconds(150)).map(\.object)
+                }
+                #expect(rooms.contains("Lobby"), "\(cable)")
+            }
+            // Directly on the cable, without the router.
+            cables.join([])
+            for (cable, files) in [("office", ["Files"]), ("lab", [])] {
+                #expect(try await chooser(on: cable) == files)
+                let rooms = try await withAppleTalkClient(cables.port(on: cable), interface: cable, replySocket: 200) {
+                    try await $0.lookUp(type: "Room", timeout: .milliseconds(150)).count
+                }
+                #expect(rooms == 1, "\(cable)")
+            }
+            cables.join(["office", "lab"])
+            await networks.compare()
+        }
         await service.stop()
     }
 

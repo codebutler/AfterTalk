@@ -236,8 +236,10 @@ python3 -m http.server -d docs/test-matrix 8080
 | `tashtalk` | The same over two TashTalk adapters. `tashtalk_cable.py` runs the adapter's real firmware in two simulated microcontrollers on one LocalTalk line, at the speed of real LocalTalk; both are unplugged and plugged in again before the copy | | `tashtalk-8.1` |
 | `killed` | Kill the server with `SIGKILL` and start it again; the file's Get Info comment and lock look the same | `killed-7.5.5` | `killed-8.1` |
 | `macip` | Get an IP address from the MacIP gateway, connect to a TCP-only server on a nearly full disk by address and copy both ways | | `macip-8.1` |
+| `macip-direct` | Get an address of a network from that network's own DHCP server, copy both ways with another computer there, and answer its ping | | `macip-direct-8.1` |
 | `dial` | Dial `aft talk dialin` with Open Transport/PPP over a serial cable, connect by address and copy both ways | | `dial-8.1` |
 | `assistant` | Manage a Mac that has Network Assistant client 3.6.1 (`assistant-8.1`) or 4.0.3 (`assistant4-8.1`) with `aft ana`: list, info, observe, message, lock, mouse and keyboard, open an app, copy a file, share a screen and shut down | | `assistant-8.1`, `assistant4-8.1` |
+| `lobby` | Two linked computers, each with a network of its own; three Macs join the Lobby with GlobalTalk Chat and talk across the link | `lobby-7.5.5` (one Mac has 8.1) | |
 | `arap` | Dial `aft talk dialin` with Apple Remote Access 3.1.3 (ARAP 2.0) over a serial cable, find a server behind it in the Chooser and copy both ways | | `arap-9.0.4` (Mac OS 9.0.4) |
 
 To run it on Linux (x86_64, root needed for network interfaces):
@@ -246,7 +248,7 @@ To run it on Linux (x86_64, root needed for network interfaces):
 sudo apt-get install -y basilisk2 hfsutils xvfb xdotool imagemagick ghostscript nodejs socat
 sudo apt-get install -y gpsim-dev gputils g++ pkg-config libglib2.0-dev  # for the tashtalk test
 swift build --product aft
-sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft              # all tests but chat-7.5.5, two per processor at a time
+sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft              # all tests but chat-7.5.5 and lobby-7.5.5, two per processor at a time
 sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft copy-7.5.5   # one test
 sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft --shard 1/2  # every other test, as each CI machine does
 ```

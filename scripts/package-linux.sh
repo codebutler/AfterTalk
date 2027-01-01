@@ -284,7 +284,10 @@ if [[ -n "$DEBUG_SYMBOLS_DIR" ]]; then
   # before stripping the shipped binaries.
   SWIFT_BUILD_FLAGS+=(-Xswiftc -g)
 fi
-SWIFT_GUI_EXTRA_FLAGS=()
+# Where the .deb puts libSDL3, which most Debian and Ubuntu versions lack. The path must be a fixed one:
+# AfterTalkGUI has file capabilities, so the loader ignores LD_LIBRARY_PATH and $ORIGIN (ld.so(8)).
+PRIVATE_LIB_DIR="/usr/lib/aftertalk"
+SWIFT_GUI_EXTRA_FLAGS=(-Xlinker -rpath -Xlinker "$PRIVATE_LIB_DIR")
 if [[ "$STATIC_SWIFT_STDLIB" == "1" ]]; then
   SWIFT_BUILD_FLAGS+=(--static-swift-stdlib)
   # Swift 6.2 on Linux ships C++ interop static archives (`libswiftCxx.a` and
@@ -438,6 +441,22 @@ install_fhs_payload() {
   done
 }
 
+# Helper: copy the libSDL3 that AfterTalkGUI was linked with into a directory
+install_sdl3() {
+  local lib_dir="$1"
+  local sdl3
+  if ! is_elf_binary "$GUI_BIN" || ! command -v ldd >/dev/null 2>&1; then
+    return 0
+  fi
+  sdl3="$(ldd "$GUI_BIN" | awk '$1 == "libSDL3.so.0" { print $3 }')"
+  if [[ ! -f "$sdl3" ]]; then
+    echo "Error: libSDL3.so.0, which AfterTalkGUI needs, was not found." >&2
+    exit 1
+  fi
+  mkdir -p "$lib_dir"
+  install -m 644 "$sdl3" "${lib_dir}/libSDL3.so.0"
+}
+
 # Helper: populate minimal FHS layout for the headless CLI package (zero GUI assets)
 install_cli_payload() {
   local prefix="$1"
@@ -502,6 +521,11 @@ if [[ "$CLI_ONLY" == "0" && "$BUILD_DEB" == "1" ]]; then
   rm -rf "$DEB_STAGE"
   mkdir -p "${DEB_STAGE}/DEBIAN" "${DEB_STAGE}/usr/share/doc/aftertalk"
   install_fhs_payload "${DEB_STAGE}/usr"
+  install_sdl3 "${DEB_STAGE}${PRIVATE_LIB_DIR}"
+  if [[ -d "${DEB_STAGE}${PRIVATE_LIB_DIR}" ]] && ! readelf -d "$GUI_BIN" | grep -Fq "$PRIVATE_LIB_DIR"; then
+    echo "Error: ${GUI_BIN} does not look for libraries in ${PRIVATE_LIB_DIR}. Build it with this script." >&2
+    exit 1
+  fi
   write_build_info "${DEB_STAGE}/usr" "debian-apt" "aftertalk"
   install -m 644 "$README_SRC" "${DEB_STAGE}/usr/share/doc/aftertalk/README.md"
   install -m 644 "$LICENSE_SRC" "${DEB_STAGE}/usr/share/doc/aftertalk/copyright"
@@ -517,8 +541,8 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_SIZE_KB}
 Maintainer: Eric Butler <eric@codebutler.com>
 Homepage: https://github.com/codebutler/AfterTalk
-Depends: libsdl3-0 | libsdl3, libgl1, libpng16-16t64 | libpng16-16, fuse3
-Recommends: libgles2, ghostscript, cups-client, xdg-utils, zenity, libnotify-bin
+Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1, libcap2-bin, libgl1, libpng16-16t64 | libpng16-16, fuse3
+Recommends: libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libx11-6, libxcursor1, libxi6, libxrandr2, libegl1, libgles2, ghostscript, cups-client, xdg-utils, zenity, libnotify-bin
 Conflicts: aftertalk-cli
 Replaces: aftertalk-cli
 Description: Classic Mac OS AppleTalk, AFP, and PAP toolkit
@@ -610,7 +634,7 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${CLI_INSTALLED_SIZE_KB}
 Maintainer: Eric Butler <eric@codebutler.com>
 Homepage: https://github.com/codebutler/AfterTalk
-Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1
+Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1, libcap2-bin
 Recommends: fuse3, ghostscript, cups-client
 Conflicts: aftertalk
 Replaces: aftertalk
@@ -671,17 +695,7 @@ if [[ "$CLI_ONLY" == "0" && "$STAGE_ONLY" == "0" && "$BUILD_APPIMAGE" != "no" ]]
     cp "${ICONS_SRC}/256x256/apps/aftertalk.png" "${APPDIR}/aftertalk.png"
     cp "${ICONS_SRC}/256x256/apps/aftertalk.png" "${APPDIR}/.DirIcon"
 
-    # Bundle libSDL3.so.0 if built/installed on the host so AppImage works on older distros
-    for sdl_candidate in \
-      /usr/local/lib/libSDL3.so.0 \
-      /usr/lib/libSDL3.so.0 \
-      /usr/lib/x86_64-linux-gnu/libSDL3.so.0 \
-      /usr/lib/aarch64-linux-gnu/libSDL3.so.0; do
-      if [[ -f "$sdl_candidate" ]]; then
-        cp -L "$sdl_candidate" "${APPDIR}/usr/lib/libSDL3.so.0"
-        break
-      fi
-    done
+    install_sdl3 "${APPDIR}/usr/lib"
 
     cat > "${APPDIR}/AppRun" <<'EOF'
 #!/bin/sh

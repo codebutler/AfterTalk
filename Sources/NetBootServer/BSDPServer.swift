@@ -19,6 +19,7 @@ import Foundation
 import Logging
 
 #if !os(WASI)
+public import Utilities
 import NIOCore
 import NIOPosix
 #if canImport(Darwin)

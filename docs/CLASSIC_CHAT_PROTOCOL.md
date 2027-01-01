@@ -38,7 +38,7 @@ text (`text`).
 An entry of the people list: person (4), 0 for a computer; level (1); flags (1, bit 0 = me, bit 1 = can
 get direct messages); name (`pstr`); Mac model (`pstr`), empty for a computer and for someone who uses the room at
 it. The people after a computer with a higher level are behind it. Every computer has its entry, also with one
-person. The one that hosts the room comes first.
+person. The one that hosts the room comes first, then the others by name.
 
 Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast, 5 full, 6 text empty or too long,
 7 no such person, 8 bad request.
@@ -86,7 +86,14 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   `:flag_ca:`, and an emoji without a picture has its name, such as `:fingerprint:`.
 - Macs with GlobalTalk Chat take MacRoman only. The room sends them the names of emoji, such as `:tada:`.
 
-## 7. Not done yet
+## 7. The Lobby
 
-- There is only the computer that hosts the room, and no others: those come with the Lobby.
-- The notes of Info and Join are empty.
+- Peers share one room, the Lobby (docs/P2P_PROTOCOL.md section 11.6). Info has kind 1 for it. Only Macs on the same
+  cable find it and get answers.
+- Info and Join have a note that says who can read along. It is empty for other rooms.
+- The people list has an entry for each computer that shares the Lobby and has people in it, then those people.
+- Events name people from other computers with both names, as in `eric/bob`.
+
+## 8. Not done yet
+
+- Nobody can write to one person at another computer that shares the Lobby.

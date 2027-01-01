@@ -104,6 +104,10 @@ struct ListButtonBar: Screen {
         ForEachIndex(changes.indices) { i in
             if i > 0 { SameLine(spacing: Self.spacing) }
             button(changes[i])
+            // In the loop, because its ID is part of the menu's, and the button opens the menu from here.
+            if i == 0, add != nil, let addMenu {
+                Popup(menuID) { addMenu() }
+            }
         }
         if !others.isEmpty {
             let othersWidth = Self.width(of: others)
@@ -113,9 +117,6 @@ struct ListButtonBar: Screen {
                 if i > 0 { SameLine(spacing: Self.spacing) }
                 button(others[i])
             }
-        }
-        if let addMenu {
-            Popup(menuID) { addMenu() }
         }
     }
 

@@ -5,6 +5,7 @@ import Foundation
 import Testing
 import TestSupport
 @testable import NetBootServer
+import Utilities
 
 /// Images of Mac OS X can hold a system for PowerPC and for Intel Macs, with a booter for each.
 @Suite("NetBoot images for several kinds of Mac")

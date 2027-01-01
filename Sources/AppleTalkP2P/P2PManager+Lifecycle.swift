@@ -213,6 +213,9 @@ extension P2PManager {
         stopNetworkPathMonitor()
         // While the links still are there, so that the others see that everybody here has left.
         await lobby.stop()
+        let room = lobbyRoom
+        lobbyRoom = nil
+        await room?.stop()
         // Before the peers' networks are released: without them their file sessions count as local.
         await stopAppleTalkNode()
         let hbTask = heartbeatTask
@@ -332,6 +335,7 @@ extension P2PManager {
 
         let relays = await signaling.relayStatuses()
         let connectedCount = await signaling.connectedRelayCount()
+        let lobby = await lobby.status
         return P2PSnapshot(
             isRunning: isRunning,
             peerID: identity.peerID,
@@ -350,7 +354,8 @@ extension P2PManager {
             activeAliases: aliases,
             activeGuestPeerIDs: guests,
             ddpPriorityStats: priorityStats,
-            autoLANBridgeStatus: autoBridgeStatus
+            autoLANBridgeStatus: autoBridgeStatus,
+            lobby: lobby
         )
     }
 

@@ -215,6 +215,16 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         return try await p2pStatus(includeDirectory: false, query: nil, accessFilter: nil)
     }
 
+    func p2pLobby(action: String, params: [String: Value]) async throws -> Value {
+        let (manager, nickname) = await MainActor.run { [weak appState] in
+            (appState?.p2pService.manager, appState?.chatRoomService.nickname ?? "")
+        }
+        guard let manager else { return try await standalone.p2pLobby(action: action, params: params) }
+        return try await StandaloneMCPBackend.performInLobby(
+            action, params, of: manager, nickname: ChatRoomService.isUsable(nickname: nickname) ? nickname : nil
+        )
+    }
+
     func p2pPeerAction(
         action: String,
         peerID: String?,

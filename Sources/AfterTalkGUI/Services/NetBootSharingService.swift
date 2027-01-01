@@ -13,6 +13,7 @@ import Foundation
 import AppleTalkCore
 import NetBootServer
 import SwiftImGui
+import Utilities
 
 /// Unified activity table row merging BSDP/BOOTP, TFTP, and Apple II `a2boot` boot events.
 struct NetBootActivityRow: Sendable, Equatable, Identifiable {

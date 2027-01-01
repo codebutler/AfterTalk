@@ -205,6 +205,36 @@ struct RoomProtocolTests {
         ).encoded)
     }
 
+    @Test("In the Lobby the people at other computers are behind those, and a note comes first")
+    func otherComputers() async throws {
+        let room = try await ChatServerFixture(sharedNote: "Everyone can read this.")
+        let ada = Mac(room: room, node: 10)
+        let info = try await room.roomAnswer(ada.ask(1)).data
+        #expect(info.first == 1 && info.suffix(25) == RoomAnswer.text("Everyone can read this."))
+        let joined = try await room.roomAnswer(ada.ask(2, long(7), RoomAnswer.string("Ada"), RoomAnswer.string("")))
+        #expect(joined.data.dropFirst(16) == RoomAnswer.text("Everyone can read this."))
+        let session = joined.data.readUInt32(at: 0), me = joined.data.readUInt32(at: 4)
+        func guest(_ id: String, _ computer: String, _ name: String, _ machine: String = "") -> ChatGuest {
+            ChatGuest(computer: .init(id: id, name: computer), name: name, machine: machine, nickname: "\(computer)/\(name)")
+        }
+        let guests: Set = [guest("1", "Zoe", "Zoe"), guest("2", "Eric", "Bob", "Macintosh Plus"), guest("2", "Eric", "Eric")]
+        await room.server.setGuests(guests, here: "Studio")
+        let users = Dictionary(uniqueKeysWithValues: await room.server.snapshot().users.map { ($0.nickname, $0.id) })
+        let list = try await room.roomAnswer(ada.ask(5, long(session), long(0), Data([0, 0]))).data
+        let expected = [
+            RoomPerson(id: 0, name: "Studio"),
+            RoomPerson(id: me, level: 1, isMe: true, takesDirectMessages: true, name: "Ada", machine: "Macintosh"),
+            RoomPerson(id: 0, name: "Eric"),
+            RoomPerson(id: try #require(users["Eric/Bob"]), level: 1, name: "Bob", machine: "Macintosh Plus"),
+            RoomPerson(id: try #require(users["Eric/Eric"]), level: 1, name: "Eric"),
+            RoomPerson(id: 0, name: "Zoe"),
+            RoomPerson(id: try #require(users["Zoe/Zoe"]), level: 1, name: "Zoe"),
+        ]
+        #expect(list.dropFirst(8) == expected.map(\.encoded).reduce(Data(), +))
+        let refused = try await ada.post("Hello?", 1, session, to: try #require(users["Eric/Bob"]))
+        #expect(refused.result == RoomProtocol.Result.person.rawValue)
+    }
+
     @Test func thePeopleComeInParts() {
         let people = (1...100).map { RoomPerson(id: UInt32($0), name: "Person number \($0) has a long name") }
         let first = RoomAnswer.people(people, version: 3, from: 0, limit: 2312)

@@ -28,10 +28,9 @@ extension StandaloneMCPBackend {
             }
         }
         let probe = InstallChannelProbe.current()
-        let bundleShort = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let config = UpdateCheckConfiguration.current(
             probe: probe,
-            infoDictionaryVersion: bundleShort,
+            infoDictionaryVersion: AfterTalkVersionResolver.version(inInfoDictionary: Bundle.main.infoDictionary),
             channelOverride: channelOverride,
             manifestURLOverride: urlOverride
         )

@@ -2,7 +2,7 @@
 // AfterTalkCLI
 //
 // MacIP Gateway CLI (`aft macip start`): IP over AppleTalk (DDP type 22)
-// with KIP control plane and zero-root userspace NAT.
+// with KIP control plane, and zero-root userspace NAT or addresses of the local network.
 
 import ArgumentParser
 import Foundation
@@ -20,7 +20,7 @@ import Glibc
 struct MacIPCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "macip",
-        abstract: "MacIP Gateway (IP over AppleTalk, DDP type 22 + userspace NAT)",
+        abstract: "MacIP Gateway (IP over AppleTalk, DDP type 22, with NAT or directly on your network)",
         subcommands: [Start.self]
     )
 
@@ -36,6 +36,12 @@ struct MacIPCommand: AsyncParsableCommand {
 
         @Option(name: [.short, .long], help: "Serve only this network: an interface name (e.g. en0, vmenet0), 'ltoudp', 'tashtalk:///dev/...', or serial device path (default: all networks of this computer)")
         var interface: String?
+
+        @Flag(name: .long, help: "Connect Macs directly to your network, with addresses from its DHCP server or from --pool-start and --pool-end, instead of sharing this computer's connection. Needs root, or '--mode xpc' on macOS.")
+        var direct = false
+
+        @Option(name: .long, help: "With --direct: the Ethernet or Wi-Fi interface of your network (default: the one this computer uses for the internet)")
+        var lanInterface: String?
 
         @Option(name: .long, help: "IPv4 subnet in CIDR notation (default: 192.168.199.0/24)")
         var subnet: String = MacIPGatewayConfiguration.Defaults.subnetCIDR
@@ -83,6 +89,10 @@ struct MacIPCommand: AsyncParsableCommand {
             guard !hostPort.contains(0) else {
                 throw ValidationError("--host-port must be between 1 and 65535.")
             }
+            guard direct || lanInterface == nil else { throw ValidationError("--lan-interface needs --direct.") }
+            guard !direct || (subnet == MacIPGatewayConfiguration.Defaults.subnetCIDR && gatewayIp == nil) else {
+                throw ValidationError("With --direct, the subnet and the gateway's address are those of your network, so leave out --subnet and --gateway-ip.")
+            }
         }
 
         func run() async throws {
@@ -103,7 +113,9 @@ struct MacIPCommand: AsyncParsableCommand {
                     mtu: mtu,
                     leaseDuration: leaseDuration,
                     enableICMPProxy: !noIcmpProxy,
-                    additionalHostPorts: hostPort
+                    additionalHostPorts: hostPort,
+                    direct: direct,
+                    lanInterface: lanInterface
                 )
             } catch {
                 throw ValidationError(error.localizedDescription)
@@ -112,6 +124,7 @@ struct MacIPCommand: AsyncParsableCommand {
             let gateway = MacIPGateways(
                 on: try parent.root.globalOptions.networks(interface: interface),
                 configuration: config,
+                openPort: { [mode = parent.root.globalOptions.mode] in try await LANPorts.open($0, mode: mode) },
                 onEvent: { interface, event in
                     switch event {
                     case .leaseAssigned(let lease):
@@ -137,12 +150,22 @@ struct MacIPCommand: AsyncParsableCommand {
 
             do {
                 print("MacIP Gateway")
+                if let settings = config.direct {
+                    // Everything else comes from the network, so connect first.
+                    try await gateway.start()
+                    let now = await gateway.snapshot()
+                    print("  Network:      \(now.directInterface ?? "") \(now.subnet), directly")
+                    print("  NBP Entity:   \(now.gatewayIP):\(MacIPConstants.nbpGatewayType)@\(config.zone) (\(config.gatewayName))")
+                    print("  Addresses:    \(settings.range.map { "\($0.lowerBound)–\($0.upperBound)" } ?? "from the network's DHCP server")")
+                    print("  DNS Server:   \(now.dnsServer)")
+                } else {
                 print("  NBP Entity:   \(config.gatewayIP):\(MacIPConstants.nbpGatewayType)@\(config.zone) (\(config.gatewayName))")
                 print("  Subnet:       \(config.subnet) (gateway \(config.gatewayIP), mask \(config.subnet.mask))")
                 print("  Dynamic Pool: \(config.poolRange.lowerBound)–\(config.poolRange.upperBound)")
                 print("  DNS Server:   \(config.dnsServer)")
+                }
                 print("  MTU / MSS:    \(config.mtu) bytes (TCP MSS clamped <= \(MacIPMTU.clampedTCPMSS))")
-                try await gateway.start()
+                if config.direct == nil { try await gateway.start() }
                 ServedNetworks.printProblems(await gateway.snapshot().networks)
                 print("Press Ctrl+C to stop.")
                 fflush(nil)

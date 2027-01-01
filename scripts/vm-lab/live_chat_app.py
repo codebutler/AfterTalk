@@ -90,6 +90,14 @@ def add_speech(mac: Mac, donor: Mac) -> None:
 
 
 def join(mac: Mac, name: str, room: Server) -> None:
+    enter_room(mac, name)
+    room.wait_for(f"{shown(name)} joined", 30)
+    time.sleep(4)
+    mac.screenshot("joined")
+
+
+def enter_room(mac: Mac, name: str) -> None:
+    """Enter the first room as soon as the program shows it."""
     if isinstance(mac, SnowMac):
         time.sleep(60)  # Its screen is scaled, so there is no fixed place to look at
     else:
@@ -100,9 +108,6 @@ def join(mac: Mac, name: str, room: Server) -> None:
     mac.type(NICKNAMES.get(name, (name, name))[0])
     mac.screenshot("name")
     mac.key("Return")
-    room.wait_for(f"{shown(name)} joined", 30)
-    time.sleep(4)
-    mac.screenshot("joined")
 
 
 def say(mac: Mac, text: str, room: Server, expected: str) -> None:

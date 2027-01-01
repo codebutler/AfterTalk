@@ -184,6 +184,9 @@ final class WASIVNetTCPConnection: @unchecked Sendable {
     private var connectWaiter: CheckedContinuation<Bool, Never>?
     private var connectResult: Bool?
     private var isClosed = false
+    /// Whether the other side will send no more. This side may still send (RFC 9293, 3.6,
+    /// CLOSE-WAIT): old browsers close their half after a request and then wait for the answer.
+    private var remoteFinished = false
     /// Whether the connection was reset, instead of closed by the other side.
     private(set) var endedInError = false
 
@@ -257,10 +260,12 @@ final class WASIVNetTCPConnection: @unchecked Sendable {
     }
 
     func handleIncomingData(_ data: Data) {
-        guard !isClosed, !data.isEmpty else { return }
+        guard !isClosed, !remoteFinished, !data.isEmpty else { return }
         continuation.yield(data)
     }
 
+    /// The other side closed its half, or with `isError` the whole connection is gone. After a normal
+    /// close the connection stays registered until ``close()``, which also closes this side's half.
     func handleRemoteClose(isError: Bool) {
         guard !isClosed else { return }
         endedInError = isError
@@ -271,8 +276,10 @@ final class WASIVNetTCPConnection: @unchecked Sendable {
                 waiter.resume(returning: false)
             }
         }
-        isClosed = true
+        remoteFinished = true
         continuation.finish()
+        guard isError else { return }
+        isClosed = true
         WASIVNetRegistry.shared.unregisterConnection(id: id)
     }
 

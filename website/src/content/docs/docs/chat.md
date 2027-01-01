@@ -108,4 +108,6 @@ Messages from the last seven days that you missed arrive once you’re connected
 
 Expect to meet people you don’t know. Everyone in the Lobby can see your name, your computer’s name and what you write. They can’t see your peer code, and being in the Lobby together doesn’t give them access to your folders, printers or Macs.
 
+While `aft p2p run` or the daemon’s `p2p` service is running, vintage Macs on your network can join too: the room **Lobby** shows up in AfterTalk Chat and GlobalTalk Chat. AfterTalk Chat lists everyone under the computer they’re at. In GlobalTalk Chat, Ben at Anna’s computer appears as “Anna/Ben”. Only Macs on the same network as your computer see your Lobby, not those behind a router.
+
 No central server runs the Lobby. Every linked computer stores the most recent messages (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.

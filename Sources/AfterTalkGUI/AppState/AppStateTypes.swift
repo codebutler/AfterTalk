@@ -117,6 +117,12 @@ struct ServerSelection {
             case .tcp: nil
             }
         }
+
+        /// The address as this computer's own AppleTalk networks know it. `nil` for a server behind
+        /// an AURP tunnel, which has its own numbering, and for TCP.
+        var localAppleTalkAddress: AppleTalkAddress? {
+            if case .aurp = self { nil } else { address }
+        }
     }
 
     let name: String

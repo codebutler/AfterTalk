@@ -25,10 +25,11 @@ import time
 import traceback
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import live_chat_app  # noqa: E402
 from live_mac import (  # noqa: E402
     REPO_ROOT,
     HFSDisk,
@@ -230,10 +231,10 @@ class Lab:
     def macs(self) -> List[Mac]:
         return [self.mac, *self.more_macs]
 
-    def add_mac(self, name: str, desktop: Desktop) -> Mac:
-        """Put one more Mac on the network."""
+    def add_mac(self, name: str, desktop: Desktop, network: Optional[Network] = None) -> Mac:
+        """Put one more Mac on the network, or on another one."""
         display = 170 + self.index + 40 * len(self.more_macs)
-        mac = Mac(desktop.machine, self.network, self.dir / name, self.cache, self.shots.with_name(f"{self.name}-{name}"), display)
+        mac = Mac(desktop.machine, network or self.network, self.dir / name, self.cache, self.shots.with_name(f"{self.name}-{name}"), display)
         self.more_macs.append(mac)
         mac.prepare()
         return mac
@@ -260,8 +261,8 @@ class Lab:
         server.wait_for("Press Ctrl+C", 30)
         return server
 
-    def start_peers(self) -> Dict[str, Server]:
-        """Bridge the Mac's network to two friends who connect at the same moment."""
+    def start_relay(self) -> str:
+        """Start a Nostr relay on this computer, where peers find each other. Returns its address."""
         relay_url = f"ws://127.0.0.1:{self.relay_port}"
         relay_module = REPO_ROOT / "scripts" / "wasm" / "demo" / "test-nostr-relay.mjs"
         relay = Server("relay", [
@@ -271,6 +272,11 @@ class Lab:
         ], self.dir / "relay.log")
         self.servers.append(relay)
         relay.wait_for("listening", 15)
+        return relay_url
+
+    def start_peers(self) -> Dict[str, Server]:
+        """Bridge the Mac's network to two friends who connect at the same moment."""
+        relay_url = self.start_relay()
 
         def start(name: str, *options: str) -> Server:
             peer = Server(name, [
@@ -288,7 +294,7 @@ class Lab:
         for name, seed in FRIENDS.items():
             folder = self.dir / name
             folder.mkdir(exist_ok=True)
-            friends[name] = start(name, "--seed-hex", seed, "--no-auto-lan-bridge", "--share", f"{name} Files={folder}", "--trust", code)
+            friends[name] = start(name, "--seed-hex", seed, "--no-auto-lan-bridge", "--no-lobby", "--share", f"{name} Files={folder}", "--trust", code)
         for name in FRIENDS:
             alice.wait_for(f'"displayName":"{name}\'s Mac","event":"peer_connected"', 60)
         return friends
@@ -350,9 +356,9 @@ class Lab:
         server.wait_for("Auth Policy", 30)
         return server
 
-    def start_ip_file_server(self, port: int) -> Server:
+    def start_ip_file_server(self, port: int, host: str = "127.0.0.1", prefix: Sequence[str] = ()) -> Server:
         server = Server("file server", [
-            str(self.aft), "--log-level", "debug", "afp", "serve", "--tcp-only", "--tcp-host", "127.0.0.1", "--tcp-port", str(port),
+            *prefix, str(self.aft), "--log-level", "debug", "afp", "serve", "--tcp-only", "--tcp-host", host, "--tcp-port", str(port),
             "--no-bonjour", "--no-slp", "--name", SERVER_NAME, "--volume", f"{self.share}:{VOLUME_NAME}", "--guest-write",
         ], self.dir / "file-server.log")
         self.servers.append(server)
@@ -966,6 +972,53 @@ def test_macip(lab: Lab) -> None:
         copy_both_ways(lab)
 
 
+def test_macip_direct(lab: Lab) -> None:
+    """Give the Mac an address of a network from its own DHCP server, and copy files with another computer there."""
+    gateway, lan = (f"aft{name}{lab.index}" for name in ("gw", "lan"))
+    inside = {name: ["ip", "netns", "exec", name] for name in (gateway, lan)}
+    leases = lab.dir / "leases"
+    for name in (gateway, lan):
+        subprocess.run(["ip", "netns", "del", name], stderr=subprocess.DEVNULL)
+        run(["ip", "netns", "add", name])
+        run(["ip", "-n", name, "link", "set", "lo", "up"])
+    try:
+        run(["ip", "-n", gateway, "link", "add", "eth0", "type", "veth", "peer", "name", "eth0", "netns", lan])
+        for name, address in ((gateway, "10.77.0.2/24"), (lan, "10.77.0.1/24")):
+            run(["ip", "-n", name, "address", "add", address, "dev", "eth0"])
+            run(["ip", "-n", name, "link", "set", "eth0", "up"])
+        run(["ip", "-n", gateway, "route", "add", "default", "via", "10.77.0.1"])
+        run(["ip", "link", "set", lab.network.add_host_port("ip"), "netns", gateway, "name", "appletalk"])
+        run(["ip", "-n", gateway, "link", "set", "appletalk", "up"])
+
+        with nearly_full_disk(lab):
+            add_files(lab)
+            dhcp = Server("DHCP server", [
+                *inside[lan], "dnsmasq", "--conf-file=/dev/null", "--no-daemon", "--user=root", "--port=0", "--log-dhcp",
+                "--interface=eth0", "--bind-interfaces", "--dhcp-range=10.77.0.100,10.77.0.150,10m", "--pid-file=",
+                f"--dhcp-leasefile={leases}",
+            ], lab.dir / "dhcp.log")
+            lab.servers.append(dhcp)
+            macip = Server("MacIP gateway", [
+                *inside[gateway], str(lab.aft), "--log-level", "debug", "macip", "start", "--interface", "appletalk", "--direct",
+            ], lab.dir / "macip.log")
+            lab.servers.append(macip)
+            macip.wait_for("Press Ctrl+C", 30)
+            server = lab.start_ip_file_server(548, "10.77.0.1", inside[lan])
+            lab.boot()
+            configure_macip(lab)
+            lab.mount_by_address(server, "10.77.0.1")
+            address = leases.read_text().split()[2]
+            log(f"The Mac has {address}")
+            # The other way, which address translation does not allow.
+            run([*inside[lan], "ping", "-c", "3", "-W", "5", address])
+            copy_both_ways(lab)  # Shuts the Mac down at the end
+            for other in lab.servers:
+                other.stop()
+    finally:
+        for name in (gateway, lan):
+            run(["ip", "netns", "del", name])
+
+
 @contextlib.contextmanager
 def nearly_full_disk(lab: Lab) -> Iterator[None]:
     """Share a folder on a disk with less than 2 GB free, and far more used than the Mac has room for.
@@ -1412,6 +1465,73 @@ def test_chat(lab: Lab) -> None:
     lab.mac.screenshot("aft-visited")
 
 
+def test_lobby(lab: Lab) -> None:
+    """Three Macs on the networks of two linked computers talk in the Lobby: two with the real GlobalTalk Chat, and
+    Alan with our own AfterTalk Chat (classic/chat)."""
+    app = fetch_chat_app(lab)
+    own_app = lab.dir / "aftertalk-chat.bin"
+    own_app.write_bytes(live_chat_app.named(live_chat_app.PROGRAM.read_bytes(), live_chat_app.NAME))
+    with Network(f"{lab.network.prefix}r") as far:
+        # The name, its Mac, the system and the computer that runs the Lobby there.
+        people = {"Ada": (lab.mac, SYSTEM_755, "Anna"), "Grace": (lab.add_mac("grace", SYSTEM_755), SYSTEM_755, "Anna"),
+                  "Alan": (lab.add_mac("alan", MAC_OS_81, far), MAC_OS_81, "Ben")}
+        alan = people["Alan"][0]
+        with_globaltalk = [(mac, system) for mac, system, _ in people.values() if mac is not alan]
+        for mac, _ in with_globaltalk:
+            with HFSDisk(mac.disk) as disk:
+                disk.add_macbinary(":Desktop Folder:", app)
+        live_chat_app.install(alan, own_app)
+        relay_url = lab.start_relay()
+        nodes: Dict[str, Server] = {}
+        try:
+            for name, seed, network in (("Anna", "a1" * 32, lab.network), ("Ben", "b2" * 32, far)):
+                options = []
+                if nodes:
+                    ready = next(line for line in nodes["Anna"].text().splitlines() if '"event":"ready"' in line)
+                    options = ["--trust", json.loads(ready)["peerCode"]]
+                nodes[name] = Server(name, [
+                    str(lab.aft), "--log-level", "debug", "p2p", "run", "--relay", relay_url, "--no-stun", "--auto-approve",
+                    "--no-auto-lan-bridge", "--status-json", "--name", name, "--zone", name, "--seed-hex", seed,
+                    "--interface", network.add_host_port("lo"), "--lobby-name", name, *options,
+                ], lab.dir / f"{name.lower()}.log")
+                nodes[name].wait_for('"event":"ready"', 30)
+            nodes["Anna"].wait_for('"event":"peer_connected"', 60)
+            alan.boot()
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                list(pool.map(lambda person: boot_to_desktop(person[0], person[1], timeout=180), with_globaltalk))
+            for name, (mac, _, _) in people.items():
+                if mac is alan:
+                    live_chat_app.enter_room(mac, name)
+                else:
+                    join_chat(mac, name)
+                for node in nodes.values():  # Everyone is seen on both computers
+                    wait_until(f"{name} in the Lobby", lambda: name in lobby_people(node), 30)
+                mac.screenshot("joined")
+            for name, (mac, _, here) in people.items():
+                if mac is not alan:
+                    mac.click(*CHAT_TEXT_FIELD)
+                mac.type(f"Hello from {name}")
+                mac.key("Return")
+                for node in nodes.values():
+                    node.wait_for(f'"name":"{name}","node":"{here}","text":"Hello from {name}"', 30)
+            time.sleep(10)  # Each Mac asks for new messages every few seconds
+            for mac, _, _ in people.values():
+                mac.screenshot("conversation")
+            alan.key("alt+q")
+            wait_until("Alan to leave", lambda: "Alan" not in lobby_people(nodes["Anna"]), 30)
+            time.sleep(8)
+            lab.mac.screenshot("alan-left")
+        finally:
+            for node in nodes.values():  # They hold ports of both networks
+                node.stop()
+
+
+def lobby_people(node: Server) -> List[str]:
+    """Who is in the Lobby now, as a computer last told."""
+    told = [line for line in node.text().splitlines() if '"event":"lobby_people"' in line]
+    return [person for place in json.loads(told[-1])["nodes"] for person in place["people"]] if told else []
+
+
 # --shard deals these out in turn, so a test in the middle would change which ones share a machine. Add new ones at the end.
 TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "copy-7.5.5": (test_mount_and_copy, SYSTEM_755),
@@ -1429,15 +1549,17 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "killed-8.1": (test_server_killed, MAC_OS_81),
     "killed-7.5.5": (test_server_killed, SYSTEM_755),
     "macip-8.1": (test_macip, MAC_OS_81),
+    "macip-direct-8.1": (test_macip_direct, MAC_OS_81),
     "dial-8.1": (test_dial, MAC_OS_81),
     "assistant-8.1": (test_assistant, MAC_OS_81),
     "assistant4-8.1": (test_assistant_4, MAC_OS_81),
     "arap-9.0.4": (test_arap, MAC_OS_904),
     "networks-7.5.5": (test_two_networks, SYSTEM_755),
     "chat-7.5.5": (test_chat, SYSTEM_755),
+    "lobby-7.5.5": (test_lobby, SYSTEM_755),
 }
 # Three Macs at once slow down the other tests, so these only run when they are named.
-RUN_ALONE = {"chat-7.5.5"}
+RUN_ALONE = {"chat-7.5.5", "lobby-7.5.5"}
 
 
 def run_test(name: str, index: int, args: argparse.Namespace) -> bool:

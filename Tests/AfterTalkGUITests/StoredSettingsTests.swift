@@ -44,6 +44,8 @@ struct StoredSettingsTests {
             stored: """
             {
               "autoStart": true,
+              "connectsDirectly": true,
+              "directRange": "10.9.0.5-10.9.0.9",
               "dnsServer": "10.9.0.53",
               "subnetCIDR": "10.9.0.0/24"
             }

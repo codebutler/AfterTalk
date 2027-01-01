@@ -49,6 +49,8 @@ public enum PacketFirewallRule: String, CaseIterable, Codable, Sendable {
     case pingOfDeath = "ping_of_death"
     /// Too many new TCP connections in a second.
     case synFlood = "syn_flood"
+    /// A connection or request from the internet that the Mac did not ask for.
+    case unsolicitedFromInternet = "unsolicited_from_internet"
 
     /// The reason in the words shown to people.
     public var displayName: String {
@@ -68,6 +70,7 @@ public enum PacketFirewallRule: String, CaseIterable, Codable, Sendable {
         case .broadcastEcho: "Echo to a whole network"
         case .pingOfDeath: "Ping of death"
         case .synFlood: "Connection flood"
+        case .unsolicitedFromInternet: "Uninvited from the internet"
         }
     }
 }
@@ -288,6 +291,74 @@ public final class PacketFirewall: @unchecked Sendable {
             counts[receiver] = count
             return count.connections > Self.maxNewConnectionsPerSecond
         }
+    }
+}
+
+// MARK: - Uninvited from the internet
+
+/// Keeps the internet from starting connections to old Macs that have an address of the local network.
+///
+/// A router at home that translates addresses does this already. One that doesn't, such as at a university
+/// where every computer has a public address, would leave a Mac without any protection. So packets that start
+/// something only pass from the local network, and from hosts that the Mac itself talked to lately. The latter
+/// keeps active FTP working, whose server opens the data connection (RFC 959 section 3.2).
+public final class InternetGuard: @unchecked Sendable {
+    /// How long a host that a Mac sent something to may start connections to it.
+    static let contactLifetime: Duration = .seconds(600)
+    static let maxContacts = 4096
+
+    private struct Contact: Hashable {
+        let mac: UInt32, host: UInt32
+    }
+
+    private let localNetwork: (address: UInt32, mask: UInt32)
+    private let lock = PlatformLock()
+    private var contacts: [Contact: ContinuousClock.Instant] = [:]
+
+    /// - Parameter localNetwork: In host byte order.
+    public init(localNetwork: (address: UInt32, mask: UInt32)) { self.localNetwork = localNetwork }
+
+    /// Whether `address` is in the local network or in a range that the internet does not carry: private use
+    /// (RFC 1918), carrier NAT (RFC 6598), link-local (RFC 3927) and loopback.
+    func isLocal(_ address: UInt32) -> Bool {
+        address & localNetwork.mask == localNetwork.address & localNetwork.mask
+            || address >> 24 == 10 || address >> 20 == 0xAC1 || address >> 16 == 0xC0A8
+            || address >> 22 == 0x6440_0000 >> 22 || address >> 16 == 0xA9FE || address >> 24 == 127
+    }
+
+    /// The Mac with the address `mac` sent something to `host`.
+    public func noteContact(from mac: UInt32, to host: UInt32, now: ContinuousClock.Instant = .now) {
+        guard !isLocal(host) else { return }
+        lock.withLock {
+            if contacts.count >= Self.maxContacts, contacts[Contact(mac: mac, host: host)] == nil {
+                contacts = contacts.filter { now - $0.value < Self.contactLifetime }
+                if contacts.count >= Self.maxContacts, let oldest = contacts.min(by: { $0.value < $1.value })?.key {
+                    contacts[oldest] = nil
+                }
+            }
+            contacts[Contact(mac: mac, host: host)] = now
+        }
+    }
+
+    /// Checks a whole IPv4 packet, not a fragment, that passed ``PacketFirewall/violation(inIPv4:)``.
+    public func violation(inIPv4 packet: Data, now: ContinuousClock.Instant = .now) -> PacketFirewallRule? {
+        let bytes = [UInt8](packet)
+        guard bytes.count >= 20 else { return .malformedIP }
+        func address(_ offset: Int) -> UInt32 { bytes[offset..<offset + 4].reduce(0) { $0 << 8 | UInt32($1) } }
+        let host = address(12), header = Int(bytes[0] & 0x0F) * 4
+        guard !isLocal(host) else { return nil }
+
+        let startsSomething = switch bytes[9] {
+        case 6: bytes.count > header + 13 && bytes[header + 13] & 0x12 == 0x02 // SYN without ACK (RFC 9293 section 3.5)
+        case 17: true
+        // Echo, timestamp, information and address mask requests (RFC 792, RFC 950).
+        case 1: bytes.count > header && [8, 13, 15, 17].contains(bytes[header])
+        default: true
+        }
+        guard startsSomething else { return nil }
+        let last = lock.withLock { contacts[Contact(mac: address(16), host: host)] }
+        if let last, now - last < Self.contactLifetime { return nil }
+        return .unsolicitedFromInternet
     }
 }
 

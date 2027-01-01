@@ -1,100 +1,17 @@
 // StandaloneMCPBackend+ANACopyQuit.swift
 // AfterTalkMCP
 //
-// Shared local dual-fork/MacBinary/BinHex/AppleDouble item loader (`loadLocalCopyItem`)
-// and MCP backend implementations for:
+// MCP backend implementations for:
 // - `ana_copy_items`: Authentic ANA 4.0 / ARD 1.x Copy Items (`0x28`/`0x0F`/`0x2A`/`0x02`/`0x2B`)
 //   dual-fork push (works even when AppleShare File Sharing is disabled) with optional Copy and Open.
 // - `ana_quit_apps`: Authentic ANA 4.0 Quit Applications (`0x41`, 0-byte payload).
 
 #if !os(WASI)
 public import AfterTalkDaemon
+import AfterTalkClient
 import Foundation
 public import MCP
-public import AppleNetworkAssistant
-import ClassicMacArchives
-import Utilities
-
-/// Shared loader converting a local file, directory, AppleDouble sidecar (`._*`),
-/// MacBinary I/II/III (`.bin`), or BinHex 4.0 (`.hqx`) into a dual-fork `ANACopyItem`
-/// ready for `ANASession.copyItem(_:)`. Shared by CLI, GUI, and MCP frontends.
-public enum ANACopyItemLoader {
-
-    /// Load a local filesystem path into an `ANACopyItem`, automatically unwrapping
-    /// MacBinary (`.bin`) and BinHex 4.0 (`.hqx`) files when `unwrapArchives` is `true`,
-    /// and preserving native macOS resource forks (`..namedfork/rsrc`), FinderInfo xattrs,
-    /// and AppleDouble (`._*`) sidecars.
-    public static func load(
-        fromLocalPath path: String,
-        overrideName: String? = nil,
-        overrideType: String? = nil,
-        overrideCreator: String? = nil,
-        unwrapArchives: Bool = true
-    ) throws -> ANACopyItem {
-        let expandedPath = (path as NSString).expandingTildeInPath
-        let url = URL(fileURLWithPath: expandedPath)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            throw AfterTalkMCPError.invalidArgument("Local path does not exist: \(path)")
-        }
-        let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-
-        let type4CC = overrideType.flatMap { $0.isEmpty ? nil : ANACopyItem.fourCC($0) }
-        let creator4CC = overrideCreator.flatMap { $0.isEmpty ? nil : ANACopyItem.fourCC($0) }
-
-        if !isDir && unwrapArchives,
-           let raw = try? Data(contentsOf: url) {
-            if BinHex4.isBinHex(raw), let decoded = try? BinHex4.decode(raw) {
-                return fromClassicMacFile(
-                    decoded,
-                    overrideName: overrideName,
-                    overrideType: type4CC,
-                    overrideCreator: creator4CC
-                )
-            }
-            if MacBinary.detectVersion(raw) != nil, let decoded = try? MacBinary.decode(raw) {
-                return fromClassicMacFile(
-                    decoded,
-                    overrideName: overrideName,
-                    overrideType: type4CC,
-                    overrideCreator: creator4CC
-                )
-            }
-        }
-
-        return try ANACopyItem.load(
-            fromLocalPath: url.path,
-            overrideName: overrideName,
-            overrideType: type4CC,
-            overrideCreator: creator4CC
-        )
-    }
-
-    private static func fromClassicMacFile(
-        _ file: ClassicMacFile,
-        overrideName: String?,
-        overrideType: UInt32?,
-        overrideCreator: UInt32?
-    ) -> ANACopyItem {
-        let fi = file.finderInfo
-        let fxInfo: Data = (fi.data.count >= 32)
-            ? Data(fi.data[16..<32])
-            : Data(repeating: 0, count: 16)
-        return ANACopyItem(
-            name: (overrideName?.isEmpty == false) ? overrideName! : file.filename,
-            dataFork: file.dataFork,
-            resourceFork: file.resourceFork,
-            fileType: overrideType ?? file.fileType.value,
-            creator: overrideCreator ?? file.creator.value,
-            finderFlags: file.finderFlags.rawValue,
-            extendedFinderInfo: fxInfo,
-            creationDateMac: file.creationDate.map { ANACopyItem.macTimestamp(from: $0, timeZone: .gmt) }
-                ?? ANACopyItem.currentMacTimestamp(),
-            modificationDateMac: file.modificationDate.map { ANACopyItem.macTimestamp(from: $0, timeZone: .gmt) }
-                ?? ANACopyItem.currentMacTimestamp(),
-            isLocked: file.isProtected
-        )
-    }
-}
+import AppleNetworkAssistant
 
 extension StandaloneMCPBackend {
 
