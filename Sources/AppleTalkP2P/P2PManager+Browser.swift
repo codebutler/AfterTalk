@@ -440,7 +440,8 @@ extension P2PManager {
         _ reference: String, note: String, permissions: PeerPermissions
     ) throws -> PendingTrustRequest? {
         guard let pairingCode = P2PManualPairingCode(reference) else { return nil }
-        try pairingCode.checkVersion()
+        // A code that the user enters counts as Connect.
+        disconnectedPeers.remove(try pairingCode.checkVersion())
         Self.browserHooks?.onAcceptSignal(reference)
         let request = trustStore.recordOutgoingRequest(
             peerID: reference,

@@ -161,7 +161,7 @@ struct ServiceDependencyTests {
         var options = DaemonSupervisorOptions()
         options.firstRetryDelay = .milliseconds(50)
         let supervisor = DaemonSupervisor(config: config, options: options)
-        _ = try await supervisor.startService(kind: "print_server", config: settings, serviceID: "printer")
+        _ = try await supervisor.startService(kind: "print", config: settings, serviceID: "printer")
 
         // Another program takes the port in the moment between the stop and the start.
         var thief: UsedPort?

@@ -789,9 +789,11 @@ export class BrowserP2PBridge {
         break;
       }
       case 'connect_public_guest': {
+        this._disconnectedPeers.delete(peerID);
         this._registerPairwisePeer(peerID, displayName, true);
         if (!this._canSendNow(peerID, actionObj)) return;
         await this._sendInboxMessage('public_hello', peerID);
+        this._broadcastHello(true);
         await this.initiateWebRTCConnection(peerID, displayName, true);
         break;
       }
@@ -825,6 +827,7 @@ export class BrowserP2PBridge {
         // Trusted again, so a revocation that was not sent yet no longer holds.
         if (this._waitingActions.get(peerID)?.action === 'revoke_peer') this._waitingActions.delete(peerID);
         this._registerPairwisePeer(peerID, displayName, false);
+        this._broadcastHello(true);
         await this.initiateWebRTCConnection(peerID, displayName, false);
         break;
       }
@@ -841,9 +844,14 @@ export class BrowserP2PBridge {
         break;
       }
       case 'disconnect_peer': {
-        if (String(actionObj.stay) === 'true') this._disconnectedPeers.add(peerID);
+        // Another tab of this browser says hello every few seconds, so it always has to be kept away.
+        const isTab = this.peers.get(peerID)?.transport === 'broadcast-channel';
+        if (isTab || String(actionObj.stay) === 'true') this._disconnectedPeers.add(peerID);
         // Tell the peer this is deliberate; it would otherwise try to reconnect.
         this.disconnectWebRTCPeer(peerID, this._webrtcSessions.has(peerID));
+        // Links made by hand and other tabs have no session there.
+        this._removePeer(peerID);
+        if (isTab) this._broadcastHello();
         break;
       }
       default:
@@ -1609,6 +1617,7 @@ export class BrowserP2PBridge {
     const { fields, sender, hash } = opened;
     const { peerID } = sender;
     if (!this.running) this.start();
+    this._disconnectedPeers.delete(peerID);
 
     if (kind === 'answer') {
       const session = this._pendingWebRTC.get(fields.sessionNonce);
@@ -1691,13 +1700,19 @@ export class BrowserP2PBridge {
         displayName: this.displayName,
         zoneName: this.zoneName,
         initial: Boolean(initial),
+        // Whom the user disconnected here: that tab ends the link as well.
+        refused: [...this._disconnectedPeers],
         ts: Date.now(),
       });
     } catch {}
   }
 
   _handleBroadcastMessage(msg) {
-    if (!this.running || !msg || msg.peerId === this.peerId) return;
+    if (!this.running || !msg || msg.peerId === this.peerId || this._disconnectedPeers.has(msg.peerId)) return;
+    if (msg.refused?.includes(this.peerId)) {
+      if (this.peers.get(msg.peerId)?.transport === 'broadcast-channel') this._removePeer(msg.peerId);
+      return;
+    }
 
     const makeBroadcastPeer = (info) => this._ensurePeer({
       peerId: info.peerId,

@@ -406,7 +406,7 @@ A relay could store a signal and send it again later. A receiver therefore:
 2. remembers each signal it has handled for at least that long, and ignores a second copy;
 3. obeys `"bye"` only if its `sessionNonce` is the one of the current session.
 
-A node whose user has disconnected a Trusted Peer makes no offers to it, and answers each of its offers with a `"bye"` for that offer's `sessionNonce`. This ends when the user connects the peer again, or with the next start of the node.
+A node whose user has disconnected a Trusted Peer makes no offers to it, and answers each of its offers with a `"bye"` for that offer's `sessionNonce`. This ends when the user connects the peer again, or with the next start of the node. Between two tabs of one browser, which find each other over `BroadcastChannel`, the `hello` message lists in `refused` the peer IDs that its user has disconnected, and those tabs end the link too.
 
 Peer clocks must agree to within five minutes, as for Directory cards.
 

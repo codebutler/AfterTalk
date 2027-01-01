@@ -39,8 +39,10 @@ struct LobbyServiceTests {
         _ = await link(nodes[1], nodes[2])
         await nodes[0].setPeople([ada, bob])
         try await nodes[0].post("Hello", as: ada)
-        let tooLong = String(repeating: "x", count: GlobalTalkChat.maxTextLength + 1)
-        await #expect(throws: LobbyService.Problem.tooLong) { try await nodes[0].post(tooLong, as: ada) }
+        let full = String(repeating: "x", count: GlobalTalkChat.maxTextLength)
+        for tooLong in [full + "x", full + " more"] {
+            await #expect(throws: LobbyService.Problem.tooLong) { try await nodes[0].post(tooLong, as: ada) }
+        }
         try await nodes[0].post("waves", as: bob, isAction: true)
         #expect(await eventually { await nodes[2].lines.count == 2 })
         let lines = await nodes[2].lines

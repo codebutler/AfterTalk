@@ -274,8 +274,9 @@ public actor LobbyService {
     /// Says something for a person at this node.
     public func post(_ text: String, as person: LobbyPerson, isAction: Bool = false) throws {
         guard mesh != nil else { throw Problem.isOff }
-        guard let text = LobbyText.clean(text, limit: GlobalTalkChat.maxTextLength + 1) else { throw Problem.noText }
-        guard text.count <= GlobalTalkChat.maxTextLength else { throw Problem.tooLong }
+        guard let text = LobbyText.visible(text) else { throw Problem.noText }
+        // Refused, not cut, so that nobody thinks that all of it was sent.
+        guard LobbyText.fits(text, limit: GlobalTalkChat.maxTextLength) else { throw Problem.tooLong }
         guard let person = LobbyText.clean(person) else { throw Problem.noName }
         let content = LobbyTextContent(kind: isAction ? "do" : "say", node: nodeName, person: person, text: text)
         guard let record = try mesh?.post(JSONEncoder().encode(content), now: Date()) else { return }

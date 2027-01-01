@@ -494,7 +494,8 @@ public actor DaemonSupervisor {
             stoppedServiceIDs.remove(sid)
             services[sid] = RunningService(
                 service: service, parts: parts, config: cfg.merging(service.restartSettings) { $1 },
-                request: .init(kind: lowerKind, config: cfg)
+                // `lpr` has other defaults than `print_server`. Every other name of a kind means the same.
+                request: .init(kind: lowerKind == "lpr" ? lowerKind : type.kind.rawValue, config: cfg)
             )
             failedServices[sid] = nil
         } catch {
