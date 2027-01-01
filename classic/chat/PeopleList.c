@@ -64,11 +64,11 @@ static void DrawPattern(short left, short top, const unsigned short *rows) {
 }
 
 // The dot at the right tells who is there: green for online, orange for idle, gray for nobody. Without colors it is
-// black, striped, or has a few dots.
+// black, striped or empty.
 static void DrawDot(short left, short top, const Person *person) {
     static const unsigned short online[] = {0x1E00, 0x7F80, 0x7F80, 0xFFC0, 0xFFC0, 0xFFC0, 0xFFC0, 0x7F80, 0x7F80, 0x1E00};
     static const unsigned short idle[] = {0x1E00, 0x7F80, 0x4080, 0xFFC0, 0x8040, 0xFFC0, 0x8040, 0x7F80, 0x6180, 0x1E00};
-    static const unsigned short away[] = {0x1E00, 0x6180, 0x4080, 0x9240, 0x8040, 0x8040, 0x9240, 0x4080, 0x6180, 0x1E00};
+    static const unsigned short away[] = {0x1E00, 0x6180, 0x4080, 0x8040, 0x8040, 0x8040, 0x8040, 0x4080, 0x6180, 0x1E00};
     RGBColor green = {0x0000, 0xBBBB, 0x3333}, orange = {0xFFFF, 0x9999, 0x0000}, gray = {0xBBBB, 0xBBBB, 0xBBBB};
     RGBColor black = {0, 0, 0};
     Rect dot;
