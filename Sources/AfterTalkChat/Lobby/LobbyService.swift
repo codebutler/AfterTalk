@@ -53,7 +53,8 @@ public actor LobbyService {
     private var mesh: LobbyMesh<UUID>?
     /// What ``start()`` and ``stop()`` last asked for.
     private var isWanted = false
-    private var nodeName: String
+    /// The name under which the others see this node.
+    public private(set) var nodeName: String
     private var people: [LobbyPerson] = []
 
     private var links: [UUID: AsyncStream<LobbyMessage>.Continuation] = [:]

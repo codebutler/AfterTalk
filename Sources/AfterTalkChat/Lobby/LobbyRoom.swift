@@ -169,7 +169,8 @@ public actor LobbyRoom {
     private func showGuests() async {
         guard let server else { return }
         let nodes = await lobby.nodes.filter { !$0.isSelf }
-        await server.setGuests(Set(nodes.flatMap { node in node.people.map { Self.guest($0, at: node.name, node.id) } }))
+        let guests = Set(nodes.flatMap { node in node.people.map { Self.guest($0, at: node.name, node.id) } })
+        await server.setGuests(guests, here: await lobby.nodeName)
     }
 
     /// Tells the other nodes who is here.
@@ -202,10 +203,11 @@ public actor LobbyRoom {
         // Each name can use what the other one leaves.
         let free = GlobalTalkChat.maxNicknameLength - 1
         let forNode = max(12, free - length(person.name))
+        let computer = ChatGuest.Computer(id: author.base64EncodedString(), name: node)
         let node = ChatRoom.clean(node.replacingOccurrences(of: "/", with: "-"), limit: forNode)
         let name = ChatRoom.clean(person.name, limit: free - length(node))
         return ChatGuest(
-            place: author.base64EncodedString() + (person.computer ?? ""), nickname: "\(node)/\(name)"
+            computer: computer, name: person.name, machine: person.computer ?? "", nickname: "\(node)/\(name)"
         )
     }
 }

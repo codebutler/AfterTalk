@@ -189,14 +189,16 @@ struct LobbyRoomTests {
         )
         try await server.start()
         func ask(from network: UInt16) {
-            link.deliver(AppleTalkDatagram(
-                sourceNet: network, sourceNode: 10, sourceSocket: 250, destinationNet: 1, destinationNode: 5,
-                destinationSocket: NBPConstants.nisSocket, protocolType: DDPConstants.protocolNBP,
-                payload: NBPBuilder.lookupPacket(
-                    object: "=", type: GlobalTalkChat.nbpType, zone: "*", id: 1,
-                    address: AppleTalkAddress(network: network, node: 10, socket: 250)
-                )
-            ))
+            for type in [GlobalTalkChat.nbpType, RoomProtocol.nbpType] {
+                link.deliver(AppleTalkDatagram(
+                    sourceNet: network, sourceNode: 10, sourceSocket: 250, destinationNet: 1, destinationNode: 5,
+                    destinationSocket: NBPConstants.nisSocket, protocolType: DDPConstants.protocolNBP,
+                    payload: NBPBuilder.lookupPacket(
+                        object: "=", type: type, zone: "*", id: 1,
+                        address: AppleTalkAddress(network: network, node: 10, socket: 250)
+                    )
+                ))
+            }
             link.deliver(AppleTalkDatagram(
                 sourceNet: network, sourceNode: 10, sourceSocket: 250, destinationNet: 1, destinationNode: 5,
                 destinationSocket: 205, protocolType: DDPConstants.protocolATP,
@@ -209,7 +211,7 @@ struct LobbyRoomTests {
         ask(from: 700)
         ask(from: 1)
         #expect(await eventually { await link.sent(type: DDPConstants.protocolATP).count > 0 })
-        #expect(await eventually { await link.sent(type: DDPConstants.protocolNBP).map(\.destination.network) == [1] })
+        #expect(await eventually { await link.sent(type: DDPConstants.protocolNBP).map(\.destination.network) == [1, 1] })
         #expect(await link.sent(type: DDPConstants.protocolATP).map(\.destination.network) == [1])
         await server.stop()
     }
@@ -238,7 +240,7 @@ struct LobbyRoomTests {
         #expect(name("Bob", "A very long name of a computer") == "A very long name of a comp/Bob")
         #expect(name("Someone with quite a long name", "A very long name") == "A very long/Someone with quite")
         var room = ChatRoom(shared: ("Lobby", "Note"))
-        room.setGuests([ChatGuest(place: "x", nickname: "Eric/Bob")], date: .now)
+        room.setGuests([ChatGuest(computer: .init(id: "x", name: "Eric"), name: "Bob", nickname: "Eric/Bob")], date: .now)
         let node = ChatNode(network: 1, node: 2)
         let session = try room.logIn(ChatLogin(nickname: "Eric/Bob"), from: node, date: .now).session
         room.keepAlive(session.id, date: .now)

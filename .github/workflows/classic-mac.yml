@@ -110,7 +110,9 @@ jobs:
 
       # A tar file, because artifacts lose the permission to execute.
       - name: Pack the programs
-        run: tar --zstd -cf live-bin.tar.zst aft-bin sheepshaver snowemu classic/build/ChatProbe.bin
+        run: |
+          tar --zstd -cf live-bin.tar.zst aft-bin sheepshaver snowemu classic/build/ChatProbe.bin \
+            classic/build/AfterTalkChat.bin classic/build/AfterTalkChatStrip.bin
 
       - name: Upload the programs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -147,6 +149,13 @@ jobs:
           - name: lobby
             id: lobby
             run: live_tests.py lobby-7.5.5 --print-screenshots
+          - name: AfterTalk Chat on four Macs
+            id: chat-app
+            snow: true
+            run: live_chat_app.py --sound --print-screenshots
+          - name: AfterTalk Chat through scripts
+            id: chat-script
+            run: live_mcp_script.py --print-screenshots
           - name: start from the network
             id: netboot
             run: live_netboot_test.py --print-screenshots
@@ -189,7 +198,7 @@ jobs:
           sudo cp snowemu /usr/local/bin/
 
       - name: Control a Mac through the MCP server
-        if: matrix.snow
+        if: matrix.id == 'probe'
         run: sudo python3 -u scripts/vm-lab/live_mcp_chat.py --aft aft-bin/aft --print-screenshots
 
       - name: Mount a server on Linux

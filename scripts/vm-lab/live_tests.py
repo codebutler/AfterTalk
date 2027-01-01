@@ -29,6 +29,7 @@ from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import live_chat_app  # noqa: E402
 from live_mac import (  # noqa: E402
     REPO_ROOT,
     HFSDisk,
@@ -1418,15 +1419,21 @@ def test_chat(lab: Lab) -> None:
 
 
 def test_lobby(lab: Lab) -> None:
-    """Three Macs on the networks of two linked computers talk in the Lobby with the real GlobalTalk Chat."""
+    """Three Macs on the networks of two linked computers talk in the Lobby: two with the real GlobalTalk Chat, and
+    Alan with our own AfterTalk Chat (classic/chat)."""
     app = fetch_chat_app(lab)
+    own_app = lab.dir / "aftertalk-chat.bin"
+    own_app.write_bytes(live_chat_app.named(live_chat_app.PROGRAM.read_bytes(), live_chat_app.NAME))
     with Network(f"{lab.network.prefix}r") as far:
         # The name, its Mac, the system and the computer that runs the Lobby there.
         people = {"Ada": (lab.mac, SYSTEM_755, "Anna"), "Grace": (lab.add_mac("grace", SYSTEM_755), SYSTEM_755, "Anna"),
                   "Alan": (lab.add_mac("alan", MAC_OS_81, far), MAC_OS_81, "Ben")}
-        for mac, _, _ in people.values():
+        alan = people["Alan"][0]
+        with_globaltalk = [(mac, system) for mac, system, _ in people.values() if mac is not alan]
+        for mac, _ in with_globaltalk:
             with HFSDisk(mac.disk) as disk:
                 disk.add_macbinary(":Desktop Folder:", app)
+        live_chat_app.install(alan, own_app)
         relay_url = lab.start_relay()
         nodes: Dict[str, Server] = {}
         try:
@@ -1442,15 +1449,20 @@ def test_lobby(lab: Lab) -> None:
                 ], lab.dir / f"{name.lower()}.log")
                 nodes[name].wait_for('"event":"ready"', 30)
             nodes["Anna"].wait_for('"event":"peer_connected"', 60)
+            alan.boot()
             with concurrent.futures.ThreadPoolExecutor() as pool:
-                list(pool.map(lambda person: boot_to_desktop(person[0], person[1], timeout=180), people.values()))
+                list(pool.map(lambda person: boot_to_desktop(person[0], person[1], timeout=180), with_globaltalk))
             for name, (mac, _, _) in people.items():
-                join_chat(mac, name)
+                if mac is alan:
+                    live_chat_app.enter_room(mac, name)
+                else:
+                    join_chat(mac, name)
                 for node in nodes.values():  # Everyone is seen on both computers
                     wait_until(f"{name} in the Lobby", lambda: name in lobby_people(node), 30)
                 mac.screenshot("joined")
             for name, (mac, _, here) in people.items():
-                mac.click(*CHAT_TEXT_FIELD)
+                if mac is not alan:
+                    mac.click(*CHAT_TEXT_FIELD)
                 mac.type(f"Hello from {name}")
                 mac.key("Return")
                 for node in nodes.values():
@@ -1458,7 +1470,7 @@ def test_lobby(lab: Lab) -> None:
             time.sleep(10)  # Each Mac asks for new messages every few seconds
             for mac, _, _ in people.values():
                 mac.screenshot("conversation")
-            people["Alan"][0].key("alt+q")
+            alan.key("alt+q")
             wait_until("Alan to leave", lambda: "Alan" not in lobby_people(nodes["Anna"]), 30)
             time.sleep(8)
             lab.mac.screenshot("alan-left")

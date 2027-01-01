@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Uses AfterTalk Chat (classic/chat) on emulated Macs from System 6.0.8 to Mac OS 9.0.4, in a room of `aft`.
+
+The Macs start the program themselves. The test then types like a person: a name, Return to join, and
+messages. What the Macs said is checked in the server's log, and how it looks on the screenshots.
+
+    sudo python3 scripts/vm-lab/live_chat_app.py --aft aft-bin/aft
+"""
+
+from __future__ import annotations
+
+import argparse
+import binascii
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import traceback
+import wave
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_mac import MENU_BAR_ROWS, HFSDisk, Mac, Network, Server, log, print_screenshots, wait_until  # noqa: E402
+from live_snow import SnowMac  # noqa: E402
+
+ROOT = Path("/var/cache/aft-live")
+PROGRAM = Path(__file__).resolve().parents[2] / "classic" / "build" / "AfterTalkChat.bin"
+# Where the icon of the program in front is in the menu bar.
+MENU_ICON = {"mac-os-8.1": "24x18+606+1", "mac-os-9.0.4": "20x18+559+1"}
+NAME = "AfterTalk Chat"
+ROOM = "Test Room"
+PEOPLE = {"Ada": "system-6.0.8", "Grace": "system-7.5.5", "Alan": "mac-os-8.1", "Edsger": "mac-os-9.0.4"}
+STARTUP_ITEMS = ":System Folder:Startup Items:"
+WHITE = (255, 255, 255)
+
+
+def named(blob: bytes, name: str) -> bytes:
+    """A MacBinary file with another file name (MacBinary II: name at 1, checksum of the header at 124)."""
+    header = bytearray(blob[:128])
+    header[1:65] = bytes([len(name)]) + name.encode("mac_roman").ljust(63, b"\0")
+    struct.pack_into(">H", header, 124, binascii.crc_hqx(bytes(header[:124]), 0))
+    return bytes(header) + blob[128:]
+
+
+def install(mac: Mac, program: Path) -> None:
+    with HFSDisk(mac.disk) as disk:
+        if isinstance(mac, SnowMac):
+            disk.add_macbinary(":System Folder:", program)
+        else:
+            # Anything else that opens would lie on top.
+            for line in disk.listing(STARTUP_ITEMS).splitlines():
+                log(f"{mac.id}: {line}")
+            disk.empty(STARTUP_ITEMS)
+            disk.add_macbinary(STARTUP_ITEMS, program)
+            strip = program.parent / "strip.bin"
+            if mac.id == "mac-os-9.0.4" and strip.exists():
+                disk.add_macbinary(":System Folder:Control Strip Modules:", strip)
+    if isinstance(mac, SnowMac):
+        mac.start_program(NAME)
+
+
+def add_speech(mac: Mac, donor: Mac) -> None:
+    """Copy the Speech Manager and its small voices from another Mac's disk. SheepShaver, which has them, can't play
+    sound: it ends with a bad memory access at the first one, whatever it plays to."""
+    donor.prepare()
+    extensions = ":System Folder:Extensions:"
+    local = mac.dir / "speech.bin"
+    with HFSDisk(donor.disk) as disk:
+        voices = [line for line in disk.listing(extensions + "Voices:").splitlines() if line.startswith("f")]
+    # f  type/creator  resource fork  data fork  month  day  year  name
+    small = [line.split(None, 7)[7] for line in voices if sum(map(int, line.split()[2:4])) < 300_000]
+    log(f"Voices: {small} of {len(voices)}")
+    with HFSDisk(mac.disk) as disk:
+        disk._run("hmkdir", extensions + "Voices")
+    for path in ["Speech Manager", "MacinTalk 3", *(f"Voices:{name}" for name in small)]:
+        with HFSDisk(donor.disk) as disk:
+            disk.save_macbinary(extensions + path, local)
+        with HFSDisk(mac.disk) as disk:
+            disk.add_macbinary(extensions + path.rpartition(":")[0], local)
+
+
+def join(mac: Mac, name: str, room: Server) -> None:
+    enter_room(mac, name)
+    room.wait_for(f"{name} joined", 30)
+    time.sleep(4)
+    mac.screenshot("joined")
+
+
+def enter_room(mac: Mac, name: str) -> None:
+    """Enter the first room as soon as the program shows it."""
+    if isinstance(mac, SnowMac):
+        time.sleep(60)  # Its screen is scaled, so there is no fixed place to look at
+    else:
+        # The empty part of the window with the rooms, beside the button.
+        wait_until(f"{mac.id} to show the rooms", lambda: mac.shows(200, 250, WHITE) and mac.shows(300, 250, WHITE), 240)
+    time.sleep(8)  # The room's name comes after a few seconds
+    mac.screenshot("rooms")
+    mac.type(name)
+    mac.screenshot("name")
+    mac.key("Return")
+
+
+def say(mac: Mac, text: str, room: Server, expected: str) -> None:
+    since = room.size()
+    mac.type(text)
+    mac.key("Return")
+    room.wait_for(expected, 20, since)
+
+
+def write_directly(sender: Mac, receiver: Mac, people: List[str], room: Server) -> bool:
+    """Grace double-clicks Alan in the list and writes to Alan alone. A window opens there by itself, and Alan answers."""
+    ok = True
+    row = 1 + sorted(people).index("Alan")  # After the computer
+    sender.click(400, 44 + 17 * row + 8)
+    time.sleep(1)
+    sender.screenshot("selected")
+    sender.click(400, 44 + 17 * row + 8, 2)
+    time.sleep(2)
+    sender.type("Nobody else can read this.")
+    sender.key("Return")
+    try:
+        # A part of the new window that is outside the room's window
+        wait_until(f"{receiver.id} to open a window for it", lambda: receiver.shows(555, 340, WHITE), 30)
+    except Exception as error:
+        log(f"PROBLEM {error}")
+        ok = False
+    time.sleep(1)
+    receiver.screenshot("direct-arrived")
+    receiver.click(450, 340)
+    receiver.type("Good, a secret!")
+    receiver.key("Return")
+    time.sleep(5)
+    for mac in (sender, receiver):
+        mac.screenshot("direct")
+    if "Nobody else" in room.text() or "a secret" in room.text():
+        log("PROBLEM: the room shows a message to one person")
+        ok = False
+    sender.click(150, 200)  # Back to the room
+    return ok
+
+
+def find_link(mac: Mac) -> Optional[Tuple[int, int]]:
+    """A dot of a line under a link in the transcript, where the window opens: blue, and blue beside it."""
+    pixels = mac.pixels()
+    for y in range(45, 265):
+        row = (y - MENU_BAR_ROWS) * mac.width * 3
+        run = 0
+        for x in range(12, 320):
+            red, green, blue = pixels[row + x * 3:row + x * 3 + 3]
+            run = run + 1 if red < 60 and green < 60 and blue > 150 else 0
+            if run == 20:
+                return x, y - 3
+    return None
+
+
+def show_menu(mac: Mac, x: int, y: int, name: str) -> None:
+    """Hold Control and the button for a picture of the menu, and let go without a choice."""
+    mac.move(x, y)
+    mac._x(["xdotool", "keydown", "ctrl"])
+    time.sleep(0.5)  # Basilisk II passes on the button before the keys
+    mac._x(["xdotool", "mousedown", "1"])
+    time.sleep(1.5)
+    mac.screenshot(name)
+    mac.move(x - 30, y - 20)
+    mac._x(["xdotool", "mouseup", "1", "keyup", "ctrl"])
+    time.sleep(1)
+
+
+def save_sound(raw: bytes, to: Path) -> int:
+    """Save 16-bit stereo sound at 44,100 Hz as a small WAV file. Returns how loud it gets, up to 32,767."""
+    frames = [frame[0] for frame in struct.iter_unpack(">hh", raw[:len(raw) // 4 * 4])][::4]
+    with wave.open(str(to), "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(1)
+        file.setframerate(11025)
+        file.writeframes(bytes((level >> 8) + 128 for level in frames))
+    loudest = max((abs(level) for level in frames), default=0)
+    log(f"{to.name}: {len(frames) / 11025:.1f} s of sound, loudest {loudest}")
+    return loudest
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--aft", type=Path, required=True)
+    parser.add_argument("--program", type=Path, default=PROGRAM, help="AfterTalk Chat as MacBinary")
+    parser.add_argument("--print-screenshots", action="store_true", help="also write screenshots to the log as base64")
+    parser.add_argument("--sound", action="store_true", help="let Mac OS 8.1 speak and record it")
+    parser.add_argument("people", nargs="*", help=f"default: {' '.join(PEOPLE)}")
+    args = parser.parse_args()
+    names = args.people or list(PEOPLE)
+    shots, work = ROOT / "shots" / "app", ROOT / "work" / "app"
+    shutil.rmtree(shots, ignore_errors=True)
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    program = work / "program.bin"
+    program.write_bytes(named(args.program.read_bytes(), NAME))
+    strip = args.program.parent / "AfterTalkChatStrip.bin"
+    if strip.exists():
+        (work / "strip.bin").write_bytes(named(strip.read_bytes(), "AfterTalk Chat Strip"))
+    ok = True
+    macs: Dict[str, Mac] = {}
+    with Network("afta") as network:
+        # The name of this computer is above the people. In a namespace of its own it has the same one everywhere.
+        room = Server("chat room", ["unshare", "--uts", "sh", "-c", 'hostname Studio && exec "$@"', "aft", str(args.aft.resolve()), "--log-level", "debug", "chat", "serve", "--name", ROOM,
+                                    "--interface", network.add_host_port("ch")], work / "room.log")
+        try:
+            room.wait_for("is open", 30)
+            for index, name in enumerate(names):
+                kind = SnowMac if PEOPLE[name] == "system-6.0.8" else Mac
+                macs[name] = kind(PEOPLE[name], network, work, ROOT / "assets", shots, 70 + index)
+                if name == "Alan" and args.sound:
+                    macs[name].sound = macs[name].dir / "sound.raw"
+                macs[name].prepare()
+                install(macs[name], program)
+                if macs[name].sound:
+                    add_speech(macs[name], Mac("mac-os-9.0.4", network, work / "donor", ROOT / "assets", shots, 79))
+                macs[name].boot()
+            for name in names:
+                try:
+                    join(macs[name], name, room)
+                except Exception as error:  # The others can still show something
+                    log(f"PROBLEM {name}: {error}")
+                    macs[name].screenshot("not-joined")
+                    ok = False
+            joined = [name for name in names if f"{name} joined" in room.text()]
+            for name in joined:
+                say(macs[name], f"Hello from {macs[name].id}!", room, f"{name}: Hello from {macs[name].id}!")
+            for name in joined[:2]:
+                say(macs[name], "/me waves", room, f"* {name} waves")
+            time.sleep(3)
+            for name in joined:
+                macs[name].screenshot("talked")
+            if "Alan" in joined and "Grace" in joined:
+                if not write_directly(macs["Grace"], macs["Alan"], joined, room):
+                    ok = False
+                # In the background, the program blinks in the menu bar.
+                away = [name for name in ("Alan", "Edsger") if name in joined]
+                for name in away:
+                    macs[name].click(600, 400)
+                time.sleep(2)
+                say(macs["Grace"], "Alan, are you there?", room, "Grace: Alan, are you there?")
+                time.sleep(2)  # Without sound, the alert sound flashes the whole menu bar
+                looks: Dict[str, set] = {name: set() for name in away}
+                for pause in (0.2, 0.33, 0.47, 0.1, 0.6, 0.27, 0.4, 0.15):  # Not in step with the blinking
+                    for name in away:
+                        shot = macs[name].screenshot("background")
+                        looks[name].add(subprocess.run(
+                            ["convert", str(shot), "-crop", MENU_ICON[macs[name].id], "+repage", "-depth", "8", "rgb:-"],
+                            check=True, capture_output=True).stdout)
+                    time.sleep(pause)
+                for name in away:
+                    if len(looks[name]) < 2:
+                        log(f"PROBLEM {name}: the icon in the menu bar does not blink")
+                        ok = False
+                # It still receives, and says so when it comes back.
+                say(macs["Grace"], "One more", room, "Grace: One more")
+                time.sleep(3)
+                for name in away:
+                    macs[name].screenshot("background-later")
+                    if name == "Edsger":
+                        macs[name].click(40, 468)  # Our module in the Control Strip
+                        time.sleep(3)
+                    else:
+                        macs[name].click(150, 200)
+                    time.sleep(1)
+                    say(macs[name], "I am back", room, f"{name}: I am back")
+                    macs[name].screenshot("back")
+                # Messages read aloud: the last item of the Chat menu. Mac OS 9.0.4 has it too, but SheepShaver
+                # without sound stops for ever at the first word.
+                speaker = macs["Alan"]
+                if speaker.sound:
+                    speaker.choose_menu((128, 10), (150, 82), "speak")
+                    time.sleep(5)
+                    before = speaker.sound.stat().st_size if speaker.sound.exists() else 0
+                    for text in ("This is a test", "And one more [[volm 0]] test"):
+                        say(macs["Grace"], text, room, f"Grace: {text}")
+                    time.sleep(12)
+                    spoken = speaker.sound.read_bytes()[before:] if speaker.sound.exists() else b""
+                    if save_sound(spoken, shots / "spoken.wav") < 500:
+                        log(f"PROBLEM {speaker.id}: nothing was spoken")
+                        ok = False
+                    speaker.screenshot("spoken")
+                # A word of the conversation, dragged into the field to write in.
+                for name in away:
+                    mac = macs[name]
+                    mac.click(105, 102, 2)
+                    time.sleep(1)
+                    mac._x(["xdotool", "mousedown", "1"])
+                    time.sleep(0.5)
+                    mac._glide((105, 102), (100, 288))
+                    mac.screenshot("drag")
+                    mac._x(["xdotool", "mouseup", "1"])
+                    time.sleep(2)
+                    mac.screenshot("dropped")
+                    since = room.size()
+                    mac.key("Return")
+                    room.wait_for(f"{name}: ", 20, since)  # Which word it is depends on who else is there
+                # The menu of a Control-click, on the first person.
+                for name in away:
+                    show_menu(macs[name], 400, 44 + 17 + 8, "menu")  # Below the computer
+                # A click on a web address. System 7.5.5 has no Internet Config, so there it stays plain text.
+                text = "Look at http://example.com/ (and not at http://)."
+                say(macs["Grace"], text, room, f"Grace: {text}")
+                time.sleep(3)
+                for name in ("Grace", *away):
+                    macs[name].screenshot("link")
+                # No browser is on these disks, which the program says: error -666 on 8.1, -5012 on 9.0.4.
+                for name in away:
+                    place = find_link(macs[name])
+                    if place is None:
+                        log(f"PROBLEM {name}: no link in the window")
+                        ok = False
+                        continue
+                    show_menu(macs[name], *place, "link-menu")
+                    macs[name].click(*place)
+                    time.sleep(30)
+                    macs[name].screenshot("link-clicked")
+            for name in joined:
+                if isinstance(macs[name], SnowMac) or name in ("Alan", "Edsger"):  # These show something else
+                    continue
+                since = room.size()
+                macs[name].key("alt+q")
+                room.wait_for(f"{name} left", 20, since)
+                time.sleep(2)
+                macs[name].screenshot("quit")
+        except Exception:
+            ok = False
+            log(traceback.format_exc())
+            for mac in macs.values():
+                mac.screenshot("failure")
+        finally:
+            for mac in macs.values():
+                mac.stop()
+                if mac.sound:
+                    print("--- The emulator\n" + mac.dir.joinpath("emulator.log").read_text(errors="replace")[-3000:])
+            room.stop()
+    print("--- The last lines of the room\n" + "\n".join(line[:300] for line in room.text().splitlines()[-40:]))
+    if args.print_screenshots:
+        print_screenshots(sorted(shots.glob("*.png")) + sorted(shots.glob("*.wav")))
+    print("PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

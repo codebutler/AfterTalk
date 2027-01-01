@@ -7,6 +7,8 @@ These run on the old Mac itself, from System 6 to Mac OS 9. They are written in 
 | Folder | What it is |
 | --- | --- |
 | `appletalk/` | Our own small interface to the Mac's `.MPP` and `.ATP` drivers |
+| `chat/` | AfterTalk Chat, the program for people |
+| `strip/` | Its module for the Control Strip, which shows how many messages are new |
 | `chat-probe/` | A test program that stays in a chat room and checks that nothing gets lost |
 
 ## Building
@@ -18,7 +20,21 @@ docker run --rm -v "$PWD/classic:/src" -w /src ghcr.io/autc04/retro68 bash -c '
   cmake --build build'
 ```
 
-`classic/build/ChatProbe.bin` is the program as MacBinary, and `ChatProbe.dsk` is a floppy disk with it.
+`classic/build/AfterTalkChat.bin` is the program as MacBinary, and `AfterTalkChat.dsk` is a floppy disk with it. The
+same goes for `ChatProbe`. `AfterTalkChatStrip.bin` belongs in the Control Strip Modules folder of the System Folder.
+
+## AfterTalk Chat
+
+One program for every system. It looks at the start what the Mac has, and leaves out the rest:
+
+| Feature | Needs |
+| --- | --- |
+| Rooms, a tree of the people with icons, messages to one person, a blinking icon in the menu bar for new messages | System 6 |
+| AppleScript commands | AppleScript, from System 7 on |
+| Messages read aloud, with a voice for each person | Speech Manager |
+| Text dragged in and out | Drag Manager |
+| Web addresses that open with a click | Internet Config, part of Mac OS 8 |
+| Number of new messages in the Control Strip | Control Strip |
 
 ## How this was written
 
@@ -48,6 +64,8 @@ AfterTalk's own implementation, written from the message layouts that were publi
 
 One file of `libretro`, `atomic.c`, is under the GPL without the exception. The linker only takes it if our
 code uses C atomics, so it must not.
+
+`NOTICES.txt` has these notices and goes into the download with the program.
 
 Apple's own "Universal Interfaces" headers may not be passed on and are not used. Retro68 uses its free
 headers unless someone installs Apple's.

@@ -22,7 +22,8 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
         case presence(ChatPresence)
     }
 
-    /// Starts at 1 and goes up by one from line to line.
+    /// Starts at 1 and goes up from line to line. A number is left out for each message to one person
+    /// (``ChatRoom/whisper(_:in:now:date:)``).
     public let id: UInt32
     public let date: Date
     public let event: Event
@@ -65,20 +66,43 @@ public struct ChatUser: Sendable, Equatable, Identifiable {
     /// When the user last came or wrote something.
     public internal(set) var lastActive: Date
     /// Where a guest is, `nil` for people who log in.
-    public internal(set) var place: String?
+    public var place: String? { guest?.place }
+    /// For people who take part from elsewhere.
+    public internal(set) var guest: ChatGuest?
 }
 
 /// Someone who takes part in a shared room from elsewhere. They have no session: whoever runs the room says
 /// who is there.
 public struct ChatGuest: Sendable, Hashable {
-    /// Tells apart guests of the same nickname. It is not shown.
-    public let place: String
+    /// An AfterTalk computer that others share the room with.
+    public struct Computer: Sendable, Hashable {
+        /// Names can be the same, this can't. It is not shown.
+        public let id: String
+        public let name: String
+
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+
+    public let computer: Computer
+    /// Their name at that computer.
+    public let name: String
+    /// The model of their Mac. Empty for someone at the computer itself.
+    public let machine: String
+    /// Both names in one, for programs that only know a list of nicknames.
     public let nickname: String
 
-    public init(place: String, nickname: String) {
-        self.place = place
+    public init(computer: Computer, name: String, machine: String = "", nickname: String) {
+        self.computer = computer
+        self.name = name
+        self.machine = machine
         self.nickname = nickname
     }
+
+    /// Tells apart guests of the same nickname.
+    var place: String { computer.id + machine }
 }
 
 /// What someone wrote elsewhere, or earlier, for the history of a shared room.
@@ -197,7 +221,8 @@ public struct ChatRoom: Sendable {
         note = shared?.note ?? ""
         if let shared {
             usersByID[1] = ChatUser(
-                id: 1, nickname: shared.name, presence: .offline, lastActive: .distantPast, place: ""
+                id: 1, nickname: shared.name, presence: .offline, lastActive: .distantPast,
+                guest: ChatGuest(computer: .init(id: "", name: ""), name: shared.name, nickname: shared.name)
             )
             // The first number is for the note.
             (noteAuthor, nextUser, nextLine) = (1, 2, 2)
@@ -240,9 +265,13 @@ public struct ChatRoom: Sendable {
 
     /// The lines after the one with this number.
     public func lines(after id: UInt32) -> ArraySlice<ChatLine> {
-        guard let first = lines.first?.id, id >= first else { return lines[...] }
-        return lines.dropFirst(Int(id - first) + 1)
+        var start = lines.endIndex
+        while start > lines.startIndex, lines[start - 1].id > id { start -= 1 }
+        return lines[start...]
     }
+
+    /// The number of the newest line or message to one person, or 0.
+    var lastNumber: UInt32 { nextLine - 1 }
 
     /// The session, if `node` may use it.
     public func session(_ id: UInt32, from node: ChatNode?) -> ChatSession? {
@@ -302,7 +331,7 @@ public struct ChatRoom: Sendable {
             id = known.id
             if node == nil || known.presence != .online { usersByID[id]?.nickname = nickname }
         } else {
-            let (user, gone) = try addUser(nickname, place: nil, date: date)
+            let (user, gone) = try addUser(nickname, guest: nil, date: date)
             id = user
             ended += gone
         }
@@ -363,13 +392,27 @@ public struct ChatRoom: Sendable {
         return clean
     }
 
+    /// Checks a message to one person like ``post(_:isAction:in:now:date:)``, and gives it the next number.
+    /// It is no line of the room, so that nobody else ever gets to see it.
+    mutating func whisper(
+        _ text: String, in session: UInt32, now: ContinuousClock.Instant, date: Date
+    ) throws(Problem) -> (number: UInt32, text: String) {
+        guard let session = sessionsByID[session] else { throw .session }
+        let line: String
+        do { line = try Self.message(text) } catch { throw .text(error) }
+        try spend(session.node, now: now)
+        usersByID[session.user]?.lastActive = date
+        defer { nextLine += 1 }
+        return (nextLine, line)
+    }
+
     // MARK: - People elsewhere
 
     /// Sets which guests are there now. The others in the room see who comes and goes.
     public mutating func setGuests(_ guests: Set<ChatGuest>, date: Date) {
-        for user in usersByID.values where user.place != nil && user.id != noteAuthor {
-            let guest = ChatGuest(place: user.place ?? "", nickname: user.nickname)
-            if !guests.contains(guest) { setPresence(.offline, of: user.id, date: date) }
+        for user in usersByID.values where user.id != noteAuthor {
+            guard let guest = user.guest, !guests.contains(guest) else { continue }
+            setPresence(.offline, of: user.id, date: date)
         }
         // The people on this network need some of the room too.
         let limit = limits.users * 3 / 4
@@ -396,10 +439,10 @@ public struct ChatRoom: Sendable {
     private mutating func number(of guest: ChatGuest, date: Date) throws(Problem) -> UInt32 {
         let nickname = Self.clean(guest.nickname, limit: GlobalTalkChat.maxNicknameLength)
         guard !nickname.isEmpty else { throw .nickname }
-        if let known = usersByID.values.first(where: { $0.place == guest.place && $0.nickname == nickname }) {
+        if let known = usersByID.values.first(where: { $0.guest == guest }) {
             return known.id
         }
-        return try addUser(nickname, place: guest.place, date: date).id
+        return try addUser(nickname, guest: guest, date: date).id
     }
 
     private mutating func number(ofMember nickname: String, date: Date) throws(Problem) -> UInt32 {
@@ -408,7 +451,7 @@ public struct ChatRoom: Sendable {
             $0.place == nil && AppleTalkNameCodec.equalsCaseInsensitive($0.nickname, nickname)
         }
         if let known { return known.id }
-        return try addUser(nickname, place: nil, date: date).id
+        return try addUser(nickname, guest: nil, date: date).id
     }
 
     // MARK: - Private
@@ -421,11 +464,11 @@ public struct ChatRoom: Sendable {
 
     /// Returns the user's number and the sessions that ended to make room.
     private mutating func addUser(
-        _ nickname: String, place: String?, date: Date
+        _ nickname: String, guest: ChatGuest?, date: Date
     ) throws(Problem) -> (id: UInt32, ended: [UInt32]) {
         let ended = try makeRoomForUser()
         let id = freeUserNumber()
-        usersByID[id] = ChatUser(id: id, nickname: nickname, presence: .offline, lastActive: date, place: place)
+        usersByID[id] = ChatUser(id: id, nickname: nickname, presence: .offline, lastActive: date, guest: guest)
         return (id, ended)
     }
 
