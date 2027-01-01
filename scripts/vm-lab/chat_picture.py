@@ -18,11 +18,12 @@ from typing import Dict, List
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from live_chat_app import NAME, PROGRAM, ROOT, install, join, named, say  # noqa: E402
-from live_mac import Mac, Network, Server, print_screenshots  # noqa: E402
+from live_chat_app import NAME, PROGRAM, ROOT, WHITE, install, join, named, say  # noqa: E402
+from live_mac import Mac, Network, Server, print_screenshots, wait_until  # noqa: E402
 
 ROOM = "Lounge"
 HOST = "Ada"
+STARTUP_PANEL = (0xDD, 0xDD, 0xDD)
 MACS = {"Grace": "mac-os-9.0.4", "Alan": "mac-os-8.1"}
 
 
@@ -35,6 +36,12 @@ def set_clock(hour: int, minute: int) -> None:
     sign = "-" if behind < 0 else ""
     os.environ["TZ"] = f"MAC{sign}{abs(behind) // 60}:{abs(behind) % 60:02d}"
     time.tzset()
+
+
+def wait_for_rooms(mac: Mac) -> None:
+    """Wait for the window with the rooms. While the system starts, its panel is white there too, but also
+    covers a place below that window."""
+    wait_until(f"{mac.id} to start", lambda: mac.shows(200, 250, WHITE) and not mac.shows(140, 300, STARTUP_PANEL), 240)
 
 
 def main() -> int:
@@ -67,11 +74,13 @@ def main() -> int:
                 macs[name].boot()
                 booted.append(macs[name])
             grace, alan = macs["Grace"], macs["Alan"]
+            wait_for_rooms(grace)
             join(grace, "Grace", room)
             say(grace, "Hello! :wave: Is anyone else on the LAN tonight?", room, "Grace: Hello!")
             time.sleep(40)
             room.type("I am, from my desk.")
             time.sleep(40)
+            wait_for_rooms(alan)
             join(alan, "Alan", room)
             say(alan, "/me waves", room, "* Alan waves")
             time.sleep(50)
