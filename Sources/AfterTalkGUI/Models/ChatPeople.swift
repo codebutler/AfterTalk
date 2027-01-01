@@ -4,7 +4,17 @@
 // The rows of the list of people in a chat window.
 
 import AfterTalkChat
+import AfterTalkClient
 import Foundation
+
+extension ChatSession {
+    /// The model of the Mac that someone uses. `nil` for the user of this computer.
+    var macModel: String? {
+        guard node != nil else { return nil }
+        if !login.machineName.isEmpty { return login.machineName }
+        return Int32(exactly: login.machine).flatMap(VintageHardwareIconCatalog.machineName) ?? "Macintosh"
+    }
+}
 
 /// A row in the list of people: someone in the room, or the AfterTalk computer that they use.
 @MainActor
@@ -26,8 +36,23 @@ struct ChatPersonRow: Equatable {
         var isHere = true
     }
 
+    enum Presence: Equatable {
+        case here
+        /// Has not used the mouse or keyboard for a while.
+        case idle
+        /// Has left the Lobby.
+        case away
+        case blocked
+    }
+
     let kind: Kind
-    let name: String
+    /// The name alone, as the list draws it.
+    let title: String
+    /// The model of the Mac that someone uses.
+    var device: String?
+    var presence = Presence.here
+    /// Whether this row is the computer of the user.
+    var isThisComputer = false
     /// More about this row, in the tooltip.
     var detail = ""
     /// The AfterTalk computer that this row is or belongs to, if it is another one in the Lobby.
@@ -39,21 +64,31 @@ struct ChatPersonRow: Equatable {
     /// without anyone at them.
     var nickname: String?
 
+    /// The whole row as one line of text.
+    var name: String {
+        let end = switch presence {
+        case .idle: " (idle)"
+        case .away: kind == .computer ? ", away" : ""
+        case .blocked: ", blocked"
+        case .here: ""
+        }
+        return title + (isThisComputer ? ", this computer" : "") + end + (device.map { ", \($0)" } ?? "")
+    }
+
     /// One row for each name, for a room without a tree.
     ///
     /// - Parameter user: The nickname of the user.
-    static func list(_ people: [(name: String, isIdle: Bool)], user: String) -> [ChatPersonRow] {
+    static func list(_ people: [(name: String, device: String?, isIdle: Bool)], user: String) -> [ChatPersonRow] {
         people.map { person in
             let name = EmojiPictures.readable(person.name)
             return ChatPersonRow(
-                kind: .person, name: name + (person.isIdle ? idle : ""), detail: person.isIdle ? "\(name) \(idleDetail)" : "",
+                kind: .person, title: name, device: person.device.map(shown), presence: person.isIdle ? .idle : .here,
+                detail: person.isIdle ? "\(name) \(idleDetail)" : "",
                 nickname: person.name == user ? nil : person.name
             )
         }
     }
 
-    /// Not "away": that is who has left the Lobby.
-    private static let idle = " (idle)"
     private static let idleDetail = "has not used the mouse or keyboard for \(Int(ChatRoomService.idleTime / 60)) minutes."
 
     /// The people in the Lobby under their AfterTalk computers, this one first. Who uses AfterTalk has the name of
@@ -72,7 +107,7 @@ struct ChatPersonRow: Equatable {
             let name = shown(node.name)
             var computer = node.isSelf ? nil : Computer(id: node.id, name: node.name)
             if node.isBlocked {
-                return [ChatPersonRow(kind: .computer, name: "\(name), blocked", detail: "You don't see what people on \(name) write.", computer: computer)]
+                return [ChatPersonRow(kind: .computer, title: name, presence: .blocked, detail: "You don't see what people on \(name) write.", computer: computer)]
             }
             let user = node.people.first { $0.computer == nil }
             let isIdle = user.map(node.idle.contains) ?? false
@@ -81,10 +116,13 @@ struct ChatPersonRow: Equatable {
             let behind = macs.isEmpty ? "" : " \(PlatinumForm.plural(macs.count, "person", "people")) at Macs on its network."
             var rows: [ChatPersonRow]
             if node.isSelf {
-                rows = [ChatPersonRow(kind: .computer, name: "\(name), this computer\(isIdle ? idle : "")", detail: "This is how others see you.\(behind)")]
+                rows = [ChatPersonRow(
+                    kind: .computer, title: name, presence: isIdle ? .idle : .here, isThisComputer: true,
+                    detail: "This is how others see you.\(behind)"
+                )]
             } else if user != nil {
                 rows = [ChatPersonRow(
-                    kind: .computer, name: name + (isIdle ? idle : ""),
+                    kind: .computer, title: name, presence: isIdle ? .idle : .here,
                     detail: "\(name) runs AfterTalk.\(behind)" + (isIdle ? " Its user \(idleDetail)" : ""), computer: computer,
                     correspondent: correspondent, nickname: user?.name
                 )]
@@ -92,13 +130,14 @@ struct ChatPersonRow: Equatable {
                 computer?.isHere = false
                 let person = known.first { $0.address.node == node.id }
                 rows = person.map { awayRows($0, title: name, computer: computer) } ?? [ChatPersonRow(
-                    kind: .computer, name: "\(name), away", detail: "Nobody at \(name) is in the Lobby now.\(behind)", computer: computer
+                    kind: .computer, title: name, presence: .away, detail: "Nobody at \(name) is in the Lobby now.\(behind)", computer: computer
                 )]
             }
             // Only programs that are not like ours have someone with another name here.
             if let user, !user.isUser(of: node.name) {
                 rows.append(ChatPersonRow(
-                    kind: .member, name: shown(user.name), detail: "\(shown(user.name)) uses AfterTalk on \(name).",
+                    kind: .member, title: shown(user.name), presence: isIdle ? .idle : .here,
+                    detail: "\(shown(user.name)) uses AfterTalk on \(name).",
                     computer: computer, correspondent: correspondent, nickname: node.isSelf ? nil : user.name
                 ))
             }
@@ -106,7 +145,7 @@ struct ChatPersonRow: Equatable {
                 let (who, mac) = (shown(person.name), shown(person.computer ?? ""))
                 let isIdle = node.idle.contains(person)
                 return ChatPersonRow(
-                    kind: .member, name: "\(who)\(isIdle ? idle : ""), \(mac)",
+                    kind: .member, title: who, device: mac, presence: isIdle ? .idle : .here,
                     detail: "\(who) uses a \(mac) behind \(node.isSelf ? "this computer" : name)."
                         + (isIdle ? " \(who) \(idleDetail)" : ""),
                     computer: computer, nickname: person.name
@@ -119,9 +158,9 @@ struct ChatPersonRow: Equatable {
     private static func awayRows(_ person: ChatCorrespondent, title: String, computer: Computer?) -> [ChatPersonRow] {
         let name = shown(person.name), isUser = LobbyPerson(name: person.name).isUser(of: person.node)
         let detail = "\(isUser ? title : name) is not in the Lobby now. A message waits up to seven days."
-        let heading = ChatPersonRow(kind: .computer, name: "\(title), away", detail: detail, computer: computer, correspondent: person)
+        let heading = ChatPersonRow(kind: .computer, title: title, presence: .away, detail: detail, computer: computer, correspondent: person)
         return isUser ? [heading] : [
-            heading, ChatPersonRow(kind: .member, name: name, detail: detail, computer: computer, correspondent: person),
+            heading, ChatPersonRow(kind: .member, title: name, presence: .away, detail: detail, computer: computer, correspondent: person),
         ]
     }
 

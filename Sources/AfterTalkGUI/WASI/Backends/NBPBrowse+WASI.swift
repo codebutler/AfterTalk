@@ -13,6 +13,24 @@ import Shared
 // MARK: - NBPBrowseService WASI Backend
 
 extension NBPBrowseService {
+    /// Asks the chat rooms how many people they have, and waits a second for the answers.
+    private func askRooms(on interface: String, of node: AppleTalkNode) async {
+        let questions = dueRoomQuestions(on: interface)
+        guard !questions.isEmpty, let socket = try? await node.openSocket() else { return }
+        for question in questions {
+            try? await socket.sendDDP(
+                destination: question.room, sourceSocket: socket.number,
+                protocolType: DDPConstants.protocolATP, payload: question.request
+            )
+        }
+        let deadline = ContinuousClock.now + .seconds(1)
+        for _ in questions {
+            guard let datagram = try? await socket.nextDatagram(before: deadline) else { break }
+            takeRoomAnswer(datagram)
+        }
+        await socket.close()
+    }
+
     /// Runs live EtherTalk Phase 2 NBP (`=:=@*`) discovery over AfterTalk's real
     /// `AppleTalkNode` (`QueuedFrameDevice`) bridged into the browser's JS L2 switch
     /// (*Inside AppleTalk, 2nd Ed.* Ch. 7, pp. 7-9–7-16).
@@ -235,6 +253,9 @@ extension NBPBrowseService {
                 if dirty || expired {
                     recomputePublished()
                 }
+
+                await askRooms(on: interface, of: node)
+                guard !Task.isCancelled && generation == gen else { break }
 
                 let wait = schedule[min(step, schedule.count - 1)]
                 step += 1

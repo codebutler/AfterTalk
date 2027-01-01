@@ -24,6 +24,8 @@ final class NBPBrowseService {
     @State var afpServers: [DiscoveredServer] = []
     @State var laserWriters: [DiscoveredServer] = []
     @State var chatRooms: [DiscoveredServer] = []
+    /// How many people are in the rooms of `chatRooms` that answered (``RoomHeadcount``).
+    @State private var roomPeople: [RoomPlace: Int] = [:]
     @State var deviceNodes: [AppleTalkDeviceNode] = []
     @State var allEntries: [DiscoveredServer] = []
     @State var interfaceStatuses: [InterfaceBrowseStatus] = []
@@ -32,6 +34,26 @@ final class NBPBrowseService {
 
     /// Callback fired whenever published results or statuses update.
     var onUpdate: (() -> Void)?
+
+    /// Whether someone looks at the list of rooms, so that rooms are asked how many people they have.
+    var countsRoomPeople: () -> Bool = { false }
+    private var roomQuestions: [RoomPlace: RoomQuestion] = [:]
+
+    private struct RoomPlace: Hashable {
+        let interface: String
+        let address: AppleTalkAddress
+
+        init(_ entry: DiscoveredServer) {
+            interface = entry.interface
+            address = AppleTalkAddress(network: entry.network, node: entry.node, socket: entry.socket)
+        }
+    }
+
+    private struct RoomQuestion {
+        let transaction: UInt16
+        let askedAt: ContinuousClock.Instant
+        var answeredAt: ContinuousClock.Instant?
+    }
 
     /// The running search on each interface.
     private var workers: [String: Task<Void, Never>] = [:]
@@ -153,6 +175,8 @@ final class NBPBrowseService {
         routerLastHeardByInterface = [:]
         zonesByInterface = [:]
         myZoneByInterface = [:]
+        roomPeople = [:]
+        roomQuestions = [:]
         afpServers = []
         laserWriters = []
         chatRooms = []
@@ -181,9 +205,11 @@ final class NBPBrowseService {
         entries: [DiscoveredServer],
         statuses: [InterfaceBrowseStatus],
         zones: [String] = [],
-        selectedZone: String = "*"
+        selectedZone: String = "*",
+        roomPeople: [Int] = []
     ) {
         stop()
+        self.roomPeople = Dictionary(zip(entries.map(RoomPlace.init), roomPeople)) { $1 }
         entriesByInterface = [:]
         statusByInterface = [:]
         routerByInterface = [:]
@@ -315,6 +341,41 @@ final class NBPBrowseService {
             entriesByInterface[interface] = map
         }
         return removed
+    }
+
+    // MARK: - People in chat rooms
+
+    /// How many people are in `room`, if it said so.
+    func people(in room: DiscoveredServer) -> Int? { roomPeople[RoomPlace(room)] }
+
+    /// The questions to send now to rooms found by the search on `interface`: to each one every 10 seconds,
+    /// and after 3 seconds again to one that has not answered yet.
+    func dueRoomQuestions(on interface: String) -> [(room: AppleTalkAddress, request: Data)] {
+        guard countsRoomPeople() else { return [] }
+        let now = ContinuousClock.now
+        return (entriesByInterface[interface] ?? [:]).values.compactMap { entry in
+            guard entry.type.caseInsensitiveCompare(RoomHeadcount.nbpType) == .orderedSame else { return nil }
+            let place = RoomPlace(entry), last = roomQuestions[place]
+            if let last, now - last.askedAt < (last.answeredAt == nil ? .seconds(3) : .seconds(10)) { return nil }
+            if let answeredAt = last?.answeredAt, now - answeredAt > .seconds(35) { roomPeople[place] = nil }
+            let transaction = UInt16.random(in: 1...UInt16.max)
+            roomQuestions[place] = RoomQuestion(transaction: transaction, askedAt: now, answeredAt: last?.answeredAt)
+            return (place.address, RoomHeadcount.request(transactionID: transaction))
+        }
+    }
+
+    /// Notes how many people a room has, if `datagram` is its answer to a question.
+    func takeRoomAnswer(_ datagram: AppleTalkDatagram) {
+        guard datagram.protocolType == DDPConstants.protocolATP, let answer = ATPHeader(data: datagram.payload),
+              let people = RoomHeadcount.people(in: answer),
+              let place = roomQuestions.first(where: { place, question in
+                  question.transaction == answer.transactionID && place.address.node == datagram.sourceNode
+                      && place.address.socket == datagram.sourceSocket
+                      && (place.address.network == datagram.sourceNet || datagram.sourceNet == 0)
+              })?.key
+        else { return }
+        roomQuestions[place]?.answeredAt = .now
+        if roomPeople[place] != people { roomPeople[place] = people }
     }
 
     // MARK: - Aggregation & Deduplication

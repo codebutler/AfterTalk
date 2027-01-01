@@ -102,6 +102,19 @@ extension AppState {
         return (hasLobby ? [.lobby] : []) + rooms.map(ChooserChatRoom.network)
     }
 
+    /// Whether the list of rooms is on the screen.
+    var showsChooserChatRooms: Bool {
+        showMainWindow && !isMainWindowCompact && mainWindowViewMode == .chooser && selectedChooserService == .chat
+    }
+
+    /// How many people are in a room. `nil` if it doesn't say, as rooms of GlobalTalk Chat.
+    func peopleCount(in room: ChooserChatRoom) -> Int? {
+        switch room {
+        case .lobby: p2pService.lobbyPeople
+        case .network(let room): chatRoomService.isOwn(room) ? chatRoomService.userCount : discovery.nbp.people(in: room)
+        }
+    }
+
     /// The rooms on the network, and the one of this computer.
     var chatRooms: [DiscoveredServer] {
         let found = discovery.nbp.chatRooms

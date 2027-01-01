@@ -125,11 +125,11 @@ Expect to meet people you don’t know. Everyone in the Lobby can see your compu
 
 ### Link with someone you meet
 
-To share files and printers with someone, select their computer, click **Ask to Link…**, then **Ask**. Only they see your request, in **Settings → Peers → Requests**, and your computers are linked once they approve it. This works even if neither of you is listed in the Directory.
+To share files and printers with someone, right-click their computer, choose **Ask to Link…**, then click **Ask**. Only they see your request, in **Settings → Peers → Requests**, and your computers are linked once they approve it. This works even if neither of you is listed in the Directory.
 
 ### Write to one person
 
-Double-click someone in the list, or select them and click **Message…**. Only that person can read what you write, and they don’t have to be your peer. Others can tell that you wrote to someone, but not to whom. If their computer is off, the message waits for up to seven days.
+Double-click someone in the list, or right-click them and choose **Message…**. Only that person can read what you write, and they don’t have to be your peer. Others can tell that you wrote to someone, but not to whom. If their computer is off, the message waits for up to seven days.
 
 While you write to one of your peers, they can see that you’re typing, as long as your computers are connected directly. Nobody sees when you type in the Lobby itself.
 

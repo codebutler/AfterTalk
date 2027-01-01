@@ -206,9 +206,11 @@ final class ChatRoomService {
         self.snapshot = snapshot
         guard let window = windows.first(where: \.isOwn), window.phase == .joined else { return }
         window.typing = snapshot.typing
+        let macs = Dictionary(snapshot.sessions.map { ($0.user, $0.macModel) }) { $0 ?? $1 }
         window.show(
             snapshot.lines, people: ChatPersonRow.list(
-                snapshot.users.filter { $0.presence == .online }.map { ($0.nickname, $0.isIdle) }, user: window.nickname
+                snapshot.users.filter { $0.presence == .online }.map { ($0.nickname, macs[$0.id] ?? nil, $0.isIdle) },
+                user: window.nickname
             )
         )
         alertMentions(in: window)
@@ -591,7 +593,7 @@ final class ChatRoomService {
 
     /// The people of a room with GlobalTalk Chat's protocol, which can't say who is idle.
     private static func online(_ people: [(name: String, presence: ChatPresence)], user: String) -> [ChatPersonRow] {
-        ChatPersonRow.list(people.filter { $0.presence == .online }.map { ($0.name, false) }, user: user)
+        ChatPersonRow.list(people.filter { $0.presence == .online }.map { ($0.name, nil, false) }, user: user)
     }
 
     static func message(_ error: any Error) -> String {

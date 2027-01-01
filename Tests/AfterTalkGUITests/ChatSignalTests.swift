@@ -57,8 +57,8 @@ struct ChatSignalTests {
 
     @Test("The list marks who is idle, and names the person to call")
     func idle() {
-        let rows = ChatPersonRow.list([("Ada", false), ("Ben", true)], user: "Ada")
-        #expect(rows.map(\.name) == ["Ada", "Ben (idle)"])
+        let rows = ChatPersonRow.list([("Ada", nil, false), ("Ben", "Quadra 650", true)], user: "Ada")
+        #expect(rows.map(\.name) == ["Ada", "Ben (idle), Quadra 650"])
         #expect(rows.last?.nickname == "Ben")
     }
 }

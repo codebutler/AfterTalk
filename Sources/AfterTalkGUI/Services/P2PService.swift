@@ -391,6 +391,8 @@ final class P2PService {
     /// Where Macs find the Lobby. Keeps the last places when it closes, because lookups find them for a
     /// while longer.
     @State var lobbyPlaces: [AppleTalkServedNetwork] = []
+    /// How many people are in the Lobby. `nil` while it is closed.
+    @State var lobbyPeople: Int?
     /// Gets the messages to one person before the Lobby opens.
     var onLobbyMail: (LobbyMail) async -> Void = { _ in }
     private var lobbyWatch: Task<Void, Never>?
@@ -399,6 +401,7 @@ final class P2PService {
         lobbyWatch?.cancel()
         lobbyWatch = nil
         lobbyRoom = nil
+        lobbyPeople = nil
     }
 
     private func openLobbyRoom(of mgr: P2PManager) async {
@@ -409,9 +412,12 @@ final class P2PService {
         lobbyWatch?.cancel()
         lobbyWatch = Task { [weak self] in
             while !Task.isCancelled {
-                let places = await room.snapshot?.networks ?? []
+                let snapshot = await room.snapshot
+                let places = snapshot?.networks ?? []
+                let people = snapshot?.users.count { $0.presence == .online }
                 guard !Task.isCancelled, let self else { return }
                 if !places.isEmpty, lobbyPlaces != places { lobbyPlaces = places }
+                if lobbyPeople != people { lobbyPeople = people }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
