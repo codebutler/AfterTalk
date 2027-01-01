@@ -609,7 +609,7 @@ void TypeGlyph(TEHandle field, unsigned char key, Look look) {
 
 // MARK: - Drawing
 
-static Boolean DrawsInColor(void) { return gHasColor && (**(**GetMainDevice()).gdPMap).pixelSize >= 4; }
+Boolean DrawsInColor(void) { return gHasColor && (**(**GetMainDevice()).gdPMap).pixelSize >= 4; }
 
 // Copies an emoji's color picture. Returns false if there is none, as memory is short.
 static Boolean CopyEmoji(short index, short left, short top) {
@@ -699,6 +699,15 @@ static void CollectGlyphs(void *to, short font, const unsigned char *glyphs, sho
         text->glyph[text->count++] = *glyphs;
         text->width += CharWidth(*glyphs);
     }
+}
+
+short FittingWidth(const unsigned char *text, short length) {
+    ShortText line;
+    short names = 32767;
+    line.count = line.width = 0;
+    ToGlyphs(text, length, CollectGlyphs, &line, &names);
+    TextFont(kGeneva);
+    return line.width;
 }
 
 void DrawFitting(const unsigned char *text, short length, short right) {
