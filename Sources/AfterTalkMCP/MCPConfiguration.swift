@@ -75,6 +75,9 @@ public struct MCPConfiguration: Sendable, Equatable {
     /// Host folders that tools may read or write, or `nil` for no limit. Set for clients that reach
     /// this server through a daemon's remote tunnel.
     public var allowedLocalRoots: [String]?
+    /// Host files and folders that no tool may use, whatever ``allowedLocalRoots`` says, with symbolic links
+    /// resolved. A daemon's remote tunnel puts the daemon's own keys and configuration here.
+    public var privateLocalPaths: [String] = []
     /// Whether tools may connect to other computers. False for a read-only client of a daemon's remote
     /// tunnel: it could otherwise look around in the daemon's network.
     public var allowsConnections = true

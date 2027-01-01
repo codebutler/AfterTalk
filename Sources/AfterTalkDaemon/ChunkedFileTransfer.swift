@@ -49,9 +49,13 @@ public enum ChunkedFileTransfer {
     /// Validates that `rawPath` resolves inside one of `config`'s allowed browse roots and is
     /// not one of the daemon's own configuration or key files.
     ///
-    /// - Parameter configURL: Location of `daemon.json`, whose sibling files are protected.
+    /// - Parameters:
+    ///   - configURL: Location of `daemon.json`, whose sibling files are protected.
+    ///   - identityURL: Location of the identity file, if it is not beside `daemon.json`.
     /// - Returns: The path with every symbolic link resolved.
-    public static func validatePath(_ rawPath: String, config: DaemonConfig, configURL: URL? = nil) throws -> URL {
+    public static func validatePath(
+        _ rawPath: String, config: DaemonConfig, configURL: URL? = nil, identityURL: URL? = nil
+    ) throws -> URL {
         let expanded = DaemonConfigStore.expandPath(rawPath)
         guard !expanded.isEmpty else {
             throw DaemonError.invalidArgument("File transfer path must not be empty.")
@@ -64,15 +68,15 @@ public enum ChunkedFileTransfer {
         }
 
         let isAllowed = RemoteHostPathBrowser.effectiveAllowedRoots(for: config).contains { root in
-            contains(root: URL(fileURLWithPath: root).resolvingExistingSymlinks.path, resolved.path)
+            DaemonPrivateFiles.isPath(
+                resolved.path, inAllowedFolder: URL(fileURLWithPath: root).resolvingExistingSymlinks.path
+            )
         }
         guard isAllowed else {
             throw DaemonError.unauthorized("Transfer path '\(resolved.path)' is outside the daemon's allowed browse roots.")
         }
-        let isProtected = protectedPaths(config: config, configURL: configURL).contains {
-            contains(root: $0, resolved.path)
-        }
-        guard !isProtected else {
+        let privatePaths = DaemonPrivateFiles.paths(config: config, configURL: configURL, identityURL: identityURL)
+        guard !privatePaths.contains(where: { DaemonPrivateFiles.isPath(resolved.path, in: $0) }) else {
             throw DaemonError.unauthorized("Transfer path '\(resolved.path)' belongs to the daemon's own configuration and keys.")
         }
         return resolved
@@ -87,6 +91,7 @@ public enum ChunkedFileTransfer {
         _ rawPath: String,
         config: DaemonConfig,
         configURL: URL? = nil,
+        identityURL: URL? = nil,
         role: AdminRole
     ) throws -> URL {
         guard role == .admin || RemoteHostPathBrowser.hasConfiguredRoots(config) else {
@@ -94,50 +99,7 @@ public enum ChunkedFileTransfer {
                 "File downloads require the 'admin' role unless 'allowed_browse_roots' is set in the daemon configuration."
             )
         }
-        return try validatePath(rawPath, config: config, configURL: configURL)
-    }
-
-    /// Files and folders that hold the daemon's configuration, keys and secrets. No role can
-    /// transfer them: whoever has the identity key can pose as this daemon.
-    private static func protectedPaths(config: DaemonConfig, configURL: URL?) -> [String] {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        // Whole folders that only AfterTalk uses.
-        var urls = [
-            home.appendingPathComponent(".config/aftertalk"),
-            home.appendingPathComponent("Library/Application Support/AfterTalk"),
-            home.appendingPathComponent("Library/Application Support/AfterTalkGUI"),
-        ]
-        if let xdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"], !xdg.isEmpty {
-            urls.append(URL(fileURLWithPath: DaemonConfigStore.expandPath(xdg)).appendingPathComponent("aftertalk"))
-        }
-        // A configuration elsewhere may share its folder with other files, so protect by name.
-        let configFile = configURL ?? DaemonConfigStore.defaultConfigURL()
-        let folder = configFile.deletingLastPathComponent()
-        urls.append(configFile)
-        urls.append(folder.appendingPathComponent(configFile.lastPathComponent + ".lock"))
-        urls.append(DaemonConfigStore.statusFileURL(for: config, configURL: configFile))
-        for name in [
-            "daemon-identity.json", "client-identity.json", "credentials.enc", "credentials.enc.lock",
-            "credentials.key", "lan-tls-cert.pem", "lan-tls-key.pem",
-        ] {
-            urls.append(folder.appendingPathComponent(name))
-        }
-        let lan = config.remoteManagement.lanFallback
-        for custom in [config.credentialsPath, config.credentialsKeyPath, lan.privateKeyPath] {
-            if let custom, !custom.isEmpty {
-                urls.append(URL(fileURLWithPath: DaemonConfigStore.expandPath(custom)))
-            }
-        }
-        return urls.map { $0.resolvingExistingSymlinks.path }
-    }
-
-    /// Whether `path` is `root` or lies below it.
-    private static func contains(root: String, _ path: String) -> Bool {
-        #if os(macOS)
-        // The default macOS file system ignores case, so "DAEMON.JSON" is the same file.
-        let root = root.lowercased(), path = path.lowercased()
-        #endif
-        return path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+        return try validatePath(rawPath, config: config, configURL: configURL, identityURL: identityURL)
     }
 
     // MARK: - Daemon-Side Channel Handlers

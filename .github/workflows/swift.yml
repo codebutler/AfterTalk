@@ -185,13 +185,15 @@ jobs:
           path: .build
           key: ${{ steps.spm-cache.outputs.cache-primary-key }}
 
+      # One process per test target. In a single one, tests that compute for seconds held all
+      # three of Swift's shared threads, and network tests missed their deadlines at random.
       - name: Run tests
-        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (macOS)" -- swift test --skip-build --parallel --num-workers 3
+        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (macOS)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --skip-build
 
       - name: Run strict cooperative-pool network tests
         env:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
-        run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (macOS)" -- swift test --skip-build --parallel --num-workers 3 --filter 'AfterTalkMCPTests|AppleNetworkAssistantTests|MacIPGatewayTests|PAPProtocolTests|AppleTalkP2PTests'
+        run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (macOS)" -- python3 .github/scripts/run-tests-by-target.py --only AfterTalkMCPTests AppleNetworkAssistantTests MacIPGatewayTests PAPProtocolTests AppleTalkP2PTests -- swift test --skip-build
 
   build-macos-xcode:
     name: Build Xcode App & FSKit (macOS)
@@ -525,7 +527,7 @@ jobs:
       - name: Run ThreadSanitizer tests
         env:
           TSAN_OPTIONS: "suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt"
-        run: python3 .github/scripts/annotate-swift-test.py --title "ThreadSanitizer (macOS)" -- swift test --disable-index-store --sanitize=thread --parallel --num-workers 3
+        run: python3 .github/scripts/annotate-swift-test.py --title "ThreadSanitizer (macOS)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --disable-index-store --sanitize=thread
 
   sanitize-asan-ubsan-macos:
     name: ASan + UBSan (macOS)
@@ -548,7 +550,7 @@ jobs:
             ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
 
       - name: Run AddressSanitizer + UndefinedBehaviorSanitizer tests
-        run: python3 .github/scripts/annotate-swift-test.py --title "ASan + UBSan (macOS)" -- swift test --disable-index-store --sanitize=address --sanitize=undefined --parallel --num-workers 3
+        run: python3 .github/scripts/annotate-swift-test.py --title "ASan + UBSan (macOS)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --disable-index-store --sanitize=address --sanitize=undefined
 
   release-test-macos:
     name: Release Tests (macOS)
@@ -571,7 +573,7 @@ jobs:
             ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
 
       - name: Run Release-mode tests
-        run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (macOS)" -- swift test --disable-index-store -c release --parallel --num-workers 3
+        run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (macOS)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --disable-index-store -c release
 
   release-test-linux:
     name: Release Tests (Linux)

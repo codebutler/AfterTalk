@@ -284,40 +284,6 @@ public enum AppleTalkDatagramOpener {
             setup: setup
         )
     }
-
-    /// Opens `transport` and makes sure that this computer has an address on it.
-    ///
-    /// LToUDP, TashTalk and AURP find an address while opening. On EtherTalk this takes a random
-    /// node in the startup network range (*Inside AppleTalk, 2nd Ed.* Ch. 4, "AppleTalk Node ID
-    /// Assignment").
-    /// - Returns: The open transport, which the caller closes, and the address with the socket for replies.
-    public static func openNode(
-        transport: NetworkTransport,
-        mode: RuntimeMode = .standalone,
-        replySocket: UInt8,
-        receiveInterface: String? = nil
-    ) async throws -> (opened: OpenedAppleTalkIO, address: AppleTalkAddress) {
-        let opened = try await open(
-            transport: transport,
-            mode: mode,
-            replySocket: replySocket,
-            receiveInterface: receiveInterface
-        )
-        if let addressing = opened.io as? any AppleTalkSelfAddressingIO,
-           let own = await addressing.acquiredLocalAddress() {
-            // The macOS helper can bind another socket than the one asked for. The others report 0.
-            let socket = own.socket == 0 ? replySocket : own.socket
-            return (opened, AppleTalkAddress(network: own.network, node: own.node, socket: socket))
-        }
-        let address = AppleTalkAddress(network: 65280, node: UInt8.random(in: 1...253), socket: replySocket)
-        do {
-            try await opened.io.setLocalAddress(network: address.network, node: address.node)
-        } catch {
-            await opened.io.close()
-            throw error
-        }
-        return (opened, address)
-    }
 }
 
 /// Opens `transport` for a client, runs `body`, and has closed it when it returns or throws.
