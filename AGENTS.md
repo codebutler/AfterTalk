@@ -80,7 +80,7 @@ Quick reference for which spec to consult:
 5. **NEVER treat mock-agent loopback tests as proof of Classic Mac wire compatibility.** Tests written against your own mock client/server prove internal codec round-trip consistency only — they will happily pass on completely invented wire formats (as happened with `"ANA1"`, `'PBLK'`/`'PEND'`, ARAP `0x16 0x10 0x02`, ImageWriter ASCII status, and Mac OS 9's 16-byte inner-SHA1 HMAC bug). Every protocol PR **MUST** include a **Protocol Verification Proof** section in the PR description citing:
    - Exact authoritative spec sections and/or `docs/reverse-engineering/*.md` binary findings (OS/app version, filename, SHA-256, resource/fragment ID, function symbol/offset), **and**
    - Live end-to-end packet capture / emulator / hardware interop results against the real guest OS (e.g., `Mac7` / `Mac9`, Snow, GSport/KEGS, or real hardware) — required before exiting Draft, enabling auto-merge, or closing the issue (see [Real End-to-End Verification - REQUIRED Before Closing Any Ticket](#real-end-to-end-verification---required-before-closing-any-ticket)).
-6. **Cite binary findings** in your 3-level protocol doc comments (e.g., exact Classic Mac OS version, extension/driver filename, fragment/resource ID, function symbol or offset).
+6. **Cite binary findings** in your protocol doc comments (e.g., exact Classic Mac OS version, extension/driver filename, fragment/resource ID, function symbol or offset).
 7. **NEVER commit copyrighted Apple/third-party binaries, ROMs, disk images, or raw Ghidra dumps to git.** Keep all extracted binaries, `.gpr` Ghidra projects, and raw disassembly dumps outside the repo in `~/AfterTalkRE/`. Commit **only** clean-room markdown analysis specs and diff tables under `docs/reverse-engineering/`.
 
 **Local reverse-engineering workflow on macOS:**
@@ -90,13 +90,12 @@ Quick reference for which spec to consult:
 - **Apple Headers:** Universal Interfaces 3.4.2 C/R headers extracted at `~/AfterTalkRE/headers/UniversalInterfaces3.4.2/`.
 - **Vintage software discovery (`macintoshgarden.org`):** `macintoshgarden.org` is deindexed from Google search — do not rely on Google/web search to check Macintosh Garden; browse/search `https://macintoshgarden.org` directly locally (e.g. via `agent-browser`, respecting normal site behavior and never bypassing any anti-bot/CAPTCHA gate). Keep all downloaded vintage archives strictly outside git in `~/AfterTalkRE/`.
 
-### Protocol & Codec Documentation - Extensive Spec Citations at All Levels
-**IMPORTANT**: Every protocol, wire-format, codec, framing, state-machine, or file-format implementation (AppleTalk, DDP, LLAP, AARP, NBP, ZIP, RTMP, AEP, ATP, ASP, ADSP, AFP, PAP, LPR, SLP, TimeLord, SNTP, MacBinary, BinHex, StuffIt, HFS, PICT, `snd`, `styl`, HTTP, TLS, STARTTLS, TashTalk, etc.) **MUST** extensively document *what* it is doing and *why*, citing the exact section of the authoritative specification whenever a spec exists (e.g., *Inside AppleTalk, 2nd Ed.* chapter/section/figure/table/page, *AFP 2.1* page/section, *Inside Macintosh* volume/chapter/page, RFC number & section, Netatalk/CAP/TashTalk reference, Apple Technical Note, or verified Classic Mac OS binary/extension analysis).
-
-Documentation is mandatory at **all three levels**:
-1. **Top-level types** (`struct`, `class`, `actor`, `enum`, `protocol`): `///` doc comments explaining the type's role in the protocol, wire layout or state model, and exact spec citation(s).
-2. **Functions, methods, and properties**: `///` doc comments covering semantics, wire encoding/decoding rules, invariants, error/edge conditions, and exact spec section(s).
-3. **Inline comments inside function bodies**: explanatory comments immediately above non-trivial logic blocks, byte offsets, bitmasks/flags, state transitions, timers/retransmissions, sequence arithmetic, and Classic Mac OS / vendor interop quirks, citing the specific spec rule or quirk.
+### Protocol & Codec Documentation - Cite the Spec Where It Helps the Reader
+**IMPORTANT**: Code that reads or writes a wire protocol or file format (AppleTalk, AFP, PAP, StuffIt, HFS, PICT, HTTP, TLS, TashTalk, etc.) **MUST** let a reader check it against its source. Comments are for that reader, so more is not better.
+1. **Types**: start the `///` comment with one plain sentence on what the type does. Then name the specification and chapter it follows, or the finding in `docs/reverse-engineering/`.
+2. **Functions, properties and code inside them**: cite the exact section, page or finding where the format or a quirk would surprise a reader: a byte layout, a bitmask, a magic number, a timer, a limit, a state change, or behavior that only one Mac OS version has. Say *why*, not only *what*.
+3. Keep byte layouts beside the code that reads them. Put long evidence, such as addresses, hashes and disassembly, in `docs/reverse-engineering/` and link to it.
+4. A function whose name and types already say everything needs no comment and no citation.
 
 ### Code Quality - Use Real Parsers for Structured Formats (No Fragile Regex Hacks)
 **IMPORTANT**: Do not parse, rewrite, or sanitize structured formats with chains of regular expressions.
@@ -286,54 +285,13 @@ GitHub Actions runs this automatically on every PR in the `Linux GUI & Headless 
 1. **DO NOT** tell the user Swift needs to be installed - **INSTALL IT YOURSELF**
 2. **DO NOT** use apt/apt-get - Swift is not available via apt
 3. **MUST** install Swift **6.4 or higher** - older versions WILL NOT WORK
-4. Follow the exact steps in "Installing Swift on Linux" below
+4. Follow the exact steps in [Installing Swift on Linux](docs/BUILDING.md#installing-swift-on-linux)
 
 ---
 
 ## Build Requirements
 
-- **Swift 6.4+** required (CI builds with 6.4.4; 6.2 fails with strict-memory-safety errors)
-- **macOS**: Native build with Swift 6.4 toolchain (or the Xcode that includes it)
-- **Linux**: Swift 6.4+ (Ubuntu 22.04 or later)
-  - EtherTalk requires root privileges for raw packet access (AF_PACKET sockets)
-
-### Installing Basic Utilities on Linux (Cloud Environments)
-
-**AGENT INSTRUCTIONS**: Some cloud environments (e.g., Claude Code cloud) may be missing basic Unix utilities. If `grep`, `head`, `tail`, etc. are not found, install them:
-
-```bash
-apt-get update && apt-get install -y coreutils grep
-```
-
-- `coreutils` provides: `head`, `tail`, `cat`, `ls`, `cp`, `mv`, `wc`, etc.
-- `grep` provides: `grep`
-
-### Installing Swift on Linux
-
-**AGENT INSTRUCTIONS**: If `swift --version` shows Swift is missing or < 6.4, run these commands yourself:
-
-```bash
-# Download Swift 6.4.4 (Ubuntu 24.04 x86_64)
-cd /tmp
-curl -LO https://download.swift.org/swift-6.4.4-release/ubuntu2404/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-ubuntu24.04.tar.gz
-tar xzf swift-6.4.4-RELEASE-ubuntu24.04.tar.gz
-export PATH=/tmp/swift-6.4.4-RELEASE-ubuntu24.04/usr/bin:"$PATH"
-swift --version  # MUST show 6.4.x
-```
-
-**CRITICAL**: The version number in the URL and path **MUST be 6.4.x or later** (e.g., 6.4.4, the version CI uses). Older versions do not build the project.
-
-**For other platforms**: https://www.swift.org/install/linux/
-
-### Building the Project
-
-```bash
-swift build              # Debug build
-swift build -c release   # Release build
-swift test               # Run tests
-```
-
-The binary will be at `.build/debug/aft` (or `.build/release/aft`).
+Swift **6.4 or later** is required. [`docs/BUILDING.md`](docs/BUILDING.md) has the exact steps to install it on Linux and to build and test. Follow them as written.
 
 ---
 
@@ -359,228 +317,13 @@ aft [--log-level debug] <command> [subcommand] [options]
 
 ## Transport Protocols and Testing
 
-The `aft` CLI supports the following transport protocols:
-
-### 1. TCP/DSI (Default)
-AFP over TCP/IP using DSI (Data Stream Interface) on port 548.
-
-```bash
-.build/debug/aft afp connect --host <server-ip> --user <username> --password-stdin
-```
-
-**Status**: Fully working
-
-### 2. EtherTalk (Raw Ethernet)
-Raw AppleTalk frames over Ethernet using BPF. Communicates directly with Classic Mac systems.
-
-```bash
-# Always discover servers first to get current addresses
-.build/debug/aft talk discover
-# Example output: Mac7:AFPServer:* (65280.226.254)
-
-# Connect using discovered address
-.build/debug/aft afp connect --transport ethertalk --interface vmenet0 \
-  --host <address-from-discover> --user <username> --password-stdin
-```
-
-**Status**: Fully working
-
-**Note**: vmenet virtual interfaces don't require elevated privileges. Physical interfaces may need sudo.
-
-### Test Servers
-
-| Server | Transport | Notes |
-|--------|-----------|-------|
-| Mac7 | EtherTalk | Local test VM (supply credentials via `AFTERTALK_PASSWORD` or `--password-stdin`) |
-| Mac9 | EtherTalk, TCP | Local test VM (supply credentials via `AFTERTALK_PASSWORD` or `--password-stdin`) |
-
-### Common Test Commands
-
-```bash
-# Discover available servers
-.build/debug/aft talk discover
-
-# Test connection with directory listing (redirect output!)
-.build/debug/aft --log-level debug afp connect \
-  --transport ethertalk --interface vmenet0 \
-  --host <address> --user <username> --command "ls" \
-  > /tmp/test.log 2>&1 && echo "SUCCESS" || echo "FAILED"
-
-# Test file operations
-.build/debug/aft afp connect --transport ethertalk --interface vmenet0 \
-  --host <address> --user <username> \
-  --command "get SomeFile.txt /tmp/downloaded.txt"
-
-.build/debug/aft afp connect --transport ethertalk --interface vmenet0 \
-  --host <address> --user <username> \
-  --command "put /tmp/local.txt RemoteFile.txt"
-```
-
-### Analyzing Debug Logs
-
-```bash
-grep -i "error\|fail\|timeout" /tmp/test.log
-grep -c "enumerate" /tmp/test.log          # Count enumerate packets
-grep "ATP\|TReq\|TResp" /tmp/test.log | head -20  # ATP transaction flow
-```
+Read [`docs/testing/TRANSPORTS.md`](docs/testing/TRANSPORTS.md) before you test `aft` over TCP or EtherTalk. It lists the test servers and the commands for connecting, copying files and reading the debug log.
 
 ---
 
 ## FSKit Extension (macOS Finder Integration)
 
-The FSKit extension (`AfterTalkFS`) provides native Finder integration for AFP volumes. For isolated live testing inside a dedicated macOS UTM VM (without disturbing the host's `/Applications/AfterTalk.app` or `/Library/LaunchDaemons/`), see [`docs/testing/MACOS_VM_TESTING.md`](docs/testing/MACOS_VM_TESTING.md).
-
-### Architecture
-
-The FSKit extension (`AfterTalkFS.appex`) cannot make network connections directly due to sandbox restrictions. It communicates via XPC to `AfterTalkHelper`, which runs as a **launchd daemon** in the system namespace.
-
-```
-FSKit Extension (fskitd namespace) ──XPC──> AfterTalkHelper (system daemon) ──TCP──> AFP Server
-```
-
-**Why daemon, not agent?** FSKit extensions run under `fskitd` which is in the system/global bootstrap namespace. Launchd agents (user namespace) are invisible to fskitd. Only daemons in `/Library/LaunchDaemons/` are accessible.
-
-### Prerequisites
-1. **AfterTalkHelper daemon must be running** - installed via `scripts/install-daemon.sh`
-2. **Extension must be enabled** in System Settings
-
-### Build and Install
-
-```bash
-# Generate the Xcode project from project.yml (AfterTalk.xcodeproj is gitignored)
-xcodegen generate
-
-# Build
-xcodebuild -project AfterTalk.xcodeproj -scheme AfterTalk -configuration Debug build
-
-# Install
-rm -rf /Applications/AfterTalk.app
-cp -R ~/Library/Developer/Xcode/DerivedData/AfterTalk-*/Build/Products/Debug/AfterTalk.app /Applications/
-
-# Reset extension registration
-pkill -9 fskit_agent
-pluginkit -a /Applications/AfterTalk.app/Contents/Extensions/AfterTalkFS.appex
-```
-
-### Enable Extension (REQUIRED after every build)
-
-**CRITICAL**: After installing a new build, you MUST toggle the extension off then on in:
-**System Settings > General > Login Items & Extensions > File System Extensions**
-
-The extension UUID changes with each build. Mount will fail with "File system named aft not found" until this is done.
-
-### Mount Command
-
-```bash
-mkdir -p /tmp/afpmount
-# NOTE: If you get "Stale NFS file handle", use a different path (e.g., /tmp/afp2)
-
-# Connect directly to AFP server (helper daemon handles the connection; credentials read from Keychain)
-mount -F -t aft "aft://<username>@<server-ip>:548/" /tmp/afpmount
-open /tmp/afpmount
-umount /tmp/afpmount
-```
-
-### Troubleshooting
-
-| Error | Fix |
-|-------|-----|
-| `File system named aft not found` | Toggle extension off/on in System Settings |
-| `invalid file system` | **Use a different mount point path** (e.g., `/tmp/afp2` instead of `/tmp/afpmount`) - stale mount points cause this |
-| `Resource busy` | `sudo pkill -9 fskitd` |
-| `NIOConnectionError` | Launch AfterTalk.app |
-| `Stale NFS file handle` | Use different mount point |
-| `Couldn't communicate with helper` | Daemon not running or XPC issue - check daemon status |
-| `extensionKit.errorDomain error 2` | Extension blocked by system policy or crashing - check crash logs |
-
-```bash
-# Nuclear reset
-sudo pkill -9 fskitd
-pkill -9 fskit_agent
-# Then toggle extension in System Settings
-```
-
-### FSKit Extension Crash Logs
-
-**CRITICAL**: When the extension fails silently, CHECK CRASH LOGS FIRST:
-
-```bash
-# List recent FSKit extension crashes
-ls -lt ~/Library/Logs/DiagnosticReports/ | grep -i aftertalk | head -5
-
-# View most recent crash (look for "faultingThread" and stack trace)
-head -100 ~/Library/Logs/DiagnosticReports/AfterTalkFS-*.ips | tail -1
-```
-
-**Common crash causes:**
-- `LoggingSystem.bootstrap` called twice → assertion failure
-- XPC connection issues → check daemon is running as root
-
-### Extension Registration Checks
-
-```bash
-# Check if extension is registered with pluginkit
-pluginkit -m -v | grep -i aftertalk
-pluginkit -m -p com.apple.fskit.fsmodule
-
-# Check if extension is blocked by system policy
-spctl --assess -vvv /Applications/AfterTalk.app/Contents/Extensions/AfterTalkFS.appex
-# If "rejected" → clear quarantine:
-sudo xattr -rd com.apple.quarantine /Applications/AfterTalk.app
-```
-
-### XPC Helper Daemon
-
-The FSKit extension communicates with AfterTalkHelper via XPC. The helper must run as a **launchd daemon** (not agent) because fskitd runs in the system namespace.
-
-```bash
-# Check daemon status
-sudo launchctl list com.codebutler.aftertalk.helper
-ps aux | grep AfterTalkHelper  # Should show running as root
-
-# Check daemon plist exists
-ls -la /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist
-
-# Restart daemon
-sudo launchctl unload /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist
-sudo launchctl load /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist
-```
-
-### Full Reset Procedure
-
-When mount completely fails:
-
-```bash
-# 1. Kill all related processes
-sudo pkill -9 AfterTalkHelper
-sudo pkill -9 fskitd
-pkill -9 fskit_agent
-
-# 2. Reinstall app
-sudo rm -rf /Applications/AfterTalk.app
-sudo cp -R ~/Library/Developer/Xcode/DerivedData/AfterTalk-*/Build/Products/Debug/AfterTalk.app /Applications/
-sudo xattr -rd com.apple.quarantine /Applications/AfterTalk.app
-
-# 3. Re-register extension
-pluginkit -a /Applications/AfterTalk.app/Contents/Extensions/AfterTalkFS.appex
-
-# 4. Reload daemon
-sudo launchctl unload /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist 2>/dev/null
-sudo launchctl load /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist
-
-# 5. Toggle extension in System Settings → General → Login Items & Extensions → File System Extensions
-
-# 6. Test mount
-mount -F -t aft "aft://<username>@<server-ip>:548/" /tmp/afptest
-```
-
-### FSKit Implementation Notes
-
-1. **xattrs**: Don't implement `supportedXattrNames(for:)` - let FSKit call `xattrs(of:)` instead
-2. **AFP Bitmap**: Must include `.parentDirID` or `openFork` fails with "object not found"
-3. **FinderInfo**: Only report in `xattrs(of:)` if non-nil; throw `ENOATTR` if missing
-4. **Debugging**: Use `logger.fault()`, view with: `/bin/bash -c 'log show --predicate "subsystem == \"com.aftertalk.fs\"" --last 30s'`
-5. **Auto-reconnection**: Connection errors trigger automatic reconnect; open forks are cleared
+Read [`docs/architecture/FSKIT.md`](docs/architecture/FSKIT.md) before you change, install or debug the Finder extension (`AfterTalkFS`) or its helper daemon (`AfterTalkHelper`). It covers the design, the steps after every build, mount commands, crash logs, resets and what we learned about FSKit.
 
 ---
 
@@ -650,13 +393,7 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 
 ## SwiftImGui Declarative UI Framework
 
-### Architecture
-- SwiftImGui wraps Dear ImGui with a SwiftUI-inspired declarative API
-- `Screen` protocol (like SwiftUI's `View`) — implement `@UIBuilder var body: Void`
-- `@UIBuilder` is closure-based: `buildExpression` renders components immediately when the closure is evaluated
-- Container components (`Window`, `Child`, `PopupModal`) store `() -> Void` closures, evaluate them at render time between Begin/End — this is what makes modifiers work correctly
-- Pre-modifiers (`.styleColor`) work because the builder renders the FINAL `ModifiedComponent`, not the unwrapped base
-- `.render()` is only called on top-level `Screen` instances in main.swift — never on individual components
+Read [`docs/architecture/SWIFTIMGUI.md`](docs/architecture/SWIFTIMGUI.md) before you write interface code. It explains how the library works, shows common mistakes, and lists the component to use instead of each ImGui call.
 
 ### Coding Rules for App Code
 - **FOLLOW** [Classic Mac OS 8/9 Platinum Visual Design Rules (HIG)](#classic-mac-os-89-platinum-visual-design-rules-hig) — period-authentic Appearance Manager chrome only, never modern web/Electron styling
@@ -678,85 +415,12 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 - Top-level `Screen` instances in main.swift are the ONLY place `.render()` is called directly
 - New components are structs conforming to `UIComponent` — never free functions
 
-### Common Mistakes (DO NOT REPEAT)
-```swift
-// WRONG: calling .render() on a component
-Button("OK") { ... }.render()
-
-// WRONG: using Raw {} for code that has declarative equivalents
-Raw { ImGui.Spacing(); ImGui.Separator() }
-
-// WRONG: using ImGui API directly
-ImGui.TextUnformatted("hello", nil)
-
-// WRONG: making a component a free function
-func Icon(...) { IconRenderer.drawIcon(...) }
-
-// CORRECT: component inside @UIBuilder body
-@UIBuilder var body: Void {
-    Button("OK") { ... }
-    Spacing()
-    Separator()
-    Text("hello")
-    Icon(for: item, size: 32, cache: cache)  // struct UIComponent
-}
-
-// CORRECT: imperative method becomes @UIBuilder
-@UIBuilder func renderControls() -> Void {
-    Text("Label:").alignTextToFramePadding()
-    SameLine(spacing: 8)
-    InputText("##field", text: $value)
-}
-```
-
 ### Input Handling
 - `TapArea` handles occlusion automatically — never use `IsMouseClicked` for custom hit testing
 - `IsItemHovered + IsMouseDoubleClicked` after Selectable/Button is safe (item-scoped)
 - Use `.onDoubleClicked {}` modifier for double-click on widgets
 - Keyboard shortcuts must be gated on `IsWindowFocused(RootAndChildWindows)`
 - Scroll wheel viewport fix: `imgui_impl_osx.mm` updates mouse position/viewport in scroll handler
-
-### Component Quick Reference
-
-| ImGui API | SwiftImGui Component |
-|-----------|---------------------|
-| `ImGui.Begin/End` | `Window(name, open:, flags:) { }` |
-| `ImGui.BeginChild/EndChild` | `Child(id, size:, childFlags:) { }` |
-| `ImGui.BeginPopupModal/EndPopup` | `PopupModal(name, flags:) { }` |
-| `ImGui.Button` | `Button(label, size:) { action }` |
-| `ImGui.TextUnformatted` | `Text(string)` |
-| `ImGui.TextWrapped` | `TextWrapped(string)` |
-| `ImGui.TextDisabled` | `TextDisabled(string)` |
-| `ImGui.InputText` | `InputText(id, text: $binding)` |
-| `ImGui.Separator` | `Separator()` |
-| `ImGui.Spacing` | `Spacing()` |
-| `ImGui.SameLine` | `SameLine(offsetFromStartX:, spacing:)` |
-| `ImGui.Dummy` | `Dummy(size:)` |
-| `ImGui.SetCursorPosX/Y` | `SetCursorPosX(x)` / `SetCursorPosY(y)` |
-| `ImGui.SetCursorPos` | `SetCursorPos(pos)` |
-| `ImGui.SetNextWindowSize` | `Window(name, size:, sizeCondition:) { }` |
-| Custom `ImDrawList` drawing | `Canvas(width:, height:) { dl, rect in }` |
-| `ImGui.SetNextItemWidth` | `SetNextItemWidth(width)` |
-| `ImGui.BeginDisabled/EndDisabled` | `BeginDisabled(cond) { }` |
-| `ImGui.BeginGroup/EndGroup` | `Group { }` |
-| `ImGui.Image` | `Image(textureID:, size:)` |
-| `ImGui.ProgressBar` | `ProgressBar(fraction:, size:)` |
-| `ImGui.RadioButton` | `RadioButtonInt(label, value: $binding, buttonValue:)` |
-| `ImGui.Checkbox` | `Checkbox(label, value: $binding)` |
-| `ImGui.OpenPopup` | `OpenPopupTrigger(name, trigger: $binding)` |
-| `ImGui.CloseCurrentPopup` | `CloseCurrentPopup()` |
-| `ImGui.GetContentRegionAvail` | `ContentRegion { avail in }` |
-| `ImGui.SetWindowFocus` | `SetWindowFocus(name)` |
-| `ImGui.PushStyleColor/Pop` | `.styleColor(idx, color)` modifier |
-| `ImGui.PushStyleVar/Pop` | `.styleVar(idx, val)` modifier |
-| `ImGui.BeginTooltip` / `SetTooltip` | `.tooltip(string)` modifier (or `Tooltip.show` on a `Canvas`) |
-| Custom hit testing | `TapArea(id, size:) { }.onTap { }.onDoubleTap { }` |
-| `ImGui.Combo` | `Combo(id, currentItem: $binding, items:)` |
-
-### Platform Fixes (Hard-Won Knowledge)
-- **Window shadows**: Viewport windows need `window.hasShadow = YES` in `imgui_impl_osx.mm` (borderless NSWindows don't get shadows by default)
-- **Scroll wheel routing**: `imgui_impl_osx.mm` scroll handler must update mouse position and viewport before dispatching wheel events, or scrolls go to wrong viewport
-- **Get Info windows**: Use `NoResize` flag to prevent Platinum WDEF grow box/scroll gutters on dialog windows
 
 ---
 
