@@ -488,7 +488,7 @@ extension PlatformBridge {
         interfaces: [(interface: String, useXPC: Bool)],
         zone: String
     ) async -> [TimbuktuEndpoint] {
-        guard interfaces.isEmpty || interfaces.contains("wasm0") else {
+        guard interfaces.isEmpty || interfaces.contains(where: { $0.interface == "wasm0" }) else {
             return []
         }
         let targetZone = zone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "*" : zone

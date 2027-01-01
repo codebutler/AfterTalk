@@ -3,6 +3,7 @@
 //
 // Values that replace stored ones for a while, such as the passwords in the Keychain during a mount.
 
+#if !os(WASI)
 import Synchronization
 
 /// Remembers what was stored before the first of several users replaced it, and gives it back after the last one.
@@ -47,3 +48,4 @@ public final class TemporaryValues: Sendable {
         }
     }
 }
+#endif
