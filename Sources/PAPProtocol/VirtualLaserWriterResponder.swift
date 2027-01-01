@@ -104,6 +104,10 @@ public struct VirtualLaserWriterState: Sendable {
     /// Longest console snippet, far above anything typed by hand.
     private static let maxSnippetBytes = 64 * 1024
     private static let maxOperandStack = 500
+    /// Longest PostScript name (PLRM 2nd Ed., Appendix B).
+    private static let maxFontNameBytes = 127
+    /// Most fonts listed. They stay until the printer is stopped, and every font list query repeats them all.
+    private static let maxFonts = 1_000
     private static let maxSnippetOutputBytes = 256 * 1024
 
     /// Whether `source` is short, ends with an operator, and consists only of PostScript literals,
@@ -201,7 +205,8 @@ public struct VirtualLaserWriterState: Sendable {
                 ?? extractParenLiteralAfter(marker: "AfterTalk Disk Font Download ", in: text)
                 ?? extractParenLiteralAfter(marker: "AfterTalk Font Download ", in: text)
                 ?? "DownloadedFont"
-            if !fonts.contains(fontName) {
+            // A name longer than PostScript allows, or one font too many, is taken but not listed.
+            if !fonts.contains(fontName), fontName.utf8.count <= Self.maxFontNameBytes, fonts.count < Self.maxFonts {
                 fonts.append(fontName)
                 fonts.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
                 // Account for font dictionary VM consumption (~48 KiB typical Type 1 font).

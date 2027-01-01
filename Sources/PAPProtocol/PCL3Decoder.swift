@@ -510,7 +510,8 @@ public struct PCL3Decoder: Sendable {
             switch (paramChar, groupChar, cmd) {
             // --- Raster Resolution: ESC * t <dpi> R ---
             case (0x2A, 0x74, 0x52): // * t R
-                if intVal >= 50 && intVal <= 1200 {
+                // 600 is the highest resolution of these printers. More would only make a few bytes ask for a huge page.
+                if intVal >= 50 && intVal <= 600 {
                     dpi = intVal
                     reconfigureBlankPageIfEmpty()
                 }

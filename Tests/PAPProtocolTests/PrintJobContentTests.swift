@@ -119,28 +119,28 @@ struct PrintJobContentTests {
 
     // MARK: Text
 
-    private func pages(_ text: String) -> [[String]] {
-        let document = String(decoding: PrintOutputBackend.wrapPlainTextAsPostScript(text), as: UTF8.self)
+    private func pages(_ text: String) throws -> [[String]] {
+        let document = String(decoding: try PrintOutputBackend.wrapPlainTextAsPostScript(text), as: UTF8.self)
         return document.components(separatedBy: "%%Page: ").dropFirst().map { page in
             page.components(separatedBy: "\n").filter { $0.hasSuffix(" show") }
         }
     }
 
     @Test("Form feeds start new pages")
-    func formFeeds() {
-        let result = pages("\u{FEFF}one\n\u{0C}two\n\u{0C}")
+    func formFeeds() throws {
+        let result = try pages("\u{FEFF}one\n\u{0C}two\n\u{0C}")
         #expect(result == [["lm 720 moveto (one) show"], ["lm 720 moveto (two) show"]])
     }
 
     @Test("A line printer page stays on one sheet, inside the margins")
-    func linePrinterPages() {
+    func linePrinterPages() throws {
         let page = (1...66).map { "line \($0)" }.joined(separator: "\n")
-        let result = pages(page + "\n\u{0C}" + page)
+        let result = try pages(page + "\n\u{0C}" + page)
         #expect(result.map(\.count) == [66, 66])
         #expect(result[0].last == "lm 84 moveto (line 66) show")
-        #expect(pages(page + "\n\u{0C}").map(\.count) == [66])
+        #expect(try pages(page + "\n\u{0C}").map(\.count) == [66])
         // Without form feeds the pages hold 54 lines, as before.
-        #expect(pages(page).map(\.count) == [54, 12])
+        #expect(try pages(page).map(\.count) == [54, 12])
     }
 
     @Test("Every separator in a job's title is replaced, also one with an accent", arguments: ["/", ":", "\\", "%"])
@@ -201,9 +201,9 @@ struct PrintJobContentTests {
     }
 
     @Test("Full pages of text are not followed by an empty one", arguments: [(53, 1), (54, 1), (55, 2), (108, 2)])
-    func textPages(lines: Int, pages: Int) {
+    func textPages(lines: Int, pages: Int) throws {
         let text = (1...lines).map { "line \($0)\n" }.joined()
-        #expect(PostScriptMetadata.parse(PrintOutputBackend.wrapPlainTextAsPostScript(text)).pages == pages)
+        #expect(try PostScriptMetadata.parse(PrintOutputBackend.wrapPlainTextAsPostScript(text)).pages == pages)
     }
 
     @Test("A title with escapes is read as the text it stands for")

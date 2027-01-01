@@ -729,7 +729,7 @@ struct PAPProtocolTests {
 
     @Test("PrintOutputBackend wraps plain text into valid DSC 2.0 PostScript and saves .ps")
     func testPrintOutputBackendPlainTextAndSavePS() throws {
-        let ps = PrintOutputBackend.wrapPlainTextAsPostScript("Hello LaserWriter!\nLine 2", title: "Test Note")
+        let ps = try PrintOutputBackend.wrapPlainTextAsPostScript("Hello LaserWriter!\nLine 2", title: "Test Note")
         let meta = PostScriptMetadata.parse(ps)
         #expect(meta.title == "Test Note")
         #expect(meta.creator == "AfterTalk")

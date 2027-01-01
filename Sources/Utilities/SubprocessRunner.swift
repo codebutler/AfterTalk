@@ -118,15 +118,20 @@ public enum SubprocessRunner {
     ///
     /// - Parameter outputPath: File or directory the tool writes to, checked against
     ///   ``Limits/maxOutputBytes`` while the tool runs.
+    /// - Parameter environment: Variables to set for the tool in addition to this program's own.
     public static func run(
         executablePath: String,
         arguments: [String],
         limits: Limits = Limits(),
-        outputPath: String? = nil
+        outputPath: String? = nil,
+        environment: [String: String] = [:]
     ) -> Result {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executablePath)
         process.arguments = arguments
+        if !environment.isEmpty {
+            process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        }
         process.standardInput = FileHandle.nullDevice
         let outPipe = Pipe()
         let errPipe = Pipe()
