@@ -1395,6 +1395,35 @@ public actor AFPFuseFileSystem {
         return FuseOutHeader.encodeSuccess(unique: header.unique, payload: xattrData)
     }
 
+    /// The error when `setxattr(2)` may only create an attribute and it is there, or only replace it and it is missing.
+    ///
+    /// Asks the server, because another computer may have changed the file. AFP has no call that checks and writes in
+    /// one step, so a change between this answer and the write is still lost.
+    private func conflict(of request: FuseSetxattrIn, with item: AFPFuseItem) async throws -> FuseErrno? {
+        let mustCreate = request.flags & FuseSetxattrIn.create != 0
+        let mustReplace = request.flags & FuseSetxattrIn.replace != 0
+        guard mustCreate || mustReplace,
+              [AFPFuseXattrName.finderInfo, AFPFuseXattrName.resourceFork].contains(request.name) else { return nil }
+        guard !(mustCreate && mustReplace) else { return .einval }
+
+        let isRoot = item.afpNodeID == 2
+        let info = try await performWithReconnect(.safeToRepeat) {
+            try await client.getFileDirParams(
+                volumeID: currentVolumeID,
+                directoryID: isRoot ? 2 : item.parentDirectoryID,
+                path: isRoot ? "" : item.name
+            )
+        }
+        if request.name == AFPFuseXattrName.finderInfo {
+            // Every file has Finder info on the server. While it is all zeros nobody has set it, so it can be created.
+            let isSet = info.finderInfo?.data.contains { $0 != 0 } ?? false
+            return mustCreate && isSet ? .eexist : nil
+        }
+        let isPresent = info.resourceForkLength > 0
+        if mustCreate { return isPresent ? .eexist : nil }
+        return isPresent ? nil : .enodata
+    }
+
     private func handleSetxattr(header: FuseInHeader, payload: Data) async -> Data {
         guard !config.readOnly else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .erofs)
@@ -1407,6 +1436,9 @@ public actor AFPFuseFileSystem {
         }
 
         do {
+            if let errno = try await conflict(of: req, with: item) {
+                return FuseOutHeader.encodeError(unique: header.unique, errno: errno)
+            }
             switch req.name {
             case AFPFuseXattrName.finderInfo:
                 guard req.value.count == 32 else {

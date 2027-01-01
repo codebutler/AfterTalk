@@ -85,7 +85,7 @@ extension P2PManager {
 
     struct TrackedRouterPort {
         let peerKey: String
-        let portID: String
+        let port: P2PRouterPort
         let router: AppleTalkRouter
     }
 
@@ -297,6 +297,7 @@ extension P2PManager {
             keyCardSchedule.relaysChanged()
             if isRunning { await publishKeyCardIfNeeded() }
         }
+        if old.turnServer != new.turnServer { retryFailedLinksNow() }
         if isRunning, linksToPeers { await applyLobbySettings() }
         guard isRunning, announce || relaysChanged || new.effectiveVisibility != old.effectiveVisibility else { return }
         await publishPresenceIfVisible()

@@ -10,6 +10,7 @@ import AFPProtocol
 @testable import AFPServer
 import AfterTalkEmbedKit
 import Shared
+import Utilities
 @testable import AFPSession
 
 /// Client transport that passes each command to a server session in this process.
@@ -275,5 +276,44 @@ extension DirectoryScannerTests {
             _ = try await DirectoryScanner.scan(session: session, remotePath: "/", localBasePath: "/dst", limit: limit)
         }
         #expect(await volume.listings <= 25)
+    }
+}
+
+@Suite("The ._ file of a mounted volume", .timeLimit(.minutes(1)))
+struct AppleDoubleHelperTests {
+    @Test("A new type is seen although the date stays", arguments: [false, true])
+    func newTypeWithSameDate(hadTypeBefore: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aft-sidecar-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("Note")
+        try Data("x".utf8).write(to: file)
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        func keepDate() throws {
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        }
+        let volume = LocalFilesystemVolume(name: "Disk", volumeID: 1, rootPath: root, readOnly: false)
+        let session = AFPSession(
+            config: AFPSessionConfig(transport: .etherTalk(interface: "test")), transport: DirectTransport(volume: volume)
+        )
+        try await session.connect()
+        try await session.loginGuest()
+        try await session.openVolume("Disk")
+        let volumeID = try #require(await session.currentVolumeID)
+        // Asks the server each time.
+        let helper = AppleDoubleHelper(client: await session.afpClient, cacheTTL: 0)
+        func type() async throws -> String? {
+            let info = try await helper.getAppleDoubleFileInfo(volumeID: volumeID, directoryID: 2, filename: "Note")
+            let data = try await helper.readAppleDouble(volumeID: volumeID, directoryID: 2, filename: "Note")
+            #expect((info == nil) == (data == nil))
+            return data.flatMap { AppleDouble.parse($0)?.finderInfo }.map { FinderInfo(data: $0).fileType.stringValue }
+        }
+
+        if hadTypeBefore { try await session.setTypeCreator("Note", type: "TEXT", creator: "ttxt") }
+        try keepDate()
+        #expect(try await type() == (hadTypeBefore ? "TEXT" : nil))
+        try await session.setTypeCreator("Note", type: "PICT", creator: "ogle")
+        try keepDate()
+        #expect(try await type() == "PICT")
     }
 }

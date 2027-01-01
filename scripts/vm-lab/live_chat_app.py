@@ -180,6 +180,41 @@ def notice_writers(macs: Dict[str, Mac], room: Server) -> bool:
     return ok
 
 
+def change_name(mac: Mac, room: Server) -> bool:
+    """Grace takes another name for the open room, and then the old one again."""
+    for name, before in (("Hopper", "Grace"), ("Grace", "Hopper")):
+        since = room.size()
+        mac.key("alt+r")
+        time.sleep(12)  # The list of rooms is made anew
+        mac.key("alt+a")
+        mac.type(name)
+        mac.screenshot("other-name")
+        mac.key("Return")
+        room.wait_for(f"{before} left", 30, since)
+        room.wait_for(f"{name} joined", 30, since)
+        say(mac, f"Now I am {name}", room, f"{name}: Now I am {name}")
+        mac.screenshot("renamed")
+    return True
+
+
+def click_smiley_twice(mac: Mac) -> bool:
+    """The first click opens the palette, the second closes it."""
+    looks = []
+    for name in ("palette-none", "palette-by-click", "palette-closed"):
+        if looks:
+            mac.click(492, 281)
+            time.sleep(3)
+        mac.move(250, 420)
+        time.sleep(1)
+        shot = mac.screenshot(name)
+        looks.append(subprocess.run(["convert", str(shot), "-crop", "190x150+150+70", "+repage", "-depth", "8", "rgb:-"],
+                                    check=True, capture_output=True).stdout)
+    if looks[0] == looks[1] or looks[0] != looks[2]:
+        log(f"PROBLEM {mac.id}: a click on the smiley does not open or close the palette")
+        return False
+    return True
+
+
 def leave_alone(macs: Dict[str, Mac], room: Server) -> bool:
     """Nobody touches the other Macs for five minutes: Grace's list says so."""
     time.sleep(10)
@@ -206,6 +241,8 @@ def use_emoji(macs: Dict[str, Mac], room: Server) -> bool:
     ok = True
     for name, mac in macs.items():
         say(mac, "It works :tada: and :fire:", room, f"{shown(name)}: It works 🎉 and 🔥")
+        # Not every `:ab:` is a name.
+        say(mac, "Address 00:ab:cd:ef:12 :fire:", room, f"{shown(name)}: Address 00:ab:cd:ef:12 🔥")
     for text in ("Zażółć gęślą jaźń, καλημέρα, Привет, café, 10 € 😀👍🏽👩‍💻🇨🇦", "😂😍🤔😎😴🐶🐱🦄🍕☕🍺🚗🚀🌈⭐🎄🎁🏆💾📞💡🔑❤️✅⚠️💯"):
         room.type(text)
     time.sleep(5)
@@ -549,6 +586,9 @@ def main() -> int:
                 ok = False
             if len(joined) > 1 and "Grace" in joined and not leave_alone({name: macs[name] for name in joined}, room):
                 ok = False
+            if "Grace" in joined:
+                if not click_smiley_twice(macs["Grace"]) or not change_name(macs["Grace"], room):
+                    ok = False
             for name in joined:
                 if isinstance(macs[name], SnowMac) or name in ("Alan", "Edsger"):  # These show something else
                     continue

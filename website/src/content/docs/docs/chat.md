@@ -82,7 +82,7 @@ When someone writes while you’re busy in another program, the AfterTalk Chat i
 
 1. Download GlobalTalk Chat, copy it to the Mac and open it.
 2. Choose **File → Join…**.
-3. Select the room, enter a nickname and click **Join**.
+3. Select the room, enter a nickname and click **Join**. To change your nickname later, enter the new one and click **Join** again.
 
 Latecomers can catch up: the room keeps its last 500 lines and shows them to anyone who joins.
 

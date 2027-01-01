@@ -1376,7 +1376,7 @@ struct AFP3ServerTests {
         #expect(await send(Data(discReq), to: hAlice2, session: sAlice2).errorCode == 0)
         #expect(tracker.ids == [1])
 
-        // 7. FPZzzzz (0x7A) returns non-zero sleep hours (1h normal / 24h extended)
+        // 7. FPZzzzz (0x7A) returns non-zero sleep hours (1h normal / 24h extended), and a client can say it woke up
         var zzzNormal: [UInt8] = [0x7A, 0x00]
         zzzNormal.append(contentsOf: be32(0))
         let zzzNormalResp = await send(Data(zzzNormal), to: hAlice2, session: sAlice2)
@@ -1384,10 +1384,14 @@ struct AFP3ServerTests {
         #expect(readBE32(zzzNormalResp.payload, at: 0) == 1)
 
         var zzzExtended: [UInt8] = [0x7A, 0x00]
-        zzzExtended.append(contentsOf: be32(2))
+        zzzExtended.append(contentsOf: be32(1))
         let zzzExtResp = await send(Data(zzzExtended), to: hAlice2, session: sAlice2)
         #expect(zzzExtResp.errorCode == 0)
         #expect(readBE32(zzzExtResp.payload, at: 0) == 24)
+        #expect(await sAlice2.sleepMode == .seconds(24 * 3600))
+
+        #expect(await send(Data([0x7A, 0x00] + be32(2)), to: hAlice2, session: sAlice2).errorCode == 0)
+        #expect(await sAlice2.sleepMode == nil)
     }
 
     @Test("AFP 3.2 UTF8Name 6-byte slot preserves ExtRsrcForkLen & UnixPrivs alignment (Mac OS X 10.4.6 Tiger 0xE93F/0xA33F)")

@@ -488,6 +488,16 @@ public struct FileTypeDetector {
     public static func detect(path: String) -> TypeCreator? {
         let url = URL(fileURLWithPath: path)
 
+        // Only regular files have content worth sniffing. Opening a FIFO, device, or socket with
+        // `FileHandle(forReadingFrom:)` can block the calling thread indefinitely (a FIFO waits for
+        // a writer), which would stall the whole volume when automatic Type/Creator restoration is
+        // on. `attributesOfItem` reads inode metadata without opening the file, so fall back to the
+        // extension map for anything that is not a regular file.
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        guard (attrs?[.type] as? FileAttributeType) == .typeRegular else {
+            return extensionMap[url.pathExtension.lowercased()]
+        }
+
         // Read first 1KB for magic detection
         guard let handle = try? FileHandle(forReadingFrom: url) else {
             // Can't read file, try extension only
