@@ -1018,7 +1018,7 @@ aft mac hypercard Home.stak --scripts
 
 - **Wire Protocol (Two Binary Planes, Zero Base64):**
   - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed envelopes (`DaemonRequest`, `DaemonResponse`, `DaemonEvent`) over WebRTC ordered/reliable `"admin"` DataChannel (alongside untouched `"ddp"` & `"ctrl"`) or direct LAN RFC 6455 WebSocket `/ws`.
-  - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 BE channelID][u8 opcode][payload]`, 256 KiB window, 32 KiB chunks) supporting:
+  - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 BE channelID][u8 opcode][payload]`, 256 KiB window, 32 KiB chunks, at most 1 MiB ahead of the reader, at most 4 MCP channels per connection) supporting:
     - `mcp` (standard MCP JSON-RPC 2.0 via `aft mcp --remote` / `--pair`)
     - `file_upload` / `file_download` (streaming bidirectional transfers with incremental SHA-256 verification and `allowed_browse_roots` sandboxing)
     - `afp` (CBOR `TunneledAFPTransport` preserving `AFPError.afpError(code:payload:)`, plus `mode: "raw_dsi"` for `RemoteAFPMountForwarder` local Finder FSKit / Linux FUSE 3 loopback mounting)

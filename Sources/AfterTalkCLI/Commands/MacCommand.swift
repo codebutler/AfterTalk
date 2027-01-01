@@ -342,7 +342,7 @@ struct MacCommand: AsyncParsableCommand {
             )
             let result = try ClassicMacUnpacker.unpack(fileURL: inputURL, options: options)
             let summary = try ClassicMacLocalUnpackWriter.write(result, to: folder, wrapMultipleRoots: true)
-            print("Unpacked [\(result.layerChainSummary)] -> \(folder.path)")
+            printLine("Unpacked [\(result.layerChainSummary)] -> \(folder.path)")
             print("  Extracted \(summary.filesWritten) file\(summary.filesWritten == 1 ? "" : "s"), \(summary.directoriesCreated) folder\(summary.directoriesCreated == 1 ? "" : "s") (\(SizeFormatter.formatLong(summary.totalBytes)))")
             for warning in result.warnings {
                 print("  Note: \(warning.sanitizedForDisplay())")
@@ -392,7 +392,7 @@ struct MacCommand: AsyncParsableCommand {
                         print("Extracted \(destination.relativePath(of: targetURL).sanitizedForDisplay()) (\(file.dataFork.count)B data, \(file.resourceFork.count)B rsrc)")
                     }
                 }
-                print("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
+                printLine("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
                 // What could be read is written, but the command must not look complete.
                 if let truncation = archive.truncation {
                     throw CLIError.commandFailed(truncation.localizedDescription)
@@ -425,7 +425,7 @@ struct MacCommand: AsyncParsableCommand {
                         print("Extracted \(destination.relativePath(of: targetURL).sanitizedForDisplay()) (\(file.dataFork.count)B data, \(file.resourceFork.count)B rsrc)")
                     }
                 }
-                print("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
+                printLine("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
                 return
             }
 
@@ -459,7 +459,7 @@ struct MacCommand: AsyncParsableCommand {
             var destination = try ExtractionFolder(destDir)
             let targetURL = try destination.url(for: [decoded.filename], isDirectory: false)
             try MacCommandHelpers.writeClassicMacFile(decoded, to: targetURL)
-            print("Decoded [\(formatLabel)] -> \(targetURL.path)")
+            printLine("Decoded [\(formatLabel)] -> \(targetURL.path)")
             print("  Type/Creator: \(MacCommandHelpers.formatFourCC(decoded.fileType)) / \(MacCommandHelpers.formatFourCC(decoded.creator))  data=\(decoded.dataFork.count)B  rsrc=\(decoded.resourceFork.count)B")
         }
     }
@@ -546,7 +546,7 @@ struct MacCommand: AsyncParsableCommand {
                     withIntermediateDirectories: true
                 )
                 try MacCommandHelpers.writeClassicMacFile(file, to: destURL)
-                print("Extracted '\(innerPath)' -> \(destURL.path)")
+                printLine("Extracted '\(innerPath)' -> \(destURL.path)")
                 print("  Type/Creator: \(MacCommandHelpers.formatFourCC(file.fileType)) / \(MacCommandHelpers.formatFourCC(file.creator))  data=\(file.dataFork.count)B  rsrc=\(file.resourceFork.count)B")
             }
         }
@@ -659,7 +659,7 @@ struct MacCommand: AsyncParsableCommand {
                     withIntermediateDirectories: true
                 )
                 try payload.write(to: outURL, options: .atomic)
-                print("Exported '\(typeStr)' ID \(first.id) (\(kindDesc), \(payload.count) bytes) -> \(outURL.path)")
+                printLine("Exported '\(typeStr)' ID \(first.id) (\(kindDesc), \(payload.count) bytes) -> \(outURL.path)")
                 return
             }
 
@@ -768,7 +768,7 @@ struct MacCommand: AsyncParsableCommand {
                     withIntermediateDirectories: true
                 )
                 try Data(combined.utf8).write(to: outURL, options: .atomic)
-                print("Disassembled \(matching.count) resource(s) -> \(outURL.path)")
+                printLine("Disassembled \(matching.count) resource(s) -> \(outURL.path)")
             } else {
                 print(combined)
             }
@@ -838,7 +838,7 @@ struct MacCommand: AsyncParsableCommand {
             )
             try pngData.write(to: outputURL, options: .atomic)
 
-            print("Rendered Classic Mac icon -> \(outputURL.path)")
+            printLine("Rendered Classic Mac icon -> \(outputURL.path)")
             print("  Resource: '\(extracted.resourceType)' ID \(extracted.resourceID) (\(extracted.icon.width)x\(extracted.icon.height), \(pngData.count) bytes PNG)")
         }
     }
@@ -880,7 +880,7 @@ struct MacCommand: AsyncParsableCommand {
                     withIntermediateDirectories: true
                 )
                 try pngData.write(to: outputURL, options: .atomic)
-                print("Exported PNG:  \(outputURL.path) (\(pngData.count) bytes)")
+                printLine("Exported PNG:  \(outputURL.path) (\(pngData.count) bytes)")
             }
         }
     }
@@ -953,7 +953,7 @@ struct MacCommand: AsyncParsableCommand {
                         withIntermediateDirectories: true
                     )
                     try pngData.write(to: pngURL, options: .atomic)
-                    print("Exported PNG:  \(pngURL.path) (\(pngData.count) bytes)")
+                    printLine("Exported PNG:  \(pngURL.path) (\(pngData.count) bytes)")
                 }
             }
 
@@ -970,7 +970,7 @@ struct MacCommand: AsyncParsableCommand {
                     withIntermediateDirectories: true
                 )
                 try Data(txt.utf8).write(to: txtURL, options: .atomic)
-                print("Exported Scripts: \(txtURL.path) (\(stack.allScripts().count) script(s))")
+                printLine("Exported Scripts: \(txtURL.path) (\(stack.allScripts().count) script(s))")
             }
         }
     }
@@ -1136,7 +1136,14 @@ enum MacCommandHelpers {
 
     static func sanitizePathComponent(_ raw: String) -> String {
         let cleaned = raw
-            .replacingScalars { $0 == "/" || $0 == "\\" ? "-" : $0 == "\0" ? nil : $0 }
+            .replacingScalars {
+                switch $0.value {
+                case 0x2F, 0x5C: "-"
+                // Control characters would reach the terminal whenever the folder is listed.
+                case 0..<0x20, 0x7F...0x9F: nil
+                default: $0
+                }
+            }
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
             return "Untitled"

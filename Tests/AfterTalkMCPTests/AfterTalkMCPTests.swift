@@ -159,6 +159,18 @@ struct AfterTalkMCPTests {
             )
             #expect("\(answer.content)".contains("connects to other computers") != isLocal, "\(answer.content)")
         }
+        // A capture only listens, but these would send to a computer or open a file that the client names.
+        for network in [
+            ["type": .string("aurp"), "aurp_peer": .string("127.0.0.1:9")],
+            ["type": .string("ltoudp"), "ltoudp_group": .string("127.0.0.1")],
+            ["type": .string("tashtalk"), "serial_device": .string("/dev/null")],
+            ["type": .string("ethertalk"), "interface": .string("no-such-interface")],
+        ] as [[String: Value]] {
+            let answer = try await client.callTool(
+                name: "talk_sniff", arguments: ["duration_seconds": .double(0.1), "transport": .object(network)]
+            )
+            #expect("\(answer.content)".contains("connects to other computers"), "\(network): \(answer.content)")
+        }
         // The Lobby is off here, which is another error.
         let lobby = try await client.callTool(name: "p2p_lobby_messages", arguments: [:])
         #expect(!"\(lobby.content)".contains("connects to other computers"), "\(lobby.content)")

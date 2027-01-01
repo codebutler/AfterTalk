@@ -10,10 +10,29 @@ public import Foundation
 public import MCP
 public import AppleTalkCore
 public import AfterTalkDaemon
+import Shared
 
 extension StandaloneMCPBackend {
 
     // MARK: - Packet Inspector
+
+    /// Whether a capture on `spec` only listens to a network that this computer is on. A tunnel would send to a
+    /// host of the client's choice, and a serial port would open a file of its choice.
+    /// - Parameter isGiven: Whether the client named a network, also one that could not be read.
+    nonisolated func listensHere(_ spec: TransportSpec?, isGiven: Bool) -> Bool {
+        guard isGiven else { return true }
+        guard let spec, let (transport, _) = try? spec.resolveNetworkTransport(
+            defaultInterface: configuration.defaultInterface, defaultTransportType: configuration.defaultTransportType
+        ) else { return false }
+        switch transport {
+        case .etherTalk(let interface):
+            return PlatformFactory.interfaceIndex(interface) != 0
+        case .ltoUDP(let group, _):
+            return LToUDPConstants.isMulticastGroup(group)
+        default:
+            return false
+        }
+    }
 
     public func sniffPackets(
         transport: TransportSpec?,
