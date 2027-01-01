@@ -282,7 +282,7 @@ Boolean HasConnections(void) { return gFirst != NULL; }
 void TellLostMessage(void) {
     if (!gLostMessage) return;
     gLostMessage = false;
-    Tell("\pYour last message may not have been sent. The room did not answer.", "\p");
+    Tell("\pSome of your last messages may not have been sent, because their room did not answer.", "\p");
 }
 
 ConstStringPtr RoomName(const Connection *connection) { return connection->room; }
