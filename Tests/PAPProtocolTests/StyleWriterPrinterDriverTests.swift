@@ -72,6 +72,19 @@ import Utilities
         #expect(Array(picture.rgba[outside..<(outside + 3)]) == [255, 255, 255])
     }
 
+    @Test("Narrow stripes keep their place, also at the right edge", arguments: [0, 100, 570], [false, true])
+    func stripes(left: Int, color: Bool) throws {
+        var image = RasterPage(width: 576, height: 80, dpiX: 72, dpiY: 72)
+        for y in 0..<80 { for x in left..<(left + 6) { image.setPixel(x: x, y: y, color: .black) } }
+        var file = StyleWriterPrintFile()
+        try file.appendImage(image, isSheet: false, color: color)
+        let picture = try #require(MacPICTDecoder.decode(file.pages[0]))
+        for y in [0, 39, 40, 79] {
+            let dark = (0..<576).filter { picture.rgba[(y * picture.width + $0) * 4] < 100 }
+            #expect(dark == Array(left..<(left + 6)))
+        }
+    }
+
     @Test("Too many pages are refused, and a sheet outside the printable area prints blank")
     func limits() throws {
         var file = StyleWriterPrintFile()

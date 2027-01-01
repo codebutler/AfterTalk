@@ -214,8 +214,8 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
 
     /// Makes both forks of a job name `driver`, unless they already do.
     static func forks(_ job: (data: Data, resources: Data), for driver: Driver) -> (data: Data, resources: Data) {
-        let named = ResourceFork.getResource(from: job.resources, type: "PREC", id: 124)
-        guard named.map(Data.init) != driver.name.pascalField(driver.name.utf8.count + 1),
+        let named = ResourceFork.getResource(from: job.resources, type: "PREC", id: 124).map { Data($0) }
+        guard named != driver.name.pascalField(driver.name.utf8.count + 1),
               let pages = pageCount(ofDataFork: job.data) else { return job }
         let record = driver.adapt(Data(job.data.dropFirst(12).prefix(120)))
         let names = names(inResourceFork: job.resources)
@@ -322,7 +322,9 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         try appendPage(Self.finished(picture))
     }
 
-    /// The part of a band that isn't white, from and to a multiple of 10 pixels. `nil` if all of it is white.
+    /// The part of a band that isn't white, from and to a multiple of 10 pixels or the right edge. `nil` if all of it is white.
+    ///
+    /// At least 10 pixels, because QuickDraw doesn't pack rows of fewer than 8 bytes (Appendix A p. A-17).
     private static func inkedColumns(of canvas: RasterPage, rows: Range<Int>) -> Range<Int>? {
         var first = canvas.width, last = -1
         for y in rows {
@@ -334,7 +336,8 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
             last = max(last, (end - row.startIndex) / 4)
         }
         guard last >= first else { return nil }
-        return (first / 10 * 10)..<min(canvas.width, (last / 10 + 1) * 10)
+        let end = min(canvas.width, (last / 10 + 1) * 10)
+        return (min(first, end - 10) / 10 * 10)..<end
     }
 
     private mutating func appendPage(_ picture: Data) throws {
