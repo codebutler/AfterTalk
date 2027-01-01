@@ -24,7 +24,7 @@ from live_mac import Mac, Network, Server, log, print_screenshots  # noqa: E402
 from live_mcp_chat import MCP  # noqa: E402
 from live_tests import APPLE_MENU, ASSISTANT_HOST, MAC_OS_81, boot_to_desktop  # noqa: E402
 
-PASSWORD = "swordfish"
+PASSWORD = "secret8"  # At most 8 characters
 
 
 def drive(mcp: MCP, room: Server, mac: Mac, program: Path, wire: Dict[str, Any]) -> None:
@@ -54,21 +54,25 @@ def drive(mcp: MCP, room: Server, mac: Mac, program: Path, wire: Dict[str, Any])
     mcp.call("ppc_list_ports", there, must=False)
     mcp.call("ppc_get_dictionary", there, port_name=NAME, must=False)
 
-    def run(line: str) -> str:
-        script = f'tell application "{NAME}"\n{line}\nend tell'
-        return mcp.call("applescript_run", linking, script=script, default_target=ASSISTANT_HOST, must=False)
+    def send(event: str, direct: str = "", **more: str) -> str:
+        parameters = {**({"----": direct} if direct else {}), **more}
+        return mcp.call("ppc_send_event", there, port_name=NAME, event_class="ATch", event_id=event, parameters=parameters,
+                        wait_reply=True, must=False)
 
-    run("list rooms")
-    run("list people")
-    run('send message "Hello from a script"')
-    run(f'send message "Hello again" in room "{ROOM}"')
+    send("LRoo")
+    send("LPeo")
+    send("Send", "Hello from a script")
+    send("Send", "Hello again", Room=ROOM)
     time.sleep(3)
-    run("read transcript")
-    run('leave room "No such room"')
-    run("leave room")
-    run(f'join room "{ROOM}" nickname "Ada L"')
-    run("list people")
-    run("quit")
+    send("Tran")
+    send("Leav", "No such room")
+    send("Leav")
+    send("Join", ROOM, Nick="Ada L")
+    send("LPeo")
+    # Our own interpreter reads the script before it asks the program for its words.
+    mcp.call("applescript_run", linking, script=f'tell application "{NAME}"\nlist people\nend tell',
+             default_target=ASSISTANT_HOST, must=False)
+    mcp.call("applescript_run", linking, script=f'tell application "{NAME}" to quit', default_target=ASSISTANT_HOST, must=False)
     mac.screenshot("scripted")
     for line in ("Ada: Hello from a script", "Ada: Hello again", "Ada left", "Ada L joined", "Ada L left"):
         room.wait_for(line, 15)
