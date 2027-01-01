@@ -114,6 +114,8 @@ final class ANALabMachine: Identifiable {
 final class ANARemoteScreenWindow: Identifiable {
     let id = UUID()
     let machineID: String
+    /// Where the Mac is reached.
+    let endpoint: ANAClientEndpoint
     var computerName: String
     var zone: String
     var addressString: String
@@ -171,6 +173,7 @@ final class ANARemoteScreenWindow: Identifiable {
 
     init(machine: ANALabMachine, controlMode: Bool) {
         self.machineID = machine.id
+        self.endpoint = machine.endpoint
         self.computerName = machine.endpoint.name
         self.zone = machine.endpoint.zone
         self.addressString = machine.endpoint.addressString

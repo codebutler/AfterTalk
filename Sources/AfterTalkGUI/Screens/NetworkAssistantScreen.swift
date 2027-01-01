@@ -284,7 +284,7 @@ struct ANARemoteScreenView: Screen {
             }
 
             let machine = ana.machines.first(where: { $0.id == window.machineID })
-            let ppcHost = appState.matchingPPCHost(forComputerName: window.computerName)
+            let ppcHost = appState.matchingPPCHost(for: window)
             let icons = SystemIconTextures.shared
             let contentOrigin = UI.cursorPos
             let stripHeight = RemoteToolbarMetrics.sunkenStripHeight
