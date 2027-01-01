@@ -1204,12 +1204,14 @@ final class WASIVirtualEnvironment {
             if decoded.filename.isEmpty { decoded.filename = name }
             return decoded
         }
-        let lowercased = name.lowercased()
-        let isPicture = lowercased.hasSuffix(".pict") || lowercased.hasSuffix(".pct")
+        // Only real text is called text: a Mac changes line ends and opens it in SimpleText. "????" is what
+        // the Finder shows as a plain document.
+        let detected = FileTypeDetector.detect(data: data, filename: name)
+        let isText = detected == nil && WASIMCPBridge.looksLikeText(data)
         return ClassicMacFile(
             filename: name,
-            fileType: Utilities.FourCharCode(isPicture ? "PICT" : "TEXT"),
-            creator: Utilities.FourCharCode("ttxt"),
+            fileType: Utilities.FourCharCode(detected?.type ?? (isText ? "TEXT" : "????")),
+            creator: Utilities.FourCharCode(detected?.creator ?? (isText ? "ttxt" : "????")),
             dataFork: data
         )
     }
@@ -1246,14 +1248,19 @@ final class WASIVirtualEnvironment {
         guard let volume = primaryVolume else { return }
         let existing = (try? await volume.enumerate(directoryID: 2, path: "")) ?? []
         var used = Set(existing.map { $0.name.lowercased() })
-        await volume.seedFile(
-            parentID: 2,
-            name: BrowserSession.uniqueRemoteName(base: file.filename, usedLowercased: &used),
-            fileType: file.fileType.stringValue,
-            creator: file.creator.stringValue,
-            dataFork: file.dataFork,
-            resourceFork: file.resourceFork
-        )
+        do {
+            try await volume.storeFile(
+                parentID: 2,
+                name: BrowserSession.uniqueRemoteName(base: file.filename, usedLowercased: &used),
+                finderInfo: file.finderInfo.data,
+                dataFork: file.dataFork,
+                resourceFork: file.resourceFork
+            )
+        } catch {
+            boundAppState?.showError(
+                title: "\u{201C}\(file.filename)\u{201D} could not be stored.", message: error.localizedDescription
+            )
+        }
     }
 
     // MARK: - Initial Session & Sample Classic Mac Content

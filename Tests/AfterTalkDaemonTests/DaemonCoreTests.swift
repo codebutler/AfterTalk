@@ -54,6 +54,24 @@ struct DaemonCoreTests {
         }
     }
 
+    @Test("aft daemon uses the installed daemon's settings when the user has none")
+    func settingsOfTheInstalledDaemon() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let own = dir.appendingPathComponent("own/daemon.json")
+        let installed = dir.appendingPathComponent("etc/daemon.json")
+        #expect(DaemonConfigStore.defaultConfigURL(own: own, installed: installed) == own)
+
+        // Its folder is enough: other users can't look inside.
+        try FileManager.default.createDirectory(
+            at: installed.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        #expect(DaemonConfigStore.defaultConfigURL(own: own, installed: installed) == installed)
+
+        _ = try DaemonConfigStore.initializeDefault(at: own, hostName: "Mine")
+        #expect(DaemonConfigStore.defaultConfigURL(own: own, installed: installed) == own)
+    }
+
     @Test("Supervises services, resolves vault secrets, and hot-reloads config")
     func supervisorLifecycleAndReload() async throws {
         let dir = try makeTempDir()

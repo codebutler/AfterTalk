@@ -364,6 +364,11 @@ struct NATAndGatewayRobustnessTests {
         var ack = try #require(first.value)
         let start = ack
         var most = 0
+        // The server's first data can take longer than the whole loop below.
+        while await nat.queueState(ofClientPort: 2000)?.nextSequence == start, .now < deadline {
+            await send([.ack], seq: 101, ack: start)
+            try await Task.sleep(for: .milliseconds(2))
+        }
         for _ in 0..<3000 {
             // Everything that the gateway has made into packets, although none has arrived.
             ack = await nat.queueState(ofClientPort: 2000)?.nextSequence ?? ack

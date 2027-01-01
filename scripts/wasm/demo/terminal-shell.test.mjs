@@ -452,6 +452,12 @@ test('BusyBoxShell supports interactive line editing, history, Ctrl-C, and Tab c
     shell.handleInput('\x03');
     assert.equal(shell.line, '');
 
+    // A line with a password is not kept
+    for (const option of ['--password', '--volume-password']) {
+      shell._remember(`aft afp mount Shared ${option} secret`);
+      assert.equal(shell.history.at(-1), 'echo hi');
+    }
+
     // Keys move over and remove a whole emoji
     shell.handleInput('a😀b😀\x7f');
     assert.equal(shell.line, 'a😀b');
@@ -940,6 +946,28 @@ test('cp keeps resource forks and Finder information', async () => {
       assert.deepEqual(await metadata(`/home/aftertalk/${copy}`), ['APPLttxt', 'a resource fork'], copy);
       assert.equal(dec.decode(wasi.readFile(`/home/aftertalk/${copy}`)), 'data');
     }
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('redirected errors, variables and long output reach their programs', async () => {
+  const { shell, run } = await startShell();
+  const output = async (line) => {
+    const { stdout, stderr } = await run(line);
+    assert.equal(stderr, '', line);
+    return stdout;
+  };
+  try {
+    assert.match(await output('ls /nope > o 2>&1; cat o'), /nope: No such file/);
+    assert.match(await output('ls /nope 2>&1 | cat > p; cat p'), /nope: No such file/);
+    assert.match(await output('X=$(ls /nope 2>&1); echo "got $X"'), /^got .*nope: No such file/);
+
+    assert.equal(await output('export FOO=bar; env | grep FOO'), 'FOO=bar\n');
+    assert.equal(await output(`BAR=x awk 'BEGIN{print ENVIRON["BAR"]}'`), 'x\n');
+    assert.equal(await output('env | grep -c BAR'), '0\n');
+
+    assert.equal(await output('seq 1 100000 > n; X=$(cat n); echo ${#X}'), '588894\n');
   } finally {
     shell.dispose();
   }

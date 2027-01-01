@@ -253,6 +253,10 @@ public struct MacZipArchive: Equatable, Sendable {
 
     // MARK: - Reader / Unpacker
 
+    /// What an AppleDouble file holds besides the resource fork: its header, the Finder information and the
+    /// extended attributes, which macOS pads to 4 KB (AppleSingle/AppleDouble Formats, version 2, "AppleDouble").
+    static let sidecarAllowance = 4096
+
     /// Parse a `.zip` archive (with or without `__MACOSX/` AppleDouble v2 sidecars).
     ///
     /// Reads the Central Directory and Local File Headers per PKWARE APPNOTE 6.3.10,
@@ -264,6 +268,7 @@ public struct MacZipArchive: Equatable, Sendable {
     ///   - data: Raw `.zip` archive bytes.
     ///   - maxEntryBytes: Maximum uncompressed bytes permitted for any single entry (default 128 MiB).
     ///   - maxTotalBytes: Maximum cumulative uncompressed bytes across all entries (default 256 MiB).
+    ///     Both leave out the first ``sidecarAllowance`` bytes of each `__MACOSX` file.
     ///   - maxEntries: Maximum number of Central Directory entries permitted (default 10,000).
     ///   - skippingUnsupported: Leave out files packed with an unknown method and name them in
     ///     ``skippedEntries``, instead of failing. An archive with no other file still fails.
@@ -378,7 +383,8 @@ public struct MacZipArchive: Equatable, Sendable {
             let uncompressedSizeU64 = zip64.uncompressedSize ?? UInt64(uncompSize32)
             let localHeaderOffsetU64 = zip64.localHeaderOffset ?? UInt64(localHeaderOffset32)
 
-            guard uncompressedSizeU64 <= UInt64(maxEntryBytes) else {
+            let allowance = rawName.hasPrefix("__MACOSX/") ? sidecarAllowance : 0
+            guard uncompressedSizeU64 <= UInt64(maxEntryBytes) + UInt64(allowance) else {
                 throw ClassicMacArchiveError.corruptedStructure(
                     "ZIP entry '\(rawName)' uncompressed size \(uncompressedSizeU64) exceeds \(maxEntryBytes)-byte limit"
                 )
@@ -392,7 +398,7 @@ public struct MacZipArchive: Equatable, Sendable {
             let uncompressedSize = Int(uncompressedSizeU64)
             let localHeaderOffset = Int(localHeaderOffsetU64)
 
-            guard uncompressedSize <= maxTotalBytes - totalUncompressed else {
+            guard max(0, uncompressedSize - allowance) <= maxTotalBytes - totalUncompressed else {
                 throw ClassicMacArchiveError.corruptedStructure(
                     "ZIP total uncompressed size exceeds \(maxTotalBytes)-byte safety limit"
                 )
@@ -493,7 +499,7 @@ public struct MacZipArchive: Equatable, Sendable {
                         actual: actualCRC
                     )
                 }
-                totalUncompressed += payload.count
+                totalUncompressed += max(0, payload.count - allowance)
             }
 
             // Classify `__MACOSX/` metadata entries vs regular user files/folders.

@@ -1109,7 +1109,7 @@ def build_exec_argv(
         spec["event"],
     ]
     if payload:
-        argv.extend(["--direct", payload])
+        argv.extend(["--direct-text", payload])
     return argv
 
 

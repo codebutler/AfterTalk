@@ -130,7 +130,7 @@ extension ANACommand {
     struct Quit: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "quit",
-            abstract: "Quit all running applications on a Classic Mac (or log out on OS X ARD) via ANA 4.0 opcode 0x41"
+            abstract: "Quit all running applications on a vintage Mac (or log out on OS X ARD) via ANA 4.0 opcode 0x41"
         )
 
         @OptionGroup var parent: ANACommand
