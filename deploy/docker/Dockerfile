@@ -7,6 +7,7 @@
 # Run (host networking required for EtherTalk / Bonjour / LToUDP / NetBoot):
 #   docker run --rm --network host --cap-add NET_RAW --cap-add NET_BIND_SERVICE \
 #     -v aftertalk-config:/etc/aftertalk \
+#     -v aftertalk-state:/var/lib/aftertalk \
 #     -v /srv/shares:/srv/shares \
 #     aftertalk-daemon:latest
 
@@ -43,9 +44,15 @@ COPY --from=builder /src/.build/release/aft /usr/local/bin/aft
 COPY --from=builder /usr/lib/swift/linux /usr/lib/swift/linux
 
 RUN echo "/usr/lib/swift/linux" > /etc/ld.so.conf.d/swift.conf && ldconfig \
-    && mkdir -p /etc/aftertalk /srv/shares && chmod 0700 /etc/aftertalk
+    && mkdir -p /etc/aftertalk /var/lib/aftertalk /srv/shares \
+    && chmod 0700 /etc/aftertalk /var/lib/aftertalk
 
-ENV AFTERTALK_DAEMON_CONFIG=/etc/aftertalk/daemon.json
-VOLUME ["/etc/aftertalk", "/srv/shares"]
+# Trusted peers, the identity for peers and the file IDs of shared folders are in the home folder. It has
+# to be in a volume, or a new container starts without them. aft takes it from /etc/passwd, not from HOME.
+RUN sed -i 's|^\(root:.*\):/root:|\1:/var/lib/aftertalk:|' /etc/passwd \
+    && getent passwd root | grep -q ':/var/lib/aftertalk:'
+
+ENV AFTERTALK_DAEMON_CONFIG=/etc/aftertalk/daemon.json HOME=/var/lib/aftertalk
+VOLUME ["/etc/aftertalk", "/var/lib/aftertalk", "/srv/shares"]
 
 ENTRYPOINT ["/usr/local/bin/aft", "daemon", "run", "--config", "/etc/aftertalk/daemon.json", "--auto-init"]

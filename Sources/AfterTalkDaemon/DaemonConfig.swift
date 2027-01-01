@@ -333,6 +333,7 @@ public struct DaemonServiceConfig: Codable, Equatable, Hashable, Identifiable, S
     public var id: String
     public var kind: DaemonServiceKind
     public var enabled: Bool
+    /// Whether the daemon tries again, with a growing delay, when the service could not start.
     public var autoRestart: Bool
     public var config: [String: DaemonValue]
 

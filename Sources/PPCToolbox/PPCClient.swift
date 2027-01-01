@@ -501,6 +501,58 @@ public enum PPCClient {
             .sorted { $0.name.lowercased() < $1.name.lowercased() }
     }
 
+    /// How to open a connection that looks for hosts with ``discoverHosts(zone:using:timeout:)`` or
+    /// ``findHost(_:zone:using:timeout:)``.
+    ///
+    /// Without a zone, a host can be in any zone, so the lookup needs the names of all of them. Even one cable
+    /// can have several (*Inside AppleTalk, 2nd Ed.*, Ch. 8).
+    public static func clientSetup(host: String? = nil, zone: String) -> AppleTalkClientSetup {
+        let isAddress = host.map { (try? AddressParser.parseAddress($0)) != nil } ?? false
+        return AppleTalkClientSetup(zones: isAddress || !isAnyZone(zone) ? .own : .all)
+    }
+
+    private static func isAnyZone(_ zone: String) -> Bool { zone.isEmpty || zone == "*" }
+
+    /// Looks for hosts with Program Linking, through the router if there is one.
+    ///
+    /// - Parameter zone: One zone, or `"*"` for all.
+    public static func discoverHosts(
+        zone: String = "*", using client: AppleTalkClient, timeout: Duration = .seconds(3)
+    ) async throws -> [PPCHost] {
+        try await discoverHosts(
+            io: client.io,
+            localAddress: client.address,
+            replySocket: client.socket,
+            router: client.router,
+            zones: client.discovery.zones,
+            zone: isAnyZone(zone) ? nil : zone,
+            timeout: timeout
+        )
+    }
+
+    /// The address of `host`, which is an address (`net.node.socket`) or a name to look up.
+    ///
+    /// - Parameter zone: One zone, or `"*"` for all. Of several hosts with one name, the one in this computer's
+    ///   own zone is used.
+    /// - Returns: `nil` when no host has that name.
+    public static func findHost(
+        _ host: String, zone: String = "*", using client: AppleTalkClient, timeout: Duration = .seconds(3)
+    ) async throws -> AppleTalkAddress? {
+        if let address = try? AddressParser.parseAddress(host) { return address }
+        return try await AppleTalkZoneDiscovery.findHost(
+            named: host,
+            types: [PPCConstants.nbpType],
+            io: client.io,
+            localAddress: client.address,
+            replySocket: client.socket,
+            router: client.router,
+            zones: client.discovery.zones,
+            ownZone: client.discovery.myZone,
+            targetZone: isAnyZone(zone) ? nil : zone,
+            timeout: timeout
+        )?.address
+    }
+
     /// List running linkable applications on a remote `PPCToolBox` host (`IPCListPorts` / `'LPRT'`,
     /// *Inside Macintosh: IAC*, Ch. 11 pp. 11-26–11-28).
     public static func listPorts(

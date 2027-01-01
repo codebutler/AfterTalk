@@ -23,33 +23,14 @@ extension StandaloneMCPBackend {
 
     /// The address of `target`, an AppleTalk address or the name of a host with Program Linking.
     private static func resolvePPCDestination(_ target: String, client: AppleTalkClient) async throws -> AppleTalkAddress {
-        let parsed = NBPNameParser.parse(target, defaultType: "PPCToolBox")
-        if let address = try? AddressParser.parseAddress(parsed.object) {
-            return address
-        }
-        if let match = try await AppleTalkZoneDiscovery.findHost(
-            named: parsed.object,
-            types: [PPCConstants.nbpType],
-            io: client.io,
-            localAddress: client.address,
-            replySocket: client.socket,
-            router: client.router,
-            zones: client.discovery.zones, ownZone: client.discovery.myZone,
-            // A name without a zone can belong to a Mac in any zone. Even one cable can have several (Inside
-            // AppleTalk, 2nd Ed., Ch. 8).
-            targetZone: parsed.zone == "*" ? nil : parsed.zone,
-            timeout: .seconds(3)
-        ) {
-            return match.address
-        }
+        let parsed = NBPNameParser.parse(target, defaultType: PPCConstants.nbpType)
+        if let address = try await PPCClient.findHost(parsed.object, zone: parsed.zone, using: client) { return address }
         throw AfterTalkMCPError.invalidArgument("Could not find PPCToolBox host '\(parsed.object)'\(parsed.zone == "*" ? "" : " in zone '\(parsed.zone)'").")
     }
 
-    /// Asks for the names of all zones when ``resolvePPCDestination(_:client:)`` has to search them.
     private static func setupForPPC(_ target: String) -> AppleTalkClientSetup {
-        let parsed = NBPNameParser.parse(target, defaultType: "PPCToolBox")
-        let isAddress = (try? AddressParser.parseAddress(parsed.object)) != nil
-        return AppleTalkClientSetup(zones: isAddress || parsed.zone != "*" ? .own : .all)
+        let parsed = NBPNameParser.parse(target, defaultType: PPCConstants.nbpType)
+        return PPCClient.clientSetup(host: parsed.object, zone: parsed.zone)
     }
 
     /// Links to the program `portName` on `target` over AppleTalk for as long as `body` runs.
@@ -66,7 +47,7 @@ extension StandaloneMCPBackend {
             let connection = try await ADSPConnection.connect(
                 to: destination,
                 over: client.io,
-                localSocket: 0x25,
+                localSocket: client.anotherSocket(0x25),
                 closeIOOnTeardown: false
             )
             return try await withCleanup({ await connection.close() }) {
@@ -384,9 +365,8 @@ extension StandaloneMCPBackend {
                 auth: auth,
                 replyTimeout: replyTimeout
             ),
-            openAppleTalkIO: { replySocket in
-                let client = try await self.openClient(transport: transportSpec, replySocket: replySocket)
-                return (io: client.io, localAddress: client.address)
+            openAppleTalk: { replySocket, setup in
+                try await self.openClient(transport: transportSpec, replySocket: replySocket, setup: setup)
             }
         )
 
