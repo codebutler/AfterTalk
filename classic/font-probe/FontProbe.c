@@ -12,7 +12,7 @@
 pascal OSErr SetScreenDepth(GDHandle screen, short depth, short which, short flags) M68K_INLINE(0x303C, 0x0A13, 0xAAA2);
 pascal short HasScreenDepth(GDHandle screen, short depth, short which, short flags) M68K_INLINE(0x303C, 0x0A14, 0xAAA2);
 
-enum { kFirst = 0x21, kEmoji = 16100, kSoft = 16106, kPictureLines = 10 };
+enum { kGeneva = 3, kFirst = 0x21, kEmoji = 16100, kSoft = 16106, kPictureLines = 10 };
 
 typedef struct { unsigned char style, color; const char *text; } Part;  // style 0xFF ends, 0xFE starts a line
 
@@ -168,7 +168,7 @@ static void DrawChatPicture(void) {
     HLock(data);
     size = (short *)*data;
     SetRect(&from, 0, 0, size[0], size[1]);
-    where = TEGetPoint((short)gPictureAt, gText);
+    *(long *)&where = TEGetPoint((short)gPictureAt, gText);
     to = from;
     OffsetRect(&to, where.h + 8, where.v + 3 - (where.v - (*gText)->destRect.top) % 12);
     if (depth >= 4) {
