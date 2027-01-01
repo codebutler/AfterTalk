@@ -720,6 +720,8 @@ struct NATAndGatewayRobustnessTests {
         let gateway = MacIPGateway(io: io, interface: "test", localAddress: Self.address)
         try await gateway.start()
         await io.receiveRouteBroadcast(from: 200, [(2, 0), (3, 1)])
+        // For another router, the cable next door is further away.
+        await io.receiveRouteBroadcast(from: 201, [(2, 1)])
         let ping = ICMPPacket(type: ICMPPacket.typeEchoRequest, identifier: 1, sequence: 1, payload: Data()).serialize()
         // The last one is answered, so those before it have been looked at.
         for (node, network) in [(UInt8(31), UInt16(3)), (32, 300), (21, 2), (20, 1)] {

@@ -326,6 +326,15 @@ struct DirectNetworkTests {
         setup.used.withLock { $0 = oldOneAnswers ? [ip(100)] : [] }
         let second = await setup.network.attach(interface: "second", isInUse: { _, _ in false }, send: { _ in }).id
         let moved = DirectClient(AppleTalkAddress(network: 2, node: 9, socket: 72), uplink: second)
+        // A Mac first asks whether somebody has its address, and keeps it only when nobody answers.
+        if oldOneAnswers {
+            #expect(await setup.eventually { setup.network.answersLookup(for: ip(100), from: moved) })
+        } else {
+            for _ in 0..<20 {
+                #expect(!setup.network.answersLookup(for: ip(100), from: moved))
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
         #expect(await setup.network.claim(ip(100), for: moved) == !oldOneAnswers)
         #expect(setup.network.table.holding(of: ip(100))?.client == (oldOneAnswers ? setup.mac(9) : moved))
         #expect(setup.network.table.holding(of: ip(100))?.lease != nil)

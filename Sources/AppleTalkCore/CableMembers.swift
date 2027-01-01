@@ -75,10 +75,9 @@ struct NeighborCables: Sendable {
               datagram.sourceNode == packet.header.routerNode,
               datagram.sourceNet == 0 || packet.header.networkRange.contains(datagram.sourceNet) else { return }
         heardAt = heardAt.filter { now - $0.value < Self.lifetime }
-        for tuple in packet.tuples {
-            if tuple.distance > 0 {
-                heardAt[tuple.networkRange] = nil
-            } else if heardAt.count < Self.limit || heardAt[tuple.networkRange] != nil {
+        // A cable that one router is connected to can be further away for another, so a longer distance says nothing.
+        for tuple in packet.tuples where tuple.distance == 0 {
+            if heardAt.count < Self.limit || heardAt[tuple.networkRange] != nil {
                 heardAt[tuple.networkRange] = now
             }
         }
