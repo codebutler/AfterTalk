@@ -175,7 +175,7 @@ void InstallScriptCommands(void);
 // MARK: - Connection.c
 
 typedef struct {
-    long id;              // 0 for a computer
+    long id;              // 0 for a computer at which nobody uses the room
     unsigned char level;  // How far it is indented below the computers it is behind
     unsigned char flags;
     Str63 name;

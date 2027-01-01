@@ -1453,7 +1453,7 @@ def test_chat(lab: Lab) -> None:
         mac.key("Return")
         room.wait_for(f"{name}: Hello from {name}", 30)
     client = lab.network.add_host_port("cc")
-    run([str(lab.aft), "chat", "send", CHAT_ROOM, "Un caf\u00e9?", "--nickname", "Terminal", "--interface", client])
+    run([str(lab.aft), "chat", "send", CHAT_ROOM, "Un caf\u00e9?", "--computer-name", "Terminal", "--interface", client])
     room.wait_for("Terminal: Un caf\u00e9?", 5)
     time.sleep(10)  # Each Mac asks for new messages every few seconds
     for mac, _ in people.values():
@@ -1467,7 +1467,7 @@ def test_chat(lab: Lab) -> None:
     people["Alan"][0].screenshot("others-left")
 
     host_chat(lab.mac, "Mac Room")
-    run([str(lab.aft), "chat", "send", "Mac Room", "Hello from aft", "--nickname", "Terminal", "--interface", client])
+    run([str(lab.aft), "chat", "send", "Mac Room", "Hello from aft", "--computer-name", "Terminal", "--interface", client])
     time.sleep(3)
     lab.mac.screenshot("aft-visited")
 
@@ -1499,7 +1499,7 @@ def test_lobby(lab: Lab) -> None:
                 nodes[name] = Server(name, [
                     str(lab.aft), "--log-level", "debug", "p2p", "run", "--relay", relay_url, "--no-stun", "--auto-approve",
                     "--no-auto-lan-bridge", "--status-json", "--name", name, "--zone", name, "--seed-hex", seed,
-                    "--interface", network.add_host_port("lo"), "--lobby-name", name, *options,
+                    "--interface", network.add_host_port("lo"), "--join-lobby", *options,
                 ], lab.dir / f"{name.lower()}.log")
                 nodes[name].wait_for('"event":"ready"', 30)
             nodes["Anna"].wait_for('"event":"peer_connected"', 60)

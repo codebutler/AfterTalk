@@ -80,10 +80,10 @@ Mac users can change their password in the Chooser if it’s stored in the vault
 
 ### Share with friends
 
-Add a `p2p` service to let [friends you trust](/AfterTalk/docs/peers/) use this computer’s folders and printers over the internet:
+Add a `p2p` service to let [friends you trust](/AfterTalk/docs/peers/) use this computer’s folders and printers over the internet. They see the name you gave it with `--host-name`:
 
 ```bash
-aft daemon config add-service p2p --config-json '{"display_name": "Studio Pi"}'
+aft daemon config add-service p2p
 aft daemon config add-service afp_server --config-json '{
   "server_name": "Studio Pi",
   "enable_tcp": true,

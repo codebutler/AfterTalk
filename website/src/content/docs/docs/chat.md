@@ -8,15 +8,15 @@ AfterTalk can host a chat room for the vintage Macs on your network. They connec
 ## Open a room
 
 1. Open **Settings → Chat**.
-2. Enter a **Room Name** and the **Nickname** you want to use.
+2. Enter a **Room Name**.
 3. Click **Start**. The room appears on every network AfterTalk uses, including any you connect later.
 
-![Chat settings in AfterTalk with the room name and the nickname](/AfterTalk/gui/light/settings-chat.png)
-![Chat settings in AfterTalk with the room name and the nickname](/AfterTalk/gui/dark/settings-chat.png)
+![Chat settings in AfterTalk with the room name](/AfterTalk/gui/light/settings-chat.png)
+![Chat settings in AfterTalk with the room name](/AfterTalk/gui/dark/settings-chat.png)
 
 *Chat settings in AfterTalk*
 
-To start chatting, click **Activity…**, then **Open Chat Window**. Closing the window takes you out of the room, but the room stays open for everyone else. It also reopens whenever you start AfterTalk, until you click **Stop**.
+To start chatting, click **Activity…**, then **Open Chat Window**. Others see you under your [Computer Name](/AfterTalk/docs/transports/#computer-name), here and in every other room. Closing the window takes you out of the room, but the room stays open for everyone else. It also reopens whenever you start AfterTalk, until you click **Stop**.
 
 ![A chat room in AfterTalk with messages from two vintage Macs and the list of people](/AfterTalk/gui/light/chat-room.png)
 ![A chat room in AfterTalk with messages from two vintage Macs and the list of people](/AfterTalk/gui/dark/chat-room.png)
@@ -78,21 +78,21 @@ Latecomers can catch up: the room keeps its last 500 lines and shows them to any
 
 ## Chat from Terminal
 
-Open a room and chat in it as Ada:
+Open a room and chat in it:
 
 ```bash
-aft chat serve --name "Lounge" --nickname Ada
+aft chat serve --name "Lounge" --join
 ```
 
-Type a message and press Return to send it. Typing `/me waves` shows up as “Ada waves”. Press Control-C to close the room.
+Type a message and press Return to send it. Typing `/me waves` shows up as “Studio waves” if your computer is called Studio. To use another name, add `--computer-name Attic`. Press Control-C to close the room.
 
-Leave out `--nickname` to host the room without joining it. The room is open on all your Ethernet networks and LocalTalk over UDP; add `--interface en0` to limit it to one.
+Leave out `--join` to host the room without joining it. The room is open on all your Ethernet networks and LocalTalk over UDP; add `--interface en0` to limit it to one.
 
 To find and join someone else’s room, name the network to look on:
 
 ```bash
 aft chat rooms --interface en0
-aft chat join "Lounge" --nickname Ben --interface en0
+aft chat join "Lounge" --interface en0
 ```
 
 To keep a room open in the background, add it to the [AfterTalk daemon](/AfterTalk/docs/remote-daemon/):
@@ -105,7 +105,7 @@ See [`aft chat`](/AfterTalk/docs/cli/#aft-chat--chat-rooms-for-classic-macs) in 
 
 ## Who can join your room
 
-Anyone who can reach your AppleTalk network can join the room and read the conversation, including people on networks you’ve linked to yours. These rooms have no passwords or encryption, and people can pick any nickname that you aren’t using in the room yourself. Private messages in AfterTalk Chat aren’t encrypted either.
+Anyone who can reach your AppleTalk network can join the room and read the conversation, including people on networks you’ve linked to yours. These rooms have no passwords or encryption, and people on vintage Macs can pick any nickname except the name of your computer while you’re in the room. Private messages in AfterTalk Chat aren’t encrypted either.
 
 ## Meet other AfterTalk users in the Lobby
 
@@ -119,9 +119,9 @@ The Lobby is a single chat room shared over the internet by everyone who is [lin
 
 *The Lobby*
 
-Others see you only while the window is open. The list on the right shows each computer that runs AfterTalk, with its people and vintage Macs below it. Messages from the last seven days that you missed arrive once you’re connected to a friend.
+Others see you only while the window is open. The list on the right shows each computer that runs AfterTalk. Its name also stands for the person using it. People on vintage Macs are listed below the computer they’re connected through. Messages from the last seven days that you missed arrive once you’re connected to a friend.
 
-Expect to meet people you don’t know. Everyone in the Lobby can see your name, your computer’s name and what you write. They can’t see your peer code, and being in the Lobby together doesn’t give them access to your folders, printers or Macs.
+Expect to meet people you don’t know. Everyone in the Lobby can see your computer’s name and what you write. If you don’t want strangers to know your own name, leave it out of your [Computer Name](/AfterTalk/docs/transports/#computer-name). They can’t see your peer code, and being in the Lobby together doesn’t give them access to your folders, printers or Macs.
 
 ### Link with someone you meet
 
@@ -146,20 +146,20 @@ To hide everything from a computer, click **Block** in the conversation, or righ
 
 ### Vintage Macs in the Lobby
 
-While Peer Sharing is on, vintage Macs on your network can join too: the room **Lobby** shows up in AfterTalk Chat and GlobalTalk Chat. AfterTalk Chat lists everyone under the computer they’re at. In GlobalTalk Chat, Ben at Anna’s computer appears as “Anna/Ben”. Only Macs on the same network as your computer see your Lobby, not those behind a router.
+While Peer Sharing is on, vintage Macs on your network can join too: the room **Lobby** shows up in AfterTalk Chat and GlobalTalk Chat. AfterTalk Chat shows the same list of computers as AfterTalk. In GlobalTalk Chat, someone on a vintage Mac called Ben, connected through the computer Studio, appears as “Studio/Ben”, and the person at Studio itself as “Studio/AfterTalk”. Only Macs on the same network as your computer see your Lobby, not those behind a router.
 
 ### Use the Lobby from Terminal
 
 ```bash
-aft p2p run --lobby-name Ada
+aft p2p run --join-lobby
 ```
 
-Type `/link Anna` to ask the computer Anna to link with yours.
+Others see the name of your computer; add `--name Attic` to use another one. Type `/link Studio` to ask the computer Studio to link with yours.
 
 To write to one person, type their computer’s name after `/msg`. `/block` and `/unblock` hide and show what comes from a computer. Put names with spaces in quotes:
 
 ```text
-/msg Anna Are you there?
+/msg Studio Are you there?
 /msg "Ben's Mac" Hello
 /block Noisy
 ```

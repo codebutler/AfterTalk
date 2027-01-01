@@ -409,7 +409,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft p2p directory` | Browse peers advertising on the public directory, including which ones run an incompatible version of AfterTalk | `--wait <4>` |
 | `aft p2p status` | Show local identity, trusted peers, pending requests, and blocks | — |
 | `aft p2p export` / `import <file>` | Back up or restore your encrypted peer identity | `export`: `--out <file>`; both: `--passphrase-stdin` (or `AFTERTALK_P2P_PASSPHRASE`, or the prompt) |
-| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve`, `--trust <aft1...>` (repeatable), `--lobby-name <name>`, `--lobby` / `--no-lobby`, `--no-lobby-messages-from-anyone`, `--status-json` |
+| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve`, `--trust <aft1...>` (repeatable), `--join-lobby`, `--lobby` / `--no-lobby`, `--no-lobby-messages-from-anyone`, `--status-json` |
 
 ---
 
@@ -431,14 +431,14 @@ aft time query --sntp 127.0.0.1 --port 123
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
-| `aft chat serve` | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `-n/--nickname <name>` (to write in it), `--zone <*>`, `-i/--interface <iface>` or `--transport <ethertalk\|ltoudp\|aurp>` (one network only), `--socket <205>` |
+| `aft chat serve` | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `--join` (to write in it), `--computer-name <name>`, `--zone <*>`, `-i/--interface <iface>` or `--transport <ethertalk\|ltoudp\|aurp>` (one network only), `--socket <205>` |
 | `aft chat rooms` | List the chat rooms on the network | `--zone <*>`, `-i/--interface <iface>`, `--transport` |
-| `aft chat join <room>` | Take part in a room, one message per line | `-n/--nickname <name>` (required), `--zone <*>`, `-i/--interface <iface>`, `--transport` |
+| `aft chat join <room>` | Take part in a room, one message per line | `--computer-name <name>`, `--zone <*>`, `-i/--interface <iface>`, `--transport` |
 | `aft chat send <room> <message>` | Send one message and leave | the same as `join` |
 
 ```bash
-aft chat serve --interface en0 --name "Lounge" --nickname Ada
-aft chat join "Lounge" --nickname Ben --interface en0
+aft chat serve --interface en0 --name "Lounge" --join
+aft chat join "Lounge" --interface en0
 ```
 
 See [Chat Rooms](/AfterTalk/docs/chat/) for how to join from a vintage Mac.

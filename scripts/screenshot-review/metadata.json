@@ -589,7 +589,6 @@
         "chat-lobby-link": "chat-lobby-link",
         "chat-message": "chat-message",
         "chat-blocked": "chat-blocked",
-        "chat-nickname": "chat-nickname",
         "chat-activity": "activity-chat",
         "settings-chat": "settings-chat",
         "chooser-chat": "chooser-chat"
@@ -2525,14 +2524,6 @@
       "title": "Blocked Computers",
       "sources": [
         "Sources/AfterTalkGUI/Screens/Settings/SettingsChatTab.swift"
-      ]
-    },
-    "chat-nickname": {
-      "slug": "chat-nickname",
-      "category": "Service Activity Monitors",
-      "title": "Chat Room (Nickname)",
-      "sources": [
-        "Sources/AfterTalkGUI/Screens/ChatRoomScreen.swift"
       ]
     },
     "activity-time": {

@@ -120,7 +120,7 @@ def say(mac: Mac, text: str, room: Server, expected: str, patience: float = 20) 
 def write_directly(sender: Mac, receiver: Mac, people: List[str], room: Server) -> bool:
     """Grace double-clicks Alan in the list and writes to Alan alone. A window opens there by itself, and Alan answers."""
     ok = True
-    row = 1 + sorted(people).index("Alan")  # After the computer
+    row = 1 + sorted(people).index("Alan")  # After the computer, which also stands for its user
     sender.click(400, 44 + 17 * row + 8)
     time.sleep(1)
     sender.screenshot("selected")
@@ -328,8 +328,7 @@ def main() -> int:
     ok = True
     macs: Dict[str, Mac] = {}
     with Network("afta") as network:
-        # The name of this computer is above the people. In a namespace of its own it has the same one everywhere.
-        room = Server("chat room", ["unshare", "--uts", "sh", "-c", 'hostname Studio && exec "$@"', "aft", str(args.aft.resolve()), "--log-level", "debug", "chat", "serve", "--name", ROOM, "--nickname", HOST,
+        room = Server("chat room", [str(args.aft.resolve()), "--log-level", "debug", "chat", "serve", "--name", ROOM, "--join", "--computer-name", HOST,
                                     "--interface", network.add_host_port("ch")], work / "room.log", takes_input=True)
         try:
             room.wait_for("is open", 30)
