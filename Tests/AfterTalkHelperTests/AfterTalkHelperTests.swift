@@ -132,6 +132,24 @@ struct HelperPolicyTests {
         guard let program, let requirement else { return }
         #expect(SecCodeCheckValidity(program, [], requirement) != errSecSuccess)
     }
+
+    @Test("HelperAddressRegistry prevents (network, node) collisions per interface and releases on unbind")
+    func addressRegistryTracksNodesPerInterface() {
+        let registry = HelperAddressRegistry()
+        #expect(registry.isAvailable(interface: "en0", network: 100, node: 42))
+        #expect(registry.tryReserve(interface: "en0", network: 100, node: 42))
+        #expect(!registry.isAvailable(interface: "en0", network: 100, node: 42))
+        // Second reservation of the same (network, node) on en0 collides.
+        #expect(!registry.tryReserve(interface: "en0", network: 100, node: 42))
+        // Distinct node on en0 or same (network, node) on en1 succeeds.
+        #expect(registry.tryReserve(interface: "en0", network: 100, node: 43))
+        #expect(registry.tryReserve(interface: "en1", network: 100, node: 42))
+
+        // After release, the original (network, node) on en0 can be claimed again.
+        registry.release(interface: "en0", network: 100, node: 42)
+        #expect(registry.isAvailable(interface: "en0", network: 100, node: 42))
+        #expect(registry.tryReserve(interface: "en0", network: 100, node: 42))
+    }
 }
 
 /// The helper's XPC calls as `async` functions.

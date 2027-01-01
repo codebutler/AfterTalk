@@ -863,19 +863,28 @@ public final class DaemonProtocolTunnelHandler: Sendable {
             } else {
                 let spec = DaemonTransportSpec(type: txType, interface: iface)
                 let resolvedTransport = try spec.resolveNetworkTransport().transport
-                if supervisor.options.useXPC,
-                   case .etherTalk(let resolvedInterface) = resolvedTransport,
-                   !PeerAppleTalkNode.isPeerInterface(resolvedInterface) {
+                let effectiveMode: RuntimeMode
+                if case .etherTalk(let resolvedInterface) = resolvedTransport,
+                   UDPEthernetSpec.isUDPEthernetInterface(resolvedInterface) {
+                    // Rootless udp:// and udp-eth:// Ethernet interfaces are multi-socket UDP
+                    // devices that do not require BPF or the single-socket macOS XPC helper.
+                    effectiveMode = .standalone
+                } else if supervisor.options.useXPC,
+                          case .etherTalk(let resolvedInterface) = resolvedTransport,
+                          !PeerAppleTalkNode.isPeerInterface(resolvedInterface) {
                     return BinaryTunnelOpenAck(
                         ok: false,
                         error: "Raw EtherTalk DDP tunnels require multi-socket and local-address control, which the single-socket macOS XPC helper does not support. Run the daemon in --mode standalone or tunnel over LToUDP, TashTalk, or AURP."
                     )
+                } else {
+                    effectiveMode = supervisor.options.useXPC ? .xpc : .standalone
                 }
+                let receiveInterface = await Self.resolveDefaultReceiveInterface(supervisor: supervisor)
                 let opened = try await AppleTalkDatagramOpener.open(
                     transport: resolvedTransport,
-                    mode: supervisor.options.useXPC ? .xpc : .standalone,
+                    mode: effectiveMode,
                     replySocket: 0x20,
-                    receiveInterface: supervisor.options.defaultReceiveInterface,
+                    receiveInterface: receiveInterface,
                     promiscuous: promiscuous
                 )
                 io = opened.io
@@ -1164,6 +1173,15 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         }
 
         return BinaryTunnelOpenAck(ok: true)
+    }
+
+    /// Resolves the daemon's effective receive interface (runtime option override falling back
+    /// to `daemon.json`'s `defaultReceiveInterface`, matching `DaemonSupervisor.startService`).
+    static func resolveDefaultReceiveInterface(supervisor: DaemonSupervisor) async -> String? {
+        if let option = supervisor.options.defaultReceiveInterface {
+            return option
+        }
+        return await supervisor.config.defaultReceiveInterface
     }
 
     // MARK: Shared Checks

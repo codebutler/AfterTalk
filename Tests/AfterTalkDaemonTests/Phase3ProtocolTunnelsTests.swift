@@ -337,6 +337,58 @@ struct Phase3ProtocolTunnelsTests {
 
         await standaloneSupervisor.shutdown()
     }
+
+    @Test("Rootless udp:// and udp-eth:// DDP tunnels stay allowed in XPC mode and honor config.defaultReceiveInterface")
+    func testUDPEthernetDDPTunnelAllowedInXPCModeAndReceiveInterfaceFallback() async throws {
+        // 1. defaultReceiveInterface prefers runtime option and falls back to daemon.json config.
+        var cfg = DaemonConfig(hostName: "RecvFallback-Test")
+        cfg.defaultReceiveInterface = "pktap"
+        let cfgOnlySupervisor = DaemonSupervisor(
+            config: cfg,
+            options: DaemonSupervisorOptions(useXPC: false, defaultReceiveInterface: nil)
+        )
+        #expect(await DaemonProtocolTunnelHandler.resolveDefaultReceiveInterface(supervisor: cfgOnlySupervisor) == "pktap")
+        await cfgOnlySupervisor.shutdown()
+
+        let optOverrideSupervisor = DaemonSupervisor(
+            config: cfg,
+            options: DaemonSupervisorOptions(useXPC: false, defaultReceiveInterface: "en9")
+        )
+        #expect(await DaemonProtocolTunnelHandler.resolveDefaultReceiveInterface(supervisor: optOverrideSupervisor) == "en9")
+        await optOverrideSupervisor.shutdown()
+
+        // 2. Rootless udp:// and udp-eth:// EtherTalk interfaces open cleanly even when useXPC == true.
+        let xpcSupervisor = DaemonSupervisor(
+            config: DaemonConfig(hostName: "XPC-UDPEth-Tunnel"),
+            options: DaemonSupervisorOptions(useXPC: true)
+        )
+        let xpcHandler = DaemonProtocolTunnelHandler(supervisor: xpcSupervisor)
+
+        for iface in ["udp://127.0.0.1:0@127.0.0.1:19991", "udp-eth://127.0.0.1:0@127.0.0.1:19992"] {
+            let ch = BinaryTunnelChannel(
+                channelID: 5,
+                kind: .ddp,
+                initialSendWindow: BinaryTunnelFrame.defaultWindowBytes,
+                sendRawFrame: { _ in },
+                onClosed: { _ in }
+            )
+            let ack = await xpcHandler.accept(
+                channel: ch,
+                request: BinaryTunnelOpenRequest(
+                    kind: .ddp,
+                    params: [
+                        "interface": .string(iface),
+                        "transport_type": .string("ethertalk"),
+                    ]
+                ),
+                role: .admin
+            )
+            #expect(ack.ok == true, "Expected rootless \(iface) to open in standalone mode even with useXPC=true, got error: \(ack.error ?? "nil")")
+            await ch.close()
+        }
+
+        await xpcSupervisor.shutdown()
+    }
 }
 
 #endif

@@ -579,19 +579,31 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     /// Whether a single-socket DDP forwarder (such as macOS `AfterTalkHelper`'s `DDPHandler`)
     /// bound to `local` (`network.node.socket`) should deliver `datagram` to its client.
     ///
-    /// Follows *Inside AppleTalk, 2nd Ed.* Ch. 4 (DDP delivery), Ch. 7 (NBP), and Ch. 8 p. 8-20:
+    /// Follows *Inside AppleTalk, 2nd Ed.* Ch. 4 (DDP delivery), Ch. 7 pp. 7-8–7-9 (NBP Confirm &
+    /// Lookup), and Ch. 8 p. 8-20 (routed NBP `FwdReq`):
     /// - Drops self-originated echoes from `local.network.local.node` (or network `0`).
-    /// - Delivers cable broadcasts (`destinationNode == 0xFF`) and routed NBP `FwdReq` packets
-    ///   addressed to node `0` on `local`'s network (NIS socket `2`) so clients can answer NBP
-    ///   lookups and observe router broadcasts.
-    /// - For unicast datagrams, requires exact match on `local.socket`, `local.node`, and
-    ///   `local.network` (treating network `0` on either side as "this network"), preventing
-    ///   cross-delivery when multiple bindings share the same socket number at different nodes on
-    ///   a promiscuous interface.
+    /// - For cable broadcasts (`destinationNode == 0xFF`), delivers only packets addressed to
+    ///   `local.socket` or NIS socket `2` (NBP), preventing unrelated broadcast socket traffic
+    ///   from leaking onto `local.socket`.
+    /// - Delivers routed NBP `FwdReq` packets addressed to node `0` on `local`'s network (NIS
+    ///   socket `2`).
+    /// - For unicast datagrams addressed to `local`'s `(network, node)` (treating network `0` on
+    ///   either side as "this network"), accepts `local.socket` as well as unicast NBP Confirm
+    ///   (`LkUp`) addressed to NIS socket `2`, preventing cross-delivery when multiple bindings
+    ///   share the same socket number at different nodes on a promiscuous interface.
     public static func acceptsSingleSocket(_ datagram: AppleTalkDatagram, at local: AppleTalkAddress) -> Bool {
         guard accepts(datagram, at: local) else { return false }
-        if datagram.destinationNode == 0xFF || datagram.destinationNode == 0 {
+        if datagram.destinationNode == 0xFF {
+            return datagram.destinationSocket == local.socket
+                || datagram.destinationSocket == NBPConstants.nisSocket
+        }
+        if datagram.destinationNode == 0 {
             return true
+        }
+        // Unicast NBP Confirm (LkUp) arrives at NIS socket 2 on the server's (network, node)
+        // (*Inside AppleTalk, 2nd Ed.*, Ch. 7 pp. 7-8–7-9).
+        if datagram.destinationSocket == NBPConstants.nisSocket {
+            return datagram.protocolType == DDPConstants.protocolNBP
         }
         return datagram.destinationSocket == local.socket
     }

@@ -503,7 +503,7 @@ struct NodeTableTests {
         )
         #expect(AppleTalkSocketHost.acceptsSingleSocket(wrongSocket, at: serverA) == false)
 
-        // Broadcast NBP lookup (destNode == 0xFF) is accepted by BOTH bindings.
+        // Broadcast NBP lookup (destNode == 0xFF, NIS socket 2) is accepted by BOTH bindings.
         let broadcastNBP = AppleTalkDatagram(
             sourceNet: 65280, sourceNode: 5, sourceSocket: 0x20,
             destinationNet: 0, destinationNode: 0xFF, destinationSocket: NBPConstants.nisSocket,
@@ -511,6 +511,46 @@ struct NodeTableTests {
         )
         #expect(AppleTalkSocketHost.acceptsSingleSocket(broadcastNBP, at: serverA) == true)
         #expect(AppleTalkSocketHost.acceptsSingleSocket(broadcastNBP, at: serverB) == true)
+
+        // Broadcast to our own bound socket (250) is accepted, while broadcast to an unrelated
+        // socket (e.g., ATP socket 200) is rejected so unrelated broadcast traffic never leaks in.
+        let broadcastBoundSocket = AppleTalkDatagram(
+            sourceNet: 65280, sourceNode: 5, sourceSocket: 130,
+            destinationNet: 0, destinationNode: 0xFF, destinationSocket: 250,
+            protocolType: DDPConstants.protocolATP, payload: Data([0x40, 0x01])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(broadcastBoundSocket, at: serverA) == true)
+        let broadcastOtherSocket = AppleTalkDatagram(
+            sourceNet: 65280, sourceNode: 5, sourceSocket: 130,
+            destinationNet: 0, destinationNode: 0xFF, destinationSocket: 200,
+            protocolType: DDPConstants.protocolATP, payload: Data([0x40, 0x01])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(broadcastOtherSocket, at: serverA) == false)
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(broadcastOtherSocket, at: serverB) == false)
+
+        // Unicast NBP Confirm (LkUp) addressed directly to serverA's NIS socket 2 (Inside AppleTalk
+        // Ch. 7 pp. 7-8–7-9) is accepted ONLY by serverA; wrong node/network or non-NBP is rejected.
+        let unicastConfirmToA = AppleTalkDatagram(
+            sourceNet: 65280, sourceNode: 5, sourceSocket: 0x20,
+            destinationNet: 65280, destinationNode: 10, destinationSocket: NBPConstants.nisSocket,
+            protocolType: DDPConstants.protocolNBP, payload: Data([0x21, 0x01])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(unicastConfirmToA, at: serverA) == true)
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(unicastConfirmToA, at: serverB) == false)
+
+        let unicastConfirmWrongNet = AppleTalkDatagram(
+            sourceNet: 100, sourceNode: 5, sourceSocket: 0x20,
+            destinationNet: 100, destinationNode: 10, destinationSocket: NBPConstants.nisSocket,
+            protocolType: DDPConstants.protocolNBP, payload: Data([0x21, 0x01])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(unicastConfirmWrongNet, at: serverA) == false)
+
+        let nonNBPToSocket2 = AppleTalkDatagram(
+            sourceNet: 65280, sourceNode: 5, sourceSocket: 130,
+            destinationNet: 65280, destinationNode: 10, destinationSocket: NBPConstants.nisSocket,
+            protocolType: DDPConstants.protocolATP, payload: Data([0x40, 0x01])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(nonNBPToSocket2, at: serverA) == false)
 
         // Routed NBP FwdReq (destNet == 65280, destNode == 0, NIS socket 2) is accepted by BOTH.
         let fwdReqNBP = AppleTalkDatagram(

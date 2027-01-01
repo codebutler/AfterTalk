@@ -142,8 +142,7 @@ extension FileSharingService {
                     preferredNode: node == 0 ? nil : node
                 )
             } catch {
-                isStarting = false
-                errorMessage = PlatinumForm.friendlyError(error)
+                showEnded(StartProblem(Self.startupError(error)))
                 return
             }
         } else {
