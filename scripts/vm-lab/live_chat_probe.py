@@ -162,7 +162,9 @@ def main() -> int:
                         log(f"{name}: {found[-1]}")
                     for mac in macs.values():
                         mac.screenshot("later")
-                if all(f"{name} left" in room.text() for name in names):
+                # "left" in the log doesn't mean that a Mac is done: it also leaves while its cable is out.
+                if all((reports(room).get(name) or [{}])[-1].get("done") for name in names):
+                    time.sleep(10)
                     break
             for name, mac in macs.items():
                 mac.screenshot("end")
