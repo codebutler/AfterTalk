@@ -48,6 +48,19 @@ export function shouldPersistPath(path) {
   return true;
 }
 
+/** Copies what is stored of a `wasi-shim.js` node, as it is now. */
+function storedRecord(path, node) {
+  const record = {
+    path,
+    type: node.type,
+    data: node.type === 'file' ? (node.data ? node.data.slice() : new Uint8Array(0)) : undefined,
+    mtime: String(node.mtime ?? '0'),
+  };
+  const xattrs = cloneXattrs(node.xattrs);
+  if (xattrs) record.xattrs = xattrs;
+  return record;
+}
+
 /**
  * In-memory persistence backend implementing the exact same async contract as
  * `createIndexedDBBackend`, used for `?ephemeral=1` mode and Node unit tests.
@@ -369,15 +382,8 @@ export class DemoPersistenceStore {
       this._dirtyDeletes.add(path);
     } else if (op === 'put' && node) {
       this._dirtyDeletes.delete(path);
-      const xattrs = cloneXattrs(node.xattrs);
-      const putRec = {
-        path,
-        type: node.type,
-        data: node.type === 'file' ? (node.data ? node.data.slice() : new Uint8Array(0)) : undefined,
-        mtime: String(node.mtime ?? '0'),
-      };
-      if (xattrs) putRec.xattrs = xattrs;
-      this._dirtyPuts.set(path, putRec);
+      // Only the node: a file is written in small pieces, and copying all of it for each one would block the page.
+      this._dirtyPuts.set(path, node);
     } else {
       return;
     }
@@ -429,9 +435,10 @@ export class DemoPersistenceStore {
       // since the loop below commits them immediately.
       this._cancelTimer();
 
-      while (!this._resetting && (this._dirtyPuts.size > 0 || this._dirtyDeletes.size > 0)) {
-        this._cancelTimer();
-        const puts = Array.from(this._dirtyPuts.values());
+      // What changes while this is stored has started the timer again, so a long copy isn't stored without a pause.
+      if (!this._resetting && (this._dirtyPuts.size > 0 || this._dirtyDeletes.size > 0)) {
+        const nodes = Array.from(this._dirtyPuts);
+        const puts = nodes.map(([path, node]) => storedRecord(path, node));
         const deletes = Array.from(this._dirtyDeletes.values());
         this._dirtyPuts.clear();
         this._dirtyDeletes.clear();
@@ -444,7 +451,7 @@ export class DemoPersistenceStore {
           this.onError(err);
           // A failed transaction saves nothing, so all of it is still to do, except what has changed again.
           const changed = (path) => this._dirtyPuts.has(path) || this._dirtyDeletes.has(path);
-          for (const put of puts) if (!changed(put.path)) this._dirtyPuts.set(put.path, put);
+          for (const [path, node] of nodes) if (!changed(path)) this._dirtyPuts.set(path, node);
           for (const path of deletes) if (!changed(path)) this._dirtyDeletes.add(path);
           this._scheduleFlush(this.retryMs);
           return false;
@@ -535,6 +542,15 @@ export class DemoPersistenceStore {
     } catch {}
   }
 
+  /** The part of `Storage` that the peer bridge uses, kept with the rest of this profile. */
+  scopedStorage() {
+    return {
+      getItem: (key) => this.getStorage(key),
+      setItem: (key, value) => this.setStorage(key, value),
+      removeItem: (key) => this.removeStorage(key),
+    };
+  }
+
   /**
    * Clears all persisted IndexedDB VFS/meta entries and all profile-scoped
    * `localStorage` keys for the current profile.
@@ -584,7 +600,7 @@ export class DemoPersistenceStore {
   }
 
   async close() {
-    await this.flush();
+    while (await this.flush() && (this._dirtyPuts.size > 0 || this._dirtyDeletes.size > 0));
     this._cancelTimer(); // no retry after the database is closed
     try {
       await this._backend.close();
