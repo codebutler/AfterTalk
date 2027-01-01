@@ -73,16 +73,18 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         /// It may judge times by a different clock, so this doesn't look at them. Only what this one has
         /// dropped stays away.
         ///
-        /// - Parameter floor: Lines that wait are refused up to here.
+        /// - Parameter floor: Lines that wait and are not after this go first when there are too many. The clock can
+        ///   be wrong for a moment, so they stay as long as there is room.
         func merging(_ other: Saved, limits: Limits, floor: LobbyStamp, author: (_ publicKeys: Data) -> Data?) -> Saved {
             var all = self
             var known = Set((lines + waiting).map(\.stamp))
             func isNew(_ record: LobbyRecord) -> Bool { record.stamp > dropped && known.insert(record.stamp).inserted }
             all.lines += other.lines.filter(isNew)
-            // What nobody was there to show in time takes no room from the others.
-            all.waiting += other.waiting.filter { $0.stamp > floor && isNew($0) }
+            all.waiting += other.waiting.filter(isNew)
             // What comes first stays, as in the running exchange.
-            all.waiting = Array(all.waiting.sorted { $0.stamp < $1.stamp }.prefix(limits.waitingLines))
+            // But what nobody was there to show in time makes room for the others.
+            all.waiting.sort { ($0.stamp <= floor ? 1 : 0, $0.stamp) < ($1.stamp <= floor ? 1 : 0, $1.stamp) }
+            all.waiting = all.waiting.prefix(limits.waitingLines).sorted { $0.stamp < $1.stamp }
             if all.lines.count > limits.lines {
                 let first = all.lines.map(\.stamp).sorted()[all.lines.count - limits.lines]
                 all.lines.removeAll { $0.stamp < first }

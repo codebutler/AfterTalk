@@ -192,7 +192,7 @@ struct LobbyServiceTests {
         // What should have been shown before the history begins.
         let old = try saved(2, [1, 1.5])
         let fresh = try saved(1, [3]).merging(old, limits: limits, floor: old.waiting[1].stamp, author: { $0 })
-        #expect(fresh.waiting.map { String(decoding: $0.body, as: UTF8.self) } == ["3.0"])
+        #expect(fresh.waiting.map { String(decoding: $0.body, as: UTF8.self) } == ["1.0", "3.0"])
     }
 
     @Test("What could not be saved is saved later")
