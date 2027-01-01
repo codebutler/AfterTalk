@@ -239,7 +239,8 @@ struct AfterTalkMCPTests {
         #expect(approved == true)
 
         // 2. Reconnect with the client token is immediately trusted; the name alone is not
-        let token = try #require(await store.clientToken(for: MCPApprovalStore.normalizeClientID("Claude Desktop")))
+        let approvedID = try #require(await store.snapshot().approvedClients.first { $0.displayName == "Claude Desktop" }?.id)
+        let token = try #require(await store.clientToken(for: approvedID))
         let reAuth = await store.authorizeClient(
             name: "Claude Desktop", version: "1.2.1", transportDescription: "Unix socket", clientToken: token
         )
@@ -274,12 +275,12 @@ struct AfterTalkMCPTests {
         // 5. Revoke drops active sessions immediately
         let disconnected = FlagBox()
         _ = await store.registerConnection(
+            clientID: approvedID,
             clientName: "Claude Desktop",
             version: "1.2.1",
             transportDescription: "Unix socket",
             disconnect: { disconnected.set() }
         )
-        let approvedID = MCPApprovalStore.normalizeClientID("Claude Desktop")
         await store.revoke(clientID: approvedID)
         #expect(disconnected.value == true)
         #expect((await store.snapshot()).approvedClients.isEmpty)

@@ -388,7 +388,7 @@ Claude Desktop / Cursor configuration (`claude_desktop_config.json` or `.cursor/
 }
 ```
 
-In AfterTalk, configure the built-in MCP bridge, open **Agent Instructions…** for per-agent setup tabs (Claude Code, Claude Desktop, Codex, Cursor, VS Code, and Other), and review/approve MCP clients or revoke access in **Settings → MCP** (a client is recognized on later connections only by its client token: right-click it in the approved list and choose **Copy Client Token**, then send it as the HTTP `Authorization: Bearer` token or set `AFTERTALK_MCP_CLIENT_TOKEN` for `aft mcp`; a client without it is asked about again), and inspect live tool activity in the dedicated **MCP Activity** window (accessible from the **MCP** toolbar button or **Settings → MCP → Activity…**).
+In AfterTalk, configure the built-in MCP bridge, open **Agent Instructions…** for per-agent setup tabs (Claude Code, Claude Desktop, Codex, Cursor, VS Code, and Other), and review/approve MCP clients or revoke access in **Settings → MCP** (a client is recognized on later connections only by its client token: right-click it in the approved list and choose **Copy Client Token**, then send it as the HTTP `Authorization: Bearer` token or set `AFTERTALK_MCP_CLIENT_TOKEN` for `aft mcp`; a client without it is asked about again; each approval is separate even when clients share a name, and duplicate names show a short record tag; records saved before client tokens are kept as **Approve Again** and grant nothing until the client is approved again), and inspect live tool activity in the dedicated **MCP Activity** window (accessible from the **MCP** toolbar button or **Settings → MCP → Activity…**).
 
 ### Built-in AppleTalk Router (`aft router`)
 

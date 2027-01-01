@@ -265,7 +265,14 @@ extension SettingsScreen {
                         ListTableRow(selected: isSelected)
 
                         TableNextColumn()
-                        let label = row.version.isEmpty ? row.displayName : "\(row.displayName) \(row.version)"
+                        var label = row.version.isEmpty ? row.displayName : "\(row.displayName) \(row.version)"
+                        let _ = {
+                            // Approvals are separate even when clients share a name; a short piece of the
+                            // record's random ID (not its token) tells them apart.
+                            if approved.filter({ $0.displayName == row.displayName }).count > 1 {
+                                label += " #\(row.id.replacingOccurrences(of: "mcp-", with: "").prefix(6))"
+                            }
+                        }()
                         Selectable(
                             "\(label)##mcp_appr_\(row.id)",
                             selected: .constant(isSelected),
@@ -286,12 +293,14 @@ extension SettingsScreen {
                                 mcp.selectedApprovedID = row.id
                                 mcp.selectedPendingID = nil
                             }()
-                            MenuItem("Copy Client Token") { mcp.copySelectedApprovedToken() }
+                            if !row.needsReapproval {
+                                MenuItem("Copy Client Token") { mcp.copySelectedApprovedToken() }
+                            }
                             MenuItem("Revoke") { mcp.revokeSelectedApproved() }
                         }
 
                         TableNextColumn()
-                        Text("Approved")
+                        Text(row.needsReapproval ? "Approve Again" : "Approved")
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()

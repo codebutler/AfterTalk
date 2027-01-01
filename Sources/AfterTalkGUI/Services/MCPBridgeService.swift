@@ -353,7 +353,7 @@ final class MCPBridgeService {
     /// a token is stored, so a token from an earlier launch cannot be shown again; copying then
     /// issues a new one and the old one stops working.
     func copySelectedApprovedToken() {
-        guard let client = selectedApproved, !isDemoSeeded else { return }
+        guard let client = selectedApproved, !isDemoSeeded, !client.needsReapproval else { return }
         if let token = copiedClientTokens[client.id] {
             PlatformBridge.copyToClipboard(token)
             return

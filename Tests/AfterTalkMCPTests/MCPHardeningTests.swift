@@ -614,7 +614,8 @@ struct MCPHardeningTests {
     func revokeEndsSession() async throws {
         let store = MCPApprovalStore(storageURL: nil)
         let token = await store.preApprove(name: "Agent")
-        #expect(await store.isClientReadOnly("Agent") == false)
+        let agentID = try #require(await store.snapshot().approvedClients.first?.id)
+        #expect(await store.isClientReadOnly(agentID) == false)
 
         let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
         let (server, events) = await MCPServerFactory.makeServer(
@@ -626,8 +627,8 @@ struct MCPHardeningTests {
         _ = try await client.connect(transport: clientSide)
         #expect(await store.snapshot().connectedClients.count == 1)
 
-        await store.revoke(clientID: MCPApprovalStore.normalizeClientID("Agent"))
-        #expect(await store.isClientReadOnly("Agent"))
+        await store.revoke(clientID: agentID)
+        #expect(await store.isClientReadOnly(agentID))
         #expect(await store.snapshot().connectedClients.isEmpty)
         try await server.waitUntilFinished()
         events.cancel()
@@ -876,6 +877,68 @@ struct MCPHardeningTests {
 
         await server.stop()
         await backend.shutdown()
+    }
+
+    @Test("Clients with the same name get separate approvals, tokens and revocation", .timeLimit(.minutes(1)))
+    func sameNameApprovalsAreIndependent() async throws {
+        let store = MCPApprovalStore(storageURL: nil)
+        func approveNext(readOnly: Bool) async throws -> Task<MCPClientIdentity?, Never> {
+            let before = await store.snapshot().pendingApprovals.count
+            let admission = Task { await store.admitClient(name: "Agent", version: "1", transportDescription: "HTTP") }
+            let deadline = ContinuousClock.now + .seconds(10)
+            while await store.snapshot().pendingApprovals.count == before, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let prompt = try #require(await store.snapshot().pendingApprovals.last)
+            await store.approve(requestID: prompt.id, readOnly: readOnly)
+            return admission
+        }
+        let first = try #require(await approveNext(readOnly: false).value)
+        let second = try #require(await approveNext(readOnly: true).value)
+        #expect(first.clientID != second.clientID)
+        #expect(await store.snapshot().approvedClients.count == 2)
+        let firstToken = try #require(await store.clientToken(for: first.clientID))
+        let secondToken = try #require(await store.clientToken(for: second.clientID))
+        #expect(firstToken != secondToken)
+        #expect(await store.isClientReadOnly(first.clientID) == false)
+        #expect(await store.isClientReadOnly(second.clientID))
+
+        await store.revoke(clientID: first.clientID)
+        #expect(await store.identity(forClientToken: firstToken) == nil)
+        #expect(await store.identity(forClientToken: secondToken) == second)
+        #expect(await store.isClientReadOnly(second.clientID))
+    }
+
+    @Test("A name-only record from before client tokens grants nothing and keeps its settings")
+    func legacyNameOnlyRecord() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("approved.json")
+        try Data(#"[{"id":"agent","displayName":"Agent","version":"1","approvedAt":"2026-01-01T00:00:00Z","lastSeenAt":"2026-01-01T00:00:00Z","readOnly":true}]"#.utf8)
+            .write(to: url)
+        let store = MCPApprovalStore(storageURL: url)
+        let legacy = try #require(await store.snapshot().approvedClients.first)
+        #expect(legacy.needsReapproval && legacy.readOnly)
+        #expect(await store.clientToken(for: "agent") == nil)
+        #expect(await store.isClientReadOnly("agent"))
+        let byName = await store.authorizeClient(
+            name: "Agent", version: "1", transportDescription: "HTTP", timeout: .milliseconds(50)
+        )
+        #expect(byName == false)
+
+        // Approving the client again makes a new record and leaves the old one as it was.
+        let admission = Task { await store.admitClient(name: "Agent", version: "2", transportDescription: "HTTP") }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await store.snapshot().pendingApprovals.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await store.approve(requestID: try #require(await store.snapshot().pendingApprovals.first).id)
+        let renewed = try #require(await admission.value)
+        #expect(renewed.clientID != "agent")
+        let reloaded = await MCPApprovalStore(storageURL: url).snapshot().approvedClients
+        #expect(reloaded.count == 2)
+        #expect(reloaded.first { $0.id == "agent" } == legacy)
     }
 
     @Test("Generated HTTP tokens are 256-bit and differ")

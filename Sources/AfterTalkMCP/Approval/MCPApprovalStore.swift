@@ -14,7 +14,9 @@ import Utilities
 
 /// Persisted record of an approved MCP client identity.
 public struct ApprovedMCPClient: Codable, Equatable, Identifiable, Sendable {
-    public let id: String               // Stable client identifier (normalized clientName)
+    /// Unique ID of this approval. Names are for display only: two clients with the same name get separate records.
+    /// Records written before per-client tokens are keyed by the normalized name and have no `tokenHash`.
+    public let id: String
     public var displayName: String      // Client display name (e.g. "Claude Desktop")
     public var version: String          // Last seen clientInfo.version
     public var approvedAt: Date
@@ -40,6 +42,10 @@ public struct ApprovedMCPClient: Codable, Equatable, Identifiable, Sendable {
         self.readOnly = readOnly
         self.tokenHash = tokenHash
     }
+
+    /// A record from before per-client tokens, which only named its client. It grants nothing; it is kept
+    /// so its settings stay visible until the user approves the client again or removes the record.
+    public var needsReapproval: Bool { tokenHash == nil }
 }
 
 /// The approved client a connection or request was admitted as.
@@ -195,6 +201,9 @@ public actor MCPApprovalStore {
         return trimmed.isEmpty ? "unknown-mcp-client" : trimmed
     }
 
+    /// A new unique approval ID.
+    static func makeClientID() -> String { "mcp-" + UUID().uuidString.lowercased() }
+
     /// Admits a client by its client token; a connection without a valid token waits for the user to approve it.
     ///
     /// `name` is only what the client reports and is shown in the approval prompt. It never selects an
@@ -222,18 +231,12 @@ public actor MCPApprovalStore {
             return identity
         }
 
-        let clientID = Self.normalizeClientID(displayName)
+        // Requests of one session waiting at once share one prompt, so they become the same client.
+        let waitingInSession = sessionKey.flatMap { key in pending.values.first { $0.sessionKey == key }?.info.clientID }
+        let clientID = waitingInSession ?? Self.makeClientID()
         if autoApproveAll {
-            if var existing = approved[clientID] {
-                existing.lastSeenAt = Date()
-                existing.version = version
-                approved[clientID] = existing
-            } else {
-                approved[clientID] = ApprovedMCPClient(id: clientID, displayName: displayName, version: version)
-            }
-            persist()
-            emitChange()
-            return MCPClientIdentity(clientID: clientID, displayName: approved[clientID]?.displayName ?? displayName)
+            addApproval(id: clientID, displayName: displayName, version: version, readOnly: false)
+            return MCPClientIdentity(clientID: clientID, displayName: displayName)
         }
 
         let requestID = UUID()
@@ -299,7 +302,7 @@ public actor MCPApprovalStore {
     /// Returns the client token for an approved client, minting one (and replacing any earlier token) when
     /// this run has not issued one yet. Only the token's hash is persisted.
     public func clientToken(for clientID: String) -> String? {
-        guard approved[clientID] != nil else { return nil }
+        guard let record = approved[clientID], !record.needsReapproval else { return nil }
         if let token = issuedTokens[clientID], let stored = approved[clientID]?.tokenHash,
            constantTimeEqual(stored.utf8, Self.hashClientToken(token).utf8) {
             return token
@@ -319,7 +322,7 @@ public actor MCPApprovalStore {
     /// Returns `false` when the client is no longer approved.
     @discardableResult
     public func assignClientToken(_ token: String, to clientID: String) -> Bool {
-        guard var record = approved[clientID] else { return false }
+        guard var record = approved[clientID], !record.needsReapproval else { return false }
         record.tokenHash = Self.hashClientToken(token)
         approved[clientID] = record
         issuedTokens[clientID] = token
@@ -345,15 +348,24 @@ public actor MCPApprovalStore {
     /// Pre-approves a client directly (used by tests or CLI provisioning) and returns its client token.
     @discardableResult
     public func preApprove(name: String, version: String = "", readOnly: Bool = false) -> String {
-        let clientID = Self.normalizeClientID(name)
-        approved[clientID] = ApprovedMCPClient(
-            id: clientID,
-            displayName: name,
+        addApproval(id: Self.makeClientID(), displayName: name, version: version, readOnly: readOnly)
+    }
+
+    /// Stores a new approval with a fresh client token, and returns the token.
+    @discardableResult
+    private func addApproval(id: String, displayName: String, version: String, readOnly: Bool) -> String {
+        let token = Self.makeClientToken()
+        approved[id] = ApprovedMCPClient(
+            id: id,
+            displayName: displayName,
             version: version,
-            readOnly: readOnly
+            readOnly: readOnly,
+            tokenHash: Self.hashClientToken(token)
         )
-        issuedTokens.removeValue(forKey: clientID)
-        return clientToken(for: clientID) ?? ""
+        issuedTokens[id] = token
+        persist()
+        emitChange()
+        return token
     }
 
     /// Revokes an approved client and immediately disconnects all its active sessions.
@@ -372,18 +384,15 @@ public actor MCPApprovalStore {
     /// Returns whether a client is constrained to read-only mode.
     ///
     /// A client without an approval record, such as one that was just revoked, may change nothing.
-    public func isClientReadOnly(_ name: String) -> Bool {
-        approved[Self.normalizeClientID(name)]?.readOnly ?? !autoApproveAll
-    }
-
-    /// Returns the persisted `displayName` for an approved client matching `name`, if any.
-    public func displayName(for name: String) -> String? {
-        approved[Self.normalizeClientID(name)]?.displayName
+    public func isClientReadOnly(_ clientID: String) -> Bool {
+        guard let record = approved[clientID], !record.needsReapproval else { return !autoApproveAll }
+        return record.readOnly
     }
 
     /// Registers an active connected session with its teardown callback.
     public func registerConnection(
         id: UUID = UUID(),
+        clientID: String? = nil,
         clientName: String,
         version: String,
         transportDescription: String,
@@ -391,7 +400,7 @@ public actor MCPApprovalStore {
     ) -> UUID {
         let info = ConnectedMCPClientInfo(
             id: id,
-            clientID: Self.normalizeClientID(clientName),
+            clientID: clientID ?? Self.normalizeClientID(clientName),
             displayName: clientName,
             version: version,
             transportDescription: transportDescription
@@ -458,16 +467,12 @@ public actor MCPApprovalStore {
     private func resolvePending(id: UUID, approved isApproved: Bool, readOnly: Bool = false) {
         guard let entry = pending.removeValue(forKey: id) else { return }
         if isApproved {
-            let existing = approved[entry.info.clientID]
-            approved[entry.info.clientID] = ApprovedMCPClient(
+            addApproval(
                 id: entry.info.clientID,
                 displayName: entry.info.displayName,
                 version: entry.info.version,
-                approvedAt: existing?.approvedAt ?? Date(),
-                readOnly: readOnly,
-                tokenHash: existing?.tokenHash
+                readOnly: readOnly
             )
-            persist()
         }
         entry.continuation.resume(returning: isApproved)
         if isApproved, let sessionKey = entry.sessionKey {

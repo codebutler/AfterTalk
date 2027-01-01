@@ -97,6 +97,7 @@ public enum MCPServerFactory {
                 // client must not stop: there the check above refuses its next request.
                 if context.isStateless {
                     await sessionIdentity.registerConnection(
+                        clientID: identity.clientID,
                         clientName: identity.displayName,
                         version: version,
                         transportDescription: transportDescription,
@@ -149,6 +150,7 @@ public enum MCPServerFactory {
                     : Version.latestHandshake
                 // Revoking the client closes this session through the registered callback.
                 await sessionIdentity.registerConnection(
+                    clientID: identity.clientID,
                     clientName: displayName,
                     version: version,
                     transportDescription: transportDescription,
@@ -263,6 +265,7 @@ private actor SessionClientIdentity {
     /// Lists this session in `store` until its server finishes. Revoking the client there stops the
     /// server. Later calls for the same session do nothing.
     func registerConnection(
+        clientID: String,
         clientName: String,
         version: String,
         transportDescription: String,
@@ -271,6 +274,7 @@ private actor SessionClientIdentity {
         guard !isRegistered, let server else { return }
         isRegistered = true
         let id = await store.registerConnection(
+            clientID: clientID,
             clientName: clientName,
             version: version,
             transportDescription: transportDescription,
