@@ -100,7 +100,10 @@ public enum LinuxPlatformServices: PlatformServices {
             // ARPHRD_ETHER in <linux/if_arp.h>. A VPN has another number, and so has the loopback interface.
             guard value("type") == "1", ["up", "unknown"].contains(value("operstate")) else { return false }
             let isPart = ["brport", "bonding_slave"].contains { files.fileExists(atPath: "\(folder)/\(name)/\($0)") }
-            return !isPart && !isMadeByDocker(name)
+            // A bridge with its own name is Docker's if only containers are connected to it, and not, for example,
+            // a network card or a virtual Mac.
+            let ports = (try? files.contentsOfDirectory(atPath: "\(folder)/\(name)/brif")) ?? []
+            return !isPart && !isMadeByDocker(name) && (ports.isEmpty || !ports.allSatisfy(isMadeByDocker))
         }.sorted()
     }
 
