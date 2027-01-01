@@ -81,9 +81,9 @@ public enum ANACopyItemLoader {
             creator: overrideCreator ?? file.creator.value,
             finderFlags: file.finderFlags.rawValue,
             extendedFinderInfo: fxInfo,
-            creationDateMac: file.creationDate.map { ANACopyItem.macTimestamp(from: $0, timeZone: .gmt) }
+            creationDateMac: file.creationDate.map { ANACopyItem.macTimestamp(from: $0) }
                 ?? ANACopyItem.currentMacTimestamp(),
-            modificationDateMac: file.modificationDate.map { ANACopyItem.macTimestamp(from: $0, timeZone: .gmt) }
+            modificationDateMac: file.modificationDate.map { ANACopyItem.macTimestamp(from: $0) }
                 ?? ANACopyItem.currentMacTimestamp(),
             isLocked: file.isProtected
         )

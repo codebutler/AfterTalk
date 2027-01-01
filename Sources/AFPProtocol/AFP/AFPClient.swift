@@ -56,6 +56,9 @@ public actor AFPClient {
     // Volume tracking
     private var openVolumes: [UInt16: AFPVolumeInfo] = [:]
 
+    /// The server's clock, once it has been read in this session.
+    private var serverClock: AFPServerClock?
+
     // Fork tracking
     private var openForks: [UInt16: OpenForkInfo] = [:]
 
@@ -181,6 +184,7 @@ public actor AFPClient {
         // as the connection may be in a bad state
         openForks.removeAll()
         openVolumes.removeAll()
+        serverClock = nil
         isLoggedIn = false
         requiresPasswordChange = false
         isServerDead = false
@@ -1136,10 +1140,22 @@ public actor AFPClient {
             throw AFPError.notConnected
         }
 
+        let asked = Date()
         let cmd = AFPCommandBuilder.getServerParams()
         let response = try await transport.sendAFPCommand(cmd)
+        let answered = Date()
 
         let result = try AFPCommandBuilder.parseServerParams(data: response, useUTF8: negotiatedVersion >= .afp30)
+        #if !os(WASI)
+        // The browser build knows no time zone but UTC, so it shows dates as the Mac's clock counts them.
+        // One reading counts for the whole session: a file's date must not change while it is open.
+        if serverClock == nil {
+            serverClock = AFPServerClock(
+                serverTime: result.serverTime, now: asked.addingTimeInterval(answered.timeIntervalSince(asked) / 2),
+                machineType: machineType
+            )
+        }
+        #endif
         return result.volumes
     }
 
@@ -1148,6 +1164,17 @@ public actor AFPClient {
         guard isLoggedIn else {
             throw AFPError.notConnected
         }
+
+        #if !os(WASI)
+        // Listing the volumes reads the server's clock too. Without it, dates count as UTC.
+        if serverClock == nil {
+            do {
+                _ = try await getVolumes()
+            } catch {
+                logger.debug("Could not read the server's clock: \(error)")
+            }
+        }
+        #endif
 
         logger.info("Opening volume '\(name)'")
 
@@ -1217,7 +1244,12 @@ public actor AFPClient {
         let cmd = AFPCommandBuilder.getVolumeParams(volumeID: volumeID, bitmap: bitmap)
         let response = try await transport.sendAFPCommand(cmd)
 
-        return try AFPCommandBuilder.parseOpenVolume(data: response, bitmap: bitmap, useUTF8: negotiatedVersion >= .afp30)
+        var info = try AFPCommandBuilder.parseOpenVolume(
+            data: response, bitmap: bitmap, useUTF8: negotiatedVersion >= .afp30)
+        info.creationDate = info.creationDate.map(date(fromServer:))
+        info.modificationDate = info.modificationDate.map(date(fromServer:))
+        info.backupDate = info.backupDate.map(date(fromServer:))
+        return info
     }
 
     /// Flush buffered writes and metadata for an open volume (`FPFlush`, `0x0A`;
@@ -1453,9 +1485,9 @@ public actor AFPClient {
             directoryID: directoryID,
             path: path,
             bitmap: bitmap,
-            creationDate: creationDate,
-            modificationDate: modificationDate,
-            backupDate: backupDate,
+            creationDate: creationDate.map(serverDate(from:)),
+            modificationDate: modificationDate.map(serverDate(from:)),
+            backupDate: backupDate.map(serverDate(from:)),
             finderInfo: finderInfo?.data,
             pathType: preferredPathnameType
         )
@@ -2179,6 +2211,16 @@ public actor AFPClient {
         }
     }
 
+    // MARK: - Dates
+
+    private func date(fromServer date: Date) -> Date {
+        serverClock?.date(fromServer: date) ?? date
+    }
+
+    private func serverDate(from date: Date) -> Date {
+        serverClock?.serverDate(from: date) ?? date
+    }
+
     // MARK: - Response Parsing
 
     /// Parse `FPEnumerateExt` (`0x42`) / `FPEnumerateExt2` (`0x44`) reply blocks
@@ -2349,17 +2391,19 @@ public actor AFPClient {
 
         // Bit 2: Create Date (UInt32)
         if bitmap.contains(.creationDate) {
-            info.creationDate = try Date(parsingAFPTimestamp: &input)
+            info.creationDate = date(fromServer: try Date(parsingAFPTimestamp: &input))
         }
 
         // Bit 3: Mod Date (UInt32)
         if bitmap.contains(.modificationDate) {
-            info.modificationDate = try Date(parsingAFPTimestamp: &input)
+            let modified = try Date(parsingAFPTimestamp: &input)
+            info.serverModificationDate = modified
+            info.modificationDate = date(fromServer: modified)
         }
 
         // Bit 4: Backup Date (UInt32)
         if bitmap.contains(.backupDate) {
-            info.backupDate = try Date(parsingAFPTimestamp: &input)
+            info.backupDate = date(fromServer: try Date(parsingAFPTimestamp: &input))
         }
 
         // Bit 5: Finder Info (32 bytes)

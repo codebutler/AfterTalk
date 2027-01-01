@@ -36,6 +36,9 @@ public struct FileEntry: Sendable {
     /// AFP modification date, when returned by `FPEnumerate`.
     public let modificationDate: Date?
 
+    /// `modificationDate` as the server's own clock counts it (`AFPFileInfo.serverModificationDate`).
+    public let serverModificationDate: Date?
+
     /// 32-byte Classic Mac FinderInfo, when returned by `FPEnumerate`.
     public let finderInfo: FinderInfo?
 
@@ -64,6 +67,7 @@ public struct FileEntry: Sendable {
         rsrcSize: Int64,
         creationDate: Date? = nil,
         modificationDate: Date? = nil,
+        serverModificationDate: Date? = nil,
         finderInfo: FinderInfo? = nil,
         nodeID: UInt32 = 0,
         parentDirectoryID: UInt32 = 2
@@ -75,6 +79,7 @@ public struct FileEntry: Sendable {
         self.rsrcSize = rsrcSize
         self.creationDate = creationDate
         self.modificationDate = modificationDate
+        self.serverModificationDate = serverModificationDate ?? modificationDate
         self.finderInfo = finderInfo
         self.nodeID = nodeID
         self.parentDirectoryID = parentDirectoryID
@@ -255,6 +260,7 @@ public enum DirectoryScanner {
                     rsrcSize: item.resourceForkLength,
                     creationDate: item.creationDate,
                     modificationDate: item.modificationDate,
+                    serverModificationDate: item.serverModificationDate,
                     finderInfo: item.finderInfo,
                     nodeID: item.nodeID,
                     parentDirectoryID: item.parentDirectoryID

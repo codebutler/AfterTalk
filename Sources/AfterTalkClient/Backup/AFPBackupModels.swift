@@ -291,7 +291,8 @@ public struct AFPBackupFileRecord: Codable, Equatable, Sendable {
     public var dataForkLength: Int64
     /// Resource fork byte length.
     public var resourceForkLength: Int64
-    /// AFP modification timestamp rounded to whole seconds since 1970-01-01 UTC.
+    /// AFP modification timestamp rounded to whole seconds since 1970-01-01 on the server's own clock. It does not
+    /// move when that clock is set or the time zone changes, so an unchanged file stays recognizable.
     /// Per *Inside AppleTalk, 2nd Ed.* Ch. 13, AFP timestamps have 1-second resolution.
     public var modificationTimestamp: Int64?
     /// AFP creation timestamp rounded to whole seconds since 1970-01-01 UTC.

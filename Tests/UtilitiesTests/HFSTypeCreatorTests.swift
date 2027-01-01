@@ -24,6 +24,29 @@ typealias HFSFourCharCode = Utilities.FourCharCode
         #expect(FileTypeDetector.detect(data: Data("xx\(start)".utf8).dropFirst(2), filename: name)?.type == type)
     }
 
+    @Test("Text that begins like a picture, music or an archive is not taken for one", arguments: [
+        "BM and other letters to the editor", "ID3 tags explained for beginners", "StuffIt read me first",
+    ])
+    func textWithMagicStart(text: String) {
+        #expect(FileTypeDetector.detect(data: Data(text.utf8), filename: "notes")?.type ?? "TEXT" == "TEXT")
+    }
+
+    @Test("Real pictures, music and archives are still found", arguments: [
+        // 54 bytes before the pixels, and a BITMAPINFOHEADER of 40 bytes.
+        (Data("BM".utf8) + Data([0x36, 0x10, 0, 0, 0, 0, 0, 0, 0x36, 0, 0, 0, 0x28, 0, 0, 0, 1, 0]), "BMPf"),
+        (Data("ID3".utf8) + Data([3, 0, 0, 0, 0, 0x0F, 0x76]), "Mp3 "),
+        (Data("StuffIt (c)1997-2002 Aladdin Systems, Inc.".utf8), "SIT!"),
+    ] as [(Data, String)])
+    func realMagicStart(data: Data, type: String) {
+        #expect(FileTypeDetector.detect(data: data, filename: "x")?.type == type)
+    }
+
+    @Test("An item that is new to a Mac is not one the Finder knows")
+    func flagsOfNewItem() {
+        let flags: FinderFlags = [.hasBeenInited, .isOnDesk, .hasBundle, .isInvisible]
+        #expect(flags.forNewItem == [.hasBundle, .isInvisible])
+    }
+
     // MARK: - HFSFourCharCode Initialization Tests
 
     @Test func hfsFourCharCodeFromUInt32() {
