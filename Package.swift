@@ -141,6 +141,7 @@ var packageTargets: [Target] = [
     .target(
         name: "AppleTalkP2P",
         dependencies: [
+            "AfterTalkChat",
             "AppleTalkCore",
             "AppleTalkRouter",
             "AFPServer",
@@ -689,6 +690,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AppleTalkP2PTests",
         dependencies: [
+            "AfterTalkChat",
             "TestSupport",
             "HybridCrypto",
             "AppleTalkP2P", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",

@@ -1,0 +1,265 @@
+// LobbyService.swift
+// AfterTalkChat
+
+#if os(WASI)
+public import FoundationEssentials
+#else
+public import Foundation
+#endif
+import Logging
+
+private let logger = Logger(label: "com.codebutler.aftertalk.lobby")
+
+/// A node's part in the Lobby: runs a ``LobbyMesh`` on the links to peers, keeps its history, and tells
+/// who is there and what they say (docs/P2P_PROTOCOL.md section 11).
+///
+/// It passes on what others say also when nobody at this node is in the Lobby. It doesn't know how the
+/// links work: whoever has one calls ``connect(send:)``, ``receive(_:from:)`` and ``disconnect(_:)``.
+public actor LobbyService {
+    public enum Update: Sendable, Equatable {
+        /// Someone said something. Lines come in an order in which an answer is never before its question.
+        case line(LobbyLine)
+        /// Someone came or went.
+        case people
+    }
+
+    public enum Problem: Error, Sendable, Equatable {
+        case isOff, noText, noName
+    }
+
+    /// Where the history stays while the program doesn't run.
+    public struct Storage: Sendable {
+        let load: @Sendable () -> Data?
+        let save: @Sendable (Data) throws -> Void
+
+        public init(load: @escaping @Sendable () -> Data?, save: @escaping @Sendable (Data) throws -> Void) {
+            self.load = load
+            self.save = save
+        }
+    }
+
+    private typealias Mesh = LobbyMesh<UUID>
+
+    private let keys: any LobbyKeys
+    private let storage: Storage?
+    private let limits: LobbyMesh<UUID>.Limits
+    /// `nil` while the Lobby is turned off.
+    private var mesh: LobbyMesh<UUID>?
+    private var nodeName: String
+    private var people: [LobbyPerson] = []
+
+    private var links: [UUID: AsyncStream<LobbyMessage>.Continuation] = [:]
+    /// Links on which something could not be sent, so that the exchange has to start again.
+    private var failedLinks: Set<UUID> = []
+    private var listeners: [UUID: AsyncStream<Update>.Continuation] = [:]
+    private var clock: Task<Void, Never>?
+    private var isUnsaved = false
+    private var savedAt = ContinuousClock.now
+
+    /// - Parameters:
+    ///   - nodeName: The name under which the others see this node.
+    ///   - storage: `nil` to keep nothing, for a node that has no file for its identity either.
+    public init(
+        keys: any LobbyKeys, nodeName: String, storage: Storage? = nil, limits: LobbyMesh<UUID>.Limits = .init()
+    ) {
+        self.keys = keys
+        self.nodeName = nodeName
+        self.storage = storage
+        self.limits = limits
+    }
+
+    // MARK: - On and off
+
+    public var isOn: Bool { mesh != nil }
+
+    /// Turns the Lobby on. Nobody is in it before ``setPeople(_:)``.
+    public func start() {
+        guard mesh == nil else { return }
+        let saved = storage?.load().flatMap { try? JSONDecoder().decode(Mesh.Saved.self, from: $0) }
+        var mesh = Mesh(keys: keys, run: .random(in: 1...UInt64.max), saved: saved, limits: limits, now: Date())
+        for link in links.keys { mesh.open(link, now: Date()) }
+        self.mesh = mesh
+        announcePeople()
+        send()
+        clock = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                await self?.tick()
+            }
+        }
+    }
+
+    /// Turns the Lobby off and saves the history. The peers go on without this node.
+    public func stop() {
+        guard mesh != nil else { return }
+        clock?.cancel()
+        clock = nil
+        // The others see at once that everybody here has left.
+        try? mesh?.setPresence(nil, now: Date())
+        send()
+        for link in links.values { link.yield(.leave) }
+        save()
+        mesh = nil
+        tell(.people)
+    }
+
+    private func tick() {
+        guard mesh != nil else { return }
+        for link in failedLinks where links[link] != nil { mesh?.open(link, now: Date()) }
+        failedLinks = []
+        if let news = mesh?.tick(now: Date()) { take(news) }
+        send()
+        // All of it is written each time, so not for every line. Peers have what a crash loses.
+        if isUnsaved, ContinuousClock.now - savedAt >= .seconds(60) { save() }
+    }
+
+    private func save() {
+        guard let storage, isUnsaved, let mesh else { return }
+        isUnsaved = false
+        savedAt = .now
+        do {
+            try storage.save(JSONEncoder().encode(mesh.saved))
+        } catch {
+            logger.warning("Could not save the history of the Lobby: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Links
+
+    /// Adds a link to a peer. To be called once it carries data, and when ``receive(_:from:)`` gets what
+    /// comes from it, because the answer can come at once.
+    ///
+    /// - Parameters:
+    ///   - id: The caller's name for the link.
+    ///   - send: Sends a message. They are sent one after the other.
+    public func connect(_ id: UUID, send: @escaping @Sendable (LobbyMessage) async throws -> Void) {
+        // The mesh limits how much is underway, and with it how much can wait here.
+        let (stream, continuation) = AsyncStream.makeStream(of: LobbyMessage.self)
+        links[id] = continuation
+        Task { [weak self] in
+            for await message in stream {
+                do { try await send(message) } catch { await self?.sendingFailed(on: id) }
+            }
+        }
+        mesh?.open(id, now: Date())
+        self.send()
+    }
+
+    public func disconnect(_ link: UUID) {
+        links.removeValue(forKey: link)?.finish()
+        failedLinks.remove(link)
+        mesh?.close(link)
+    }
+
+    public func receive(_ message: LobbyMessage, from link: UUID) {
+        guard let news = mesh?.receive(message, from: link, now: Date()) else { return }
+        take(news)
+        send()
+    }
+
+    /// How many peers have the Lobby turned on too.
+    public var peerCount: Int { mesh?.openLinks.count ?? 0 }
+
+    private func sendingFailed(on link: UUID) {
+        if links[link] != nil { failedLinks.insert(link) }
+    }
+
+    /// Hands over what is due to the peers.
+    private func send() {
+        for (id, link) in links {
+            for message in mesh?.messages(for: id, now: Date()) ?? [] { link.yield(message) }
+        }
+    }
+
+    // MARK: - People
+
+    /// The nodes with people in the Lobby, by name.
+    public var nodes: [LobbyNode] {
+        // After a restart the earlier run is still there for a while.
+        let newest = Dictionary(grouping: mesh?.presences ?? [], by: \.stamp.run.author)
+            .compactMapValues { $0.max { $0.stamp < $1.stamp } }
+        return newest.compactMap { author, record -> LobbyNode? in
+            guard let content = try? JSONDecoder().decode(LobbyPeopleContent.self, from: record.body),
+                  let name = LobbyText.clean(content.node) else { return nil }
+            let people = content.people.compactMap { LobbyText.clean($0) }
+            return people.isEmpty ? nil : LobbyNode(id: author, name: name, isSelf: author == keys.author, people: people)
+        }.sorted {
+            let (a, b) = ($0.name.lowercased(), $1.name.lowercased())
+            return a == b ? $0.id.lexicographicallyPrecedes($1.id) : a < b
+        }
+    }
+
+    /// Who is in the Lobby at this node, at its own computer and behind it. Empty when nobody is any more.
+    public func setPeople(_ people: [LobbyPerson]) {
+        guard people != self.people else { return }
+        self.people = people
+        announcePeople()
+        send()
+    }
+
+    public func setNodeName(_ name: String) {
+        guard name != nodeName else { return }
+        nodeName = name
+        announcePeople()
+        send()
+    }
+
+    private func announcePeople() {
+        guard mesh != nil else { return }
+        do {
+            let body = people.isEmpty ? nil : try LobbyPeopleContent(node: nodeName, people: people).encoded()
+            try mesh?.setPresence(body, now: Date())
+        } catch {
+            logger.warning("Could not tell the Lobby who is here: \(error.localizedDescription)")
+        }
+        tell(.people)
+    }
+
+    // MARK: - Conversation
+
+    /// What was said, in the order in which it came here.
+    public var lines: [LobbyLine] { mesh?.records.compactMap { LobbyLine($0, own: keys.author) } ?? [] }
+
+    /// Says something for a person at this node.
+    public func post(_ text: String, as person: LobbyPerson, isAction: Bool = false) throws {
+        guard mesh != nil else { throw Problem.isOff }
+        guard let text = LobbyText.clean(text, limit: GlobalTalkChat.maxTextLength) else { throw Problem.noText }
+        guard let person = LobbyText.clean(person) else { throw Problem.noName }
+        let content = LobbyTextContent(kind: isAction ? "do" : "say", node: nodeName, person: person, text: text)
+        guard let record = try mesh?.post(JSONEncoder().encode(content), now: Date()) else { return }
+        isUnsaved = true
+        if let line = LobbyLine(record, own: keys.author) { tell(.line(line)) }
+        send()
+    }
+
+    /// What happens from now on.
+    public func updates() -> AsyncStream<Update> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream.makeStream(of: Update.self, bufferingPolicy: .bufferingNewest(2_000))
+        listeners[id] = continuation
+        continuation.onTermination = { [weak self] _ in Task { await self?.removeListener(id) } }
+        return stream
+    }
+
+    private func removeListener(_ id: UUID) { listeners[id] = nil }
+
+    private func take(_ news: LobbyMesh<UUID>.News) {
+        if !news.lines.isEmpty { isUnsaved = true }
+        for line in news.lines { if let line = LobbyLine(line, own: keys.author) { tell(.line(line)) } }
+        if news.presence { tell(.people) }
+    }
+
+    private func tell(_ update: Update) {
+        for listener in listeners.values { listener.yield(update) }
+    }
+}
+
+extension LobbyService.Problem: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .isOff: "The Lobby is turned off."
+        case .noText: "There is nothing to say."
+        case .noName: "A name is needed in the Lobby."
+        }
+    }
+}

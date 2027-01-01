@@ -111,6 +111,7 @@ final class P2PService: ManagedService {
             if let relays = config["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty {
                 settings.relays = relays
             }
+            if let lobby = config["lobby"]?.boolValue { settings.lobbyEnabled = lobby }
             if let relayOnly = config["relay_only"]?.boolValue { settings.turnServer.relayOnly = relayOnly }
             if let autoBridge = config["auto_lan_bridge"]?.boolValue { settings.autoLANBridge.enabled = autoBridge }
             if let interfaces = config["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue) {

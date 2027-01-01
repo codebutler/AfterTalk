@@ -6,11 +6,12 @@
 // - `P2PManager+LANBridge.swift`: attachment to a router and to the AFP server
 // Native, over Nostr relays and libdatachannel:
 // - `P2PManager+Lifecycle.swift`, `P2PManager+Signaling.swift`, `P2PManager+Links.swift`,
-//   `P2PManager+RouterPorts.swift`
+//   `P2PManager+RouterPorts.swift`, `P2PManager+Lobby.swift`
 // Browser, where the page does the signaling and WebRTC:
 // - `P2PManager+Browser.swift`, `P2PBrowserLink.swift`
 
 import AFPServer
+public import AfterTalkChat
 import AppleTalkCore
 public import AppleTalkRouter
 import Foundation
@@ -128,6 +129,9 @@ public actor P2PManager {
     public typealias AutoLANBridgeRouterFactory = @Sendable (AppleTalkRouterConfig) async throws -> AppleTalkRouter
 
     let signaling: any SignalingTransport
+    /// The chat room that trusted peers share (section 11). On while the node runs, unless the settings
+    /// turn it off.
+    public nonisolated let lobby: LobbyService
     let inMemoryPeerNetwork: InMemoryPeerNetwork?
     let enableSTUN: Bool
     let autoLANBridgeRouterFactory: AutoLANBridgeRouterFactory
@@ -187,6 +191,7 @@ public actor P2PManager {
         self.trustStore = trustStore
         self.config = config
         self.signaling = signaling ?? NostrRelayPool(relayURLs: config.relays)
+        self.lobby = Self.makeLobby(identity: identity, trustStore: trustStore, nodeName: config.displayName)
         self.inMemoryPeerNetwork = inMemoryPeerNetwork
         self.enableSTUN = enableSTUN
         self.localInterfacesProvider = localInterfacesProvider ?? { P2PAutoLANBridgeBuilder.defaultLocalInterfaces() }
