@@ -1478,11 +1478,14 @@ public actor AppleTalkRouter {
             // The routes go in before anything suspends, so that a port that is being attached
             // (`checkIsFree`) never sees the new cable without the networks behind it.
             //
-            // Copy-on-write keeps this snapshot O(1) until `processRTMPData` actually mutates the
-            // table, so a replayed RTMP Data broadcast that changes nothing never pays for it, and
-            // the O(table) indirect-route diff below is skipped when the delta is empty. That bounds
-            // the work a node flooding RTMP Data on a seeded cable can drive (replaces an earlier
-            // per-packet rate cap that could drop the tail of a legitimate multi-packet broadcast).
+            // Copy-on-write keeps this snapshot O(1) until `processRTMPData` (or the exterior-route
+            // restore below) actually mutates the table, so a replayed RTMP Data broadcast that
+            // changes nothing never pays for it, and the O(table) indirect-route diff below is skipped
+            // only when nothing changed. That bounds the work a node flooding RTMP Data on a seeded
+            // cable can drive (replaces an earlier per-packet rate cap that could drop the tail of a
+            // legitimate multi-packet broadcast). The diff still runs whenever the merge modified a
+            // route (including an equal-cost change of its source port) or the restore installed an
+            // exterior offer, so AURP tunnel peers never miss a Network Added/Deleted during failover.
             let hasTunnels = activePorts.values.contains { $0.port.config.kind == .aurp }
             let before = hasTunnels ? routingTable.entries : []
             let delta = routingTable.processRTMPData(
@@ -1496,7 +1499,7 @@ public actor AppleTalkRouter {
             for added in delta.added {
                 zit.ensureNetwork(added)
             }
-            restoreExteriorRoutes()
+            let restoredRoutes = restoreExteriorRoutes()
 
             if var updated = joined {
                 if !learnedRange.contains(updated.address.network) {
@@ -1534,7 +1537,7 @@ public actor AppleTalkRouter {
                 let targetAddr = AppleTalkAddress(network: rtmp.header.routerNet, node: rtmp.header.routerNode, socket: ZIPConstants.socket)
                 await sendZIPQuery(for: delta.added.map(\.start), outPort: packet.portID, target: .unicast(targetAddr))
             }
-            if hasTunnels && !delta.isEmpty {
+            if hasTunnels && (!delta.isEmpty || restoredRoutes) {
                 await pushIndirectRouteChanges(since: before)
             }
         }
