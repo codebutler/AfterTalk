@@ -7,7 +7,7 @@ AI assistants such as Claude can use AfterTalk to work with your vintage Macs. A
 
 AfterTalk does this with the [Model Context Protocol (MCP)](https://modelcontextprotocol.io), so it works with any assistant that supports it. It offers 69 tools in 6 profiles, 16 resources and 7 prompts, listed [below](#available-tools-profiles--resources).
 
-> **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted.
+> **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted. A dry run stops at 256 MB or 4,096 files. To unpack more, pass `max_total_bytes` and `max_file_count` together with a destination.
 
 ## Connect through the desktop app
 

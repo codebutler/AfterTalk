@@ -513,24 +513,26 @@ extension StandaloneMCPBackend {
         ])
     }
 
-    /// Build `ClassicMacUnpackOptions` from caller-supplied limits, clamped to
-    /// `[1, ClassicMacUnpackOptions.defaultOptions]` so an MCP caller (including a read-only
-    /// `dry_run` caller) can tighten but never lift the archive-bomb safety limits.
+    /// Build `ClassicMacUnpackOptions` from the limits that an MCP client asked for.
+    ///
+    /// A dry run is open to read-only clients, so it can lower the default limits against archive bombs
+    /// but not raise them. Only a client that may change files can write, and it may raise them.
     static func clampedUnpackOptions(
         maxDepth: Int,
         maxTotalBytes: Int64,
         maxFileCount: Int,
         unpackDiskImages: Bool = true,
         unpackZip: Bool = true,
-        strictDepth: Bool = false
+        strictDepth: Bool = false,
+        isDryRun: Bool
     ) -> ClassicMacUnpackOptions {
         let defaults = ClassicMacUnpackOptions.defaultOptions
-        let totalBytes = max(1, min(defaults.maxTotalBytes, maxTotalBytes))
+        let totalBytes = max(1, isDryRun ? min(defaults.maxTotalBytes, maxTotalBytes) : maxTotalBytes)
         return ClassicMacUnpackOptions(
             maxDepth: max(1, min(16, maxDepth)),
             maxTotalBytes: totalBytes,
             maxSingleFileBytes: min(totalBytes, defaults.maxSingleFileBytes),
-            maxFileCount: max(1, min(defaults.maxFileCount, maxFileCount)),
+            maxFileCount: max(1, isDryRun ? min(defaults.maxFileCount, maxFileCount) : maxFileCount),
             unpackDiskImages: unpackDiskImages,
             unpackMacZip: unpackZip,
             depthLimitPolicy: strictDepth ? .fail : .keepAsLeaf
@@ -551,13 +553,15 @@ extension StandaloneMCPBackend {
         createParents: Bool = true
     ) async throws -> Value {
         let classicSource = try await extractClassicMacFile(target: source)
+        let effectiveDryRun = dryRun || (destination == nil)
         let options = Self.clampedUnpackOptions(
             maxDepth: maxDepth,
             maxTotalBytes: maxTotalBytes,
             maxFileCount: maxFileCount,
             unpackDiskImages: unpackDiskImages,
             unpackZip: unpackZip,
-            strictDepth: strictDepth
+            strictDepth: strictDepth,
+            isDryRun: effectiveDryRun
         )
 
         let rsrcOpt: Data? = classicSource.resourceFork.isEmpty ? nil : classicSource.resourceFork
@@ -568,7 +572,6 @@ extension StandaloneMCPBackend {
             options: options
         )
 
-        let effectiveDryRun = dryRun || (destination == nil)
         let layersValue: [Value] = unpacked.layers.map { layer in
             .object([
                 "depth": .int(layer.depth),
