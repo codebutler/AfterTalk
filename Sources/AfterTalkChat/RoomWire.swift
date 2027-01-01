@@ -21,13 +21,14 @@ enum RoomProtocol {
 
     /// The first byte of an answer's user bytes.
     enum Result: UInt8, Error {
-        case done, version, session, nickname, tooFast, full, text, person, request
+        case done, version, session, nickname, tooFast, full, text, person, request, line
 
         init(_ problem: ChatRoom.Problem) {
             self = switch problem {
             case .nickname: .nickname
             case .session: .session
             case .text: .text
+            case .line: .line
             case .tooFast: .tooFast
             case .full: .full
             }
@@ -44,10 +45,13 @@ enum RoomRequest: Equatable {
     case join(nonce: UInt32, nickname: String, machine: String)
     /// `typing` is the ``RoomTyping/mark`` that the Mac got last.
     case poll(session: UInt32, run: UInt32, after: UInt32, people: UInt32, wait: UInt8, isIdle: Bool, typing: UInt32)
-    case post(session: UInt32, number: UInt32, to: UInt32, isAction: Bool, text: String, styles: ChatStyles)
+    case post(session: UInt32, number: UInt32, to: UInt32, about: UInt32, kind: PostKind, text: String, styles: ChatStyles)
     case people(session: UInt32, from: Int)
     case leave(session: UInt32)
     case typing(session: UInt32, to: UInt32, isTyping: Bool)
+
+    /// Bits 0 and 1 of the flags. A reaction is an emoji for the line in `about`, or takes it back.
+    enum PostKind: UInt8 { case message, action, reaction }
 
     /// Whether the user bytes are those of this protocol: operation (1), version (1), zero (2).
     /// GlobalTalk Chat has a constant there that starts with 0x47.
@@ -67,9 +71,11 @@ enum RoomRequest: Equatable {
             )
         case 4:
             let (session, number, to) = (try reader.long(), try reader.long(), try reader.long())
-            let isAction = try reader.byte() & 1 != 0, text = try reader.text()
+            let about = try reader.long()
+            guard let kind = PostKind(rawValue: try reader.byte() & 3) else { throw .request }
+            let text = try reader.text()
             self = .post(
-                session: session, number: number, to: to, isAction: isAction, text: text, styles: try reader.styles(of: text)
+                session: session, number: number, to: to, about: about, kind: kind, text: text, styles: try reader.styles(of: text)
             )
         case 5:
             let session = try reader.long()
@@ -120,9 +126,10 @@ enum RoomRequest: Equatable {
 }
 
 /// Something that happened in a room, as sent: number (4), time (4), kind (1), flags (1), from (4), to (4),
-/// nickname (length byte first), text (length word first), styles (``RoomAnswer/styled(_:_:)``).
+/// nickname (length byte first), text (length word first), styles (``RoomAnswer/styled(_:_:)``), what it is about: the
+/// other event's number (4, or 0) and, for a reply or a reaction, who wrote that and how it begins (length byte first).
 struct RoomEvent: Equatable {
-    enum Kind: UInt8 { case message = 1, action, came, left, lost, note }
+    enum Kind: UInt8 { case message = 1, action, came, left, lost, note, reaction, reactionBack }
 
     var number: UInt32
     /// Seconds since 1904 by local time, like a Mac's own clock.
@@ -137,6 +144,7 @@ struct RoomEvent: Equatable {
     var nickname: String
     var text: String
     var styles = ChatStyles.plain
+    var about: ChatQuote?
 
     var encoded: Data {
         var data = Data()
@@ -148,6 +156,8 @@ struct RoomEvent: Equatable {
         data.appendUInt32BE(to)
         data.append(RoomAnswer.string(nickname))
         data.append(RoomAnswer.styled(text, styles))
+        data.appendUInt32BE(about?.line ?? 0)
+        data.append(RoomAnswer.string(about.map { "\($0.nickname): \($0.text)" } ?? ""))
         return data
     }
 }

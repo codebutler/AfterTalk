@@ -23,6 +23,29 @@ struct ChatRoomTests {
         try room.logIn(ChatLogin(nickname: name), from: node, now: start + .seconds(seconds), date: date).session
     }
 
+    @Test func reactionsAreToggledAndCounted() throws {
+        var room = ChatRoom()
+        let ada = try join(&room, "Ada", mac), ben = try join(&room, "Ben", otherMac)
+        try room.post("Hello", in: ada.id, now: start, date: date)
+        let line = try #require(room.lines.last).id
+        func react(_ emoji: String, _ session: ChatSession, to line: UInt32) throws {
+            try room.react(emoji, to: line, in: session.id, now: start, date: date)
+        }
+        try react("🎉", ada, to: line)
+        try react("❤️", ben, to: line)
+        try react("🎉", ben, to: line)
+        #expect(ChatReaction.all(in: room.lines)[line]?.map(\.nicknames) == [["Ada", "Ben"], ["Ben"]])
+        try react("❤", ben, to: line)
+        try react("🎉", ada, to: line)
+        #expect(ChatReaction.all(in: room.lines)[line]?.map(\.nicknames) == [["Ben"]])
+        #expect(throws: ChatRoom.Problem.text(.notAnEmoji)) { try react("no", ben, to: line) }
+        #expect(throws: ChatRoom.Problem.line) { try react("🎉", ben, to: 99) }
+        // Someone who came in is no message, and neither is a reaction.
+        for other in room.lines where other.id != line {
+            #expect(throws: ChatRoom.Problem.line) { try react("🎉", ben, to: other.id) }
+        }
+    }
+
     @Test func aLoginAloneIsNotSeen() throws {
         var room = ChatRoom()
         let ada = try logIn(&room, "Ada", mac)
@@ -171,7 +194,7 @@ struct ChatRoomTests {
         (limits.lines, limits.guestPresences, limits.guestPresenceInterval) = (40, 6, 3)
         var room = ChatRoom(limits: limits, shared: ("Lobby", "Note"))
         func guest(_ name: String) -> ChatGuest { ChatGuest(computer: .init(id: "x", name: "x"), name: name, nickname: "x/\(name)") }
-        for number in 1...30 { room.relay(ChatRelayedLine(author: .guest(guest("Ann")), text: "\(number)", isAction: false, date: date)) }
+        for number in 1...30 { room.relay(ChatRelayedLine(author: .guest(guest("Ann")), text: "\(number)", kind: .say, date: date)) }
         for round in 0..<50 { room.setGuests(Set((0..<20).map { guest("\(round) \($0)") }), date: date) }
         #expect(room.lines.count(where: \.isPresence) == 6)
         #expect(room.lines.count { !$0.isPresence } == 30)

@@ -87,6 +87,8 @@ extension MCPToolRegistrar {
                         ], required: ["text"]),
                     ],
                     "computer": ["type": "string", "description": "For a message to one person: the name of their computer in the Lobby, or its id from `p2p_status` where several have the name."],
+                    "reply_to": ["type": "integer", "description": "The id of the message in the room that this one answers. Everyone sees it quoted."],
+                    "react_to": ["type": "integer", "description": "Instead of a message, react to the one with this id. The text is then one emoji, and the same one again takes it back."],
                 ],
                 required: []
             ),

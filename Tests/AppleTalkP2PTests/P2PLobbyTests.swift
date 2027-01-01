@@ -372,7 +372,7 @@ struct P2PLobbyTests {
             return LobbyMessageToOne(
                 id: LobbyStamp(time: time, run: LobbyRun(author: Data([node]), number: 1), number: 1),
                 correspondent: LobbyAddress(node: Data([node])), name: "Ada", node: "Studio", guest: nil, isOwn: false,
-                text: "Hi", isAction: false
+                text: "Hi", kind: .say
             )
         }
         let file = try JSONEncoder().encode(LobbyMail.Saved(messages: [message(daysAgo: 7 - 1 / 86_400, 1), message(daysAgo: 1, 2)]))
@@ -465,7 +465,7 @@ struct P2PLobbyTests {
             let time = Int64(now.timeIntervalSince1970 * 1_000) - 100_000_000 + Int64(minute) * 1_000
             return LobbyMessageToOne(
                 id: LobbyStamp(time: time, run: run, number: UInt32(minute + 1)), correspondent: LobbyAddress(node: Data([node])),
-                name: "Ada", node: "Studio", guest: nil, isOwn: isOwn, text: "Hi", isAction: false
+                name: "Ada", node: "Studio", guest: nil, isOwn: isOwn, text: "Hi", kind: .say
             )
         }
         var saved = LobbyMail.Saved()
@@ -487,7 +487,7 @@ struct P2PLobbyTests {
             return LobbyMessageToOne(
                 id: LobbyStamp(time: time, run: LobbyRun(author: Data([1]), number: 1), number: UInt32(number + 1)),
                 correspondent: LobbyAddress(node: Data([2])), name: "Ada", node: "Studio", guest: nil, isOwn: number == 0,
-                text: "Hi", isAction: false
+                text: "Hi", kind: .say
             )
         }
         var saved = LobbyMail.Saved(messages: (0..<2_500).map(message))
