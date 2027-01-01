@@ -728,20 +728,7 @@ public enum ANANetAddress: Sendable, Equatable, Hashable {
 
     /// Format a big-endian IPv4 `UInt32` as dotted-quad ASCII (e.g. `"192.168.1.10"`).
     public static func formatIPv4(_ ip: UInt32) -> String {
-        guard ip != 0 else { return "" }
-        return "\((ip >> 24) & 0xFF).\((ip >> 16) & 0xFF).\((ip >> 8) & 0xFF).\(ip & 0xFF)"
-    }
-
-    /// Parse a dotted-quad IPv4 string into a big-endian `UInt32`, or `nil` if invalid.
-    public static func parseIPv4(_ str: String) -> UInt32? {
-        let parts = str.split(separator: ".")
-        guard parts.count == 4 else { return nil }
-        var out: UInt32 = 0
-        for part in parts {
-            guard let byte = UInt8(part) else { return nil }
-            out = (out << 8) | UInt32(byte)
-        }
-        return out
+        ip == 0 ? "" : IPv4Text.format(ip)
     }
 }
 

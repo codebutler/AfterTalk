@@ -21,7 +21,12 @@ final class BackupService: ManagedService {
             receiveInterface: start.defaults.receiveInterface
         )
         start.networkUse.addReceiveInterface()
-        let manager = AFPBackupManager(configURL: Self.settingsFile(config), sessionOpener: sessionOpener)
+        let settingsFile = Self.settingsFile(config)
+        let manager = AFPBackupManager(
+            configURL: settingsFile,
+            destinationNotes: settingsFile == nil ? AFPBackupManager.defaultDestinationNotes() : nil,
+            sessionOpener: sessionOpener
+        )
         // Read all jobs before saving the first, so a mistake in one leaves the saved jobs alone.
         let jobs = try (config["jobs"]?.arrayValue ?? []).compactMap(\.objectValue).map {
             try DaemonServiceConfigParser.parseBackupJob($0, secrets: start.secrets)

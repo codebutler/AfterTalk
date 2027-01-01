@@ -19,7 +19,8 @@ public enum DecodedMacResource: Sendable {
     case alrt(MacALRTResource, ditl: MacDITLResource?)
     case wind(MacWINDResource)
     case menu(MacMENUResource)
-    case mbar(MacMBARResource, menus: [MacMENUResource])
+    /// The menus by resource ID, which is what the menu bar lists. The ID inside a `'MENU'` can be another one.
+    case mbar(MacMBARResource, menus: [Int16: MacMENUResource])
     case curs(MacCURSResource)
     case crsr(MacCrsrResource)
     case pat(MacPATResource)
@@ -93,8 +94,9 @@ public enum MacResourceDecoder {
 
         case "MBAR":
             guard let mbar = MacMBARResource.decode(data) else { return nil }
-            let menus = mbar.menuIDs.compactMap { menuID -> MacMENUResource? in
-                allResources
+            var menus: [Int16: MacMENUResource] = [:]
+            for menuID in mbar.menuIDs {
+                menus[menuID] = allResources
                     .first { $0.type.stringValue == "MENU" && $0.id == menuID }
                     .flatMap { MacMENUResource.decode($0.data) }
             }
@@ -318,9 +320,8 @@ public enum MacResourceDecoder {
 
         case .mbar(let mbar, let menus):
             var lines = ["Menu Bar ('MBAR') — \(mbar.menuIDs.count) menus"]
-            let byID = Dictionary(menus.map { ($0.menuID, $0) }, uniquingKeysWith: { a, _ in a })
             for (idx, mid) in mbar.menuIDs.enumerated() {
-                if let m = byID[mid] {
+                if let m = menus[mid] {
                     lines.append("  [\(idx + 1)] MENU #\(mid): \"\(m.title)\" (\(m.items.count) items)")
                 } else {
                     lines.append("  [\(idx + 1)] MENU #\(mid)")

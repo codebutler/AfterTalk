@@ -556,6 +556,36 @@ struct AFPFuseEndToEndTests {
         #expect(try decodeReply(await rig.fs.handleRequest(makeRequest(opcode: .getxattr, nodeid: file.node, payload: get))).body == content)
     }
 
+    @Test("SETXATTR with XATTR_CREATE or XATTR_REPLACE fails when the attribute is or is not there")
+    func setxattrFlags() async throws {
+        let rig = try await TestFuseRig.create()
+        defer { Task { await rig.tearDown() } }
+        let file = try await createFile(rig, "Note")
+        func set(_ name: String, _ value: Data, flags: UInt32) async throws -> Int32 {
+            var payload = Data()
+            payload.appendLE32(UInt32(value.count))
+            payload.appendLE32(flags)
+            payload.append(cStringPayload(name))
+            payload.append(value)
+            return try decodeReply(
+                await rig.fs.handleRequest(makeRequest(opcode: .setxattr, nodeid: file.node, payload: payload))
+            ).header.error
+        }
+        let create: UInt32 = 1, replace: UInt32 = 2
+        let fork = AFPFuseXattrName.resourceFork, info = AFPFuseXattrName.finderInfo
+        #expect(try await set(fork, Data("a".utf8), flags: replace) == -FuseErrno.enodata.rawValue)
+        #expect(try await set(fork, Data("a".utf8), flags: create) == 0)
+        #expect(try await set(fork, Data("b".utf8), flags: create) == -FuseErrno.eexist.rawValue)
+        #expect(try await set(fork, Data("b".utf8), flags: replace) == 0)
+        #expect(try await set(fork, Data("b".utf8), flags: create | replace) == -FuseErrno.einval.rawValue)
+
+        let type = Data("TEXTttxt".utf8) + Data(count: 24)
+        #expect(try await set(info, type, flags: 0) == 0)
+        #expect(try await set(info, type, flags: create) == -FuseErrno.eexist.rawValue)
+        #expect(try await set(info, type, flags: replace) == 0)
+        #expect(try await set("user.other", type, flags: create) == -FuseErrno.eopnotsupp.rawValue)
+    }
+
     @Test("RENAME over a file replaces it, and one that fails leaves it")
     func renameOverFile() async throws {
         let rig = try await TestFuseRig.create()

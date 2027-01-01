@@ -399,8 +399,8 @@ private extension AFPBackupFileRecord {
         let info = entry.finderInfo
         let infoHex = info.flatMap { $0.data.count >= 32 ? Data($0.data.prefix(32)).afpLowercaseHexString() : nil }
         func printable(_ code: Utilities.FourCharCode?) -> String? {
-            guard let code, code.value != 0, !code.description.afpTrimmedASCII().isEmpty else { return nil }
-            return code.description.afpTrimmedASCII()
+            guard let code, code.value != 0, !code.description.trimmingASCIIWhitespace().isEmpty else { return nil }
+            return code.description.trimmingASCIIWhitespace()
         }
         self.init(
             relativePath: relativePath,

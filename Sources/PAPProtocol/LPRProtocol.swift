@@ -105,12 +105,12 @@ public enum LPRDaemonCommand: Equatable, Sendable {
         switch opcode {
         case 0x01:
             // RFC 1179 §5.1: 0x01 <Queue> LF — starts printing queued jobs.
-            let queue = trimLPRWhitespace(rest)
+            let queue = rest.trimmingSpacesAndTabs()
             return .printWaitingJobs(queue: queue)
 
         case 0x02:
             // RFC 1179 §5.2: 0x02 <Queue> LF — switches session to §6 receive-job subcommands.
-            let queue = trimLPRWhitespace(rest)
+            let queue = rest.trimmingSpacesAndTabs()
             return .receiveJob(queue: queue)
 
         case 0x03:
@@ -203,14 +203,14 @@ public enum LPRReceiveSubcommand: Equatable, Sendable {
     /// Uses single-pass index splitting on ASCII space/tab rather than whitespace-splitting the entire
     /// line so filenames containing spaces remain intact. Rejects negative or non-integer counts.
     private static func parseCountAndName(_ text: String) -> (Int, String)? {
-        let trimmed = trimLPRWhitespace(text)
+        let trimmed = text.trimmingSpacesAndTabs()
         guard !trimmed.isEmpty else { return nil }
         // RFC 1179 §6.2/§6.3 separates decimal octet count and filename with SP (0x20); accept HTAB as well.
         guard let splitIdx = trimmed.firstIndex(where: { $0 == " " || $0 == "\t" }) else {
             return nil
         }
         let countToken = String(trimmed[..<splitIdx])
-        let nameToken = trimLPRWhitespace(String(trimmed[splitIdx...]))
+        let nameToken = trimmed[splitIdx...].trimmingSpacesAndTabs()
         // Verify ASCII decimal integer >= 0 (RFC 1179 §6.2/§6.3 octet count is unsigned decimal).
         guard let count = Int(countToken), count >= 0, !nameToken.isEmpty else {
             return nil
@@ -443,7 +443,7 @@ public struct LPRReceivedJob: Equatable, Sendable {
 
     /// Effective queue name, defaulting to `"lp"` when the client sent an empty queue name in §5.2.
     public var effectiveQueue: String {
-        let q = trimLPRWhitespaceAndNewlines(queue)
+        let q = queue.trimmingWhitespace()
         return q.isEmpty ? "lp" : q
     }
 
@@ -973,9 +973,9 @@ public struct LPRSessionStateMachine: Sendable {
         long: Bool,
         activeJobCount: Int = 0
     ) -> String {
-        let displayPrinter = trimLPRWhitespaceAndNewlines(printerName)
+        let displayPrinter = printerName.trimmingWhitespace()
         let effectivePrinter = displayPrinter.isEmpty ? "AfterTalk LaserWriter" : displayPrinter
-        let trimmedQueue = trimLPRWhitespaceAndNewlines(queue)
+        let trimmedQueue = queue.trimmingWhitespace()
         let effectiveQueue = trimmedQueue.isEmpty ? "lp" : trimmedQueue
 
         if long {
@@ -1175,33 +1175,9 @@ private func splitWhitespaceTokens(_ text: String) -> [String] {
     text.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
 }
 
-/// Trim leading/trailing ASCII space and tab characters (WASI-safe without `CharacterSet`).
-private func trimLPRWhitespace(_ text: String) -> String {
-    var slice = text[...]
-    while let first = slice.first, first == " " || first == "\t" {
-        slice = slice.dropFirst()
-    }
-    while let last = slice.last, last == " " || last == "\t" {
-        slice = slice.dropLast()
-    }
-    return String(slice)
-}
-
-/// Trim leading/trailing whitespace and newline characters (WASI-safe without `CharacterSet`).
-private func trimLPRWhitespaceAndNewlines(_ text: String) -> String {
-    var slice = text[...]
-    while let first = slice.first, first.isWhitespace || first.isNewline {
-        slice = slice.dropFirst()
-    }
-    while let last = slice.last, last.isWhitespace || last.isNewline {
-        slice = slice.dropLast()
-    }
-    return String(slice)
-}
-
 /// Return a trimmed string if non-empty, or `nil` when absent or whitespace-only.
 private func nonEmptyTrimmed(_ value: String?) -> String? {
     guard let raw = value else { return nil }
-    let trimmed = trimLPRWhitespaceAndNewlines(raw)
+    let trimmed = raw.trimmingWhitespace()
     return trimmed.isEmpty ? nil : trimmed
 }

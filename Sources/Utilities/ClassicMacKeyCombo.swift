@@ -18,25 +18,6 @@
 //   (ADB) Power / Programmer's Interrupt key (`0x7F`, `Cmd+Power` for MacsBug /
 //   MicroBug).
 
-/// Pure-Swift whitespace & newline trimmer (avoids `NSString.trimmingCharacters(in:)`
-/// so `Utilities` compiles cleanly against `FoundationEssentials` on WASI).
-private func trimWhitespaceAndNewlines(_ raw: String) -> String {
-    var start = raw.startIndex
-    var end = raw.endIndex
-    while start < end && (raw[start].isWhitespace || raw[start].isNewline) {
-        start = raw.index(after: start)
-    }
-    while end > start {
-        let prev = raw.index(before: end)
-        if raw[prev].isWhitespace || raw[prev].isNewline {
-            end = prev
-        } else {
-            break
-        }
-    }
-    return String(raw[start..<end])
-}
-
 // MARK: - Classic Mac EventModifiers
 
 /// Classic Mac OS `EventModifiers` bitmask matching `EventRecord.modifiers`
@@ -76,7 +57,7 @@ public struct ClassicMacModifiers: OptionSet, Sendable, Hashable, Codable {
     public static func parse(_ names: [String]) -> ClassicMacModifiers? {
         var result: ClassicMacModifiers = []
         for raw in names {
-            let norm = trimWhitespaceAndNewlines(raw).lowercased()
+            let norm = raw.trimmingWhitespace().lowercased()
             guard !norm.isEmpty else { continue }
             switch norm {
             case "command", "cmd", "meta", "super":
@@ -472,7 +453,7 @@ public enum ClassicMacSpecialKeyCombo: String, Sendable, Equatable, Hashable, Ca
     /// `"command+option+escape"`, `"force_quit"`, `"macsbug"`, `"cmd+power"`, `"cmd+tab"`,
     /// `"help"`, `"clear"`, `"del"`, `"forward_delete"`, `"f1"`..`"f15"`).
     public static func parse(_ raw: String) -> ClassicMacSpecialKeyCombo? {
-        let trimmed = trimWhitespaceAndNewlines(raw).lowercased()
+        let trimmed = raw.trimmingWhitespace().lowercased()
         let normalized = String(trimmed.compactMap { ch -> Character? in
             if ch == " " { return nil }
             if ch == "-" { return "+" }
@@ -523,7 +504,7 @@ public enum ClassicMacSpecialKeyCombo: String, Sendable, Equatable, Hashable, Ca
     /// `power`, arrows, `home`, `end`, `page_up`, `page_down`, `f1`–`f15`) into its
     /// Classic Mac ADB virtual key code and MacRoman character byte.
     public static func resolveNamedKey(_ raw: String) -> (adbKeyCode: UInt8, macRomanChar: UInt8)? {
-        let norm = trimWhitespaceAndNewlines(raw).lowercased()
+        let norm = raw.trimmingWhitespace().lowercased()
         switch norm {
         case "return", "ret":
             return (ClassicMacADBKeyCode.returnKey, 0x0D)
