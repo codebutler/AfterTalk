@@ -760,7 +760,7 @@ extension AppState {
 
         if detected == .stuffIt || StuffItArchive.isStuffIt(data) {
             let archive = try StuffItArchive.parse(data)
-            formatLabel = "StuffIt Archive"
+            formatLabel = archive.truncation == nil ? "StuffIt Archive" : "StuffIt Archive, Incomplete"
             resolvedFormat = .stuffIt
             entries = archive.entries.map { entry in
                 NetworkMapArchiveEntryRow(

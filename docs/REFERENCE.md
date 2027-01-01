@@ -261,6 +261,7 @@ aft talk ping --interface vmenet0 65280.226.254
 aft talk info --interface en0 "Quadra 800"
 aft talk info --interface en0 "Quadra 800" --deep --user alex --password-stdin
 aft talk info --tcp 192.168.1.50 --json
+aft talk info Mac9                       # a plain name means AppleTalk, a name with a dot or port TCP/IP
 ```
 Flags: `--zone <zone>`, `--tcp`, `--port <port>` (default `548`), `--ping-count <n>` (default `3`, `0` to skip), `--timeout <sec>` (default `2.5`), `--deep`, `-u, --user <name>`, `--password-stdin`, and `--json`.
 
@@ -726,6 +727,8 @@ aft ppc eval --host eppc://192.168.1.50:3031 --user eric --password-stdin --pret
   'tell application "Finder" to return {version:version, startup:name of startup disk}'
 
 # Syntax-check or run an .applescript file (or '-' for stdin; supports --pretty / --no-pretty)
+# --user and --password-stdin are for the Mac in --host; other Macs that a script names get a guest
+# connection. Without --host they are for every Mac that the script names.
 aft ppc eval --check-only 'tell application "Finder" to empty trash'
 aft ppc run --interface vmenet0 --host "Power Mac G4" --user eric --password-stdin --pretty script.applescript
 ```
@@ -945,6 +948,7 @@ aft mac encode SimpleText --output SimpleText.zip --format maczip
 # Decode MacBinary / BinHex or extract a StuffIt / Mac .zip archive preserving forks & FinderInfo
 aft mac decode ClassicApp.sit --output-dir ./extracted
 aft mac decode ClassicApp.zip --output-dir ./extracted
+aft mac decode Games.dsk --output-dir ./extracted
 # Peel all nested layers recursively (e.g., .img inside .sit inside .bin inside .hqx)
 aft mac decode ClassicApp.img.sit.bin.hqx --recursive --max-depth 4 --output-dir ./extracted
 

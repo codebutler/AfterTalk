@@ -65,7 +65,7 @@ extension StandaloneMCPBackend {
         transport: TransportSpec?,
         credentials: CredentialRef?,
         timeoutSeconds: Double
-    ) async throws -> (payload: Value, pngData: Data?) {
+    ) async throws -> (payload: Value, image: Tool.Content?) {
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let creds = resolveTimbuktuCredentials(credentials)
         return try await withTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur) { provider in
@@ -106,7 +106,7 @@ extension StandaloneMCPBackend {
         provider: any TimbuktuTransportProvider,
         credentials: TimbuktuCredentials = .guest,
         timeout: Duration = .seconds(15)
-    ) async throws -> (payload: Value, pngData: Data?) {
+    ) async throws -> (payload: Value, image: Tool.Content?) {
         let content = try await Self.explainingReadablePassword {
             try await TimbuktuClient.pullClipboard(
                 provider: provider,

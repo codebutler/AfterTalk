@@ -104,7 +104,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            let (payload, png) = try await standalone.ppcClipboardGet(
+            let (payload, image) = try await standalone.ppcClipboardGet(
                 target: try reqString(args, "target"),
                 portName: args["port_name"]?.stringValue,
                 requestedType: args["requested_type"]?.stringValue,
@@ -112,7 +112,7 @@ extension MCPToolRegistrar {
                 credentials: try decodeOpt(CredentialRef.self, args["credentials"]),
                 timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 15.0)
             )
-            return MCPValueCodec.result(payload, png: png)
+            return MCPValueCodec.result(payload, extraContent: image.map { [$0] } ?? [])
         }
 
         await ctx.add(Tool(
@@ -589,13 +589,13 @@ extension MCPToolRegistrar {
             ),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            let (payload, png) = try await standalone.timbuktuClipboardGet(
+            let (payload, image) = try await standalone.timbuktuClipboardGet(
                 target: try reqString(args, "target"),
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: try decodeOpt(CredentialRef.self, args["credentials"]),
                 timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 15.0)
             )
-            return MCPValueCodec.result(payload, png: png)
+            return MCPValueCodec.result(payload, extraContent: image.map { [$0] } ?? [])
         }
 
         await ctx.add(Tool(

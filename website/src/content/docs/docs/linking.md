@@ -88,4 +88,6 @@ aft ppc clipboard set --host eppc://192.168.1.50 "Hello from AfterTalk" \
   --user alex --password-stdin
 ```
 
+The user name and password are for the Mac that you chose: the one in `--host`, or the **Target** in Script Editor. AfterTalk connects as a guest to any other Mac that a script names. Without `--host`, `--user` is for every Mac that the script names. To log in to another Mac as well, write the name and password in the script: `of machine "eppc://alex:secret@192.168.1.50"`.
+
 To check a script’s syntax locally without sending it, add `--check-only` to `aft ppc eval` or `aft ppc run`. See [`aft ppc`](/AfterTalk/docs/cli/#aft-ppc--program-linking--applescript) in the [CLI reference](/AfterTalk/docs/cli/) for all Program Linking and clipboard flags and subcommands.

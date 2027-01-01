@@ -209,7 +209,7 @@ public struct HFSVolume: Sendable {
     public let creationDate: Date?
     /// Volume last-modification date from MDB `drLsMod`.
     public let modificationDate: Date?
-    /// Volume last-backup date from MDB `drVolBkUp` (offset `+66`; `nil` when `0` = never backed up;
+    /// Volume last-backup date from MDB `drVolBkUp` (offset `+64`; `nil` when `0` = never backed up;
     /// *Inside Macintosh: Files* Ch. 2 p. 2-61).
     public let backupDate: Date?
     /// CNID of the blessed System Folder from MDB `drFndrInfo[0]` (offset `+92`, `0` if none;
@@ -327,17 +327,21 @@ public struct HFSVolume: Sendable {
             }
             throw ClassicMacArchiveError.unsupportedDiskImageFormat("Expected HFS MDB signature 'BD' (0x4244), found 0x\(String(sig, radix: 16, uppercase: true))")
         }
+        // The files are in the volume inside, which can't be read.
+        guard !isHFSPlusWrapper(volumeSlice) else {
+            throw ClassicMacArchiveError.unsupportedDiskImageFormat("HFS+ / HFSX volumes are not supported; only Classic HFS ('BD') volumes are supported")
+        }
 
         // MDB fields (Inside Macintosh: Files, pp. 2-59..2-62):
         // +2 drCrDate, +6 drLsMod, +18 drNmAlBlks, +20 drAlBlkSiz, +28 drAlBlSt, +34 drFreeBks,
-        // +66 drVolBkUp (last backup date), +92..+123 drFndrInfo (32B; [0] = blessed System Folder CNID)
+        // +64 drVolBkUp (last backup date), +92..+123 drFndrInfo (32B; [0] = blessed System Folder CNID)
         let creationDate = ClassicMacDate.date(fromMacTimestamp: volumeSlice.readUInt32(at: mdbOffset + 2))
         let modificationDate = ClassicMacDate.date(fromMacTimestamp: volumeSlice.readUInt32(at: mdbOffset + 6))
         let totalAlBlks = volumeSlice.readUInt16(at: mdbOffset + 18)
         let alBlkSiz = volumeSlice.readUInt32(at: mdbOffset + 20)
         let alBlSt = volumeSlice.readUInt16(at: mdbOffset + 28)
         let freeAlBlks = volumeSlice.readUInt16(at: mdbOffset + 34)
-        let backupDate = ClassicMacDate.date(fromMacTimestamp: volumeSlice.readUInt32(at: mdbOffset + 66))
+        let backupDate = ClassicMacDate.date(fromMacTimestamp: volumeSlice.readUInt32(at: mdbOffset + 64))
         let volumeFinderInfo = volumeSlice.safeSubdata(offset: mdbOffset + 92, length: 32) ?? Data(count: 32)
         let blessedDirectoryID = volumeSlice.readUInt32(at: mdbOffset + 92)
 
@@ -737,6 +741,16 @@ public struct HFSVolume: Sendable {
         )
     }
 
+    /// Whether an HFS volume only surrounds an HFS Plus volume, as Mac OS 8.1 to 9.2 make them.
+    ///
+    /// Its Master Directory Block names the inner volume in `drEmbedSigWord` (`+124`, formerly `drVCSize`:
+    /// Apple Technical Note TN1150, "HFS Wrapper"). The outer volume holds nothing but a text that says where the
+    /// files have gone.
+    private static func isHFSPlusWrapper(_ volume: Data) -> Bool {
+        let inner = volume.readUInt16(at: 1024 + 124)
+        return inner == hfsPlusSignature || inner == hfsXSignature
+    }
+
     /// Scan an Apple Partition Map (*Inside Macintosh: Devices*, Ch. 3, pp. 3-12..3-16) for an `"Apple_HFS"` partition.
     private static func findAPMHFSPartition(in data: Data) throws -> Data? {
         guard data.count >= 1024 else { return nil }
@@ -784,9 +798,9 @@ public struct HFSVolume: Sendable {
                 let byteLen = partCount * blockSize
                 if let slice = data.safeSubdata(offset: byteStart, length: byteLen), slice.count >= 1536 {
                     let sig = slice.readUInt16(at: 1024)
-                    if sig == hfsSignature {
+                    if sig == hfsSignature, !isHFSPlusWrapper(slice) {
                         return slice
-                    } else if sig == hfsPlusSignature || sig == hfsXSignature {
+                    } else if sig == hfsSignature || sig == hfsPlusSignature || sig == hfsXSignature {
                         sawHFSPlus = true
                     }
                 }

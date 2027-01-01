@@ -62,7 +62,7 @@ extension AppState {
             if ppcService.isDemoMode {
                 let demoText = "Copied from \(host.name) via Program Linking"
                 let content = MacClipboardContent(text: demoText)
-                PlatformBridge.writeClipboardContent(content)
+                PlatformBridge.copyToClipboard(demoText)
                 onStatus?("Pulled \(content.summaryDescription)")
                 return
             }
@@ -79,8 +79,7 @@ extension AppState {
                     if content.isEmpty {
                         onStatus?("Remote clipboard is empty")
                     } else {
-                        PlatformBridge.writeClipboardContent(content)
-                        onStatus?("Pulled \(content.summaryDescription)")
+                        onStatus?(await PlatformBridge.writeClipboardContent(content))
                     }
                 } catch {
                     onStatus?("Pull failed: \(error.localizedDescription)")
@@ -102,8 +101,7 @@ extension AppState {
                     if content.isEmpty {
                         onStatus?("Remote clipboard is empty")
                     } else {
-                        PlatformBridge.writeClipboardContent(content)
-                        onStatus?("Pulled \(content.summaryDescription)")
+                        onStatus?(await PlatformBridge.writeClipboardContent(content))
                     }
                 } catch {
                     onStatus?("Pull failed: \(error.localizedDescription)")

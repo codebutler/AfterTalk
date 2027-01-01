@@ -229,13 +229,13 @@ struct TimbuktuMCPTests {
             #expect(setTextVal.objectValue?["ok"]?.boolValue == true)
             #expect(setTextVal.objectValue?["has_text"]?.boolValue == true)
 
-            let (getTextVal, getTextPNG) = try await StandaloneMCPBackend.executeTimbuktuClipboardGet(
+            let (getTextVal, getTextImage) = try await StandaloneMCPBackend.executeTimbuktuClipboardGet(
                 provider: host,
                 credentials: .guest
             )
             #expect(getTextVal.objectValue?["ok"]?.boolValue == true)
             #expect(getTextVal.objectValue?["text"]?.stringValue == "Hello from MCP!\nLine 2")
-            #expect(getTextPNG == nil)
+            #expect(getTextImage == nil)
 
             // 2. Base64 PNG -> PICT -> PNG round-trip
             let rgba: [UInt8] = [
@@ -251,15 +251,18 @@ struct TimbuktuMCPTests {
             #expect(setImgVal.objectValue?["ok"]?.boolValue == true)
             #expect(setImgVal.objectValue?["has_image"]?.boolValue == true)
 
-            let (getImgVal, backPNG) = try await StandaloneMCPBackend.executeTimbuktuClipboardGet(
+            let (getImgVal, backImage) = try await StandaloneMCPBackend.executeTimbuktuClipboardGet(
                 provider: host,
                 credentials: .guest
             )
             #expect(getImgVal.objectValue?["has_image"]?.boolValue == true)
             #expect(getImgVal.objectValue?["image_width"]?.intValue == 2)
             #expect(getImgVal.objectValue?["image_height"]?.intValue == 2)
-            let unwrappedPNG = try #require(backPNG)
-            let decoded = try MacPNGDecoder.decode(unwrappedPNG)
+            guard case .image(let data, mimeType: "image/png", _, _)? = backImage else {
+                Issue.record("The answer has no PNG image")
+                return
+            }
+            let decoded = try MacPNGDecoder.decode(data)
             #expect(decoded.rgba == rgba)
         } catch {
             await host.stop()

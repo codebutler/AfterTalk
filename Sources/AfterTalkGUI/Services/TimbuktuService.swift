@@ -560,14 +560,14 @@ final class TimbuktuService {
                         )
                     }
                 }
+                let status = content.isEmpty ? "" : await PlatformBridge.writeClipboardContent(content)
                 await MainActor.run {
                     window?.isClipboardBusy = false
                     if content.isEmpty {
                         window?.clipboardStatusText = "Remote clipboard is empty"
                     } else {
-                        PlatformBridge.writeClipboardContent(content)
                         window?.lastLocalClipboardGen = PlatformBridge.clipboardChangeGeneration()
-                        window?.clipboardStatusText = "Pulled \(content.summaryDescription)"
+                        window?.clipboardStatusText = status
                         entry.statusText = "Clipboard Pulled"
                     }
                 }

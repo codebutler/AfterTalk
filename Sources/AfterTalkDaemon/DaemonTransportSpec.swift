@@ -99,6 +99,14 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
         return decode(from: value)
     }
 
+    /// Whether `interface` has the form of a LAN interface's name, such as `en0`, `vmenet0` or the VLAN `eth0.100`,
+    /// and not that of an LToUDP group, a tunnel's address or a serial device.
+    private static func isLANInterfaceName(_ interface: String) -> Bool {
+        let parts = interface.split(separator: ".", omittingEmptySubsequences: false)
+        return parts[0].first?.isLetter == true && !interface.contains(where: { $0 == "/" || $0 == ":" })
+            && parts.dropFirst().allSatisfy { UInt16($0) != nil }
+    }
+
     /// The network that these settings name, and the server's AppleTalk address if `host` is one.
     ///
     /// `type` decides. Without it the first setting that only one network has does, then the form of
@@ -116,6 +124,10 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
         let named = interface.flatMap(Opener.network(ofInterface:))
         let defaultNamed = defaultInterface.flatMap(Opener.network(ofInterface:))
 
+        // The default is for a request that says nothing about its network, and naming a LAN interface does.
+        let defaultType = interface.map(Self.isLANInterfaceName) == true
+            ? nil : Opener.given(defaultTransportType)?.lowercased()
+
         var kind = if let type = Opener.given(type) {
             type.lowercased()
         } else if aurpPeer != nil {
@@ -129,9 +141,9 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
         } else if let host {
             // An AppleTalk address doesn't say which AppleTalk network it is on.
             NetworkInterfaces.detectTransport(from: host) == "tcp"
-                ? "tcp" : (interface == nil ? defaultNamed : nil) ?? "ethertalk"
+                ? "tcp" : (defaultType == "tcp" ? nil : defaultType) ?? (interface == nil ? defaultNamed : nil) ?? "ethertalk"
         } else {
-            Opener.given(defaultTransportType)?.lowercased() ?? (interface == nil ? defaultNamed : nil) ?? "ethertalk"
+            defaultType ?? (interface == nil ? defaultNamed : nil) ?? "ethertalk"
         }
         if kind == "appletalk" { kind = "ethertalk" }
         // An interface that names no network is an Ethernet interface, or a bare LToUDP group.
