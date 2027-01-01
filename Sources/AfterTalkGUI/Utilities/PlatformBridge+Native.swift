@@ -596,7 +596,7 @@ extension PlatformBridge {
               let declaredWidth = properties[kCGImagePropertyPixelWidth] as? Int,
               let declaredHeight = properties[kCGImagePropertyPixelHeight] as? Int,
               PreviewImageSize.canDecode(width: declaredWidth, height: declaredHeight),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+              let cgImage = uprightImage(from: source) else {
             return nil
         }
         let width = cgImage.width

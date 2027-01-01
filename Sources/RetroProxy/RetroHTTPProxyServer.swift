@@ -991,7 +991,11 @@ public actor RetroHTTPProxyServer {
         if mediaType == "text/html" || mediaType == "application/xhtml+xml" { return (.html, contentType, mediaType) }
         if mediaType == "text/css" { return (.css, contentType, mediaType) }
         if configuration.transformMode == .retro, configuration.transcodeModernImages,
-           RetroImageTranscoder.shouldTranscode(contentType: contentType) {
+           RetroImageTranscoder.shouldTranscode(contentType: contentType)
+            || RetroImageTranscoder.isTurnedPhoto(contentType: contentType, data: response.body)
+            // A part of a photo doesn't tell whether the proxy turns the whole one.
+            || (response.statusCode == 206 && RetroImageTranscoder.isPlatformTranscodingAvailable
+                && RetroImageTranscoder.isJPEG(contentType: contentType)) {
             return (.image, contentType, mediaType)
         }
         return nil

@@ -9,6 +9,8 @@
 // - Raster formats (`image/webp`, `image/avif`, `image/png`, `image/heic`, `image/heif`)
 //   are transcoded via Apple `ImageIO`/`CoreGraphics` on macOS, with graceful
 //   passthrough fallback on Linux and WASI where native codecs are absent.
+// - Photos in JPEG that only note how the phone was held are turned upright there, since old browsers
+//   don't read that note.
 
 #if !os(WASI)
 public import Foundation
@@ -76,6 +78,23 @@ public enum RetroImageTranscoder {
             && (isPlatformTranscodingAvailable || mediaType.hasPrefix("image/svg"))
     }
 
+    /// Whether `data` is a JPEG photo that is stored sideways, upside down or mirrored and only notes that in its
+    /// EXIF orientation (EXIF 2.3, Section 4.6.4, tag 274). Browsers of the 1990s don't read it.
+    public static func isTurnedPhoto(contentType: String?, data: Data) -> Bool {
+        #if canImport(ImageIO) && canImport(CoreGraphics)
+        guard isJPEG(contentType: contentType),
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return imageOrientation(of: source) != 1
+        #else
+        return false
+        #endif
+    }
+
+    /// Whether an HTTP `Content-Type` names a JPEG picture.
+    static func isJPEG(contentType: String?) -> Bool {
+        ["image/jpeg", "image/jpg", "image/pjpeg"].contains(normalizedMediaType(from: contentType))
+    }
+
     /// Sniffs modern image formats from magic bytes per WHATWG MIME Sniffing Standard §6
     /// (PNG, WebP, ISO BMFF AVIF/HEIC, and XML `<svg>` payloads) when an upstream server
     /// omits `Content-Type` or responds with a generic `application/octet-stream`.
@@ -139,7 +158,8 @@ public enum RetroImageTranscoder {
     /// Transcodes modern image formats (`image/svg+xml`, `image/webp`, `image/avif`,
     /// `image/png`, `image/heic`) into GIF89a (for SVG vectors and images with alpha
     /// transparency) or baseline JPEG (opaque raster photos), optionally downscaling
-    /// wider images to `maxWidth` while preserving aspect ratio.
+    /// wider images to `maxWidth` while preserving aspect ratio. Photos come out upright, also JPEG ones
+    /// (see ``isTurnedPhoto(contentType:data:)``).
     ///
     /// - Parameters:
     ///   - data: Raw image bytes from the upstream HTTP response.
@@ -155,7 +175,8 @@ public enum RetroImageTranscoder {
         maxWidth: Int = 640,
         jpegQuality: Double = 0.80
     ) -> ImageTranscodeResult {
-        guard shouldTranscode(contentType: contentType), !data.isEmpty else {
+        guard !data.isEmpty,
+              shouldTranscode(contentType: contentType) || isTurnedPhoto(contentType: contentType, data: data) else {
             return ImageTranscodeResult(data: data, contentType: contentType, wasTranscoded: false)
         }
 
@@ -183,14 +204,16 @@ public enum RetroImageTranscoder {
               sourceWidth * sourceHeight <= maxSourcePixels,
               // One call of the system's image code can't be stopped, so the time limit is checked between them.
               !WorkLimit.isOver,
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let cgImage = uprightImage(from: source),
               !WorkLimit.isOver else {
             return ImageTranscodeResult(data: data, contentType: contentType, wasTranscoded: false)
         }
 
         // Inspect source alpha BEFORE downscaling so opaque images do not accidentally
         // pick up an alpha channel during CGContext resampling.
+        // Turning a picture can give an opaque one an alpha channel too, so the file decides then.
         let hasAlpha = imageHasAlpha(cgImage)
+            && (imageOrientation(of: source) == 1 || (properties[kCGImagePropertyHasAlpha] as? NSNumber)?.boolValue == true)
         let finalImage: CGImage
         if maxWidth > 0 && cgImage.width > maxWidth {
             let scale = Double(maxWidth) / Double(cgImage.width)
