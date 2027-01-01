@@ -98,13 +98,10 @@ final class StyleInput {
 
     /// Compares the text with the one before, and gives what is new in it the style that was chosen.
     func take(_ new: [Unicode.Scalar], cursor: Int, selection: Range<Int>, isUndo: Bool = false) {
+        let restored = isUndo ? earlier[new] : nil
         if new != text {
             if earlier.count >= 1_000 { earlier = [:] }
             earlier[text] = styles
-        }
-        if isUndo, new != text, let old = earlier[new] {
-            (text, styles, next) = (new, old, nil)
-        } else if new != text {
             // What is typed ends at the cursor.
             let most = min(text.count, new.count)
             var after = zip(text.reversed(), new.reversed()).prefix(min(most, max(0, new.count - cursor))).prefix { $0 == $1 }.count
@@ -115,6 +112,10 @@ final class StyleInput {
                 (before, after) = (old.lowerBound, rest)
             }
             styles.replace(before..<(text.count - after), with: current, count: new.count - after - before)
+            // Only what came back, as the rest can have got another style since.
+            if let restored {
+                for i in before..<(new.count - after) { styles.change(i..<(i + 1)) { _ in restored[i] } }
+            }
             text = new
             next = nil
         } else if selection != self.selection {

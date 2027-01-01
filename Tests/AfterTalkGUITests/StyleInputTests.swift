@@ -80,10 +80,14 @@ struct StyleInputTests {
         now("one ")
         now("one two", isUndo: true)
         #expect(input.styles == styles)
-        now("one ", isUndo: true)
+        now("one ", selection: 0..<3, isUndo: true)
+        input.toggle(.bold)
+        now("one", isUndo: true)
+        #expect(runs("one") == [ChatRun("one", .bold)])
+        now("one ")
         // Written again, and not undone
         now("one two")
-        #expect(input.styles.isPlain)
+        #expect(runs("one two") == [ChatRun("one two", .bold)])
     }
 
     @Test func messagesShowTheirStyles() throws {
