@@ -212,7 +212,7 @@ public enum AirPrintJobRenderer {
                 title: title,
                 colorMode: colorMode
             )
-        case .styleWriter, .laserWriter300:
+        case .styleWriter, .epsonShared, .laserWriter300:
             return try renderForSharedPrinter(
                 targetPrinterType,
                 documentData: documentData,
@@ -320,7 +320,7 @@ public enum AirPrintJobRenderer {
                 wire = VintagePrinterEncoder.encodeTextForDeskWriter(text)
             case .epsonStylus:
                 wire = ESCP2Encoder.encodeText(text)
-            case .laserWriter, .styleWriter, .laserWriter300: // Not raster printers
+            case .laserWriter, .styleWriter, .epsonShared, .laserWriter300: // Not raster printers
                 wire = try PrintOutputBackend.wrapPlainTextAsPostScript(text)
             }
             return AirPrintRenderedJob(
@@ -389,7 +389,7 @@ public enum AirPrintJobRenderer {
                 )
             case .epsonStylus:
                 encoded = ESCP2Encoder.encodeImage(dithered, color: colorMode)
-            case .laserWriter, .styleWriter, .laserWriter300: // Not raster printers
+            case .laserWriter, .styleWriter, .epsonShared, .laserWriter300: // Not raster printers
                 encoded = PostScriptPageEncoder.encode([dithered], title: "AirPrint", color: colorMode)
             }
             combined.append(encoded)

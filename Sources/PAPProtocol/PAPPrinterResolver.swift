@@ -67,7 +67,9 @@ public enum PAPPrinterResolver {
         if let addr = try? AddressParser.parseAddress(target) {
             let name = "\(addr.network).\(addr.node).\(addr.socket)"
             let families = Set(nbpTypes.map(ClassicPrinterType.from(nbpType:)))
-            if families.count <= 1 {
+            // SC 880 commands address the share by its NBP object even when the
+            // user supplied a socket (§4.7 of docs/reverse-engineering/05-printers.md).
+            if families.count <= 1 && !families.contains(.epsonShared) {
                 return ResolvedPAPPrinter(
                     name: name, nbpType: nbpTypes.first ?? PAPConstants.nbpType, zone: zone, address: addr
                 )

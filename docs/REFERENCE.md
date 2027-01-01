@@ -684,6 +684,7 @@ aft print send notes.txt --ltoudp --printer "HP DeskWriter" --type deskwriter
 aft print send photo.png --interface en0 --printer "Shared Printer:StyleWriterII"
 aft print send letter.txt --interface en0 --printer "Shared Printer:LWSelect300"
 aft print send photo.png --ltoudp --printer "Stylus COLOR 800" --type epson --color
+aft print send report.txt --ltoudp --printer "Shared Stylus COLOR 880" --type sc880
 aft print send photo.png --ltoudp --printer "Color StyleWriter 6500" --type csw6500 --color
 
 # Run one or more virtual Classic AppleTalk printers simultaneously (PDF, PNG, Raw, or CUPS)
@@ -711,6 +712,8 @@ aft print utility download-font Garamond.pfb --interface vmenet0 --printer "Lase
 aft print utility exec "statusdict begin pagecount == end" --interface vmenet0 --printer "LaserWriter 16/600 PS"
 aft print utility exec --interface vmenet0 --printer "LaserWriter 16/600 PS"   # interactive PostScript REPL
 ```
+
+> **EPSON Printer Server on a classic Mac** — To share a Stylus COLOR 880 with the 6.40E driver, open Chooser, select SC 880, pick the modem port and enable **Setup → Share this Printer** without a password. Select the share in AfterTalk or use `sc880` for the CLI, MCP or AirPrint. The Mac advertises `EPSON Stylus COLOR 880` and pulls QuickDraw pages over ATP. Jobs use Letter and plain paper, with a maximum of 128 pages. Completion means the Mac received both forks. Check EPSON Monitor3 for printing errors. Tested on emulated Mac OS 9.0.4 without physical hardware.
 
 > **EPSON Stylus scope:** Stylus printers with a LocalTalk card or behind a print server register as `EPSONLQ2` and take ESC/P 2 over PAP. AfterTalk prints to them in black or four inks at 360 dpi, but can't pretend to be one. Not tried with a real printer yet.
 

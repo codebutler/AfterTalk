@@ -116,6 +116,7 @@ struct AppleTalkDeviceNode: Identifiable, Equatable {
         case "ImageWriter": return "ImageWriter II"
         case "LQ": return "ImageWriter LQ"
         case "DeskWriter": return "HP DeskWriter"
+        case "EPSON Stylus COLOR 880": return "Shared EPSON SC 880"
         case "EPSONLQ2": return "EPSON Stylus"
         case "ColorStyleWriter6000": return "Color StyleWriter 6500"
         case "LWSelect300": return "LaserWriter 300"

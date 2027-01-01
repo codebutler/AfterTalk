@@ -337,7 +337,7 @@ public actor AirPrintBridge {
         with driver: any PrinterDriver
     ) async throws -> (forwardedBytes: Int, pages: Int?, detail: String) {
         let (client, resolved) = try await locate(job.printer, with: driver)
-        let link = Self.printerLink(client)
+        let link = PrinterLink(client, object: resolved.name)
         let copyCount = max(1, job.copies)
         for copyIdx in 0..<copyCount {
             try Task.checkCancellation()
@@ -389,7 +389,7 @@ public actor AirPrintBridge {
     ) async throws -> ResolvedPAPPrinter {
         let resolved = try await resolve(printer, on: client)
         if (try? AddressParser.parseAddress(resolverTarget(for: printer))) != nil {
-            _ = try await driver.status(of: resolved.address, over: printerLink(client))
+            _ = try await driver.status(of: resolved.address, over: PrinterLink(client, object: resolved.name))
         }
         return resolved
     }
@@ -439,16 +439,12 @@ public actor AirPrintBridge {
             return AirPrintLivePrinterStatus(state: 5, reasons: ["offline-report"], message: "Printer not found on AppleTalk")
         }
 
-        guard let status = try? await driver.status(of: resolved.address, over: Self.printerLink(client)) else {
+        guard let status = try? await driver.status(of: resolved.address, over: PrinterLink(client, object: resolved.name)) else {
             return .idle
         }
         return Self.mapPAPStatusToIPP(rawStatus: status.flags, textStatus: status.text, printerType: printer.printerType)
     }
 
-    /// Printers answer to the bridge's socket.
-    private static func printerLink(_ client: AppleTalkClient) -> PrinterLink {
-        PrinterLink(io: client.io, localAddress: client.address)
-    }
 
     /// Translate raw PAP status bytes into RFC 8011 `printer-state` & `printer-state-reasons`.
     ///

@@ -650,7 +650,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     }
 
     /// Builds a resource fork: header, data, and a map of types and resources (pp. 1-121 to 1-125).
-    private static func resourceFork(_ types: [(type: String, items: [(id: Int16, data: Data)])]) -> Data {
+    static func resourceFork(_ types: [(type: String, items: [(id: Int16, data: Data)])]) -> Data {
         var data = Data(), references = Data(), list = Data()
         let listSize = 2 + 8 * types.count
         list.append(be16: UInt16(types.count - 1))
@@ -684,7 +684,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
 
 extension String {
     /// A Pascal string in MacRoman in a field of a fixed size, filled up with zeros.
-    fileprivate func pascalField(_ size: Int) -> Data {
+    func pascalField(_ size: Int) -> Data {
         let bytes = AppleTalkNameCodec.encode(self, maxBytes: min(size - 1, 255))
         return Data([UInt8(bytes.count)]) + Data(bytes) + Data(count: size - 1 - bytes.count)
     }
