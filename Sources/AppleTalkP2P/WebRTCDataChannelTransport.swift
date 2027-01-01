@@ -368,6 +368,11 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
     /// The longest message on any channel, with the encryption (`docs/P2P_PROTOCOL.md` §4.1).
     static let maxMessageBytes = 262_144
+
+    /// The most unsent data on `"ddp"`, which then loses datagrams, and on `"admin"`, which then waits.
+    static let maxUnsentBytes = 1_048_576
+    /// The most unsent data on `"ctrl"`. The connection ends when there is more.
+    static let maxUnsentControlBytes = 8 * 1_048_576
     /// Standard DataChannel label for ordered reliable P2P control messages.
     public static let ctrlChannelLabel = "ctrl"
     /// Standard DataChannel label for ordered reliable remote daemon admin & tunnels.
@@ -725,6 +730,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         gatheringComplete = false
         lastLocalDescriptionSDP = nil
 
+        let remoteOfferSDP = checkedCandidates(of: remoteOfferSDP)
         try await runOnRTCQueue {
             let setRemote = remoteOfferSDP.withCString { cSdp in
                 "offer".withCString { cType in
@@ -744,10 +750,15 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         return try await fetchCurrentLocalDescription(handle: handle)
     }
 
+    private func checkedCandidates(of sdp: String) -> String {
+        RemoteCandidates.checked(sdp, allowsLocalNames: turnConfig?.relayOnly != true)
+    }
+
     /// Applies a remote peer's SDP answer to complete an outbound offer.
     public func applyAnswerSDP(_ remoteAnswerSDP: String) async throws {
         guard pc >= 0, !isClosed else { throw PeerTransportError.closed }
         let handle = pc
+        let remoteAnswerSDP = checkedCandidates(of: remoteAnswerSDP)
         try await runOnRTCQueue {
             let res = remoteAnswerSDP.withCString { cSdp in
                 "answer".withCString { cType in
@@ -785,7 +796,8 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             }
             throw PeerTransportError.handshakeTimeout
         }
-        try await sendBinary(payload, on: ddpDC, sealer: securedChannels().ddpSealer)
+        // Best effort, as on any network: what the peer does not take is lost, not kept.
+        try await sendBinary(payload, on: ddpDC, sealer: securedChannels().ddpSealer, maxUnsent: Self.maxUnsentBytes)
     }
 
     public func sendControl(_ payload: Data) async throws {
@@ -797,7 +809,14 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             }
             throw PeerTransportError.handshakeTimeout
         }
-        try await sendBinary(payload, on: ctrlDC, sealer: securedChannels().ctrlSealer)
+        guard try await sendBinary(
+            payload, on: ctrlDC, sealer: securedChannels().ctrlSealer, maxUnsent: Self.maxUnsentControlBytes
+        ) else {
+            // Nothing may be missing on this channel, and the peer has stopped reading.
+            webrtcLogger.warning("WebRTC peer \(peerID.prefix(12)) does not read its control messages; closing the connection")
+            await close()
+            throw PeerTransportError.closed
+        }
     }
 
     public func sendAdmin(_ payload: Data) async throws {
@@ -812,7 +831,11 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             }
             throw PeerTransportError.handshakeTimeout
         }
-        try await sendBinary(payload, on: adminDC)
+        // The sender waits for a slow reader. One that is gone ends the connection, and so this loop.
+        while try await !sendBinary(payload, on: adminDC, maxUnsent: Self.maxUnsentBytes) {
+            try await Task.sleep(for: .milliseconds(20))
+            guard !isClosed, adminOpen else { throw PeerTransportError.closed }
+        }
     }
 
     /// Nothing to do here: ICE keeps checking the selected path (RFC 7675) and reports a dead one
@@ -994,18 +1017,18 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             let queued = pendingOutgoingDDP
             pendingOutgoingDDP.removeAll()
             for pkt in queued {
-                try? await sendBinary(pkt, on: dc, sealer: securedChannels().ddpSealer)
+                _ = try? await sendBinary(pkt, on: dc, sealer: securedChannels().ddpSealer)
             }
         } else if dc == ctrlDC {
             // The channel counts as open only once the queue is empty, so that a message sent
             // meanwhile joins the queue instead of overtaking it.
             while !pendingOutgoingCtrl.isEmpty {
-                try? await sendBinary(pendingOutgoingCtrl.removeFirst(), on: dc, sealer: securedChannels().ctrlSealer)
+                _ = try? await sendBinary(pendingOutgoingCtrl.removeFirst(), on: dc, sealer: securedChannels().ctrlSealer)
             }
             ctrlOpen = !isClosed && dc == ctrlDC
         } else if dc == adminDC {
             while !pendingOutgoingAdmin.isEmpty {
-                try? await sendBinary(pendingOutgoingAdmin.removeFirst(), on: dc)
+                _ = try? await sendBinary(pendingOutgoingAdmin.removeFirst(), on: dc)
             }
             adminOpen = !isClosed && dc == adminDC
         }
@@ -1061,18 +1084,29 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
     // MARK: - Helpers
 
+    /// The bytes on `"ddp"` that the peer has not taken yet.
+    var unsentDatagramBytes: Int { Int(rtcGetBufferedAmount(ddpDC)) }
+
     private func securedChannels() throws -> ChannelSecurity {
         guard let security else { throw PeerTransportError.closed }
         return security
     }
 
+    /// - Parameter maxUnsent: The most bytes that may wait on the channel because the peer's receive window
+    ///   (RFC 9260 §6.1) or the line is full. libdatachannel keeps them in memory without a limit.
+    /// - Returns: false if more than that wait already. The message is then neither sealed nor sent.
     /// - Throws: ``PeerTransportError/invalidPacket`` for a message that is too long. It must not be sealed first: the
     ///   other side closes the connection when a record is missing (`docs/P2P_PROTOCOL.md` §4.4).
-    private func sendBinary(_ message: Data, on dc: Int32, sealer: ChannelSealer? = nil) async throws {
+    @discardableResult
+    private func sendBinary(
+        _ message: Data, on dc: Int32, sealer: ChannelSealer? = nil, maxUnsent: Int = .max
+    ) async throws -> Bool {
         guard message.count + (sealer == nil ? 0 : SecureRecord.overhead) <= Self.maxMessageBytes else {
             throw PeerTransportError.invalidPacket
         }
-        let err: Int32 = try await runOnRTCQueue {
+        // Checked in the same step as the send, so that messages keep their order.
+        let err: Int32? = try await runOnRTCQueue {
+            guard Int(rtcGetBufferedAmount(dc)) <= maxUnsent else { return nil }
             let payload = try sealer?.seal(message) ?? message
             let count = payload.count
             if count == 0 {
@@ -1086,9 +1120,11 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
                 return rtcSendMessage(dc, base, Int32(count))
             }
         }
+        guard let err else { return false }
         guard err == RTC_ERR_SUCCESS else {
             throw PeerTransportError.closed
         }
+        return true
     }
 
     private func updateEffectiveConnectionState() {

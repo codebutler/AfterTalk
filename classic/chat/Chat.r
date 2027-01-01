@@ -25,7 +25,7 @@ resource 'SIZE' (-1) {
     384 * 1024
 };
 
-resource 'MBAR' (128) { { 128, 129, 130, 131 } };
+resource 'MBAR' (128) { { 128, 129, 130, 132, 131 } };
 
 resource 'MENU' (128) {
     128, textMenuProc, 0x7FFFFFFD, enabled, apple,
@@ -68,6 +68,35 @@ resource 'MENU' (131) {
         "Show Who Comes and Leaves", noIcon, noKey, noMark, plain;
         "Play Sound in Background", noIcon, noKey, noMark, plain;
         "Speak Messages", noIcon, noKey, noMark, plain
+    }
+};
+
+// The numbers at the ends are those of QuickDraw's `Style`: bold, italic, underlined.
+resource 'MENU' (132) {
+    132, textMenuProc, 0x7FFFFFDD, enabled, "Style",
+    {
+        "Plain Text", noIcon, noKey, noMark, plain;
+        "-", noIcon, noKey, noMark, plain;
+        "Bold", noIcon, "B", noMark, 1;
+        "Italic", noIcon, "I", noMark, 2;
+        "Underline", noIcon, "U", noMark, 4;
+        "-", noIcon, noKey, noMark, plain;
+        "Color", noIcon, noKey, noMark, plain
+    }
+};
+
+// In the order of the numbers in docs/CLASSIC_CHAT_PROTOCOL.md.
+resource 'MENU' (133) {
+    133, textMenuProc, 0x7FFFFFFD, enabled, "Color",
+    {
+        "Default", noIcon, noKey, noMark, plain;
+        "-", noIcon, noKey, noMark, plain;
+        "Red", noIcon, noKey, noMark, plain;
+        "Orange", noIcon, noKey, noMark, plain;
+        "Green", noIcon, noKey, noMark, plain;
+        "Blue", noIcon, noKey, noMark, plain;
+        "Purple", noIcon, noKey, noMark, plain;
+        "Gray", noIcon, noKey, noMark, plain
     }
 };
 

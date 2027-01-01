@@ -20,7 +20,7 @@ extension RetroTransformMode: ExpressibleByArgument {}
 struct ProxyCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "proxy",
-        abstract: "Retro HTTP proxy and TLS downgrade bridge for Classic Mac internet apps",
+        abstract: "Retro HTTP proxy and TLS downgrade bridge for vintage Mac internet apps",
         subcommands: [Serve.self, HTTP.self, TLS.self]
     )
 

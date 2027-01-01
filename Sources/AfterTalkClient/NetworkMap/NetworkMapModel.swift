@@ -218,7 +218,7 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
     /// Full human-readable service name for hover tooltips and Get Info.
     public var displayName: String {
         switch self {
-        case .afp: return "AFP File Sharing"
+        case .afp: return "AppleShare"
         case .pap: return "PAP Printing"
         case .ana: return "Remote Control"
         case .timbuktu: return "Timbuktu Remote Control"

@@ -274,6 +274,29 @@ struct MacZipArchiveTests {
         #expect(!parsed.entries[1].hasAppleDoubleMetadata)
     }
 
+    @Test("Size limits count the forks, not the Finder information, and apply before a file is unpacked")
+    func sizeLimits() throws {
+        var finderInfo = FinderInfo(isDirectory: false)
+        finderInfo.fileType = Utilities.FourCharCode(0x5445_5854) // 'TEXT'
+        let zip = try MacZipArchive.encode([
+            MacZipEntry(
+                pathComponents: ["a"], isDirectory: false, dataFork: Data(count: 6000),
+                resourceFork: Data(count: 5000), finderInfo: finderInfo
+            ),
+        ])
+        #expect(try MacZipArchive.parse(zip, maxEntryBytes: 6000, maxTotalBytes: 11000).entries.count == 1)
+        for (entry, total) in [(5999, 11000), (6000, 5999), (6000, 6500)] {
+            var unpacked = 0
+            #expect(throws: ClassicMacArchiveError.self) {
+                _ = try MacZipArchive.parse(
+                    zip, maxEntryBytes: entry, maxTotalBytes: total, maxEntries: 10, skippingUnsupported: false,
+                    expandedBytes: &unpacked
+                )
+            }
+            #expect(unpacked <= total, "\(entry), \(total)")
+        }
+    }
+
     // MARK: - Path Traversal & Corruption Security Guards
 
     @Test("Rejects path traversal, absolute paths, backslashes, and NUL bytes during parse")

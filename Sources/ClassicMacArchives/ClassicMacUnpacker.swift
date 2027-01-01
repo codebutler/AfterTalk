@@ -825,7 +825,10 @@ public enum ClassicMacUnpacker {
         budget: inout Budget
     ) throws -> [ClassicMacUnpackedNode] {
         // Clamp RLE90 output budget directly inside BinHex4.decode so RLE bombs fail before allocation.
-        let rleCap = budget.clampedSingleLimitInt()
+        // The margin is for the header and the checksums (at most 89 bytes, RFC 1741 Section 3), which are
+        // not part of the file. The forks are checked against the limit when the file is added.
+        let (withMargin, overflow) = budget.clampedSingleLimitInt().addingReportingOverflow(128)
+        let rleCap = overflow ? Int.max : withMargin
         let decoded: ClassicMacFile
         var expandedBytes = 0
         do {
@@ -966,11 +969,14 @@ public enum ClassicMacUnpacker {
         // Pass remaining byte/entry budgets directly to MacZipArchive.parse to stop zip bombs
         // during Deflate inflation before buffers can grow past the limit.
         let maxEntry = budget.clampedSingleLimitInt()
-        let maxEntries = max(1, min(MacZipArchive.defaultMaxEntries, budget.remainingEntries() * 2 + 16))
+        // Cap before doubling so a caller's `maxFileCount` near `Int.max` cannot overflow and trap.
+        let remaining = min(budget.remainingEntries(), MacZipArchive.defaultMaxEntries)
+        let maxEntries = max(1, min(MacZipArchive.defaultMaxEntries, remaining * 2 + 16))
         // The parser keeps every entry in memory, so it gets the limit for the whole result, not the larger work
-        // limit. The margin is for the AppleDouble headers of `__MACOSX` files, which macOS pads to 4 KB.
-        let sidecarMargin = min(budget.options.maxTotalBytes / 8, Int64(maxEntries) * 4096)
-        let (withMargin, overflow) = budget.options.maxTotalBytes.addingReportingOverflow(sidecarMargin)
+        // limit. The margin is for the headers of archives inside this one, which are not part of the result. Those
+        // of `__MACOSX` files are left out by the parser (`MacZipArchive.sidecarAllowance`).
+        let margin = min(budget.options.maxTotalBytes / 8, Int64(maxEntries) * 4096)
+        let (withMargin, overflow) = budget.options.maxTotalBytes.addingReportingOverflow(margin)
         let maxTotal = Int(clamping: min(overflow ? Int64.max : withMargin, budget.remainingIntermediateBytes()))
 
         let archive: MacZipArchive

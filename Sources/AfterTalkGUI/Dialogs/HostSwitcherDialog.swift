@@ -112,7 +112,7 @@ struct RemoteAdminKeyInputPanel: Screen {
             let indentX = rowOrigin.x + 14
             let rightEdge = rowOrigin.x + width
             SetCursorPosX(indentX)
-            Caption("Connect directly over your local network. Paste an Admin Key above for first-time pairing.", wrapped: true)
+            Caption("Connect directly over your local network. Paste an Admin Key above the first time you connect.", wrapped: true)
             Spacing()
             let lanLabelX = PlatinumForm.labelColumnX(
                 labels: ["WebSocket URL:"],

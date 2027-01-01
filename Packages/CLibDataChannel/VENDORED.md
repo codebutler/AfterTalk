@@ -27,6 +27,7 @@ The fork has memory-safety fixes that sctplab does not have, in `user_socket.c`,
 
 - libdatachannel
   - `include/rtc/rtc.h`: the standard headers are included before `extern "C"`.
+  - `src/impl/icetransport.cpp`: passes `TransportPolicy::Relay` on to libjuice as `relay_only`.
   - `include/CLibDataChannel.h`, `include/module.modulemap`: added, for the Swift import.
   - `priv_include/openssl/`: added; forwards `<openssl/...>` to `CNIOBoringSSL`.
 - usrsctp
@@ -34,7 +35,11 @@ The fork has memory-safety fixes that sctplab does not have, in `user_socket.c`,
     the data waiting for them before it replaces the incoming streams (#473). This is a memory-safety
     fix that Mozilla made in its own copy (bug 2029734). Neither the fork nor sctplab has it, so
     **apply it again after every update**.
-- libjuice, plog: none.
+- libjuice
+  - `include/juice/juice.h`, `src/agent.c`: `relay_only` in `juice_config_t`. With it, the agent makes only
+    candidate pairs that go through a TURN server, and ignores connectivity checks from anywhere else.
+    **Apply it again after every update**, or Relay Only shows peers this computer's address.
+- plog: none.
 
 Tests, examples and unused sources are left out, and headers are moved to where SwiftPM expects them.
 

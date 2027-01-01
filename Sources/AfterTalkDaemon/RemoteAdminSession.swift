@@ -1232,7 +1232,7 @@ private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecke
     private let continuation: AsyncStream<Data>.Continuation
     /// Set on the daemon side only: limits what an accepted connection can make it hold.
     private let budget: AdminInboundBudget?
-    private var buffer = Data()
+    private var buffer = ByteBuffer()
 
     init(continuation: AsyncStream<Data>.Continuation, budget: AdminInboundBudget?) {
         self.continuation = continuation
@@ -1241,32 +1241,29 @@ private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecke
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var buf = unwrapInboundIn(data)
-        if let bytes = buf.readBytes(length: buf.readableBytes) {
-            buffer.append(contentsOf: bytes)
-        }
-        while buffer.count >= 4 {
-            let s = buffer.startIndex
-            let b0: UInt32 = UInt32(buffer[s]) << 24
-            let b1: UInt32 = UInt32(buffer[s + 1]) << 16
-            let b2: UInt32 = UInt32(buffer[s + 2]) << 8
-            let b3: UInt32 = UInt32(buffer[s + 3])
-            let len = Int(b0 | b1 | b2 | b3)
+        buffer.writeBuffer(&buf)
+        while let length = buffer.getInteger(at: buffer.readerIndex, as: UInt32.self) {
+            let len = Int(length)
             guard len <= min(16 * 1024 * 1024, budget?.currentLimit ?? .max) else {
                 continuation.finish()
                 context.close(promise: nil)
                 return
             }
-            guard buffer.count >= 4 + len else { break }
-            let start = buffer.index(buffer.startIndex, offsetBy: 4)
-            let end = buffer.index(start, offsetBy: len)
-            let payload = Data(buffer[start..<end])
-            buffer.discardFirst(4 + len)
+            guard buffer.readableBytes >= 4 + len else { break }
+            buffer.moveReaderIndex(forwardBy: 4)
+            let payload = Data(buffer.readBytes(length: len) ?? [])
             guard budget?.admit(payload.count) ?? true else {
                 continuation.finish()
                 context.close(promise: nil)
                 return
             }
             continuation.yield(payload)
+        }
+        // Gives back the memory of the frames that were passed on.
+        if buffer.readableBytes == 0 {
+            buffer = ByteBuffer()
+        } else {
+            buffer.discardReadBytes()
         }
     }
 

@@ -277,7 +277,11 @@ struct LobbyRoomTests {
         }
         #expect(await eventually { await online().contains("Node 0/Zoe") })
         #expect(await eventually { await studio.lobby.nodes.count == 4 })
-        #expect(await eventually { await online().contains("Node 3/a01") })
+        // The nodes can come in any order, and the room shows them a moment after the Lobby knows them.
+        #expect(await eventually {
+            let online = await online()
+            return (0..<4).allSatisfy { online.contains("Node \($0)/a01") }
+        })
         let before = await online()
         await others[3].setPeople(people(30))
         #expect(await eventually { await studio.lobby.nodes.last?.people.count == 30 })

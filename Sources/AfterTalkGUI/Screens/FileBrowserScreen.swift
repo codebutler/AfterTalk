@@ -595,8 +595,8 @@ struct FileBrowserScreen: Screen {
                 }
                 if let archiveFormat {
                     let title = switch archiveFormat {
-                    case .macBinary, .binHex: "Decode MacBinary/BinHex..."
-                    case .stuffIt: "Extract StuffIt Archive..."
+                    case .macBinary, .binHex: "Unpack MacBinary/BinHex..."
+                    case .stuffIt: "Unpack StuffIt Archive..."
                     case .macZip: "Unpack Mac .zip..."
                     case .diskImage: "Browse Disk Image..."
                     }

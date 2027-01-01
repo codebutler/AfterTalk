@@ -31,6 +31,7 @@ extension WASIMCPBridge {
         let effectiveServerName = (displayServerOverride?.isEmpty == false) ? displayServerOverride! : resolved.name
         let readOnly = args["read_only"]?.boolValue ?? (boundAppState?.mcpService.readOnly ?? false)
         let requestedVolume = args["volume"]?.stringValue
+        let volumePassword = args["volume_password"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         let openInGUI = args["open_in_gui"]?.boolValue ?? false
 
         let creds = args["credentials"]?.objectValue
@@ -63,7 +64,7 @@ extension WASIMCPBridge {
             let volumes = try await session.listVolumes()
             var openedVolumes: [String] = []
             if let vol = requestedVolume, !vol.isEmpty {
-                try await session.openVolume(vol)
+                try await session.openVolume(vol, password: volumePassword)
                 openedVolumes.append(vol)
             }
 
@@ -75,7 +76,10 @@ extension WASIMCPBridge {
                 address: resolved.address,
                 session: session,
                 readOnly: readOnly,
-                openedVolumes: openedVolumes
+                openedVolumes: openedVolumes,
+                volumePasswords: volumePassword.flatMap { password in
+                    requestedVolume.map { [$0.lowercased(): password] }
+                } ?? [:]
             )
 
             var openedInGUI = false
@@ -92,7 +96,7 @@ extension WASIMCPBridge {
                     } else {
                         try await guiClient.loginGuest()
                     }
-                    let vid = try await guiClient.openVolume(name: vol)
+                    let vid = try await guiClient.openVolume(name: vol, password: volumePassword)
                     let browser = BrowserSession(
                         client: guiClient,
                         volumeID: vid,
@@ -100,6 +104,7 @@ extension WASIMCPBridge {
                         serverName: resolved.name,
                         serverAddress: resolved.address,
                         ownsVolume: true,
+                        volumePassword: volumePassword,
                         isReadOnly: readOnly
                     )
                     browser.onError = { [weak appState] msg in
@@ -161,7 +166,8 @@ extension WASIMCPBridge {
 
         case "open":
             let vol = try reqString(args, "volume")
-            try await ensureVolumeOpen(vol, sessionID: sid)
+            let password = args["volume_password"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+            try await ensureVolumeOpen(vol, password: password, sessionID: sid)
             return .successJSON(.object([
                 "session_id": .string(sid),
                 "volume": .string(vol),

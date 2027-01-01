@@ -582,10 +582,10 @@ public enum ClassicMacLocalUnpackWriter {
         }
     }
 
-    /// Sanitize a single local filename component against path separators and traversal names.
+    /// Sanitize a single local filename component against path separators, control characters and traversal names.
     public static func safeLocalComponent(_ raw: String) -> String {
         let cleaned = raw.replacingScalars {
-            $0 == "/" || $0 == "\\" || $0 == ":" ? "-" : $0 == "\0" ? nil : $0
+            $0 == "/" || $0 == "\\" || $0 == ":" ? "-" : $0.properties.generalCategory == .control ? nil : $0
         }
         if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
             return "Untitled"

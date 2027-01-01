@@ -478,7 +478,7 @@ final class PPCService {
 
         guard !targets.isEmpty else {
             errorMessage = "No AppleTalk interfaces are enabled in Settings."
-            statusMessage = "Enable one or more interfaces in Settings -> Network."
+            statusMessage = "Enable one or more interfaces in Settings > Network."
             return
         }
 
@@ -610,7 +610,7 @@ final class PPCService {
             } catch {
                 guard self.listPortsGeneration == gen else { return }
                 self.errorMessage = error.localizedDescription
-                self.statusMessage = "Failed to list linkable applications."
+                self.statusMessage = "Could not list linkable applications."
             }
         }
     }
@@ -756,7 +756,7 @@ final class PPCService {
             } catch {
                 self.errorMessage = error.localizedDescription
                 self.clipboardStatusText = "Pull failed: \(error.localizedDescription)"
-                self.statusMessage = "Failed to pull clipboard."
+                self.statusMessage = "Could not pull clipboard."
                 onComplete?(.failure(error))
             }
         }
@@ -850,7 +850,7 @@ final class PPCService {
             } catch {
                 self.errorMessage = error.localizedDescription
                 self.clipboardStatusText = "Push failed: \(error.localizedDescription)"
-                self.statusMessage = "Failed to push clipboard."
+                self.statusMessage = "Could not push clipboard."
                 onComplete?(.failure(error))
             }
         }
@@ -953,7 +953,7 @@ final class PPCService {
                 return
             } catch {
                 self.errorMessage = error.localizedDescription
-                self.statusMessage = "Failed to fetch dictionary from \(targetPort.name)."
+                self.statusMessage = "Could not fetch dictionary from \(targetPort.name)."
             }
         }
     }

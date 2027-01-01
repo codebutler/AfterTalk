@@ -1,7 +1,7 @@
 // TimeCommand.swift
 // AfterTalkCLI
 //
-// Network Time Server CLI (`aft time serve` & `aft time query`):
+// Time Server CLI (`aft time serve` & `aft time query`):
 // - TimeLord over AppleTalk ATP (`<name>:TimeLord@<zone>`) for System 6–8.1 / Apple IIgs
 // - Local RFC 4330 SNTP/NTP responder (UDP port 123, configurable) for Mac OS 8.5–9
 
@@ -21,7 +21,7 @@ import Glibc
 struct TimeCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "time",
-        abstract: "Network time server for Classic Macs (TimeLord ATP + local SNTP/NTP)",
+        abstract: "Time server for vintage Macs (TimeLord ATP + local SNTP/NTP)",
         subcommands: [Serve.self, Query.self]
     )
 
@@ -180,7 +180,7 @@ struct TimeCommand: AsyncParsableCommand {
                 await CLIServerTelemetry.withHeartbeat {
                     await shutdown.wait()
                 }
-                print("\nShutting down Network Time Server...")
+                print("\nShutting down Time Server...")
                 fflush(nil)
                 await activeSNTP?.stop()
                 await activeTimeLord?.stop()

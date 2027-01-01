@@ -16,7 +16,7 @@ Your vintage Mac can dial in to AfterTalk through its modem or serial port, or f
    - **Serial cable:** Connect the Mac to a USB serial adapter with a null-modem cable. Select **Enable Async Serial / Modem Port**, pick the **Serial Port** and set the same **Baud Rate** as on the Mac.
    - **Modem:** Do the same, and also select **Answer Real Modem (ATA)**.
    - **Emulator or WiModem232:** Select **Enable TCP Listener (WiModem232 / Emulators)**. It uses port `2323` and accepts only connections from your own computer. For a WiModem232 or another computer, set up an account in the next step and then select **Allow connections from other computers**.
-3. Enter a **Username** and **Password**, or select **Allow Guest Dial-In Access** to let anyone in. AfterTalk needs one or the other to start.
+3. Enter a **User Name** and **Password**, or select **Allow Guest Dial-In Access** to let anyone in. AfterTalk needs one or the other to start.
 4. Click **Start**. Click **Activity…** to see who’s connected.
 
 If AfterTalk can’t open the serial port, for example because the adapter isn’t plugged in, the settings say so. AfterTalk tries again every few seconds, so you can plug it in later.

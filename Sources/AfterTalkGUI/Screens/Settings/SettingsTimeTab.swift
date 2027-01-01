@@ -21,16 +21,16 @@ extension SettingsScreen {
         let control: SettingsServiceControl
 
         if timeServer.isRunning {
-            title = "Network Time Server is on."
+            title = "Time Server is on."
             subtitle = "\(timeServer.statusMessage), \(PlatinumForm.plural(Int(min(timeServer.totalRequests, UInt64(Int.max))), "sync"))"
             control = .running { [self] in timeServer.stop() }
         } else if timeServer.isStarting {
-            title = "Starting Network Time Server..."
+            title = "Starting Time Server..."
             subtitle = "Binding TimeLord ATP and/or SNTP UDP..."
             control = .starting { [self] in timeServer.stop() }
         } else {
-            title = "Network Time Server is off."
-            subtitle = "Syncs Classic Mac clocks over TimeLord (ATP) and SNTP/NTP (UDP)."
+            title = "Time Server is off."
+            subtitle = "Syncs the clocks of vintage Macs over TimeLord (ATP) and SNTP/NTP (UDP)."
             let effectiveSNTP = PlatformBridge.supportsSNTP && timeServer.enableSNTP
             let validSNTP = !effectiveSNTP || timeServer.parsedSNTPPort != nil
             let canStart = (timeServer.enableTimeLord || effectiveSNTP) && validSNTP
@@ -132,7 +132,7 @@ extension SettingsScreen {
         renderPaneError(timeServer.errorMessage)
 
         renderBottomSoftwareLinks(
-            prefix: "Classic Mac software:",
+            prefix: "Vintage Mac software:",
             links: [
                 ExternalLinkItem(label: "Tardis (System 6–8.1)", url: "https://macintoshgarden.org/apps/tardis"),
             ]

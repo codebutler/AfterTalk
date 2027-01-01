@@ -5,7 +5,7 @@
 #   1. `aft` CLI binary via the official AfterTalk APT repository (or local binary)
 #   2. Dedicated `aftertalk` system user and `/etc/aftertalk/daemon.json` + 0600 vault
 #   3. `aftertalk-daemon.service` systemd unit enabled at boot
-#   4. Prints a single-use `aftadmin1...` pairing key for native AfterTalk or /admin/
+#   4. Prints a single-use `aftadmin1...` pairing key for the admin page or `aft daemon remote`
 #
 # Usage:
 #   sudo ./deploy/raspberry-pi/install-pi-daemon.sh [--host-name "Studio Pi"] [--interface eth0] [--lan-port 8749]
@@ -31,10 +31,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# The port becomes part of the systemd unit.
-if [[ -n "$LAN_PORT" && ! "$LAN_PORT" =~ ^[0-9]{1,5}$ ]]; then
-  echo "--lan-port must be a port number." >&2
-  exit 2
+# The port becomes part of the systemd unit. 10# because a leading zero would mean octal.
+if [[ -n "$LAN_PORT" ]]; then
+  if [[ ! "$LAN_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$LAN_PORT < 1 || 10#$LAN_PORT > 65535 )); then
+    echo "--lan-port must be a port number from 1 to 65535." >&2
+    exit 2
+  fi
+  LAN_PORT=$((10#$LAN_PORT))
 fi
 
 if [[ "$(id -u)" -ne 0 ]]; then
@@ -89,7 +92,7 @@ ConfigurationDirectory=aftertalk
 # For an aft without file capabilities. The packaged one has its own, which the aftertalk group may use.
 AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_RAW CAP_NET_BIND_SERVICE
-ExecStart=${AFT_PATH} daemon run --config /etc/aftertalk/daemon.json --status-file /run/aftertalk/daemon-status.json ${EXTRA_FLAGS}
+ExecStart=${AFT_PATH} daemon run --config /etc/aftertalk/daemon.json ${EXTRA_FLAGS}
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
 RestartSec=5s
@@ -104,6 +107,10 @@ ReadWritePaths=/etc/aftertalk /var/lib/aftertalk /run/aftertalk
 WantedBy=multi-user.target
 EOF
 
+# Before the start: the first key turns on remote management, which a running daemon does not notice.
+INVITE="$(runuser -u aftertalk -- "$AFT_PATH" daemon invite --config /etc/aftertalk/daemon.json \
+  --role admin --label "Initial Admin")"
+
 systemctl daemon-reload
 systemctl enable aftertalk-daemon.service
 # Not `enable --now`: that leaves a daemon from an earlier run going with its old options.
@@ -112,10 +119,12 @@ systemctl restart aftertalk-daemon.service
 echo ""
 echo "================================================================"
 echo "AfterTalk headless daemon is running on '${HOST_NAME}'."
-echo "Generating a single-use admin pairing key..."
 echo "================================================================"
-runuser -u aftertalk -- "$AFT_PATH" daemon invite --config /etc/aftertalk/daemon.json \
-  --role admin --label "Initial Admin"
+echo "$INVITE"
 echo ""
-echo "Paste the aftadmin1... key into AfterTalk (Switch Host -> Pair New Host)"
-echo "or the Browser Admin GUI at https://codebutler.github.io/AfterTalk/admin/."
+echo "Paste the aftadmin1... key into the admin page at"
+echo "https://codebutler.github.io/AfterTalk/admin/, or use it with 'aft daemon remote'."
+echo ""
+echo "To change settings here, run aft as the daemon's user, then reload:"
+echo "  sudo -u aftertalk aft daemon config show"
+echo "  sudo systemctl reload aftertalk-daemon"

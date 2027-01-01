@@ -21,7 +21,7 @@ Open **Settings → Application → Appearance**.
 
 The toolbar has buttons for connecting to a server, mounted disks and utilities on the left, a button for each service in the middle, and the switch between the [Network Map](/AfterTalk/docs/network-map/) and the [Chooser](/AfterTalk/docs/chooser/) on the right. A service that’s running is shown in full color. Otherwise it has a small dot: gray for stopped, amber for starting and red for a problem.
 
-To choose which services are always there, right-click the toolbar and choose **Customize Toolbar…**. At first these are File Sharing, Print Server and Peers. Any other service appears while it’s running or needs your attention. **Reset to Defaults** brings back the original buttons.
+To choose which services are always there, right-click the toolbar and choose **Customize Toolbar…**. At first these are AppleShare, Virtual Printers and Peers. Any other service appears while it’s running or needs your attention. **Reset to Defaults** brings back the original buttons.
 
 ![The Customize Toolbar dialog with a checkbox for each service](/AfterTalk/gui/light/customize-toolbar.png)
 ![The Customize Toolbar dialog with a checkbox for each service](/AfterTalk/gui/dark/customize-toolbar.png)

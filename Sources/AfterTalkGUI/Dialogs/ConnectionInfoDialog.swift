@@ -94,7 +94,7 @@ struct ConnectionInfoDialog: Screen {
             if !notices.afpVersionString.isEmpty {
                 LabelValueRow("Protocol:", notices.afpVersionString, labelRightX: labelRightX)
             }
-            let volDisplay = session.isReadOnly ? "\(session.volumeName) (Read-Only)" : session.volumeName
+            let volDisplay = session.isReadOnly ? "\(session.volumeName) (Read-only)" : session.volumeName
             LabelValueRow("Volume:", volDisplay, labelRightX: labelRightX)
 
             if let volInfo = session.volumeInfo, volInfo.totalBytes > 0 {
