@@ -68,6 +68,10 @@ public struct ZoneInformationTable: Sendable {
     }
 
     /// Install a complete zone list (e.g. from a seeded local port or AURP `ZI-Rsp`).
+    ///
+    /// Names are kept exactly as given: a space at the start or end belongs to a zone name, and
+    /// other routers compare with it (*Inside AppleTalk, 2nd Ed.*, Ch. 8). Names from the user's
+    /// settings are cleaned before, in ``RouterPortConfig/seedZones``.
     public mutating func setCompleteZones(
         for range: AppleTalkNetworkRange,
         zones: [String],
@@ -76,11 +80,10 @@ public struct ZoneInformationTable: Sendable {
         var deduped: [String] = []
         var seen = Set<[UInt8]>()
         for z in zones {
-            let trimmed = z.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let key = AppleTalkNameCodec.normalizedBytes(trimmed)
+            guard !z.isEmpty else { continue }
+            let key = AppleTalkNameCodec.normalizedBytes(z)
             if seen.insert(key).inserted {
-                deduped.append(trimmed)
+                deduped.append(z)
             }
         }
         let resolvedDefault: String?

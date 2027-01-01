@@ -211,6 +211,7 @@ public final class AppleTalkNode: @unchecked Sendable {
     private var routerExpiresAt: ContinuousClock.Instant?
     private var tasks: [Task<Void, Never>] = []
     private var isClosed = false
+    private var isAskingForZone = false
     private var stats = Statistics()
     private let trafficTracker = AppleTalkTrafficTracker()
 
@@ -692,6 +693,27 @@ public final class AppleTalkNode: @unchecked Sendable {
         if let updated {
             let expires: Duration? = lock.withLock { routerExpiresAt != nil ? aging : nil }
             await service.setRouter(updated, expiresAfter: expires)
+            if updated.isExtended, updated.defaultZone == nil { askForZone(in: updated.networkRange) }
+        }
+    }
+
+    /// Asks a router that came up after this node for the zone: RTMP Data does not name it, and without it
+    /// lookups for a named zone go unanswered. A node may ask at any time (*Inside AppleTalk, 2nd Ed.*,
+    /// Ch. 8 p. 8-9). If no answer comes, the next RTMP Data asks again.
+    private func askForZone(in range: AppleTalkNetworkRange) {
+        guard lock.withLock({ () -> Bool in
+            defer { isAskingForZone = true }
+            return !isAskingForZone && !isClosed
+        }) else { return }
+        Task {
+            defer { lock.withLock { isAskingForZone = false } }
+            guard let socket = try? await openSocket() else { return }
+            let found = await AppleTalkZoneDiscovery.probeRouter(io: socket, replySocket: socket.number)
+            socket.closeNow()
+            // Someone may have set a router with its zone meanwhile.
+            guard let found, found.defaultZone != nil, found.networkRange == range,
+                  router?.defaultZone == nil else { return }
+            await setRouter(found, expiresAfter: Self.routerLifetime)
         }
     }
 

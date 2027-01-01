@@ -48,8 +48,10 @@ public struct NetBootImageSet: Sendable, Equatable, Identifiable {
     public var privateImageRelativePath: String?
     /// Optional relative path to a blank scratch/shadow template `.img` to copy-on-write clone per client.
     public var shadowTemplateRelativePath: String?
-    /// CPU architecture (`"ppc"` for New World PowerPC Macs, `"i386"` for Intel Macs).
-    public var architecture: String
+    /// The kinds of Mac that can start from it: `"ppc"` for New World PowerPC Macs, `"i386"` for Intel Macs.
+    public var architectures: [String]
+    /// Relative paths of booters that are for one architecture only. Other Macs get ``booterRelativePath``.
+    public var bootersByArchitecture: [String: String]
     /// Whether this image is advertised as the default BSDP boot image.
     public var isDefault: Bool
     /// Whether this image is enabled in `NBImageInfo.plist`.
@@ -68,7 +70,8 @@ public struct NetBootImageSet: Sendable, Equatable, Identifiable {
         systemImageRelativePath: String,
         privateImageRelativePath: String? = nil,
         shadowTemplateRelativePath: String? = nil,
-        architecture: String = "ppc",
+        architectures: [String] = ["ppc"],
+        bootersByArchitecture: [String: String] = [:],
         isDefault: Bool = false,
         isEnabled: Bool = true,
         booterSizeBytes: UInt64 = 0,
@@ -81,12 +84,16 @@ public struct NetBootImageSet: Sendable, Equatable, Identifiable {
         self.systemImageRelativePath = systemImageRelativePath
         self.privateImageRelativePath = privateImageRelativePath
         self.shadowTemplateRelativePath = shadowTemplateRelativePath
-        self.architecture = architecture
+        self.architectures = architectures
+        self.bootersByArchitecture = bootersByArchitecture
         self.isDefault = isDefault
         self.isEnabled = isEnabled
         self.booterSizeBytes = booterSizeBytes
         self.systemImageSizeBytes = systemImageSizeBytes
     }
+
+    /// ``architectures`` as one text, such as `"ppc, i386"`.
+    public var architecture: String { architectures.joined(separator: ", ") }
 
     /// Convert into the lightweight wire descriptor consumed by ``NetBootProtocolResponder``.
     public var advertisedImage: NetBootAdvertisedImage {
@@ -96,7 +103,8 @@ public struct NetBootImageSet: Sendable, Equatable, Identifiable {
             booterTFTPPath: booterRelativePath,
             systemImageRelativePath: systemImageRelativePath,
             privateImageRelativePath: privateImageRelativePath,
-            architecture: architecture,
+            architectures: architectures,
+            bootersByArchitecture: bootersByArchitecture,
             isDefault: isDefault
         )
     }
@@ -591,8 +599,18 @@ public actor NetBootImageManager {
         let isInstall = (plistDict?["IsInstall"] as? Bool) ?? false
         let isDefault = (plistDict?["IsDefault"] as? Bool) ?? false
         let isEnabled = (plistDict?["IsEnabled"] as? Bool) ?? true
-        let archList = plistDict?["Architectures"] as? [String]
-        let arch = archList?.first ?? "ppc"
+        // Mac OS X images for both kinds of Mac list both, with a booter for each in `ppc` and `i386`.
+        let listed = (plistDict?["Architectures"] as? [String] ?? []).filter { !$0.isEmpty }
+        let architectures = listed.isEmpty ? ["ppc"] : listed
+        var booters: [String: String] = [:]
+        for architecture in architectures {
+            let names = [plistDict?["BootFile"] as? String, "booter"].compactMap { $0 }.filter { !$0.isEmpty }
+            booters[architecture.lowercased()] = names.map { "\(architecture)/\($0)" }.first { rel in
+                var isFolder: ObjCBool = false
+                return unsafe fm.fileExists(atPath: directory.appendingPathComponent(rel).path, isDirectory: &isFolder)
+                    && !isFolder.boolValue
+            }
+        }
 
         func prefixed(_ rel: String) -> String {
             relativePrefix.isEmpty ? rel : "\(relativePrefix)/\(rel)"
@@ -606,7 +624,8 @@ public actor NetBootImageManager {
             systemImageRelativePath: prefixed(systemRel),
             privateImageRelativePath: foundPrivateRel.map(prefixed),
             shadowTemplateRelativePath: shadowTemplateRel.map(prefixed),
-            architecture: arch,
+            architectures: architectures,
+            bootersByArchitecture: booters.mapValues(prefixed),
             isDefault: isDefault,
             isEnabled: isEnabled,
             booterSizeBytes: booterSize,

@@ -138,7 +138,7 @@ public actor AFPSessionHandler {
     /// Opaque 16-byte AFP 3.1+ session token issued by `FPGetSessionToken` (`0x40`).
     var sessionToken: Data?
     var loginFailures = 0
-    var loginThrottle: AFPLoginThrottle { shared.loginThrottle }
+    var loginThrottle: LoginThrottle { shared.loginThrottle }
     var nextLoginID: UInt16 = 1
     var userID: UInt32 = 0
     /// Open Desktop databases: DTRefNum → volume ID.

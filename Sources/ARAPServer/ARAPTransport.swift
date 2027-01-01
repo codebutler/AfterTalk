@@ -24,6 +24,7 @@ import NIOPosix
 public import AppleTalkCore
 public import AppleTalkRouter
 import MacIPGateway
+import Utilities
 
 private let serverLogger = Logger(label: "com.codebutler.aftertalk.arap.server")
 
@@ -179,6 +180,8 @@ public actor ARAPServer {
     private var serialActive = false
 
     private var activeSessions: [String: DialInSessionHandle] = [:]
+    /// Failed logins per caller, shared by all sessions: each one allows a single try.
+    private let loginThrottle = LoginThrottle()
     private var clientSnapshots: [String: ARAPClientSnapshot] = [:]
     private var totalSessionsServed: UInt64 = 0
     /// Accepted TCP sessions, which count against `configuration.maxSessions`.
@@ -454,6 +457,7 @@ public actor ARAPServer {
                 stream: stream,
                 configuration: arapCfg,
                 routerBridge: routerPort,
+                loginThrottle: loginThrottle,
                 onUpdate: onClientUpdate,
                 onEnded: onClientEnded
             )
@@ -465,6 +469,7 @@ public actor ARAPServer {
                 stream: stream,
                 configuration: pppCfg,
                 networkBridge: pppNATBridge,
+                loginThrottle: loginThrottle,
                 onUpdate: onClientUpdate,
                 onEnded: onClientEnded
             )
@@ -478,6 +483,7 @@ public actor ARAPServer {
                 pppConfig: pppCfg,
                 routerBridge: routerPort,
                 pppBridge: pppNATBridge,
+                loginThrottle: loginThrottle,
                 onUpdate: onClientUpdate,
                 onEnded: onClientEnded
             )
