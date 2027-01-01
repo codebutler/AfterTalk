@@ -7,6 +7,7 @@
 // - Apple IIgs & Apple IIe: `a2boot` AppleTalk NBP/ATP Stage 0–2 boot-block responder
 //   (`Apple //gs`, `Apple //e Boot`, `ProDOS16 Image`) paired with AppleTalk AFP 1.1/2.0 + ProDOS metadata.
 
+import AFPSession
 import ArgumentParser
 import Dispatch
 import Foundation
@@ -348,8 +349,15 @@ struct NetBootCommand: AsyncParsableCommand {
             }
             let imagesURL = config.imagesDirectory
 
+            let appleTalkSocketIOFactory = AppleTalkDatagramOpener.makeInterfaceSocketIOFactory(
+                mode: parent.root.globalOptions.mode,
+                receiveInterface: parent.root.globalOptions.receiveInterface,
+                isServerNode: true
+            )
+
             let coordinator = NetBootServerCoordinator(
                 configuration: config,
+                appleTalkSocketIOFactory: appleTalkSocketIOFactory,
                 onTFTPEvent: { event in
                     switch event {
                     case .transferCompleted(let rec):

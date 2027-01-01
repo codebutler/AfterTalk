@@ -53,6 +53,7 @@ struct ClassicPrintersTests {
         // Authentic Classic Mac OS spaceless GrayShare NBP types (`STR -9001` / `PSEL -8192`)
         #expect(ClassicPrinterType.styleWriter.nbpType == "ColorStyleWriter2400")
         #expect(ClassicPrinterType.styleWriter.aliasNBPTypes == ["StyleWriter1200", "ColorStyleWriterPro"])
+        #expect(ClassicPrinterType.styleWriter.allNBPTypes.last == "StyleWriterII")
         #expect(ClassicPrinterType.styleWriter.transport == .adspGrayShare)
         #expect(ClassicPrinterType.laserWriter.transport == .pap)
 
@@ -94,6 +95,7 @@ struct ClassicPrintersTests {
         #expect(ClassicPrinterType.from(nbpType: "StyleWriter1200") == .styleWriter)
         #expect(ClassicPrinterType.from(nbpType: "ColorStyleWriter2400") == .styleWriter)
         #expect(ClassicPrinterType.from(nbpType: "ColorStyleWriterPro") == .styleWriter)
+        #expect(ClassicPrinterType.from(nbpType: "StyleWriterII") == .styleWriter)
         #expect(ClassicPrinterType.from(nbpType: "Color StyleWriter") == .styleWriter)
         #expect(ClassicPrinterType.from(nbpType: "GrayShare") == .styleWriter)
 
@@ -611,8 +613,8 @@ struct ClassicPrintersTests {
         #expect(fontBody == Data([0x00, 0x03, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xF9]))
 
         // Opcode 0x0A -> 0x0B: Begin / Create Spool Job (`FUN_00001398 @ 0x14b6`)
-        let (stHdr, stBody, _) = try sendRPC(.getStatusRequest, txID: 7, payload: Data([0xAB, 0xCD, 0x00, 0x01]))
-        #expect(stHdr.opcode == GrayShareOpcode.getStatusReply.rawValue)
+        let (stHdr, stBody, _) = try sendRPC(.createSpoolFileRequest, txID: 7, payload: Data([0xAB, 0xCD, 0x00, 0x01]))
+        #expect(stHdr.opcode == GrayShareOpcode.createSpoolFileReply.rawValue)
         #expect(stHdr.errorCode == 0)
         #expect(stBody == Data([0xAB, 0x4D, 0x00, 0x01]))
 
@@ -653,8 +655,8 @@ struct ClassicPrintersTests {
             let len = UInt32(chunk.count)
             df.append(contentsOf: [UInt8(len >> 24), UInt8((len >> 16) & 0xFF), UInt8((len >> 8) & 0xFF), UInt8(len & 0xFF)])
             df.append(chunk)
-            let (dfHdr, _, _) = try sendRPC(.writeDataForkRequest, txID: UInt32(12 + idx), payload: df)
-            #expect(dfHdr.opcode == GrayShareOpcode.writeDataForkReply.rawValue)
+            let (dfHdr, _, _) = try sendRPC(.writeForkRequest, txID: UInt32(12 + idx), payload: df)
+            #expect(dfHdr.opcode == GrayShareOpcode.writeForkReply.rawValue)
             #expect(dfHdr.errorCode == 0)
         }
 
@@ -695,8 +697,8 @@ struct ClassicPrintersTests {
         let engc = try #require(GrayShareServerConfiguration.defaultDriverResources.first(where: { $0.type == "ENGC" && $0.id == 1 }))
         #expect(engc.data.count == 54)
         // 3. GetStatus (`0x0A`) returns 4-byte non-zero spool token accepted by CommitJob (`0x0C`) with cancelFlag = 1
-        let (st2Hdr, st2Body, _) = try sendRPC(.getStatusRequest, txID: 19, payload: Data([0xAB, 0xCD, 0x00, 0x01]))
-        #expect(st2Hdr.opcode == GrayShareOpcode.getStatusReply.rawValue)
+        let (st2Hdr, st2Body, _) = try sendRPC(.createSpoolFileRequest, txID: 19, payload: Data([0xAB, 0xCD, 0x00, 0x01]))
+        #expect(st2Hdr.opcode == GrayShareOpcode.createSpoolFileReply.rawValue)
         #expect(st2Body.count == 4)
         #expect(st2Body != Data([0x00, 0x00, 0x00, 0x00]))
         var cancelPayload = st2Body
@@ -928,7 +930,7 @@ struct ClassicPrintersTests {
                 #expect(openReply.version == GrayShareConstants.protocolVersion)
                 #expect(openReply.passwordRequired == false)
                 // Opcode 0x0A (`FUN_00001398 @ 0x14b6`) allocates & returns a non-zero 4-byte spoolJobToken
-                let spoolToken = try await gsClient.getStatus(jobToken: openReply.jobToken)
+                let spoolToken = try await gsClient.createSpoolFile(jobToken: openReply.jobToken)
                 #expect(spoolToken != 0)
 
                 var qdSpool = Data([0x00, 0x01, 0x00, 0x00])
@@ -937,7 +939,7 @@ struct ClassicPrintersTests {
                 qdSpool.append(contentsOf: Array("Text".utf8))
                 qdSpool.append(contentsOf: Array("Hello GrayShare ADSP".utf8))
 
-                try await gsClient.writeDataFork(jobToken: spoolToken, data: qdSpool)
+                try await gsClient.writeFork(.data, spoolToken: spoolToken, data: qdSpool)
                 try await gsClient.addSpoolResource(
                     jobToken: spoolToken,
                     type: "PREC",
@@ -1009,7 +1011,7 @@ struct ClassicPrintersTests {
             _ = try await second.open()
         }
         // The refusal does not disturb the open session, and its end frees the place.
-        #expect(try await first.getStatus(jobToken: token) != 0)
+        #expect(try await first.createSpoolFile(jobToken: token) != 0)
         try await first.closeSession(jobToken: token)
         await first.close()
         var isAccepted = false

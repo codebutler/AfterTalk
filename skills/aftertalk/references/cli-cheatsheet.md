@@ -80,7 +80,7 @@ aft timbuktu observe --interface en0 "Quadra 650" -o quadra.png
 
 - `aft print list` *(alias: `discover`)* — Discover printers & query PAP status (`--type laserwriter|imagewriter|lq|deskwriter|epson|csw6500|stylewriter`)
 - `aft print status <printer>` — Query live PAP status string
-- `aft print send <file> -p <printer>` — Send `.ps`, `.pdf`, `.txt`, image, or raw stream (`--type`, `--color`)
+- `aft print send <file> -p <printer>` — Send `.ps`, `.pdf`, `.txt`, image, or raw stream, also to a StyleWriter that a Mac shares (`--type`, `--color`)
 - `aft print serve` — Host virtual AppleTalk printers & optional LPR (`--type ...|all`, `--green-bar`, `--output-dir`, `--output-format pdf|png|raw`, `--cups-printer`, `--lpr`, `--lpr-only`)
 - `aft print cups` — List local CUPS queues
 

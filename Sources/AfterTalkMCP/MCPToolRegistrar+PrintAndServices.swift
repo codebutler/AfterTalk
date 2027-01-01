@@ -36,15 +36,15 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "print_send",
-            description: "Send a local file (.ps, .pdf, .txt, .png, .jpg, or raw printer stream), inline text, or PostScript payload to a LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, or Color StyleWriter 6500 over PAP. Only a LaserWriter takes PostScript and PDF. Color StyleWriters that a Mac shares only take jobs from Macs with their driver.",
+            description: "Send a local file (.ps, .pdf, .txt, .png, .jpg, or raw printer stream), inline text, or PostScript payload to a LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, Color StyleWriter 6500, or a StyleWriter that a Mac shares. Only a LaserWriter takes PostScript and PDF.",
             inputSchema: objSchema(
                 properties: [
                     "printer": ["type": "string"],
                     "local_path": ["type": "string"],
                     "text_content": ["type": "string"],
                     "postscript_content": ["type": "string"],
-                    "printer_type": ["type": "string", "enum": ["laserwriter", "imagewriter", "lq", "deskwriter", "epson", "csw6500"]],
-                    "color": ["type": "boolean", "description": "Enable 4-color CMYK ribbon/ink encoding for ImageWriter II/LQ, DeskWriter, EPSON Stylus or Color StyleWriter 6500 (default false)."],
+                    "printer_type": ["type": "string", "enum": ["laserwriter", "imagewriter", "lq", "deskwriter", "stylewriter", "epson", "csw6500"]],
+                    "color": ["type": "boolean", "description": "Enable 4-color CMYK ribbon/ink encoding for ImageWriter II/LQ, DeskWriter or EPSON Stylus, or color for a Color StyleWriter (default false)."],
                     "transport": transportSchema(),
                     "zone": ["type": "string"],
                 ],

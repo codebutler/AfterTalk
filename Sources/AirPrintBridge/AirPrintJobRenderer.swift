@@ -209,7 +209,14 @@ public enum AirPrintJobRenderer {
                 title: title,
                 colorMode: colorMode
             )
-        case .imageWriterII, .imageWriterLQ, .deskWriter, .styleWriter, .epsonStylus, .colorStyleWriter6500:
+        case .styleWriter:
+            return try renderForStyleWriter(
+                documentData: documentData,
+                format: format,
+                title: title,
+                colorMode: colorMode
+            )
+        case .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus, .colorStyleWriter6500:
             return try renderForRasterPrinter(
                 documentData: documentData,
                 format: format,
@@ -305,11 +312,11 @@ public enum AirPrintJobRenderer {
                 wire = VintagePrinterEncoder.encodeTextForImageWriterII(text)
             case .imageWriterLQ:
                 wire = VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
-            case .deskWriter, .styleWriter, .colorStyleWriter6500:
+            case .deskWriter, .colorStyleWriter6500:
                 wire = VintagePrinterEncoder.encodeTextForDeskWriter(text)
             case .epsonStylus:
                 wire = ESCP2Encoder.encodeText(text)
-            case .laserWriter:
+            case .laserWriter, .styleWriter: // Not raster printers
                 wire = PrintOutputBackend.wrapPlainTextAsPostScript(text)
             }
             return AirPrintRenderedJob(
@@ -367,7 +374,7 @@ public enum AirPrintJobRenderer {
                 encoded = VintagePrinterEncoder.encodeImageForColorStyleWriter6500(
                     dithered, color: colorMode, paper: paper(for: page)
                 )
-            case .deskWriter, .styleWriter:
+            case .deskWriter:
                 encoded = VintagePrinterEncoder.encodeImageForDeskWriter(
                     dithered,
                     colorMode: colorMode ? .kcmy : .monochrome,
@@ -376,12 +383,12 @@ public enum AirPrintJobRenderer {
                 )
             case .epsonStylus:
                 encoded = ESCP2Encoder.encodeImage(dithered, color: colorMode)
-            case .laserWriter:
+            case .laserWriter, .styleWriter: // Not raster printers
                 encoded = encodePagesAsPostScript([dithered], title: "AirPrint", colorMode: colorMode)
             }
             combined.append(encoded)
             pageCount += 1
-            try checkWireSize(combined)
+            try checkWireSize(combined.count)
         }
 
         return AirPrintRenderedJob(
@@ -392,11 +399,43 @@ public enum AirPrintJobRenderer {
         )
     }
 
+    // MARK: - StyleWriter shared by a Mac
+
+    /// Makes a print file. The Mac that shares the printer scales and dithers, so pages keep their grays and colors.
+    private static func renderForStyleWriter(
+        documentData: Data,
+        format: AirPrintDocumentFormat,
+        title: String,
+        colorMode: Bool
+    ) throws -> AirPrintRenderedJob {
+        var file = StyleWriterPrintFile()
+        if format == .plainText {
+            try file.appendText(String(data: documentData, encoding: .utf8) ?? String(decoding: documentData, as: UTF8.self))
+        } else {
+            // A picture has no paper size, so it goes to the top left of the printable area.
+            let isSheet = format != .png && format != .jpeg
+            var size = 0
+            let dpi = StyleWriterPrintFile.imageDPI(color: colorMode)
+            try forEachPage(documentData: documentData, format: format, dpi: dpi) { page in
+                try file.appendImage(page, isSheet: isSheet, color: colorMode)
+                size += file.pages.last?.count ?? 0
+                try checkWireSize(size)
+            }
+        }
+        let printer = ClassicPrinterType.styleWriter.displayName
+        return AirPrintRenderedJob(
+            wireData: file.job(title: title),
+            sourceFormat: format,
+            pageCount: file.pages.count,
+            summary: "\(format.rawValue) (\(file.pages.count)p) -> \(printer)\(colorMode ? " Color" : "")"
+        )
+    }
+
     // MARK: - Raster Decoding Helpers
 
     /// Reject a job whose converted output grows past `maxWireBytes`.
-    private static func checkWireSize(_ wire: Data) throws {
-        guard wire.count <= maxWireBytes else {
+    private static func checkWireSize(_ size: Int) throws {
+        guard size <= maxWireBytes else {
             throw AirPrintRenderError.rasterDecodeFailed("Converted print job is too large")
         }
     }
@@ -511,7 +550,7 @@ public enum AirPrintJobRenderer {
         try producePages { page in
             pageCount += 1
             appendPostScriptPage(page, number: pageCount, colorMode: colorMode, paper: &paper, to: &body)
-            try checkWireSize(body)
+            try checkWireSize(body.count)
         }
         return (postScriptDocument(title: title, pageCount: pageCount, body: body), pageCount)
     }
@@ -728,7 +767,6 @@ public enum AirPrintJobRenderer {
         }
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        let scale = CGFloat(dpi) / 72.0
         for pageIndex in 1...doc.numberOfPages {
             guard let pdfPage = doc.page(at: pageIndex) else { continue }
             // The MediaBox (ISO 32000-1 §7.7.3.3) comes from the document: clamp it before
@@ -736,9 +774,13 @@ public enum AirPrintJobRenderer {
             let mediaBox = pdfPage.getBoxRect(.mediaBox)
             guard mediaBox.origin.x.isFinite, mediaBox.origin.y.isFinite,
                   mediaBox.width.isFinite, mediaBox.height.isFinite else { continue }
+            // A page too large for the bitmap gets a lower resolution, the same in both directions to keep its shape.
+            let fitting = min(4096 * 72 / max(1, mediaBox.width), 5600 * 72 / max(1, mediaBox.height))
+            let pageDPI = max(1, min(dpi, Int(fitting)))
+            let scale = CGFloat(pageDPI) / 72
             let width = Int(max(1, min(4096, (mediaBox.width * scale).rounded())))
             let height = Int(max(1, min(5600, (mediaBox.height * scale).rounded())))
-            var page = RasterPage(width: width, height: height, dpiX: dpi, dpiY: dpi)
+            var page = RasterPage(width: width, height: height, dpiX: pageDPI, dpiY: pageDPI)
             let ok: Bool = unsafe withMutableBytes(&page.rgba) { buf in
                 guard let base = buf.baseAddress,
                       let ctx = unsafe CGContext(

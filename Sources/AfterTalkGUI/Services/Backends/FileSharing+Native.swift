@@ -8,6 +8,7 @@
 import Foundation
 import AFPProtocol
 import AFPServer
+import AFPSession
 import AppleTalkCore
 import Logging
 import AppleTalkP2P
@@ -131,13 +132,22 @@ extension FileSharingService {
         let ifaceLabel = useAppleTalk ? NetworkInterfaceDisplay.shortLabel(for: interfaceName) : "TCP/IP"
         statusMessage = "Starting \"\(name)\" on \(ifaceLabel)..."
 
-        #if os(macOS)
-        let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = (useAppleTalk && useXPC)
-            ? { @Sendable () throws -> any AppleTalkDatagramIO in XPCDDPDatagramIO() }
-            : nil
-        #else
-        let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = nil
-        #endif
+        let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)?
+        if useAppleTalk {
+            do {
+                let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interfaceName)
+                ioFactory = try AppleTalkDatagramOpener.makeServerIOFactory(
+                    transport: transport,
+                    mode: RuntimeMode(useXPC: useXPC),
+                    preferredNode: node == 0 ? nil : node
+                )
+            } catch {
+                showEnded(StartProblem(Self.startupError(error)))
+                return
+            }
+        } else {
+            ioFactory = nil
+        }
 
         let tcpEnabled = enableTCP
         runner.start { [self] run in

@@ -34,3 +34,4 @@ scripts/wasm/**/*.wasm
 !scripts/wasm/demo/vendor/busybox/*.wasm
 __pycache__/
 *.pyc
+classic/build/
