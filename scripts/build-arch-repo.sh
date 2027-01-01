@@ -128,11 +128,14 @@ if [[ "$RUN_AS_BUILDER" -eq 1 ]]; then
   chown -R builder:builder "$WORK_DIR"
 fi
 
-run_cmd() {
+# Runs a program in the folder $1, as the builder account when this script runs as root.
+run_in() {
+  local dir="$1"
+  shift
   if [[ "$RUN_AS_BUILDER" -eq 1 ]]; then
-    su -s /bin/bash builder -c "export GNUPGHOME='${GNUPGHOME}'; $1"
+    (cd "$dir" && runuser -u builder -- env HOME="$(getent passwd builder | cut -d: -f6)" GNUPGHOME="$GNUPGHOME" "$@")
   else
-    GNUPGHOME="${GNUPGHOME}" bash -c "$1"
+    (cd "$dir" && GNUPGHOME="$GNUPGHOME" "$@")
   fi
 }
 
@@ -148,21 +151,21 @@ if [[ "$RUN_AS_BUILDER" -eq 1 ]]; then
   chown builder:builder "$KEY_FILE"
 fi
 
-run_cmd "gpg --batch --import '${KEY_FILE}'"
+run_in "$WORK_DIR" gpg --batch --import "${KEY_FILE}"
 rm -f "$KEY_FILE"
 
-KEY_ID="$(run_cmd "gpg --list-secret-keys --with-colons" | awk -F: '/^sec/ { print $5; exit }')"
+KEY_ID="$(run_in "$WORK_DIR" gpg --list-secret-keys --with-colons | awk -F: '/^sec/ { print $5; exit }')"
 if [[ -z "$KEY_ID" ]]; then
   echo "Error: Failed to locate secret GPG key after import." >&2
   exit 1
 fi
 echo "==> Using GPG signing key: ${KEY_ID}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-run_cmd "'${SCRIPT_DIR}/check-signing-key.sh' '${KEY_ID}'"
+run_in "$WORK_DIR" "${SCRIPT_DIR}/check-signing-key.sh" "${KEY_ID}"
 
 # Export public keyring in both ASCII-armored and binary formats
-run_cmd "gpg --armor --export '${KEY_ID}'" > "${OUT_DIR}/aftertalk-archive-keyring.asc"
-run_cmd "gpg --export '${KEY_ID}'" > "${OUT_DIR}/aftertalk-archive-keyring.gpg"
+run_in "$WORK_DIR" gpg --armor --export "${KEY_ID}" > "${OUT_DIR}/aftertalk-archive-keyring.asc"
+run_in "$WORK_DIR" gpg --export "${KEY_ID}" > "${OUT_DIR}/aftertalk-archive-keyring.gpg"
 
 BUILT_ANY=0
 for arch in x86_64 aarch64; do
@@ -222,7 +225,7 @@ EOF
     chown -R builder:builder "$build_dir" "$makepkg_conf"
   fi
 
-  run_cmd "cd '${build_dir}' && makepkg --config '${makepkg_conf}' --nodeps --noconfirm --clean"
+  run_in "${build_dir}" makepkg --config "${makepkg_conf}" --nodeps --noconfirm --clean
 
   pkg_file="$(find "$build_dir" -maxdepth 1 -name "aftertalk-bin-*-${arch}.pkg.tar.zst" -print -quit)"
   if [[ -z "$pkg_file" || ! -f "$pkg_file" ]]; then
@@ -232,7 +235,7 @@ EOF
   fi
 
   # Sign package with detached GPG signature
-  run_cmd "gpg --batch --yes --detach-sign --local-user '${KEY_ID}' -o '${pkg_file}.sig' '${pkg_file}'"
+  run_in "$WORK_DIR" gpg --batch --yes --detach-sign --local-user "${KEY_ID}" -o "${pkg_file}.sig" "${pkg_file}"
 
   arch_out="${OUT_DIR}/${arch}"
   mkdir -p "$arch_out"
@@ -249,7 +252,7 @@ EOF
     chown -R builder:builder "$db_work"
   fi
 
-  run_cmd "cd '${db_work}' && repo-add --sign --key '${KEY_ID}' aftertalk.db.tar.gz '${pkg_base}'"
+  run_in "${db_work}" repo-add --sign --key "${KEY_ID}" aftertalk.db.tar.gz "${pkg_base}"
 
   # S3/R2 object storage does not preserve POSIX symlinks; materialize
   # aftertalk.db{,.sig} and aftertalk.files{,.sig} as concrete files.
