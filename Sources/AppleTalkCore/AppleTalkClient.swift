@@ -67,6 +67,9 @@ public struct AppleTalkClient: Sendable {
 
     /// The socket to send from and to receive replies at.
     public var socket: UInt8 { address.socket }
+    /// The socket for another connection over the same `io`: `preferred`, or ``socket`` where `io` has only
+    /// that one. The macOS helper, for example, sends everything from the socket it was opened with.
+    public func anotherSocket(_ preferred: UInt8) -> UInt8 { io.isSingleSocketBound ? socket : preferred }
     public var router: AppleTalkRouterInfo? { discovery.router }
 
     /// Opens `io` and finds an address and the router, as a node does when it starts (*Inside AppleTalk,
