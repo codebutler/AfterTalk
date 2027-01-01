@@ -73,6 +73,9 @@ final class TimeServerService {
     @State var recentSyncs: [UnifiedTimeSyncRow] = []
     @State var activityFilterIndex: Int32 = 0 // 0 = All, 1 = TimeLord, 2 = SNTP
 
+    /// Activity up to this time is hidden, because the user cleared the list.
+    private var clearedActivityBefore: Date?
+
     /// The running SNTP server of this platform.
     var platformRuntime: AnyObject?
     /// The state of the running TimeLord servers.
@@ -214,7 +217,8 @@ final class TimeServerService {
                 timestamp: record.timestamp
             )
         }
-        recentSyncs = Array((timeLordSyncs + sntpSyncs).sorted { $0.timestamp > $1.timestamp }.prefix(50))
+        let shown = (timeLordSyncs + sntpSyncs).filter { sync in clearedActivityBefore.map { sync.timestamp > $0 } ?? true }
+        recentSyncs = Array(shown.sorted { $0.timestamp > $1.timestamp }.prefix(50))
         updateStatusSummary()
     }
 
@@ -233,6 +237,7 @@ final class TimeServerService {
     }
 
     func clearActivityLog() {
+        clearedActivityBefore = Date()
         recentSyncs = []
     }
 

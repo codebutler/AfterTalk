@@ -34,7 +34,8 @@ private let logger = Logger(label: "com.codebutler.aftertalk.host")
 ///
 /// On Ethernet a router can also come up after the host. The host then asks it for the zone, without which
 /// lookups for a named zone cannot be answered, and moves to an address in the network range of the cable,
-/// which stations behind the router can reach (Ch. 4 p. 4-8 & Ch. 8 p. 8-9).
+/// which stations behind the router can reach (Ch. 4 p. 4-8 & Ch. 8 p. 8-9). It does the same when the routers were
+/// silent for 50 seconds, because those that come then can give the cable another range and zone (Ch. 5 p. 5-19).
 ///
 /// A host can be started again after `stop()`. Sockets do not survive that.
 public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendable {
@@ -92,6 +93,8 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     private var phase = Phase.stopped
     private var currentAddress: AppleTalkAddress?
     private var learnedZone: String?
+    /// The network range that the routers of this cable name, and when one of them was heard last.
+    private var cableRange: (range: AppleTalkNetworkRange, heardAt: ContinuousClock.Instant)?
     private var sockets: [UInt8: AppleTalkHostSocket] = [:]
     private var names: NBPNameTable
     private var dynamicNumbers = DynamicSocketNumbers()
@@ -111,6 +114,8 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     var quietTimeBeforeMove: Duration = .seconds(150)
     /// Seconds between two AARP Probes for the new address (Ch. 2 p. 2-15).
     var moveProbeInterval = AppleTalkAddressAcquirer.defaultProbeIntervalSeconds
+    /// How long the routers have to be silent before another range and zone count.
+    var routerLifetime = AppleTalkNode.routerLifetime
     private var hiddenNames = AppleTalkHiddenNames.nothing
     private var secretName: NBPName?
 
@@ -170,6 +175,9 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         }
     }
 
+    /// The names that servers have registered here now.
+    var registeredNames: [NBPRegisteredName] { lock.withLock { names.all } }
+
     /// For which names on this node lookups stay unanswered. Its sockets go on working, so whoever
     /// is connected already notices nothing.
     ///
@@ -225,12 +233,16 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         do {
             if options.ownsTransport { try await io.open(interface: interface, promiscuous: true) }
             try Task.checkCancellation()
-            let (address, zone) = try await acquireAddress()
+            let (address, router) = try await acquireAddress()
+            if let router, let ethernet = io as? LocalAppleTalkService {
+                await ethernet.setRouter(router, expiresAfter: routerLifetime)
+            }
             try Task.checkCancellation()
             let queue = DatagramQueue(capacity: options.servicesQueue)
             lock.withLock {
                 currentAddress = address
-                learnedZone = zone
+                learnedZone = router?.defaultZone
+                cableRange = router.map { ($0.networkRange, .now) }
                 lastUnicast = nil
                 services = queue
                 stats = AppleTalkNode.Statistics()
@@ -246,7 +258,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         }
     }
 
-    private func acquireAddress() async throws -> (AppleTalkAddress, zone: String?) {
+    private func acquireAddress() async throws -> (AppleTalkAddress, AppleTalkRouterInfo?) {
         if let address = options.address {
             try await io.setLocalAddress(network: address.network, node: address.node)
             return (address, nil)
@@ -264,7 +276,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
             fetchZoneList: false,
             probeTimeout: options.routerProbeTimeout
         )
-        return (address, discovery.myZone)
+        return (address, discovery.router)
     }
 
     /// Closes every socket, stops reading and closes the transport if the host owns it. Returns when
@@ -322,6 +334,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         services = nil
         currentAddress = nil
         learnedZone = nil
+        cableRange = nil
     }
 
     // MARK: - Sockets
@@ -467,7 +480,16 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
               datagram.protocolType == RTMPConstants.dataProtocolType,
               let rtmp = RTMPParser.parseData(datagram.payload), rtmp.isExtended else { return }
         lock.withLock {
-            guard case .running = phase, routerFollower == nil,
+            guard case .running = phase else { return }
+            let now = ContinuousClock.now
+            if let known = cableRange, now - known.heardAt < routerLifetime {
+                // All routers of a cable have to agree. One that doesn't is ignored (Ch. 5 p. 5-20).
+                guard rtmp.networkRange == known.range else { return }
+            } else if cableRange != nil {
+                learnedZone = nil
+            }
+            cableRange = (rtmp.networkRange, now)
+            guard routerFollower == nil,
                   learnedZone == nil || shouldMoveLocked(into: rtmp.networkRange) else { return }
             routerFollower = Task {
                 await self.follow(rtmp.networkRange)
@@ -483,7 +505,6 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
 
     private func shouldMoveLocked(into range: AppleTalkNetworkRange) -> Bool {
         guard options.address == nil, io is LocalAppleTalkService, let currentAddress,
-              AppleTalkAddressAcquirer.startupNetworkRange.contains(currentAddress.network),
               !range.contains(currentAddress.network) else { return false }
         return lastUnicast.map { ContinuousClock.now - $0 >= quietTimeBeforeMove } ?? true
     }
@@ -498,7 +519,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
             socket.closeNow()
             guard !Task.isCancelled, let router, let zone = router.defaultZone, router.networkRange == range else { return }
             if let ethernet = io as? LocalAppleTalkService {
-                await ethernet.setRouter(router, expiresAfter: AppleTalkNode.routerLifetime)
+                await ethernet.setRouter(router, expiresAfter: routerLifetime)
             }
             lock.withLock { learnedZone = zone }
             logger.debug("host on \(interface) is in zone \(zone)")

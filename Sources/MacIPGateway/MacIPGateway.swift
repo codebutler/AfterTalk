@@ -357,8 +357,8 @@ extension MacIPUplink {
 
 /// Gives Macs addresses of a network that the gateway does not rule: other computers have some of them too.
 public protocol MacIPAddressSource: Sendable {
-    /// The gateway is there. `isInUse` asks its Macs whether one has an address.
-    func begin(isInUse: @escaping @Sendable (IPv4Address) async -> Bool) async
+    /// The gateway is there. `isInUse` tells whether one of its Macs has an address.
+    func begin(isInUse: @escaping MacIPAddressCheck) async
     /// The DNS server that came with the addresses.
     var dnsServer: IPv4Address? { get async }
     /// An address for a Mac that asks for one. May take several seconds.
@@ -376,6 +376,10 @@ public protocol MacIPAddressSource: Sendable {
     /// Called every half minute, to renew addresses and to give back those that are no longer used.
     func maintain() async
 }
+
+/// Whether a Mac has `address`. With `mustAnswer`, only its answer to a lookup counts, not that it sent something
+/// lately.
+public typealias MacIPAddressCheck = @Sendable (_ address: IPv4Address, _ mustAnswer: Bool) async -> Bool
 
 /// Makes the uplink of a gateway that starts. `send` takes an IPv4 packet for a Mac.
 public typealias MacIPUplinkFactory =
@@ -556,7 +560,7 @@ public actor MacIPGateway {
 
         await uplink.start()
         addresses = uplink.addresses
-        await addresses?.begin { [weak self] address in await self?.isUsedByMac(address) ?? false }
+        await addresses?.begin { [weak self] in await self?.isUsedByMac($0, mustAnswer: $1) ?? false }
         guard lifecycleGeneration == gen else {
             await uplink.stop()
             throw CancellationError()
@@ -812,16 +816,18 @@ public actor MacIPGateway {
 
     // MARK: - Addresses from the Uplink's Network
 
-    /// Whether a Mac on this network has `ip`: it sent something lately, or it answers a lookup.
-    private func isUsedByMac(_ ip: IPv4Address) async -> Bool {
-        // A lease that ran out also tells where the Mac was, for one behind a router.
+    /// Whether a Mac on this network has `ip`: it sent something lately (unless it `mustAnswer`), or it answers a
+    /// lookup.
+    private func isUsedByMac(_ ip: IPv4Address, mustAnswer: Bool) async -> Bool {
         leases.purgeExpired()
-        if leases.isActiveClientIP(ip) { return true }
+        if !mustAnswer, leases.isActiveClientIP(ip) { return true }
+        // A lease that ran out also tells where the Mac was, for one behind a router.
+        let holder = leases.resolve(ip: ip)?.address ?? leases.formerHolder(of: ip)
         lookupAnswers[ip] = nil
         for _ in 0..<2 {
             lastNBPLookupSent[ip] = nil
             await sendNBPLookupForIP(ip)
-            if let holder = leases.formerHolder(of: ip) { await sendNBPLookup(for: ip, to: holder, zone: "*") }
+            if let holder { await sendNBPLookup(for: ip, to: holder, zone: "*") }
             for _ in 0..<8 {
                 try? await Task.sleep(for: .milliseconds(50))
                 if lookupAnswers[ip] != nil { return true }
