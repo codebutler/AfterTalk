@@ -50,7 +50,9 @@ struct LocalVolumeNameTests {
         }
         #expect(["a:b", "%2e", "%2e%2e"].map(AFPBrowserFolderName.macName) == ["a/b", "%2e", "%2e%2e"])
         // Names from programs on the host stay what they are.
-        for name in ["Part%2FSerial", "%2ENotes", "a%00b", "50%3Foff"] { #expect(AFPBrowserFolderName.macName(name) == name) }
+        for name in ["a%00b", "Save%20As", "100%"] { #expect(AFPBrowserFolderName.macName(name) == name) }
+        // A disk may take both spellings of a code for one file, which then needs one Mac name.
+        #expect(["Part%2FSerial", "%2ENotes"].map(AFPBrowserFolderName.macName) == ["Part/Serial", ".Notes"])
         let pairs = ["%2e", "%252e", "Part%2fA", "Part:A", ".env", "b"]
         #expect(AFPHostName.listed(pairs, macName: AFPBrowserFolderName.macName, hostName: AFPBrowserFolderName.hostName)
             == ["%252e", "Part%2fA", "b"])

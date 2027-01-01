@@ -12,8 +12,8 @@ import AFPProtocol
 /// such character is kept as `%` and its two-digit code: `.Notes` is `%2eNotes`, and `Notes 1/2` is `Notes 1%2f2`.
 ///
 /// A `%` that would read as such a code is kept as `%25`. Others stay, so `100%` and `Save%20As` keep their names.
-/// Codes are in lower case. Programs write `Part%2FSerial` in upper case, and such a file keeps its name too, but a
-/// Mac's `%2F` is kept as `%252F`, because a disk may not tell it from `%2f`.
+/// Codes are written in lower case but read in both: a disk may not tell `%2F` from `%2f`, and a file must not have
+/// two Mac names there. So `Part%2FSerial` of another program is `Part/Serial` for Macs.
 /// Names with a period at the start would be accepted, but those are the computer's hidden files.
 public enum AFPBrowserFolderName {
     /// The host name for a name from a client, checked like ``AFPHostName/element(_:normalize:)``.
@@ -44,7 +44,7 @@ public enum AFPBrowserFolderName {
         var index = 0
         while index < name.count {
             if name[index] == percent, let length = codeLength(in: name, at: index),
-               let byte = hexByte(in: name, at: index + 1), name[index + 2] == hexDigit(byte & 15) {
+               let byte = hexByte(in: name, at: index + 1) {
                 result.append(byte)
                 // After `%25`, the rest of the code is text.
                 if byte == percent { result += name[(index + 3)..<(index + length)] }
