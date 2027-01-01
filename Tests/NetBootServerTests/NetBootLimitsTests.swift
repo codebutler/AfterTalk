@@ -377,6 +377,9 @@ struct NetBootLimitsTests {
 
         configuration.afpVolumeDirectory = folder
         #expect(!NetBootServerCoordinator.resolveApple2AFPVolumeDirectory(configuration, fallback: folder).isReadOnly)
+
+        // Everybody on the network is a guest, and other computers start up from these files.
+        #expect(NetBootServerCoordinator.apple2VolumeAccess(configuration).guestReadOnly)
     }
 }
 

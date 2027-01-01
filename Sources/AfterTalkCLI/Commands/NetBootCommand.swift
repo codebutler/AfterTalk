@@ -221,7 +221,7 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, help: "AppleTalk AFP volume name for Apple II startup files (default: A2BOOT; ProDOS 8 needs a letter followed by up to 14 letters, digits or periods)")
         var a2VolumeName: String = A2BootConstants.defaultAFPVolumeName
 
-        @Flag(inversion: .prefixedNo, help: "Allow AFP 'No User Authent' guest login for Apple II NetBoot clients (default: enabled)")
+        @Flag(inversion: .prefixedNo, help: "Let guests start from the Apple II volume, read-only (default: enabled)")
         var a2Guest: Bool = true
 
         @Option(name: .long, help: "Custom AFP username for Apple II NetBoot startup volume (required with --no-a2-guest unless --afp-user is customized; password via --a2-afp-password-stdin or AFTERTALK_APPLE2_PASSWORD)")

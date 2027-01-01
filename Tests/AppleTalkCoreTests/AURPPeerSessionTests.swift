@@ -455,6 +455,55 @@ struct AURPPeerSessionTests {
         let link = AURPUDPWireLink(peerHost: "127.0.0.1", localPort: other.port)
         await #expect(throws: AURPError.self) { _ = try await link.open { _ in } }
     }
+
+    // MARK: - Limits
+
+    private func packet(_ id: UInt16, _ sequence: UInt16, _ command: AURPCommand) -> AURPPacket {
+        .routing(
+            destinationDI: .ipv4(10, 0, 0, 1), sourceDI: .ipv4(10, 0, 0, 2), connectionID: id, sequenceNumber: sequence,
+            flags: [], command: command
+        )
+    }
+
+    private func bytes(_ packets: [AURPPacket]) -> Int { packets.reduce(0) { $0 + $1.encode().count } }
+
+    @Test("A network named twice in a zone request is answered once, and the answers have a limit")
+    func zoneRequestLimit() {
+        let now = ContinuousClock.now
+        var peer = Peer(1, to: 2, networks: 100...100, now: now, initiates: false)
+        peer.exports.zones[100] = (0..<10).map { "A zone with a longer name \($0)" }
+        _ = peer.receive(packet(77, 0, .openReq(version: 1, options: [])), now: now)
+        let once = bytes(peer.receive(packet(77, 0, .ziReq(networks: [100])), now: now))
+        #expect(once > 300)
+        let repeated = [UInt16](repeating: 100, count: 2000)
+        #expect(bytes(peer.receive(packet(77, 0, .ziReq(networks: repeated)), now: now)) == once)
+
+        var total = 0
+        for _ in 0..<10_000 { total += bytes(peer.receive(packet(77, 0, .ziReq(networks: [100])), now: now)) }
+        #expect(total < 700_000)
+        // A real peer that asks again later gets its answer.
+        #expect(bytes(peer.receive(packet(77, 0, .ziReq(networks: [100])), now: now + .seconds(5))) == once)
+    }
+
+    @Test("Zone lists of networks that the peer never offered are not kept")
+    func unknownNetworks() throws {
+        let now = ContinuousClock.now
+        var peer = Peer(1, to: 2, networks: 100...100, now: now)
+        guard case .routing(let request, _) = try #require(peer.absorb(peer.session.start(now: now)).first).body else {
+            Issue.record("No Open-Req")
+            return
+        }
+        let id = request.connectionID
+        _ = peer.receive(packet(id, 0, .openRsp(updateRateOrError: 1, options: [])), now: now)
+        for network in UInt16(1000)..<3000 {
+            let tuple = AURPZoneTuple(network: network, zoneName: "Nowhere")
+            _ = peer.receive(packet(id, 0, .ziRsp(isExtended: true, declaredCount: 65_535, tuples: [tuple])), now: now)
+            _ = peer.receive(packet(id, 0, .ziRsp(isExtended: false, declaredCount: 1, tuples: [tuple])), now: now)
+        }
+        #expect(peer.session.zones.isEmpty)
+        #expect(peer.session.partialZoneListCount == 0)
+    }
+
 }
 
 #endif

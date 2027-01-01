@@ -82,7 +82,7 @@ public actor AppleTalkRouter {
     private var unannouncedNetworks: Set<UInt16> = []
 
     /// One route that an exterior peer offers, with the zones it gave for it.
-    private struct ExteriorReport {
+    private struct ExteriorReport: Equatable {
         let route: AURPRouteTuple
         var zones: [String]?
     }
@@ -1074,7 +1074,7 @@ public actor AppleTalkRouter {
         // here.
         let isForged = ingress.port.config.kind.isExterior && (
             isOnCableHere(datagram.source.network)
-                || Self.nbpRequestorNetwork(in: datagram).map(isOnCableHere) == true
+                || Self.nbpRequestorNetwork(in: datagram).map { $0 == 0 || isOnCableHere($0) } == true
         )
         guard let rule = isForged ? .forgedSender : firewall.violation(in: datagram) else { return false }
         firewallDrops += 1
@@ -2302,6 +2302,8 @@ public actor AppleTalkRouter {
     private func handleExteriorEvent(_ event: ExteriorPortRoutingEvent) async {
         switch event {
         case .routesSynced(let portID, let routes, let zonesByNet):
+            let tableBefore = routingTable.entries
+            let known = exteriorReports[portID] ?? [:]
             exteriorReports[portID] = Dictionary(
                 routes.map { ($0.rangeStart, ExteriorReport(route: $0, zones: zonesByNet[$0.rangeStart])) },
                 uniquingKeysWith: { _, last in last }
@@ -2311,6 +2313,9 @@ public actor AppleTalkRouter {
             for route in routes {
                 let range = AppleTalkNetworkRange(start: route.rangeStart, end: route.rangeEnd)
                 newRanges.insert(range)
+                // Most of a peer's table is the same as before.
+                if known[route.rangeStart] == ExteriorReport(route: route, zones: zonesByNet[route.rangeStart]),
+                   routingTable.entry(forExactRange: range)?.portID == portID { continue }
                 installExteriorRoute(route, portID: portID, zones: zonesByNet[route.rangeStart])
             }
             for stale in oldRanges.subtracting(newRanges) {
@@ -2321,7 +2326,7 @@ public actor AppleTalkRouter {
                 active.isSeeded = !routes.isEmpty
                 activePorts[portID] = active
             }
-            await broadcastRTMPDataAllPorts()
+            if routingTable.entries != tableBefore { await broadcastRTMPDataAllPorts() }
 
         case .routeEvents(let portID, let events, let zonesByNet):
             var routesChanged = false

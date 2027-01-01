@@ -583,6 +583,8 @@ sudo aft macip start --direct --pool-start 192.168.1.200 --pool-end 192.168.1.22
 - **Limits:** other computers can open connections to the Macs, but this computer itself can't. Macs receive no broadcasts or multicasts from the network. Guest networks, and access points that isolate their clients, may not let the packets through. A DHCP server that runs on this same computer can't be used: set a range.
 - **Firewall:** the checks of `PacketFirewall` apply, and the internet can't open connections to the Macs, even without address translation (`unsolicited_from_internet`).
 
+The gateway answers only Macs on its own cable, and on cables that a router joins directly to it (distance 0 in that router's RTMP Data). Macs behind an AURP tunnel, with a peer, or more than one router away get no answer.
+
 In `aft daemon` and MCP, the `macip` service takes `"mode": "direct"`, and optionally `pool_start`, `pool_end`, and `lan_interface`.
 
 In AfterTalk, configure the MacIP Gateway in **Settings → MacIP** and monitor active client IP leases in **AppleTalk Tools → MacIP Leases** (via the **Leases…** button in the Settings header). MacIP clients can also point their browser's HTTP proxy directly at `<gatewayIP>:<proxyPort>` (for example, `192.168.199.1:1984`) — as well as host-local AFP (`:548`) and LPR (`:515`) — because the userspace NAT engine maps virtual `gatewayIP` traffic to host loopback (`127.0.0.1`). The gateway only passes traffic to the standard ports of AfterTalk's own services on the host (LPR `515`, AFP `548`, Retro Proxy `1984`, Program Linking `3031`, the TLS Bridge presets, and UDP `123` / `427`); other host ports, and loopback or link-local addresses, are refused.

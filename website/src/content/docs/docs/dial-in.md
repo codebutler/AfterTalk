@@ -56,6 +56,8 @@ See [`aft talk dialin`](/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--di
 
 Some Macs have AppleTalk but no internet connection of their own, such as a Mac Plus, SE or PowerBook on a LocalTalk cable. **MacIP** gives them an IP address and access to the internet through AfterTalk. By default, they share this computer’s connection.
 
+Only your own Macs can use it: those on the same AppleTalk network as AfterTalk, and those on a network that a router connects directly to it. Macs that reach you through GlobalTalk, another tunnel or a peer can’t.
+
 ### Start the gateway
 
 1. Open **Settings → MacIP**.

@@ -212,6 +212,7 @@ public final class AppleTalkNode: @unchecked Sendable {
     private var tasks: [Task<Void, Never>] = []
     private var isClosed = false
     private var isAskingForZone = false
+    private var neighbors = NeighborCables()
     private var stats = Statistics()
     private let trafficTracker = AppleTalkTrafficTracker()
 
@@ -292,6 +293,8 @@ public final class AppleTalkNode: @unchecked Sendable {
         }
         return result
     }
+
+    public func isNextCable(_ network: UInt16) -> Bool { lock.withLock { neighbors.contains(network) } }
 
     public var statistics: Statistics {
         lock.withLock {
@@ -639,15 +642,21 @@ public final class AppleTalkNode: @unchecked Sendable {
 
     private func runServices() async {
         var pace = BurstPacer()
+        let answers = AnswerTasks()
+        defer { answers.cancelAll() }
         while !Task.isCancelled {
             guard let datagram = try? await servicesQueue.pop() else { return }
             await pace.step()
             if datagram.protocolType == RTMPConstants.dataProtocolType && datagram.destinationSocket == RTMPConstants.socket {
                 await handleRTMPData(datagram)
             } else if datagram.protocolType == DDPConstants.protocolNBP {
-                await handleNBP(datagram)
+                if isLookupReply(datagram) {
+                    collectLookupReply(datagram)
+                } else {
+                    answers.run { await self.answerLookup(datagram) }
+                }
             } else {
-                await handleEcho(datagram)
+                answers.run { await self.handleEcho(datagram) }
             }
         }
     }
@@ -656,6 +665,7 @@ public final class AppleTalkNode: @unchecked Sendable {
     /// Learns or refreshes `A-ROUTER` from RTMP Data broadcasts and resets the 50s aging timer.
     /// Rejects RTMP Data whose cable range disagrees with an already-established `THIS-NET-RANGE`.
     private func handleRTMPData(_ datagram: AppleTalkDatagram) async {
+        lock.withLock { neighbors.note(datagram) }
         guard let rtmp = RTMPParser.parseData(datagram.payload) else { return }
         let aging = Duration.seconds(Int64(RTMPConstants.agingTimeout))
         let updated: AppleTalkRouterInfo? = lock.withLock {
@@ -717,33 +727,34 @@ public final class AppleTalkNode: @unchecked Sendable {
         }
     }
 
-    private func handleNBP(_ datagram: AppleTalkDatagram) async {
+    private func isLookupReply(_ datagram: AppleTalkDatagram) -> Bool {
+        datagram.payload.first.map { $0 >> 4 } == NBPConstants.lookupReply
+    }
+
+    private func collectLookupReply(_ datagram: AppleTalkDatagram) {
         let payload = Data(datagram.payload)
         guard payload.count >= 2 else { return }
-        switch payload[0] >> 4 {
-        case NBPConstants.lookup, NBPConstants.fwdReq:
-            guard let (address, localZone, names) = namesTable(),
-                  let reply = NBPResponder.reply(
-                      to: datagram, at: address, localZone: localZone,
-                      isNonExtendedLink: service.isNonExtendedLocalTalk, candidates: names.candidates(for:)
-                  ) else { return }
-            for packet in reply.packets {
-                do {
-                    try await send(
-                        from: NBPConstants.nisSocket, to: reply.destination,
-                        protocolType: DDPConstants.protocolNBP, payload: packet,
-                        replyingTo: reply.linkDestination
-                    )
-                } catch {
-                    logger.debug("NBP reply failed: \(error)")
-                }
+        let tuples = NBPParser.parseLookupReply(payload)
+        lock.withLock { lookups[payload[1]]?.add(tuples) }
+    }
+
+    private func answerLookup(_ datagram: AppleTalkDatagram) async {
+        guard let (address, localZone, names) = namesTable(),
+              let reply = NBPResponder.reply(
+                  to: datagram, at: address, localZone: localZone,
+                  isNonExtendedLink: service.isNonExtendedLocalTalk, candidates: names.candidates(for:)
+              ) else { return }
+        for packet in reply.packets {
+            do {
+                try await send(
+                    from: NBPConstants.nisSocket, to: reply.destination,
+                    protocolType: DDPConstants.protocolNBP, payload: packet,
+                    replyingTo: reply.linkDestination
+                )
+            } catch {
+                logger.debug("NBP reply failed: \(error)")
+                return
             }
-        case NBPConstants.lookupReply:
-            let id = payload[1]
-            let tuples = NBPParser.parseLookupReply(payload)
-            lock.withLock { lookups[id]?.add(tuples) }
-        default:
-            return
         }
     }
 

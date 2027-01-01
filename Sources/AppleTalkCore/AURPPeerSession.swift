@@ -25,6 +25,21 @@ public struct AURPPeerSession: Sendable {
 
     // MARK: - Configuration
 
+    /// What is kept from one peer. All of GlobalTalk fits several times.
+    enum Limits {
+        static let routes = 8192
+        /// An extended network has at most 255 zones (*Inside AppleTalk, 2nd Ed.*, Ch. 8 p. 8-4).
+        static let zonesPerNetwork = 255
+        /// Names in all zone lists together. Every network keeps at least one.
+        static let zoneNames = 32_768
+        /// Zone lists being collected at a time. If there are more, packets were lost, and all are asked for again.
+        static let partialZoneLists = 256
+        static let domainZones = 8192
+        /// Bytes of zone answers sent at once, and per second from then on.
+        static let zoneAnswerBurst = 524_288.0
+        static let zoneAnswerRate = 65_536.0
+    }
+
     /// Connection policy and timers (`'UCns':0`, `09-appletalk-core-aurp.md` §3.2).
     public struct Configuration: Sendable {
         /// Whether we open (and reopen) the receiver connection ourselves. A listen-only peer
@@ -179,6 +194,13 @@ public struct AURPPeerSession: Sendable {
     /// Subcode 2 `ZI-Rsp` lists still being collected. The declared count covers all packets of
     /// that network (AIR 3.0.1 `CODE:1` `RTMPOSTEXTZONEFUNC` `0x6f72`).
     private var partialZones: [UInt16: (expected: Int, zones: [String])] = [:]
+    /// How many lists are being collected. For tests.
+    var partialZoneListCount: Int { partialZones.count }
+    /// The number of names in ``zones``.
+    private var zoneNameCount = 0
+    /// Bytes of zone answers that may still be sent now.
+    private var zoneAnswerAllowance = Limits.zoneAnswerBurst
+    private var allowanceUpdatedAt: ContinuousClock.Instant
 
     private var senderConnectionID: UInt16?
     private var senderOpenedAt: ContinuousClock.Instant
@@ -216,6 +238,7 @@ public struct AURPPeerSession: Sendable {
         self.senderOpenedAt = now
         self.senderLastHeard = now
         self.retransmitAt = now
+        self.allowanceUpdatedAt = now
     }
 
     // MARK: - Inspection
@@ -227,7 +250,7 @@ public struct AURPPeerSession: Sendable {
     public var isSenderOpen: Bool { senderConnectionID != nil }
 
     /// `true` when the zone list of every learned network is known and current.
-    public var hasAllZones: Bool { networksMissingZones().isEmpty }
+    public var hasAllZones: Bool { !routes.keys.contains(where: isMissingZones) }
 
     /// `true` when nothing asked of the peer about zones is still unanswered.
     public var isZoneDiscoveryComplete: Bool {
@@ -546,7 +569,23 @@ public struct AURPPeerSession: Sendable {
     }
 
     private func networksMissingZones() -> [UInt16] {
-        routes.keys.filter { (zones[$0] ?? []).isEmpty || staleZones.contains($0) }.sorted()
+        routes.keys.filter(isMissingZones).sorted()
+    }
+
+    private func isMissingZones(_ network: UInt16) -> Bool {
+        (zones[network] ?? []).isEmpty || staleZones.contains(network)
+    }
+
+    /// Replaces or, with `nil`, removes the zone list of a network.
+    private mutating func setZones(_ names: [String]?, for network: UInt16) {
+        zoneNameCount -= zones[network]?.count ?? 0
+        guard let names else {
+            zones[network] = nil
+            return
+        }
+        let room = max(1, min(Limits.zonesPerNetwork, Limits.zoneNames - zoneNameCount))
+        zones[network] = Array(names.prefix(room))
+        zoneNameCount += min(names.count, room)
     }
 
     private mutating func clearReceiver() {
@@ -557,6 +596,7 @@ public struct AURPPeerSession: Sendable {
         domainZonesPending = false
         routes.removeAll()
         zones.removeAll()
+        zoneNameCount = 0
         domainZones.removeAll()
         staleZones.removeAll()
         partialZones.removeAll()
@@ -640,15 +680,16 @@ public struct AURPPeerSession: Sendable {
             receiverLastHeard = now
             for route in received where route.distance <= AURPConstants.maxValidHopCount {
                 store(route)
-                zones[route.rangeStart] = Self.merging([zoneName], into: zones[route.rangeStart] ?? [])
+                guard routes[route.rangeStart] != nil else { continue }
+                setZones(Self.merging([zoneName], into: zones[route.rangeStart] ?? []), for: route.rangeStart)
             }
             out.events.append(.routesChanged)
 
         case .gdzlRsp(let startIndex, let names):
             guard header.sequenceNumber == 0, startIndex >= 0 else { return }
             receiverLastHeard = now
-            domainZones = Self.merging(names, into: domainZones)
-            if header.flags.contains(.last) || names.isEmpty {
+            domainZones = Array(Self.merging(names, into: domainZones).prefix(Limits.domainZones))
+            if header.flags.contains(.last) || names.isEmpty || domainZones.count == Limits.domainZones {
                 domainZonesPending = false
             } else {
                 out.packets.append(packet(
@@ -718,6 +759,7 @@ public struct AURPPeerSession: Sendable {
                 removeRoute(startingAt: route.rangeStart)
                 changed = true
             case .netZoneChange:
+                guard routes[route.rangeStart] != nil else { continue }
                 staleZones.insert(route.rangeStart)
                 // Names collected before the change must not mix with the new list.
                 partialZones.removeValue(forKey: route.rangeStart)
@@ -741,6 +783,7 @@ public struct AURPPeerSession: Sendable {
     /// `CODE:1` `0x6004..0x60ba`, `0x6270`).
     private mutating func store(_ route: AURPRouteTuple) {
         if route.distance <= AURPConstants.maxValidHopCount {
+            guard routes.count < Limits.routes || routes[route.rangeStart] != nil else { return }
             routes[route.rangeStart] = route
         } else {
             removeRoute(startingAt: route.rangeStart)
@@ -749,19 +792,22 @@ public struct AURPPeerSession: Sendable {
 
     private mutating func removeRoute(startingAt network: UInt16) {
         routes.removeValue(forKey: network)
-        zones.removeValue(forKey: network)
+        setZones(nil, for: network)
         staleZones.remove(network)
         partialZones.removeValue(forKey: network)
     }
 
     private mutating func storeZones(_ names: [String], for network: UInt16) {
-        zones[network] = Self.merging(names, into: [])
+        // The peer names only networks of routes that it sent before.
+        guard routes[network] != nil else { return }
+        setZones(Self.merging(names, into: []), for: network)
         staleZones.remove(network)
         partialZones.removeValue(forKey: network)
     }
 
     private mutating func storeExtendedZones(_ tuples: [AURPZoneTuple], declaredCount: Int) {
-        guard let network = tuples.first?.network, declaredCount > 0 else { return }
+        guard let network = tuples.first?.network, declaredCount > 0, routes[network] != nil else { return }
+        let declaredCount = min(declaredCount, Limits.zonesPerNetwork)
         // A list can come twice (after the RI-Rsp and after our ZI-Req). When a packet of the second copy
         // is lost, the rest of it must not wait here and mix with the list of a later zone change.
         guard zones[network] == nil || staleZones.contains(network) else { return }
@@ -774,6 +820,7 @@ public struct AURPPeerSession: Sendable {
         if partial.zones.count >= partial.expected {
             storeZones(partial.zones, for: network)
         } else {
+            if partialZones.count >= Limits.partialZoneLists, partialZones[network] == nil { partialZones.removeAll() }
             partialZones[network] = partial
         }
     }
@@ -899,6 +946,7 @@ public struct AURPPeerSession: Sendable {
             sendRouteTable(exports, now: now, output: &out)
 
         case .ziReq(let networks):
+            guard mayAnswerAboutZones(now: now) else { return }
             appendZoneInfo(
                 for: networks.isEmpty ? exports.routes.map(\.rangeStart) : networks,
                 exports: exports,
@@ -906,11 +954,14 @@ public struct AURPPeerSession: Sendable {
             )
 
         case .gznReq(let zoneName):
-            guard !zoneName.isEmpty else { return }
+            guard !zoneName.isEmpty, mayAnswerAboutZones(now: now) else { return }
             out.packets.append(networksInZone(zoneName, exports: exports))
+            zoneAnswerAllowance -= Double(configuration.maxPacketSize)
 
         case .gdzlReq(let startIndex):
+            guard mayAnswerAboutZones(now: now) else { return }
             out.packets.append(domainZoneList(from: startIndex, exports: exports))
+            zoneAnswerAllowance -= Double(configuration.maxPacketSize)
 
         case .tickle:
             out.packets.append(packet(connectionID, .tickleAck))
@@ -952,12 +1003,21 @@ public struct AURPPeerSession: Sendable {
         sendNextSequenced(now: now, output: &out)
     }
 
-    /// Append `ZI-Rsp` packets for `networks` (AIR 3.0.1 `CODE:1` `RTMGETZONEFUNC` `0x641a`):
+    /// Whether a zone request is answered now. The answers are much larger than the requests, whose sender can be
+    /// forged (UDP), so without a limit they could be used to flood somebody else. A real peer asks again.
+    private mutating func mayAnswerAboutZones(now: ContinuousClock.Instant) -> Bool {
+        let elapsed = max(.zero, now - allowanceUpdatedAt) / .seconds(1)
+        allowanceUpdatedAt = now
+        zoneAnswerAllowance = min(Limits.zoneAnswerBurst, zoneAnswerAllowance + elapsed * Limits.zoneAnswerRate)
+        return zoneAnswerAllowance > 0
+    }
+
+    /// Append `ZI-Rsp` packets for `networks`, each once (AIR 3.0.1 `CODE:1` `RTMGETZONEFUNC` `0x641a`):
     /// - networks whose zone list fits are packed together with subcode 1, whose count is the
     ///   number of tuples in that packet;
     /// - a network whose list exceeds one packet uses subcode 2 packets, whose count is that
     ///   network's total number of zones.
-    private func appendZoneInfo(for networks: [UInt16], exports: Exports, output out: inout Output) {
+    private mutating func appendZoneInfo(for networks: [UInt16], exports: Exports, output out: inout Output) {
         guard let connectionID = senderConnectionID else { return }
         let budget = max(12, maxBodyBytes - 4) // subcode[2] + count[2]
         func size(_ tuple: AURPZoneTuple) -> Int {
@@ -966,6 +1026,7 @@ public struct AURPPeerSession: Sendable {
 
         var batch: [AURPZoneTuple] = []
         var used = 0
+        var bytes = 0
         func flush() {
             guard !batch.isEmpty else { return }
             out.packets.append(packet(
@@ -976,10 +1037,12 @@ public struct AURPPeerSession: Sendable {
             used = 0
         }
 
-        for network in networks {
+        var answered: Set<UInt16> = []
+        for network in networks where answered.insert(network).inserted {
             let tuples = (exports.zones[network] ?? []).map { AURPZoneTuple(network: network, zoneName: $0) }
             guard !tuples.isEmpty else { continue }
             let total = tuples.reduce(0) { $0 + size($1) }
+            bytes += total
             if total > budget {
                 flush()
                 for chunk in Self.chunks(tuples, budget: budget, size: size) {
@@ -997,6 +1060,7 @@ public struct AURPPeerSession: Sendable {
             }
         }
         flush()
+        zoneAnswerAllowance -= Double(bytes)
     }
 
     /// `GZN-Rsp`: the exported networks in `zoneName`, truncated to one packet

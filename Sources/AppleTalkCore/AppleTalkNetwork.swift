@@ -148,6 +148,11 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
         }
     }
 
+    public func isNextCable(_ network: UInt16) -> Bool {
+        if let sharedHost { return sharedHost.isNextCable(network) }
+        return lock.withLock { hosts }.contains { $0.host.isNextCable(network) }
+    }
+
     private static var oneSocket: AppleTalkSocketHost.Options {
         var options = AppleTalkSocketHost.Options()
         options.stopsWithLastSocket = true

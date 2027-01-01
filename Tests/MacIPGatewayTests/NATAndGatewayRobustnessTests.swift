@@ -327,6 +327,57 @@ struct NATAndGatewayRobustnessTests {
         try await server.close()
     }
 
+    @Test("Acknowledging data early does not pile up packets for a slow line")
+    func earlyAcknowledgements() async throws {
+        let (server, port) = try await tcpServer(greeting: Data(count: 4 << 20))
+        // Nothing leaves while the gate is shut, like a line that is much slower than the server.
+        let (gate, openGate) = AsyncStream<Void>.makeStream()
+        let taken = Locked(0), first = Locked<UInt32?>(nil)
+        let nat = UserspaceNATEngine(
+            gatewayIP: Self.gateway, dnsServer: Self.gateway, maxTCPMSS: 536, enableICMPProxy: false,
+            hostServices: .standard(adding: [port]),
+            emitIPv4: { data in
+                guard let ip = IPv4Packet.parse(data, validateChecksum: false),
+                      let tcp = TCPPacket.parse(ip.payload, sourceIP: ip.source, destinationIP: ip.destination, validateChecksum: false)
+                else { return }
+                if tcp.flags.contains(.syn) { return first.update { $0 = tcp.sequenceNumber &+ 1 } }
+                taken.update { $0 += tcp.payload.count }
+                for await _ in gate {}
+            }
+        )
+        await nat.start()
+        func send(_ flags: TCPFlags, seq: UInt32, ack: UInt32) async {
+            let segment = TCPPacket(
+                sourcePort: 2000, destinationPort: port, sequenceNumber: seq, acknowledgmentNumber: ack, flags: flags,
+                windowSize: 65_535, options: Data(), payload: Data()
+            )
+            await nat.handleInboundPacket(IPv4Packet(
+                identification: 1, ttl: 64, protocolNumber: IPProtocol.tcp.rawValue, source: Self.client, destination: Self.gateway,
+                payload: segment.serialize(sourceIP: Self.client, destinationIP: Self.gateway)
+            ))
+        }
+        await send([.syn], seq: 100, ack: 0)
+        let deadline = ContinuousClock.now + .seconds(60)
+        while first.value == nil, .now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        var ack = try #require(first.value)
+        let start = ack
+        var most = 0
+        for _ in 0..<3000 {
+            // Everything that the gateway has made into packets, although none has arrived.
+            ack = await nat.queueState(ofClientPort: 2000)?.nextSequence ?? ack
+            await send([.ack], seq: 101, ack: ack)
+            most = max(most, await nat.queueState(ofClientPort: 2000)?.bytes ?? 0)
+            await Task.yield()
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(taken.value <= 536)
+        #expect(ack != start)
+        #expect(most <= UserspaceNATEngine.maxQueuedTCPBytes + 2048)
+        openGate.finish()
+        await nat.stop()
+        try await server.close()
+    }
+
     // MARK: - Isolation
 
     @Test("A new connection with reused ports is not ended by the old one's socket")
@@ -590,11 +641,20 @@ struct NATAndGatewayRobustnessTests {
         func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
         func readDDP() async throws -> AppleTalkDatagram? { try await inbox.pop() }
 
-        func receive(from node: UInt8, type: UInt8, _ payload: Data) {
+        func receive(from node: UInt8, on network: UInt16 = 1, type: UInt8, _ payload: Data) {
             inbox.push(AppleTalkDatagram(
-                sourceNet: 1, sourceNode: node, sourceSocket: 72,
+                sourceNet: network, sourceNode: node, sourceSocket: 72,
                 destinationNet: 1, destinationNode: 100, destinationSocket: 72,
                 protocolType: type, payload: payload
+            ))
+        }
+
+        /// A router's list of networks, which it broadcasts on its cable.
+        func receiveRouteBroadcast(from node: UInt8, _ networks: [(number: UInt8, distance: UInt8)]) {
+            inbox.push(AppleTalkDatagram(
+                sourceNet: 1, sourceNode: node, sourceSocket: 1,
+                destinationNet: 0, destinationNode: 0xFF, destinationSocket: 1, protocolType: 1,
+                payload: Data([0, 1, 8, node, 0, 1, 0x80, 0, 1, 0x82] + networks.flatMap { [0, $0.number, 0x80 | $0.distance, 0, $0.number, 0x82] })
             ))
         }
 
@@ -654,6 +714,34 @@ struct NATAndGatewayRobustnessTests {
         await gateway.stop()
     }
 
+    @Test("Only Macs on this cable and on one next to it are served")
+    func onlyNearMacs() async throws {
+        let io = TestIO()
+        let gateway = MacIPGateway(io: io, interface: "test", localAddress: Self.address)
+        try await gateway.start()
+        await io.receiveRouteBroadcast(from: 200, [(2, 0), (3, 1)])
+        let ping = ICMPPacket(type: ICMPPacket.typeEchoRequest, identifier: 1, sequence: 1, payload: Data()).serialize()
+        // The last one is answered, so those before it have been looked at.
+        for (node, network) in [(UInt8(31), UInt16(3)), (32, 300), (21, 2), (20, 1)] {
+            await io.receive(from: node, on: network, type: DDPConstants.protocolATP, ATPPacketBuilder.requestPacket(
+                transactionID: UInt16(node), userBytes: MacIPConstants.atpUserBytes,
+                payload: KIPControlMessage.encodeRequest(opcode: .ipAssign), exactlyOnce: false, bitmap: 0x01
+            ))
+            await io.receive(from: node, on: network, type: MacIPConstants.ddpProtocolIP, IPv4Packet(
+                identification: 1, protocolNumber: IPProtocol.icmp.rawValue, source: IPv4Address(192, 168, 199, node),
+                destination: Self.gateway, payload: ping
+            ).serialize())
+        }
+        for type in [DDPConstants.protocolATP, MacIPConstants.ddpProtocolIP] {
+            #expect(try await io.payloads(to: 20, type: type, count: 1).count == 1)
+            #expect(try await io.payloads(to: 21, type: type, count: 1).count == 1)
+            #expect(await io.sentPayloads(to: 31, type: type).isEmpty)
+            #expect(await io.sentPayloads(to: 32, type: type).isEmpty)
+        }
+        #expect(await gateway.snapshot().leases.count == 2)
+        await gateway.stop()
+    }
+
     @Test("A fragmented datagram between two Macs arrives as fragments within the MTU")
     func fragmentsBetweenMacs() async throws {
         let io = TestIO()
@@ -698,6 +786,26 @@ struct NATAndGatewayRobustnessTests {
         var repeated = IPv4Reassembler(maxReassembledSize: 16_384)
         for _ in 0..<20 { #expect(repeated.process(part(at: 0)) == nil) }
         #expect(repeated.process(part(at: 1480, more: false))?.payload.count == 2960)
+    }
+
+    @Test("Small parts sent again and again cost no more than their size")
+    func repeatedFragments() {
+        func part(_ id: UInt16, at offset: Int, count: Int, more: Bool = true) -> IPv4Packet {
+            IPv4Packet(
+                identification: id, moreFragments: more, fragmentOffsetBytes: offset, protocolNumber: IPProtocol.udp.rawValue,
+                source: IPv4Address(10, 0, 0, 1), destination: IPv4Address(10, 0, 0, 2), payload: Data(count: count)
+            )
+        }
+        var reassembler = IPv4Reassembler()
+        // The end comes first, and one part is missing until the last moment.
+        #expect(reassembler.process(part(1, at: 8000, count: 8, more: false)) == nil)
+        for index in 1..<1000 { #expect(reassembler.process(part(1, at: index * 8, count: 8)) == nil) }
+        let elapsed = ContinuousClock().measure {
+            for index in 0..<50_000 { _ = reassembler.process(part(1, at: 8 + index % 999 * 8, count: 8)) }
+        }
+        // Milliseconds normally. Putting the whole packet together each time takes minutes.
+        #expect(elapsed < .seconds(20))
+        #expect(reassembler.process(part(1, at: 0, count: 8))?.payload.count == 8008)
     }
 
     @Test("The gateway does not pass attacks from one Mac on to another")

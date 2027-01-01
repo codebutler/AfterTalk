@@ -23,6 +23,8 @@ public actor FakeLink: AppleTalkSelfAddressingIO, AppleTalkSocketDirectReplying 
     private var readErrors: [any Error] = []
     private var openGate: CheckedContinuation<Void, Never>?
     private var holdsOpen = false
+    /// Nodes that do not answer, so that sending to them takes until the sender gives up.
+    private var silentNodes: Set<UInt8> = []
     public private(set) var sent: [Sent] = []
     public private(set) var opens = 0
     public private(set) var closes = 0
@@ -36,6 +38,7 @@ public actor FakeLink: AppleTalkSelfAddressingIO, AppleTalkSocketDirectReplying 
 
     // The test's side
     public func become(network: UInt16, node: UInt8) { address = AppleTalkAddress(network: network, node: node, socket: 0) }
+    public func setSilent(_ nodes: Set<UInt8>) { silentNodes = nodes }
     public func setZone(_ zone: String) { self.zone = zone }
     public func holdOpen() { holdsOpen = true }
     public var isOpening: Bool { openGate != nil }
@@ -60,7 +63,8 @@ public actor FakeLink: AppleTalkSelfAddressingIO, AppleTalkSocketDirectReplying 
     }
     public func close() { closes += 1 }
     public func setLocalAddress(network: UInt16, node: UInt8) { become(network: network, node: node) }
-    public func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) {
+    public func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
+        if silentNodes.contains(destination.node) { try await Task.sleep(for: .seconds(600)) }
         sent.append(Sent(destination: destination, socket: sourceSocket, type: protocolType, payload: payload))
     }
     public func sendDDP(
@@ -72,9 +76,9 @@ public actor FakeLink: AppleTalkSelfAddressingIO, AppleTalkSocketDirectReplying 
             hardwareAddress: hardwareAddress
         ))
     }
-    public func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) {
+    public func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {
         for payload in payloads {
-            sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload)
+            try await sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload)
         }
     }
     public func readDDP() async throws -> AppleTalkDatagram? {
