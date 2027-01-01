@@ -12,17 +12,21 @@ import Testing
 
 /// A PAP printer that takes jobs, but never ends its side of the connection, as an EPSON Stylus Color 800 did
 /// (netatalk-admins, September 1997, messages 801 and 809). Only EOF from the printer is missing: it asks for data
-/// with `SendData` and answers `CloseConn`.
+/// with `SendData`, releases what it got and answers `CloseConn`. It can lose the last packet once, and then asks
+/// for it again after `retry`.
 private actor EndlessPrinterIO: AppleTalkDatagramIO {
     private static let printer = AppleTalkAddress(network: 1, node: 9, socket: 200)
     private let replies: AsyncStream<AppleTalkDatagram>
     private let reply: AsyncStream<AppleTalkDatagram>.Continuation
+    private let retry: Duration?
+    private var hasLostPacket = false
     private var sequence: UInt16 = 1
     private(set) var job = Data()
     private(set) var hasWholeJob = false
     private(set) var isClosed = false
 
-    init() {
+    init(losesLastPacketFor retry: Duration? = nil) {
+        self.retry = retry
         (replies, reply) = AsyncStream.makeStream()
     }
 
@@ -56,7 +60,16 @@ private actor EndlessPrinterIO: AppleTalkDatagramIO {
             ))
             askForData()
         } else if let data = PAPWire.parseData(header) {
+            if data.eof, let retry, !hasLostPacket {
+                hasLostPacket = true
+                try await Task.sleep(for: retry)
+                if !isClosed { askForData() }
+                return
+            }
             job.append(data.payload)
+            if data.endOfMessage {
+                answer(PAPWire.buildATPRelease(transactionID: header.transactionID))
+            }
             if data.eof {
                 hasWholeJob = true
             } else if data.endOfMessage {
@@ -95,6 +108,17 @@ struct EpsonStylusTests {
         #expect(await io.job == job)
         #expect(await io.hasWholeJob)
         #expect(await io.isClosed)
+    }
+
+    @Test("A last packet that got lost is sent again, even when the printer asks after the wait", .timeLimit(.minutes(1)))
+    func lostLastPacket() async throws {
+        let io = EndlessPrinterIO(losesLastPacketFor: .milliseconds(400))
+        let job = Data((0..<300).map { UInt8(truncatingIfNeeded: $0) })
+        try await PAPClient(io: io).sendJob(
+            job, to: AppleTalkAddress(network: 1, node: 9, socket: 200), endOfJobWait: .milliseconds(50)
+        )
+        #expect(await io.job == job)
+        #expect(await io.hasWholeJob)
     }
 
     @Test("Text is printed with the printer's own font")

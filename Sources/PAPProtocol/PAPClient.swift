@@ -282,6 +282,19 @@ public actor PAPConnection {
         }
     }
 
+    /// Waits until the peer has confirmed the last data that it was sent.
+    ///
+    /// ``writeAll(_:eof:progress:)`` returns when the packets are on their way. The peer confirms them with an ATP
+    /// release, and asks again when some got lost, after 15 seconds (*Inside AppleTalk, 2nd Ed.*, Ch. 9 on exactly-once
+    /// transactions and Ch. 10 p. 10-11). The release itself can get lost too, and is not sent again, so the wait ends after the
+    /// connection timeout. A peer that has gone silent ends the connection at that time.
+    public func waitForReceipt() async throws {
+        let end = ContinuousClock.now + timing.connectionTimeout
+        while lastXOResponse != nil, !isClosed, ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     private func sendUsingCredit(
         _ data: Data,
         eof: Bool,
@@ -1051,6 +1064,10 @@ public actor PAPClient {
             try await withThrowingTaskGroup(of: JobStep.self) { group in
                 group.addTask {
                     try await conn.writeAll(data, eof: true, progress: progress)
+                    if endOfJobWait != nil {
+                        // Until then, a printer that lost a packet still needs this connection.
+                        try await conn.waitForReceipt()
+                    }
                     return .sent
                 }
                 group.addTask {
