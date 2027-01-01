@@ -514,6 +514,7 @@ public actor RetroHTTPProxyServer {
                     rememberHTTPSAuthority(HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port))
                 }
             } catch {
+                try Task.checkCancellation()
                 // Without a connection or a TLS session nothing was sent, so any request may be tried again. But a form
                 // that a page sends with `https://` must not go out in the clear, and no form of a site that was linked
                 // with `https://` because of a certificate that someone may have faked.
@@ -653,6 +654,7 @@ public actor RetroHTTPProxyServer {
                 )
             }
 
+            try Task.checkCancellation()
             let (transformed, discoveredHTTPSAuthorities) = try await Self.transformOffActor(
                 upstreamResponse,
                 originalEndpoint: originalEndpoint,
@@ -681,6 +683,17 @@ public actor RetroHTTPProxyServer {
             )
             return transformed
         } catch {
+            if Task.isCancelled {
+                // The browser closed the connection, so nobody reads an answer.
+                let message = "The browser closed the connection."
+                logBuffer.append(
+                    kind: .httpProxy,
+                    clientAddress: clientAddress,
+                    summary: "\(request.method) \(originalEndpoint.absoluteURLString)",
+                    status: "Canceled by the browser"
+                )
+                return .plainError(statusCode: 502, title: "Bad Gateway", message: message, clientHTTPVersion: request.version)
+            }
             // Map upstream timeouts to 504 Gateway Timeout (RFC 9110 §15.6.5) and transport,
             // TLS, or upstream decompression errors to 502 Bad Gateway (RFC 9110 §15.6.3).
             let statusCode: Int
@@ -1046,6 +1059,7 @@ public actor RetroHTTPProxyServer {
     /// Connects to `endpoint` via SwiftNIO `ClientBootstrap` (attaching `NIOSSLClientHandler`
     /// with RFC 6066 SNI when `endpoint.scheme == "https"`), sends an HTTP/1.1 origin-form
     /// request, and collects the complete ``HTTPResponse`` using ``IncrementalHTTPResponseParser``.
+    /// Cancelling the task closes the connection.
     private static func fetchUpstream(
         request: HTTPRequest,
         endpoint: HTTPTargetEndpoint,
@@ -1112,6 +1126,7 @@ public actor RetroHTTPProxyServer {
                 }
             }
 
+        try Task.checkCancellation()
         let channel: any Channel
         do {
             channel = try await bootstrap.connect(host: endpoint.host, port: Int(endpoint.port)).get()
@@ -1133,7 +1148,12 @@ public actor RetroHTTPProxyServer {
             channel.close(promise: nil)
         }
 
-        return try await responsePromise.futureResult.get()
+        return try await withTaskCancellationHandler {
+            try await responsePromise.futureResult.get()
+        } onCancel: {
+            responsePromise.fail(CancellationError())
+            channel.close(promise: nil)
+        }
     }
 }
 
@@ -1172,6 +1192,7 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
     private var reader = HTTPRequestReader()
     private var phase = Phase.readingRequest
     private var clientAddressString = "unknown"
+    private var requestTask: Task<Void, Never>?
 
     init(server: RetroHTTPProxyServer) {
         self.server = server
@@ -1190,8 +1211,14 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
         // Bind decrement directly to `channel.closeFuture` so `activeConnections` ALWAYS
         // decrements exactly once even after this handler is removed during CONNECT handoff.
         context.channel.closeFuture.whenComplete { _ in
-            srv.connectionLimiter.release()
-            Task { await srv.decrementActiveConnections() }
+            // Nobody waits for the answer any more. The connection counts until the work for it has ended.
+            let work = self.requestTask
+            work?.cancel()
+            Task {
+                await work?.value
+                srv.connectionLimiter.release()
+                await srv.decrementActiveConnections()
+            }
         }
         // Refuse a client from elsewhere now, without reading its request first.
         let channel = context.channel
@@ -1227,7 +1254,7 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
             phase = .processing
             let channel = context.channel
             let remote = channel.remoteAddress
-            Task { await self.handle(request, channel: channel, remote: remote) }
+            requestTask = Task { await self.handle(request, channel: channel, remote: remote) }
         } catch {
             respond(statusCode: 400, title: "Bad Request", message: error.localizedDescription, channel: context.channel)
         }

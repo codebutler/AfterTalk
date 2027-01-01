@@ -10,6 +10,7 @@ import Glibc
 #elseif canImport(Darwin)
 import Darwin
 #endif
+import Synchronization
 import TestSupport
 import SwiftSoup
 import Testing
@@ -891,6 +892,44 @@ struct RetroProxyAccessControlTests {
             let (_, tunnel) = try await open(proxyPort, sending: "CONNECT 127.0.0.1:\(originPort) HTTP/1.0\r\n\r\n")
             #expect(try await tunnel.get().hasSuffix("220 ready\r\n"))
         }
+    }
+
+    /// Starts an answer that never ends, and counts the connections that are open.
+    private final class EndlessOrigin: ChannelInboundHandler, Sendable {
+        typealias InboundIn = ByteBuffer
+        let open: Mutex<Int>
+        init() { open = Mutex(0) }
+        func channelActive(context: ChannelHandlerContext) { open.withLock { $0 += 1 } }
+        func channelInactive(context: ChannelHandlerContext) { open.withLock { $0 -= 1 } }
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            context.channel.writeAndFlush(ByteBuffer(string: "HTTP/1.1 200 OK\r\nContent-Length: 9999\r\n\r\nstart"), promise: nil)
+        }
+    }
+
+    @Test("When the browser closes the connection, the download ends and the connection is free again", .timeLimit(.minutes(1)))
+    func closedClientEndsDownload() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let handler = EndlessOrigin()
+        let origin = try await ServerBootstrap(group: group)
+            .childChannelInitializer { $0.pipeline.addHandler(handler) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        func wait(for count: Int) async throws {
+            while handler.open.withLock({ $0 }) != count { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        try await withProxy(allowLocal: true, limits: { _ in .init(clientConnections: 1) }) { proxy, proxyPort, _, _, _ in
+            for round in 0..<3 {
+                let client = try await ClientBootstrap(group: group).connect(host: "127.0.0.1", port: Int(proxyPort)).get()
+                try await client.writeAndFlush(
+                    ByteBuffer(string: "GET http://127.0.0.1:\(origin.localAddress!.port!)/\(round) HTTP/1.0\r\n\r\n")
+                ).get()
+                try await wait(for: 1)
+                try await client.close().get()
+                try await wait(for: 0)
+                while await proxy.stats().activeConnections > 0 { try await Task.sleep(for: .milliseconds(5)) }
+            }
+            #expect(proxy.logBuffer.snapshot().allSatisfy { !$0.isError })
+        }
+        try await origin.close().get()
     }
 
     @Test("A client that is still sending when it is refused gets the whole answer")

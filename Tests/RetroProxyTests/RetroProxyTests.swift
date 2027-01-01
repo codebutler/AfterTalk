@@ -244,6 +244,14 @@ struct HTTPDecompressorTests {
         expectedDouble.append(Self.expectedSample)
         #expect(doubleOut == expectedDouble)
 
+        // Padding after the last member
+        for padding in [Data(count: 1), Data(count: 20), Data("garbage that is no member".utf8)] {
+            #expect(try HTTPDecompressor.decompress(twoMembers + padding, contentEncoding: "gzip") == expectedDouble)
+        }
+        #expect(throws: HTTPDecompressionError.self) {
+            _ = try HTTPDecompressor.decompress(Data(Self.gzipBytes) + Data(Self.gzipBytes.prefix(30)), contentEncoding: "gzip")
+        }
+
         // Combined output limit enforced across members
         #expect(throws: HTTPDecompressionError.outputLimitExceeded) {
             _ = try HTTPDecompressor.decompress(twoMembers, contentEncoding: "gzip", maxOutputBytes: Self.expectedSample.count + 10)

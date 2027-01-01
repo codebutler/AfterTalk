@@ -32,6 +32,32 @@ struct RetroFormCharsetTests {
         #expect(search("aftertalk-charset=\(charset)+from-utf8&q=%E9") == "http://site.example/s?q=%E9")
     }
 
+    @Test("A link's query goes to the site in the page's character set, its path in UTF-8", arguments: [
+        ("/日?q=日本#日", "shift_jis", "/%E6%97%A5?q=%93%FA%96%7B#日"),
+        ("http://site.example/é?q=Да&x=%20", "windows-1251", "http://site.example/%C3%A9?q=%C4%E0&x=%20"),
+        ("?q=é€日", "iso-8859-1", "?q=%E9%80%26%2326085%3B"),
+        ("?q=日", "utf-8", "?q=%E6%97%A5"), ("?q=日", "utf-16", "?q=%E6%97%A5"), ("?q=日", "unknown", "?q=%E6%97%A5"),
+        ("mailto:a@b.example?subject=日", "shift_jis", "mailto:a@b.example?subject=%E6%97%A5"),
+    ])
+    func linkQuery(address: String, charset: String, expected: String) {
+        #expect(HTMLRewriter.percentEncodeNonASCII(address, queryCharset: charset) == expected)
+    }
+
+    @Test("Links of a Shift_JIS page work in every mode")
+    func linksOfPage() {
+        let html = "<html><head><meta http-equiv=refresh content='9;url=/r?q=日'></head><body><a href='/日?q=日'>x</a>"
+            + "<a href='mailto:a?subject=日'>m</a></body></html>"
+        let retro = HTMLRewriter.simplifyHTMLForRetroBrowser(html, formCharset: "shift_jis")
+        #expect(retro.contains("href=\"/%E6%97%A5?q=%93%FA\""))
+        #expect(retro.contains("/r?q=%93%FA"))
+        let utf8 = HTMLRewriter.rewriteHTMLForTLSDowngrade(html, normalizeCharsetToUTF8: true, formCharset: "shift_jis")
+        #expect(utf8.contains("/日?q=%93%FA"))
+        #expect(utf8.contains("/r?q=%93%FA"))
+        #expect(utf8.contains("mailto:a?subject=日"))
+        let unchanged = HTMLRewriter.rewriteHTMLForTLSDowngrade(html, normalizeCharsetToUTF8: true)
+        #expect(unchanged.contains("/日?q=日"))
+    }
+
     @Test("A UTF-8 page that stays UTF-8 is not marked")
     func unmarkedForm() {
         let page = "<html><body><form action=/s><input name=q></form></body></html>"

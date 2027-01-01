@@ -248,8 +248,9 @@ public enum HTMLRewriter {
     /// references such as `&#x2F;` and `&#x27;` are emitted as decoded characters
     /// compatible with HTML 3.2 browsers like Mac OS 8.1 Internet Explorer 4.01).
     ///
-    /// - Parameter formCharset: The character set in which the site expects the page's forms. From a page that was
-    ///   changed to UTF-8 the browser sends UTF-8, so ``RetroFormCharset`` marks the forms to be converted back.
+    /// - Parameter formCharset: The character set in which the site expects the page's forms and the queries of its
+    ///   links. From a page that was changed to UTF-8 the browser sends UTF-8, so ``RetroFormCharset`` marks the forms
+    ///   to be converted back, and the queries are percent-encoded here.
     public static func rewriteHTMLForTLSDowngrade(
         _ html: String,
         unwrapWayback: Bool = false,
@@ -270,6 +271,7 @@ public enum HTMLRewriter {
             if normalizeCharsetToUTF8 {
                 try normalizeDocumentMetaCharsetToUTF8(doc)
                 try RetroFormCharset.markForms(in: doc, pageCharset: formCharset, sentAs: .utf8)
+                try encodeQueries(in: doc, pageCharset: formCharset)
             }
             // When the source HTML contains HTML 4.0+ hexadecimal numeric references
             // (`&#x...;` / `&#X...;`), serialize without SwiftSoup's raw source-range
@@ -323,8 +325,8 @@ public enum HTMLRewriter {
     ///    and encodes remaining non-ASCII scalars as HTML numeric character references
     ///    (`&#...;`) so emitted bytes strictly agree with `charset=iso-8859-1`.
     ///
-    /// - Parameter formCharset: The character set in which the site expects the page's forms. The
-    ///   browser will send Latin-1, so ``RetroFormCharset`` marks the forms to be converted back.
+    /// - Parameter formCharset: The character set in which the site expects the page's forms and the queries of
+    ///   its links. The browser will send Latin-1, so ``RetroFormCharset`` marks the forms to be converted back.
     public static func simplifyHTMLForRetroBrowser(
         _ html: String,
         pageURL: String? = nil,
@@ -355,7 +357,9 @@ public enum HTMLRewriter {
                 }
             }
 
-            let refresh = try retroRefresh(of: doc, onDowngradedAuthority: onDowngradedAuthority)
+            let refresh = try retroRefresh(
+                of: doc, pageCharset: formCharset, onDowngradedAuthority: onDowngradedAuthority
+            )
 
             if let frameset = try doc.select("frameset").first(), try doc.select("body").first() == nil {
                 return try retroFramesetDocument(
@@ -377,7 +381,7 @@ public enum HTMLRewriter {
                 unwrapWayback: false,
                 onDowngradedAuthority: onDowngradedAuthority
             )
-            try prepareCharactersForRetro(in: body)
+            try prepareCharactersForRetro(in: body, pageCharset: formCharset)
             try RetroFormCharset.markForms(in: body, pageCharset: formCharset)
 
             // 7. Serialize WITHOUT SwiftSoup raw source-range reuse so that EVERY parsed
@@ -406,7 +410,7 @@ public enum HTMLRewriter {
     /// The content of a page's `<meta http-equiv="refresh">`, which browsers know since Netscape 1.1, for the
     /// simplified page. `nil` if there is none that a browser would follow (WHATWG HTML §4.2.5.3).
     private static func retroRefresh(
-        of document: Document, onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)?
+        of document: Document, pageCharset: String, onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)?
     ) throws -> String? {
         for meta in try document.select("meta[http-equiv][content]").array()
         where try meta.attr("http-equiv").trimmingCharacters(in: .whitespaces).lowercased() == "refresh" {
@@ -415,7 +419,9 @@ public enum HTMLRewriter {
             var isScript = false
             let refresh = rewriteRefresh(content) { url in
                 isScript = isScriptSchemeURL(url)
-                return percentEncodeNonASCII(rewriteURLValue(url, onDowngradedAuthority: onDowngradedAuthority))
+                return percentEncodeNonASCII(
+                    rewriteURLValue(url, onDowngradedAuthority: onDowngradedAuthority), queryCharset: pageCharset
+                )
             }
             if !isScript { return refresh }
         }
@@ -507,7 +513,7 @@ public enum HTMLRewriter {
             }
         }
         try downgradeDOMURLs(in: frameset, unwrapWayback: false, onDowngradedAuthority: onDowngradedAuthority)
-        try prepareCharactersForRetro(in: frameset)
+        try prepareCharactersForRetro(in: frameset, pageCharset: formCharset)
 
         // The parser keeps the content of <noframes>, for browsers without frames, as plain text.
         let noFramesElements = try frameset.select("noframes")
@@ -519,7 +525,7 @@ public enum HTMLRewriter {
         if !content.isEmpty, let body = try parseHTMLDocument(content).body() {
             try cleanForRetro(body)
             try downgradeDOMURLs(in: body, unwrapWayback: false, onDowngradedAuthority: onDowngradedAuthority)
-            try prepareCharactersForRetro(in: body)
+            try prepareCharactersForRetro(in: body, pageCharset: formCharset)
             try RetroFormCharset.markForms(in: body, pageCharset: formCharset)
             noFrames = String(decoding: try body.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
         }
@@ -621,11 +627,11 @@ public enum HTMLRewriter {
 
     /// Makes the characters of a page fit for a browser that knows only Latin-1: plain punctuation in the text it
     /// shows, and percent-encoded addresses. What a form sends back to the site stays as it is.
-    private static func prepareCharactersForRetro(in root: Element) throws {
+    private static func prepareCharactersForRetro(in root: Element, pageCharset: String) throws {
         for element in try root.getAllElements().array() {
             for name in singleURLAttributes where element.hasAttr(name) {
                 let url = try element.attr(name)
-                let encoded = percentEncodeNonASCII(url)
+                let encoded = percentEncodeNonASCII(url, queryCharset: pageCharset)
                 if encoded != url { try element.attr(name, encoded) }
             }
             for name in visibleTextAttributes where element.hasAttr(name) {
@@ -653,11 +659,16 @@ public enum HTMLRewriter {
         }
     }
 
-    /// Percent-encodes the non-ASCII characters of an address as UTF-8 (RFC 3987 §3.1).
+    /// Percent-encodes the non-ASCII characters of an address: as UTF-8 in the path (RFC 3987 §3.1), and in the query
+    /// in the page's character set, as browsers do (WHATWG URL §4.4, "query state", and §1.3, "percent-encode after
+    /// encoding"). A character that the set lacks becomes a percent-encoded reference such as `&#8364;`.
     ///
     /// An old browser would send them as Latin-1 bytes, or not at all. Left alone are the host, which would need
     /// another encoding (RFC 3492), and the fragment, which has to match a name in the page.
-    static func percentEncodeNonASCII(_ url: String) -> String {
+    ///
+    /// - Parameter queryCharset: Name of the page's character set. Only web addresses use it, not `mailto:`.
+    /// - Parameter onlyQuery: Whether to leave the path alone.
+    static func percentEncodeNonASCII(_ url: String, queryCharset: String = "utf-8", onlyQuery: Bool = false) -> String {
         guard url.utf8.contains(where: { $0 > 0x7F }) else { return url }
         let fragmentStart = url.firstIndex(of: "#") ?? url.endIndex
         var pathStart = url.startIndex
@@ -666,15 +677,49 @@ public enum HTMLRewriter {
            !url[..<slashes.lowerBound].contains(where: { "/?".contains($0) }) {
             pathStart = url[slashes.upperBound..<fragmentStart].firstIndex { "/?".contains($0) } ?? fragmentStart
         }
-        var out = String(url[..<pathStart])
-        for byte in url[pathStart..<fragmentStart].utf8 {
-            if byte > 0x7F {
-                out += "%" + (byte < 0x10 ? "0" : "") + String(byte, radix: 16, uppercase: true)
-            } else {
-                out.unicodeScalars.append(Unicode.Scalar(byte))
+        let queryStart = url[pathStart..<fragmentStart].firstIndex(of: "?") ?? fragmentStart
+        // Without a scheme the address is relative to the page's own (RFC 3986 §4.2).
+        let scheme = url.firstIndex { ":/?#".contains($0) }.flatMap { url[$0] == ":" ? url[..<$0].lowercased() : nil }
+        let isWebAddress = scheme.map { ["http", "https", "ftp", "file"].contains($0.trimmingCharacters(in: .whitespaces)) } ?? true
+        if onlyQuery, !isWebAddress { return url }
+
+        func encoded(_ part: Substring, _ charset: HTMLTextDecoder.Charset) -> String {
+            var out = String.UnicodeScalarView()
+            var rest = part.unicodeScalars[...]
+            while let scalar = rest.first {
+                if scalar.isASCII {
+                    out.append(rest.removeFirst())
+                    continue
+                }
+                let run = rest.prefix { !$0.isASCII }
+                rest = rest[run.endIndex...]
+                let bytes = HTMLTextDecoder.encode(String(run), charset)
+                out.append(contentsOf: RetroFormCharset.percentEncoded(bytes).map { Unicode.Scalar($0) })
+            }
+            return String(out)
+        }
+        let path = url[pathStart..<queryStart]
+        let charset = isWebAddress ? RetroFormCharset.outputCharset(named: queryCharset) : .utf8
+        return url[..<pathStart] + (onlyQuery ? String(path) : encoded(path, .utf8))
+            + encoded(url[queryStart..<fragmentStart], charset) + url[fragmentStart...]
+    }
+
+    /// Percent-encodes the queries of a page's addresses in its own character set. The browser gets the page in UTF-8 and
+    /// would send them in that.
+    private static func encodeQueries(in root: Element, pageCharset: String) throws {
+        if case .utf8 = RetroFormCharset.outputCharset(named: pageCharset) { return }
+        func encoded(_ url: String) -> String { percentEncodeNonASCII(url, queryCharset: pageCharset, onlyQuery: true) }
+        for element in try root.getAllElements().array() {
+            for name in singleURLAttributes where element.hasAttr(name) {
+                let url = try element.attr(name)
+                if encoded(url) != url { try element.attr(name, encoded(url)) }
+            }
+            if element.tagName().lowercased() == "meta", try element.attr("http-equiv").lowercased() == "refresh" {
+                let content = try element.attr("content")
+                let refresh = rewriteRefresh(content, rewrite: encoded)
+                if refresh != content { try element.attr("content", refresh) }
             }
         }
-        return out + url[fragmentStart...]
     }
 
     /// Returns `true` when `rawURL` uses an executable script pseudo-scheme (`javascript:`
