@@ -160,12 +160,7 @@ data 'SICN' (128) {
         $"FFFF 7FFE 3FFC 1E00 1C00 1800 1000 0000"
 };
 
-data 'ics#' (128) {
-        $"0000 3FFC 4002 8001 8001 8DB1 8DB1 8001"
-        $"8001 4002 31FC 1200 1400 1800 1000 0000"
-        $"0000 3FFC 7FFE FFFF FFFF FFFF FFFF FFFF"
-        $"FFFF 7FFE 3FFC 1E00 1C00 1800 1000 0000"
-};
+#include "SmallIcon.r"
 
 // The words for the commands of Script.c (Interapplication Communication, p. 8-9). The flags are one number here:
 // optional $8000, a list $4000, and for the direct parameter changes something $1000.

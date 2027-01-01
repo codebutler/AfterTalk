@@ -1,4 +1,4 @@
-# Temporary: runs only on this branch. Try 13.
+# Temporary: runs only on this branch. Try 14.
 name: Chat app
 permissions:
   contents: read
@@ -59,7 +59,7 @@ jobs:
         with:
           path: snowemu
           key: snowemu-1.6.0-inquiry-37
-      - run: tar --zstd -cf probe-bin.tar.zst aft-bin sheepshaver snowemu classic/build/AfterTalkChat.bin
+      - run: tar --zstd -cf probe-bin.tar.zst aft-bin sheepshaver snowemu classic/build/AfterTalkChat.bin classic/build/AfterTalkChatStrip.bin
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: probe-bin

@@ -7,6 +7,7 @@
 //   Interface" (FindFolder)
 
 #include "Chat.h"
+#include "../strip/StripShare.h"
 
 enum {
     kSettingsVersion = 2,
@@ -26,6 +27,7 @@ Boolean gInBackground, gQuit, gHasColor, gIsPlatinum;
 static NMRec gNotice;
 static Handle gNoticeIcon;
 static Boolean gNoticeIsShown;
+static short gUnread;
 
 void Clear(void *memory, long size) {
     char *byte = memory;
@@ -121,8 +123,18 @@ static Handle LoadNoticeIcon(void) {
     return icon;
 }
 
+// The module of the Control Strip shows the number, if the Mac has one.
+static void TellStrip(void) {
+    long share;
+    if (Gestalt(kChatCreator, &share) != noErr || share == 0) return;
+    if (((StripShare *)share)->version == kShareVersion) ((StripShare *)share)->unread = gUnread;
+}
+
 void Notify(void) {
-    if (!gInBackground || gNoticeIsShown) return;
+    if (!gInBackground) return;
+    if (gUnread < 32767) gUnread++;
+    TellStrip();
+    if (gNoticeIsShown) return;
     Clear(&gNotice, sizeof gNotice);
     gNotice.qType = kNotificationType;
     gNotice.nmMark = 1;  // A mark beside our name in the menu of programs
@@ -135,4 +147,6 @@ void Notify(void) {
 void EndNotice(void) {
     if (gNoticeIsShown) NMRemove(&gNotice);
     gNoticeIsShown = false;
+    gUnread = 0;
+    TellStrip();
 }

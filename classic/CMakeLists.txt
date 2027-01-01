@@ -23,6 +23,17 @@ add_application(AfterTalkChat
 )
 set_target_properties(AfterTalkChat PROPERTIES C_STANDARD 11 COMPILE_OPTIONS "${OPTIONS}" LINK_FLAGS "${LINKING}")
 
+# Its module for the Control Strip: one piece of code in a resource of a file of type `sdev`.
+add_executable(ChatStrip strip/StripModule.c)
+set_target_properties(ChatStrip PROPERTIES OUTPUT_NAME ChatStrip.flt C_STANDARD 11 COMPILE_OPTIONS "${OPTIONS}"
+    LINK_FLAGS "-Wl,--mac-flat -Wl,-eCHATSTRIP -Wl,-gc-sections")
+add_custom_command(
+    OUTPUT AfterTalkChatStrip.bin
+    COMMAND ${REZ} -I${REZ_INCLUDE_PATH} ${CMAKE_CURRENT_SOURCE_DIR}/strip/StripModule.r
+        -o AfterTalkChatStrip.bin -t sdev -c ATch
+    DEPENDS ChatStrip strip/StripModule.r chat/SmallIcon.r)
+add_custom_target(AfterTalkChatStrip ALL DEPENDS AfterTalkChatStrip.bin)
+
 add_application(ChatProbe
     CREATOR ATcp
     chat-probe/ChatProbe.c

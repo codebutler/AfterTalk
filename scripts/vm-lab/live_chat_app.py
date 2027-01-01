@@ -54,6 +54,9 @@ def install(mac: Mac, program: Path) -> None:
                 log(f"{mac.id}: {line}")
             disk.empty(STARTUP_ITEMS)
             disk.add_macbinary(STARTUP_ITEMS, program)
+            strip = program.parent / "strip.bin"
+            if mac.id == "mac-os-9.0.4" and strip.exists():
+                disk.add_macbinary(":System Folder:Control Strip Modules:", strip)
     if isinstance(mac, SnowMac):
         mac.start_program(NAME)
 
@@ -120,6 +123,9 @@ def main() -> int:
     work.mkdir(parents=True)
     program = work / "program.bin"
     program.write_bytes(named(args.program.read_bytes(), NAME))
+    strip = args.program.parent / "AfterTalkChatStrip.bin"
+    if strip.exists():
+        (work / "strip.bin").write_bytes(named(strip.read_bytes(), "AfterTalk Chat Strip"))
     ok = True
     macs: Dict[str, Mac] = {}
     with Network("afta") as network:
