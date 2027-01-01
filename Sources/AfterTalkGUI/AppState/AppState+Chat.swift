@@ -73,7 +73,9 @@ extension AppState {
         let isOpen = hasLobby && p2pService.lobbyRoom != nil
         let own = p2pService.lobbyPlaces.compactMap(\.address)
         let rooms = chatRooms.filter { room in
-            guard AppleTalkNameCodec.equalsCaseInsensitive(room.object, LobbyRoom.name) else { return true }
+            // This computer's own room can have the same name.
+            guard AppleTalkNameCodec.equalsCaseInsensitive(room.object, LobbyRoom.name),
+                  !chatRoomService.isOwn(room) else { return true }
             return !isOpen && !own.contains(AppleTalkAddress(network: room.network, node: room.node, socket: room.socket))
         }
         return (hasLobby ? [.lobby] : []) + rooms.map(ChooserChatRoom.network)

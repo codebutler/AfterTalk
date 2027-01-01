@@ -120,9 +120,9 @@ struct ChatRoomScreen: Screen {
                    sizeCondition: .always,
                    onDismiss: { [self] in window.isOpen = false }) { [self] in
             let nickname = window.nicknameDraft
-            let isUsable = ChatRoomService.isUsable(nickname: nickname)
+            let isUsable = ChatRoomService.isUsable(nickname: nickname, in: window)
             let join = { [self] in
-                guard ChatRoomService.isUsable(nickname: window.nicknameDraft) else { return }
+                guard ChatRoomService.isUsable(nickname: window.nicknameDraft, in: window) else { return }
                 CloseCurrentPopup.now()
                 service.join(window, as: window.nicknameDraft)
             }

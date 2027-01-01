@@ -5,9 +5,11 @@
 
 import Foundation
 import SwiftImGui
+import AfterTalkChat
 import AfterTalkClient
 import AFPProtocol
 import AppleTalkCore
+import AppleTalkP2P
 import ClassicMacArchives
 import PAPProtocol
 import Shared
@@ -493,11 +495,16 @@ extension AppState: LoginHost {
         fileClipboard = nil
         activeDrag = nil
 
-        guard !uniqueVolumes.isEmpty || !clientsToClose.isEmpty else { return }
+        // The task of `p2pService.stop` needs the main actor, which doesn't come back to it any more.
+        let lobby = p2pService.manager?.lobby
+        guard !uniqueVolumes.isEmpty || !clientsToClose.isEmpty || lobby != nil else { return }
 
         let volumesSnapshot = uniqueVolumes
         let clientsSnapshot = clientsToClose
         PlatformBridge.drainShutdownCleanup {
+            // First, because a server that doesn't answer could use up the time. It saves what was said since the
+            // last time, which nobody else may have.
+            await lobby?.stop()
             for (client, volumeID) in volumesSnapshot {
                 try? await client.closeVolume(volumeID)
             }

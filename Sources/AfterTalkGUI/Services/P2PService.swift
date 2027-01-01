@@ -151,7 +151,8 @@ final class P2PService {
     var requestDraftPermissions: [String: PeerPermissions] = [:]
 
     private(set) var identity: NodeIdentity?
-    private(set) var manager: P2PManager?
+    /// Only tests set it from outside.
+    var manager: P2PManager?
     private var notificationTask: Task<Void, Never>?
     private var peerCodeCopiedTask: Task<Void, Never>?
     private var statusFeedbackClearTask: Task<Void, Never>?

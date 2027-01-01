@@ -224,7 +224,7 @@ final class ChatRoomService {
 
     /// Enters the room of a window. Asks for a nickname first if there is none that can be used.
     func join(_ window: ChatWindow) {
-        guard Self.isUsable(nickname: nickname) else {
+        guard Self.isUsable(nickname: nickname, in: window) else {
             window.nicknameDraft = nickname
             window.phase = .nickname
             window.asksNickname = true
@@ -464,8 +464,10 @@ final class ChatRoomService {
 
     // MARK: - Texts
 
-    static func isUsable(nickname: String) -> Bool {
-        (try? ChatServerConfiguration(roomName: "Room", nickname: nickname))?.nickname != nil
+    /// Whether someone can use a nickname, in the room of `window` if given. In the Lobby, its own name signs the note.
+    static func isUsable(nickname: String, in window: ChatWindow? = nil) -> Bool {
+        guard let name = (try? ChatServerConfiguration(roomName: "Room", nickname: nickname))?.nickname else { return false }
+        return !(window?.isLobby == true && AppleTalkNameCodec.equalsCaseInsensitive(name, LobbyRoom.name))
     }
 
     private static func online(_ people: [ChatWireUser]) -> [ChatPersonRow] {

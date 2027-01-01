@@ -126,4 +126,33 @@ struct LobbyWindowTests {
         ]
         #expect(app.chooserChatRooms.map(\.id) == [app.discovery.nbp.chatRooms[1].id])
     }
+
+    @Test("Nobody can enter the Lobby under its own name, which signs the note")
+    func reservedNickname() throws {
+        let chat = ChatRoomService()
+        chat.nickname = " lobby "
+        chat.openLobby()
+        let window = try #require(chat.windows.first)
+        #expect(window.phase == .nickname && window.asksNickname)
+        #expect(ChatRoomService.isUsable(nickname: "Lobby Fan", in: window))
+    }
+
+    @Test("What was said just before the app quits is there the next time")
+    func quitting() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let identity = try NodeIdentity()
+        func manager() -> P2PManager {
+            P2PManager(identity: identity, trustStore: TrustStore(storageURL: folder.appendingPathComponent("peers.json")))
+        }
+        let app = AppState(isInteractiveMockMode: true), first = manager()
+        app.p2pService.manager = first
+        await first.lobby.start()
+        try await first.lobby.post("Good night", as: LobbyPerson(name: "Ada"))
+        app.disconnectAll()
+        let second = manager()
+        await second.lobby.start()
+        #expect(await second.lobby.lines.map(\.text) == ["Good night"])
+        await second.lobby.stop()
+    }
 }
