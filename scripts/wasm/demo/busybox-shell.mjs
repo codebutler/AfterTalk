@@ -860,7 +860,7 @@ export class BusyBoxShell {
       // Whatever the program left is for the next one: for the shell, its next command.
       const unread = concatBytes([...q.drain(), this._ld.takeUnfinishedLine()]);
       if (unread.length > 0) {
-        if (prev === this._ashQueue) this._typeAhead = dec.decode(unread) + this._typeAhead;
+        if (prev === this._ashQueue) this._typeAhead += dec.decode(unread);
         else prev.push(unread);
       }
     }
@@ -1035,8 +1035,8 @@ export class BusyBoxShell {
 
     return new Promise((resolve) => {
       let settled = false;
-      /** What `cp` copied: `{ src, dst, isFolder }`. */
-      const copies = [];
+      /** What `cp` copied, by destination: `{ src, dst, isFolder }`. The last one to a path counts. */
+      const copies = new Map();
       const finish = (code) => {
         if (settled) return;
         settled = true;
@@ -1058,7 +1058,7 @@ export class BusyBoxShell {
         if (m.t === 'go') void servicer.service();
         else if (m.t === 'out') ctx.stdout.write(m.b);
         else if (m.t === 'err') ctx.stderr.write(m.b);
-        else if (m.t === 'copied') copies.push(m);
+        else if (m.t === 'copied') copies.set(m.dst, m);
         else if (m.t === 'exit') void this._copyMacMetadata(copies, ctx).then((kept) => finish(m.code || (kept ? 0 : 1)));
       });
       worker.onError((err) => {
@@ -1088,10 +1088,10 @@ export class BusyBoxShell {
    * @returns whether all copies have them
    */
   async _copyMacMetadata(copies, ctx) {
-    if (copies.length === 0) return true;
+    if (copies.size === 0) return true;
     await this.saveFiles();
     let kept = true;
-    for (const { src, dst, isFolder } of copies) {
+    for (const { src, dst, isFolder } of copies.values()) {
       try {
         await this.yorefs.copyMacMetadata(src, dst, { isFolder });
       } catch (err) {

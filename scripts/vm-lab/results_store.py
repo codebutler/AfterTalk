@@ -465,9 +465,14 @@ def parse_swift_test_log(log_text: str) -> Dict[str, Dict[str, Any]]:
                 elif state in ("passed", "failed"):
                     agg = ensure_suite(suite_name)
                     secs = float(ms.group("secs")) if ms.group("secs") else 0.0
-                    if state == "passed" and agg["passed"] == 0:
-                        agg["passed"] = 1
-                        agg["durationMs"] = round(secs * 1000.0, 2)
+                    if state == "passed":
+                        # Suites run at the same time and a test's line does not name its suite, so a
+                        # failure counted here belongs to another one.
+                        agg["failed"] = 0
+                        agg["failureLines"] = []
+                        if agg["passed"] == 0:
+                            agg["passed"] = 1
+                            agg["durationMs"] = round(secs * 1000.0, 2)
                     elif state == "failed":
                         if agg["failed"] == 0:
                             agg["failed"] = 1

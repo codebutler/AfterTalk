@@ -159,6 +159,17 @@ class ResultsStoreTests(unittest.TestCase):
         import_swift_test_log(self.catalog, doc, log, target_id="host-macos")
         self.assertEqual(doc["results"]["ARC-004"]["host-macos"]["status"], "fail")
 
+    def test_suites_that_run_at_the_same_time_keep_their_own_result(self) -> None:
+        parsed = parse_swift_test_log("\n".join([
+            "◇ Suite \"StuffItTests\" started.",
+            "◇ Suite \"TimeServerTests\" started.",
+            "✘ Test \"bad\" failed after 0.001 seconds with 1 issue.",
+            "✘ Suite \"StuffItTests\" failed after 0.002 seconds with 1 issue.",
+            "✔ Suite \"TimeServerTests\" passed after 0.003 seconds.",
+        ]))
+        self.assertEqual(parsed["StuffItTests"]["failed"], 1)
+        self.assertEqual(parsed["TimeServerTests"]["failed"], 0)
+
     def test_run_keeps_live_results_and_reports_failures(self) -> None:
         host = detect_host_target()
         catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))

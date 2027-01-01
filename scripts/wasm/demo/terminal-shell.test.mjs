@@ -860,11 +860,13 @@ test('Backspace deletes a whole character in the input of a program', async () =
 test('what is typed while a program runs is the next command', async () => {
   const { shell, screen } = await startShell();
   try {
-    shell.handleInput('(sleep 1)\r');
+    shell.handleInput('(sleep 1)\recho earlier\r');
     await until(() => !shell._atPrompt && shell._currentSink !== shell._ashQueue, 'sleep runs');
+    shell.handleInput('echo first\r');
     for (const key of 'echo ty') shell.handleInput(key);
     for (const key of 'ped$((1+1))\recho ha') shell.handleInput(key);
     await until(() => screen.text.includes('typed2'), 'the typed command runs');
+    assert.match(screen.text, /\nearlier\r?\n[^]*\nfirst\r?\n[^]*\ntyped2/);
     await until(() => shell._atPrompt && shell.line === 'echo ha', 'the unfinished command can be edited');
   } finally {
     shell.dispose();
@@ -909,6 +911,10 @@ test('cp keeps resource forks and Finder information', async () => {
       const { stderr, exitCode } = await run(command);
       assert.equal(exitCode, 0, `${command}: ${stderr}`);
     }
+    // The second of two files with one name replaces the first.
+    await run('mkdir other; echo second > other/Game; mkdir in2; cp apps/Game other/Game in2');
+    assert.equal(dec.decode(wasi.readFile('/home/aftertalk/in2/Game')), 'second\n');
+
     for (const copy of ['one', 'all/Game', 'in/Game']) {
       assert.deepEqual(await metadata(`/home/aftertalk/${copy}`), ['APPLttxt', 'a resource fork'], copy);
       assert.equal(dec.decode(wasi.readFile(`/home/aftertalk/${copy}`)), 'data');

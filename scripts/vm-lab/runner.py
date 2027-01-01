@@ -1183,9 +1183,14 @@ def _run_command(command: str, root: Path) -> Tuple[int, str, str]:
     )
     try:
         stdout, stderr = proc.communicate(timeout=COMMAND_TIME_LIMIT)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
+    except BaseException as error:  # Also Ctrl-C, which does not reach another process group by itself.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         stdout, stderr = proc.communicate()
+        if not isinstance(error, subprocess.TimeoutExpired):
+            raise
         stderr += f"\nStopped after {COMMAND_TIME_LIMIT} seconds."
     return proc.returncode, stdout, stderr
 
