@@ -309,7 +309,7 @@ public actor DaemonSupervisor {
         }
 
         for (id, old) in oldConfigByID where newEnabledByID[id]?.kind != old.kind {
-            await peers.forget(id)
+            await peers.forget(id, isRemoved: true)
         }
 
         // The stops above are part of this reload, so these services start again below.
@@ -667,7 +667,7 @@ public actor DaemonSupervisor {
         message: String? = nil
     ) async throws -> DaemonValue {
         let answer = try await endService(serviceID: serviceID, graceSeconds: graceSeconds, message: message)
-        await peers.forget(serviceID)
+        await peers.forget(serviceID, isRemoved: !config.services.contains { $0.id == serviceID })
         return answer
     }
 

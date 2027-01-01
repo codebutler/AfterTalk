@@ -699,8 +699,8 @@ struct RemoteAFPProxyVolumeTests {
         task2.cancel()
     }
 
-    @Test("A server that numbers its folders anew can't make a client change the wrong folder")
-    func folderIDsAfterRenumbering() async throws {
+    @Test("A server that numbers its folders anew can't make a client change the wrong folder", arguments: [nil, 20, 45])
+    func folderIDsAfterRenumbering(limit: Int?) async throws {
         let first = try makeTempDir(), second = try makeTempDir()
         defer { for root in [first, second] { try? FileManager.default.removeItem(at: root) } }
         let before = ["Mine"], after = (0..<30).map { "Other \($0)" } + ["Mine"]
@@ -726,7 +726,7 @@ struct RemoteAFPProxyVolumeTests {
         let old = try await start(first, port: 0)
         let proxy = RemoteAFPProxyVolume(
             config: RemoteAFPProxyConfig(host: "127.0.0.1", port: old.port, remoteVolume: "Share", displayName: "Share", isGuest: true),
-            volumeID: 1
+            volumeID: 1, directoryLimit: limit.map { AFPTreeLimit(items: $0) } ?? AFPTreeLimit()
         )
         let mine = try #require(try await proxy.enumerate(directoryID: 2, path: "").first { $0.name == "Mine" }).nodeID
         // Every ID the new server can give out is known to the client already, for this folder or a new one.
@@ -739,7 +739,26 @@ struct RemoteAFPProxyVolumeTests {
         let items = try await proxy.enumerate(directoryID: 2, path: "")
         #expect(items.count == 61)
         #expect(Set(items.map(\.nodeID)).count == items.count)
-        for item in items { #expect(known[item.nodeID] == nil || known[item.nodeID] == item.name) }
+        for item in items where item.isDirectory { #expect(known[item.nodeID] == nil || known[item.nodeID] == item.name) }
+        if limit != nil {
+            // The table was full in between. An ID from before then is refused, never passed on to the new server.
+            for id in known.keys {
+                do { try await proxy.createFile(directoryID: id, name: "Stray") } catch {
+                    #expect((error as? AFPVolumeError)?.resultCode == AFPResultCode.dirNotFound.rawValue
+                        || (error as? AFPVolumeError)?.resultCode == AFPResultCode.objectNotFound.rawValue, "\(error)")
+                }
+            }
+            for name in after where name != "Mine" {
+                #expect(!FileManager.default.fileExists(atPath: second.appendingPathComponent("\(name)/Stray").path), "\(name)")
+            }
+            let last = try #require(try await proxy.enumerate(directoryID: 2, path: "").last { $0.isDirectory })
+            try await proxy.createFile(directoryID: last.nodeID, name: "Note")
+            #expect(FileManager.default.fileExists(atPath: second.appendingPathComponent("\(last.name)/Note").path))
+            await proxy.disconnect()
+            await new.server.stop()
+            new.task.cancel()
+            return
+        }
         #expect(items.first { $0.name == "Mine" }?.nodeID == mine)
         try await proxy.createFile(directoryID: mine, name: "Letter")
         #expect(FileManager.default.fileExists(atPath: second.appendingPathComponent("Mine/Letter").path))

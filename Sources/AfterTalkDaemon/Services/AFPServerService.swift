@@ -74,7 +74,7 @@ final class AFPServerService: WarningService {
         let peers = start.peers
         let serviceID = start.id
         parts.add { await peers.withdraw(server, of: serviceID) }
-        await peers.offer(server, of: serviceID)
+        await peers.offer(server, of: serviceID, volumes: parsed.volumes)
         id = start.id
         self.peers = peers
         self.audiences = audiences
@@ -163,6 +163,9 @@ final class AFPServerService: WarningService {
                 let folderName = URL(fileURLWithPath: settings.path).lastPathComponent
                 settings.name = folderName.isEmpty ? "Shared" : folderName
             }
+        }
+        if await peers.takesName(settings) {
+            throw DaemonError.invalidArgument("The name '\(settings.name)' belongs to another shared folder.")
         }
         let config = await server.config
         let share: (volume: any AFPServerVolume, access: AFPVolumeAccess)

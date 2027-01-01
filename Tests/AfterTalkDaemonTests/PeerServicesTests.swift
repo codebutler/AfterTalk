@@ -282,9 +282,22 @@ struct PeerServicesTests {
 
         try await act("remove_volume", ["name": .string("Family")])
         #expect(levels() == ["Friends": .hidden])
+        // Another folder must not get what is set for that name. The same folder may come back.
+        let folder = pair.folder.path
+        await #expect(throws: DaemonError.self) {
+            try await act("add_volume", ["local_path": .string(folder + "/.."), "name": .string("friends")])
+        }
+        try await act("add_volume", ["local_path": .string(folder), "name": .string("Friends")])
+        try await act("remove_volume", ["name": .string("Friends")])
+        #expect(levels() == ["Friends": .hidden])
         _ = try await pair.supervisor.restartService(serviceID: "afp_server")
         #expect(await pair.daemonPeers.attachedAFPServer?.activeVolumes().contains { $0.name == "Friends" } == true)
         #expect(levels() == ["Friends": .hidden])
+
+        // This service is not in the settings, so its names are free when it is stopped.
+        #expect(await pair.supervisor.peers.takesName(AFPSharedVolumeConfig(name: "Friends", path: "/other")))
+        _ = try await pair.supervisor.stopService(serviceID: "afp_server")
+        #expect(await !pair.supervisor.peers.takesName(AFPSharedVolumeConfig(name: "Friends", path: "/other")))
         await pair.stop()
     }
 
