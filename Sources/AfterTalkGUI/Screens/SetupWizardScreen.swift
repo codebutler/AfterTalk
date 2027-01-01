@@ -743,8 +743,7 @@ struct SetupWizardScreen: Screen {
                 width: width,
                 fixedHeight: remainingH,
                 idPrefix: "wiz_mcp_agent",
-                sourceOverride: .setupWizard,
-                commandPathOverride: wizard.mcpCommandPath(appState: appState)
+                commandOverride: wizard.mcpCommand(appState: appState)
             )
         }
     }
@@ -883,7 +882,6 @@ struct SetupWizardScreen: Screen {
             let mcpDetails: String = {
                 guard d.enableMCP else { return "—" }
                 var parts = ["Ready for Claude / Cursor"]
-                if d.mcpEnableLocalHTTP { parts.append("HTTP :\(d.mcpHTTPPort)") }
                 if d.mcpReadOnly { parts.append("Read-Only") }
                 return parts.joined(separator: ", ")
             }()

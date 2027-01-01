@@ -252,9 +252,7 @@ struct StoredSettingsTests {
             MCPBridgeService.settings, MCPBridgeService(), key: "AfterTalkGUI.MCPPreferences.v1",
             stored: """
             {
-              "enableLocalHTTP": true,
               "enabled": false,
-              "httpPort": "9999",
               "readOnly": true
             }
             """

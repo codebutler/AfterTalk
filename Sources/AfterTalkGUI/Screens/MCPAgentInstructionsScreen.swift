@@ -91,8 +91,7 @@ struct MCPAgentInstructionsView: Screen {
     let width: Float
     var fixedHeight: Float? = nil
     var idPrefix: String = "agent_instructions"
-    var sourceOverride: MCPAgentInstructionsSource? = nil
-    var commandPathOverride: String? = nil
+    var commandOverride: MCPLaunchCommand? = nil
 
     private var state: MCPAgentInstructionsState { appState.mcpAgentInstructions }
 
@@ -104,7 +103,10 @@ struct MCPAgentInstructionsView: Screen {
     private let scrollbarReserve: Float = 16
 
     @UIBuilder var body: Void {
-        let context = resolvedContext()
+        let command = commandOverride ?? state.command
+        let context = MCPAgentSetupContext(
+            command: command.path, args: command.arguments, platform: appState.mountUIPlatform
+        )
         let all = MCPAgentSetupInstructions.allInstructions(context: context)
         let innerW = max(200, width - tabPanePadX * 2)
         let autoHeight = (tabChromeHeight + (all.map { estimatedBodyHeight(for: $0, innerWidth: innerW) }.max() ?? 240)).rounded(.up)
@@ -138,29 +140,9 @@ struct MCPAgentInstructionsView: Screen {
         }
     }
 
-    private func resolvedContext() -> MCPAgentSetupContext {
-        if let sourceOverride {
-            let cmd = commandPathOverride ?? state.commandPath
-            let httpURL: String?
-            switch sourceOverride {
-            case .settings:
-                let mcp = appState.mcpService
-                httpURL = MCPAgentSetupInstructions.localHTTPURL(enabled: mcp.enableLocalHTTP, port: mcp.reachableHTTPPort)
-            case .setupWizard:
-                let draft = appState.setupWizard.draft
-                httpURL = MCPAgentSetupInstructions.localHTTPURL(enabled: draft.mcpEnableLocalHTTP, port: draft.mcpHTTPPort)
-            }
-            return MCPAgentSetupContext(
-                command: cmd, platform: appState.mountUIPlatform, httpURL: httpURL,
-                httpToken: httpURL == nil ? "" : appState.mcpService.currentHTTPToken()
-            )
-        }
-        return state.context(appState: appState)
-    }
-
     // MARK: - Agent Tab Body
 
-    /// Renders one agent's instruction, optional config file path, code wells, and note.
+    /// Renders one agent's instruction, optional config file path, and code wells.
     @UIBuilder
     private func renderAgentBody(_ item: MCPAgentInstructions, innerWidth: Float) -> Void {
         Caption(item.summary, wrapped: true)
@@ -175,7 +157,7 @@ struct MCPAgentInstructionsView: Screen {
             Spacing()
         }
 
-        let shown = state.shownSnippet(of: item.snippets.count)
+        let shown = state.selectedSnippet
         if item.snippets.count > 1 {
             WithFont(AppFonts.geneva) { [self] in
                 SegmentedControl(
@@ -193,22 +175,18 @@ struct MCPAgentInstructionsView: Screen {
         if item.snippets.indices.contains(shown) {
             renderSnippet(item.snippets[shown], innerWidth: innerWidth)
         }
-
-        if let note = item.note {
-            Caption(note, wrapped: true)
-        }
     }
 
-    /// Vertical frame padding for single-line command/URL wells so the monospace text sits
+    /// Vertical frame padding for single-line command wells so the monospace text sits
     /// cleanly centered with equal top and bottom interior margins (14px top / 14px bottom @2x).
     private let singleLineWellPadY: Float = 6
-    /// Total vertical padding added to single-line command/URL well height so top & bottom
+    /// Total vertical padding added to single-line command well height so top & bottom
     /// margins around the monospace glyphs are optically identical.
     private let singleLineWellExtraHeight: Float = 14
 
     /// One labeled read-only monospace code well with a fixed-width Copy button that swaps
     /// its label in place (`"Copy Command"` → `"Copied!"`) without shifting layout.
-    /// Single-line command/URL wells place the Copy button cleanly below the input well;
+    /// Single-line command wells place the Copy button cleanly below the input well;
     /// multi-line JSON/TOML config blocks keep it on the label header row.
     @UIBuilder
     private func renderSnippet(_ snippet: MCPAgentSnippet, innerWidth: Float) -> Void {
@@ -324,9 +302,6 @@ struct MCPAgentInstructionsView: Screen {
                 ? genevaLineH + UI.frameHeight + spacingY * 3 + well
                 : UI.frameHeight + spacingY + well
         }.max() ?? 0
-        if let note = item.note {
-            h += UI.calcTextSize(note, font: geneva, wrapWidth: innerWidth).y + spacingY
-        }
         return h
     }
 }
