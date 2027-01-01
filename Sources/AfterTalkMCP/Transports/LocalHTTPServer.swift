@@ -135,6 +135,7 @@ public actor LocalMCPHTTPServer {
 
         let elg = MultiThreadedEventLoopGroup(numberOfThreads: 2)
         let hostRef = self
+        let token = bearerToken
         let limiter = ConnectionLimiter(limit: maxConnections)
         let requestTimeout = TimeAmount(requestTimeout)
         let bootstrap = ServerBootstrap(group: elg)
@@ -144,7 +145,7 @@ public actor LocalMCPHTTPServer {
                 guard limiter.acquire() else { return channel.close() }
                 channel.closeFuture.whenComplete { _ in limiter.release() }
                 return channel.pipeline.configureHTTPServerPipeline().flatMap {
-                    channel.pipeline.addHandler(MCPNIOHTTPHandler(server: hostRef, requestTimeout: requestTimeout))
+                    channel.pipeline.addHandler(MCPNIOHTTPHandler(server: hostRef, token: token, requestTimeout: requestTimeout))
                 }
             }
 
@@ -357,7 +358,7 @@ public actor LocalMCPHTTPServer {
     }
 
     /// Whether an `Authorization` header value carries `token`. The scheme name ignores case (RFC 9110 §11.1).
-    private static func isAuthorized(_ header: String?, token: String) -> Bool {
+    fileprivate static func isAuthorized(_ header: String?, token: String) -> Bool {
         let scheme = "Bearer "
         guard let header, header.prefix(scheme.count).lowercased() == scheme.lowercased() else { return false }
         return constantTimeEqual(header.dropFirst(scheme.count).utf8, token.utf8)
@@ -370,8 +371,12 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
     typealias OutboundOut = HTTPServerResponsePart
 
     private let server: LocalMCPHTTPServer
+    private let token: String
     private var requestHead: HTTPRequestHead?
     private var body = Data()
+    /// Whether the body of this request is thrown away, because its sender has no token. The server refuses it
+    /// once it is complete.
+    private var ignoresBody = false
     private var isBodyTooLarge = false
     private let requestTimeout: TimeAmount
     /// Closes the connection when no complete request arrives. `nil` while a request is answered, which
@@ -380,8 +385,9 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
     /// Counts the requests. The next one can arrive before the task of the one before it has ended.
     private var requestNumber = 0
 
-    init(server: LocalMCPHTTPServer, requestTimeout: TimeAmount) {
+    init(server: LocalMCPHTTPServer, token: String, requestTimeout: TimeAmount) {
         self.server = server
+        self.token = token
         self.requestTimeout = requestTimeout
     }
 
@@ -420,9 +426,11 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
         switch part {
         case .head(let head):
             requestHead = head
+            ignoresBody = !LocalMCPHTTPServer.isAuthorized(head.headers.first(name: "Authorization"), token: token)
             body.removeAll(keepingCapacity: true)
             isBodyTooLarge = false
         case .body(var buffer):
+            guard !ignoresBody else { break }
             if let bytes = buffer.readBytes(length: buffer.readableBytes) {
                 if isBodyTooLarge || body.count + bytes.count > LocalMCPHTTPServer.maxBodyBytes {
                     isBodyTooLarge = true

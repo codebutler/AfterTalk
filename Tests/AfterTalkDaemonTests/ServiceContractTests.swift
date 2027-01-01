@@ -500,4 +500,19 @@ private func isFree(_ port: Int) async throws -> Bool {
     return true
 }
 
+@Suite("Errors in service settings")
+struct ServiceSettingsErrorTests {
+    @Test("An unreadable volume URL is not repeated in the error, because of its password", arguments: [
+        "afp://bob:s3cr/et@nas.local/Files", "afp://bob:s3cr#et@nas.local/Files", "s3cret",
+    ])
+    func volumeURL(url: String) {
+        for value in [DaemonValue.string(url), .object(["url": .string(url)])] {
+            let error = #expect(throws: DaemonError.self) {
+                _ = try DaemonServiceConfigParser.parseProxyVolumeValue(value, secrets: .owner(credentialStore: nil))
+            }
+            #expect(error.map { !$0.localizedDescription.contains("s3cr") } == true)
+        }
+    }
+}
+
 #endif

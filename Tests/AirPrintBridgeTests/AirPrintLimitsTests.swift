@@ -79,6 +79,39 @@ struct AirPrintLimitsTests {
         #expect(response.status == .unsupportedMediaType)
     }
 
+    @Test("Only names that can mean this computer are answered", arguments: [
+        (nil, true), ("192.168.1.9:8631", true), ("[fe80::1%25en0]:631", true), ("[::1]", true), ("localhost:8631", true),
+        ("Studio.local.:631", true), ("studio", true), ("studio.lan", true), ("mac.example.com:8631", true), ("Print.example.com.", true),
+        ("printer.example.com:8631", false), ("192.168.1.9.example.com", false), ("local.example.com", false), ("[example.com]", false),
+    ] as [(String?, Bool)])
+    func ownNames(host: String?, isOwn: Bool) {
+        #expect(AirPrintIPPServer.isOwnHost(host, ownNames: ["Mac.example.com", "print.example.com."]) == isOwn)
+    }
+
+    @Test("A request for another computer's name gets no answer from the printers", arguments: [HTTPMethod.GET, .POST])
+    func misdirectedRequest(method: HTTPMethod) async throws {
+        let response = await (try makeServer()).handleHTTPRequest(
+            method: method, uri: "/", hostHeader: "printer.example.com:8631", contentType: "application/ipp",
+            remoteAddress: "192.168.1.5", body: Data()
+        )
+        #expect(response.status == .misdirectedRequest)
+    }
+
+    @Test("A message with very many values or groups is refused")
+    func itemLimit() throws {
+        let header: [UInt8] = [2, 0, 0, 0x0B, 0, 0, 0, 1]
+        func message(values: Int) -> Data {
+            Data(header + [1, 0x21, 0, 1, 0x61, 0, 4, 0, 0, 0, 1])
+                + Data((1..<values).flatMap { _ in [0x21, 0, 0, 0, 4, 0, 0, 0, 1] as [UInt8] }) + Data([3])
+        }
+        // One group and its values
+        let most = IPPMessage.maxItemCount - 1
+        #expect(try IPPMessage.decode(from: message(values: most)).groups[0].attributes[0].values.count == most)
+        #expect(throws: IPPCodecError.self) { try IPPMessage.decode(from: message(values: most + 1)) }
+        let groups = Data(header + [UInt8](repeating: 2, count: IPPMessage.maxItemCount + 1) + [3])
+        #expect(throws: IPPCodecError.self) { try IPPMessage.decode(from: groups) }
+    }
+
     @Test("The printer says that it prints every page, and offers only formats it can decode")
     func advertisedFeatures() async throws {
         let attributes = try await send(.getPrinterAttributes, to: makeServer()).groups.flatMap(\.attributes)
@@ -90,31 +123,36 @@ struct AirPrintLimitsTests {
     }
 
     @Test("A4 and Legal pages ask for their own paper, and Letter pages change nothing")
-    func paperSizes() {
-        func encode(_ sizes: [(Int, Int)]) -> String {
-            let pages = sizes.map { RasterPage(width: $0.0, height: $0.1, dpiX: 72, dpiY: 72) }
-            return String(decoding: PostScriptPageEncoder.encode(pages, title: "T"), as: UTF8.self)
+    func paperSizes() async {
+        await onOwnThreads {
+            func encode(_ sizes: [(Int, Int)]) -> String {
+                let pages = sizes.map { RasterPage(width: $0.0, height: $0.1, dpiX: 72, dpiY: 72) }
+                return String(decoding: PostScriptPageEncoder.encode(pages, title: "T"), as: UTF8.self)
+            }
+            #expect(!encode([(612, 792)]).contains("setpagedevice"))
+            let a4 = encode([(595, 842), (595, 842)])
+            #expect(a4.components(separatedBy: "/PageSize [595 842]").count == 2)
+            #expect(a4.contains("595.00 842.00 scale"))
+            // Back to Letter for the second page.
+            #expect(encode([(612, 1008), (612, 792)]).contains("/PageSize [612 792]"))
         }
-        #expect(!encode([(612, 792)]).contains("setpagedevice"))
-        let a4 = encode([(595, 842), (595, 842)])
-        #expect(a4.components(separatedBy: "/PageSize [595 842]").count == 2)
-        #expect(a4.contains("595.00 842.00 scale"))
-        // Back to Letter for the second page.
-        #expect(encode([(612, 1008), (612, 792)]).contains("/PageSize [612 792]"))
     }
 
     @Test("Transparent areas print white", arguments: [ClassicPrinterType.laserWriter, .imageWriterII])
-    func transparency(printer: ClassicPrinterType) throws {
-        var clear = RasterPage(width: 144, height: 144, dpiX: 72, dpiY: 72)
-        for i in clear.rgba.indices { clear.rgba[i] = 0 }
-        let white = RasterPage(width: 144, height: 144, dpiX: 72, dpiY: 72)
-        func render(_ page: RasterPage) throws -> Data {
-            try AirPrintJobRenderer.render(
-                documentData: RasterPageEncoder.encodePNG(page), declaredMimeType: "image/png",
-                title: "T", targetPrinterType: printer, colorMode: false
-            ).wireData
+    func transparency(printer: ClassicPrinterType) async throws {
+        try await onOwnThreads {
+            var clear = RasterPage(width: 144, height: 144, dpiX: 72, dpiY: 72)
+            for i in clear.rgba.indices { clear.rgba[i] = 0 }
+            let white = RasterPage(width: 144, height: 144, dpiX: 72, dpiY: 72)
+            func render(_ page: RasterPage) throws -> Data {
+                try AirPrintJobRenderer.render(
+                    documentData: RasterPageEncoder.encodePNG(page), declaredMimeType: "image/png",
+                    title: "T", targetPrinterType: printer, colorMode: false
+                ).wireData
+            }
+            let (clearJob, whiteJob) = try (render(clear), render(white))
+            #expect(clearJob == whiteJob)
         }
-        #expect(try render(clear) == render(white))
     }
 
     @Test("Another computer or user cannot cancel or add to a job")
@@ -197,16 +235,18 @@ struct AirPrintLimitsTests {
     }
 
     @Test("A page of many feet is made smaller instead of taking gigabytes", .timeLimit(.minutes(5)))
-    func veryLongPage() throws {
-        // 8 by 90 inches, in grays that change too often to be compressed
-        var page = RasterPage(width: 576, height: 6_480, dpiX: 72, dpiY: 72)
-        for index in page.rgba.indices where index % 4 != 3 { page.rgba[index] = UInt8(index / 4 * 7_919 % 251) }
-        let job = try AirPrintJobRenderer.render(
-            documentData: AppleURFCodec.encode([page], colorSpace: .sGray), declaredMimeType: "image/urf",
-            title: "Banner", targetPrinterType: .epsonStylus, colorMode: false
-        )
-        // One bit for each of 2,880 by 7,920 dots, and the commands between them
-        #expect(job.wireData.count < 2_880 * 7_920 / 8 * 5 / 4)
+    func veryLongPage() async throws {
+        try await onOwnThreads {
+            // 8 by 90 inches, in grays that change too often to be compressed
+            var page = RasterPage(width: 576, height: 6_480, dpiX: 72, dpiY: 72)
+            for index in page.rgba.indices where index % 4 != 3 { page.rgba[index] = UInt8(index / 4 * 7_919 % 251) }
+            let job = try AirPrintJobRenderer.render(
+                documentData: AppleURFCodec.encode([page], colorSpace: .sGray), declaredMimeType: "image/urf",
+                title: "Banner", targetPrinterType: .epsonStylus, colorMode: false
+            )
+            // One bit for each of 2,880 by 7,920 dots, and the commands between them
+            #expect(job.wireData.count < 2_880 * 7_920 / 8 * 5 / 4)
+        }
     }
 
     @Test("Blank pages in a few bytes cannot expand without limit")
@@ -538,23 +578,25 @@ struct AirPrintLimitsTests {
     }
 
     @Test("A wide PDF page keeps its proportions on a StyleWriter")
-    func wideStyleWriterPage() throws {
-        let pdf = NSMutableData()
-        var legal = CGRect(x: 0, y: 0, width: 1008, height: 612)
-        let consumer = try #require(CGDataConsumer(data: pdf as CFMutableData))
-        let context = try #require(CGContext(consumer: consumer, mediaBox: &legal, nil))
-        context.beginPDFPage(nil)
-        context.fill(legal) // Black
-        context.endPDFPage()
-        context.closePDF()
-        let job = try AirPrintJobRenderer.render(
-            documentData: pdf as Data, declaredMimeType: "application/pdf", title: "Wide",
-            targetPrinterType: .styleWriter, colorMode: false
-        )
-        let page = try #require(StyleWriterPrintFile(dataFork: job.wireData)?.pages.first)
-        let picture = try #require(MacPICTDecoder.decode(page))
-        let dark = (0..<picture.height).filter { picture.rgba[($0 * picture.width + 288) * 4] < 100 }.count
-        #expect(abs(dark - 576 * 612 / 1008) <= 2)
+    func wideStyleWriterPage() async throws {
+        try await onOwnThreads {
+            let pdf = NSMutableData()
+            var legal = CGRect(x: 0, y: 0, width: 1008, height: 612)
+            let consumer = try #require(CGDataConsumer(data: pdf as CFMutableData))
+            let context = try #require(CGContext(consumer: consumer, mediaBox: &legal, nil))
+            context.beginPDFPage(nil)
+            context.fill(legal) // Black
+            context.endPDFPage()
+            context.closePDF()
+            let job = try AirPrintJobRenderer.render(
+                documentData: pdf as Data, declaredMimeType: "application/pdf", title: "Wide",
+                targetPrinterType: .styleWriter, colorMode: false
+            )
+            let page = try #require(StyleWriterPrintFile(dataFork: job.wireData)?.pages.first)
+            let picture = try #require(MacPICTDecoder.decode(page))
+            let dark = (0..<picture.height).filter { picture.rgba[($0 * picture.width + 288) * 4] < 100 }.count
+            #expect(abs(dark - 576 * 612 / 1008) <= 2)
+        }
     }
     #endif
 

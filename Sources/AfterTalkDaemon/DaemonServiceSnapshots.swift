@@ -466,7 +466,18 @@ public enum DaemonServiceSnapshots {
             "kind": .string(kind),
             "nickname": .string(line.nickname),
             "text": .string(line.text),
-        ])
+        ].merging(encodeStyles(line.styles, of: line.text)) { $1 })
+    }
+
+    /// `runs`, the text in stretches with their styles, or nothing if all is plain.
+    private static func encodeStyles(_ styles: ChatStyles, of text: String) -> [String: DaemonValue] {
+        if styles.isPlain { return [:] }
+        return ["runs": .array(styles.runs(of: text).map { run in
+            var fields: [String: DaemonValue] = ["text": .string(run.text)]
+            for (name, style) in ChatStyle.names where run.style.contains(style) { fields[name] = .bool(true) }
+            if let color = run.style.color { fields["color"] = .string(color.name) }
+            return .object(fields)
+        })]
     }
 
     public static func encodeNetBootImage(_ img: NetBootImageSet) -> DaemonValue {
@@ -676,7 +687,7 @@ public enum DaemonServiceSnapshots {
             "computer": .string(message.node),
             "computer_id": .string(message.correspondent.node.p2pHexString),
             "text": .string(message.text),
-        ])
+        ].merging(encodeStyles(message.styles, of: message.text)) { $1 })
     }
 
     /// The chat room that trusted peers share. Names come from anyone in it.

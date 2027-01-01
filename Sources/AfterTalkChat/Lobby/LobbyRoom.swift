@@ -155,9 +155,9 @@ public actor LobbyRoom {
     }
 
     /// Writes something as the person at this computer.
-    public func post(_ text: String) async throws {
+    public func post(_ text: String, styles: ChatStyles = .plain) async throws {
         guard let server else { throw LobbyService.Problem.isOff }
-        try await server.post(text)
+        try await server.post(text, styles: styles)
     }
 
     /// Says whether the person at this computer has not touched it for a while.
@@ -197,7 +197,9 @@ public actor LobbyRoom {
             // Who came only to write this is gone again.
             let person = people[line.user] ?? LobbyPerson(name: line.nickname)
             do {
-                shown.insert(try await lobby.post(line.text, as: person, isAction: line.event == .action))
+                shown.insert(try await lobby.post(
+                    line.text, styles: line.styles, as: person, isAction: line.event == .action
+                ))
             } catch {
                 logger.warning("A message did not get into the Lobby: \(error.localizedDescription)")
             }
@@ -263,7 +265,7 @@ public actor LobbyRoom {
     private static func relayed(_ line: LobbyLine) -> ChatRelayedLine {
         ChatRelayedLine(
             author: line.isOwn ? .member(line.person.name) : .guest(guest(line.person, at: line.node, line.id.run.author)),
-            text: line.text, isAction: line.isAction, date: line.date
+            text: line.text, styles: line.styles, isAction: line.isAction, date: line.date
         )
     }
 

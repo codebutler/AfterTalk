@@ -448,8 +448,8 @@ struct NetworkMapInspectorDialog: Screen {
             return "\(node.fabric.displayName) Interface"
         case .p2pPeer:
             return node.isRelayed
-                ? "AfterTalk P2P Peer (Relayed)"
-                : "AfterTalk P2P Peer (Direct)"
+                ? "Peer (Relayed)"
+                : "Peer (Direct)"
         case .routerGateway:
             return "AppleTalk Router / AURP Gateway"
         case .arapGateway:
@@ -805,11 +805,11 @@ struct NetworkMapInspectorDialog: Screen {
         switch node.kind {
         case .hub:
             return [
-                ActionItem(label: "File Sharing Settings...") {
+                ActionItem(label: "AppleShare Settings...") {
                     state.closeNetworkMapInspector()
                     state.openAppleShareSettingsWindow()
                 },
-                ActionItem(label: "Print Server...") {
+                ActionItem(label: "Printing Activity...") {
                     state.closeNetworkMapInspector()
                     state.openPrintersWindow()
                 },
@@ -817,11 +817,11 @@ struct NetworkMapInspectorDialog: Screen {
                     state.closeNetworkMapInspector()
                     state.openRouterSettingsWindow()
                 },
-                ActionItem(label: "MacIP Gateway...") {
+                ActionItem(label: "MacIP Settings...") {
                     state.closeNetworkMapInspector()
                     state.openMacIPSettingsWindow()
                 },
-                ActionItem(label: "P2P Peering...") {
+                ActionItem(label: "Peers Settings...") {
                     state.closeNetworkMapInspector()
                     state.openP2PSettingsWindow()
                 },
@@ -841,11 +841,11 @@ struct NetworkMapInspectorDialog: Screen {
                     state.closeNetworkMapInspector()
                     state.pingP2PPeerFromNetworkMap(node)
                 },
-                ActionItem(label: "Invite Peer...") {
+                ActionItem(label: "Create Invite Link...") {
                     state.closeNetworkMapInspector()
                     state.invitePeerFromNetworkMap()
                 },
-                ActionItem(label: "Peer Settings...") {
+                ActionItem(label: "Peers Settings...") {
                     state.closeNetworkMapInspector()
                     state.openSettingsForNetworkMapGateway(node)
                 },
@@ -971,7 +971,7 @@ struct NetworkMapInspectorDialog: Screen {
                     })
                 }
                 if node.hasActiveGameLobby {
-                    items.append(ActionItem(label: "Invite Peer...", startsGroup: true) {
+                    items.append(ActionItem(label: "Create Invite Link...", startsGroup: true) {
                         state.closeNetworkMapInspector()
                         state.invitePeerFromNetworkMap()
                     })
@@ -1067,7 +1067,7 @@ struct NetworkMapInspectorDialog: Screen {
             )
 
             ListTable("##nm_choose_icon_table", columns: 1, size: ImVec2(wellWidth, wellH), style: .sections) { [self] in
-                TableSetupColumn("Vintage Computers", flags: colFlags, initWidthOrWeight: 1.0)
+                TableSetupColumn("Vintage Macs", flags: colFlags, initWidthOrWeight: 1.0)
                 TableHeadersRow()
 
                 TableNextRow()

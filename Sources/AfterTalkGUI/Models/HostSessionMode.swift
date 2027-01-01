@@ -250,7 +250,7 @@ final class RemoteManagementService {
     private var isGeneratingKey = false
     private var refreshTask: Task<Void, Never>?
 
-    init(configURL: URL = DaemonConfigStore.defaultConfigURL()) {
+    init(configURL: URL = DaemonConfigStore.userConfigURL()) {
         self.configURL = configURL
         loadFromDisk()
     }

@@ -645,6 +645,9 @@ private final class LANWebSocketInboundHandler: ChannelInboundHandler, @unchecke
                 }
             }
         case .ping:
+            // A peer that reads nothing gets no more pongs, which would pile up here. A later pong also
+            // answers the pings before it (RFC 6455 section 5.5.3).
+            guard context.channel.isWritable else { break }
             var pongBuf = context.channel.allocator.buffer(capacity: bytes.count)
             pongBuf.writeBytes(bytes)
             let pong = WebSocketFrame(fin: true, opcode: .pong, data: pongBuf)

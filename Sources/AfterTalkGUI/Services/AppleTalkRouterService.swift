@@ -67,7 +67,7 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
         case .aurp:
             return interface.isEmpty ? "Peer" : interface
         case .p2p:
-            return interface.isEmpty ? "P2P Peer" : interface
+            return interface.isEmpty ? "Peer" : interface
         case .arap:
             return interface.isEmpty ? "ARAP Dial-In" : interface
         }
@@ -208,7 +208,7 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
 
         case .aurp:
             guard !trimmedIface.isEmpty else {
-                throw RouterConfigError.invalidPortSpec("AURP port requires a peer host or IP address.")
+                throw RouterConfigError.invalidPortSpec("AURP port requires the host name or IP address of the remote router.")
             }
             guard let localPortNum = Self.aurpLocalPort(localPort) else {
                 throw RouterConfigError.invalidPortSpec(Self.aurpLocalPortError)
@@ -433,7 +433,7 @@ final class AppleTalkRouterService {
     func addAURPTunnel(peer raw: String, localPort rawLocalPort: String = "\(AURPConstants.defaultPort)") {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsed = AURPConstants.parseSpec(trimmed) else {
-            errorMessage = "Enter a valid AURP peer host or IP (optional :port)."
+            errorMessage = "Enter a valid host name or IP address for the remote router (optional :port)."
             return
         }
         let normalized = parsed.peerPort == AURPConstants.defaultPort
@@ -593,7 +593,7 @@ final class AppleTalkRouterService {
     func saveAURPModal() -> Bool {
         let trimmed = aurpModalPeer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsed = AURPConstants.parseSpec(trimmed) else {
-            aurpModalError = "Enter a valid AURP peer host or IP (optional :port)."
+            aurpModalError = "Enter a valid host name or IP address for the remote router (optional :port)."
             return false
         }
         let normalized = parsed.peerPort == AURPConstants.defaultPort

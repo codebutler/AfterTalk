@@ -61,3 +61,27 @@ test('An endless print job is stopped, and the next one is still printed', async
   t.mock.timers.tick(10 * 60 * 1000);
   assert.equal(workers[1].isStopped, undefined);
 });
+
+test('Old print jobs make room, and too many waiting ones are refused', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  globalThis.Worker = class { postMessage() {} terminate() {} };
+  t.after(() => { delete globalThis.Worker; });
+  const revoked = t.mock.method(URL, 'revokeObjectURL');
+  const manager = new PrintPDFManager({ gsBaseUrl: './gs/' });
+  t.mock.method(manager, '_triggerDownload', () => true);
+  const pdf = new TextEncoder().encode('%PDF-1.4\n');
+
+  // One is converted, and 20 wait.
+  for (let i = 0; i < 22; i += 1) void manager.handlePrintJob({ jobID: `ps${i}` }, new TextEncoder().encode('%!PS'));
+  await new Promise(setImmediate);
+  assert.equal(manager.jobs.get('ps20').status, 'converting');
+  assert.match(manager.jobs.get('ps21').error, /Too many print jobs/);
+
+  for (let i = 0; i < 60; i += 1) await manager.handlePrintJob({ jobID: `pdf${i}`, payloadKind: 'pdf' }, pdf);
+  assert.equal(manager.jobs.size, 50);
+  assert.equal(manager.jobOrder.length, 50);
+  assert.ok(manager.jobs.has('ps0'), 'jobs that are not finished stay');
+  assert.equal(revoked.mock.callCount(), 31);
+  assert.equal(manager.openJob('pdf0'), false);
+  assert.equal(await manager.getJobPDFBase64('pdf59'), btoa('%PDF-1.4\n'));
+});

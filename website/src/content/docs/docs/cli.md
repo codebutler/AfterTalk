@@ -449,7 +449,7 @@ See [Chat Rooms](/AfterTalk/docs/chat/) for how to join from a vintage Mac.
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
-| `aft netboot serve` | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <computer name + NetBoot>`, `--afp-user <netboot>`, `--afp-password-stdin` (or `AFTERTALK_PASSWORD`), `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <A2BOOT>`, `--a2-guest` / `--no-a2-guest`, `--a2-afp-user <user>`, `--a2-afp-password-stdin` (or `AFTERTALK_APPLE2_PASSWORD`) |
+| `aft netboot serve` | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <computer name + NetBoot>`, `--allow-mac <MAC>` (repeatable), `--afp-user <netboot>` and `--afp-password-stdin` (or `AFTERTALK_PASSWORD`), both only with `--no-afp`, `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <A2BOOT>`, `--a2-guest` / `--no-a2-guest`, `--a2-afp-user <user>`, `--a2-afp-password-stdin` (or `AFTERTALK_APPLE2_PASSWORD`) |
 | `aft netboot list` | Scan and list discovered PowerPC `.nbi` boot sets and Apple II `a2boot` files | `--images-dir <dir>` (required) |
 | `aft netboot shadows` | Inspect per-client writable PowerPC shadow `.img` files | `--clients-dir <dir>` (required) |
 
@@ -465,7 +465,7 @@ Inspect, encode, decode, and extract Classic Mac files locally without a network
 | `aft mac encode` | `aft mac encode <input> -o <out> -f <macbinary\|binhex\|maczip> [--macbinary-version <1\|2\|3>] [--type <4CC>] [--creator <4CC>]` | Encode a local file (with its resource fork and FinderInfo) to MacBinary, BinHex 4.0, or lossless `__MACOSX` Mac `.zip` |
 | `aft mac decode` | `aft mac decode <input> [-o <output-dir>] [-r, --recursive] [--max-depth <4>] [--max-size-mb <n>]` | Decode `.bin`, `.hqx`, `.sit`, lossless Mac `.zip` or an HFS disk image preserving forks and FinderInfo. Files that are already in the folder stay as they are, and a new one with the same name gets a number, such as `Read Me 2`. Fails after unpacking what it can if an archive was cut off (pass `-r`/`--recursive` to peel all nested archive & disk-image layers) |
 | `aft mac diskimage list` | `aft mac diskimage list <image> [-p <path>]` | List files and folders inside a Classic HFS disk image |
-| `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]` | Extract a file from an HFS disk image preserving forks and FinderInfo |
+| `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]` | Extract a file from an HFS disk image preserving forks and FinderInfo. Without `-o`, a file that is already there is kept and the new one gets a number |
 | `aft mac resources` | `aft mac resources <file> [-t <4CC>] [--id <int16>] [--disasm] [--hex] [-e <path>]` | List, decode, disassemble, or export resources (`DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `CURS`/`crsr`, `PAT `/`ppat`, `cicn`, `NFNT`/`FONT`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `CODE`/`DRVR`, `PICT`, `snd `, `styl`, `TEXT`) |
 | `aft mac disasm` | `aft mac disasm <file> [-t <4CC>] [--id <int16>] [--max-instructions <n>] [-o <file.s>]` | Disassemble Motorola 68000 code resources (`CODE` 0/segments, `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, `cdev`) with Classic Mac A-line OS/Toolbox trap annotations |
 | `aft mac icon` | `aft mac icon <file> [-s <16\|32>] [-o <png>]` | Render a file’s Classic Mac icon (`icl8`/`icl4`/`ICN#`/`ics8`/`ics4`/`ics#`) to PNG |
@@ -565,6 +565,8 @@ Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.codebu
 ## `aft daemon` — Headless daemon & remote management
 
 Run a single supervised multi-service headless daemon (`daemon.json` + `0600` encrypted credential vault) and control it remotely over encrypted P2P WebRTC `"admin"` channels or direct LAN HTTPS/WSS.
+
+Without `--config`, the commands use your own `daemon.json`. If you have none and the daemon was installed with the Raspberry Pi script or the Debian package, they use its settings in `/etc/aftertalk`, which needs `sudo -u aftertalk`.
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |

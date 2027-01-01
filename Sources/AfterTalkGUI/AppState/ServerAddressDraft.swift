@@ -121,7 +121,7 @@ final class ServerAddressDraft {
                 : badAddress
         case .aurp:
             return AURPConstants.parseSpec(aurpPeer) == nil
-                ? "Enter an AURP peer host or IP (optional :port)."
+                ? "Enter the host name or IP address of the remote router (optional :port)."
                 : badAddress
         case .tashTalk:
             return Self.trimmed(tashTalkDevice).isEmpty

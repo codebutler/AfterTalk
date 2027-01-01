@@ -772,7 +772,7 @@ final class AppState {
             ("Virtual Printers", printSharingService.isRunning),
             ("AirPrint Bridge", printSharingService.isAirPrintRunning),
             ("MacIP Gateway", macIPGatewayService.isRunning),
-            ("Network Time Server", timeServerService.isRunning),
+            ("Time Server", timeServerService.isRunning),
             ("Chat Room", chatRoomService.isRunning),
             ("NetBoot Server", netBootService.isRunning),
             ("Dial-In Server", arapService.isRunning),

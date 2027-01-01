@@ -84,7 +84,8 @@ public final class PeerServiceGate: @unchecked Sendable {
             let mayBePAPContact = atp.user[1] == 1 || atp.user[1] == 8
             if mayBePAPContact, !policy.allowPrinting, role == nil { return false }
             // ASP GetStatus (3) and OpenSess (4, with protocol version 0x0100). In PAP the same byte is the
-            // connection ID, and bytes 3 and 4 of OpenConn are 0.
+            // connection ID, and bytes 3 and 4 of OpenConn are 0. An OpenSess of that shape names version 0,
+            // which the ASP server refuses with aspBadVersNum (Ch. 11 p. 11-27).
             if atp.user[0] == 3 || atp.user[0] == 4, !policy.allowAppleShare, role == nil {
                 guard atp.user[1] == 1, atp.user[2] == 0, atp.user[3] == 0 else { return false }
             }
@@ -143,8 +144,13 @@ public final class PeerServiceGate: @unchecked Sendable {
                     learn(.fileServer, at: here(atp.user[0]))
                 case .openConnection:
                     // OpenConnReply (2): the printer's socket, a flow quantum and a result (Ch. 10 Fig. 10-4).
-                    guard atp.user[1] == 2, atp.data.count == 4, atp.data[2] == 0, atp.data[3] == 0 else { break }
-                    learn(.printer, at: here(atp.data[0]))
+                    if atp.user[1] == 2, atp.data.count == 4, atp.data[2] == 0, atp.data[3] == 0 {
+                        learn(.printer, at: here(atp.data[0]))
+                    } else if atp.data.isEmpty, atp.user[0] != 0, atp.user[1] != 0, atp.user[2] == 0, atp.user[3] == 0 {
+                        // No PAP reply has an empty body, but an OpenSessReply that opened a session does
+                        // (Ch. 11 Fig. 11-10): the request was an ASP OpenSess, and the socket a file server's.
+                        learn(.fileServer, at: here(atp.user[0]))
+                    }
                 }
                 contacts.remove(at: index)
             default:

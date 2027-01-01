@@ -522,10 +522,10 @@ public actor ChatServer {
     }
 
     /// Writes something as the person at this computer. A text that starts with `/me ` tells what they do.
-    public func post(_ text: String) async throws {
+    public func post(_ text: String, styles: ChatStyles = .plain) async throws {
         guard startedAt != nil else { throw ChatServerError.notRunning }
         guard let ownSession else { throw ChatServerError.noNickname }
-        try write(text, in: ownSession)
+        try write(text, styles, in: ownSession)
         await publish()
     }
 
@@ -534,24 +534,24 @@ public actor ChatServer {
 
     /// Writes something as the person at this computer, who comes in only for this message if they are not
     /// in the room.
-    public func visit(saying text: String) async throws {
-        guard ownSession == nil else { return try await post(text) }
+    public func visit(saying text: String, styles: ChatStyles = .plain) async throws {
+        guard ownSession == nil else { return try await post(text, styles: styles) }
         let nickname = computerNickname
         guard startedAt != nil else { throw ChatServerError.notRunning }
         _ = try ChatRoom.message(ChatText.parse(text).text)
         // In one step, so that a window that enters the room meanwhile can't get in between.
         let (session, ended) = try logInHost(as: nickname)
-        let result = Result { try write(text, in: session) }
+        let result = Result { try write(text, styles, in: session) }
         room.logOut(session, date: clock())
         await dismiss(ended)
         await publish()
         try result.get()
     }
 
-    private func write(_ text: String, in session: UInt32) throws {
-        let (text, isAction) = ChatText.parse(text)
+    private func write(_ text: String, _ styles: ChatStyles, in session: UInt32) throws {
+        let (text, styles, isAction) = ChatText.parse(text, styles)
         do {
-            try room.post(text, isAction: isAction, in: session, now: now(), date: clock())
+            try room.post(text, styles: styles, isAction: isAction, in: session, now: now(), date: clock())
         } catch .text(let error) {
             throw error
         } catch {
@@ -837,8 +837,10 @@ extension ATPRequest {
 /// What people type.
 public enum ChatText {
     /// Tells a message from something that someone does, which starts with `/me `.
-    public static func parse(_ text: String) -> (text: String, isAction: Bool) {
-        guard text.hasPrefix("/me ") else { return (text, false) }
-        return (String(text.dropFirst(4)), true)
+    public static func parse(
+        _ text: String, _ styles: ChatStyles = .plain
+    ) -> (text: String, styles: ChatStyles, isAction: Bool) {
+        guard text.hasPrefix("/me ") else { return (text, styles, false) }
+        return (String(text.dropFirst(4)), styles.dropFirst(4), true)
     }
 }

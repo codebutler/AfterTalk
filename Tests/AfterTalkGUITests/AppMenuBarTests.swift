@@ -1,3 +1,4 @@
+import AfterTalkChat
 import AfterTalkClient
 import AFPProtocol
 import SwiftImGui
@@ -29,7 +30,35 @@ struct AppMenuBarTests {
         let all = items(in: [AppMenuBar.applicationMenu(for: app)] + AppMenuBar.menus(for: app))
         #expect(Set(all.map(\.path)).count == all.count)
         let shortcuts = all.compactMap(\.item.shortcut?.label)
-        #expect(Set(shortcuts).count == shortcuts.count)
+        #expect(Set(shortcuts).count == shortcuts.count - 1)
+        // Get Info and Italic have the same one, and only one of them can be used at a time.
+        #expect(shortcuts.filter { $0.hasSuffix("+I") }.count == 2)
+    }
+
+    @Test("The Style menu changes the message of the window in front, and Get Info lets go of its key")
+    func style() throws {
+        #expect(try !item("Style > Bold").isEnabled())
+        let window = ChatWindow(title: "Room", place: .own)
+        window.phase = .joined
+        app._focusedWindow = .chatRoom(window)
+        defer { app._focusedWindow = nil }
+        #expect(try item("Style > Plain Text").isChecked())
+        try #require(MenuBarItem.enabled(for: "i", in: AppMenuBar.menus(for: app))).action()
+        try item("Style > Color > Green").action()
+        #expect(try item("Style > Italic").isChecked() && !item("File > Get Info").isEnabled())
+        #expect(window.styleInput.current == ChatStyle.italic.with(.green))
+        try item("Style > Color > Default").action()
+        try item("Style > Italic").action()
+        #expect(window.styleInput.current == .plain)
+    }
+
+    @Test("Rooms with GlobalTalk Chat's protocol take no styles")
+    func plainRooms() {
+        let window = ChatWindow(title: "Room", place: .network(DiscoveredServer(
+            object: "Room", type: "", zone: "*", network: 1, node: 2, socket: 3, interface: "en0"
+        )))
+        window.phase = .joined
+        #expect(window.canSend == false && !window.canStyle)
     }
 
     @Test("The key of a menu item finds it, also in a submenu, while it can be used")

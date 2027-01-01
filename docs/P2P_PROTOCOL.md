@@ -102,7 +102,7 @@ Verified identically in `Tests/AppleTalkP2PTests/` and `scripts/wasm/demo/p2p-cr
 
 ### 2.3 Passphrase-Protected Identity Backup (`.aftkey`)
 
-Exported via `NodeIdentity.exportEncryptedBackup(passphrase:)` (GUI default filename `AfterTalk-Identity.aftkey`; CLI `aft p2p export --out <file> --passphrase <pw>` / `aft p2p import <file> --passphrase <pw>`):
+Exported via `NodeIdentity.exportEncryptedBackup(passphrase:)` (GUI default filename `AfterTalk-Identity.aftkey`; CLI `aft p2p export --out <file> --passphrase-stdin` / `aft p2p import <file> --passphrase-stdin`):
 
 ```json
 {
@@ -366,7 +366,7 @@ A signed message with the sender's keys, sealed to the recipient (§3.2), on `in
 - **Field bounds:** `displayName` max `48` chars, `zoneName` max `32` chars, `note` max `140` chars.
 - **`viaDirectory`** (optional, `false` if absent): the sender picked the recipient from the public Directory instead of using a Peer Code or Invite Link.
 - **Receiver validation:** the seal opens; proof of work and signature are valid for the receiver's own ID; `version` is the receiver's own (§3.0); the timestamp is at most **7 days** old (the inbox retention; **300 seconds** for the ephemeral kinds) and at most **300 seconds** in the future.
-- **Once only:** Relays keep inbox messages and deliver them again on every subscription. A receiver remembers what it has handled, across restarts, and ignores a message that it has seen or that is older than the newest one handled from the same peer. Otherwise an old `trust_accepted` could undo a later revocation.
+- **Once only:** Relays keep inbox messages and deliver them again on every subscription. A receiver remembers what it has handled, across restarts, and ignores a message that it has seen or that is older than the newest one handled from the same peer. Otherwise an old `trust_accepted` could undo a later revocation. An unasked `trust_accepted` or `trust_revoked` from a peer that is neither trusted nor asked changes nothing, and is remembered only until the next restart or the next saved change.
 
 #### 3.4.1 Version Notice
 
@@ -462,7 +462,8 @@ Backed by vendored `libdatachannel` (`CLibDataChannel`, wrapping `libjuice` + `C
   - `maxMessageSize = 262_144` (256 KiB SCTP max message size; DDP records are at most 623 bytes and never require SCTP fragmentation)
 - **Default ICE Servers:**
   - STUN (when `enableSTUN == true && !turnConfig.relayOnly`): `stun:stun.l.google.com:19302`, `stun:stun.cloudflare.com:3478`
-  - Optional TURN (`TURNServerConfig`): `turn:<username>:<password>@<host>:<port>` with user name and password percent-encoded (RFC 3986 §3.2.1) (or `turn:<host>:<port>`, default port `3478`). Setting `relayOnly = true` suppresses all host and STUN reflexive candidates so peer IP addresses are never exposed.
+  - Optional TURN (`TURNServerConfig`): `turn:<username>:<password>@<host>:<port>` with user name and password percent-encoded (RFC 3986 §3.2.1) (or `turn:<host>:<port>`, default port `3478`). With `relayOnly = true`, the offer and answer name only the relay's address, every candidate pair goes through the relay, and connectivity checks that arrive any other way are ignored (`relay_only`, a local change to libjuice, see `Packages/CLibDataChannel/VENDORED.md`). So the peer never sees this node's IP address, and without a reachable relay there is no connection.
+- **The peer's candidates (`RemoteCandidates`):** Of a peer's SDP, a native node keeps at most 30 candidates with an IP address and a port number. Of host names it keeps only the `<UUID>.local` names with which browsers hide local addresses, at most 4, and none with `relayOnly`. Other names are never looked up.
 - **Vanilla ICE Gathering Window:** Waits until `RTC_GATHERING_COMPLETE` or `gatherTimeoutMs` (`2500 ms` with STUN enabled; `800 ms` when `--no-stun` / localhost testing), then fetches the gathered SDP via `rtcGetLocalDescription`.
 - **Connection State & Relay Detection:**
   - Reports `.connectedDirect(latencyMs:)` or `.connectedRelayed(latencyMs:)` once `"ddp"` opens, inspecting `rtcGetSelectedCandidatePair` for `"typ relay"` (or `turnConfig.relayOnly`).
@@ -481,6 +482,8 @@ The offerer opens two DCEP-negotiated DataChannels:
 | **`"ctrl"`** | `true` (`unordered = false`) | Reliable (`unreliable = false`) | Encrypted record (§4.4) with UTF-8 JSON | Up to `64` messages | `P2PControlMessage` handshake, route sync, capabilities, teardown |
 
 A native node closes the connection when more than **8 MiB** or **4096 messages** wait unread, counted over all channels. It drops `"ddp"` records longer than 623 bytes and deletes incoming channels with another label or a repeated one.
+
+What the peer does not take piles up in the sender, so a native node looks at how much is waiting (`rtcGetBufferedAmount`) before it sends. Above **1 MiB**, `"ddp"` loses datagrams and `"admin"` (§10) waits. Above **8 MiB** on `"ctrl"`, which must not lose anything, the node closes the connection.
 
 > **Why unordered + zero retransmits for `"ddp"`?** AppleTalk DDP is a best-effort datagram layer; higher layers (ATP, ASP, PAP, ADSP) implement their own retransmission and sequencing, while real-time LAN games (Marathon, Bolo, Spectre) require immediate delivery without SCTP head-of-line blocking.
 
@@ -873,7 +876,7 @@ Executed on every inbound DDP datagram in both `P2PRouterPort` and `P2PAppleTalk
 | `1` (RTMP Data), `4` (AEP Echo), `5` (RTMP Req), `6` (ZIP) | Always accepted |
 | `2` (NBP) | If both `allowAppleShare` and `allowPrinting` are `true`, accepted. Otherwise extracts the first NBP tuple's entity type Pascal string (case-insensitive): rejects `"afpserver"` substring when `!allowAppleShare`; rejects Classic Mac printer types (`"lq"`, `"laserwriter"`, `"imagewriter"`, `"deskwriter"`, `"stylewriter"`, `"grayshare"`, `"printer share"`, `"printershare"`) when `!allowPrinting`. A lookup for all types (`=`) passes; the `LkUp-Reply` packets sent to a peer leave out the services that it may not use. A `LkUp-Reply` from the peer is always accepted: it names what the peer offers, and the permissions cover only what it may use here. |
 | Any type to a socket known to be a printer's or a file server's | Rejected when `!allowPrinting` or `!allowAppleShare`. The node learns this from the packets it sends to the peer: NBP `LkUp-Reply`, and the replies to PAP `OpenConn` and ASP `OpenSess`, which name the socket of the connection. |
-| `3` (ATP) request to a socket that is not known | Rejected when `!allowPrinting` and the second user byte is a PAP `OpenConn` (1) or `SendStatus` (8), and when `!allowAppleShare` and the first is an ASP `GetStatus` (3) or `OpenSess` (4), so knowing an address does not help. Otherwise as in the next row. |
+| `3` (ATP) request to a socket that is not known | Rejected when `!allowPrinting` and the second user byte is a PAP `OpenConn` (1) or `SendStatus` (8), and when `!allowAppleShare` and the first is an ASP `GetStatus` (3) or `OpenSess` (4) whose bytes do not also read as a PAP `OpenConn` (`x, 1, 0, 0`), so knowing an address does not help. An `OpenSess` of that shape names ASP version 0, which `ASPServer` refuses with `aspBadVersNum` (−1066); a reply that opened an ASP session marks its socket a file server's all the same. Otherwise as in the next row. |
 | `22` (MacIP) | Accepted iff `allowLocalLANBridge`, because a gateway leads to the networks here. `P2PAppleTalkService` never accepts it, nor anything to socket `72`, where a MacIP gateway hands out addresses: only a router port bridges. |
 | All other types (ATP/ASP/PAP `3`, ADSP `7`, games) | Accepted iff `allowAppleShare \|\| allowPrinting \|\| allowLocalLANBridge` |
 
@@ -1122,6 +1125,8 @@ The body of a record is JSON:
 | line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna's Mac"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna's Mac waves". |
 | presence | `{"node": "Anna's Mac", "people": [{"name": "Anna's Mac"}, {"name": "Ben", "computer": "Macintosh SE/30"}], "idle": [1]}` |
 
+A line can have `styles`, for example `[6, 0, 4, 17]`: six characters (Unicode scalars) plain, then four in bold red. They are pairs of a length and a look, which is the same number as for classic Macs ([CLASSIC_CHAT_PROTOCOL.md](CLASSIC_CHAT_PROTOCOL.md) section 2). What follows the last pair is plain, pairs after the 20th don't count, and a list that makes no sense counts as plain. The text itself has no marks in it.
+
 `computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. AfterTalk gives its user the name of the node, and shows the two as one entry. Only the first 32 people of a node count. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked. `idle` has the places in `people`, counted from 0, of those who have not touched their mouse or keyboard for five minutes. It is left out when there are none.
 
 Before showing them, a node removes control and format characters and cuts names to 30 characters and texts to 500. It passes on bodies that it doesn't understand and doesn't show them.
@@ -1162,7 +1167,7 @@ A message to one person is a sealed line too (§11.7), with the type `2`. Its pa
 {"kind": "say", "node": "Studio", "from": {"name": "Studio"}, "to": {"name": "Attic"}, "text": "Hello"}
 ```
 
-- `kind` is `say` or `do`, as in a line (§11.5). `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room.
+- `kind` is `say` or `do`, as in a line (§11.5). `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room, and a message can have the same `styles`.
 - It is encrypted to the recipient's **node**, so that node's user can read it, also where `to` names a person at a Mac behind it. AfterTalk only writes to its own users so far, because GlobalTalk Chat has no messages to one person.
 - Whether somebody is writing is never part of a line, as all nodes would see and keep it. Two nodes with a link of their own tell each other with the control message `lobbyTyping` (§5), only between Trusted Peers, and say it again every 4 seconds. It ends after 8 seconds without a word and when the message arrives, and is ignored from a blocked node. Nobody is told who writes to the room as a whole.
 - All can see who wrote to someone, when, and how long the message is, but not to whom or what.

@@ -44,7 +44,13 @@ public enum InterProcessFileLock {
             attributes: [.posixPermissions: 0o700]
         )
         let path = url.path + ".lock"
-        let fd = unsafe open(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        let flags = O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC
+        var fd = unsafe open(path, flags | O_EXCL, S_IRUSR | S_IWUSR)
+        if fd >= 0 {
+            FileOwnership.inherit(fd, at: url.path)
+        } else if errno == EEXIST {
+            fd = unsafe open(path, flags, S_IRUSR | S_IWUSR)
+        }
         guard fd >= 0 else {
             throw FileLockError(operation: "open", path: path, code: errno)
         }

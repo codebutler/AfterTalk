@@ -5,6 +5,7 @@
 // mounts (`mount_*`) under `mounts`.
 
 #if !os(WASI)
+import AfterTalkChat
 import AfterTalkDaemon
 import Foundation
 import AppleTalkP2P
@@ -75,12 +76,22 @@ extension MCPToolRegistrar {
             inputSchema: objSchema(
                 properties: [
                     "text": ["type": "string", "description": "At most 500 characters. '/me waves' tells what someone does."],
+                    "runs": [
+                        "type": "array", "description": "Instead of text: the message in stretches, one after the other, to make some bold, italic, underlined or colored.",
+                        "items": objSchema(properties: [
+                            "text": ["type": "string"],
+                            "bold": ["type": "boolean"],
+                            "italic": ["type": "boolean"],
+                            "underline": ["type": "boolean"],
+                            "color": ["type": "string", "enum": .array(ChatColor.allCases.map { .string($0.name) })],
+                        ], required: ["text"]),
+                    ],
                     "computer": ["type": "string", "description": "For a message to one person: the name of their computer in the Lobby, or its id from `p2p_status` where several have the name."],
                 ],
-                required: ["text"]
+                required: []
             ),
             annotations: [.nonDestructive, .openWorld]
-        ), mutating: true, unrecorded: ["text", "computer"]) { args, _ in
+        ), mutating: true, unrecorded: ["text", "runs", "computer"]) { args, _ in
             MCPValueCodec.result(try await backend.p2pLobby(action: "send_message", params: args))
         }
 
