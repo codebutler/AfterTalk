@@ -22,7 +22,7 @@ static short gLog, gSize = 9;
 static Handle gTable;
 static short gEntries;
 static long gPictureAt = -1;
-static Boolean gColor;
+static Boolean gColor, gInColor;
 
 static void Log(const char *text) {
     long length = 0;
@@ -71,7 +71,7 @@ static Boolean Find(unsigned long code, short *font, unsigned char *character) {
         const unsigned char *entry = table + middle * 5;
         unsigned long value = (unsigned long)entry[0] << 16 | (unsigned short)(entry[1] << 8 | entry[2]);
         if (value == code) {
-            *font = kEmoji + entry[3];
+            *font = entry[3] == 255 ? kGeneva : kEmoji + entry[3] + (gInColor && entry[3] < 8 ? 20 : 0);
             *character = entry[4];
             return true;
         }
@@ -89,7 +89,7 @@ typedef struct {
 
 static void Put(ChatLine *line, unsigned char byte, short font, unsigned char style, unsigned char color) {
     short last = line->runs - 1;
-    if (font >= kEmoji && font < kEmoji + 10) style = 0, color = 0;  // Emoji are never bold
+    if (font >= kEmoji && font != kEmoji + 10 && font != kEmoji + 11 && font != kEmoji + 12 && font != kEmoji + 13) style = 0, color = 0;  // Emoji are never bold
     if (last < 0 || line->run[last].font != font || line->run[last].style != style || line->run[last].color != color) {
         if (line->runs == 40) return;
         last = line->runs++;
@@ -250,7 +250,7 @@ static void Measure(void) {
     start = TickCount();
     for (i = 0; i < 200; i++) { MoveTo(5, 262); DrawString(latin); }
     LogNumber("200 x 20 letters, ticks", TickCount() - start);
-    TextFont(kEmoji);
+    TextFont(kEmoji + (gInColor ? 20 : 0));
     start = TickCount();
     for (i = 0; i < 200; i++) { MoveTo(5, 262); DrawString(emoji); }
     LogNumber("200 x 20 emoji, ticks", TickCount() - start);
@@ -292,11 +292,11 @@ static void TryFamilies(Boolean all) {
     for (i = 0; i < 20; i++) text[i] = kFirst + i;
     TextSize(9); TextFace(0); TextMode(srcOr);
     for (i = 0; all && i < 7; i++) {
-        LogNumber("family", kEmoji + i);
-        TextFont(kEmoji + i);
+        LogNumber("family", kEmoji + i + 20);
+        TextFont(kEmoji + 20 + i);
         MoveTo(210, 268); DrawText((Ptr)text, 0, 20);
     }
-    for (i = 0; i < 7; i++) {
+    for (i = 0; i < 3; i++) {
         LogNumber("way", i);
         TextFont(16200 + i);
         MoveTo(250, 75 + i * 14); DrawText((Ptr)text, 0, 20);
@@ -311,7 +311,7 @@ static void TryLateCharacter(void) {
     static const short base[] = {0, 1, 2};
     unsigned char both[2] = {kFirst, kFirst + 40};
     short i;
-    TextFont(kSoft); TextSize(9); TextFace(0); TextMode(srcOr);
+    TextFont(kSoft + (gInColor ? 20 : 0)); TextSize(9); TextFace(0); TextMode(srcOr);
     MoveTo(380, 262); DrawText((Ptr)both, 0, 2);
     for (i = 0; i < 3; i++) {
         Handle font = Get1Resource('NFNT', kEmoji + 60 + base[i]);
@@ -323,7 +323,7 @@ static void TryLateCharacter(void) {
         rowWords = ((short *)*font)[12];
         // Copies the second character onto the first. They are 12 wide, and 40 of them are 480 dots.
         for (row = 0; row < 12; row++) {
-            unsigned char *line = (unsigned char *)*font + 26 + row * rowWords * 2L;
+            unsigned char *line = (unsigned char *)*font + 26 + row * rowWords * 2L * bits;
             for (x = 0; x < 12; x++) {
                 long fromBit = (480L + x) * bits, toBit = (long)x * bits;
                 unsigned char mask = (1 << bits) - 1;
@@ -349,13 +349,29 @@ __attribute__((unused)) static const Part kBig[] = {
     {0xFE, 0, 0}, {0, 0, "And at 16 dots: \xF0\x9F\x98\x80\xF0\x9F\x98\x82\xF0\x9F\x98\x89\xF0\x9F\x98\x8D\xF0\x9F\x98\xAD \xF0\x9F\x8E\x89 \xF0\x9F\x94\xA5 \xF0\x9F\x9A\x80 \xF0\x9F\x8D\x95 \xF0\x9F\x8D\xBA \xF0\x9F\x90\xB6 \xF0\x9F\x92\xBE \xF0\x9F\x8C\x88 \xF0\x9F\x8E\x84 \xF0\x9F\x91\x8D \xF0\x9F\x92\xAF"}, {0xFF, 0, 0},
 };
 
+static void Fill(void) {
+    short line, i;
+    gPictureAt = -1;
+    TESetSelect(0, 32767, gText);
+    TEDelete(gText);
+    Say(kPage);
+    for (line = 0; line < 1; line++) {
+        ChatLine *empty = (ChatLine *)NewPtrClear(sizeof(ChatLine));
+        Put(empty, '\r', kGeneva, 0, 0);
+        Insert(empty);
+        gPictureAt = (*gText)->teLength;
+        for (i = 0; i < kPictureLines; i++) { empty->length = empty->runs = 0; Put(empty, '\r', kGeneva, 0, 0); Insert(empty); }
+        DisposePtr((Ptr)empty);
+    }
+}
+
 int main(void) {
     static const short depths[] = {1, 4, 8, 16, 32};
     Rect bounds, inside;
     SysEnvRec system;
     EventRecord event;
     long answer, free;
-    short i, line;
+    short i;
     short volume = 0;
     Handle sample;
 
@@ -395,15 +411,8 @@ int main(void) {
     TryFamilies(true);
     gText = TEStyleNew(&inside, &inside);
     LogNumber("field, free", FreeMem());
-    Say(kPage);
-    for (line = 0; line < 1; line++) {
-        ChatLine *empty = (ChatLine *)NewPtrClear(sizeof(ChatLine));
-        Put(empty, '\r', kGeneva, 0, 0);
-        Insert(empty);
-        gPictureAt = (*gText)->teLength;
-        for (i = 0; i < kPictureLines; i++) { empty->length = empty->runs = 0; Put(empty, '\r', kGeneva, 0, 0); Insert(empty); }
-        DisposePtr((Ptr)empty);
-    }
+    gInColor = Depth() >= 4;
+    Fill();
     LogNumber("free with text", FreeMem());
     LogNumber("lines", (*gText)->nLines);
     Draw();
@@ -420,6 +429,8 @@ int main(void) {
             }
         }
         LogNumber("--- screen depth", Depth());
+        gInColor = Depth() >= 4;
+        Fill();
         Draw();
         Pause(60);
         Measure();
