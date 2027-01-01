@@ -76,6 +76,7 @@ static void UpdateMenus(void) {
     SetEnabled(chat, kDirectItem, CanOpenDirect(front));
     CheckItem(chat, kPresenceItem, gSettings.showsPresence);
     CheckItem(chat, kSoundItem, gSettings.playsSound);
+    if (CanSpeak()) CheckItem(chat, kSpeakItem, gSettings.speaks);
 }
 
 static void CloseFront(WindowPtr window) {
@@ -116,6 +117,10 @@ static void Choose(long choice) {
         if (item == kDirectItem) OpenDirectWindow(front);
         else if (item == kPresenceItem) gSettings.showsPresence = !gSettings.showsPresence;
         else if (item == kSoundItem) gSettings.playsSound = !gSettings.playsSound;
+        else if (item == kSpeakItem) {
+            gSettings.speaks = !gSettings.speaks;
+            if (!gSettings.speaks) EndSpeech();
+        }
         if (item != kDirectItem) SaveSettings();
         break;
     }
@@ -247,6 +252,7 @@ static Boolean StartUp(void) {
     if (bar == NULL) return false;
     SetMenuBar(bar);
     AppendResMenu(GetMenuHandle(kAppleMenu), 'DRVR');
+    if (!CanSpeak()) DeleteMenuItem(GetMenuHandle(kChatMenu), kSpeakItem);
     DrawMenuBar();
     LoadSettings();
     if (ATOpenDrivers() != noErr) {
@@ -260,6 +266,7 @@ static Boolean StartUp(void) {
 static void ShutDown(void) {
     long limit = Ticks() + 20 * kTicksPerSecond;  // 5 for the last messages, and 6 to leave
     EndNotice();
+    EndSpeech();
     HideRoomList();
     EndRoomList();
     CloseAllChatWindows();
@@ -300,6 +307,7 @@ int main(void) {
         }
         RunRoomList();
         RunConnections();
+        RunSpeech();
         if (!gQuit && !gInBackground) TellLostMessage();
     }
     ShutDown();

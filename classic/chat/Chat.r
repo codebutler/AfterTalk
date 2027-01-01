@@ -65,7 +65,8 @@ resource 'MENU' (131) {
         "Send Direct Message", noIcon, "D", noMark, plain;
         "-", noIcon, noKey, noMark, plain;
         "Show Who Comes and Leaves", noIcon, noKey, noMark, plain;
-        "Play Sound in Background", noIcon, noKey, noMark, plain
+        "Play Sound in Background", noIcon, noKey, noMark, plain;
+        "Speak Messages", noIcon, noKey, noMark, plain
     }
 };
 

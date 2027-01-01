@@ -10,6 +10,7 @@
 // - ChatWindow.c    the window with a conversation
 // - Links.c         web addresses in messages
 // - Script.c        commands for AppleScript
+// - Speech.c        messages read aloud
 // - Support.c       text, settings and notifications
 
 #ifndef AFTERTALK_CHAT_H
@@ -32,7 +33,7 @@ enum {
     kAboutItem = 1,
     kRoomsItem = 1, kCloseItem = 3, kQuitItem = 5,
     kUndoItem = 1, kCutItem = 3, kCopyItem, kPasteItem, kClearItem, kSelectAllItem,
-    kDirectItem = 1, kPresenceItem = 3, kSoundItem,
+    kDirectItem = 1, kPresenceItem = 3, kSoundItem, kSpeakItem,
     kAboutAlert = 128, kMessageAlert,
     kNoticeIcon = 128,
 };
@@ -43,6 +44,7 @@ typedef struct {
     Str31 nickname;
     Boolean showsPresence;  // Who came and left
     Boolean playsSound;
+    Boolean speaks;         // Reads messages aloud
 } Settings;
 
 extern Settings gSettings;
@@ -127,6 +129,15 @@ RoomState GetRoomState(const Connection *connection);
 void JoinAgain(Connection *connection, ATAddress address);
 short CountPeople(const Connection *connection);
 Boolean GetPerson(const Connection *connection, short index, Person *person);
+
+// MARK: - Speech.c
+
+Boolean CanSpeak(void);
+// Reads a message aloud after those that wait, if the person wants that.
+void Speak(const ChatEvent *event);
+// Goes on with the next one. To be called from the event loop.
+void RunSpeech(void);
+void EndSpeech(void);
 
 // MARK: - ChatWindow.c, called by Connection.c
 

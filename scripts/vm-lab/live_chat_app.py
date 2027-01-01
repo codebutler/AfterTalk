@@ -177,6 +177,14 @@ def main() -> int:
                     time.sleep(1)
                     say(macs[name], "I am back", room, f"{name}: I am back")
                     macs[name].screenshot("back")
+                # Messages read aloud, where the Mac can speak: the last item of the Chat menu.
+                for name in away:
+                    macs[name].choose_menu((128, 10), (150, 97), "speak")
+                for text in ("This is a test", "And one more [[volm 0]] test"):
+                    say(macs["Grace"], text, room, f"Grace: {text}")
+                time.sleep(10)
+                for name in away:
+                    macs[name].screenshot("spoken")
                 # The menu of a Control-click, on the first person.
                 for name in away:
                     show_menu(macs[name], 360, 52, "menu")
@@ -186,17 +194,19 @@ def main() -> int:
                 time.sleep(3)
                 for name in ("Grace", *away):
                     macs[name].screenshot("link")
-                place = find_link(macs["Alan"]) if "Alan" in joined else None
-                if place is not None:
-                    show_menu(macs["Alan"], *place, "link-menu")
-                    macs["Alan"].click(*place)
-                    time.sleep(20)
-                    macs["Alan"].screenshot("link-clicked")
-                elif "Alan" in joined:
-                    log("PROBLEM Alan: no link in the window")
-                    ok = False
+                # Mac OS 9.0.4 has a web browser on this disk, and 8.1 has none, which the program says.
+                for name in away:
+                    place = find_link(macs[name])
+                    if place is None:
+                        log(f"PROBLEM {name}: no link in the window")
+                        ok = False
+                        continue
+                    show_menu(macs[name], *place, "link-menu")
+                    macs[name].click(*place)
+                    time.sleep(30)
+                    macs[name].screenshot("link-clicked")
             for name in joined:
-                if isinstance(macs[name], SnowMac) or name == "Alan":
+                if isinstance(macs[name], SnowMac) or name in ("Alan", "Edsger"):  # These show something else
                     continue
                 since = room.size()
                 macs[name].key("alt+q")

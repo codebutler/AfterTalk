@@ -9,7 +9,7 @@
 #include "Chat.h"
 
 enum {
-    kSettingsVersion = 1,
+    kSettingsVersion = 2,
     kChooserName = -16096,   // `STR ` of the System file with the owner's name from the Chooser
     kNotificationType = 8,   // `nmType`
     kAllSmallIcons = 0xFF00,  // `svAllSmallData`

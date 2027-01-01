@@ -391,7 +391,10 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     default: return;  // From a later version of the protocol
     }
     AddLine(chat, &line);
-    if (isTalk && (event->flags & kEventIsMine) == 0) Notify();
+    if (isTalk && (event->flags & kEventIsMine) == 0) {
+        Notify();
+        Speak(event);
+    }
 }
 
 void ShowNote(Connection *connection, ConstStringPtr text) {

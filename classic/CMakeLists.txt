@@ -15,6 +15,7 @@ add_application(AfterTalkChat
     chat/Links.c
     chat/RoomList.c
     chat/Script.c
+    chat/Speech.c
     chat/Support.c
     chat/Chat.r
     appletalk/AppleTalkDrivers.c
