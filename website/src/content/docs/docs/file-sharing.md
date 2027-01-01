@@ -1,76 +1,102 @@
 ---
 title: File sharing
-description: Use AfterTalk as an AppleShare file server or AFP client, serve classic disk images or bridged remote AFP servers, mount vintage Mac disks in Finder or Linux FUSE, preview files with Spacebar Quick Look (including MacPaint and HyperCard), and recursively unpack StuffIt, MacBinary, BinHex, and lossless Mac .zip archives.
+description: Share folders and disk images with vintage Macs, open their disks on your computer, back them up, and look inside classic Mac files.
 ---
 
-AfterTalk works in both directions over AFP 1.1 through 3.2 (AppleTalk and TCP/IP): share folders and classic disk images from your modern Mac or Linux computer so they appear in a vintage Mac’s Chooser, or connect to a vintage Mac’s shared disks from AfterTalk. Resource forks, Type/Creator codes, Finder flags, labels, and Desktop Database icons are preserved in both directions (via native macOS extended attributes or AppleDouble `._*` sidecars on Linux).
+AfterTalk shares files in both directions. You can share folders from your computer, which then shows up as a file server in your vintage Mac’s Chooser, or open a vintage Mac’s disks from your computer. Either way, files keep the things only a classic Mac knows about: resource forks, type and creator codes, labels and icons.
 
 ## As a server
 
-Share local folders and classic Mac disk images as AppleShare volumes for System 6 through Mac OS X and Apple IIgs clients. AfterTalk also automatically advertises server-side catalog search (`FPCatSearch` / `FPCatSearchExt`) on AFP 2.1+ volumes so Classic Mac **Find File / Sherlock (⌘F)** and Mac OS X Finder searches run fast on the server.
+This works with System 6 through Mac OS X, and with the Apple IIgs.
 
-1. Open **Settings → AppleShare** (click **Stop** first if the server is already running).
-2. The server appears under your [Computer Name](/AfterTalk/docs/transports/#computer-name) on every network that AfterTalk uses, and on networks you connect later. Under **Shared Volumes**, click **Add…** to add a local **Folder…**, a read-only classic **Disk Image…** (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, or Disk Copy 6.x NDIF — or drag and drop a disk image onto the window), or a bridged **Remote AFP Server…** (picking a compatible TCP saved server or choosing **Add New Server…** for Mac OS X 10.6+, Netatalk, or NAS — with zero host OS mounting, Keychain password storage, and lossless dual-fork and FinderInfo preservation).
-3. Double-click any shared volume (or click **Edit…**) to customize its **Volume Name**, read-only flag, peer access rules, optional **Max Size (GB)** cap, or **Time Machine Target** (advertises `_adisk._tcp` via Bonjour for Mac OS X 10.5–10.7 Time Machine backups when TCP/IP and Bonjour are enabled on a read-write folder).
-4. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests**; guests can open and copy files, but change them only on volumes where you turn on **Guests can change files** in **Edit…**), then click **Start**. An account needs a password: sharing does not start while one is empty. Passwords are kept in the Keychain on macOS and in an encrypted file on Linux, and restored at launch. When a Mac user changes the password in the Chooser, the new one is saved there too.
-5. For TCP/IP clients (Mac OS 7.5+ with [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372)+ and Mac OS X), enable **Enable TCP/IP** (port `548`), **Advertise via SLP** (Mac OS 8.5–9 Network Browser), and **Advertise via Bonjour** (Mac OS X Finder & Time Machine `_adisk._tcp`).
+1. Open **Settings → AppleShare**. If the server is running, click **Stop** first.
+2. Under **Shared Volumes**, click **Add…** and choose what to share. Each one appears as a disk on the vintage Mac:
+   - **Folder…** shares a folder on your computer.
+   - **Disk Image…** shares the contents of a classic Mac disk image, such as `.dsk`, `.img`, `.iso` or `.toast`, without changing it.
+   - **Remote AFP Server…** passes on a disk from another server, such as a NAS or a newer Mac, that your vintage Mac couldn’t reach by itself.
+3. Under **Access**, enter a **Username** and **Password**, or select **Allow guests**. Guests can open and copy files but not change them.
+4. Click **Start**.
 
-![AppleShare settings in AfterTalk sharing folders and classic Mac disk images as live read-only AFP volumes over AppleTalk and TCP/IP](/AfterTalk/gui/light/appleshare.png)
-![AppleShare settings in AfterTalk sharing folders and classic Mac disk images as live read-only AFP volumes over AppleTalk and TCP/IP](/AfterTalk/gui/dark/appleshare.png)
+![AppleShare settings in AfterTalk with shared folders and disk images](/AfterTalk/gui/light/appleshare.png)
+![AppleShare settings in AfterTalk with shared folders and disk images](/AfterTalk/gui/dark/appleshare.png)
 
-*AppleShare server settings with shared folders and live read-only disk image volumes*
+*AppleShare settings in AfterTalk*
 
-On the vintage Mac, open **Apple menu → Chooser → AppleShare**, select your AfterTalk server (or click **Server IP Address…** for TCP/IP), sign in, and mount the shared volume.
+On the vintage Mac, open the **Chooser**, click **AppleShare**, select your computer and sign in. It appears under its [Computer Name](/AfterTalk/docs/transports/#computer-name) on every network that AfterTalk uses.
 
 ![Mac OS 9.2.2 with AfterTalk selected in the Chooser and the Shared Files disk open in the Finder](/AfterTalk/classic/file-sharing.png)
 
-*Mac OS 9.2.2 mounted to a folder shared by AfterTalk*
+*A folder shared by AfterTalk, open on Mac OS 9.2.2*
 
-Files on your computer whose names start with a period, such as `.git`, stay hidden from Macs. A file that a Mac gives such a name is saved with `:2e` in place of the period, so `.Notes` becomes `:2eNotes` on your computer, and the Mac still sees `.Notes`.
+### Options for a shared disk
+
+Select a disk under **Shared Volumes** and click **Edit…** to change its name, make it read-only, or decide which [linked friends](/AfterTalk/docs/peers/) can open it. You can also:
+
+- Let guests change files, with **Guests can change files**.
+- Limit its size, with **Max Size (GB)**.
+- Use it for Time Machine backups from Mac OS X 10.5 through 10.7, with **Time Machine Target**. The folder can’t be read-only, and **Enable TCP/IP** and **Advertise via Bonjour** have to be on.
+
+### Connect over TCP/IP
+
+Mac OS X and Mac OS 7.5 or later (with [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372) or later) can also connect over TCP/IP. Select **Enable TCP/IP**, and then the ways Macs can find your server:
+
+- **Advertise via SLP** for the Network Browser in Mac OS 8.5 through 9.
+- **Advertise via Bonjour** for the Finder in Mac OS X.
+
+On a classic Mac you can also click **Server IP Address…** in the Chooser and enter your computer’s address.
+
+### Good to know
+
+- AfterTalk remembers Finder comments, locks and file IDs when it restarts, so aliases on your Macs keep working.
+- If you share a folder that contains AfterTalk’s own data, such as your whole home folder, your Macs don’t see that data. They also can’t rename or move the folders around it.
+- Files with names longer than a classic Mac allows, or with characters it doesn’t have, get a shortened name such as `??#2A.txt` on the Mac. The name on your computer stays the same.
+- Passwords are kept in the Keychain on macOS and in an encrypted file on Linux. If someone changes their password in the Chooser on their Mac, AfterTalk saves the new one.
+- Files whose names start with a period, such as `.git`, stay hidden from Macs. If a Mac saves a file called `.Notes`, it’s named `:2eNotes` on your computer, and the Mac still sees `.Notes`.
 
 ### Monitor connected clients
 
-Click **Activity…** in **Settings → AppleShare** (or choose **Activity…** from the toolbar’s **File Sharing** menu) to open **AppleShare Activity**. See every connected AppleTalk, TCP/IP, or P2P user and which volumes they have open, broadcast a server message to all connected Macs, and expand **Server Info** for bound addresses, discovery status, and uptime.
+Click **Activity…** in **Settings → AppleShare** to see who’s connected and which disks they have open. You can also send a message that appears on every connected Mac, for example before you shut down the server.
 
-![AppleShare Activity window in AfterTalk showing three connected vintage Mac sessions, the broadcast message bar, and expanded Server Info](/AfterTalk/gui/light/appleshare-activity.png)
-![AppleShare Activity window in AfterTalk showing three connected vintage Mac sessions, the broadcast message bar, and expanded Server Info](/AfterTalk/gui/dark/appleshare-activity.png)
+![The AppleShare Activity window with three connected Macs and the field for a message to all of them](/AfterTalk/gui/light/appleshare-activity.png)
+![The AppleShare Activity window with three connected Macs and the field for a message to all of them](/AfterTalk/gui/dark/appleshare-activity.png)
 
-*AppleShare Activity monitoring connected classic Mac clients*
+*AppleShare Activity*
 
 ### Run from Terminal
 
 ```bash
-# Share a local folder and a classic disk image as live read-only AFP volumes
+# Share a folder and a disk image
 aft afp serve --tcp --name AfterTalk \
   --volume "$HOME/Shared Files:Shared Files" \
   --image "$HOME/Images/MacOS922.iso:Mac OS 9.2.2 Install"
 
-# Bridge an AFP-over-TCP-only server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs over AppleTalk
+# Pass on a disk from a newer Mac or a NAS to your vintage Macs
 AFTERTALK_PROXY_PASSWORD="secret" aft afp serve --name "Snow Leopard Bridge" \
   --proxy-volume "afp://alex@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD"
 ```
 
-- **AppleTalk-to-TCP AFP proxy volumes (`--proxy-volume` / Add… → Remote AFP Server…):** Bridge AFP-over-TCP-only servers (such as Mac OS X 10.6+ Snow Leopard or Netatalk TCP / NAS boxes) directly to System 6–Mac OS 9, Apple IIgs, and P2P friends with **zero host OS mounting**. Both data and resource forks, 32-byte FinderInfo, timestamps, and node IDs pass through losslessly over AFP with automatic upstream UAM negotiation (`DHX2`, `DHCAST128`, Randnum, Cleartext, or Guest) and transparent upstream TCP reconnect recovery.
-- **Time Machine targets (`--time-machine` / `--quota-mb`):** Add `--time-machine` (with optional `--quota-mb <MB>`) on a writable `--volume` to advertise a native Time Machine AFP target via Bonjour (`_adisk._tcp`).
+To share a folder for Time Machine, add `--time-machine`, and `--quota-mb <MB>` if you want to limit its size.
 
-For real vintage hardware deployments, `aft afp serve` also includes built-in classic AFP compatibility guards:
+A few options help with particular Macs:
 
-- **Legacy free-space caps (`--legacy-volume-cap 2gb|4gb`):** Cap reported volume capacity for System 7 (`2gb`) or System 7.5–Mac OS 9 / AppleShare 3.7.4 (`4gb`), alongside automatic AppleShare 3.7.4 single-packet ASP `FPGetSrvrInfo` (`<= 578B`) and `ICN#` icon safety.
-- **Per-transport UAM policies (`--uam-policy strict-tcp`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest, Cleartext, or 2-Way Randnum on LocalTalk/EtherTalk while requiring `DHX2` on TCP/IP. By default, unencrypted passwords are not accepted over TCP/IP; `--uam-policy all` accepts them.
-- **Aliases, comments and locked files:** AfterTalk remembers file IDs, Finder comments, locks, backup dates and application icons of a shared folder when it restarts, so aliases on your Macs keep working. When you share a folder that contains AfterTalk's own data, such as your whole home folder, your Macs do not see that data and cannot rename or move the folders around it.
-- **Guest access:** Guests can open and copy files but not change them. To let them write, turn on **Guests can change files** for the volume (**Settings → AppleShare**, select it, **Edit…**), or add `--guest-write` to `aft afp serve`.
-- **Long names, scripts & Fix-a-Fork (`--mac-encoding shift-jis`, `--unicode-normalization nfc|nfd|preserve`, `--fix-a-fork`):** Preserve host filenames longer than 31 characters across AFP 2.x Finder drag-moves via CNID mangling (names with characters that the Mac’s encoding lacks are shown the same way, for example `??#2A.txt`), support MacRoman and Shift-JIS encodings with NFC/NFD normalization, and optionally restore missing HFS Type/Creator codes automatically without overwriting existing Finder metadata.
+- **`--legacy-volume-cap 2gb`** or **`4gb`** makes a disk look smaller. Old systems can misread a disk with more free space than they can count. Use `2gb` for System 7 and `4gb` for System 7.5 through Mac OS 9.
+- **`--uam-policy strict-tcp`** keeps simpler passwords for AppleTalk but requires a well-encrypted one over TCP/IP. Unencrypted passwords are never accepted over TCP/IP unless you allow them with `--uam-policy all`.
+- **`--guest-write`** lets guests change files.
+- **`--mac-encoding shift-jis`** is for Macs that run a Japanese system.
+- **`--fix-a-fork`** gives files without a type and creator the right ones, so that they open with a double-click.
 
-See [`aft afp serve`](/AfterTalk/docs/cli/#aft-afp-serve) for every authentication, guest, disk image, Time Machine, quirk-guard, and transport flag.
+See [`aft afp serve`](/AfterTalk/docs/cli/#aft-afp-serve) for all options.
 
 ## As a client
 
-Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from AfterTalk’s **Network Map** (**⌘1**), **Chooser** (**⌘2**), or **Connect to Server…** (**⌘K**).
+AfterTalk can open the disks of any classic Mac with File Sharing on, and of AppleShare IP, Netatalk and Mac OS X servers.
 
-1. Enable File Sharing on the vintage Mac and grant access to the disk or folder.
-2. Click the Mac on the **Network Map**, select it under **Chooser → AppleShare**, or press **⌘K** (**Connect to Server…**) to enter a TCP/IP hostname/IP or AppleTalk `net.node.socket` address directly.
-3. Authenticate as a **Registered User** (supports Guest, Cleartext, Randnum, 2-Way Randnum, DHCAST128, and DHX2) or **Guest**. If the server accepts passwords only unencrypted, AfterTalk warns you and asks before sending yours. Saved passwords are kept separately for each account on a server.
-4. Select a volume and choose **AfterTalk** under **Open with** to open it in AfterTalk’s built-in Platinum file browser — or choose **macOS Finder** / **File Manager (FUSE)** to [mount it natively in your OS](#mounting-shared-disks). In the [Web Demo](/AfterTalk/demo/), choose **Desktop** to put the volume on the demo’s desktop.
+1. On the vintage Mac, turn on File Sharing and allow access to a disk or folder.
+2. In AfterTalk, double-click the Mac in **Chooser → AppleShare**. If it isn’t there, press **⌘K** and enter its address.
+3. Sign in with an account from that Mac, or as a guest. If the server accepts passwords only unencrypted, AfterTalk asks before sending yours.
+4. Select a disk. Under **Open with**, choose **AfterTalk** to browse it in an AfterTalk window, or choose **macOS Finder** or **File Manager (FUSE)** to [use it like any other disk](#mounting-shared-disks).
+
+In the [Web Demo](/AfterTalk/demo/), choose **Desktop** to put the disk on the demo’s desktop.
 
 ![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](/AfterTalk/gui/light/chooser.png)
 ![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](/AfterTalk/gui/dark/chooser.png)
@@ -82,50 +108,54 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 
 *Browsing a vintage Mac’s shared volume in AfterTalk*
 
-- **Drag-and-drop across windows & Network Map:** Drag files or folders from your OS directly onto a Mac or Hub node on the [Network Map](/AfterTalk/docs/network-map/#drag-and-drop-onto-map-nodes) to upload or share them, or drag selected items (Icon or List view) between open AFP File Browser windows, Disk Image Browser windows, and Network Map nodes for server-to-server copy or printing.
-- **Carrying classic apps across non-Mac filesystems:** Right-click any item and choose **Export as MacBinary (.bin)…** or **Export as Mac .zip…** (lossless `__MACOSX` AppleDouble `.zip` for single files or entire folder trees) to preserve both forks and Finder metadata (see [Archives and disk images](#archives-and-disk-images)).
-- **Previewing files & resources in place:** Press **Space** for Quick Look, double-click files, or choose **View Resources** — see [File and resource viewers](#file-and-resource-viewers).
-- **Closing a window during a transfer:** AfterTalk asks first, because closing the window stops the transfer.
-- **Headless CLI:** For interactive or scripted transfers, use [`aft afp connect`](/AfterTalk/docs/cli/#aft-afp-connect).
+Drag files between your desktop and the window to copy them. You can also drag between two AfterTalk windows to copy from one Mac to another, or [onto the Network Map](/AfterTalk/docs/network-map/#drag-and-drop-onto-map-nodes). If you close a window while it’s copying, AfterTalk asks first, because that stops the copy.
+
+**To keep a classic application working** when you store it on a modern disk or send it to someone, right-click it and choose **Export as MacBinary (.bin)…** or **Export as Mac .zip…**. A plain copy can lose the resource fork, and the application won’t open without it.
+
+Press **Space** to preview a file. See [File and resource viewers](#file-and-resource-viewers) for what AfterTalk can show.
+
+To copy files from a script, use [`aft afp connect`](/AfterTalk/docs/cli/#aft-afp-connect).
 
 ## Scheduled incremental backups
 
-Aging vintage Mac SCSI drives fail regularly. AfterTalk can automatically pull incremental backups from your classic Macs over AFP (AppleTalk or TCP/IP) into timestamped local snapshot folders while preserving 100% of data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates.
+Old hard disks fail. AfterTalk can back up your vintage Macs over the network on a schedule, complete with resource forks, Finder information and dates.
 
-1. Open **Settings → Backups**, click **Add…** (to create a custom target or import a saved server with its Keychain credentials), and choose the volume, local snapshot folder, schedule (**Manual Only**, **Hourly**, **Daily**, or **Weekly**), and optional retention count.
-2. Click **Start** to enable the background backup scheduler.
-3. Click **Activity…** (or **Network → Backup Activity…**) to inspect overdue warnings, watch live incremental transfers, trigger **Back Up Now**, and click **Reveal Snapshot** on any historical snapshot.
+1. Open **Settings → Backups** and click **Add…**. Enter the Mac’s details or pick a saved server.
+2. Choose the disk, the folder for the backups, how often to run, and how many backups to keep.
+3. Click **Start**.
 
-Each snapshot compares AFP modification dates, data/resource fork lengths, and 32-byte FinderInfo against the previous snapshot’s `manifest.json`. Unchanged files are hard-linked from the previous snapshot (along with companion `._*` AppleDouble sidecars on Linux), so every timestamped snapshot folder is completely browseable while staying fast and space-efficient.
+Click **Activity…** to see what’s running or overdue. **Back Up Now** starts a backup right away, and **Reveal Snapshot** opens an earlier one.
 
-Several Macs can share one snapshot folder: the number of snapshots to keep counts for each target on its own. If the connection breaks during a backup, that run is marked as failed, keeps the earlier copies of the files it did not reach, and never replaces a complete snapshot. A run that you cancel waits for its next scheduled turn, and a target that you change to another server, volume or folder is due at once.
+Every backup is an ordinary folder that holds the whole disk as it was at that time. Files that haven’t changed since the last backup don’t take up space again.
+
+If the connection breaks, that backup is marked as failed. It never replaces a complete one. If you cancel a backup, it runs again at its next scheduled time. If you change a backup’s server, disk or folder, it’s due right away. Several Macs can use the same backup folder, and the number of backups to keep applies to each one separately.
 
 ![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](/AfterTalk/gui/light/settings-backups.png)
 ![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](/AfterTalk/gui/dark/settings-backups.png)
 
-*Scheduled Backups configuration in AfterTalk Settings*
+*Backup settings in AfterTalk*
 
 ![Backup Activity window in AfterTalk showing healthy, live-running, and overdue vintage Mac backup targets with inline transfer progress and snapshot history](/AfterTalk/gui/light/backup-activity.png)
 ![Backup Activity window in AfterTalk showing healthy, live-running, and overdue vintage Mac backup targets with inline transfer progress and snapshot history](/AfterTalk/gui/dark/backup-activity.png)
 
-*Backup Activity monitoring vintage Mac backup health, live progress, and snapshot history*
+*Backup Activity*
 
 ### Run from Terminal or cron
 
 ```bash
-# One-shot incremental backup (great for cron or a headless Raspberry Pi)
+# Back up once, for example from cron
 aft afp backup --host 192.168.1.54 --user alex --password-stdin \
   --volume "Macintosh HD" --dest "$HOME/Vintage Backups/PowerMacG4" --keep 14
 
-# Inspect existing snapshots and overdue health
+# List the backups and see if one is overdue
 aft afp backup --dest "$HOME/Vintage Backups/PowerMacG4" --list-snapshots
 ```
 
-See [`aft afp backup`](/AfterTalk/docs/cli/#aft-afp-backup) for `--schedule`, `--dry-run`, `--overdue-hours`, `--json`, and AppleTalk transport flags.
+See [`aft afp backup`](/AfterTalk/docs/cli/#aft-afp-backup) for all options.
 
 ## Mounting shared disks
 
-Mount a vintage Mac’s shared volume directly in the host OS so any application can read and write its files while preserving resource forks and Finder metadata.
+You can open a vintage Mac’s disk in Finder or your Linux file manager, and use its files in any application.
 
 ### macOS Finder (FSKit)
 
@@ -163,7 +193,7 @@ Copies made in Finder or with `cp -p` keep their resource forks, Type and Creato
 
 ### Linux (FUSE 3)
 
-1. Install `fuse3` (for example `sudo apt install fuse3`) and verify readiness under **Settings → FUSE Mounts**.
+1. Install `fuse3` (for example `sudo apt install fuse3`) and check **Settings → FUSE Mounts** to see if everything is ready.
 2. Connect from AfterTalk’s Chooser, select a volume, choose **File Manager (FUSE)** under **Open with**, and click **Mount**.
 
 ![Ubuntu Files (Nautilus) window showing Quadra 800 HD mounted in the sidebar via FUSE 3 with authentic Mac OS 8.1 folders and files](/AfterTalk/gui/light/linux-nautilus-mounted.png)
@@ -179,158 +209,164 @@ aft afp mount "$HOME/MacShare" --host 192.168.1.50 \
   --user alex --password-stdin --volume "Macintosh HD"
 ```
 
-Each file’s resource fork and Finder metadata are exposed as extended attributes (`user.com.apple.ResourceFork` and `user.com.apple.FinderInfo`). Copying files across filesystems that drop xattrs will strip forks — export classic applications as [MacBinary](#archives-and-disk-images) before moving them.
+Resource forks and Finder information are available as extended attributes (`user.com.apple.ResourceFork` and `user.com.apple.FinderInfo`). Not every disk or program keeps those, so export classic applications as [MacBinary](#archives-and-disk-images) before you copy them elsewhere.
 
 A name that the vintage Mac can’t store (for example Japanese on a MacRoman server) is refused with an error, and files over 2 GB need a server with AFP 3.0 or later.
 
 ## File and resource viewers
 
-Inspect classic Mac documents, graphics, MacPaint art, HyperCard stacks, sounds, archives, application resources, and metadata directly inside AfterTalk — press **Space** for Quick Look, press **⌘O** (or double-click) to open a file, choose **View Resources** for the Resource Fork Viewer, press **⌘I** for **Get Info**, and press **Escape** to close any viewer dialog.
+AfterTalk can show many classic Mac files that modern programs can’t open.
 
 ### Spacebar Quick Look
 
-Select any item in the **File Browser** or **Disk Image Browser** and press **Space** (or choose **File → Quick Look** or right-click **Quick Look**) to open Finder-style Quick Look:
+Select a file and press **Space**, as in Finder. The arrow keys move to the next file, and **Space** or **Escape** closes the preview. Quick Look shows:
 
-- **Minimal draggable Platinum header strip:** Features a close box, **`◀ | ▶`** file-cycling buttons (**← / ↑** and **→ / ↓** keys also cycle while keeping selection in sync), the filename and metadata (index, dimensions, format, duration, or card number), and contextual actions (**100% / Fit**, **Export PNG**, **Play / Stop**, **Export WAV**, **Open in Browser**, **Extract… / Unpack… / Decode…**, **Export .txt**, or **Resources**).
-- **Supported previews:** QuickDraw `PICT` v1/v2, **MacPaint (`PNTG`)**, **HyperCard (`STAK`)**, standard raster images (PNG, JPEG, GIF, WebP, BMP, TIFF), SimpleText `'TEXT'` + `'styl'` rich text (right-click and turn off **Fonts and Colors** to see it as plain text), plain text (up to 256 KB with **Load All**), Classic Mac `'sfil'`/`'snd '` audio with live waveform, top-level listings for StuffIt / MacBinary / BinHex / Mac `.zip` / Classic HFS disk images, and a metadata info card for folders and binaries (with one-click access to the [3-pane Resource Fork Viewer](#3-pane-resource-fork-viewer--68k-disassembler) for icons and hex dumps).
-- **Copy text:** Drag over text to select it, then press **⌘C** or right-click and choose **Copy**.
-- Press **Space** again or **Escape** to close Quick Look and return focus to the browser.
+- Pictures: PICT, MacPaint and modern formats such as PNG and JPEG
+- Text, including SimpleText documents with fonts and colors
+- HyperCard stacks
+- Sounds, with a **Play** button
+- The contents of archives and disk images
+
+Buttons at the top offer what fits the file, such as **Export PNG**, **Export WAV** or **Resources**. To copy text, drag over it and press **⌘C**.
 
 ### MacPaint (`'PNTG'`) previewer
 
-MacPaint (`'PNTG'`, `.pntg`/`.mpnt`/`.mac`, raw or MacBinary-wrapped) 576×720 1-bit PackBits monochrome artwork renders directly inside Quick Look (supporting both Version 0 defaults and Version 2 custom QuickDraw patterns) with **100% / Fit** scaling and **Export PNG**.
+MacPaint pictures open in Quick Look at their original size or scaled to fit. **Export PNG** saves one in a modern format.
 
 ![AfterTalk Quick Look rendering a 576x720 1-bit MacPaint illustration of a Classic Compact Macintosh with 100% and Export PNG controls](/AfterTalk/gui/light/quicklook-macpaint.png)
 ![AfterTalk Quick Look rendering a 576x720 1-bit MacPaint illustration of a Classic Compact Macintosh with 100% and Export PNG controls](/AfterTalk/gui/dark/quicklook-macpaint.png)
 
-*MacPaint (`'PNTG'`) preview in Spacebar Quick Look*
+*A MacPaint picture in Quick Look*
 
 ### HyperCard (`'STAK'`) previewer
 
-HyperCard 1.x and 2.x stacks (`'STAK'`, `.stak`/`.hc`/`.stack`, raw or MacBinary-wrapped) open in Quick Look with three tabs:
+You can read HyperCard stacks without HyperCard:
 
-- **Card:** Displays each card’s composited 1-bit WOBA background and card artwork with **Prev / Next** card navigation, an **Overlays** toggle (rendering classic buttons, checkboxes, radio buttons, and fields with resolved text), and **1:1 / Fit** scaling.
-- **Scripts:** Searchable 2-pane HyperTalk script inspector listing every scripted stack, background, card, button, and field, with text you can select and copy.
-- **Stack Info:** Inspects format version, creator/modifier builds, card dimensions, block/object counts, user level, and protection flags.
-- **Export:** Click **Export PNG** in the header strip to save the current card (honoring the **Overlays** toggle) or **Export .txt** to dump all HyperTalk scripts in the stack.
+- **Card** shows the cards one at a time. Turn off **Overlays** to hide the buttons and fields.
+- **Scripts** lists every HyperTalk script in the stack.
+- **Stack Info** shows the version, card size and protection.
+
+**Export PNG** saves the current card, and **Export .txt** saves all scripts.
 
 ![AfterTalk Quick Look inspecting a HyperCard 2.x stack with composited 1-bit card artwork, field and button overlays, Card and Scripts tabs, and PNG and TXT export](/AfterTalk/gui/light/quicklook-hypercard.png)
 ![AfterTalk Quick Look inspecting a HyperCard 2.x stack with composited 1-bit card artwork, field and button overlays, Card and Scripts tabs, and PNG and TXT export](/AfterTalk/gui/dark/quicklook-hypercard.png)
 
-*HyperCard (`'STAK'`) card, overlays, and script preview in Spacebar Quick Look*
+*A HyperCard stack in Quick Look*
 
 ### SimpleText & TeachText rich-text viewer
 
-When a `TEXT` document includes a `'styl'` (`StScrpRec`) resource, AfterTalk renders its classic typography directly: classic Font Manager IDs (Chicago, Charcoal, Geneva, Monaco, New York, Times, Helvetica, Courier, Palatino, Symbol, and more), **bold**, *italic*, underline, outline, shadow, and 48-bit `RGBColor` text inks (contrast-lifted in Dark Platinum). Select text and copy it with **⌘C** or the right-click menu, where you can also turn off **Fonts and Colors**.
+SimpleText documents appear with their original fonts, styles and colors. Right-click the text and turn off **Fonts and Colors** to see it plain.
 
 ![AfterTalk Content Viewer rendering a SimpleText styled document with Chicago, Helvetica, Geneva, and Monaco fonts, colors, underline, outline, and shadow](/AfterTalk/gui/light/viewer-simpletext.png)
 ![AfterTalk Content Viewer rendering a SimpleText styled document with Chicago, Helvetica, Geneva, and Monaco fonts, colors, underline, outline, and shadow](/AfterTalk/gui/dark/viewer-simpletext.png)
 
-*SimpleText `'styl'` rich-text preview in AfterTalk*
+*A SimpleText document in AfterTalk*
 
 ### QuickDraw `PICT` and image previews
 
-Pure-Swift QuickDraw `PICT` v1 and v2 / Extended v2 decoding handles standalone `.pict`/`.pct` files (stripping the 512-byte header automatically) and `'PICT'` resources — covering `BitsRect`/`PackBitsRect`/`DirectBitsRect`, `CompressedQuickTime` JPEG/PNG payloads, and QuickDraw vector/text opcodes — alongside standard raster images (PNG, JPEG, GIF, BMP, TIFF on macOS; PNG + `PICT` on Linux), with **Fit to Window** and **Export PNG…**.
+Open a PICT file to see it, and click **Export PNG…** to save it in a modern format. AfterTalk also opens PNG, JPEG, GIF, BMP and TIFF pictures on a Mac, and PNG on Linux.
 
 ![AfterTalk Content Viewer rendering a QuickDraw PICT v2 graphic with rainbow stripes and Export PNG button](/AfterTalk/gui/light/viewer-pict.png)
 ![AfterTalk Content Viewer rendering a QuickDraw PICT v2 graphic with rainbow stripes and Export PNG button](/AfterTalk/gui/dark/viewer-pict.png)
 
-*QuickDraw PICT v2 file viewer with PNG export*
+*A PICT file in AfterTalk*
 
 ### Playable `'snd '` sound resources
 
-Sampled `'snd '` resources (Sound Manager Format 1 and HyperCard Format 2; `stdSH`, `extSH`, and `cmpSH` headers; uncompressed PCM, **MACE 3:1**, **MACE 6:1**, **IMA 4:1 ADPCM**, **G.711 μ-Law**, and **A-Law**) render with a waveform preview, live playhead, **Play / Stop** controls, and **Export WAV…**.
+Classic Mac sounds, including compressed ones, open with their waveform. Click **Play** to listen or **Export WAV…** to save one.
 
 ![AfterTalk Resource Viewer inspecting a classic Mac snd sound resource with waveform visualization and Play and Export WAV buttons](/AfterTalk/gui/light/viewer-sound.png)
 ![AfterTalk Resource Viewer inspecting a classic Mac snd sound resource with waveform visualization and Play and Export WAV buttons](/AfterTalk/gui/dark/viewer-sound.png)
 
-*Playable `'snd '` sound resource with waveform and WAV export*
+*A sound resource in AfterTalk*
 
-### 3-pane Resource Fork Viewer & 68K Disassembler
+### Resource viewer
 
-Modeled on [ResEdit](https://macintoshgarden.org/apps/resedit), the Resource Viewer works on both live AppleShare files and files inside Classic HFS disk images (`.dsk`/`.img`), transparently decompressing System `dcmp 0–3` resources across three panes (types, IDs/names, and a Platinum tabbed inspector with **Preview** / **68K Disassembly** and **Hex Dump** tabs plus 1-click **Copy** and **Export…** buttons):
+Much of a classic Mac application, from its icons to its dialog boxes, is stored in its resource fork. Select a file and choose **View Resources** to look inside, much as you would with [ResEdit](https://macintoshgarden.org/apps/resedit). It works for files on shared disks and in disk images.
 
-| Resource types | Preview & Export |
+| Resource types | What you see |
 | --- | --- |
-| `DLOG`, `DITL`, `ALRT`, `WIND` | Interactive miniature Classic Mac dialog/alert/window wireframe (click DITL rows to highlight bounds), stage/procID/positioning metadata, **Copy Text**, **Export .txt…** |
-| `MENU`, `MBAR` | Classic Mac menu bar strip preview and decoded item table (⌘-keys, marks, submenus, QuickDraw styles) |
-| `CURS`, `crsr` | Pixel-crisp 8× and 1× cursor preview with toggleable hotspot crosshair, 1-bit mask preview, and **Export PNG…** |
-| `PAT `, `ppat` | Zoomed single tile + live tiled pattern swatch preview and **Export PNG…** |
-| `cicn`, `ICN#`, `icl8`, `icl4`, `ics#`, `ics8`, `ics4` | Zoomed and 1× pixel-art icons alongside their 1-bit transparency masks, plus **Export PNG…** |
-| `NFNT`, `FONT` | Font metrics (`ascent`/`descent`/`leading`/`widMax`), live editable sample text renderer in the actual bitmap font, and **Export PNG…** |
-| `clut`, `pltt` | Interactive color swatch grid displaying index, `#RRGGBB`, 8-bit & 16-bit QuickDraw RGB values, and Palette Manager usage/tolerance |
-| `CODE`, `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, `cdev` | Pure-Swift Motorola 68000 disassembler (`CODE 0` Jump Tables, `CODE` Near/Far segment headers, `DRVR` entry points, MacsBug symbols, and 839 Classic Mac A-line OS/Toolbox trap annotations) with live filter, **Copy Text**, and **Export .s…** |
-| `PICT` | Rendered QuickDraw picture with **Fit** toggle and **Export PNG…** |
-| `snd ` | Sampled waveform, **Play / Stop**, and **Export WAV…** |
-| `styl`, `TEXT` | Rendered [SimpleText](https://macintoshgarden.org/apps/simpletext) preview plus **Style Table** (offset, font, size, style bits, RGB swatch) |
-| `vers`, `STR `, `STR#`, `BNDL`, `FREF`, `SIZE`, `cfrg` | Structured metadata tables (BCD versions, Script Manager regions, Finder bundle mappings, MultiFinder memory flags, PowerPC/CFM-68K code fragments) |
-| All other resource types | Formatted hex and ASCII inspector with **Copy Hex**, **Export Hex…**, and **Export Raw…** |
+| `DLOG`, `DITL`, `ALRT`, `WIND` | The dialog box or window as a drawing, with a list of its items |
+| `MENU`, `MBAR` | The menus and their items, with keyboard shortcuts |
+| `CURS`, `crsr` | The pointer, enlarged and at its real size, with its hot spot |
+| `PAT `, `ppat` | The pattern, enlarged and as a filled area |
+| `cicn`, `ICN#`, `icl8`, `icl4`, `ics#`, `ics8`, `ics4` | The icon and its mask |
+| `NFNT`, `FONT` | Sample text in the font, which you can change |
+| `clut`, `pltt` | The colors and their values |
+| `CODE`, `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, `cdev` | The program code, disassembled for the 68000, with the names of Mac system calls |
+| `PICT` | The picture |
+| `snd ` | The waveform, with a **Play** button |
+| `styl`, `TEXT` | The text with its fonts and styles |
+| `vers`, `STR `, `STR#`, `BNDL`, `FREF`, `SIZE`, `cfrg` | The contents as a table |
+| All others | The bytes in hexadecimal and as text |
+
+You can copy or export most of them: pictures and icons as PNG, sounds as WAV, code and lists as text, and anything as raw data.
 
 ![AfterTalk Resource Viewer showing an interactive miniature DLOG and DITL dialog wireframe with item bounds table and Copy and Export controls](/AfterTalk/gui/light/resource-viewer.png)
 ![AfterTalk Resource Viewer showing an interactive miniature DLOG and DITL dialog wireframe with item bounds table and Copy and Export controls](/AfterTalk/gui/dark/resource-viewer.png)
 
-*ResEdit-style Resource Viewer rendering an interactive `'DLOG'`/`'DITL'` dialog wireframe*
+*A dialog box in the resource viewer*
 
 ![AfterTalk Resource Viewer disassembling a Classic Mac 68K CODE segment with Motorola 68000 instructions, A-line Mac Toolbox trap annotations, search filter, and Export .s button](/AfterTalk/gui/light/resource-viewer-68k.png)
 ![AfterTalk Resource Viewer disassembling a Classic Mac 68K CODE segment with Motorola 68000 instructions, A-line Mac Toolbox trap annotations, search filter, and Export .s button](/AfterTalk/gui/dark/resource-viewer-68k.png)
 
-*Pure-Swift Motorola 68000 disassembler with Classic Mac A-line OS and Toolbox trap comments*
+*Disassembled 68000 code in the resource viewer*
 
 ### Get Info metadata inspector
 
-Press **⌘I** on any file or folder to view its 32×32 icon, rename it, inspect separate **Data Fork** and **Resource Fork** sizes and timestamps, change its 7-color Finder **Label**, edit 4-character **Type** and **Creator** codes (or click **Detect** to infer them from file contents), and toggle **Locked** and **Invisible** flags.
+Press **⌘I** on a file or folder to see the size of its data and resource forks, and to change its name, label, **Locked** or **Invisible** setting, or its **Type** and **Creator** codes. If a file has lost its codes, click **Detect** to have AfterTalk suggest them from its contents.
 
 ![AfterTalk Get Info window for SimpleText showing data and resource fork sizes, Finder label, and Type and Creator codes](/AfterTalk/gui/light/get-info.png)
 ![AfterTalk Get Info window for SimpleText showing data and resource fork sizes, Finder label, and Type and Creator codes](/AfterTalk/gui/dark/get-info.png)
 
-*Inspecting and editing classic Mac metadata in Get Info*
+*Get Info for a file on a vintage Mac*
 
 ## Archives and disk images
 
 ### Browse Classic HFS disk images
 
-AfterTalk opens read-only Classic HFS disk images in a Platinum Finder window (Icon and List views) — supporting raw HFS (`.dsk`, `.hfv`), [Disk Copy](https://macintoshgarden.org/apps/disk-copy) 4.2 (`.img`, `.dc42`), Disk Copy 6.x NDIF (`'bcem'` resource chunk map, `.img`/`.smi`), uncompressed Apple Partition Map `.img`/`.smi`/`.iso`/`.toast`, and MacBinary-wrapped variants.
+Choose **File → Open Disk Image…** to look inside a classic Mac disk image, or right-click one on a shared disk and choose **Browse Disk Image…**. AfterTalk opens [Disk Copy](https://macintoshgarden.org/apps/disk-copy) 4.2 and 6 images, `.dsk`, `.hfv`, `.iso` and `.toast` files, and self-mounting `.smi` images. It never changes them.
 
-- Choose **File → Open Disk Image…** for a local image, or right-click an image on a shared disk and choose **Browse Disk Image…**.
-- Extract individual files or the entire volume locally (**Extract to Disk…**), export as MacBinary III or lossless Mac `.zip`, or copy items straight into an open writable AFP window.
+Use **Extract to Disk…** to copy files, or the whole disk, to your computer. Or drag them into the window of a shared disk.
 
 ![AfterTalk HFS Disk Image Browser showing a Disk Copy 4.2 image with an expanded folder, Type and Creator codes, and Finder labels](/AfterTalk/gui/light/disk-image.png)
 ![AfterTalk HFS Disk Image Browser showing a Disk Copy 4.2 image with an expanded folder, Type and Creator codes, and Finder labels](/AfterTalk/gui/dark/disk-image.png)
 
-*Browsing a Disk Copy 4.2 HFS disk image in AfterTalk*
+*A Disk Copy 4.2 image in AfterTalk*
 
-### Recursive multi-layer unpacking & local upload-and-unpack
+### Unpack archives
 
-Downloads from vintage software repositories often wrap apps and disk images inside several nested layers — for example a Disk Copy `.img` or `.smi` inside a StuffIt `.sit` inside a MacBinary `.bin` or BinHex `.hqx` (or `.zip`). AfterTalk’s pure-Swift recursive unpacker automatically peels every layer on your modern CPU (up to 4 nested layers by default, with zip-bomb, unpacked size, and entry-count guards) while preserving 100% of data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, lock flags, and timestamps:
+Old Mac downloads are often wrapped several times, such as a disk image inside a StuffIt archive inside a BinHex file. AfterTalk unpacks all the layers at once, much faster than a vintage Mac could, and puts the finished files on the Mac.
 
-- **Local upload-and-unpack:** Right-click empty space in any writable File Browser window and choose **Unpack Local Archive Here…** (or choose **File → Unpack Local Archive Here…**), or simply drag a local `.hqx`, `.bin`, `.sit`, `.dsk`, `.img`, `.smi`, or Mac `.zip` archive onto the window when **Auto-unpack Classic Mac archives on upload** is enabled in **Settings → Finder** (**Settings → Volumes** in the Web Demo). AfterTalk unpacks all nested layers locally and uploads the ready-to-run Classic Mac files and folders straight onto the vintage Mac’s volume.
-- **Remote multi-layer unpack:** Right-click any archive or disk image already on a shared volume and choose **Unpack All Layers Here** (or **Unpack All Layers to Folder…** on read-only volumes) to peel every nested layer in one step — alongside single-step **Decode MacBinary/BinHex…**, **Extract StuffIt Archive…**, **Unpack Mac .zip…**, and **Browse Disk Image…** actions.
-- **Unpack completion alert:** After unpacking finishes, a Classic Mac Platinum **Unpack Complete** alert dialog reports the exact chain of peeled layers (for example `BinHex 4.0 -> StuffIt 5 -> Disk Copy 4.2`) plus file, folder, and byte counts.
+- **From your computer:** Right-click an empty area in the window of a shared disk and choose **Unpack Local Archive Here…**. To have AfterTalk unpack everything you drag onto a disk, turn on **Auto-unpack Classic Mac archives on upload** in **Settings → Finder** (**Settings → Volumes** in the Web Demo).
+- **Already on the Mac:** Right-click the archive and choose **Unpack All Layers Here**. If you can’t write to that disk, choose **Unpack All Layers to Folder…** to save the files on your computer.
+
+It unpacks up to four layers, and stops at files that would expand to a suspicious size.
 
 ![AfterTalk Unpack Complete alert dialog after peeling nested BinHex, StuffIt 5, and Disk Copy 4.2 layers](/AfterTalk/gui/light/recursive-unpack.png)
 ![AfterTalk Unpack Complete alert dialog after peeling nested BinHex, StuffIt 5, and Disk Copy 4.2 layers](/AfterTalk/gui/dark/recursive-unpack.png)
 
-*Unpack Complete alert after unpacking a nested `.img.sit.hqx` archive onto a vintage Mac volume*
+*AfterTalk tells you which layers it unpacked*
 
-### Unpack StuffIt, MacBinary, BinHex & Mac .zip
+To remove only the outermost layer, right-click the file and choose the command for its format:
 
-Right-click any single archive on a shared volume for one-step decoding or extraction (extracts directly onto writable volumes, or prompts for a local folder on read-only volumes):
-
-- **[StuffIt](https://macintoshgarden.org/apps/stuffit-expander-55) (`.sit` & classic Mac-fork `.sea`):** Choose **Extract StuffIt Archive…** (supports StuffIt Classic 1.5–4.x and StuffIt 5, compression Methods 0, 1, 2, 3, 13, and 15).
-- **MacBinary I/II/III (`.bin`) & BinHex 4.0 (`.hqx`):** Choose **Decode MacBinary/BinHex…**, or export any file with **Export as MacBinary (.bin)…**.
-- **Lossless Mac `.zip` (`__MACOSX` AppleDouble v2):** Choose **Unpack Mac .zip…** to restore data forks, resource forks, 32-byte FinderInfo, folder structure, and timestamps onto a classic volume, or right-click any file(s)/folder(s) and choose **Export as Mac .zip…**. In **Settings → Finder**, you can enable **Auto-unpack Classic Mac archives on upload**.
+| Format | Command |
+| --- | --- |
+| [StuffIt](https://macintoshgarden.org/apps/stuffit-expander-55) 1.5 through 5 (`.sit`, `.sea`) | **Extract StuffIt Archive…** |
+| MacBinary (`.bin`) and BinHex 4.0 (`.hqx`) | **Decode MacBinary/BinHex…** |
+| `.zip` made on a Mac | **Unpack Mac .zip…** |
 
 ### Work with local archives & classic media from Terminal
 
 ```bash
-# Inspect all nested layers of a local archive without writing or connecting
+# See what’s inside, without unpacking
 aft afp unpack Marathon.img.sit.hqx --dry-run
 
-# Unpack all nested layers locally and upload straight onto a vintage Mac AFP volume
+# Unpack everything and copy it to a vintage Mac
 AFTERTALK_PASSWORD="secret" aft afp unpack Marathon.img.sit.hqx "/Games" \
   --host 192.168.1.50 --user alex --volume "Macintosh HD"
 
-# Local single-step or recursive archive & disk-image tools
+# Work with files on your computer
 aft mac inspect Fonts.sit
 aft mac decode Fonts.sit.hqx --recursive --output-dir ./Unpacked
 aft mac encode ./SimpleText -o SimpleText.zip -f maczip
@@ -342,4 +378,4 @@ aft mac disasm SimpleText.bin --type CODE --id 1 --output main.s
 aft mac icon SimpleText.bin --size 32 --output simpletext.png
 ```
 
-See [`aft afp unpack`](/AfterTalk/docs/cli/#aft-afp-unpack) and [`aft mac`](/AfterTalk/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources) for every recursive unpack, encode, decode, MacPaint, HyperCard, disk image, resource, 68K disassembly, and icon flag.
+See [`aft afp unpack`](/AfterTalk/docs/cli/#aft-afp-unpack) and [`aft mac`](/AfterTalk/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources) for all options.
