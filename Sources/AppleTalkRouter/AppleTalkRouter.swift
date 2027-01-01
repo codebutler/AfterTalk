@@ -1453,17 +1453,6 @@ public actor AppleTalkRouter {
                 return
             }
 
-            // Cap the rate of the (table-sized, with AURP) route merge on an already-seeded port so
-            // a node spamming RTMP Data on the cable cannot drive unbounded work. First-time cable-
-            // range acquisition below is never throttled — a port must always be able to learn its
-            // range from the seed router on the wire.
-            if ingress.isSeeded {
-                guard takeRTMPDataMerge(on: packet.portID) else {
-                    recordDrop(on: packet.portID)
-                    return
-                }
-            }
-
             // Non-seed or soft-seed range acquisition from existing seed router
             let learnedRange = rtmp.header.networkRange
             var joined: ActivePort?
@@ -1488,6 +1477,12 @@ public actor AppleTalkRouter {
 
             // The routes go in before anything suspends, so that a port that is being attached
             // (`checkIsFree`) never sees the new cable without the networks behind it.
+            //
+            // Copy-on-write keeps this snapshot O(1) until `processRTMPData` actually mutates the
+            // table, so a replayed RTMP Data broadcast that changes nothing never pays for it, and
+            // the O(table) indirect-route diff below is skipped when the delta is empty. That bounds
+            // the work a node flooding RTMP Data on a seeded cable can drive (replaces an earlier
+            // per-packet rate cap that could drop the tail of a legitimate multi-packet broadcast).
             let hasTunnels = activePorts.values.contains { $0.port.config.kind == .aurp }
             let before = hasTunnels ? routingTable.entries : []
             let delta = routingTable.processRTMPData(
@@ -1539,7 +1534,7 @@ public actor AppleTalkRouter {
                 let targetAddr = AppleTalkAddress(network: rtmp.header.routerNet, node: rtmp.header.routerNode, socket: ZIPConstants.socket)
                 await sendZIPQuery(for: delta.added.map(\.start), outPort: packet.portID, target: .unicast(targetAddr))
             }
-            if hasTunnels {
+            if hasTunnels && !delta.isEmpty {
                 await pushIndirectRouteChanges(since: before)
             }
         }
@@ -2322,37 +2317,6 @@ public actor AppleTalkRouter {
 
     private func bytesLeft(forAnswersTo portID: String) -> Int {
         withAllowance(of: portID, unlimited: .max) { $0.bytesLeft }
-    }
-
-    /// Token bucket bounding how often an already-seeded interior port runs the RTMP Data route
-    /// merge. A conforming router re-broadcasts its full RTMP Data roughly every 10 s, with a few
-    /// triggered updates during convergence (*Inside AppleTalk, 2nd Ed.*, Ch. 5, "Routing Table
-    /// Maintenance Protocol"). Each accepted packet re-merges the sender's tuples and, when an AURP
-    /// tunnel is present, snapshots and diffs the whole routing table to push indirect-route
-    /// changes outward — O(table) work a single small packet can drive. The burst absorbs legitimate
-    /// convergence while a node spamming RTMP Data on the cable is capped: dropped packets cost
-    /// nothing because RTMP is periodic soft state that the sender re-delivers 10 s later.
-    struct RTMPDataAllowance {
-        static let burst = 20.0, rate = 10.0
-        private var tokens = burst
-        private var refilled = ContinuousClock.now
-
-        mutating func take(now: ContinuousClock.Instant) -> Bool {
-            let elapsed = max(0, (now - refilled) / .seconds(1))
-            refilled = now
-            tokens = min(Self.burst, tokens + elapsed * Self.rate)
-            guard tokens >= 1 else { return false }
-            tokens -= 1
-            return true
-        }
-    }
-
-    /// Per-port RTMP Data route-merge allowances, for already-seeded interior ports only.
-    private var rtmpDataAllowances: [String: RTMPDataAllowance] = [:]
-
-    /// Whether this port may run another RTMP Data route merge now, or should drop the packet.
-    private func takeRTMPDataMerge(on portID: String) -> Bool {
-        rtmpDataAllowances[portID, default: RTMPDataAllowance()].take(now: .now)
     }
 
     // MARK: - Exterior Routing Integration (AURP & P2P)

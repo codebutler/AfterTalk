@@ -413,6 +413,10 @@ public actor MacIPGateway {
     /// Ceiling on ``lookupAnswers`` so a burst of NBP replies carrying many distinct addresses
     /// within the 5-second retention window cannot grow it without bound. Far above any real cable.
     private static let maxLookupAnswers = 4096
+    /// Addresses with an NBP lookup in flight from ``isUsedByMac``. Their replies must always be
+    /// recorded even when ``lookupAnswers`` is at its ceiling, or a live holder's answer could be
+    /// crowded out by unrelated replies and its address wrongly reclaimed. Bounded by concurrent probes.
+    private var probingIPs: Set<IPv4Address> = []
     private var claims: Set<IPv4Address> = []
 
     private var socket: (any AppleTalkServerSocket)?
@@ -736,8 +740,9 @@ public actor MacIPGateway {
             let atAddr = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
             if let addresses {
                 // Record the answer, but only within the size ceiling so a flood of distinct
-                // addresses cannot grow the table without bound; a known address always updates.
-                if lookupAnswers[ip] != nil || lookupAnswers.count < Self.maxLookupAnswers {
+                // addresses cannot grow the table without bound; a known address, or one with a
+                // probe in flight, always updates so a live holder's reply is never crowded out.
+                if lookupAnswers[ip] != nil || probingIPs.contains(ip) || lookupAnswers.count < Self.maxLookupAnswers {
                     lookupAnswers[ip] = (atAddr, now)
                 }
                 guard addresses.isHeld(ip) else { continue }
@@ -840,6 +845,9 @@ public actor MacIPGateway {
         // A lease that ran out also tells where the Mac was, for one behind a router.
         let holder = leases.resolve(ip: ip)?.address ?? leases.formerHolder(of: ip)
         lookupAnswers[ip] = nil
+        // Reserve a slot for this probe's reply so a full answer table cannot discard it.
+        probingIPs.insert(ip)
+        defer { probingIPs.remove(ip) }
         for _ in 0..<2 {
             lastNBPLookupSent[ip] = nil
             await sendNBPLookupForIP(ip)

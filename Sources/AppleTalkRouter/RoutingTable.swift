@@ -49,10 +49,18 @@ public struct RouteEntry: Equatable, Sendable {
 public struct RoutingTableDelta: Equatable, Sendable {
     public var added: [AppleTalkNetworkRange] = []
     public var removed: [AppleTalkNetworkRange] = []
+    /// True when an already-present route's distance changed (a metric update that is neither an add
+    /// nor a remove). Lets a caller tell "this RTMP Data changed nothing" — a replayed broadcast — from
+    /// one that did, so it can skip the O(table) indirect-route reconciliation on the no-change case.
+    public var distanceChanged: Bool = false
 
-    public init(added: [AppleTalkNetworkRange] = [], removed: [AppleTalkNetworkRange] = []) {
+    /// Whether this delta records any routing change at all.
+    public var isEmpty: Bool { added.isEmpty && removed.isEmpty && !distanceChanged }
+
+    public init(added: [AppleTalkNetworkRange] = [], removed: [AppleTalkNetworkRange] = [], distanceChanged: Bool = false) {
         self.added = added
         self.removed = removed
+        self.distanceChanged = distanceChanged
     }
 }
 
@@ -227,6 +235,7 @@ public struct RoutingTable: Sendable {
 
             if let idx = index(forExactRange: range) {
                 var existing = entries[idx]
+                let previousDistance = existing.distance
                 // Never overwrite a directly connected route with a remote advertisement
                 if existing.distance == 0 {
                     continue
@@ -240,6 +249,7 @@ public struct RoutingTable: Sendable {
                         state: .good,
                         isExtended: tuple.isExtended
                     )
+                    if entries[idx].distance != previousDistance { delta.distanceChanged = true }
                 } else if d < RTMPConstants.maxDistance && UInt16(existing.distance) >= UInt16(d) + 1 {
                     entries[idx] = RouteEntry(
                         networkRange: range,
@@ -249,6 +259,7 @@ public struct RoutingTable: Sendable {
                         state: .good,
                         isExtended: tuple.isExtended
                     )
+                    if entries[idx].distance != previousDistance { delta.distanceChanged = true }
                 } else if existing.nextIR == senderAddr && existing.portID == portID {
                     if d == RTMPConstants.badDistance {
                         existing.state = .bad0
@@ -259,6 +270,7 @@ public struct RoutingTable: Sendable {
                             existing.distance = UInt8(newDist)
                             existing.state = .good
                             entries[idx] = existing
+                            if existing.distance != previousDistance { delta.distanceChanged = true }
                         } else {
                             entries.remove(at: idx)
                             delta.removed.append(range)
