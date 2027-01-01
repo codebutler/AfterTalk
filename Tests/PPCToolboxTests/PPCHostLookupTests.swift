@@ -61,6 +61,13 @@ struct PPCHostLookupTests {
         #expect(all.map { "\($0.name)@\($0.zone)" } == ["Archive Mac@Accounting", "Quadra@Engineering"])
         let one = try await PPCClient.discoverHosts(zone: "Accounting", using: client(), timeout: .milliseconds(500))
         #expect(one.map(\.name) == ["Archive Mac"])
+        // `talk_discover` passes an empty zone on, which means no zone in particular.
+        let client = client()
+        let blank = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+            io: client.io, localAddress: client.address, replySocket: client.socket, router: client.router,
+            zones: client.discovery.zones, targetZone: " ", timeout: .milliseconds(500)
+        )
+        #expect(blank.count == 2)
     }
 
     @Test("A connection that has only one socket uses it for everything")

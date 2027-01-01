@@ -769,7 +769,7 @@ extension AppleTalkZoneDiscovery {
             return []
         }
         // No zone has a name over 32 characters (Ch. 8 p. 8-3). Cut to fit the packet, it could name another one.
-        if let z = cleanTargetZone, !AppleTalkNameCodec.fitsNameField(z) { return [] }
+        if let z = cleanTargetZone, !z.isEmpty, !AppleTalkNameCodec.fitsNameField(z) { return [] }
 
         let replyAddr = AppleTalkAddress(
             network: localAddress.network,
