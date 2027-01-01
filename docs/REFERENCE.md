@@ -1278,6 +1278,7 @@ AfterTalk/
 │   ├── AFPSession/            # High-level AFP session management
 │   ├── ARAPServer/            # ARAP 1.0/2.0 & PPP dial-in server (MNP4/HDLC framing, DES/PAP/CHAP auth, AT modem, RouterPort)
 │   ├── AfterTalkCLI/          # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy, ana, timbuktu, mac, mcp, update)
+│   ├── AftProgram/            # Entry point of `aft`; runs AfterTalkCLI
 │   ├── AfterTalkClient/       # Shared client services (browser tree, transfers, AFP probing, saved passwords)
 │   ├── AfterTalkEmbed/        # WebAssembly (WASI) station reactor module (AfterTalkEmbed.wasm)
 │   ├── AfterTalkEmbedKit/     # Pure-Swift embeddable station ABI, records & host-backed volume
