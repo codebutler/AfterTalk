@@ -311,6 +311,8 @@ The pictures use points, from the top left of the printable area. For US Letter 
 
 **How far it was tried** (emulated Macs, January 2027). On the serial port was a pretend printer that answers as a `StyleWriter II`. `StyleWriter II` 1.2 printed a letter of three pages to it completely; the raster, turned back into a picture, shows the whole text. `Color SW 1500` and `2500` reach "Capturing Page #1" and `Pro` "Identifying printer", and then stop because the pretend printer doesn't know their commands.
 
+**Grays need memory.** PrintMonitor 7.1's `SIZE` gives it 160 KB. That is too little for `StyleWriter II` 1.2 to turn a wide gray image (8 bits per pixel) into dots: 200 × 150 pixels print, 576 × 150 stop with "There is not enough memory to print … Do you want PrintMonitor to adjust its memory size and try again?". With 1.5 MB a page of grays prints. An image of black dots (`BitMap`, 1 bit per pixel) prints in the 160 KB, also as a full page, so AfterTalk sends pictures without color that way. How much the Color StyleWriter drivers need for color is not known.
+
 ---
 
 ## 5. LaserWriter 8.5.1, `PrintingLib` 8.5.1 & `Desktop Printer Utility` 1.0
