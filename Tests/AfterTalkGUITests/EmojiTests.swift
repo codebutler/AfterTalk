@@ -35,10 +35,10 @@ struct EmojiTests {
     @Test func receivedNamesBecomePictures() {
         let date = Date(timeIntervalSince1970: 0)
         let line = ChatLine(
-            id: 1, date: date, event: .message, user: 1, nickname: "Ada",
+            id: 1, date: date, event: .message, user: 1, nickname: ":wave: Ada",
             text: "Hi :tada::+1: :flag_ca: :orca: at 10:100:20 :nothing:"
         )
-        #expect(ChatTranscript([line]).text.plainText.hasSuffix("Ada: Hi 🎉👍 🇨🇦 :orca: at 10:100:20 :nothing:"))
+        #expect(ChatTranscript([line]).text.plainText.hasSuffix(":wave: Ada: Hi 🎉👍 🇨🇦 :orca: at 10:100:20 :nothing:"))
     }
 
     @Test(arguments: [

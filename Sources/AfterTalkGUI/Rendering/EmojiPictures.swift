@@ -52,10 +52,8 @@ enum EmojiPictures {
 
     static func has(_ emoji: Unicode.Scalar) -> Bool { file?.has(emoji.value) == true }
 
-    /// The text with a name such as `:orca:` for each emoji that has no picture, as the newest ones, and with the emoji
-    /// for each name that has one. Rooms of GlobalTalk Chat only carry names.
+    /// The text with a name such as `:orca:` for each emoji that has no picture, as the newest ones.
     static func readable(_ text: String) -> String {
-        let text = EmojiNames.replaceNames(in: text, where: has)
         func lacksPicture(_ scalar: Unicode.Scalar) -> Bool {
             scalar.value > 0x2000 && file?.has(scalar.value) != true && EmojiNames.name(of: scalar) != nil
         }
@@ -65,6 +63,10 @@ enum EmojiPictures {
             else { result.unicodeScalars.append(scalar) }
         }
     }
+
+    /// The text of a message, also with the emoji for each name such as `:tada:`, because rooms of GlobalTalk Chat only
+    /// carry names. Not for nicknames: two that are different must not look the same.
+    static func message(_ text: String) -> String { EmojiNames.replaceNames(in: readable(text), where: has) }
 
     /// Gives the fonts the pictures. What only changes the emoji before it, such as the color of a hand, then takes no
     /// room: there is one picture for all colors, and a family is shown as its people side by side.
