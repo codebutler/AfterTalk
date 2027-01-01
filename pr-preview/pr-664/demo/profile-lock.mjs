@@ -270,6 +270,9 @@ function generateRequestId() {
   return `req-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+/** Closes the message that is shown now. */
+let closeOpenNotice = null;
+
 /**
  * Renders an authentic Mac OS 9 Platinum modal alert dialog when AfterTalk is
  * already open in another tab (or closing during handoff). Respects Light and
@@ -282,8 +285,8 @@ export function showProfileNotice(
   initialTitle = 'AfterTalk is open in another tab',
   initialBody = 'AfterTalk runs in one tab at a time to protect your saved data, P2P identity, and virtual network state.',
 ) {
-  const existing = document.getElementById('profile-lock-overlay');
-  if (existing) existing.remove();
+  // A new message replaces the one before it, which must give the page back first.
+  closeOpenNotice?.();
 
   const overlay = document.createElement('div');
   overlay.id = 'profile-lock-overlay';
@@ -347,6 +350,14 @@ export function showProfileNotice(
   document.body.appendChild(overlay);
   actionBtn.focus();
 
+  const close = () => {
+    if (closeOpenNotice !== close) return;
+    closeOpenNotice = null;
+    overlay.remove();
+    for (const el of covered) el.inert = false;
+  };
+  closeOpenNotice = close;
+
   return {
     element: overlay,
     onRequest(action) {
@@ -379,10 +390,7 @@ export function showProfileNotice(
       statusEl.textContent = message;
       statusEl.classList.toggle('hidden', !message);
     },
-    close() {
-      overlay.remove();
-      for (const el of covered) el.inert = false;
-    },
+    close,
   };
 }
 
