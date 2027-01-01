@@ -28,8 +28,11 @@ extension NBPBrowseService {
         }
         let deadline = ContinuousClock.now + .seconds(1)
         var unanswered = questions.count
-        while unanswered > 0, let datagram = try? await io.nextDatagram(before: deadline) {
-            if takeRoomAnswer(datagram) { unanswered -= 1 }
+        while unanswered > 0, ContinuousClock.now < deadline, !Task.isCancelled {
+            do {
+                // An AURP tunnel returns nothing already after 20 ms of silence.
+                if let datagram = try await io.nextDatagram(before: deadline), takeRoomAnswer(datagram) { unanswered -= 1 }
+            } catch { break }
         }
     }
 
