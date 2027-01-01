@@ -212,8 +212,13 @@ static void Dispose(Connection *connection) {
     DisposePtr((Ptr)connection);
 }
 
-Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
+static unsigned long NewNonce(void) {
     unsigned long time;
+    GetDateTime(&time);
+    return (time * 60 + TickCount()) ^ (unsigned long)Random() << 16;
+}
+
+Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     Connection *connection = (Connection *)NewPtr(sizeof *connection);
     if (connection == NULL) return NULL;
     Clear(connection, sizeof *connection);
@@ -224,8 +229,7 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     connection->address = address;
     connection->state = kJoining;
     connection->nextNumber = 1;
-    GetDateTime(&time);
-    connection->nonce = (time * 60 + TickCount()) ^ (unsigned long)Random() << 16;
+    connection->nonce = NewNonce();
     connection->people = NewHandle(0);
     connection->loading = NewHandle(0);
     if (!Prepare(&connection->poll, kPackets) || !Prepare(&connection->list, kPackets)
@@ -548,6 +552,16 @@ static void RunJoined(Connection *connection) {
         Put(request, connection->peopleLoading, 2);
         Start(connection, request, kPeople, false);
     }
+}
+
+void JoinAgain(Connection *connection, ATAddress address) {
+    if (!connection->isOver) return;
+    CopyString(connection->nickname, gSettings.nickname, 31);
+    connection->address = address;
+    connection->nonce = NewNonce();
+    connection->isOver = false;
+    connection->state = kJoining;
+    connection->nextTry = 0;
 }
 
 RoomState GetRoomState(const Connection *connection) {

@@ -185,11 +185,12 @@ static Chat *OpenChat(Connection *connection, long person, ConstStringPtr title,
 void OpenRoomWindow(ConstStringPtr room, ATAddress address) {
     Connection *connection;
     WindowPtr window = FindRoomWindow(room);
-    if (window != NULL && GetRoomState(WindowConnection(window)) != kRoomRefused) {
+    if (window != NULL) {
+        // The window stays, with what was said and what is being written.
+        JoinAgain(WindowConnection(window), address);
         SelectWindow(window);
         return;
     }
-    if (window != NULL) CloseChatWindow(window);  // Tries again, maybe with another name
     connection = OpenConnection(room, address);
     if (connection != NULL && OpenChat(connection, 0, room, true) != NULL) return;
     if (connection != NULL) LeaveRoom(connection);

@@ -123,6 +123,8 @@ void TellLostMessage(void);
 ConstStringPtr RoomName(const Connection *connection);
 typedef enum { kRoomIsAsked, kRoomIsOpen, kRoomRefused } RoomState;
 RoomState GetRoomState(const Connection *connection);
+// After a room refused us: with the nickname of now. What waits to be sent stays.
+void JoinAgain(Connection *connection, ATAddress address);
 short CountPeople(const Connection *connection);
 Boolean GetPerson(const Connection *connection, short index, Person *person);
 
