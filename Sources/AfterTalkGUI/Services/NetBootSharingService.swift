@@ -51,6 +51,7 @@ final class NetBootSharingService {
             .value("apple2AFPVolumeDirectory", \.apple2AFPVolumeDirectory),
             .nonEmpty("apple2AFPVolumeName", \.apple2AFPVolumeName),
             .value("apple2AFPAllowGuest", \.apple2AFPAllowGuest),
+            .value("apple2AFPUsername", \.apple2AFPUsername),
         ]
     )
 
@@ -89,6 +90,13 @@ final class NetBootSharingService {
     @State var apple2AFPVolumeDirectory: String = ""
     @State var apple2AFPVolumeName: String = A2BootConstants.defaultAFPVolumeName
     @State var apple2AFPAllowGuest: Bool = true
+    @State var apple2AFPUsername: String = ""
+    @State var apple2AFPPassword: String = ""
+
+    /// Password as last read from or written to the credential store, so an unreadable entry
+    /// is not erased by unrelated settings changes.
+    private var storedApple2AFPPassword: String = ""
+    private let persistsSettings: Bool
 
     /// Non-UI advanced options wired to `NetBootServerConfiguration.build` for MCP parity.
     var clientsDirectory: String = ""
@@ -164,8 +172,11 @@ final class NetBootSharingService {
         return resolvedImagesDirectoryURL.appendingPathComponent("NetBootClients", isDirectory: true)
     }
 
-    init() {
-        loadPersistedConfig()
+    init(persistsSettings: Bool = true) {
+        self.persistsSettings = persistsSettings
+        if persistsSettings {
+            loadPersistedConfig()
+        }
         rescanImages()
     }
 
@@ -287,6 +298,25 @@ final class NetBootSharingService {
         Self.isSupported && enablePowerPCNetBoot && ((parsedTFTPPort ?? 69) < 1024 || (parsedBSDPPort ?? 67) < 1024)
     }
 
+    /// Inline validation notice for Apple II NetBoot AFP credentials when guest access is off
+    /// or when incomplete / built-in default credentials are entered.
+    var apple2AFPCredentialValidationMessage: String? {
+        guard enableApple2, apple2EnableAFP else { return nil }
+        let user = apple2AFPUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pass = apple2AFPPassword
+        if NetBootServerDefaults.isBuiltInDefaultAFPCredentials(username: user, password: pass) {
+            return "Built-in default credentials ('\(NetBootServerDefaults.afpUsername)') are not allowed for Apple II NetBoot."
+        }
+        if !apple2AFPAllowGuest {
+            if user.isEmpty || pass.isEmpty {
+                return "Enter a custom username and password (up to 8 characters), or enable Allow Guest."
+            }
+        } else if user.isEmpty != pass.isEmpty {
+            return "Enter both username and password for registered login, or leave both blank for Guest only."
+        }
+        return nil
+    }
+
     var canStart: Bool {
         guard Self.isSupported, !isRunning, !isStarting else { return false }
         guard enablePowerPCNetBoot || enableApple2 else { return false }
@@ -309,16 +339,29 @@ final class NetBootSharingService {
             let hasFallback = !imagesDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             guard hasBootDir || hasFallback else { return false }
             guard parsedApple2Socket != nil else { return false }
+            guard apple2AFPCredentialValidationMessage == nil else { return false }
         }
         return true
     }
 
+    /// Keep the Apple II AFP password in Keychain (or encrypted vault on Linux), never in preferences.
+    private func persistApple2AFPPassword() {
+        guard apple2AFPPassword != storedApple2AFPPassword else { return }
+        if GUIKeychain.saveServiceSecret(apple2AFPPassword, for: .netBootApple2) {
+            storedApple2AFPPassword = apple2AFPPassword
+        }
+    }
+
     func persistConfig() {
+        guard persistsSettings else { return }
+        persistApple2AFPPassword()
         Self.settings.save(self)
     }
 
     private func loadPersistedConfig() {
         Self.settings.load(into: self)
+        apple2AFPPassword = GUIKeychain.loadServiceSecret(.netBootApple2) ?? ""
+        storedApple2AFPPassword = apple2AFPPassword
     }
 
     static func expandUserPath(_ path: String) -> String {
@@ -363,6 +406,8 @@ final class NetBootSharingService {
         apple2AFPVolumeDirectory = "/Users/classic/NetBoot/a2boot/A2FILES"
         apple2AFPVolumeName = A2BootConstants.defaultAFPVolumeName
         apple2AFPAllowGuest = true
+        apple2AFPUsername = ""
+        apple2AFPPassword = ""
 
         isStarting = false
         isRunning = true

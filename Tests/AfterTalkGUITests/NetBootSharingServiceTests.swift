@@ -43,6 +43,57 @@ struct NetBootSharingServiceTests {
         }
     }
 
+    @Test("Apple II AFP credential validation blocks missing/default credentials when Allow Guest is off")
+    func apple2AFPCredentialValidation() {
+        let netBoot = NetBootSharingService(persistsSettings: false)
+        netBoot.enablePowerPCNetBoot = false
+        netBoot.enableApple2 = true
+        netBoot.apple2BootDirectory = "/tmp"
+        netBoot.apple2SocketText = "3"
+        netBoot.apple2EnableAFP = true
+
+        // 1. Guest enabled with blank credentials -> valid (strictly Guest)
+        netBoot.apple2AFPAllowGuest = true
+        netBoot.apple2AFPUsername = ""
+        netBoot.apple2AFPPassword = ""
+        #expect(netBoot.apple2AFPCredentialValidationMessage == nil)
+        #expect(netBoot.canStart == true)
+
+        // 2. Guest disabled with blank credentials -> invalid
+        netBoot.apple2AFPAllowGuest = false
+        #expect(netBoot.apple2AFPCredentialValidationMessage != nil)
+        #expect(netBoot.canStart == false)
+
+        // 3. Guest disabled with built-in default netboot/netboot -> invalid
+        netBoot.apple2AFPUsername = "netboot"
+        netBoot.apple2AFPPassword = "netboot"
+        #expect(netBoot.apple2AFPCredentialValidationMessage != nil)
+        #expect(netBoot.canStart == false)
+
+        // 4. Guest disabled with custom username but empty password -> invalid
+        netBoot.apple2AFPUsername = "iigsuser"
+        netBoot.apple2AFPPassword = ""
+        #expect(netBoot.apple2AFPCredentialValidationMessage != nil)
+        #expect(netBoot.canStart == false)
+
+        // 5. Guest disabled with custom non-default credentials -> valid
+        netBoot.apple2AFPUsername = "iigsuser"
+        netBoot.apple2AFPPassword = "secret12"
+        #expect(netBoot.apple2AFPCredentialValidationMessage == nil)
+        #expect(netBoot.canStart == true)
+
+        // 6. Guest enabled with partial credentials -> invalid
+        netBoot.apple2AFPAllowGuest = true
+        netBoot.apple2AFPPassword = ""
+        #expect(netBoot.apple2AFPCredentialValidationMessage != nil)
+        #expect(netBoot.canStart == false)
+
+        // 7. Disabling paired AFP clears credential requirement
+        netBoot.apple2EnableAFP = false
+        #expect(netBoot.apple2AFPCredentialValidationMessage == nil)
+        #expect(netBoot.canStart == true)
+    }
+
     private func wait(until condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(20)
         while !condition() {

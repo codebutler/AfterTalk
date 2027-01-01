@@ -414,4 +414,249 @@ struct A2BootLoopbackTests {
         #expect(blocks == 2)
         #expect(downloaded == gsBoot)
     }
+
+    // MARK: - 3. Apple II AFP Credential Policy Tests (Issue #572)
+
+    /// Send an ASP `SPGetStatus` (function 3) request over ATP and parse the advertised UAM list
+    /// from the `FPGetSrvrInfo` reply (*Inside AppleTalk* Ch. 11 p. 11-26, Ch. 13 Fig. 13-11).
+    private func fetchASPAdvertisedUAMs(
+        clientIO: LToUDPService,
+        clientSocket: UInt8,
+        serverAddress: AppleTalkAddress,
+        tid: UInt16
+    ) async throws -> [String] {
+        let getStatusReq = ATPPacketBuilder.requestPacket(
+            transactionID: tid,
+            userBytes: ATPHeader.userBytes(3, 0, 0, 0), // SPGetStatus = 3
+            payload: Data(),
+            exactlyOnce: false,
+            bitmap: 0xFF
+        )
+        try await clientIO.sendDDP(
+            destination: serverAddress,
+            sourceSocket: clientSocket,
+            protocolType: DDPConstants.protocolATP,
+            payload: getStatusReq
+        )
+
+        var packetsBySeq: [UInt8: Data] = [:]
+        var eomSeq: UInt8? = nil
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if let dgm = try await clientIO.readDDP(),
+               dgm.protocolType == DDPConstants.protocolATP,
+               let hdr = ATPHeader(data: dgm.payload),
+               hdr.isResponse,
+               hdr.transactionID == tid {
+                packetsBySeq[hdr.bitmapOrSeq] = hdr.payload
+                if hdr.isEndOfMessage { eomSeq = hdr.bitmapOrSeq }
+                if let last = eomSeq, (0...last).allSatisfy({ packetsBySeq[$0] != nil }) {
+                    break
+                }
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+
+        let lastSeq = try #require(eomSeq, "Expected ASP SPGetStatus reply from Apple II AFP server")
+        var statusBlock = Data()
+        for seq in 0...lastSeq {
+            statusBlock.append(try #require(packetsBySeq[seq]))
+        }
+        // FPGetSrvrInfo header: 0..1 machineTypeOff, 2..3 afpVersionsOff, 4..5 uamsOff
+        try #require(statusBlock.count >= 10)
+        let uamsOffset = Int(UInt16(statusBlock[4]) << 8 | UInt16(statusBlock[5]))
+        try #require(uamsOffset < statusBlock.count)
+        let count = Int(statusBlock[uamsOffset])
+        var cursor = uamsOffset + 1
+        var uams: [String] = []
+        for _ in 0..<count {
+            try #require(cursor < statusBlock.count)
+            let len = Int(statusBlock[cursor])
+            cursor += 1
+            try #require(cursor + len <= statusBlock.count)
+            uams.append(String(decoding: statusBlock[cursor..<(cursor + len)], as: UTF8.self))
+            cursor += len
+        }
+        return uams
+    }
+
+    @Test("Guest-enabled Apple II NetBoot with no custom credentials serves strictly No User Authent (no default netboot user)")
+    func testApple2AFPGuestOnlyDoesNotRegisterDefaultFallback() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-a2guest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try Data(repeating: 0x55, count: 512).write(to: tmpDir.appendingPathComponent("ProDOS16 Boot Blocks"))
+
+        let config = try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: false,
+            imagesDirectoryPath: tmpDir.path,
+            serverName: "A2GuestOnly",
+            enableApple2: true,
+            apple2BootDirectoryPath: tmpDir.path,
+            apple2Interface: "ltoudp://a2guest-test",
+            apple2ServerName: "A2GuestOnly",
+            apple2EnableAFP: true,
+            apple2AFPVolumeName: A2BootConstants.defaultAFPVolumeName,
+            apple2AFPAllowGuest: true
+        )
+        #expect(config.hasExplicitAFPCredentials == false)
+        #expect(config.resolvedApple2AFPCredentials == nil)
+
+        let bus = LToUDPPacketBus()
+        let serverIO = LToUDPService(isServerNode: true, preferredNode: 196, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+        let clientIO = LToUDPService(isServerNode: false, preferredNode: 53, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+
+        let coordinator = NetBootServerCoordinator(
+            configuration: config,
+            appleTalkIOFactory: { iface in (serverIO, iface) }
+        )
+        let snap = try await coordinator.start()
+        defer {
+            Task {
+                await coordinator.stop()
+                await clientIO.close()
+            }
+        }
+
+        let a2Snap = try #require(snap.apple2)
+        #expect(a2Snap.afpRunning == true)
+
+        try await clientIO.open(interface: "ltoudp://a2guest-test", promiscuous: true)
+        try await clientIO.setLocalAddress(network: 0, node: 53)
+        let uams = try await fetchASPAdvertisedUAMs(
+            clientIO: clientIO,
+            clientSocket: 0x56,
+            serverAddress: AppleTalkAddress(network: 0, node: 196, socket: 250),
+            tid: 0x1001
+        )
+        #expect(uams == ["No User Authent"])
+    }
+
+    @Test("Guest-disabled Apple II NetBoot without explicit non-default credentials fails with apple2AFPCredentialsRequired")
+    func testApple2AFPGuestDisabledWithoutExplicitCredentialsThrows() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-a2nocred-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let invalidConfigs: [NetBootServerConfiguration] = [
+            // 1. Default PowerPC fallback credentials (netboot/netboot)
+            try NetBootServerConfiguration.build(
+                enablePowerPCNetBoot: false,
+                imagesDirectoryPath: tmpDir.path,
+                enableApple2: true,
+                apple2BootDirectoryPath: tmpDir.path,
+                apple2Interface: "ltoudp://a2nocred-1",
+                apple2EnableAFP: true,
+                apple2AFPAllowGuest: false
+            ),
+            // 2. Explicit built-in default netboot/netboot on Apple II fields
+            try NetBootServerConfiguration.build(
+                enablePowerPCNetBoot: false,
+                imagesDirectoryPath: tmpDir.path,
+                enableApple2: true,
+                apple2BootDirectoryPath: tmpDir.path,
+                apple2Interface: "ltoudp://a2nocred-2",
+                apple2EnableAFP: true,
+                apple2AFPAllowGuest: false,
+                apple2AFPUsername: NetBootServerDefaults.afpUsername,
+                apple2AFPPassword: NetBootServerDefaults.afpPassword
+            ),
+            // 3. Custom Apple II username with missing password
+            try NetBootServerConfiguration.build(
+                enablePowerPCNetBoot: false,
+                imagesDirectoryPath: tmpDir.path,
+                enableApple2: true,
+                apple2BootDirectoryPath: tmpDir.path,
+                apple2Interface: "ltoudp://a2nocred-3",
+                apple2EnableAFP: true,
+                apple2AFPAllowGuest: false,
+                apple2AFPUsername: "iigsuser",
+                apple2AFPPassword: nil
+            ),
+            // 4. Custom top-level username with missing password
+            try NetBootServerConfiguration.build(
+                enablePowerPCNetBoot: false,
+                imagesDirectoryPath: tmpDir.path,
+                afpUsername: "iigsuser",
+                afpPassword: nil,
+                enableApple2: true,
+                apple2BootDirectoryPath: tmpDir.path,
+                apple2Interface: "ltoudp://a2nocred-4",
+                apple2EnableAFP: true,
+                apple2AFPAllowGuest: false
+            ),
+        ]
+
+        for cfg in invalidConfigs {
+            #expect(cfg.hasExplicitAFPCredentials == false)
+            let bus = LToUDPPacketBus()
+            let serverIO = LToUDPService(isServerNode: true, preferredNode: 197, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+            let coordinator = NetBootServerCoordinator(
+                configuration: cfg,
+                appleTalkIOFactory: { iface in (serverIO, iface) }
+            )
+            await #expect(throws: NetBootConfigError.apple2AFPCredentialsRequired) {
+                _ = try await coordinator.start()
+            }
+        }
+    }
+
+    @Test("Guest-disabled Apple II NetBoot succeeds with explicit custom non-default credentials and omits Guest UAM")
+    func testApple2AFPGuestDisabledWithExplicitCustomCredentialsSucceeds() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-a2auth-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try Data(repeating: 0xAA, count: 512).write(to: tmpDir.appendingPathComponent("ProDOS16 Boot Blocks"))
+
+        let config = try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: false,
+            imagesDirectoryPath: tmpDir.path,
+            serverName: "A2AuthOnly",
+            enableApple2: true,
+            apple2BootDirectoryPath: tmpDir.path,
+            apple2Interface: "ltoudp://a2auth-test",
+            apple2ServerName: "A2AuthOnly",
+            apple2EnableAFP: true,
+            apple2AFPVolumeName: A2BootConstants.defaultAFPVolumeName,
+            apple2AFPAllowGuest: false,
+            apple2AFPUsername: "iigsuser",
+            apple2AFPPassword: "secret12"
+        )
+        #expect(config.hasExplicitAFPCredentials == true)
+        #expect(config.resolvedApple2AFPCredentials?.username == "iigsuser")
+        #expect(config.resolvedApple2AFPCredentials?.password == "secret12")
+
+        let bus = LToUDPPacketBus()
+        let serverIO = LToUDPService(isServerNode: true, preferredNode: 198, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+        let clientIO = LToUDPService(isServerNode: false, preferredNode: 54, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+
+        let coordinator = NetBootServerCoordinator(
+            configuration: config,
+            appleTalkIOFactory: { iface in (serverIO, iface) }
+        )
+        let snap = try await coordinator.start()
+        defer {
+            Task {
+                await coordinator.stop()
+                await clientIO.close()
+            }
+        }
+
+        let a2Snap = try #require(snap.apple2)
+        #expect(a2Snap.afpRunning == true)
+
+        try await clientIO.open(interface: "ltoudp://a2auth-test", promiscuous: true)
+        try await clientIO.setLocalAddress(network: 0, node: 54)
+        let uams = try await fetchASPAdvertisedUAMs(
+            clientIO: clientIO,
+            clientSocket: 0x57,
+            serverAddress: AppleTalkAddress(network: 0, node: 198, socket: 250),
+            tid: 0x1002
+        )
+        #expect(uams == ["Randnum Exchange", "Cleartxt Passwrd"])
+        #expect(!uams.contains("No User Authent"))
+    }
 }

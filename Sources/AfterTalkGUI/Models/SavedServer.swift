@@ -113,6 +113,7 @@ enum GUIKeychain {
         case dialIn = "dial-in"
         case turnServer = "turn"
         case mcpHTTP = "mcp-http"
+        case netBootApple2 = "netboot-apple2"
     }
 
     private static let store = SavedPasswordStore.app

@@ -579,6 +579,15 @@ public struct A2BootConfiguration: Sendable, Equatable {
     public var afpVolumeName: String
     /// Allow AFP `"No User Authent"` guest login (required by standard diskless Apple II netboot clients).
     public var afpAllowGuest: Bool
+    /// Optional explicit AFP registered-user username for the paired Apple II startup volume.
+    ///
+    /// Unlike PowerPC BSDP NetBoot, Apple II NetBoot never falls back to built-in default
+    /// credentials (`netboot` / `netboot`). Leave `nil` to serve strictly Guest when
+    /// ``afpAllowGuest`` is `true`, or provide a custom non-default username and password.
+    public var afpUsername: String?
+    /// Optional explicit AFP password paired with ``afpUsername`` (clamped to 8 ASCII bytes for
+    /// AFP 1.1/2.0 `"Randnum Exchange"` and `"Cleartxt Passwrd"` per *Inside AppleTalk* Ch. 13).
+    public var afpPassword: String?
 
     /// Create an Apple II `a2boot` configuration.
     public init(
@@ -594,7 +603,9 @@ public struct A2BootConfiguration: Sendable, Equatable {
         enableAppleTalkAFP: Bool = true,
         afpVolumeDirectory: URL? = nil,
         afpVolumeName: String = A2BootConstants.defaultAFPVolumeName,
-        afpAllowGuest: Bool = true
+        afpAllowGuest: Bool = true,
+        afpUsername: String? = nil,
+        afpPassword: String? = nil
     ) {
         self.isEnabled = isEnabled
         self.bootDirectory = bootDirectory
@@ -609,6 +620,8 @@ public struct A2BootConfiguration: Sendable, Equatable {
         self.afpVolumeDirectory = afpVolumeDirectory
         self.afpVolumeName = afpVolumeName
         self.afpAllowGuest = afpAllowGuest
+        self.afpUsername = afpUsername
+        self.afpPassword = afpPassword
     }
 }
 

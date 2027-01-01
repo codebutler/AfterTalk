@@ -294,6 +294,37 @@ struct SharedConfigAndParityTests {
         #expect(a2Parsed.apple2.appleTalkInterface == "ltoudp:239.192.76.84:1954")
         #expect(a2Parsed.apple2.socket == 3)
         #expect(a2Parsed.apple2.afpVolumeName == "GSOS Boot")
+        #expect(a2Parsed.hasExplicitAFPCredentials == false)
+
+        // Apple II non-guest MCP config with explicit credentials resolved via AFTERTALK_* env var
+        unsafe setenv("AFTERTALK_TEST_A2_PW", "prodos88", 1)
+        defer { unsafe unsetenv("AFTERTALK_TEST_A2_PW") }
+        let a2AuthParsed = try MCPServiceConfigParser.parseNetBoot([
+            "server_name": .string("Apple2Auth"),
+            "apple2": .object([
+                "enabled": .bool(true),
+                "boot_dir": .string(tmpDir.path),
+                "interface": .string("ltoudp:239.192.76.84:1954"),
+                "enable_afp": .bool(true),
+                "allow_guest": .bool(false),
+                "afp_username": .string("iigsuser"),
+                "afp_password_env": .string("AFTERTALK_TEST_A2_PW"),
+            ]),
+        ])
+        #expect(a2AuthParsed.apple2.afpAllowGuest == false)
+        #expect(a2AuthParsed.hasExplicitAFPCredentials == true)
+        #expect(a2AuthParsed.resolvedApple2AFPCredentials?.username == "iigsuser")
+        #expect(a2AuthParsed.resolvedApple2AFPCredentials?.password == "prodos88")
+        #expect(throws: AfterTalkMCPError.self) {
+            _ = try MCPServiceConfigParser.parseNetBoot([
+                "apple2": .object([
+                    "enabled": .bool(true),
+                    "boot_dir": .string(tmpDir.path),
+                    "afp_username": .string("iigsuser"),
+                    "afp_password_env": .string("HOME"),
+                ]),
+            ])
+        }
     }
 
     // MARK: - 2. MCPServiceConfigParser Parity (No Standalone vs GUI vs CLI Drift)

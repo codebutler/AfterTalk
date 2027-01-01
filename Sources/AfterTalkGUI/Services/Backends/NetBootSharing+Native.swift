@@ -84,6 +84,10 @@ extension NetBootSharingService {
                 errorMessage = "Apple II boot folder does not exist: \(expandedA2Dir)"
                 return
             }
+            if let credError = apple2AFPCredentialValidationMessage {
+                errorMessage = credError
+                return
+            }
         }
 
         let tPort: UInt16
@@ -172,7 +176,9 @@ extension NetBootSharingService {
                 apple2EnableAFP: apple2EnableAFP,
                 apple2AFPVolumeDirectoryPath: apple2AFPVolumeDirectory.isEmpty ? nil : apple2AFPVolumeDirectory,
                 apple2AFPVolumeName: apple2AFPVolumeName,
-                apple2AFPAllowGuest: apple2AFPAllowGuest
+                apple2AFPAllowGuest: apple2AFPAllowGuest,
+                apple2AFPUsername: apple2AFPUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : apple2AFPUsername,
+                apple2AFPPassword: apple2AFPPassword.isEmpty ? nil : apple2AFPPassword
             )
         } catch {
             errorMessage = error.localizedDescription

@@ -155,20 +155,35 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, help: "AFP username for NetBoot volumes (default: 'netboot'; required by Classic Mac OS 9 .LANDisk Cleartxt Passwrd)")
         var afpUser: String = NetBootServerConfiguration.Defaults.afpUsername
 
-        @Flag(name: .long, help: "Read the AFP password paired with --afp-user from stdin, or set AFTERTALK_PASSWORD (max 8 chars for Classic Mac OS 9; default: 'netboot')")
+        @Flag(name: .long, help: "Read the AFP password paired with --afp-user or --a2-afp-user from stdin, or set AFTERTALK_PASSWORD (or AFTERTALK_APPLE2_PASSWORD for Apple II; max 8 chars)")
         var afpPasswordStdin: Bool = false
 
         /// The password comes from stdin or the environment, because every local user can read
-        /// arguments in the process list.
-        private func resolveAFPPassword() async throws -> String {
+        /// arguments in the process list. Returns `nil` when no explicit password was supplied so
+        /// Apple II NetBoot never silently falls back to PowerPC BSDP's built-in default password.
+        private func resolveAFPPassword() async throws -> String? {
             if afpPasswordStdin {
                 guard let line = await TerminalHelpers.readPasswordFromStdinAsync(), !line.isEmpty else {
                     throw ValidationError("--afp-password-stdin specified, but no password was received on stdin.")
                 }
                 return line
             }
-            return ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"]
-                ?? NetBootServerConfiguration.Defaults.afpPassword
+            if let env = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"], !env.isEmpty {
+                return env
+            }
+            return nil
+        }
+
+        /// Resolve an explicit password for `--a2-afp-user` from stdin, `AFTERTALK_APPLE2_PASSWORD`,
+        /// or `AFTERTALK_PASSWORD` without falling back to built-in PowerPC defaults.
+        private func resolveApple2AFPPassword(topLevelPassword: String?) -> String? {
+            if afpPasswordStdin {
+                return topLevelPassword
+            }
+            if let a2Env = ProcessInfo.processInfo.environment["AFTERTALK_APPLE2_PASSWORD"], !a2Env.isEmpty {
+                return a2Env
+            }
+            return topLevelPassword
         }
 
         @Flag(name: .long, help: "Enable filtered Classic NetBoot 1.0 BOOTP (macnc) for 1999 B&W G3 / early iMac G3 (disabled by default; requires --netboot1-range and/or --reservation)")
@@ -227,6 +242,9 @@ struct NetBootCommand: AsyncParsableCommand {
         @Flag(inversion: .prefixedNo, help: "Allow AFP 'No User Authent' guest login for Apple II NetBoot clients (default: enabled)")
         var a2Guest: Bool = true
 
+        @Option(name: .long, help: "Custom AFP username for Apple II NetBoot startup volume (required with --no-a2-guest unless --afp-user is customized; password via --afp-password-stdin, AFTERTALK_APPLE2_PASSWORD, or AFTERTALK_PASSWORD)")
+        var a2AfpUser: String?
+
         private var wantsPowerPC: Bool {
             // Standalone `--apple2` without `--images-dir` runs Apple II a2boot only (no UDP 67/69 bind).
             !apple2 || imagesDir != nil
@@ -266,7 +284,8 @@ struct NetBootCommand: AsyncParsableCommand {
         }
 
         private func buildConfiguration(
-            afpPassword: String = NetBootServerConfiguration.Defaults.afpPassword
+            afpPassword: String? = nil,
+            apple2AFPPassword: String? = nil
         ) throws -> NetBootServerConfiguration {
             let effectiveImages = imagesDir ?? bootDir ?? FileManager.default.currentDirectoryPath
             return try NetBootServerConfiguration.build(
@@ -300,7 +319,9 @@ struct NetBootCommand: AsyncParsableCommand {
                 apple2EnableAFP: a2Afp,
                 apple2AFPVolumeDirectoryPath: a2VolumeDir,
                 apple2AFPVolumeName: a2VolumeName,
-                apple2AFPAllowGuest: a2Guest
+                apple2AFPAllowGuest: a2Guest,
+                apple2AFPUsername: a2AfpUser,
+                apple2AFPPassword: a2AfpUser != nil ? apple2AFPPassword : nil
             )
         }
 
@@ -309,7 +330,15 @@ struct NetBootCommand: AsyncParsableCommand {
 
             let config: NetBootServerConfiguration
             do {
-                config = try buildConfiguration(afpPassword: await resolveAFPPassword())
+                let topPassword = try await resolveAFPPassword()
+                let a2Password = resolveApple2AFPPassword(topLevelPassword: topPassword)
+                config = try buildConfiguration(afpPassword: topPassword, apple2AFPPassword: a2Password)
+                if config.apple2.isEnabled,
+                   config.apple2.enableAppleTalkAFP,
+                   !config.apple2.afpAllowGuest,
+                   !config.hasExplicitAFPCredentials {
+                    throw NetBootConfigError.apple2AFPCredentialsRequired
+                }
             } catch {
                 throw ValidationError(error.localizedDescription)
             }
