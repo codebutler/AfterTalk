@@ -165,6 +165,26 @@ struct TimeMachineAFPTests {
         #expect(AFPTimeMachineAdvertisement.volumeFlagsAFPWithUUIDs == 0xA1)
     }
 
+    @Test("A server name that starts with a dash is passed to avahi-publish-service after --", arguments: ["-h", "--host=other.local"])
+    func avahiArgumentsEndOptionsBeforeName(name: String) {
+        #expect(
+            AFPTimeMachineAdvertisement.avahiPublishArguments(name: name, serviceType: "_afpovertcp._tcp", port: 548)
+                == ["--", name, "_afpovertcp._tcp", "548"]
+        )
+        let txt = AFPTimeMachineAdvertisement.txtRecords(
+            macAddress: "AA:BB:CC:DD:EE:FF",
+            volumes: [AFPTimeMachineVolumeTarget(volumeName: "-h")]
+        )
+        #expect(
+            AFPTimeMachineAdvertisement.avahiPublishArguments(
+                name: name,
+                serviceType: "_adisk._tcp",
+                port: AFPTimeMachineAdvertisement.port,
+                txtRecords: txt
+            ) == ["--", name, "_adisk._tcp", "9", "sys=waMA=aa:bb:cc:dd:ee:ff,adVF=0x100", "dk0=adVN=-h,adVF=0x81"]
+        )
+    }
+
     @Test("MAC normalization, deterministic stable fallback MAC, and RFC 6763 wire TXT encoding")
     func macFormattingAndWireTXTEncoding() {
         #expect(AFPTimeMachineAdvertisement.formatMACAddress([0x02, 0x0a, 0xbc, 0x00, 0x10, 0xff]) == "02:0a:bc:00:10:ff")

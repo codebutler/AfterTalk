@@ -117,6 +117,30 @@ public enum AirPrintAdvertisement {
         }
     }
 
+    /// Build the `avahi-publish-service` argv that advertises `printer` on Linux.
+    ///
+    /// `avahi-publish-service` parses its arguments with GNU `getopt_long`, which permutes them and
+    /// reads any argument starting with `-` as an option. The display name comes from NBP discovery
+    /// on the LAN, so all options come first and `--` ends option parsing before the positional
+    /// `<name> <type> <port> [<txt> ...]` arguments.
+    public static func avahiPublishArguments(
+        for printer: AirPrintBridgedPrinterConfig,
+        host: String,
+        port: UInt16
+    ) -> [String] {
+        var args = [
+            "--subtype=\(airPrintSubtype)",
+            "--",
+            printer.displayName,
+            serviceType,
+            "\(port)",
+        ]
+        for pair in txtRecords(for: printer, host: host, port: port) {
+            args.append("\(pair.key)=\(pair.value)")
+        }
+        return args
+    }
+
     /// Encode TXT records for `printer` directly into RFC 6763 §6.1 wire format
     /// (sequence of `<len:1B><key=value>` character-strings).
     public static func encodeTXTRecordWireData(
@@ -297,19 +321,9 @@ public final class AirPrintBonjourAdvertiser: @unchecked Sendable {
             return
         }
         for printer in printers {
-            let pairs = AirPrintAdvertisement.txtRecords(for: printer, host: host, port: port)
-            var args = [
-                "--subtype=\(AirPrintAdvertisement.airPrintSubtype)",
-                printer.displayName,
-                AirPrintAdvertisement.serviceType,
-                "\(port)",
-            ]
-            for pair in pairs {
-                args.append("\(pair.key)=\(pair.value)")
-            }
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: binary)
-            proc.arguments = args
+            proc.arguments = AirPrintAdvertisement.avahiPublishArguments(for: printer, host: host, port: port)
             proc.standardOutput = FileHandle.nullDevice
             proc.standardError = FileHandle.nullDevice
             do {
