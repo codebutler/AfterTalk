@@ -139,7 +139,7 @@ public enum AdminRole: String, CaseIterable, Codable, Hashable, Sendable {
     public var displayName: String {
         switch self {
         case .admin: return "Admin"
-        case .readOnly: return "Read-Only"
+        case .readOnly: return "Read-only"
         }
     }
 }

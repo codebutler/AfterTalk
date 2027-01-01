@@ -164,7 +164,7 @@ extension SettingsScreen {
             SameLine(spacing: 12)
             Group {
                 Text("Status: \(fuseStatus.overallStatusText)")
-                Caption("Mounts Classic Mac AFP volumes directly into the Linux filesystem via FUSE 3.", wrapped: true)
+                Caption("Shows the volumes of vintage Macs in the Linux filesystem via FUSE 3.", wrapped: true)
             }
 
             let refreshW: Float = 76
