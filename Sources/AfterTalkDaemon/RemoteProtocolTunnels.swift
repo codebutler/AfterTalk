@@ -735,7 +735,7 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         case .anaUDP:
             return await acceptANAUDP(channel: channel, request: request, role: role)
         case .packetMonitor:
-            return acceptPacketMonitor(channel: channel, request: request)
+            return acceptPacketMonitor(channel: channel, request: request, role: role)
         default:
             return BinaryTunnelOpenAck(ok: false, error: "Protocol tunnel handler does not own '\(request.kind.rawValue)'.")
         }
@@ -1135,8 +1135,11 @@ public final class DaemonProtocolTunnelHandler: Sendable {
 
     private func acceptPacketMonitor(
         channel: BinaryTunnelChannel,
-        request: BinaryTunnelOpenRequest
+        request: BinaryTunnelOpenRequest,
+        role: AdminRole
     ) -> BinaryTunnelOpenAck {
+        // It streams the raw bytes of every captured frame, including files and messages of other users.
+        if let refusal = Self.adminRequired(role, "Packet Monitor") { return refusal }
         let batchMs: Int
         do {
             batchMs = max(15, try DaemonServiceConfigParser.integer(
