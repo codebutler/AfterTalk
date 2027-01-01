@@ -144,7 +144,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
         let openSession = AFPBackupManager.sessionOpener(factory: try parent.root.globalOptions.serviceFactory())
         let manager = AFPBackupManager(
             configURL: nil,
-            destinationsURL: AFPBackupManager.defaultDestinationsURL(),
+            destinationNotes: AFPBackupManager.defaultDestinationNotes(),
             credentialsStore: nil,
             pollInterval: .seconds(15),
             sessionOpener: { job, credentials in

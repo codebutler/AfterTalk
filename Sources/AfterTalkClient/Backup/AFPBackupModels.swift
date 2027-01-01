@@ -242,15 +242,20 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
         remoteSubpath: String,
         destinationPath: String
     ) -> String {
-        let source = [
+        "auto-" + hash(of: [
             transport.transportType.lowercased(), transport.host.lowercased(), String(transport.port),
             transport.interface ?? "", username, volumeName, remoteSubpath, destinationPath,
-        ].joined(separator: "\u{0}")
+        ])
+    }
+
+    /// A short name for a list of texts that is the same each time.
+    static func hash(of parts: [String]) -> String {
+        let source = parts.joined(separator: "\u{0}")
         #if os(WASI)
         // No crypto library there. The ID only has to be the same each time.
-        return "auto-" + Data(source.utf8).afpLowercaseHexString()
+        return Data(source.utf8).afpLowercaseHexString()
         #else
-        return "auto-" + Data(SHA256.hash(data: Data(source.utf8)).prefix(16)).afpLowercaseHexString()
+        return Data(SHA256.hash(data: Data(source.utf8)).prefix(16)).afpLowercaseHexString()
         #endif
     }
 }

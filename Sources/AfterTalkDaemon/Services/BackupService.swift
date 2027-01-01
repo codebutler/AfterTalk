@@ -24,7 +24,7 @@ final class BackupService: ManagedService {
         let settingsFile = Self.settingsFile(config)
         let manager = AFPBackupManager(
             configURL: settingsFile,
-            destinationsURL: settingsFile == nil ? AFPBackupManager.defaultDestinationsURL() : nil,
+            destinationNotes: settingsFile == nil ? AFPBackupManager.defaultDestinationNotes() : nil,
             sessionOpener: sessionOpener
         )
         // Read all jobs before saving the first, so a mistake in one leaves the saved jobs alone.

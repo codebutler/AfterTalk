@@ -1324,7 +1324,7 @@ extension AFPBackupTests {
         defer { try? FileManager.default.removeItem(at: settings) }
         func makeManager() -> AFPBackupManager {
             AFPBackupManager(
-                configURL: jobsAreSaved ? settings : nil, destinationsURL: jobsAreSaved ? nil : settings,
+                configURL: jobsAreSaved ? settings : nil, destinationNotes: jobsAreSaved ? nil : settings,
                 sessionOpener: { _, _ in try await openGuestSession(port: port) })
         }
 
@@ -1334,6 +1334,13 @@ extension AFPBackupTests {
         var manager = makeManager()
         try await manager.upsertJob(config)
         try await manager.runBackupNow(jobID: "job")
+        if !jobsAreSaved {
+            // Another service can have a job with the same ID.
+            let second = makeManager()
+            try await second.upsertJob(job(port: port, destination: other))
+            try await second.runBackupNow(jobID: "job")
+            try FileManager.default.removeItem(at: other)
+        }
 
         try FileManager.default.removeItem(at: destination)
         if leavesMountPoint { try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false) }
@@ -1344,7 +1351,8 @@ extension AFPBackupTests {
         #expect(await manager.snapshot().jobs.first?.lastError?.contains("Connect its disk") == true)
         #expect((try? FileManager.default.contentsOfDirectory(atPath: destination.path)) == (leavesMountPoint ? [] : nil))
 
-        config.destinationPath = other.path
+        if !jobsAreSaved { await manager.removeJob(id: "job") }
+        config.destinationPath = jobsAreSaved ? other.path : destination.path
         try await manager.upsertJob(config)
         #expect(try await manager.runBackupNow(jobID: "job").status == .completed)
         await server.stop()
