@@ -1,61 +1,53 @@
 ---
 title: Customization
-description: Adjust Platinum Light/Dark themes, classic color schemes, toolbar buttons, and startup options.
+description: Change AfterTalk’s theme and colors, choose its toolbar buttons, and decide what happens at startup.
 ---
 
-AfterTalk’s desktop interface follows classic Mac OS 9 Appearance Manager conventions and lets you tailor its theme, highlight color, pinned toolbar services, and startup behavior under **Settings → Application**.
+You can change how AfterTalk looks and starts in **Settings → Application**.
 
-## Theme & Platinum Variation
+## Theme and color
 
-Open **Settings → Application → Appearance** to configure how AfterTalk looks:
+Open **Settings → Application → Appearance**.
 
-- **Theme:** Pick **System** (follows your macOS or Linux desktop appearance automatically), **Light** (classic Mac OS 9 Platinum chrome and white document surfaces), or **Dark** (Dark Platinum chrome and dark document surfaces).
-- **Platinum Variation:** Match your **System** accent color (macOS accent or Linux Omarchy/GNOME accent) or choose any of the 21 classic Mac OS 9 highlight schemes (`Silver`, `Azul`, `Black & White`, `Bondi`, `Copper`, `Crimson`, `Emerald`, `French Blue`, `Gold`, `Ivy`, `Lavender`, `Magenta`, `Nutmeg`, `Pistachio`, `Plum`, `Poppy`, `Rose`, `Sapphire`, `Sunny`, `Teal`, and `Turquoise`).
+- **Theme** is **Light**, **Dark**, or **System** to follow your desktop.
+- **Platinum Variation** sets the highlight color. Choose one of 21 Mac OS 9 colors, from Azul to Turquoise, or **System** to use your desktop’s accent color.
 
-![Application appearance settings in AfterTalk showing Theme radio buttons, Customize Toolbar, and classic Platinum Variation color schemes](/AfterTalk/gui/light/settings-application.png)
-![Application appearance settings in AfterTalk showing Theme radio buttons, Customize Toolbar, and classic Platinum Variation color schemes](/AfterTalk/gui/dark/settings-application.png)
+![AfterTalk’s appearance settings with the theme and the Platinum Variation colors](/AfterTalk/gui/light/settings-application.png)
+![AfterTalk’s appearance settings with the theme and the Platinum Variation colors](/AfterTalk/gui/dark/settings-application.png)
 
-*Settings → Application → Appearance in AfterTalk*
+*Appearance settings in AfterTalk*
 
-## Unified toolbar & Customize Toolbar
+## Toolbar
 
-The main AfterTalk window features a unified 48×42 icon-only Platinum top toolbar:
+The toolbar has buttons for connecting to a server, mounted disks and utilities on the left, a button for each service in the middle, and the switch between the [Network Map](/AfterTalk/docs/network-map/) and the [Chooser](/AfterTalk/docs/chooser/) on the right. A service that’s running is shown in full color. Otherwise it has a small dot: gray for stopped, amber for starting and red for a problem.
 
-- **Tools (left):** **Connect to Server…** (**⌘K**), **Mounts** (mounted volumes and Finder/FUSE integration settings), and **Utilities** (**Network Inspector…**, **Packet Monitor…**, **Program Linking…**, **Script Editor…**, **LaserWriter Utility…**, **Helper Monitor…**, **Customize Toolbar…**, and **Settings…**).
-- **Hosted services (middle):** 1:1 icon buttons for your services. Running services display in crisp full color with no status dot; a small top-right indicator dot appears only when a service is **stopped** (dimmed icon + gray dot), **starting** (amber dot), or has an **error** (red dot).
-- **View switcher (right):** Icon-only **Map | Chooser** toggle (**⌘1** / **⌘2**). Press **⌘0** (or click the window’s titlebar zoom box) to collapse the window into compact mini toolbar mode using the same icon buttons.
+To choose which services are always there, right-click the toolbar and choose **Customize Toolbar…**. At first these are File Sharing, Print Server and Peers. Any other service appears while it’s running or needs your attention. **Reset to Defaults** brings back the original buttons.
 
-Click **Customize Toolbar…** in **Settings → Application → Appearance**, choose **View → Customize Toolbar…**, or right-click the toolbar strip to pick which service buttons stay pinned:
+![The Customize Toolbar dialog with a checkbox for each service](/AfterTalk/gui/light/customize-toolbar.png)
+![The Customize Toolbar dialog with a checkbox for each service](/AfterTalk/gui/dark/customize-toolbar.png)
 
-- **Pinned by default:** `File Sharing`, `Print Server`, and `Peers`.
-- **Automatic visibility:** Unchecked services (`Proxy`, `Router`, `MacIP`, `Time`, `NetBoot`, `Dial-In`, and `MCP`) still appear automatically on the toolbar whenever they are running, starting, errored, or have pending approvals.
-- Click **Reset to Defaults** to restore the default pinned buttons.
+*Choosing toolbar buttons*
 
-![Customize Toolbar dialog in AfterTalk with checkboxes for pinning service buttons to the toolbar](/AfterTalk/gui/light/customize-toolbar.png)
-![Customize Toolbar dialog in AfterTalk with checkboxes for pinning service buttons to the toolbar](/AfterTalk/gui/dark/customize-toolbar.png)
+If you only want the toolbar, press **⌘0** or click the zoom box in the title bar. The window shrinks to just the buttons, and doing it again brings the rest back.
 
-*Customize Toolbar dialog in AfterTalk*
+## Device icons
 
-## Custom host & printer icons
+AfterTalk shows each Mac and printer with an icon that matches its model, as far as it can tell. To change one:
 
-AfterTalk automatically assigns hardware-specific 32×32 Classic Mac Platinum icons in both the **Network Map** and **Chooser** using Bonjour `_device-info._tcp`, Apple `Gestalt('mach')`, NBP/PAP printer queries, and classic model heuristics (falling back to OS-era icons for generic hosts).
+1. Select the device on the Network Map or in the Chooser and press **⌘I**.
+2. Click the icon at the top of the **Get Info** window.
+3. Pick another one. **Reset to Automatic** lets AfterTalk choose again.
 
-To override any machine or printer’s icon manually:
+![The Choose Icon dialog with pictures of vintage Macs, an Apple IIgs, and printers](/AfterTalk/gui/light/choose-icon.png)
+![The Choose Icon dialog with pictures of vintage Macs, an Apple IIgs, and printers](/AfterTalk/gui/dark/choose-icon.png)
 
-1. Select the host on the **Network Map** and press `Cmd+I` (or right-click → **Get Info**).
-2. Click the 32×32 host icon in the top-left of the **Get Info** header to open **Choose Icon**.
-3. Pick any vintage Mac, Apple IIgs, or printer silhouette — your choice is persisted per host (keyed by MAC address, AppleTalk address, TCP host, or hostname) across both the Network Map and Chooser. Click **Reset to Automatic** anytime to revert to automatic detection.
+*Choosing an icon*
 
-![Choose Icon dialog in AfterTalk displaying vintage Macintosh, Apple IIgs, and classic printer silhouettes](/AfterTalk/gui/light/choose-icon.png)
-![Choose Icon dialog in AfterTalk displaying vintage Macintosh, Apple IIgs, and classic printer silhouettes](/AfterTalk/gui/dark/choose-icon.png)
+## Startup, privacy and updates
 
-*Choose Icon picker opened from a host’s Get Info window*
+These options are in **Settings → Application → General**:
 
-## Startup, privacy & updates
-
-Switch to **Settings → Application → General** to configure desktop startup and maintenance options:
-
-- **Startup:** Enable **Launch AfterTalk automatically at login**, choose whether to **Open AfterTalk window on launch**, or **Start in compact toolbar mode**.
-- **Privacy:** Opt in or out of anonymous usage telemetry and anonymized crash reports.
-- **Software Update:** Toggle automatic update checks or click **Check Now…** to check immediately.
-- **Setup Assistant:** Click **Open Setup Assistant…** anytime to revisit system integration, sharing services, virtual printers, Peers, or MCP setup.
+- **Startup:** Open AfterTalk when you log in, with or without its window, or start with only the toolbar.
+- **Privacy:** Turn anonymous usage statistics and crash reports on or off.
+- **Software Update:** Check for updates automatically, or click **Check Now…**.
+- **Setup Assistant:** Click **Open Setup Assistant…** to go through the first-time setup again.
