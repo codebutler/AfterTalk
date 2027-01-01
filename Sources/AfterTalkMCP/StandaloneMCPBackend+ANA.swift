@@ -20,7 +20,7 @@ import Shared
 extension StandaloneMCPBackend {
 
     /// `ana_command` actions permitted even for read-only MCP clients. They can open sessions, with
-    /// `ana_screenshot`, so they can also close them.
+    /// `ana_screenshot`, so they can also close those that such a client opened.
     public nonisolated static let readOnlyANACommands: Set<String> = [
         "status", "privileges", "inventory", "ping", "disconnect",
     ]
@@ -112,6 +112,9 @@ extension StandaloneMCPBackend {
         if lowerAction == "disconnect" {
             guard let sid = anaSessionID, !sid.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'ana_session_id' is required for action 'disconnect'.")
+            }
+            guard MCPStoredSecrets.areAllowed || anaSessions[sid]?.isFromReadOnlyClient != false else {
+                throw AfterTalkMCPError.readOnlyMode("disconnect of a session that another client opened")
             }
             let removed = await closeANASession(id: sid)
             return .object([

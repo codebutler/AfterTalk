@@ -98,6 +98,30 @@ struct P2PRequestDeliveryTests {
         await bensNode.stop()
     }
 
+    @Test("A late answer about a replaced request does not count for the new one")
+    func replacedRequest() {
+        let store = TrustStore(storageURL: nil), peer = "b0b"
+        let first = store.recordOutgoingRequest(peerID: peer, displayName: "Bob", note: "Hi")
+        store.cancelOutgoingRequest(peerID: peer)
+        let second = store.recordOutgoingRequest(peerID: peer, displayName: "Bob", note: "Hello")
+        store.markRequestSent(peerID: peer, attempt: first.attempt)
+        #expect(store.outgoingRequests.first?.sentAt == nil)
+        store.markRequestSent(peerID: peer, attempt: second.attempt)
+        #expect(store.outgoingRequests.first?.sentAt != nil)
+    }
+
+    @Test("Connecting with a copied code is not a request for trust")
+    func visitWithCode() {
+        let store = TrustStore(storageURL: nil), peer = "b0b"
+        _ = store.recordOutgoingRequest(peerID: peer, displayName: "Bob", isForVisit: true)
+        #expect(store.markOutgoingAccepted(peerID: peer, displayName: "Bob", zoneName: "") == nil)
+        let outcome = store.recordIncomingRequest(
+            peerID: peer, displayName: "Bob", zoneName: "", note: "", inviteToken: nil, privacyPolicy: .directoryAndCodes
+        )
+        guard case .queued = outcome else { Issue.record("\(outcome)"); return }
+        #expect(!store.isTrusted(peer))
+    }
+
     @Test("An approval that nobody asked for does not undo Disconnect, and one that answers a request does")
     func unaskedApproval() async throws {
         let anna = try NodeIdentity(), ben = try NodeIdentity()

@@ -424,6 +424,31 @@ struct AFPWriteFileTests {
         }
     }
 
+    @Test("A rename stays in a folder with a slash in its name, also below one that is called like the volume")
+    func renameBelowNamesake() async throws {
+        try await withApplication { backend, session, file in
+            // The host's name for "Reports/2026" has a colon, as on a Mac.
+            let folder = file.deletingLastPathComponent().appendingPathComponent("Disk/Reports:2026")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("sums".utf8).write(to: folder.appendingPathComponent("Old"))
+            _ = try await backend.manageEntry(
+                sessionID: session, action: "rename", path: "/Disk/Disk/Reports:2026/Old", destination: "New",
+                volume: nil, recursive: false
+            )
+            #expect(try Data(contentsOf: folder.appendingPathComponent("New")) == Data("sums".utf8))
+        }
+    }
+
+    @Test("The volume's own name stands for its top folder", arguments: ["/", "Disk:", "/Disk"])
+    func volumeAsPath(path: String) async throws {
+        try await withApplication { backend, session, _ in
+            let stat = try await backend.statFile(
+                target: .afp(sessionID: session, volume: nil, path: path), includeRecursiveSize: false
+            )
+            #expect(stat.objectValue?["volume_bytes_total"] != nil)
+        }
+    }
+
     @Test("A session that nobody uses is closed, and one that is used stays open")
     func idleSession() async throws {
         try await withApplication { backend, session, _ in

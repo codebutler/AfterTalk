@@ -166,30 +166,28 @@ extension StandaloneMCPBackend {
 
     public func statFile(target: FileTarget, includeRecursiveSize: Bool) async throws -> Value {
         switch target {
-        case .afp(let sid, let volume, let path) where MCPPathNormalizer.normalizeComponents(path, volumeName: volume).isEmpty:
-            return try await statVolume(sessionID: sid, volume: volume, includeRecursiveSize: includeRecursiveSize)
-
         case .afp(let sid, let volume, let path):
-            let (volName, normPath, info, recursiveTotal) = try await withAFPVolume(sid, volume: volume) { session, volName in
-                let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
+            return try await withAFPVolume(sid, volume: volume) { session, volName in
+                let comps = MCPPathNormalizer.normalizeComponents(path, volumeName: volName)
+                guard !comps.isEmpty else {
+                    return try await self.statVolume(session, name: volName, includeRecursiveSize: includeRecursiveSize)
+                }
+                let normPath = MCPPathNormalizer.slashPath(components: comps)
                 let info = try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
                     try await session.getFileInfo(leaf)
                 }
-                let total: Int64? = includeRecursiveSize && info.isDirectory
-                    ? try await self.afpTreeSize(
+                var dict = Self.encodeAFPFileInfo(
+                    info, volumeName: volName, parentComponents: Array(comps.dropLast())
+                ).objectValue ?? [:]
+                if includeRecursiveSize, info.isDirectory {
+                    dict["recursive_total_bytes"] = .int(Int(try await self.afpTreeSize(
                         client: await session.afpClient,
                         volumeID: try await Self.requireVolumeID(session),
                         directoryID: info.nodeID
-                    )
-                    : nil
-                return (volName, normPath, info, total)
+                    )))
+                }
+                return .object(dict)
             }
-            let comps = Self.components(of: normPath)
-            var dict = Self.encodeAFPFileInfo(info, volumeName: volName, parentComponents: Array(comps.dropLast())).objectValue ?? [:]
-            if let recursiveTotal {
-                dict["recursive_total_bytes"] = .int(Int(recursiveTotal))
-            }
-            return .object(dict)
 
         case .local(let rawPath):
             let expanded = try resolveLocalPath(rawPath)
@@ -653,7 +651,7 @@ extension StandaloneMCPBackend {
                 let normDest: String
                 if action.lowercased() == "rename", !dest.contains("/"), !dest.contains(":") {
                     // Only a name, so the item stays in its folder.
-                    normDest = MCPPathNormalizer.slashPath(components: srcComps.dropLast() + [dest], volumeName: volName)
+                    normDest = MCPPathNormalizer.slashPath(components: srcComps.dropLast() + [dest])
                 } else {
                     normDest = MCPPathNormalizer.slashPath(dest, volumeName: volName)
                 }
@@ -971,29 +969,27 @@ extension StandaloneMCPBackend {
     /// Bytes in both forks of every file below the folder `directoryID`, addressed as in
     /// ``deleteAFPTree(client:volumeID:parentID:item:)``.
     /// `afp_stat` of a volume itself. Its root folder has no entry in a folder above it.
-    private func statVolume(sessionID: String, volume: String?, includeRecursiveSize: Bool) async throws -> Value {
-        try await withAFPVolume(sessionID, volume: volume) { session, volumeName in
-            let info = try await session.getVolumeStats()
-            var dict: [String: Value] = [
-                "display_name": .string(volumeName),
-                "raw_path": .string("/"),
-                "hfs_path": .string(MCPPathNormalizer.hfsPath(volumeName: volumeName, components: [], isDirectory: true)),
-                "node_id": .int(Int(HFSVolume.rootDirectoryID)),
-                "is_directory": .bool(true),
-                "volume_bytes_total": .int(Int(clamping: info.totalBytes)),
-                "volume_bytes_free": .int(Int(clamping: info.freeBytes)),
-                "creation_date": info.creationDate.map { .string(ISO8601DateFormatter().string(from: $0)) } ?? .null,
-                "modification_date": info.modificationDate.map { .string(ISO8601DateFormatter().string(from: $0)) } ?? .null,
-            ]
-            if includeRecursiveSize {
-                dict["recursive_total_bytes"] = .int(Int(try await self.afpTreeSize(
-                    client: await session.afpClient,
-                    volumeID: try await Self.requireVolumeID(session),
-                    directoryID: HFSVolume.rootDirectoryID
-                )))
-            }
-            return .object(dict)
+    private func statVolume(_ session: AFPSession, name volumeName: String, includeRecursiveSize: Bool) async throws -> Value {
+        let info = try await session.getVolumeStats()
+        var dict: [String: Value] = [
+            "display_name": .string(volumeName),
+            "raw_path": .string("/"),
+            "hfs_path": .string(MCPPathNormalizer.hfsPath(volumeName: volumeName, components: [], isDirectory: true)),
+            "node_id": .int(Int(HFSVolume.rootDirectoryID)),
+            "is_directory": .bool(true),
+            "volume_bytes_total": .int(Int(clamping: info.totalBytes)),
+            "volume_bytes_free": .int(Int(clamping: info.freeBytes)),
+            "creation_date": info.creationDate.map { .string(ISO8601DateFormatter().string(from: $0)) } ?? .null,
+            "modification_date": info.modificationDate.map { .string(ISO8601DateFormatter().string(from: $0)) } ?? .null,
+        ]
+        if includeRecursiveSize {
+            dict["recursive_total_bytes"] = .int(Int(try await self.afpTreeSize(
+                client: await session.afpClient,
+                volumeID: try await Self.requireVolumeID(session),
+                directoryID: HFSVolume.rootDirectoryID
+            )))
         }
+        return .object(dict)
     }
 
     /// The bytes in all forks below a folder of a disk image. A damaged catalog can hold a folder inside itself.

@@ -258,8 +258,11 @@ struct UnpackSizeOption: ParsableArguments {
         }
     }
 
+    /// The limit that the user gave.
+    var givenBytes: Int64? { maxSizeMB.map { Int64($0) * 1024 * 1024 } }
+
     var totalBytes: Int64 {
-        maxSizeMB.map { Int64($0) * 1024 * 1024 } ?? ClassicMacUnpackOptions.defaultOptions.maxTotalBytes
+        givenBytes ?? ClassicMacUnpackOptions.defaultOptions.maxTotalBytes
     }
 
     /// Someone who allows more allows it for one large file too, such as the image of a CD.

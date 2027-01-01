@@ -372,7 +372,7 @@ struct MacCommand: AsyncParsableCommand {
             // StuffIt archive (.sit)
             if StuffItArchive.isStuffIt(data) {
                 let archive = try StuffItArchive.parse(data)
-                try archive.checkUnpackedSize()
+                try archive.checkUnpackedSize(maxTotalBytes: sizeLimit.givenBytes)
                 var destination = try ExtractionFolder(destDir)
                 var extractedFiles = 0
                 for entry in archive.entries {
@@ -402,7 +402,11 @@ struct MacCommand: AsyncParsableCommand {
 
             // Lossless macOS ZIP (.zip)
             if MacZipArchive.isZip(data) {
-                let archive = try MacZipArchive.parse(data)
+                let archive = try MacZipArchive.parse(
+                    data,
+                    maxEntryBytes: sizeLimit.givenBytes.map { Int($0) } ?? MacZipArchive.defaultMaxEntryBytes,
+                    maxTotalBytes: sizeLimit.givenBytes.map { Int($0) } ?? MacZipArchive.defaultMaxTotalBytes
+                )
                 var destination = try ExtractionFolder(destDir)
                 var extractedFiles = 0
                 for entry in archive.entries {
@@ -437,13 +441,19 @@ struct MacCommand: AsyncParsableCommand {
             let decoded: ClassicMacFile
             let formatLabel: String
             if BinHex4.isBinHex(data) {
-                decoded = try BinHex4.decode(data)
+                decoded = try BinHex4.decode(
+                    data, maxDecodedBytes: sizeLimit.givenBytes.map { Int($0) } ?? BinHex4.defaultMaxDecodedBytes
+                )
                 formatLabel = "BinHex 4.0"
             } else if let version = MacBinary.detectVersion(data) {
                 decoded = try MacBinary.decode(data)
                 formatLabel = "MacBinary \(MacCommandHelpers.romanVersion(version))"
             } else {
                 throw ValidationError("Unsupported archive format in '\(inputURL.lastPathComponent)'. Expected MacBinary (.bin), BinHex 4.0 (.hqx), StuffIt (.sit), a macOS .zip, or an HFS disk image.")
+            }
+
+            if let limit = sizeLimit.givenBytes, decoded.dataFork.count + decoded.resourceFork.count > limit {
+                throw CLIError.commandFailed("The file is larger than --max-size-mb allows.")
             }
 
             var destination = try ExtractionFolder(destDir)

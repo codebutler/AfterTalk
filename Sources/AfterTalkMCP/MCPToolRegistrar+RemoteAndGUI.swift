@@ -198,7 +198,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "ana_command",
-            description: "Run a remote workstation admin/inspection command via Apple Network Assistant / ARD 1.x: read-only inspection (status, privileges, inventory, ping) or mutating admin actions (message, lock, unlock, launch, empty_trash, logout, restart, shutdown, sleep, wake, rename, wol). disconnect closes a session, also for read-only clients. Remote Mac requirement: **ANA 3.6-4.0 Client** or **ARD 1.0-1.2 Client** installed and enabled.",
+            description: "Run a remote workstation admin/inspection command via Apple Network Assistant / ARD 1.x: read-only inspection (status, privileges, inventory, ping) or mutating admin actions (message, lock, unlock, launch, empty_trash, logout, restart, shutdown, sleep, wake, rename, wol). disconnect closes a session; read-only clients can close only sessions that a read-only client opened. Remote Mac requirement: **ANA 3.6-4.0 Client** or **ARD 1.0-1.2 Client** installed and enabled.",
             inputSchema: objSchema(
                 properties: [
                     "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address (net.node[.sock]), or NBP 'MLS 2.0' workstation name."],
@@ -425,7 +425,7 @@ extension MCPToolRegistrar {
                 required: ["action"]
             ),
             annotations: [.openWorld]
-        ), isMutating: { args in
+        ), unrecorded: ["message"], isMutating: { args in
             let action = args["action"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             return action != "read"
         }) { args, _ in

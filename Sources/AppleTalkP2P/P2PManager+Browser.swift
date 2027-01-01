@@ -450,7 +450,8 @@ extension P2PManager {
             displayName: "WebRTC Peer",
             zoneName: config.zoneName,
             note: note,
-            permissions: permissions
+            permissions: permissions,
+            isForVisit: true
         )
         // The code carries the keys, and the user carries the code.
         trustStore.markRequestSent(peerID: request.peerID)

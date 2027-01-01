@@ -192,7 +192,7 @@ extension P2PManager {
         // Without a relay it would be lost.
         guard await signaling.connectedRelayCount() > 0 else { return }
         // Also keeps the next round from sending it again meanwhile.
-        requestRetries[request.id] = .now + noticeRetryDelay
+        requestRetries[request.attempt] = .now + noticeRetryDelay
         let message = InboxMessage(
             kind: TrustInboxKind.trustRequest.rawValue, displayName: config.displayName,
             zoneName: config.zoneName, note: request.note, inviteToken: request.inviteToken,
@@ -203,8 +203,8 @@ extension P2PManager {
             content: message.content(from: identity, to: keys, powDifficulty: config.powDifficulty)
         )
         if isTaken {
-            requestRetries[request.id] = nil
-            trustStore.markRequestSent(peerID: request.peerID)
+            requestRetries[request.attempt] = nil
+            trustStore.markRequestSent(peerID: request.peerID, attempt: request.attempt)
             notifCont.yield(.snapshotChanged)
         } else {
             p2pLogger.debug("No relay took the Trust Request for \(request.peerID.prefix(12)) yet")
@@ -215,11 +215,11 @@ extension P2PManager {
     /// has taken it.
     func sendWaitingRequests() async {
         let waiting = trustStore.outgoingRequests.filter { $0.sentAt == nil }
-        requestRetries = requestRetries.filter { retry in waiting.contains { $0.id == retry.key } }
+        requestRetries = requestRetries.filter { retry in waiting.contains { $0.attempt == retry.key } }
         await withTaskGroup(of: Void.self) { group in
             for request in waiting {
                 guard let keys = publicKeys(of: request.peerID),
-                      requestRetries[request.id].map({ $0 <= .now }) ?? true else { continue }
+                      requestRetries[request.attempt].map({ $0 <= .now }) ?? true else { continue }
                 group.addTask { try? await self.sendTrustRequest(request, to: keys) }
             }
         }

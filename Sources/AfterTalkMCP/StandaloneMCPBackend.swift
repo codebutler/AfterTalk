@@ -92,6 +92,8 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         let transportType: String
         var lastUsed: Date
         var activeChat: ANAChatSession? = nil
+        /// Whether a client that may only read opened it. Such clients may close only these.
+        var isFromReadOnlyClient = !MCPStoredSecrets.areAllowed
     }
 
     var anaSessions: [String: ManagedANASession] = [:]

@@ -209,6 +209,8 @@ public enum TrustRequestDirection: String, Codable, Sendable {
 /// A trust request that has not been answered yet.
 public struct PendingTrustRequest: Identifiable, Codable, Equatable, Sendable {
     public var id: String { "\(direction.rawValue):\(peerID)" }
+    /// Tells this request from an earlier or later one with the same `id`.
+    var attempt: String { "\(id):\(requestedAt.timeIntervalSinceReferenceDate)" }
     public let direction: TrustRequestDirection
     public let peerID: String
     public var displayName: String
@@ -224,6 +226,12 @@ public struct PendingTrustRequest: Identifiable, Codable, Equatable, Sendable {
     /// What an approval has to carry. The peer asked in the Lobby, where it did not learn our peer ID, so it
     /// can't know otherwise that the approval is an answer (`docs/P2P_PROTOCOL.md` §11.7).
     public var answerToken: String?
+    /// True while a link made with a copied code is being set up. The user agreed to a visit, not to trust,
+    /// so no message from the peer may turn this into a trusted peer.
+    var isForVisit: Bool?
+
+    /// Whether this is a request of the user's for lasting trust.
+    var asksForTrust: Bool { direction == .outgoing && isForVisit != true }
 
     public var fingerprint: String { NodeIdentity.fingerprint(forPeerID: peerID) }
 
@@ -630,11 +638,13 @@ public final class TrustStore: @unchecked Sendable {
     // MARK: - Trust Request Lifecycle
 
     /// Records that a relay has taken an outgoing request.
-    func markRequestSent(peerID: String) {
+    /// - Parameter attempt: The one that was sent (``PendingTrustRequest/attempt``). Another request may have
+    ///   replaced it meanwhile, which then still has to be sent. Nil for the current one.
+    func markRequestSent(peerID: String, attempt: String? = nil) {
         let key = peerID.lowercased()
         change {
-            guard let index = state.pendingRequests.firstIndex(where: { $0.peerID == key && $0.direction == .outgoing })
-            else { return }
+            guard let index = state.pendingRequests.firstIndex(where: { $0.peerID == key && $0.direction == .outgoing }),
+                  attempt == nil || state.pendingRequests[index].attempt == attempt else { return }
             state.pendingRequests[index].sentAt = Date()
             persistLocked()
         }
@@ -647,12 +657,13 @@ public final class TrustStore: @unchecked Sendable {
         note: String = "",
         permissions: PeerPermissions = .defaultTrusted,
         inviteToken: String? = nil,
-        viaDirectory: Bool = false
+        viaDirectory: Bool = false,
+        isForVisit: Bool = false
     ) -> PendingTrustRequest {
         let key = peerID.lowercased()
         return change {
             state.pendingRequests.removeAll { $0.peerID == key && $0.direction == .outgoing }
-            let req = PendingTrustRequest(
+            var req = PendingTrustRequest(
                 direction: .outgoing,
                 peerID: key,
                 displayName: displayName,
@@ -663,6 +674,7 @@ public final class TrustStore: @unchecked Sendable {
                 inviteToken: inviteToken,
                 viaDirectory: viaDirectory
             )
+            if isForVisit { req.isForVisit = true }
             state.pendingRequests.insert(req, at: 0)
             persistLocked()
             return req
@@ -672,7 +684,7 @@ public final class TrustStore: @unchecked Sendable {
     /// Whether the user asked for trust in this peer, and the peer has not answered yet.
     func hasOutgoingRequest(to peerID: String) -> Bool {
         let key = peerID.lowercased()
-        return lock.withLock { state.pendingRequests.contains { $0.peerID == key && $0.direction == .outgoing } }
+        return lock.withLock { state.pendingRequests.contains { $0.peerID == key && $0.asksForTrust } }
     }
 
     public func cancelOutgoingRequest(peerID: String) {
@@ -755,7 +767,7 @@ public final class TrustStore: @unchecked Sendable {
             }
 
             // Mutual request shortcut: if we already sent an outgoing request to this peer, auto-approve!
-            if let outIdx = state.pendingRequests.firstIndex(where: { $0.peerID == key && $0.direction == .outgoing }) {
+            if let outIdx = state.pendingRequests.firstIndex(where: { $0.peerID == key && $0.asksForTrust }) {
                 let outgoing = state.pendingRequests.remove(at: outIdx)
                 let peer = TrustedPeerRecord(
                     peerID: key,
@@ -887,7 +899,7 @@ public final class TrustStore: @unchecked Sendable {
                 }
                 return existing
             }
-            guard let idx = state.pendingRequests.firstIndex(where: { $0.peerID == key && $0.direction == .outgoing }) else {
+            guard let idx = state.pendingRequests.firstIndex(where: { $0.peerID == key && $0.asksForTrust }) else {
                 return nil
             }
             let req = state.pendingRequests.remove(at: idx)

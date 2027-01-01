@@ -27,6 +27,19 @@ struct CommandSafetyTests {
         #expect((status["status_file"] as? String)?.hasSuffix("no \"such\" file") == true)
     }
 
+    @Test("`aft mac decode` keeps to --max-size-mb for an archive of one layer", arguments: ["bin", "hqx", "zip"])
+    func decodeSizeLimit(format: String) async throws {
+        defer { computer.remove() }
+        try Data(count: 1_500_000).write(to: computer.home.appendingPathComponent("Big"))
+        let encoded = try await computer.aft(["mac", "encode", "Big", "--format", format, "-o", "Big.\(format)"])
+        #expect(encoded.exitCode == 0, "\(encoded)")
+        let refused = try await computer.aft(["mac", "decode", "Big.\(format)", "-o", "small", "--max-size-mb", "1"])
+        #expect(refused.exitCode != 0, "\(refused)")
+        #expect(!FileManager.default.fileExists(atPath: computer.home.appendingPathComponent("small/Big").path))
+        let allowed = try await computer.aft(["mac", "decode", "Big.\(format)", "-o", "large", "--max-size-mb", "2"])
+        #expect(allowed.exitCode == 0, "\(allowed)")
+    }
+
     @Test("An admin key can come from standard input or the environment", arguments: [
         ["daemon", "remote", "pair"], ["daemon", "remote", "pair", "-"],
         ["daemon", "remote", "ws-status", "ws://127.0.0.1:9/ws", "--pair", "-"],
