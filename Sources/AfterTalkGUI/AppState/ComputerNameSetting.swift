@@ -38,8 +38,8 @@ final class ComputerNameSetting {
     func choose(_ text: String, save: Bool = true) {
         let old = name
         chosen = text
-        if name != old { onChange() }
         guard save else { return }
+        if name != old { onChange() }
         if isBlank || name == systemName {
             defaults.removeObject(forKey: Self.key)
         } else {
