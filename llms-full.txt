@@ -391,7 +391,7 @@ AfterTalk is tested against real vintage Mac operating systems in automated QEMU
 - **NetBoot:** NetBoot 2.0 BSDP ProxyDHCP (`AAPLBSDPC`, UDP `67`), optional filtered NetBoot 1.0 BOOTP (`macnc`), TFTP (RFC 1350 with `blksize`/`tsize`/`timeout`, UDP `69`), integrated per-client writable AFP shadow volumes, and Apple IIgs/IIe diskless `a2boot` over AppleTalk NBP/ATP + AFP 1.1/2.0 (verified live on Apple IIgs ROM 03 in headless GSport over LToUDP).
 - **Internet Peering:** Serverless encrypted peer-to-peer AppleTalk networking with hybrid post-quantum identities and encryption (ML-KEM-768 + X25519, ML-DSA-65 + Ed25519), Nostr relay signaling, STUN/TURN + UDP hole-punching, forward-secret AES-256-GCM, automatic safe `.softSeed` local LAN bridging for bridged peers, always-on low-latency game DDP prioritization, and WebRTC browser peering (including Web Demo virtual Mac `wasm0` bridging).
 - **Classic Mac archives, disk images & media:** MacBinary I/II/III, BinHex 4.0, StuffIt Classic & StuffIt 5 (Methods 0, 1, 2, 3, 13, 15), lossless macOS `.zip` (`__MACOSX` AppleDouble), AppleDouble (`._*`), read-only Classic HFS disk images (Raw HFS, Disk Copy 4.2, Disk Copy 6.x NDIF, Apple Partition Map, `.iso`/`.toast`/`.hda`), Resource Forks with System `dcmp 0–3`, Classic Icons (`ICN#`/`icl8`/`icl4`/`ics#`/`ics8`/`ics4`), QuickDraw `PICT` v1/v2, **MacPaint (`PNTG`)**, **HyperCard 1.x/2.x stacks (`STAK`)**, Sound `'snd '` (PCM, MACE 3:1/6:1, IMA4, μ-Law, A-Law → WAV), and SimpleText `'styl'` styled text.
-- **Native mounts, AI & embedding:** macOS Finder mounting via FSKit (`AfterTalkFS`), Linux mounting via pure-Swift FUSE 3 (`AFPFuse`), Model Context Protocol (`AfterTalkMCP` over `stdio`, local Unix socket, and Streamable HTTP), and a WASI WebAssembly reactor (`AfterTalkEmbed.wasm`).
+- **Native mounts, AI & embedding:** macOS Finder mounting via FSKit (`AfterTalkFS`), Linux mounting via pure-Swift FUSE 3 (`AFPFuse`), Model Context Protocol (`AfterTalkMCP` over `stdio`, local Unix socket, and Streamable HTTP with `aft mcp`), and a WASI WebAssembly reactor (`AfterTalkEmbed.wasm`).
 
 ## Live test matrix
 
@@ -1572,7 +1572,7 @@ aft daemon invite --role admin --label "MacBook Pro"
 
 Each key pairs one computer or browser and stops working once it’s been used. Paste it into the [admin page](https://codebutler.github.io/AfterTalk/docs/remote-daemon/#manage-it-from-your-browser) or pass it to one of the commands below.
 
-There are two kinds of key. An `admin` key gives full control. A `read_only` key only lets someone look: they see the state of the services and can download files from the folders in `allowed_browse_roots`, but can’t connect to other computers through the daemon.
+There are two kinds of key. An `admin` key gives full control. A `read_only` key only lets someone look: they see the state of the services and can download files from the folders in `allowed_browse_roots`, but can’t connect to other computers through the daemon or watch its network traffic.
 
 To see who has access, or take it away:
 
@@ -2881,7 +2881,7 @@ Inspect, encode, decode, and extract Classic Mac files locally without a network
 | `aft mac encode`            | `aft mac encode <input> -o <out> -f <macbinary\|binhex\|maczip> [--macbinary-version <1\|2\|3>] [--type <4CC>] [--creator <4CC>]` | Encode a local file (with its resource fork and FinderInfo) to MacBinary, BinHex 4.0, or lossless `__MACOSX` Mac `.zip`                                                                                                                                                                                                                                                   |
 | `aft mac decode`            | `aft mac decode <input> [-o <output-dir>] [-r, --recursive] [--max-depth <4>] [--max-size-mb <n>]`                                | Decode `.bin`, `.hqx`, `.sit`, lossless Mac `.zip` or an HFS disk image preserving forks and FinderInfo. Files that are already in the folder stay as they are, and a new one with the same name gets a number, such as `Read Me 2`. Fails after unpacking what it can if an archive was cut off (pass `-r`/`--recursive` to peel all nested archive & disk-image layers) |
 | `aft mac diskimage list`    | `aft mac diskimage list <image> [-p <path>]`                                                                                      | List files and folders inside a Classic HFS disk image                                                                                                                                                                                                                                                                                                                    |
-| `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]`                                                                     | Extract a file from an HFS disk image preserving forks and FinderInfo                                                                                                                                                                                                                                                                                                     |
+| `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]`                                                                     | Extract a file from an HFS disk image preserving forks and FinderInfo. Without `-o`, a file that is already there is kept and the new one gets a number                                                                                                                                                                                                                   |
 | `aft mac resources`         | `aft mac resources <file> [-t <4CC>] [--id <int16>] [--disasm] [--hex] [-e <path>]`                                               | List, decode, disassemble, or export resources (`DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `CURS`/`crsr`, `PAT `/`ppat`, `cicn`, `NFNT`/`FONT`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `CODE`/`DRVR`, `PICT`, `snd `, `styl`, `TEXT`)                                                                                                    |
 | `aft mac disasm`            | `aft mac disasm <file> [-t <4CC>] [--id <int16>] [--max-instructions <n>] [-o <file.s>]`                                          | Disassemble Motorola 68000 code resources (`CODE` 0/segments, `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, `cdev`) with Classic Mac A-line OS/Toolbox trap annotations                                                                                                                                                                                                 |
 | `aft mac icon`              | `aft mac icon <file> [-s <16\|32>] [-o <png>]`                                                                                    | Render a file’s Classic Mac icon (`icl8`/`icl4`/`ICN#`/`ics8`/`ics4`/`ics#`) to PNG                                                                                                                                                                                                                                                                                       |
@@ -3017,7 +3017,7 @@ AI assistants such as Claude can use AfterTalk to work with your vintage Macs. A
 
 AfterTalk does this with the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/), so it works with any assistant that supports it. It offers 69 tools in 6 profiles, 16 resources and 7 prompts, listed [below](https://codebutler.github.io/AfterTalk/docs/mcp/#available-tools-profiles--resources).
 
-> **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted.
+> **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted. A dry run stops at 256 MB or 4,096 files. To unpack more, pass `max_total_bytes` and `max_file_count` together with a destination.
 
 ## Connect through the desktop app
 
@@ -3030,13 +3030,13 @@ AfterTalk remembers an approved assistant by the name it gives. The question is 
 
 To require the desktop app’s approval and access policies (failing instead of falling back to standalone mode when the app is closed), add `"--require-gui"` to the `args` array (for example `["mcp", "--require-gui"]`).
 
-![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](https://codebutler.github.io/AfterTalk/gui/light/mcp.png)
-![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](https://codebutler.github.io/AfterTalk/gui/dark/mcp.png)
+![MCP settings in AfterTalk showing the running server, and approved and pending AI clients](https://codebutler.github.io/AfterTalk/gui/light/mcp.png)
+![MCP settings in AfterTalk showing the running server, and approved and pending AI clients](https://codebutler.github.io/AfterTalk/gui/dark/mcp.png)
 
 *MCP settings and client approval in AfterTalk*
 
-![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP configuration](https://codebutler.github.io/AfterTalk/gui/light/mcp-agent-instructions.png)
-![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP configuration](https://codebutler.github.io/AfterTalk/gui/dark/mcp-agent-instructions.png)
+![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration for an assistant](https://codebutler.github.io/AfterTalk/gui/light/mcp-agent-instructions.png)
+![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration for an assistant](https://codebutler.github.io/AfterTalk/gui/dark/mcp-agent-instructions.png)
 
 *Agent Setup Instructions in AfterTalk*
 
@@ -3143,31 +3143,13 @@ Most stdio MCP clients accept the standard `mcpServers` JSON or launch command d
 aft mcp
 ```
 
-For clients that connect over Streamable HTTP, turn on **Local HTTP Endpoint** in **Settings → MCP** and point your client at:
+Assistants start `aft mcp` themselves, so there is no address or password to set up. An app that can only connect to an HTTP address can use a server that you start yourself:
 
-```text
-http://127.0.0.1:8748/mcp
+```bash
+aft mcp --transport http
 ```
 
-Every HTTP request must carry the token shown in **Settings → MCP**, because other programs and user accounts on this computer can also reach the port. Click **Copy** next to **HTTP Token**, or copy a ready-made configuration from **Agent Instructions… → Other**:
-
-```json
-{
-  "mcpServers": {
-    "aftertalk": {
-      "type": "http",
-      "url": "http://127.0.0.1:8748/mcp",
-      "headers": {
-        "Authorization": "Bearer <HTTP Token>"
-      }
-    }
-  }
-}
-```
-
-Requests without the right token get `401 Unauthorized`. AfterTalk creates the token the first time you turn the endpoint on and keeps it in the Keychain on macOS or in an encrypted file on Linux. **Regenerate** replaces it, and clients that use the old one can no longer connect.
-
-`aft mcp --transport http` prints a new token at each start. To use your own, put it in an environment variable and name that variable with `--auth-token-env`.
+This server works without the desktop app and its **Clients** list. It prints its address, `http://127.0.0.1:8748/mcp`, and a token that the app must send in the header `Authorization: Bearer <token>`. The token is new at each start. To use your own, put it in an environment variable and name that variable with `--auth-token-env`.
 
 ## Available tools, profiles & resources
 
@@ -3267,7 +3249,7 @@ Connect local AI clients (Claude Desktop, Claude Code, Codex, Cursor, VS Code) t
 }
 ```
 
-For first-time pairing, set the environment variable `AFTERTALK_ADMIN_KEY` to the key and pass `--pair -` once to register the client’s identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools that do not connect to other computers, so no `talk_discover`, `talk_probe` or `afp_connect`. See [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/docs/remote-daemon/).
+For first-time pairing, set the environment variable `AFTERTALK_ADMIN_KEY` to the key and pass `--pair -` once to register the client’s identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools that do not connect to other computers or show captured packets, so no `talk_discover`, `talk_probe`, `afp_connect`, `talk_sniff` or `talk_packets`. See [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/docs/remote-daemon/).
 
 ## Real-hardware service & transport options
 
@@ -3284,6 +3266,8 @@ When managing services and transports through MCP tools (`talk_list_interfaces`,
 - **Passwords in service configurations:** The `netboot` service takes `afp_password_env`, and a bridged volume takes `password_env` and `volume_password_env`, in place of the password itself. The settings are the same as in [`daemon.json`](https://codebutler.github.io/AfterTalk/docs/remote-daemon/), and a number outside its range is an error. Here too, a variable's name must begin with `AFTERTALK_`; only `daemon.json` itself may name any variable. A client that reaches the daemon from another computer (`aft mcp --remote`) sends the password itself, because it cannot name a variable or an entry of the credential vault there.
 - **Files with special characters:** `afp_write_file` writes the text in MacRoman, the character set of Western classic Macs. Text with a character that MacRoman lacks, such as an emoji, is refused. Pass `encoding: "utf8"` if the program on the Mac reads UTF-8.
 - **Large files:** `afp_read_file` returns up to 2 MB at once, and `total_bytes` tells how large the file is. Read the rest with `offset`. The `afp/…` and `diskimage/…` resources return whole files of up to 8 MB.
+- **Captured packets through a daemon:** `talk_sniff`, `talk_packets` and the `aftertalk://packets` resources need an `admin` key when the assistant reaches the daemon from another computer (`aft mcp --remote`).
+- **Many requests at once:** The server answers up to 32 requests at a time. It reads the next ones when your client has taken the answers.
 - **Read-only clients and captured passwords:** `talk_sniff` and `talk_packets` always hide passwords from read-only clients. `redact_credentials: false` has no effect for them.
 - **Read-only clients and stored passwords:** A read-only client chooses which server it signs in to, so it cannot use passwords that this computer holds: `password_env` and the other `…_env` arguments, `credentials.mode` `env`, `saved` or `keychain`, and saved servers with a password. The call fails with "Read-only clients cannot use passwords stored on this computer". Such a client can sign in as guest or with a `password` it was given. This also applies to every client of a server started with `--read-only`.
 - **Saved servers:** Pass either `saved_server` or `transport`. A saved password is only sent to the saved address.
