@@ -127,6 +127,7 @@ async function convertPostScriptToPDF({ jobID, psBytes, gsBaseUrl, fallbackGsBas
   self.postMessage({
     type: 'progress',
     jobID,
+    isConverting: true,
     message: 'Converting Classic Mac PostScript to PDF...',
   });
 
@@ -152,6 +153,8 @@ async function convertPostScriptToPDF({ jobID, psBytes, gsBaseUrl, fallbackGsBas
   let exitCode = 0;
   try {
     exitCode = mod.callMain([
+      // At most 768 MB of memory, as in the desktop app. An endless array would otherwise fill all there is.
+      '-K786432',
       '-dNOPAUSE',
       '-dBATCH',
       '-dSAFER',
@@ -193,30 +196,27 @@ async function convertPostScriptToPDF({ jobID, psBytes, gsBaseUrl, fallbackGsBas
   };
 }
 
-let queue = Promise.resolve();
-
-self.onmessage = (event) => {
+// PrintPDFManager sends the next job when this one is done.
+self.onmessage = async (event) => {
   const msg = event.data;
   if (!msg || msg.type !== 'convert') return;
 
-  queue = queue.then(async () => {
-    try {
-      const result = await convertPostScriptToPDF(msg);
-      self.postMessage(
-        {
-          type: 'done',
-          jobID: msg.jobID,
-          pdfBytes: result.pdfBytes,
-          gsBaseUrl: result.gsBaseUrl,
-        },
-        [result.pdfBytes.buffer],
-      );
-    } catch (err) {
-      self.postMessage({
-        type: 'error',
+  try {
+    const result = await convertPostScriptToPDF(msg);
+    self.postMessage(
+      {
+        type: 'done',
         jobID: msg.jobID,
-        message: String(err?.message || err),
-      });
-    }
-  });
+        pdfBytes: result.pdfBytes,
+        gsBaseUrl: result.gsBaseUrl,
+      },
+      [result.pdfBytes.buffer],
+    );
+  } catch (err) {
+    self.postMessage({
+      type: 'error',
+      jobID: msg.jobID,
+      message: String(err?.message || err),
+    });
+  }
 };
