@@ -7,7 +7,7 @@ import AFPProtocol
 /// How a Mac file name is written in a folder of this computer that is shared from a browser, and back.
 ///
 /// Chromium's File System Access API refuses names with `"*/:<>?\|` or control characters (the custom icon of a
-/// Mac folder is a file called `Icon` and a return), a space or `~` at the start, and a space or period at the
+/// Mac folder is a file called `Icon` and a return), a space or `~` at the start or end, and a period at the
 /// end, on every system (tried with Chromium 159). So `:2e` of ``AFPHostName`` can't be used. Each
 /// such character is kept as `%` and its two-digit code: `.Notes` is `%2eNotes`, and `Notes 1/2` is `Notes 1%2f2`.
 ///
@@ -76,8 +76,7 @@ public enum AFPBrowserFolderName {
         case 0x00..<0x20, 0x7F: true
         case UInt8(ascii: "\""), UInt8(ascii: "*"), UInt8(ascii: "/"), UInt8(ascii: "<"), UInt8(ascii: ">"),
              UInt8(ascii: "?"), UInt8(ascii: "\\"), UInt8(ascii: "|"): true
-        case UInt8(ascii: " "), UInt8(ascii: "."): atStart || atEnd
-        case UInt8(ascii: "~"): atStart
+        case UInt8(ascii: " "), UInt8(ascii: "."), UInt8(ascii: "~"): atStart || atEnd
         default: false
         }
     }

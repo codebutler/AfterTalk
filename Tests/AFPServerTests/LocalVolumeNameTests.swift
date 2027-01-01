@@ -40,7 +40,7 @@ struct LocalVolumeNameTests {
     func browserFolderNames() throws {
         let written = [
             ".Notes": "%2eNotes", "Notes 1/2": "Notes 1%2f2", "Icon\r": "Icon%0d", "What?": "What%3f", "end.": "end%2e",
-            " a ": "%20a%20", "~a~": "%7ea~", "100%": "100%", "Save%20As": "Save%20As", "%2eNotes": "%252eNotes",
+            " a ": "%20a%20", "~a~": "%7ea%7e", "a~b": "a~b", "100%": "100%", "Save%20As": "Save%20As", "%2eNotes": "%252eNotes",
             "%252E": "%25252E", "a%2Fb": "a%252Fb", "a%20": "a%2520", "%20.": "%2520%2e", "%25.": "%25%2e", "%": "%",
             "caf\u{e9}.txt": "caf\u{e9}.txt", ".DS_Store": "%2eDS_Store", "._a": "%2e_a", "...": "%2e.%2e",
         ]
