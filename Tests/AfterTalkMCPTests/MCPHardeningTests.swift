@@ -891,6 +891,7 @@ struct MCPHardeningTests {
 
     @Test("A client that reads no replies over a tunnel is not served further until it does", .timeLimit(.minutes(2)))
     func unreadTunnelReplies() async throws {
+        final class Counter: Sendable { let value = Mutex(0) }
         let supervisor = DaemonSupervisor()
         let (toDaemon, daemonIn) = AsyncStream.makeStream(of: Data.self)
         let (toClient, clientIn) = AsyncStream.makeStream(of: Data.self)
@@ -909,17 +910,17 @@ struct MCPHardeningTests {
         try await channel.send(line(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#))
 
         // 3 MB of requests, with more than that in replies.
-        let count = 300, sent = Mutex(0)
+        let count = 300, sent = Counter()
         let padding = String(repeating: "x", count: 10_000)
         let sender = Task {
             for id in 1...count {
                 try await channel.send(line(#"{"jsonrpc":"2.0","id":\#(id),"method":"tools/list","params":{"_meta":{"x":"\#(padding)"}}}"#))
-                sent.withLock { $0 = id }
+                sent.value.withLock { $0 = id }
             }
         }
         var last = -1
-        while sent.withLock({ $0 }) != last {
-            last = sent.withLock { $0 }
+        while sent.value.withLock({ $0 }) != last {
+            last = sent.value.withLock { $0 }
             try await Task.sleep(for: .seconds(1))
         }
         #expect(last < count / 2, "\(last) requests were taken")

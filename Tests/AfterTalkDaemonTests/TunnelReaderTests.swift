@@ -197,10 +197,12 @@ struct TunnelReaderTests {
 
 @Suite("Tunnels whose other end does not read")
 struct StalledTunnelTests {
+    private final class Counter: Sendable { let value = Mutex(0) }
+
     /// What a daemon's channel sends when its client asks for an unlimited window.
     /// - Returns: The bytes that went out before the channel made its sender wait.
     private func sentBytes(ackIsRead: Bool) async throws -> Int {
-        let sent = Mutex(0), isReading = Flag()
+        let sent = Counter(), isReading = Flag()
         let daemon = BinaryTunnelMultiplexer(isClient: false, sendRawFrame: { _ in
             // The acknowledgement is the first frame. Without a reader, it stays on its way.
             while !ackIsRead, !isReading.isSet { try await Task.sleep(for: .milliseconds(10)) }
@@ -209,7 +211,7 @@ struct StalledTunnelTests {
                 let chunk = Data(count: BinaryTunnelFrame.defaultChunkSize)
                 for _ in 0..<1000 {
                     try await channel.send(chunk)
-                    sent.withLock { $0 += chunk.count }
+                    sent.value.withLock { $0 += chunk.count }
                 }
             }
             return BinaryTunnelOpenAck(ok: true)
@@ -218,8 +220,8 @@ struct StalledTunnelTests {
         let open = BinaryTunnelFrame(channelID: 1, opcode: .open, payload: try CBORCodableEncoder().encode(request))
         let opening = Task { await daemon.handleIncomingFrame(open.encode()) }
         var last = -1
-        while last <= 0 || sent.withLock({ $0 }) != last {
-            last = sent.withLock { $0 }
+        while last <= 0 || sent.value.withLock({ $0 }) != last {
+            last = sent.value.withLock { $0 }
             try await Task.sleep(for: .milliseconds(300))
         }
         isReading.set()
