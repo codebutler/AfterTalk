@@ -80,8 +80,11 @@ final class NetworkLinks {
         }
     }
 
-    func refreshInterfaces() {
-        interfaces = PlatformBridge.activeEthernetInterfaces()
+    func refreshInterfaces() { useInterfaces(PlatformBridge.activeEthernetInterfaces()) }
+
+    /// Takes over a new list of Ethernet interfaces.
+    func useInterfaces(_ found: [String]) {
+        if interfaces != found { interfaces = found }
         if !interfaces.contains(defaultInterface) {
             let systemDefault = PlatformBridge.defaultEthernetInterface().flatMap {
                 interfaces.contains($0) ? $0 : nil
@@ -107,6 +110,13 @@ final class NetworkLinks {
         case .automatic: true
         case .interfaces(let chosen): chosen.contains(interface)
         }
+    }
+
+    /// The networks that AppleTalk is on for, which the services run on. AURP tunnels are not among them:
+    /// they lead to other people's networks. A tunnel of the router reaches the services all the same.
+    var enabledNetworks: [String] {
+        browsedEthernetInterfaces + (enableLToUDP ? [LToUDPConstants.interfaceString()] : [])
+            + (tashTalkInterface.map { [$0] } ?? [])
     }
 
     // MARK: - Changing Settings

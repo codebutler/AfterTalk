@@ -122,7 +122,7 @@ extension ScreenshotCapture {
         appState.resolverService.selectedInterface = iface
         appState.networkInspector.seedDemo(interface: iface)
         appState.routerService.seedDemo(primaryInterface: iface)
-        appState.macIPGatewayService.seedDemo(interface: iface)
+        appState.macIPGatewayService.seedDemo(interfaces: [iface])
 
         // 1. Zones & NBP tab (All Zones + live AEP Echo Test)
         appState.resolverService.selectedTabIndex = 0
@@ -664,6 +664,7 @@ extension ScreenshotCapture {
         let sharing = appState.fileSharingService
         let savedVolumes = sharing.volumes
         let savedRunning = sharing.isRunning
+        let savedNetworks = sharing.networks
         let savedReadOnly = sharing.readOnly
         let savedAllowGuest = sharing.allowGuest
         let savedServerName = sharing.serverName
@@ -739,6 +740,7 @@ extension ScreenshotCapture {
         sharing.authUsername = "admin"
         sharing.readOnly = false
         sharing.isRunning = true
+        sharing.networks = sharingNetworks
         sharing.volumes = [
             SharedVolumeConfig(
                 name: "Software Archive",
@@ -831,6 +833,7 @@ extension ScreenshotCapture {
         appState.savedServerStore.seedDemo(savedServersBackup)
         sharing.volumes = savedVolumes
         sharing.isRunning = savedRunning
+        sharing.networks = savedNetworks
         sharing.readOnly = savedReadOnly
         sharing.allowGuest = savedAllowGuest
         sharing.serverName = savedServerName

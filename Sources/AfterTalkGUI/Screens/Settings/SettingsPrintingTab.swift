@@ -22,29 +22,7 @@ import PAPProtocol
 extension SettingsScreen {
     // MARK: - Pane 3: Printing (Virtual Classic AppleTalk Printers & AirPrint Bridge)
 
-    private var effectivePrintInterface: String {
-        let printInterfaces = appState.printSharingInterfaces
-        if !printing.selectedInterface.isEmpty && printInterfaces.contains(printing.selectedInterface) {
-            return printing.selectedInterface
-        }
-        if !appState.links.defaultInterface.isEmpty && printInterfaces.contains(appState.links.defaultInterface) {
-            return appState.links.defaultInterface
-        }
-        return printInterfaces.first ?? ""
-    }
-
-    private var effectiveAirPrintInterface: String {
-        let printInterfaces = appState.printSharingInterfaces
-        if !printing.airPrintInterface.isEmpty && printInterfaces.contains(printing.airPrintInterface) {
-            return printing.airPrintInterface
-        }
-        return effectivePrintInterface
-    }
-
     @UIBuilder func renderPrintingHeader(width: Float) -> Void {
-        let printInterfaces = appState.printSharingInterfaces
-        let iface = effectivePrintInterface
-
         let title: String
         let subtitle: String
         let control: SettingsServiceControl
@@ -92,13 +70,10 @@ extension SettingsScreen {
             } else {
                 subtitle = "Accepts Classic Mac print jobs over PAP/LPR or shares AppleTalk printers via AirPrint."
             }
-            let canStart = printing.canStartVirtualPrinters(availableInterfaces: printInterfaces)
-                || printing.canStartAirPrintBridge(availableInterfaces: printInterfaces)
+            let canStart = printing.canStartVirtualPrinters
+                || printing.canStartAirPrintBridge
             control = .stopped(canStart: canStart) { [self] in
-                printing.startEnabledPrintServices(
-                    availableInterfaces: printInterfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                printing.startEnabledPrintServices(on: appState.serviceNetworks)
             }
         }
 
@@ -139,20 +114,11 @@ extension SettingsScreen {
     @UIBuilder private func renderVirtualPrintersTab(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Base Name:", "Share on:", "Destination:", "Output Folder:", "CUPS Printer:"],
+            labels: ["Base Name:", "Destination:", "Output Folder:", "CUPS Printer:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(120, boxInnerWidth - labelColX)
-        let printInterfaceItems = appState.printSharingInterfaceItems
-
-        let ifaceBinding = Binding<String>(
-            get: { effectivePrintInterface },
-            set: { newBSD in
-                printing.selectedInterface = newBSD
-                printing.persistConfig()
-            }
-        )
 
         PlatinumGroupBox("Virtual Printers", width: width) { [self] in
             BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
@@ -164,15 +130,6 @@ extension SettingsScreen {
                 SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(fieldWidth)
                 InputText("##pap_printer_name", text: nameBinding)
-
-                Text("Share on:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                NetworkInterfacePicker(
-                    "##pap_iface",
-                    items: printInterfaceItems,
-                    selectedBSDName: ifaceBinding,
-                    width: fieldWidth
-                )
 
                 Spacing()
 
@@ -331,7 +288,7 @@ extension SettingsScreen {
             }
         }
 
-        renderPaneError(printing.errorMessage)
+        renderPaneError(printing.errorMessage.isEmpty ? printing.networkWarning : printing.errorMessage)
 
         renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",
@@ -348,12 +305,9 @@ extension SettingsScreen {
         let boxInnerWidth: Float = width - 20
         let supported = PlatformCapabilities.supportsAirPrintBridge
         let locked = printing.isAirPrintRunning || printing.isAirPrintStarting || !supported
-        let printInterfaces = appState.printSharingInterfaces
-        let printInterfaceItems = appState.printSharingInterfaceItems
-        let apIface = effectiveAirPrintInterface
 
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Listen:", "Interface:"],
+            labels: ["Listen:", "Zone:"],
             startX: 0,
             gap: 10
         )
@@ -397,32 +351,14 @@ extension SettingsScreen {
                     SameLine(spacing: 12)
                     Checkbox("Bonjour (_ipp._tcp)", value: bonjourBinding)
 
-                    let ifaceBinding = Binding<String>(
-                        get: { apIface },
-                        set: { newBSD in
-                            printing.airPrintInterface = newBSD
-                            printing.persistConfig()
-                        }
-                    )
                     let zoneBinding = Binding<String>(
                         get: { printing.airPrintZone },
                         set: { printing.airPrintZone = $0; printing.persistConfig() }
                     )
-                    let zoneLabelW = UI.calcTextSize("Zone:").x
-                    let ifaceW = max(120, fieldWidth - zoneLabelW - 92)
 
-                    Text("Interface:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    NetworkInterfacePicker(
-                        "##airprint_iface",
-                        items: printInterfaceItems,
-                        selectedBSDName: ifaceBinding,
-                        width: ifaceW
-                    )
-                    SameLine(spacing: 10)
                     Text("Zone:").alignTextToFramePadding()
-                    SameLine(spacing: 4)
-                    SetNextItemWidth(76)
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(hostW)
                     InputText("##airprint_zone", text: zoneBinding)
                 }
             }
@@ -596,16 +532,14 @@ extension SettingsScreen {
                         let scanLabel = printing.isScanningAirPrintPrinters ? "Scanning..." : "Refresh"
                         Button("\(scanLabel)###ap_refresh", size: ImVec2(refreshW, 0)) { [self] in
                             printing.mergeDiscoveredPrinters(appState.chooserPrinters.printers)
-                            printing.refreshAirPrintPrinters(
-                                availableInterfaces: printInterfaces,
-                                useXPC: appState.shouldUseHelper(forInterface: apIface)
-                            )
+                            printing.refreshAirPrintPrinters(on: appState.serviceNetworks)
                         }
                     }
                 }
             }
         }
 
-        renderPaneError(printing.airPrintErrorMessage)
+        renderPaneError(printing.airPrintErrorMessage.isEmpty
+            ? NetworkInterfaceDisplay.problems(of: printing.airPrintNetworks) : printing.airPrintErrorMessage)
     }
 }

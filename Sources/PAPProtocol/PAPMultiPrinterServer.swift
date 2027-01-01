@@ -32,23 +32,27 @@ public struct PAPBoundPrinter: Sendable, Equatable {
     public let nbpType: String
     /// Bound AppleTalk Session Listening Socket address (`net.node.slsSocket`).
     public let address: AppleTalkAddress
+    /// The interface of the network that the address is on.
+    public let interface: String
 
     public init(
         printerType: ClassicPrinterType,
         printerName: String,
         nbpType: String,
-        address: AppleTalkAddress
+        address: AppleTalkAddress,
+        interface: String = ""
     ) {
         self.printerType = printerType
         self.printerName = printerName
         self.nbpType = nbpType
         self.address = address
+        self.interface = interface
     }
 
-    init(_ configuration: PAPServerConfiguration, address: AppleTalkAddress) {
+    init(_ configuration: PAPServerConfiguration, address: AppleTalkAddress, interface: String) {
         self.init(
             printerType: configuration.printerType, printerName: configuration.printerName,
-            nbpType: configuration.nbpType, address: address
+            nbpType: configuration.nbpType, address: address, interface: interface
         )
     }
 }
@@ -63,9 +67,8 @@ private protocol HostedPrinterServer: Actor {
 extension PAPServer: HostedPrinterServer {}
 extension GrayShareServer: HostedPrinterServer {}
 
-/// Hosts one or more virtual classic AppleTalk printers at the same time: on an ``AppleTalkNode``, on one
-/// transport that they share through an ``AppleTalkSocketHost``, or on a transport for each (macOS
-/// `XPCDDPDatagramIO`, which has a single socket).
+/// Hosts one or more virtual classic AppleTalk printers at the same time: on sockets of a running node, or on
+/// a transport that they share through an ``AppleTalkSocketHost``. ``PrinterServers`` runs one on each network.
 ///
 /// Each configured virtual printer receives a distinct listening socket and independent
 /// NBP registration(s):
@@ -80,41 +83,31 @@ extension GrayShareServer: HostedPrinterServer {}
 public actor PAPMultiPrinterServer {
     /// Where the printers get their sockets.
     private enum Link {
-        /// From this node, on free sockets.
-        case node(AppleTalkNode)
+        /// From a node that runs without the printers too, on free sockets.
+        case shared(any AppleTalkSocketSource)
         /// From this host, on the configured sockets.
         case host(AppleTalkSocketHost)
-        /// From this host, which runs without the printers too, on free sockets.
-        case sharedHost(AppleTalkSocketHost)
-        /// From a transport of their own.
-        case perPrinter(interface: String, makeIO: @Sendable (UInt8) -> any AppleTalkDatagramIO)
     }
 
     /// Virtual printer configurations hosted by this server.
     public let configurations: [PAPServerConfiguration]
     private let link: Link
+    private let interface: String
     private let onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)?
     private var printers: [(configuration: PAPServerConfiguration, server: any HostedPrinterServer)] = []
 
-    /// Host the printers on a shared ``AppleTalkNode``: each opens its own listening socket and registers
-    /// its names on the node's NIS.
+    /// Host the printers on a running node that other services use too: each opens its own listening socket
+    /// and registers its names on the node's NIS. The node goes on when the printers stop.
+    ///
+    /// Pass the `printerSockets` of a host or a network, so that it knows which sockets are for printing.
     public init(
-        node: AppleTalkNode,
+        source: any AppleTalkSocketSource,
+        interface: String = "",
         configurations: [PAPServerConfiguration],
         onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)? = nil
     ) {
-        self.link = .node(node)
-        self.configurations = Self.deduplicateSockets(configurations)
-        self.onJobReceived = onJobReceived
-    }
-
-    /// Host the printers on a running host that other services use too. It goes on when the printers stop.
-    public init(
-        sharedHost: AppleTalkSocketHost,
-        configurations: [PAPServerConfiguration],
-        onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)? = nil
-    ) {
-        self.link = .sharedHost(sharedHost)
+        self.link = .shared(source)
+        self.interface = interface
         self.configurations = Self.deduplicateSockets(configurations)
         self.onJobReceived = onJobReceived
     }
@@ -134,7 +127,7 @@ public actor PAPMultiPrinterServer {
             running = nil
             guard let host else { continue }
             let server = PAPMultiPrinterServer(
-                sharedHost: host, configurations: configurations, onJobReceived: onJobReceived
+                source: host.printerSockets, configurations: configurations, onJobReceived: onJobReceived
             )
             do {
                 try await server.start()
@@ -163,20 +156,8 @@ public actor PAPMultiPrinterServer {
         var options = AppleTalkSocketHost.Options(ownsTransport: ownsIO, address: localAddress)
         options.probeSocket = configurations.first?.slsSocket ?? PAPConstants.defaultSLSSocket
         self.link = .host(AppleTalkSocketHost(io: io, interface: interface, options: options))
+        self.interface = interface
         self.configurations = configurations
-        self.onJobReceived = onJobReceived
-    }
-
-    /// Host multiple virtual printers where each SLS requires its own ``AppleTalkDatagramIO``
-    /// instance (e.g., macOS `XPCDDPDatagramIO(socket:)` via `AfterTalkHelper`).
-    public init(
-        interface: String,
-        configurations: [PAPServerConfiguration],
-        makeIO: @escaping @Sendable (UInt8) -> any AppleTalkDatagramIO,
-        onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)? = nil
-    ) {
-        self.link = .perPrinter(interface: interface, makeIO: makeIO)
-        self.configurations = Self.deduplicateSockets(configurations)
         self.onJobReceived = onJobReceived
     }
 
@@ -187,7 +168,7 @@ public actor PAPMultiPrinterServer {
             var bound: [PAPBoundPrinter] = []
             for (configuration, server) in printers {
                 guard let address = await server.listeningAddress else { continue }
-                bound.append(PAPBoundPrinter(configuration, address: address))
+                bound.append(PAPBoundPrinter(configuration, address: address, interface: interface))
             }
             return bound
         }
@@ -222,7 +203,7 @@ public actor PAPMultiPrinterServer {
         do {
             for configuration in configurations {
                 let server = makeServer(configuration)
-                bound.append(PAPBoundPrinter(configuration, address: try await server.start()))
+                bound.append(PAPBoundPrinter(configuration, address: try await server.start(), interface: interface))
                 started.append((configuration, server))
                 guard lifecycleGeneration == gen else { throw CancellationError() }
             }
@@ -239,47 +220,22 @@ public actor PAPMultiPrinterServer {
     }
 
     private func makeServer(_ configuration: PAPServerConfiguration) -> any HostedPrinterServer {
-        if configuration.printerType.transport == .adspGrayShare {
-            let grayShare = GrayShareServerConfiguration(from: configuration)
-            let onJob = onJobReceived.map { deliver in
-                { @Sendable (job: GrayShareSpoolJob) async in await deliver(job.asReceivedPrintJob()) }
-            }
-            return switch link {
-            case .node(let node):
-                GrayShareServer(node: node, configuration: grayShare, onJobReceived: onJob)
-            case .host(let host):
-                GrayShareServer(
-                    source: host, listeningSocket: configuration.slsSocket, configuration: grayShare, onJobReceived: onJob
-                )
-            case .sharedHost(let host):
-                GrayShareServer(
-                    source: host.printerSockets, listeningSocket: nil, configuration: grayShare, onJobReceived: onJob
-                )
-            case .perPrinter(let interface, let makeIO):
-                GrayShareServer(
-                    io: makeIO(configuration.slsSocket), interface: interface, configuration: grayShare, onJobReceived: onJob
-                )
-            }
+        let (source, socket): (any AppleTalkSocketSource, UInt8?) = switch link {
+        case .shared(let source): (source, nil)
+        case .host(let host): (host, configuration.slsSocket)
         }
-        return switch link {
-        case .node(let node):
-            PAPServer(node: node, configuration: configuration, onJobReceived: onJobReceived)
-        case .host(let host):
-            PAPServer(
-                source: host, listeningSocket: configuration.slsSocket,
-                configuration: configuration, onJobReceived: onJobReceived
-            )
-        case .sharedHost(let host):
-            PAPServer(
-                source: host.printerSockets, listeningSocket: nil,
-                configuration: configuration, onJobReceived: onJobReceived
-            )
-        case .perPrinter(let interface, let makeIO):
-            PAPServer(
-                io: makeIO(configuration.slsSocket), interface: interface,
-                configuration: configuration, onJobReceived: onJobReceived
+        guard configuration.printerType.transport == .adspGrayShare else {
+            return PAPServer(
+                source: source, listeningSocket: socket, configuration: configuration, onJobReceived: onJobReceived
             )
         }
+        let onJob = onJobReceived.map { deliver in
+            { @Sendable (job: GrayShareSpoolJob) async in await deliver(job.asReceivedPrintJob()) }
+        }
+        return GrayShareServer(
+            source: source, listeningSocket: socket, configuration: GrayShareServerConfiguration(from: configuration),
+            onJobReceived: onJob
+        )
     }
 
     /// Stop all hosted virtual printers and release what they used.
