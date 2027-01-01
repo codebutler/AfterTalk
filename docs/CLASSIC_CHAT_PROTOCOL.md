@@ -9,11 +9,15 @@ GlobalTalk Chat, which speak another protocol and find a room by another type of
 
 - A room is the NBP name `<room>:AfterTalk Room@<zone>` (Inside AppleTalk ch. 7). One name per room.
 - The Mac asks with ATP requests, the room answers (ch. 9). The room never asks the Mac anything.
-- Numbers are big-endian and packed. Text is MacRoman with a length byte in front (`pstr`), or two (`text`).
+- Numbers are big-endian and packed. Text is UTF-8 with the number of bytes in front, in one byte (`pstr`) or two
+  (`text`). Only the NBP name is MacRoman, as all AppleTalk names are.
 - ATP user bytes of a request: operation (1), version = 1 (1), zero (2).
   Of an answer: result (1), version (1), zero (2). Result 0 is success.
 - A request fits in one packet (578 bytes). An answer uses only as many packets as the request's bitmap asks for.
-- Strings with one length byte hold up to 31 bytes, except a room's name with up to 32. Texts hold up to 500.
+- A `pstr` holds up to 63 bytes. A message from a Mac holds up to 500 bytes, so that it fits in one packet. One to a Mac
+  holds up to 500 characters, which can be 2,000 bytes. It still fits in the four packets of an answer.
+- The room sends accents joined with their letters (Unicode's form NFC), and never half a character. It refuses text
+  that is not UTF-8 with result 8.
 - Unknown bytes at the end of a request or an answer are ignored, so that fields can be added.
 
 ## 2. Operations
@@ -74,7 +78,15 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
 - Both sides check every length against the packet. A Mac drops an answer that doesn't add up.
 - Everything is sent in the clear on the local network, direct messages too. The app says so.
 
-## 6. Not done yet
+## 6. Characters on the Mac
+
+- The Mac has glyphs for what MacRoman has, for about 1,500 more characters (Central European, Turkish, Greek, Cyrillic,
+  Vietnamese, symbols) and for 1,368 emoji. It shows `?` for others, such as Chinese.
+- It leaves out what only changes an emoji, such as the color of a hand, and shows a family as its people. A flag is
+  `:flag_ca:`, and an emoji without a picture has its name, such as `:fingerprint:`.
+- Macs with GlobalTalk Chat take MacRoman only. The room sends them the names of emoji, such as `:tada:`.
+
+## 7. Not done yet
 
 - There is only the computer that hosts the room, and no others: those come with the Lobby.
 - The notes of Info and Join are empty.

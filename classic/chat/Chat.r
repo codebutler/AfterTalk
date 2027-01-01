@@ -60,9 +60,10 @@ resource 'MENU' (130) {
 };
 
 resource 'MENU' (131) {
-    131, textMenuProc, 0x7FFFFFFD, enabled, "Chat",
+    131, textMenuProc, 0x7FFFFFFB, enabled, "Chat",
     {
         "Send Direct Message", noIcon, "D", noMark, plain;
+        "Emoji", noIcon, "E", noMark, plain;
         "-", noIcon, noKey, noMark, plain;
         "Show Who Comes and Leaves", noIcon, noKey, noMark, plain;
         "Play Sound in Background", noIcon, noKey, noMark, plain;
@@ -162,6 +163,7 @@ data 'SICN' (128) {
 
 #include "SmallIcon.r"
 #include "PeopleIcons.r"
+#include "Glyphs.r"
 
 // How the list of people is drawn: three instructions that jump to the address after them, which the program
 // fills in (PeopleList.c): move.l 4(pc),-(sp); rts.

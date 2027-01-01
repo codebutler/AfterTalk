@@ -194,7 +194,7 @@ public struct ChatRoom: Sendable {
     ) throws(Problem) -> (session: ChatSession, ended: [UInt32]) {
         let nickname = Self.clean(login.nickname, limit: GlobalTalkChat.maxNicknameLength)
         guard !nickname.isEmpty else { throw .nickname }
-        let known = usersByID.values.first { AppleTalkNameCodec.equalsCaseInsensitive($0.nickname, nickname) }
+        let known = usersByID.values.first { Self.isSameName($0.nickname, nickname) }
         // Nobody else may speak as the person at this computer.
         if node != nil, let known, sessionsByID.values.contains(where: { $0.user == known.id && $0.node == nil }) {
             throw .nickname
@@ -316,7 +316,7 @@ public struct ChatRoom: Sendable {
             switch scalar.properties.generalCategory {
             case .control, .lineSeparator, .paragraphSeparator: scalars.append(" ")
             // Among them those that reverse the direction of text (Unicode Standard Annex #9).
-            case .format: break
+            case .format where scalar != "\u{200D}": break  // The joiner belongs to emoji
             default: scalars.append(scalar)
             }
         }
@@ -327,6 +327,14 @@ public struct ChatRoom: Sendable {
             return view
         }
         return String(trimmed(trimmed(scalars[...]).prefix(limit)))
+    }
+
+    /// Whether two nicknames are the same, whatever the case of the letters. AppleTalk's own rule sees a question mark
+    /// for everything that MacRoman lacks, so it can't tell two names in Greek apart.
+    private static func isSameName(_ first: String, _ second: String) -> Bool {
+        AppleTalkNameCodec.equalsCaseInsensitive(first, second)
+            && (MacRomanCodec.encode(first) != nil && MacRomanCodec.encode(second) != nil
+                || first.lowercased() == second.lowercased())
     }
 
     /// Takes one token from the allowance of a Mac.

@@ -80,6 +80,7 @@ static void UpdateMenus(void) {
     SetEnabled(edit, kUndoItem, !isOurs);
     for (item = kCutItem; item <= kSelectAllItem; item++) SetEnabled(edit, item, front != NULL);
     SetEnabled(chat, kDirectItem, CanOpenDirect(front));
+    SetEnabled(chat, kEmojiItem, IsChatWindow(front));
     CheckItem(chat, kPresenceItem, gSettings.showsPresence);
     CheckItem(chat, kSoundItem, gSettings.playsSound);
     if (CanSpeak()) CheckItem(chat, kSpeakItem, gSettings.speaks);
@@ -121,13 +122,14 @@ static void Choose(long choice) {
         break;
     case kChatMenu:
         if (item == kDirectItem) OpenDirectWindow(front);
+        else if (item == kEmojiItem) ToggleChatPalette(front);
         else if (item == kPresenceItem) gSettings.showsPresence = !gSettings.showsPresence;
         else if (item == kSoundItem) gSettings.playsSound = !gSettings.playsSound;
         else if (item == kSpeakItem) {
             gSettings.speaks = !gSettings.speaks;
             if (!gSettings.speaks) EndSpeech();
         }
-        if (item != kDirectItem) SaveSettings();
+        if (item >= kPresenceItem) SaveSettings();
         break;
     }
     HiliteMenu(0);
@@ -144,6 +146,11 @@ static void MouseDown(const EventRecord *event) {
     WindowPtr window;
     short part = FindWindow(event->where, &window);
     Rect limits = (*GetGrayRgn())->rgnBBox;
+    if (IsPalette(window)) {
+        ClickInPalette(event);
+        return;
+    }
+    ClosePalette();
     switch (part) {
     case inMenuBar:
         UpdateMenus();
@@ -171,6 +178,12 @@ static void HandleEvent(const EventRecord *event) {
     switch (event->what) {
     case mouseDown: MouseDown(event); break;
     case keyDown: case autoKey:
+        if (IsPalette(front)) {
+            ClosePalette();
+            front = FrontWindow();
+            // Escape, and the key that opened it.
+            if (key == 27 || ((event->modifiers & cmdKey) != 0 && (key == 'e' || key == 'E'))) break;
+        }
         if ((event->modifiers & cmdKey) != 0) {
             if (event->what == autoKey) break;
             UpdateMenus();
@@ -185,12 +198,15 @@ static void HandleEvent(const EventRecord *event) {
         BeginUpdate(window);
         if (IsChatWindow(window)) DrawChatWindow(window);
         else if (IsRoomList(window)) DrawRoomList();
+        else if (IsPalette(window)) DrawPalette();
         EndUpdate(window);
         break;
     case activateEvt: Activate(window, (event->modifiers & activeFlag) != 0); break;
     case osEvt:
         // Suspend and resume (Toolbox Essentials, p. 2-60): message type 1, and bit 0 set for resume.
         if ((event->message >> 24 & 0xFF) != 1) break;
+        ClosePalette();
+        front = FrontWindow();
         gInBackground = (event->message & 1) == 0;
         if (!gInBackground) EndNotice();
         // Our `SIZE` resource says that we do this ourselves.
@@ -312,6 +328,7 @@ int main(void) {
         } else if (!gInBackground) {
             if (IsChatWindow(front)) IdleChatWindow(front);
             else if (IsRoomList(front)) IdleRoomList();
+            else if (IsPalette(front)) IdlePalette();
         }
         RunRoomList();
         RunConnections();

@@ -92,12 +92,12 @@ enum RoomRequest: Equatable {
         mutating func byte() throws(RoomProtocol.Result) -> UInt8 { UInt8(try number(1)) }
         mutating func short() throws(RoomProtocol.Result) -> UInt16 { UInt16(try number(2)) }
         mutating func long() throws(RoomProtocol.Result) -> UInt32 { try number(4) }
-        private mutating func macRoman(_ count: Int) throws(RoomProtocol.Result) -> String {
-            guard let text = MacRomanCodec.decode(Data(try take(count))) else { throw .request }
+        private mutating func characters(_ bytes: Int) throws(RoomProtocol.Result) -> String {
+            guard let text = String(bytes: try take(bytes), encoding: .utf8) else { throw .request }
             return text
         }
-        mutating func string() throws(RoomProtocol.Result) -> String { try macRoman(Int(try byte())) }
-        mutating func text() throws(RoomProtocol.Result) -> String { try macRoman(Int(try short())) }
+        mutating func string() throws(RoomProtocol.Result) -> String { try characters(Int(try byte())) }
+        mutating func text() throws(RoomProtocol.Result) -> String { try characters(Int(try short())) }
     }
 }
 
@@ -157,16 +157,36 @@ struct RoomPerson: Equatable {
 
 /// The data of the answers (docs/CLASSIC_CHAT_PROTOCOL.md section 2).
 enum RoomAnswer {
+    static let maxStringLength = 63
+    /// 500 characters of four bytes. With its names, an event then still fits in the four packets that a Mac takes.
+    static let maxTextLength = 4 * GlobalTalkChat.maxTextLength
+
     static func string(_ text: String) -> Data {
-        let bytes = MacRomanCodec.encodeWithReplacement(text).prefix(31)
+        let bytes = utf8(text, limit: maxStringLength)
         return Data([UInt8(bytes.count)]) + bytes
     }
 
     static func text(_ text: String) -> Data {
-        let bytes = MacRomanCodec.encodeWithReplacement(text).prefix(GlobalTalkChat.maxTextLength)
+        let bytes = utf8(text, limit: maxTextLength)
         var data = Data()
         data.appendUInt16BE(UInt16(bytes.count))
         return data + bytes
+    }
+
+    /// Without half a character at the end. Accents are joined with their letters, as the fonts of the Mac have them.
+    private static func utf8(_ text: String, limit: Int) -> Data {
+        #if os(WASI)
+        let text = text
+        #else
+        let text = text.precomposedStringWithCanonicalMapping
+        #endif
+        var bytes = Data()
+        for scalar in text.unicodeScalars {
+            let next = UTF8.encode(scalar)!
+            guard bytes.count + next.count <= limit else { break }
+            bytes.append(contentsOf: next)
+        }
+        return bytes
     }
 
     static func info(people: Int, name: String, note: String) -> Data {

@@ -265,7 +265,7 @@ public enum ChatRequest: Sendable, Equatable {
         case .message(let session, let isAction, let text):
             start(.message, session)
             let prefix = isAction && version < 5 ? "/me " : ""
-            let bytes = MacRomanCodec.encodeWithReplacement(prefix + text).prefix(GlobalTalkChat.maxTextLength)
+            let bytes = MacRomanCodec.encodeWithReplacement(EmojiNames.spellOut(prefix + text)).prefix(GlobalTalkChat.maxTextLength)
             if version >= 5 { data.appendUInt16BE(isAction ? 2 : 1) }
             data.appendUInt16BE(UInt16(bytes.count))
             data.append(bytes)
@@ -281,7 +281,7 @@ public enum ChatRequest: Sendable, Equatable {
 
     /// A Pascal string in a field of 33 bytes, filled with zeros.
     static func nameField(_ name: String) -> Data {
-        let bytes = MacRomanCodec.encodeWithReplacement(name).prefix(32)
+        let bytes = MacRomanCodec.encodeWithReplacement(EmojiNames.spellOut(name)).prefix(32)
         return Data([UInt8(bytes.count)]) + bytes + Data(repeating: 0, count: 32 - bytes.count)
     }
 }
@@ -334,7 +334,7 @@ public struct ChatWireLine: Sendable, Equatable {
 
     /// The line as sent. The next line follows without a filler, also at an odd offset.
     var encoded: Data {
-        let bytes = MacRomanCodec.encodeWithReplacement(text).prefix(GlobalTalkChat.maxTextLength)
+        let bytes = MacRomanCodec.encodeWithReplacement(EmojiNames.spellOut(text)).prefix(GlobalTalkChat.maxTextLength)
         var data = Data()
         data.appendUInt32BE(id)
         data.appendUInt32BE(time)

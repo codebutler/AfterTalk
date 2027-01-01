@@ -30,6 +30,7 @@ One program for every system. It looks at the start what the Mac has, and leaves
 | Feature | Needs |
 | --- | --- |
 | Rooms, a tree of the people with icons, messages to one person, a blinking icon in the menu bar for new messages | System 6 |
+| Emoji and the letters of most European languages, in fonts inside the program | System 6. Emoji in color need a color screen |
 | AppleScript commands | AppleScript, from System 7 on |
 | Messages read aloud, with a voice for each person | Speech Manager |
 | Text dragged in and out | Drag Manager |
@@ -60,10 +61,15 @@ AfterTalk's own implementation, written from the message layouts that were publi
 | Retro68's "multiversal" headers and glue code | MIT, from the Executor project | Keep its notice |
 | Retro68's start-up code (`libretro`) | GPL 3 with the GCC Runtime Library Exception | None, the exception allows any license |
 | `libgcc` | GPL 3 with the GCC Runtime Library Exception | None, the same |
+| Pictures of the emoji | MIT, Microsoft's [Fluent emoji](https://github.com/microsoft/fluentui-emoji) | Keep its notice |
+| Names of the emoji | MIT, [gemoji](https://github.com/github/gemoji) | Keep its notice |
+| Letters that Geneva lacks | Public domain, the font 6x12 of X11 | None |
 | `newlib`, the C library | BSD and similar licenses | Keep its notices |
 
 One file of `libretro`, `atomic.c`, is under the GPL without the exception. The linker only takes it if our
 code uses C atomics, so it must not.
+
+`chat/Glyphs.r` holds the emoji and letters. `chat/glyphs/make_glyphs.py` made it and says from what.
 
 `NOTICES.txt` has these notices and goes into the download with the program.
 

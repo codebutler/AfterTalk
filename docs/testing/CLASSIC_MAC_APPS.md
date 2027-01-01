@@ -24,6 +24,11 @@ Things that cost us time:
 - Retro68's free headers have no `.MPP` and `.ATP` calls, no Control Strip and no `NewGestaltValue`. Write these
   from Apple's documentation. Apple's own headers may not be passed on.
 - The Control Strip redraws a module only when its width changes.
+- Fonts in the program's own resources (`FOND` and `NFNT`) work from System 6 on without installing anything, also in
+  TextEdit. In an `NFNT` with 4 or 8 bits for each dot, `rowWords` still counts as if it had one. With the real length
+  the Mac crashes.
+- Fonts with colors show wrong colors on 7.5.5 and 8.1 with thousands of colors. AfterTalk Chat has black and white
+  fonts only, and a draw hook (`TECustomHook`) that copies color pictures where TextEdit would draw these characters.
 
 ## 2. Get a Mac
 

@@ -33,8 +33,15 @@ MENU_ICON = {"mac-os-8.1": "24x18+606+1", "mac-os-9.0.4": "20x18+559+1"}
 NAME = "AfterTalk Chat"
 ROOM = "Test Room"
 PEOPLE = {"Ada": "system-6.0.8", "Grace": "system-7.5.5", "Alan": "mac-os-8.1", "Edsger": "mac-os-9.0.4"}
+# Typed as a name, and how it looks.
+NICKNAMES = {"Edsger": ("Edsger :rocket:", "Edsger 🚀")}
+HOST = "Zoë"
 STARTUP_ITEMS = ":System Folder:Startup Items:"
 WHITE = (255, 255, 255)
+
+
+def shown(name: str) -> str:
+    return NICKNAMES.get(name, (name, name))[1]
 
 
 def named(blob: bytes, name: str) -> bytes:
@@ -90,10 +97,10 @@ def join(mac: Mac, name: str, room: Server) -> None:
         wait_until(f"{mac.id} to show the rooms", lambda: mac.shows(200, 250, WHITE) and mac.shows(300, 250, WHITE), 240)
     time.sleep(8)  # The room's name comes after a few seconds
     mac.screenshot("rooms")
-    mac.type(name)
+    mac.type(NICKNAMES.get(name, (name, name))[0])
     mac.screenshot("name")
     mac.key("Return")
-    room.wait_for(f"{name} joined", 30)
+    room.wait_for(f"{shown(name)} joined", 30)
     time.sleep(4)
     mac.screenshot("joined")
 
@@ -134,6 +141,55 @@ def write_directly(sender: Mac, receiver: Mac, people: List[str], room: Server) 
         log("PROBLEM: the room shows a message to one person")
         ok = False
     sender.click(150, 200)  # Back to the room
+    return ok
+
+
+def use_emoji(macs: Dict[str, Mac], room: Server) -> bool:
+    """Emoji typed by name and chosen in the palette, and letters that Geneva lacks."""
+    ok = True
+    for name, mac in macs.items():
+        say(mac, "It works :tada: and :fire:", room, f"{shown(name)}: It works 🎉 and 🔥")
+    for text in ("Zażółć gęślą jaźń, καλημέρα, Привет, café, 10 € 😀👍🏽👩‍💻🇨🇦", "😂😍🤔😎😴🐶🐱🦄🍕☕🍺🚗🚀🌈⭐🎄🎁🏆💾📞💡🔑❤️✅⚠️💯"):
+        room.type(text)
+    time.sleep(5)
+    for name, mac in macs.items():
+        mac.screenshot("emoji")
+        if isinstance(mac, SnowMac):  # Its screen is scaled
+            mac.key("alt+e")
+            time.sleep(4)
+            mac.screenshot("palette")
+            mac.key("Escape")
+            continue
+        mac.type("Look ")
+        mac.key("alt+e")
+        time.sleep(3)
+        mac.move(132 + 4 + 15 * 5 + 7, 65 + 22 + 15 * 2 + 7)
+        time.sleep(1)
+        mac.screenshot("palette")
+        mac.click(132 + 4 + 24 * 2 + 12, 65 + 12)  # The third group, animals
+        time.sleep(3)
+        mac.move(132 + 4 + 15 * 5 + 7, 65 + 22 + 15 + 7)
+        time.sleep(1)
+        mac.screenshot("palette-animals")
+        mac.click(132 + 4 + 15 * 5 + 7, 65 + 22 + 15 + 7)
+        time.sleep(2)
+        mac.type("here")
+        mac.screenshot("chosen")
+        since = room.size()
+        mac.key("Return")
+        room.wait_for(f"{shown(name)}: Look ", 20, since)
+        line = room.log_path.read_bytes()[since:].decode("utf-8", errors="replace")
+        if not any(f"{shown(name)}: Look {chr(code)}here" in line for code in range(0x1F400, 0x1FB00)):
+            log(f"PROBLEM {name}: no animal from the palette")
+            ok = False
+        # A stretch with emoji selected, copied and pasted: nothing may change.
+        mac.type(":cat: and :dog:")
+        mac.key("alt+a")
+        time.sleep(1)
+        mac.screenshot("emoji-selected")
+        mac.key("alt+x")
+        mac.key("alt+v")
+        say(mac, "", room, f"{shown(name)}: 🐱 and 🐶")
     return ok
 
 
@@ -199,8 +255,8 @@ def main() -> int:
     macs: Dict[str, Mac] = {}
     with Network("afta") as network:
         # The name of this computer is above the people. In a namespace of its own it has the same one everywhere.
-        room = Server("chat room", ["unshare", "--uts", "sh", "-c", 'hostname Studio && exec "$@"', "aft", str(args.aft.resolve()), "--log-level", "debug", "chat", "serve", "--name", ROOM,
-                                    "--interface", network.add_host_port("ch")], work / "room.log")
+        room = Server("chat room", ["unshare", "--uts", "sh", "-c", 'hostname Studio && exec "$@"', "aft", str(args.aft.resolve()), "--log-level", "debug", "chat", "serve", "--name", ROOM, "--nickname", HOST,
+                                    "--interface", network.add_host_port("ch")], work / "room.log", takes_input=True)
         try:
             room.wait_for("is open", 30)
             for index, name in enumerate(names):
@@ -220,11 +276,11 @@ def main() -> int:
                     log(f"PROBLEM {name}: {error}")
                     macs[name].screenshot("not-joined")
                     ok = False
-            joined = [name for name in names if f"{name} joined" in room.text()]
+            joined = [name for name in names if f"{shown(name)} joined" in room.text()]
             for name in joined:
-                say(macs[name], f"Hello from {macs[name].id}!", room, f"{name}: Hello from {macs[name].id}!")
+                say(macs[name], f"Hello from {macs[name].id}!", room, f"{shown(name)}: Hello from {macs[name].id}!")
             for name in joined[:2]:
-                say(macs[name], "/me waves", room, f"* {name} waves")
+                say(macs[name], "/me waves", room, f"* {shown(name)} waves")
             time.sleep(3)
             for name in joined:
                 macs[name].screenshot("talked")
@@ -261,13 +317,13 @@ def main() -> int:
                     else:
                         macs[name].click(150, 200)
                     time.sleep(1)
-                    say(macs[name], "I am back", room, f"{name}: I am back")
+                    say(macs[name], "I am back", room, f"{shown(name)}: I am back")
                     macs[name].screenshot("back")
                 # Messages read aloud: the last item of the Chat menu. Mac OS 9.0.4 has it too, but SheepShaver
                 # without sound stops for ever at the first word.
                 speaker = macs["Alan"]
                 if speaker.sound:
-                    speaker.choose_menu((128, 10), (150, 82), "speak")
+                    speaker.choose_menu((128, 10), (150, 98), "speak")
                     time.sleep(5)
                     before = speaker.sound.stat().st_size if speaker.sound.exists() else 0
                     for text in ("This is a test", "And one more [[volm 0]] test"):
@@ -292,10 +348,12 @@ def main() -> int:
                     mac.screenshot("dropped")
                     since = room.size()
                     mac.key("Return")
-                    room.wait_for(f"{name}: ", 20, since)  # Which word it is depends on who else is there
+                    room.wait_for(f"{shown(name)}: ", 20, since)  # Which word it is depends on who else is there
                 # The menu of a Control-click, on the first person.
                 for name in away:
                     show_menu(macs[name], 400, 44 + 17 + 8, "menu")  # Below the computer
+                if not use_emoji({name: macs[name] for name in joined}, room):
+                    ok = False
                 # A click on a web address. System 7.5.5 has no Internet Config, so there it stays plain text.
                 text = "Look at http://example.com/ (and not at http://)."
                 say(macs["Grace"], text, room, f"Grace: {text}")
@@ -318,7 +376,7 @@ def main() -> int:
                     continue
                 since = room.size()
                 macs[name].key("alt+q")
-                room.wait_for(f"{name} left", 20, since)
+                room.wait_for(f"{shown(name)} left", 20, since)
                 time.sleep(2)
                 macs[name].screenshot("quit")
         except Exception:
