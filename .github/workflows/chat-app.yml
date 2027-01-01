@@ -1,4 +1,4 @@
-# Temporary: runs only on this branch. Try 5.
+# Temporary: runs only on this branch. Try 6.
 name: Chat app
 permissions:
   contents: read
@@ -12,28 +12,37 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Show in the title what the Notification Manager answers, and play no sound
+      - name: Try several notices, one for each message
         run: |
           python3 - <<'E'
           p = 'classic/chat/Support.c'
           s = open(p).read()
-          a = '    gNoticeIsShown = NMInstall(&gNotice) == noErr;\n'
-          assert s.count(a) == 1
-          s = s.replace(a, '''    gNotice.nmSound = NULL;
-              {
-                  OSErr error = NMInstall(&gNotice);
-                  Str255 text, number;
-                  NumToString(error, text);
-                  AppendString(text, "\\p icon ", 255);
-                  NumToString((long)gNotice.nmIcon, number);
-                  AppendString(text, number, 255);
-                  AppendString(text, "\\p size ", 255);
-                  NumToString(gNotice.nmIcon ? GetHandleSize(gNotice.nmIcon) : -1, number);
-                  AppendString(text, number, 255);
-                  if (FrontWindow() != NULL) SetWTitle(FrontWindow(), text);
-                  gNoticeIsShown = error == noErr;
-              }
-          ''')
+          a = s.index('void Notify(void) {')
+          b = s.index('void EndNotice(void) {')
+          s = s[:a] + '''void Notify(void) {
+              static short count;
+              static Str255 text, number;
+              OSErr error;
+              if (!gInBackground) return;
+              if (gNoticeIsShown) { error = NMRemove(&gNotice); NumToString(error, text); AppendString(text, "\\p removed, ", 255); }
+              else CopyString(text, "\\pfirst, ", 255);
+              Clear(&gNotice, sizeof gNotice);
+              gNotice.qType = kNotificationType;
+              gNotice.nmMark = count == 1 ? 0 : 1;
+              if (count == 2) GetIconSuite(&gNotice.nmIcon, 128, 0x0000FF00);
+              else if (count != 3) gNotice.nmIcon = GetResource('SICN', kNoticeIcon);
+              if (count == 3) gNotice.nmStr = "\\pHello from the Notification Manager";
+              gNotice.nmResp = NULL;
+              if (gNotice.nmIcon != NULL) HNoPurge(gNotice.nmIcon);
+              error = NMInstall(&gNotice);
+              NumToString(count++, number); AppendString(text, number, 255);
+              AppendString(text, "\\p: ", 255);
+              NumToString(error, number); AppendString(text, number, 255);
+              if (FrontWindow() != NULL) SetWTitle(FrontWindow(), text);
+              gNoticeIsShown = true;
+          }
+
+          ''' + s[b:]
           open(p, 'w').write(s)
           E
       - name: Build the Mac program
@@ -111,4 +120,27 @@ jobs:
             libxrandr2 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libvulkan1 mesa-vulkan-drivers
           sudo cp sheepshaver/SheepShaver snowemu /usr/local/bin/
           sudo sysctl vm.mmap_min_addr=0
+      - name: Patch the test for it
+        run: |
+          python3 - <<'E'
+          p = 'scripts/vm-lab/live_chat_app.py'
+          s = open(p).read()
+          a = s.index('                away = [')
+          b = s.index('                # It still receives')
+          s = s[:a] + '''                away = ["Grace", "Alan", "Edsger"]
+                          for name in away:
+                              macs[name].click(600, 400)
+                          time.sleep(20)
+                          for k in range(4):
+                              say(macs["Ada"], f"Notice {k}", room, f"Ada: Notice {k}")
+                              time.sleep(1)
+                              for pause in (0.2, 0.33, 0.47, 0.1, 0.6, 0.27, 5, 0.3):
+                                  for name in away:
+                                      macs[name].screenshot(f"notice-{k}")
+                                  time.sleep(pause)
+                          raise RuntimeError("done")
+          ''' + s[b:]
+          open(p, 'w').write(s)
+          E
+          python3 -m py_compile scripts/vm-lab/live_chat_app.py
       - run: sudo python3 -u scripts/vm-lab/${{ matrix.run }} --aft aft-bin/aft
