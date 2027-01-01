@@ -455,6 +455,34 @@ struct P2PLobbyTests {
         #expect(Set(saved.keys.keys) == [Data([1]), Data([2]), Data([5])])
     }
 
+    @Test("What the user wrote last to someone stays, so that they don't become a stranger")
+    func longConversation() {
+        let now = Date()
+        func message(_ number: Int) -> LobbyMessageToOne {
+            let time = Int64(now.timeIntervalSince1970 * 1_000) - 100_000_000 + Int64(number)
+            return LobbyMessageToOne(
+                id: LobbyStamp(time: time, run: LobbyRun(author: Data([1]), number: 1), number: UInt32(number + 1)),
+                correspondent: LobbyAddress(node: Data([2])), name: "Ada", node: "Studio", guest: nil, isOwn: number == 0,
+                text: "Hi", isAction: false
+            )
+        }
+        var saved = LobbyMail.Saved(messages: (0..<2_500).map(message))
+        for _ in 0..<2 { saved.trim(now: now, peers: []) }
+        #expect(saved.messages.count == 2_001)
+        #expect(saved.messages.first?.isOwn == true)
+    }
+
+    @Test("A trusted peer can get a message although nobody there was ever in the Lobby")
+    func silentPeer() async throws {
+        let (peers, ids) = (Peers(), try (0..<2).map { _ in try NodeIdentity() })
+        let nodes = [peers.node("Anna", trusting: [ids[1]], as: ids[0]), peers.node("Ben", trusting: [ids[0]], as: ids[1])]
+        for node in nodes { await node.start() }
+        #expect(await eventually { await nodes[0].lobby.canReach(ids[1].lobbyKeys.author) })
+        try await nodes[0].sendLobbyMessage("Hello", toNodeNamed: "Peer", as: "Anna")
+        #expect(await eventually { await nodes[1].lobbyMail.messages.map(\.text) == ["Hello"] })
+        for node in nodes { await node.stop() }
+    }
+
     @Test("Many messages are saved together, and keys that are not needed are forgotten")
     func savingTogether() async throws {
         let count = Mutex(0)

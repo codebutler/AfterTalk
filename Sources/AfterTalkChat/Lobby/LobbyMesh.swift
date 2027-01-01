@@ -77,7 +77,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         var waiting: [LobbyRecord]
         var keys: [Data]
         var dropped: LobbyStamp
-        var droppedLines: Dropped
+        /// `nil` in a file from before these were kept.
+        var droppedLines: Dropped?
         var clockCorrection: Int64
 
         /// Adds what another program saved that runs with the same keys.
@@ -91,7 +92,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
             var all = self
             var known = Set((lines + waiting).map(\.stamp))
             func isNew(_ record: LobbyRecord) -> Bool {
-                record.stamp > dropped && !droppedLines.contains(record.stamp) && known.insert(record.stamp).inserted
+                record.stamp > dropped && droppedLines?.contains(record.stamp) != true && known.insert(record.stamp).inserted
             }
             all.lines += other.lines.filter(isNew)
             all.waiting += other.waiting.filter(isNew)
@@ -270,7 +271,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         clockCorrection = min(max(saved.clockCorrection, -Self.year), Self.year)
         for key in saved.keys { if let author = keys.author(of: key) { publicKeys[author] = key } }
         if saved.dropped.time <= time(now) + Self.milliseconds(limits.clockTolerance) { dropped = saved.dropped }
-        droppedLines = saved.droppedLines
+        droppedLines = saved.droppedLines ?? Dropped()
         // A file is as little to be trusted as a peer, except that its order is ours.
         for record in saved.lines.suffix(limits.lines) where !stamps.contains(record.stamp) && isAuthentic(record) {
             append(record, time(now))

@@ -123,7 +123,9 @@ public actor LobbyMail {
                 LobbyShares.excess(ids.filter(isWanted), limit: 2_000) { nodes[$0] }
                     + LobbyShares.excess(ids.filter { !isWanted($0) }, limit: LobbyMail.maxFromStrangers) { nodes[$0] }
             )
-            messages.removeAll { excess.contains($0.id) }
+            // What the user wrote last to each one stays: it tells that they are no strangers.
+            let latest = Dictionary(messages.filter(\.isOwn).map { ($0.correspondent.node, $0.id) }) { $1 }
+            messages.removeAll { excess.contains($0.id) && latest[$0.correspondent.node] != $0.id }
             // A key has a few kilobytes, and strangers can write from any number of nodes.
             var strangers = 0
             for message in messages.reversed() where strangers < 100 && needed.insert(message.correspondent.node).inserted {
@@ -139,14 +141,15 @@ public actor LobbyMail {
     private let lobby: LobbyService
     private let storage: LobbyStorage?
     private var saved = Saved()
-    private var peers: Set<Data> = []
+    private var peers: Set<Data>
     private var hasChanges = false
     private var savingSoon: Task<Void, Never>?
     private var loading: Task<Void, Never>?
     private var listeners: [UUID: AsyncStream<Update>.Continuation] = [:]
 
-    public init(_ lobby: LobbyService, storage: LobbyStorage? = nil) {
-        (self.lobby, self.storage) = (lobby, storage)
+    /// - Parameter peers: The Lobby IDs of trusted peers, as in ``setPeers(_:)``.
+    public init(_ lobby: LobbyService, storage: LobbyStorage? = nil, peers: Set<Data> = []) {
+        (self.lobby, self.storage, self.peers) = (lobby, storage, peers)
     }
 
     /// Reads the file, once. Before the Lobby is turned on, so that nothing of a blocked one gets through.
@@ -214,6 +217,16 @@ public actor LobbyMail {
 
     /// Whose messages are kept like those of people to whom the user wrote: the Lobby IDs of trusted peers.
     public func setPeers(_ peers: Set<Data>) { self.peers = peers }
+
+    /// Keeps the public keys of a trusted peer, so that the user can write to it although nobody there has ever
+    /// been in the Lobby.
+    public func addPeer(_ node: Data, publicKeys: Data) async {
+        peers.insert(node)
+        guard saved.keys[node] != publicKeys else { return }
+        saved.keys[node] = publicKeys
+        await lobby.remember(saved.keys)
+        saveSoon()
+    }
 
     /// By time.
     public var messages: [LobbyMessageToOne] {

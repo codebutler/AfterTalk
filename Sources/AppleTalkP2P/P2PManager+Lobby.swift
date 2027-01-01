@@ -140,7 +140,9 @@ extension P2PManager {
     }
 
     /// The Lobby IDs of the trusted peers. Only peers tell each other.
-    private var lobbyPeers: Set<Data> { Set(trustStore.trustedPeers.compactMap(\.lobbyID)) }
+    private var lobbyPeers: Set<Data> { Self.lobbyPeers(trustStore) }
+
+    static func lobbyPeers(_ trustStore: TrustStore) -> Set<Data> { Set(trustStore.trustedPeers.compactMap(\.lobbyID)) }
 
     /// Whether a trusted peer has this Lobby ID.
     public func isLobbyPeer(_ node: Data) -> Bool { trustStore.trustedPeers.contains { $0.lobbyID == node } }
@@ -301,7 +303,7 @@ extension P2PManager {
             default: break
             }
         }
-        if case .lobbyID(let keys, let signature) = early { takeLobbyID(keys, signature, from: key) }
+        if case .lobbyID(let keys, let signature) = early { await takeLobbyID(keys, signature, from: key) }
         await lobby.connect(link, to: key) { message in
             try await upstream.sendControl(P2PControlMessage.lobby(message).encoded())
         }
@@ -323,12 +325,13 @@ extension P2PManager {
     }
 
     /// Remembers which Lobby ID a trusted peer has, so that the user sees who it is there.
-    private func takeLobbyID(_ keys: Data, _ signature: Data, from peerID: String) {
+    private func takeLobbyID(_ keys: Data, _ signature: Data, from peerID: String) async {
         let own = identity.lobbyKeys
         guard let author = own.author(of: keys), own.isValid(
             signature, for: Self.lobbyOwnership(by: peerID, for: identity.peerID), publicKeys: keys
         ) else { return }
         if trustStore.setLobbyID(author, of: peerID) { notifCont.yield(.snapshotChanged) }
+        if isLobbyPeer(author) { await lobbyMail.addPeer(author, publicKeys: keys) }
     }
 }
 
