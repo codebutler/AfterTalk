@@ -133,9 +133,9 @@ struct FileSharingTests {
         try Data("CHILD".utf8).write(to: inner.appendingPathComponent("Read Me"))
         try await sharing {
             for (command, copy) in [("get . Copy", "Copy"), ("get .", "B")] {
-                let result = try await connect(["--guest", "--volume", "Projects"], input: "cd A/B\n\(command)\npwd\n")
+                let result = try await connect(["--guest", "--volume", "Projects"], input: "cd A/B\n\(command)\ncat \"Read Me\"\n")
                 #expect(result.exitCode == 0, "\(result)")
-                #expect(result.output.contains("A/B"), "\(result)")
+                #expect(result.output.contains("CHILD"), "\(result)")
                 let saved = computer.home.appendingPathComponent(copy).appendingPathComponent("Read Me")
                 #expect(try String(contentsOf: saved, encoding: .utf8) == "CHILD")
             }
