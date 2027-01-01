@@ -212,13 +212,8 @@ static void Dispose(Connection *connection) {
     DisposePtr((Ptr)connection);
 }
 
-static unsigned long NewNonce(void) {
-    unsigned long time;
-    GetDateTime(&time);
-    return (time * 60 + TickCount()) ^ (unsigned long)Random() << 16;
-}
-
 Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
+    unsigned long time;
     Connection *connection = (Connection *)NewPtr(sizeof *connection);
     if (connection == NULL) return NULL;
     Clear(connection, sizeof *connection);
@@ -229,7 +224,8 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     connection->address = address;
     connection->state = kJoining;
     connection->nextNumber = 1;
-    connection->nonce = NewNonce();
+    GetDateTime(&time);
+    connection->nonce = (time * 60 + TickCount()) ^ (unsigned long)Random() << 16;
     connection->people = NewHandle(0);
     connection->loading = NewHandle(0);
     if (!Prepare(&connection->poll, kPackets) || !Prepare(&connection->list, kPackets)
@@ -554,11 +550,11 @@ static void RunJoined(Connection *connection) {
     }
 }
 
+// With the old nonce, so that the room still knows which messages it has.
 void JoinAgain(Connection *connection, ATAddress address) {
     if (!connection->isOver) return;
     CopyString(connection->nickname, gSettings.nickname, 31);
     connection->address = address;
-    connection->nonce = NewNonce();
     connection->isOver = false;
     connection->state = kJoining;
     connection->nextTry = 0;

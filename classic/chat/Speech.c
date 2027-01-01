@@ -125,10 +125,10 @@ void Speak(const ChatEvent *event) {
         AddSpeech(speech, event->kind == kEventAction ? "\p " + 1 : "\p: " + 1, event->kind == kEventAction ? 1 : 2);
     }
     CopyString(gLastSpeaker, event->name, 31);
-    // Nobody wants to hear an address spelled out.
+    // Nobody wants to hear an address spelled out. The word is shorter than any, so the whole message fits.
     while (FindLink(event->text, event->length, from, &start, &end)) {
         AddSpeech(speech, event->text + from, start - from);
-        AddSpeech(speech, "\pa web address" + 1, 13);
+        AddSpeech(speech, "\plink" + 1, 4);
         from = end;
     }
     AddSpeech(speech, event->text + from, event->length - from);

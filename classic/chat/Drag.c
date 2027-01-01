@@ -91,7 +91,7 @@ static pascal OSErr Receive(WindowRef window, void *reference, DragRef drag) {
     HLock(text);
     error = GetFlavorData(drag, item, 'TEXT', *text, &size, 0);
     HUnlock(text);
-    if (error == noErr) DropInChatWindow(window, text, where);
+    if (error == noErr && !DropInChatWindow(window, text, where)) error = dragNotAcceptedErr;
     DisposeHandle(text);
     return error;
 }

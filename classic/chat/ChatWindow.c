@@ -738,15 +738,16 @@ void GetInputFrame(WindowPtr window, Rect *frame) {
     *frame = layout.input;
 }
 
-void DropInChatWindow(WindowPtr window, Handle text, Point where) {
+Boolean DropInChatWindow(WindowPtr window, Handle text, Point where) {
     Chat *chat = ChatOf(window);
     short offset;
+    if (GetHandleSize(text) > kMaxText - (*chat->input)->teLength) return false;
     // Dropped from another program, the window is not active.
     if (gInBackground || window != FrontWindow()) chat->writes = true;
     else if (!chat->writes) FocusText(chat, true);
     offset = TEGetOffset(where, chat->input);
     TESetSelect(offset, offset, chat->input);
-    InsertWords(chat->input, text, kMaxText);
+    return InsertWords(chat->input, text, kMaxText);
 }
 
 void EditChatWindow(WindowPtr window, short item) {

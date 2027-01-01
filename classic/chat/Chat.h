@@ -151,7 +151,8 @@ Boolean DragSelection(TEHandle text, const EventRecord *event);
 // MARK: - ChatWindow.c, called by Drag.c
 
 void GetInputFrame(WindowPtr window, Rect *frame);
-void DropInChatWindow(WindowPtr window, Handle text, Point where);
+// Returns false if the text is too long.
+Boolean DropInChatWindow(WindowPtr window, Handle text, Point where);
 
 // MARK: - ChatWindow.c, called by Connection.c
 
@@ -199,8 +200,8 @@ void TypeInRoomList(char key);
 void EditRoomList(short item);
 void IdleRoomList(void);
 
-// Puts text in place of the selection, as one line. Beeps if it is too long.
-void InsertWords(TEHandle text, Handle words, short limit);
+// Puts text in place of the selection, as one line. Beeps and returns false if it is too long.
+Boolean InsertWords(TEHandle text, Handle words, short limit);
 // Does an item of the Edit menu in a text. Returns whether it changed. With `limit`, a paste that would make
 // the text longer than that is refused with a beep.
 Boolean EditText(TEHandle text, short item, Boolean isReadOnly, short limit);

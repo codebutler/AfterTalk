@@ -18,11 +18,11 @@ static Boolean gHasWaitNextEvent, gHasAppleEvents;
 
 // MARK: - Editing text
 
-void InsertWords(TEHandle text, Handle words, short limit) {
+Boolean InsertWords(TEHandle text, Handle words, short limit) {
     long i, length = GetHandleSize(words);
     if (length > limit - (*text)->teLength + (*text)->selEnd - (*text)->selStart) {
         SysBeep(5);
-        return;
+        return false;
     }
     // One message is one line.
     for (i = 0; i < length; i++) if ((unsigned char)(*words)[i] < ' ') (*words)[i] = ' ';
@@ -30,6 +30,7 @@ void InsertWords(TEHandle text, Handle words, short limit) {
     TEDelete(text);
     TEInsert(*words, length, text);
     HUnlock(words);
+    return true;
 }
 
 Boolean EditText(TEHandle text, short item, Boolean isReadOnly, short limit) {
