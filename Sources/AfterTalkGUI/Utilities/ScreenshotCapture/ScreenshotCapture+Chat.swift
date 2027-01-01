@@ -37,6 +37,14 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("chat-lobby.png", in: folder, focusedOnly: true)
 
+            if let window = chat.windows.first, let computer = window.computer(at: Int(window.selectedPerson)) {
+                window.askAboutLink(to: computer)
+            }
+            await waitFrames(350)
+            await snap("chat-lobby-link.png", in: folder)
+            NativeWindowManager.shared.dismissAllModals()
+            await waitFrames(150)
+
             chat.openDemoWindow(asksNickname: true)
             await waitFrames(350)
             await snap("chat-nickname.png", in: folder)

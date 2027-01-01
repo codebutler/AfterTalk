@@ -669,6 +669,7 @@ public enum DaemonServiceSnapshots {
             "peer_count": .int(lobby.peerCount),
             "nodes": .array(lobby.nodes.map { node in
                 .object([
+                    "id": .string(node.id.p2pHexString),
                     "name": .string(node.name),
                     "is_this_computer": .bool(node.isSelf),
                     "people": .array(node.people.map { person in

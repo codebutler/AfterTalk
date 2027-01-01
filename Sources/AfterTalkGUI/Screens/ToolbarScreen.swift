@@ -334,7 +334,7 @@ struct MainToolbarStrip: Screen {
             }
             if pendingCount > 0 {
                 MenuItem("Pending Requests (\(pendingCount))...") {
-                    appState.openP2PSettingsWindow(tab: 1)
+                    appState.openP2PSettingsWindow(tab: 2)
                 }
             }
             Separator()

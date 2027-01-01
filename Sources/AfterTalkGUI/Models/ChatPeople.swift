@@ -17,10 +17,19 @@ struct ChatPersonRow: Equatable {
         case member
     }
 
+    /// An AfterTalk computer of someone else in the Lobby.
+    struct Computer: Equatable {
+        /// The Lobby ID.
+        let id: Data
+        let name: String
+    }
+
     let kind: Kind
     let name: String
     /// More about this row, in the tooltip.
     var detail = ""
+    /// The AfterTalk computer that this row is or belongs to, if it is another one in the Lobby.
+    var computer: Computer?
 
     /// One row for each name, for a room without a tree.
     static func list(_ names: [String]) -> [ChatPersonRow] { names.map { ChatPersonRow(kind: .person, name: $0) } }
@@ -30,14 +39,16 @@ struct ChatPersonRow: Equatable {
     static func tree(_ nodes: [LobbyNode]) -> [ChatPersonRow] {
         let shown = EmojiNames.spellOut
         return (nodes.filter(\.isSelf) + nodes.filter { !$0.isSelf }).flatMap { node -> [ChatPersonRow] in
+            let computer = node.isSelf ? nil : ChatPersonRow.Computer(id: node.id, name: node.name)
             let place = node.isSelf ? "this computer" : shown(node.name)
             let title = node.isSelf ? "This computer" : shown(node.name)
-            return [ChatPersonRow(kind: .computer, name: title, detail: "\(title) runs AfterTalk. \(PlatinumForm.plural(node.people.count, "person", "people")) here.")]
+            return [ChatPersonRow(kind: .computer, name: title, detail: "\(title) runs AfterTalk. \(PlatinumForm.plural(node.people.count, "person", "people")) here.", computer: computer)]
                 + (node.people.filter { $0.computer == nil } + node.people.filter { $0.computer != nil }).map { person in
-                    let (name, computer) = (shown(person.name), person.computer.map(shown))
+                    let (name, mac) = (shown(person.name), person.computer.map(shown))
                     return ChatPersonRow(
-                        kind: .member, name: [name, computer].compactMap(\.self).joined(separator: ", "),
-                        detail: "\(name) uses \(computer.map { "a \($0) behind \(place)" } ?? "AfterTalk on \(place)")."
+                        kind: .member, name: [name, mac].compactMap(\.self).joined(separator: ", "),
+                        detail: "\(name) uses \(mac.map { "a \($0) behind \(place)" } ?? "AfterTalk on \(place)").",
+                        computer: computer
                     )
                 }
         }

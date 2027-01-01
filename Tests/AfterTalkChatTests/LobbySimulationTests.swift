@@ -34,6 +34,10 @@ struct SimulatedKeys: LobbyKeys {
     func isValid(_ signature: Data, for content: Data, publicKeys: Data) -> Bool {
         signature == publicKeys + Data(content.suffix(8))
     }
+    func seal(_ plaintext: Data, to publicKeys: Data) -> Data { Data([1]) + publicKeys + plaintext }
+    func open(_ sealed: Data) -> Data? {
+        sealed.dropFirst().starts(with: publicKeys) ? Data(sealed.dropFirst(1 + publicKeys.count)) : nil
+    }
 }
 
 /// What a simulated person writes: a new line, or an answer to the last one on the screen.

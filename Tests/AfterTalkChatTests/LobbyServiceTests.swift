@@ -31,6 +31,25 @@ struct LobbyServiceTests {
         LobbyService(keys: SimulatedKeys(number), nodeName: "Node \(number)", storage: storage)
     }
 
+    @Test("Only the one node that it is for can open something sealed, and nobody can send it again")
+    func sealed() throws {
+        let keys = try (0..<3).map { _ in try LobbyIdentity(peerSeed: Data((0..<32).map { _ in UInt8.random(in: 0...255) })) }
+        let body = try LobbySealed.body(.linkRequest, Data("Hello".utf8), from: keys[0], to: keys[1].publicKeys)
+        func record(by author: LobbyIdentity) throws -> LobbyRecord {
+            let content = LobbyRecord.content(
+                .line, LobbyStamp(time: 1, run: LobbyRun(author: author.author, number: 1), number: 1), body: body
+            )
+            return try #require(try LobbyRecord(content: content, signature: author.sign(content)))
+        }
+        let opened = try #require(LobbySealed(record(by: keys[0]), keys: keys[1]))
+        #expect(opened.payload == Data("Hello".utf8))
+        #expect(opened.author == keys[0].author)
+        #expect(try LobbySealed(record(by: keys[0]), keys: keys[2]) == nil)
+        #expect(try LobbySealed(record(by: keys[0]), keys: keys[0]) == nil)
+        #expect(try LobbySealed(record(by: keys[2]), keys: keys[1]) == nil)
+        #expect(try LobbyLine(record(by: keys[0]), own: keys[1].author) == nil)
+    }
+
     @Test("People on linked nodes see each other and what they say, also through a node in between")
     func conversation() async throws {
         let nodes = [service(1), service(2), service(3)]

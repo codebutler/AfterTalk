@@ -88,6 +88,32 @@ struct LobbyWindowTests {
         await b.stop()
     }
 
+    @Test("Everyone at another computer leads to that computer, which is asked even if the list changes meanwhile")
+    func askToLink() async throws {
+        let window = ChatWindow(title: LobbyRoom.name, place: .lobby)
+        func show(_ names: [(UInt8, String)]) {
+            window.show([], people: ChatPersonRow.tree(names.map {
+                LobbyNode(id: Data([$0.0]), name: $0.1, isSelf: $0.0 == 0, people: [.init(name: "Ada"), .init(name: "Ben")])
+            }))
+        }
+        show([(0, "Workshop"), (1, "Den")])
+        #expect((0..<7).map { window.computer(at: $0)?.name } == [nil, nil, nil, "Den", "Den", "Den", nil])
+        window.askAboutLink(to: try #require(window.computer(at: 4)))
+        show([(0, "Workshop"), (2, "Attic"), (1, "Den")])
+
+        let chat = ChatRoomService()
+        window.nickname = "Ada"
+        window.phase = .joined
+        var asked: [String] = []
+        chat.requestLink = { asked.append("\($1) \($0.first ?? 0)") }
+        chat.askToLink(try #require(window.linkTarget), from: window)
+        try await poll("It tells what happens now") { window.note.hasPrefix("You asked Den to link.") }
+        #expect(asked == ["Ada 1"])
+        chat.requestLink = { _, _ in throw LobbyService.Problem.hasLeft }
+        chat.askToLink(try #require(window.linkTarget), from: window)
+        try await poll("It tells what went wrong") { window.note.hasPrefix("Den was not asked:") }
+    }
+
     @Test("People are under their AfterTalk computers, also someone who is alone there")
     func tree() {
         func node(_ id: UInt8, _ name: String, _ people: [LobbyPerson]) -> LobbyNode {

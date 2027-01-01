@@ -22,10 +22,12 @@ public actor LobbyService {
         case line(LobbyLine)
         /// Someone came or went.
         case people
+        /// Something arrived that only this node can read.
+        case sealed(LobbySealed)
     }
 
     public enum Problem: Error, Sendable, Equatable {
-        case isOff, noText, tooLong, noName
+        case isOff, noText, tooLong, noName, hasLeft
     }
 
     /// Where the history stays while the program doesn't run.
@@ -317,6 +319,14 @@ public actor LobbyService {
         return record.stamp
     }
 
+    /// Sends something that only the node with this Lobby ID can read.
+    public func post(_ kind: LobbySealed.Kind, _ payload: Data, toNode author: Data) throws {
+        guard let mesh else { throw Problem.isOff }
+        guard author != keys.author, let recipient = mesh.publicKeys(of: author) else { throw Problem.hasLeft }
+        try self.mesh?.post(LobbySealed.body(kind, payload, from: keys, to: recipient), now: Date())
+        send()
+    }
+
     /// What happens from now on.
     public func updates() -> AsyncStream<Update> {
         let id = UUID()
@@ -329,7 +339,13 @@ public actor LobbyService {
     private func removeListener(_ id: UUID) { listeners[id] = nil }
 
     private func take(_ news: LobbyMesh<UUID>.News) {
-        for line in news.lines { if let line = LobbyLine(line, own: keys.author) { tell(.line(line)) } }
+        for record in news.lines {
+            if let line = LobbyLine(record, own: keys.author) {
+                tell(.line(line))
+            } else if record.stamp.run.author != keys.author, let sealed = LobbySealed(record, keys: keys) {
+                tell(.sealed(sealed))
+            }
+        }
         if news.presence { tell(.people) }
     }
 
@@ -345,6 +361,7 @@ extension LobbyService.Problem: LocalizedError {
         case .noText: "There is nothing to say."
         case .tooLong: "The message is too long. A message has up to \(GlobalTalkChat.maxTextLength) characters."
         case .noName: "A name is needed in the Lobby."
+        case .hasLeft: "This computer is not in the Lobby any more."
         }
     }
 }

@@ -139,7 +139,7 @@ public protocol AfterTalkMCPBackend: Sendable {
     // MARK: Peers
     func p2pStatus(includeDirectory: Bool, query: String?, accessFilter: String?) async throws -> Value
     func p2pConfigure(params: [String: Value]) async throws -> Value
-    /// Carries out `list_messages` or `send_message` in the chat Lobby of trusted peers.
+    /// Carries out `list_messages`, `send_message` or `request_link` in the chat Lobby of trusted peers.
     func p2pLobby(action: String, params: [String: Value]) async throws -> Value
     func p2pPeerAction(
         action: String,

@@ -275,6 +275,9 @@ final class AppState {
             await self?.login.confirmCleartextPassword(serverName: hostName) ?? false
         }
         p2pService.lobbyNetworks = { [weak self] in self?.serviceNetworks }
+        chatRoomService.requestLink = { [weak self] id, name in
+            try await self?.requestLobbyLink(id, from: name)
+        }
         chatRoomService.lobbyAccess = { [weak self] in self?.lobbyAccess ?? .closed("") }
         p2pService.onConnectionFailure = { [weak self] title, message in
             self?.showError(title: title, message: message)

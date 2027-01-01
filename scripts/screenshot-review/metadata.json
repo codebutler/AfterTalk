@@ -585,6 +585,7 @@
       "files": {
         "chat-room": "chat-room",
         "chat-lobby": "chat-lobby",
+        "chat-lobby-link": "chat-lobby-link",
         "chat-nickname": "chat-nickname",
         "chat-activity": "activity-chat",
         "settings-chat": "settings-chat",
@@ -670,6 +671,7 @@
       "appleshare.png": "settings-appleshare-proxy",
       "backup-activity.png": "activity-backups",
       "chat-lobby.png": "chat-lobby",
+      "chat-lobby-link.png": "chat-lobby-link",
       "chat-room.png": "chat-room",
       "choose-icon.png": "network-map-icon-picker",
       "chooser-chat.png": "chooser-chat",
@@ -2484,6 +2486,14 @@
       "slug": "chat-lobby",
       "category": "Service Activity Monitors",
       "title": "Chat Lobby",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ChatRoomScreen.swift"
+      ]
+    },
+    "chat-lobby-link": {
+      "slug": "chat-lobby-link",
+      "category": "Service Activity Monitors",
+      "title": "Chat Lobby (Ask to Link)",
       "sources": [
         "Sources/AfterTalkGUI/Screens/ChatRoomScreen.swift"
       ]

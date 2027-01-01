@@ -154,6 +154,9 @@ public actor LobbyRoom {
             guard let server, shown.insert(line.id).inserted else { return }
             await server.relay([Self.relayed(line)])
             if shown.count > 5_000 { shown = Set(await lobby.lines.map(\.id)) }
+        case .lobby(.sealed):
+            // For the computer, not for the room.
+            break
         case .line(let line):
             if case .presence = line.event { return await showPeople() }
             // Who came only to write this is gone again.

@@ -145,6 +145,8 @@ public struct TrustedPeerRecord: Identifiable, Codable, Equatable, Sendable {
     public var shareOverrides: [String: AFPShareAccessLevel]
     public var approvedAt: Date
     public var lastSeenAt: Date?
+    /// See ``PendingTrustRequest/answerToken``.
+    public var answerToken: String?
 
     public var fingerprint: String { NodeIdentity.fingerprint(forPeerID: peerID) }
 
@@ -156,8 +158,10 @@ public struct TrustedPeerRecord: Identifiable, Codable, Equatable, Sendable {
         permissions: PeerPermissions = .defaultTrusted,
         shareOverrides: [String: AFPShareAccessLevel] = [:],
         approvedAt: Date = Date(),
-        lastSeenAt: Date? = nil
+        lastSeenAt: Date? = nil,
+        answerToken: String? = nil
     ) {
+        self.answerToken = answerToken
         self.peerID = peerID.lowercased()
         self.displayName = displayName
         self.zoneName = zoneName
@@ -190,6 +194,9 @@ public struct PendingTrustRequest: Identifiable, Codable, Equatable, Sendable {
     public var sentAt: Date?
     /// Whether the peer of an outgoing request was picked from the public Directory.
     public var viaDirectory: Bool
+    /// What an approval has to carry. The peer asked in the Lobby, where it did not learn our peer ID, so it
+    /// can't know otherwise that the approval is an answer (`docs/P2P_PROTOCOL.md` §11.7).
+    public var answerToken: String?
 
     public var fingerprint: String { NodeIdentity.fingerprint(forPeerID: peerID) }
 
@@ -206,8 +213,10 @@ public struct PendingTrustRequest: Identifiable, Codable, Equatable, Sendable {
         requestedAt: Date = Date(),
         draftPermissions: PeerPermissions = .defaultTrusted,
         inviteToken: String? = nil,
-        viaDirectory: Bool = false
+        viaDirectory: Bool = false,
+        answerToken: String? = nil
     ) {
+        self.answerToken = answerToken
         self.direction = direction
         self.peerID = peerID.lowercased()
         self.displayName = displayName
@@ -447,6 +456,11 @@ public final class TrustStore: @unchecked Sendable {
         return token
     }
 
+    /// Whether an invite with this token was made here and is not used yet.
+    func hasInvite(_ token: String, now: Date = Date()) -> Bool {
+        lock.withLock { state.inviteTokens.contains { $0.token == token && !$0.isExpired(at: now) } }
+    }
+
     // MARK: - Inbox Replay Protection
 
     /// Records a verified Trust Inbox message as handled.
@@ -613,6 +627,7 @@ public final class TrustStore: @unchecked Sendable {
     ///
     /// - Parameter viaDirectory: the sender says it found this node in the public Directory;
     ///   such requests are ignored under `.codesAndInvitesOnly`.
+    /// - Parameter answerToken: See ``PendingTrustRequest/answerToken``.
     public func recordIncomingRequest(
         peerID: String,
         displayName: String,
@@ -621,6 +636,7 @@ public final class TrustStore: @unchecked Sendable {
         inviteToken: String?,
         privacyPolicy: RequestPrivacyPolicy,
         viaDirectory: Bool = false,
+        answerToken: String? = nil,
         now: Date = Date()
     ) -> IncomingRequestDisposition {
         let key = peerID.lowercased()
@@ -629,12 +645,17 @@ public final class TrustStore: @unchecked Sendable {
         let displayName = Self.limited(displayName, to: 48)
         let zoneName = Self.limited(zoneName, to: 32)
         let note = Self.limited(note, to: 140)
+        let answerToken = answerToken.flatMap { $0.utf8.count <= 128 ? $0 : nil }
         return change {
             if state.blockedPeers.contains(where: { $0.peerID == key }) {
                 return .ignored(reason: "Peer is blocked.")
             }
-            if let existing = state.trustedPeers.first(where: { $0.peerID == key }) {
-                return .alreadyTrusted(existing)
+            if let index = state.trustedPeers.firstIndex(where: { $0.peerID == key }) {
+                if let answerToken {
+                    state.trustedPeers[index].answerToken = answerToken
+                    persistLocked()
+                }
+                return .alreadyTrusted(state.trustedPeers[index])
             }
             if let until = state.ignoredCooldownUntil[key], now < until {
                 return .ignored(reason: "Peer is in 24h ignore cooldown.")
@@ -672,7 +693,8 @@ public final class TrustStore: @unchecked Sendable {
                     note: note,
                     permissions: outgoing.draftPermissions,
                     approvedAt: now,
-                    lastSeenAt: now
+                    lastSeenAt: now,
+                    answerToken: answerToken
                 )
                 state.trustedPeers.insert(peer, at: 0)
                 noteLocked(.trustAccepted, for: key)
@@ -693,6 +715,7 @@ public final class TrustStore: @unchecked Sendable {
                 updated.displayName = displayName.isEmpty ? updated.displayName : displayName
                 updated.zoneName = zoneName.isEmpty ? updated.zoneName : zoneName
                 updated.note = note.isEmpty ? updated.note : note
+                updated.answerToken = answerToken ?? updated.answerToken
                 state.pendingRequests[existingIdx] = updated
                 persistLocked()
                 return .queued(updated)
@@ -706,7 +729,8 @@ public final class TrustStore: @unchecked Sendable {
                 note: note,
                 requestedAt: now,
                 draftPermissions: .defaultTrusted,
-                inviteToken: inviteToken.flatMap { $0.utf8.count <= 128 ? $0 : nil }
+                inviteToken: inviteToken.flatMap { $0.utf8.count <= 128 ? $0 : nil },
+                answerToken: answerToken
             )
             if state.pendingRequests.count(where: { $0.direction == .incoming }) >= Self.maxPendingIncomingRequests,
                let index = mostCrowdedIncomingLocked() {
@@ -762,7 +786,8 @@ public final class TrustStore: @unchecked Sendable {
                 permissions: permissions ?? req.draftPermissions,
                 shareOverrides: shareOverrides,
                 approvedAt: Date(),
-                lastSeenAt: Date()
+                lastSeenAt: Date(),
+                answerToken: req.answerToken
             )
             state.trustedPeers.insert(record, at: 0)
             persistLocked()

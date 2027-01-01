@@ -309,7 +309,11 @@ extension P2PManager {
 
     private func sendNotice(_ kind: TrustInboxKind, to keys: NodePublicKeys) async {
         do {
-            let message = InboxMessage(kind: kind.rawValue, displayName: config.displayName, zoneName: config.zoneName)
+            let message = InboxMessage(
+                kind: kind.rawValue, displayName: config.displayName, zoneName: config.zoneName,
+                // Shows who asked in the Lobby that the answer comes from the one they asked.
+                inviteToken: kind == .trustAccepted ? trustStore.trustedPeer(for: keys.peerID)?.answerToken : nil
+            )
             // Another decision may have replaced it since the round started.
             guard trustStore.unsentNotices[keys.peerID] == kind else { return }
             let isTaken = try await signaling.publishConfirmed(
@@ -654,7 +658,8 @@ extension P2PManager {
     private func sendInboxMessage(kind: TrustInboxKind, to peerID: String) async throws {
         guard let keys = publicKeys(of: peerID) else { throw P2PIdentityError.missingPeerKeys }
         try await sendInboxMessage(
-            InboxMessage(kind: kind.rawValue, displayName: config.displayName, zoneName: config.zoneName), to: keys
+            InboxMessage(kind: kind.rawValue, displayName: config.displayName, zoneName: config.zoneName),
+            to: keys
         )
     }
 

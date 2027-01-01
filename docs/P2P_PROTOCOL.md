@@ -1030,7 +1030,7 @@ The Lobby is one chat room that all nodes share which are connected through any 
 
 **What is passed on are chat lines, never AppleTalk packets.** The isolation rules of §7.3 stay as they are: a friend of a friend can read and write in the Lobby, and can't reach anything else. Public Guests (§2.4) take no part.
 
-Everything in the Lobby can be read by everyone in it and by each node that passes it on.
+Everything in the Lobby can be read by everyone in it and by each node that passes it on, except what is sealed for one node (§11.7).
 
 ### 11.1 Lobby ID
 
@@ -1045,7 +1045,7 @@ All keys follow from `lobbySeed` as in §2.1, and the **Lobby ID** is the hash o
 ### 11.2 Records
 
 ```text
-content   = kind (1B) || Lobby ID of the author (32B) || run (8B) || number (4B) || time (8B) || body (at most 4096B)
+content   = kind (1B) || Lobby ID of the author (32B) || run (8B) || number (4B) || time (8B) || body (at most 10240B)
 signature = composite signature (§3.2) of content, with the label "aftertalk.lobby.v1"
 ```
 
@@ -1106,3 +1106,22 @@ While the Lobby is turned on, a node opens a room named `Lobby` on its own Apple
 - The Macs see people of other nodes as `node/person`, such as `Anna/Ben`. AfterTalk Chat lists them under their nodes instead. The room shortens the names to 30 characters, at least 12 for the node. A slash in the nickname of someone in the room itself becomes a hyphen, so nobody can look like a person at another node.
 - The first line that a Mac gets is a note that the room reaches people beyond the friends of this node. It is not a line of the Lobby.
 - Only Macs on the same cable as the node find the room or can log in. Requests from networks behind a router are not answered, because they can come from a peer, a Public Guest or a worldwide network, whose people would then speak in the name of this node. A cable's own networks are 0, the node's own number, the startup range and the range that the cable's router tells (*Inside AppleTalk*, 2nd Ed., Ch. 4 pp. 4-7 to 4-9 and Ch. 8 p. 8-9).
+
+### 11.7 Link Requests
+
+Someone in the Lobby can ask the node of someone else there to become a Trusted Peer (§2.4), also if neither is in the Directory: being in the Lobby is the choice to be seen. Only the node that is asked learns the peer ID of the one that asks.
+
+The request is a line (kind `1`) with a sealed body, so it also waits for a node that is switched off:
+
+```text
+body      = SealedMessage (§3.2) of plaintext to the Lobby keys of the recipient, with the label "aftertalk.lobby-sealed.v1"
+plaintext = type (1B) || Lobby ID of the author (32B) || payload
+payload   = SignedMessage (§3.2) of an inbox message (§3.4) with the sender's peer keys included,
+            recipient = Lobby ID of the recipient, label "aftertalk.lobby-link.v1"
+```
+
+- A sealed body begins with the byte `01`, which JSON never does. Each node tries to open every sealed line, because nothing says whom it is for. All can see who sent something sealed, when, and how long it is.
+- The Lobby ID in the plaintext must be that of the line's author, so nobody can send a copy as their own.
+- Type `1` is a link request. The inbox message has the kind `trust_request` and an `inviteToken` that the sender made for this request.
+- The recipient's user finds it among the other Trust Requests, and the same rules apply: no blocked peers, nothing twice, nothing older than 7 days. The token does **not** make the sender trusted there. A node handles one request from a Lobby ID in 10 minutes.
+- An approval is the usual `trust_accepted` through the Trust Inbox, with the same `inviteToken`. The sender has never seen the peer ID it comes from, so it accepts it only with a token that it made and that was not used yet.

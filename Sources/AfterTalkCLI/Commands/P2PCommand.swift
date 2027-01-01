@@ -626,7 +626,7 @@ struct P2PCommand: AsyncParsableCommand {
         @Flag(inversion: .prefixedNo, help: "Take part in the chat Lobby that peers share: pass on what its people say, and let Macs with GlobalTalk Chat in (default: --lobby)")
         var lobby: Bool = true
 
-        @Option(name: .long, help: "Enter the Lobby under this name: shows what people say, and sends each line you type ('/me waves' tells what you do)")
+        @Option(name: .long, help: "Enter the Lobby under this name: shows what people say, and sends each line you type ('/me waves' tells what you do, '/link Anna' asks the computer Anna to become a trusted peer)")
         var lobbyName: String?
 
         @Flag(name: .long, help: "Emit newline-delimited JSON status events on stdout")
@@ -792,7 +792,7 @@ struct P2PCommand: AsyncParsableCommand {
                     do {
                         let req = try await manager.sendTrustRequest(peerReference: ref, note: note)
                         if !statusJson {
-                            printLine(req.isWaitingToBeSent
+                            printAtOnce(req.isWaitingToBeSent
                                 ? "[TRUST] Looking for the keys of \(req.displayName) [\(req.fingerprint)] to send the Trust Request."
                                 : "[TRUST] Sent Trust Request to \(req.displayName) [\(req.fingerprint)].")
                         }
@@ -804,7 +804,7 @@ struct P2PCommand: AsyncParsableCommand {
                         failure["peer"] = (try? NodeIdentity.parsePeerReference(ref))?.peerID
                         emitJSON(failure)
                         if !statusJson {
-                            printLine("[TRUST ERROR] Failed to send Trust Request: \(error.localizedDescription)")
+                            printAtOnce("[TRUST ERROR] Failed to send Trust Request: \(error.localizedDescription)")
                         }
                     }
                 }
@@ -836,9 +836,9 @@ struct P2PCommand: AsyncParsableCommand {
                 }
                 emitJSON(readyPayload)
             } else {
-                printLine("AfterTalk P2P running as \"\(name)\" [\(identity.fingerprint)], Visibility: \(vis.displayLabel)")
-                printLine("Peer Code: \(identity.peerCode)")
-                printLine("Local LAN Bridge: \(bridgeStatus.summaryText)")
+                printAtOnce("AfterTalk P2P running as \"\(name)\" [\(identity.fingerprint)], Visibility: \(vis.displayLabel)")
+                printAtOnce("Peer Code: \(identity.peerCode)")
+                printAtOnce("Local LAN Bridge: \(bridgeStatus.summaryText)")
                 print("Press Ctrl+C to stop.")
             }
 
@@ -860,7 +860,7 @@ struct P2PCommand: AsyncParsableCommand {
                                 "summary": lastBridgeStatus.summaryText,
                             ])
                         } else {
-                            printLine("[LAN BRIDGE] \(lastBridgeStatus.summaryText)")
+                            printAtOnce("[LAN BRIDGE] \(lastBridgeStatus.summaryText)")
                         }
                     }
                     if statusJson {
@@ -897,8 +897,8 @@ struct P2PCommand: AsyncParsableCommand {
                             "note": req.note,
                         ])
                         if !statusJson {
-                            printLine("[REQUEST] \(req.displayName) [\(req.fingerprint)] wants to connect: \"\(req.note)\"")
-                            printLine("          Run: aft p2p approve \(req.fingerprint)")
+                            printAtOnce("[REQUEST] \(req.displayName) [\(req.fingerprint)] wants to connect: \"\(req.note)\"")
+                            printAtOnce("          Run: aft p2p approve \(req.fingerprint)")
                         }
                         if autoApprove {
                             let perms = PeerPermissions(
@@ -911,29 +911,29 @@ struct P2PCommand: AsyncParsableCommand {
                     case .trustAutoApproved(let peer):
                         emitJSON(["event": "trust_approved", "peerID": peer.peerID, "displayName": peer.displayName])
                         if !statusJson {
-                            printLine("[APPROVED] \(peer.displayName) [\(peer.fingerprint)] auto-approved via one-time invite.")
+                            printAtOnce("[APPROVED] \(peer.displayName) [\(peer.fingerprint)] auto-approved via one-time invite.")
                         }
                     case .trustAccepted(let peer):
                         emitJSON(["event": "trust_accepted", "peerID": peer.peerID, "displayName": peer.displayName])
                         if !statusJson {
-                            printLine("[ACCEPTED] \(peer.displayName) [\(peer.fingerprint)] approved your request!")
+                            printAtOnce("[ACCEPTED] \(peer.displayName) [\(peer.fingerprint)] approved your request!")
                         }
                     case .peerConnected(let pid, let displayName, let relayed):
                         emitJSON(["event": "peer_connected", "peerID": pid, "displayName": displayName, "relayed": relayed])
                         if !statusJson {
-                            printLine("[CONNECTED] \(displayName) (\(relayed ? "Relayed" : "Direct"))")
+                            printAtOnce("[CONNECTED] \(displayName) (\(relayed ? "Relayed" : "Direct"))")
                         }
                     case .peerDisconnected(let pid, let displayName):
                         lastConnectedIDs.remove(pid)
                         emitJSON(["event": "peer_disconnected", "peerID": pid, "displayName": displayName])
                         if !statusJson {
-                            printLine("[DISCONNECTED] \(displayName)")
+                            printAtOnce("[DISCONNECTED] \(displayName)")
                         }
                     case .peerRevoked(let pid, let displayName):
                         lastConnectedIDs.remove(pid)
                         emitJSON(["event": "peer_revoked", "peerID": pid, "displayName": displayName])
                         if !statusJson {
-                            printLine("[REVOKED] \(displayName)")
+                            printAtOnce("[REVOKED] \(displayName)")
                         }
                     case .peerIncompatible(let pid, let displayName, let problem):
                         emitJSON([
@@ -943,7 +943,7 @@ struct P2PCommand: AsyncParsableCommand {
                             "message": problem.message,
                         ])
                         if !statusJson {
-                            printLine("[INCOMPATIBLE] \(displayName): \(problem.message)")
+                            printAtOnce("[INCOMPATIBLE] \(displayName): \(problem.message)")
                         }
                     case .snapshotChanged:
                         break
@@ -994,6 +994,7 @@ struct P2PCommand: AsyncParsableCommand {
                     for await update in updates {
                         switch update {
                         case .line(let line): show(line)
+                        case .sealed: break
                         case .people:
                             let nodes = await lobby.nodes
                             emitJSON([
@@ -1005,7 +1006,21 @@ struct P2PCommand: AsyncParsableCommand {
                 },
                 Task {
                     while let line = await TerminalHelpers.readLineAsync() {
-                        do { try await room.post(line) } catch { complain(error) }
+                        do {
+                            let words = line.split(separator: " ", maxSplits: 1)
+                            if words.first == "/link" {
+                                let name = try await manager.requestLink(
+                                    toLobbyNodeNamed: words.count == 2 ? String(words[1]) : "", from: lobbyName
+                                )
+                                if statusJson {
+                                    emitJSON(["event": "lobby_link_requested", "node": name])
+                                } else {
+                                    printAtOnce("Asked \(name). It becomes a trusted peer when its user approves.")
+                                }
+                            } else {
+                                try await room.post(line)
+                            }
+                        } catch { complain(error) }
                     }
                 },
             ]

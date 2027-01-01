@@ -48,6 +48,8 @@ final class ChatRoomService {
 
     /// Asked again and again while the Lobby's window is open.
     var lobbyAccess: () -> LobbyAccess = { .closed("This computer has no Lobby.") }
+    /// Asks a computer in the Lobby, by its Lobby ID, to become a trusted peer. The name is of who asks.
+    var requestLink: (Data, String) async throws -> Void = { _, _ in throw LobbyService.Problem.isOff }
 
     init() {
         Self.settings.load(into: self)
@@ -323,12 +325,25 @@ final class ChatRoomService {
         }
     }
 
+    /// Asks a computer in the Lobby to become a trusted peer.
+    func askToLink(_ computer: ChatPersonRow.Computer, from window: ChatWindow) {
+        window.notice = ""
+        Task {
+            do {
+                try await requestLink(computer.id, window.nickname)
+                window.notice = "You asked \(computer.name) to link. It becomes a trusted peer when its user approves."
+            } catch {
+                window.notice = "\(computer.name) was not asked: \(Self.message(error))"
+            }
+        }
+    }
+
     /// Sends what is written in a window.
     func send(from window: ChatWindow) {
         let text = window.draft
         guard window.canSend else { return }
         window.draft = ""
-        window.sendError = ""
+        window.notice = ""
         window.unsent += 1
         Task {
             do {
@@ -346,7 +361,7 @@ final class ChatRoomService {
                     window.fieldVersion += 1
                     window.focusesField = true
                 }
-                window.sendError = "Not sent: \(Self.message(error))"
+                window.notice = "Not sent: \(Self.message(error))"
             }
             window.unsent -= 1
         }
@@ -451,6 +466,7 @@ final class ChatRoomService {
         window.nickname = "Ada"
         window.phase = .joined
         window.show(room.lines, people: ChatPersonRow.tree(nodes))
+        window.selectedPerson = Int32(window.people.firstIndex { $0.computer?.name == "Basement" } ?? -1)
         windows = [window]
         focus(window)
     }
@@ -528,7 +544,7 @@ final class ChatWindow: Identifiable {
     @State var isOpen: Bool = true
     @State var phase: Phase = .joining
     @State var status: String = ""
-    @State var sendError: String = ""
+    @State var notice: String = ""
     /// The name of this visit. The one in Settings can change meanwhile.
     var nickname = ""
     @State var nicknameDraft: String = ""
@@ -541,6 +557,10 @@ final class ChatWindow: Identifiable {
     @State var lines: [ChatLine] = []
     @State var people: [ChatPersonRow] = []
     @State var selectedPerson: Int32 = -1
+    /// The computer that the user is about to ask to link. People come and go while the question is open.
+    private(set) var linkTarget: ChatPersonRow.Computer?
+    /// Opens the question at the next frame.
+    @State var asksLink: Bool = false
 
     let transcriptState = SelectableTextState()
     private(set) var transcript: ChatTranscript = ChatTranscript([])
@@ -565,6 +585,14 @@ final class ChatWindow: Identifiable {
 
     var windowID: String { "###chat_room_\(id.uuidString)" }
     var windowTitle: String { "Chat — \(title)" }
+
+    /// The AfterTalk computer of someone in the list, if it can be asked to link.
+    func computer(at row: Int) -> ChatPersonRow.Computer? { people.indices.contains(row) ? people[row].computer : nil }
+
+    func askAboutLink(to computer: ChatPersonRow.Computer) {
+        linkTarget = computer
+        asksLink = true
+    }
 
     /// Bytes that the message takes on the network.
     var draftLength: Int { ChatText.parse(draft).text.unicodeScalars.count }
@@ -591,7 +619,7 @@ final class ChatWindow: Identifiable {
         case .ended(let reason): reason
         case .joined where draftLength > GlobalTalkChat.maxTextLength:
             "The message is too long: \(draftLength) of \(GlobalTalkChat.maxTextLength) characters."
-        case .joined: sendError
+        case .joined: notice
         }
     }
 

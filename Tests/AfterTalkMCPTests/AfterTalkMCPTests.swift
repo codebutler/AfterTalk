@@ -770,6 +770,7 @@ struct AfterTalkMCPTests {
             ("p2p_configure", [:], "p2pConfigure"),
             ("p2p_peer", ["action": .string("block"), "peer_id": .string("p")], "p2pPeerAction"),
             ("p2p_lobby_send", ["text": .string("Hello")], "p2pLobby"),
+            ("p2p_lobby_request_link", ["computer": .string("Anna")], "p2pLobby"),
             ("gui_get_state", [:], "guiGetState"),
             ("gui_dispatch", ["action": .string("window.open")], "guiDispatch"),
             ("gui_screenshot", [:], "guiScreenshot"),
