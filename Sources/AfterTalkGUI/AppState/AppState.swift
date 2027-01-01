@@ -227,7 +227,9 @@ final class AppState {
     ) -> [UInt16] {
         var ports: [UInt16] = []
         if proxy.enableHTTPProxy { ports.append(proxy.effectiveHTTPPort) }
-        if proxy.enableTLSBridge { ports += proxy.tlsRules.filter(\.enabled).map(\.localPort) }
+        if proxy.enableTLSBridge, RetroProxyService.supportsTLSBridge {
+            ports += proxy.tlsRules.filter(\.enabled).map(\.localPort)
+        }
         if sharing.enableTCP, let port = UInt16(sharing.tcpPort.trimmingCharacters(in: .whitespaces)) {
             ports.append(port)
         }

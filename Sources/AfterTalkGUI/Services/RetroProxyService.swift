@@ -108,7 +108,7 @@ final class RetroProxyService {
     }
 
     var canStartTLS: Bool {
-        enabledTLSRuleCount > 0
+        Self.supportsTLSBridge && enabledTLSRuleCount > 0
     }
 
     var canStartAny: Bool {
@@ -278,7 +278,7 @@ final class RetroProxyService {
     }
 
     func startTLSBridge() {
-        guard !isTLSRunning, !isTLSStarting else { return }
+        guard Self.supportsTLSBridge, !isTLSRunning, !isTLSStarting else { return }
         tlsErrorMessage = ""
         let rules = tlsRules.filter(\.enabled)
         guard !rules.isEmpty else {
@@ -358,7 +358,7 @@ final class RetroProxyService {
         if autoStartHTTP && !isHTTPRunning && !isHTTPStarting {
             startHTTPProxy()
         }
-        if autoStartTLS && !isTLSRunning && !isTLSStarting && enabledTLSRuleCount > 0 {
+        if autoStartTLS && !isTLSRunning && !isTLSStarting && canStartTLS {
             startTLSBridge()
         }
     }

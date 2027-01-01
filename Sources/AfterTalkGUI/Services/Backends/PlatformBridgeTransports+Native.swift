@@ -9,7 +9,6 @@ import Foundation
 import AFPProtocol
 import AFPSession
 import AfterTalkClient
-import AfterTalkMCP
 import AppleNetworkAssistant
 import AppleScriptEngine
 import AppleTalkCore

@@ -12,6 +12,7 @@ import RetroProxy
 // MARK: - RetroProxyService Native Backend
 
 extension RetroProxyService {
+    static let supportsTLSBridge = true
     static let startsAgainAtLaunch = true
     /// Lets the system choose the port.
     static let ephemeralHTTPPort: UInt16 = 0

@@ -49,6 +49,10 @@ struct MCPActivityEntry: Equatable, Identifiable, Sendable {
 @MainActor
 final class MCPBridgeService {
     static let maxActivityEntries = 200
+    static let settings = StoredSettings<MCPBridgeService>(
+        key: "AfterTalkGUI.MCPPreferences.v1",
+        fields: [.value("enabled", \.isEnabled), .value("readOnly", \.readOnly)]
+    )
 
     @State var isEnabled: Bool = true
     @State var enableLocalHTTP: Bool = false
@@ -74,11 +78,13 @@ final class MCPBridgeService {
 
     init() {
         registeredToolCount = WASIMCPBridge.shared.toolDescriptors.count
+        loadPersistedConfig()
+        isListening = isEnabled
         updateStatusLine()
     }
 
-    func loadPersistedConfig() {}
-    func persistConfig() {}
+    func loadPersistedConfig() { Self.settings.load(into: self) }
+    func persistConfig() { Self.settings.save(self) }
     func currentHTTPToken() -> String { "" }
 
     func startIfEnabled(appState: AppState) {
@@ -88,17 +94,17 @@ final class MCPBridgeService {
     }
 
     func start(appState: AppState, persistStart: Bool = true) {
-        _ = persistStart
         WASIMCPBridge.shared.attach(appState: appState)
         isEnabled = true
+        if persistStart { persistConfig() }
         isListening = true
         errorMessage = ""
         updateStatusLine()
     }
 
     func stop(persistStop: Bool = true) {
-        _ = persistStop
         isEnabled = false
+        if persistStop { persistConfig() }
         isListening = false
         updateStatusLine()
     }
@@ -236,6 +242,7 @@ extension SettingsScreen {
                 set: { newValue in
                     guard newValue != mcp.readOnly else { return }
                     mcp.readOnly = newValue
+                    mcp.persistConfig()
                     mcp.updateStatusLine()
                 }
             )
@@ -421,6 +428,21 @@ final class FSKitMountService {
         WASIAssetRegistry.requestYoreFSUnmount(mountPath: entry.mountPoint.path)
     }
 
+    /// Where to open a mounted volume: its address where that is known, because two servers can have
+    /// the same name.
+    private func openingHost(of entry: MountedVolumeEntry) -> String {
+        mountAddresses[entry.mountPoint.path] ?? entry.serverHost
+    }
+
+    /// The mounted volume `name` of the server `host`, a name or an address, or of any if it is empty.
+    func mountedVolume(named name: String, host: String) -> MountedVolumeEntry? {
+        mountedVolumes.first { entry in
+            AppleTalkNameCodec.equalsCaseInsensitive(entry.name, name)
+                && (host.isEmpty || openingHost(of: entry) == host
+                    || AppleTalkNameCodec.equalsCaseInsensitive(entry.serverHost, host))
+        }
+    }
+
     func revealInFinder(_ entry: MountedVolumeEntry) {
         let mountPath = entry.mountPoint.path
         let credKey = "\(entry.serverHost.lowercased())|\(entry.name.lowercased())"
@@ -429,7 +451,7 @@ final class FSKitMountService {
         if let appState = WASIVirtualEnvironment.shared.boundAppState {
             // Focus immediately if a Platinum Finder window for this mounted share is already open.
             if let existing = WASIVirtualEnvironment.shared.findOpenBrowserSession(
-                host: entry.serverHost,
+                host: openingHost(of: entry),
                 volume: entry.name,
                 appState: appState
             ) {
@@ -447,11 +469,8 @@ final class FSKitMountService {
                 return
             }
 
-            let targetHost = (mountAddresses[mountPath]?.isEmpty == false)
-                ? mountAddresses[mountPath]!
-                : entry.serverHost
             WASIVirtualEnvironment.shared.openMountedVolume(
-                host: targetHost,
+                host: openingHost(of: entry),
                 volume: entry.name,
                 username: cachedCreds?.username ?? "",
                 password: cachedCreds?.password ?? "",

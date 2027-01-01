@@ -91,6 +91,13 @@ enum WASIVFSXattr {
     /// set or non-default.
     static let proDOSInfo = "org.aftertalk.ProDOSInfo"
 
+    /// The 16-bit AFP file or directory attributes, such as the locks (*Inside AppleTalk, 2nd Ed.*,
+    /// Ch. 13, pp. 13-18 to 13-21). Only written when one is set.
+    static let afpAttributes = "org.aftertalk.AFPAttributes"
+
+    /// The creation date as an AFP date, seconds from January 1, 2000 UTC (Ch. 13, p. 13-13).
+    static let creationDate = "org.aftertalk.CreationDate"
+
     /// Queries the byte length of extended attribute `name` on `path` without copying its payload.
     /// Returns `nil` when `path` or `name` does not exist.
     static func size(path: String, name: String) -> Int? {

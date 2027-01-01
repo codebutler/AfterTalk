@@ -209,6 +209,7 @@ extension AppState: LoginHost {
                     volumeID: volumeID,
                     volumeName: volName,
                     serverName: serverName,
+                    serverAddress: selection.transport.localAppleTalkAddress,
                     ownsVolume: true,
                     volumePassword: volPass,
                     isReadOnly: requestedReadOnly
