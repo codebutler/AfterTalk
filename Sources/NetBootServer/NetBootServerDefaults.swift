@@ -11,6 +11,8 @@ public import Utilities
 /// Default addresses, ports and names of the NetBoot server, shared by every frontend.
 public enum NetBootServerDefaults {
     public static let bindHost = "0.0.0.0"
+    /// Datagrams of one server that wait to be handled. More are dropped.
+    static let maxPendingDatagrams = 256
     public static let tftpPort: UInt16 = TFTPConstants.defaultPort
     public static let bsdpPort: UInt16 = BOOTPConstants.serverPort
     public static let startAFPServer = true

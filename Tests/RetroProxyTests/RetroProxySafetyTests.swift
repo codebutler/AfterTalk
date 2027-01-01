@@ -12,6 +12,7 @@ import Darwin
 #endif
 import Synchronization
 import TestSupport
+import Utilities
 import SwiftSoup
 import Testing
 @testable import RetroProxy
@@ -930,6 +931,46 @@ struct RetroProxyAccessControlTests {
             #expect(proxy.logBuffer.snapshot().allSatisfy { !$0.isError })
         }
         try await origin.close().get()
+    }
+
+    @Test("A page with many forms inside each other is converted quickly")
+    func nestedForms() throws {
+        let field = "<input name=_charset_ type=hidden>"
+        let page = String(repeating: "<form><div></form>", count: 200) + String(repeating: field, count: 2000)
+        let start = ContinuousClock.now
+        let result = HTMLRewriter.rewriteHTMLForTLSDowngrade(page, normalizeCharsetToUTF8: true, formCharset: "gbk")
+        // About a second here. Selecting the fields of each form took minutes.
+        #expect(start.duration(to: .now) < .seconds(20))
+        // The fields belong to the innermost form.
+        #expect(result.components(separatedBy: "gbk from-utf8 _charset_").count == 2)
+    }
+
+    @Test("Converting stops when the time is up, or when the browser has gone")
+    func conversionLimit() async throws {
+        #expect(throws: WorkLimit.Stopped.self) {
+            try WorkLimit(.zero).run { HTMLRewriter.simplifyHTMLForRetroBrowser("<p>a</p>") }
+        }
+        let cancelled = WorkLimit(.seconds(60))
+        #expect(try cancelled.run { HTMLRewriter.simplifyHTMLForRetroBrowser("<p>a</p>") }.contains("<p>a</p>"))
+        cancelled.cancel()
+        #expect(throws: WorkLimit.Stopped.self) { try cancelled.run { } }
+
+        try await withProxy(page: "<p>a</p>", allowLocal: true, limits: { _ in .init(conversion: .zero) }) { _, _, port, _, send in
+            let answer = try await send("GET http://127.0.0.1:\(port)/ HTTP/1.0\r\n\r\n")
+            #expect(answer.contains(" 502 ") && answer.contains("takes too long to convert"), "\(answer)")
+        }
+    }
+
+    @Test("A body compressed many times, or in very many pieces, is refused")
+    func manyCompressionLayers() throws {
+        // An empty gzip member (RFC 1952 section 2.3) with an empty fixed block (RFC 1951 section 3.2.6)
+        let empty = Data([0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3, 3, 0] + [UInt8](repeating: 0, count: 8))
+        #expect(try HTTPDecompressor.decompress(empty + empty, contentEncoding: "gzip").isEmpty)
+        #expect(throws: HTTPDecompressionError.tooManyLayers) {
+            try HTTPDecompressor.decompress(empty, contentEncoding: "gzip, gzip, identity, gzip")
+        }
+        let members = Data((0...HTTPDecompressor.maxMembers).flatMap { _ in empty })
+        #expect(throws: HTTPDecompressionError.tooManyLayers) { try HTTPDecompressor.gunzip(members) }
     }
 
 #if os(Linux)

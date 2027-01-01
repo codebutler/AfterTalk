@@ -15,6 +15,7 @@
 #if !os(WASI)
 import Foundation
 import SwiftSoup
+import Utilities
 
 // MARK: - Downgraded HTTPS Authority Key
 
@@ -432,13 +433,22 @@ public enum HTMLRewriter {
     /// or replaces what Classic Mac browsers do not know.
     private static func cleanForRetro(_ body: Element) throws {
         // 2. Remove executable, stylesheet, vector, and media elements via DOM selectors.
-        try body.select(retroRemovedSelector).remove()
+        try forEach(in: body, matching: retroRemovedSelector) { try $0.remove() }
 
         // 3. Unwrap <picture> (preserving fallback <img>) and <noscript> fallback markup,
         //    then re-prune any forbidden tags that were nested inside <noscript>.
-        try body.select("picture source").remove()
-        try body.select("picture, noscript").unwrap()
-        try body.select(retroRemovedSelector).remove()
+        var pictureSources: [Element] = []
+        try walk(body, context: false) { element, isInPicture in
+            let tag = element.tagName().lowercased()
+            if tag == "source", isInPicture { pictureSources.append(element) }
+            if tag == "picture" { isInPicture = true }
+        }
+        for source in pictureSources {
+            try WorkLimit.check()
+            try source.remove()
+        }
+        try forEach(in: body, matching: "picture, noscript") { try $0.unwrap() }
+        try forEach(in: body, matching: retroRemovedSelector) { try $0.remove() }
 
         // 4. Strip HTML comment nodes recursively from the DOM tree.
         try removeCommentNodes(in: body)
@@ -446,6 +456,7 @@ public enum HTMLRewriter {
         // 5. Downgrade HTML5 semantic tags and prune modern attributes (preserving `id`).
         let allElements = try body.getAllElements().array()
         for el in allElements {
+            try WorkLimit.check()
             if el === body { continue }
             let tagLower = el.tagName().lowercased()
 
@@ -505,6 +516,7 @@ public enum HTMLRewriter {
         onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)?
     ) throws -> String {
         for element in try frameset.getAllElements().array() {
+            try WorkLimit.check()
             for attribute in element.getAttributes()?.asList() ?? [] {
                 let key = attribute.getKey()
                 if key.lowercased().hasPrefix("on") || isScriptSchemeURL(attribute.getValue()) {
@@ -629,6 +641,7 @@ public enum HTMLRewriter {
     /// shows, and percent-encoded addresses. What a form sends back to the site stays as it is.
     private static func prepareCharactersForRetro(in root: Element, pageCharset: String) throws {
         for element in try root.getAllElements().array() {
+            try WorkLimit.check()
             for name in singleURLAttributes where element.hasAttr(name) {
                 let url = try element.attr(name)
                 let encoded = percentEncodeNonASCII(url, queryCharset: pageCharset)
@@ -710,6 +723,7 @@ public enum HTMLRewriter {
         if case .utf8 = RetroFormCharset.outputCharset(named: pageCharset) { return }
         func encoded(_ url: String) -> String { percentEncodeNonASCII(url, queryCharset: pageCharset, onlyQuery: true) }
         for element in try root.getAllElements().array() {
+            try WorkLimit.check()
             for name in singleURLAttributes where element.hasAttr(name) {
                 let url = try element.attr(name)
                 if encoded(url) != url { try element.attr(name, encoded(url)) }
@@ -766,6 +780,31 @@ public enum HTMLRewriter {
 
     // MARK: - DOM Traversal Helpers
 
+    /// Visits `root` and all elements in it in the order of the page. What `visit` changes in `context` counts for the
+    /// elements inside the one it was called with. Not recursive, for the same reason as `removeCommentNodes`.
+    static func walk<Context>(
+        _ root: Element, context: Context, _ visit: (Element, inout Context) throws -> Void
+    ) throws {
+        var remaining = [(element: root, context: context)]
+        while let (element, inherited) = remaining.popLast() {
+            try WorkLimit.check()
+            var context = inherited
+            try visit(element, &context)
+            for case let child as Element in element.getChildNodes().reversed() {
+                remaining.append((child, context))
+            }
+        }
+    }
+
+    /// Calls `change` with each element that `selector` finds. Taking one out moves all that follow it, so with many of
+    /// them it can take long.
+    private static func forEach(in root: Element, matching selector: String, _ change: (Element) throws -> Void) throws {
+        for element in try root.select(selector).array() {
+            try WorkLimit.check()
+            try change(element)
+        }
+    }
+
     /// Walks every `Element` in `root` to downgrade `https://` (and optional Wayback)
     /// URLs in standard URL attributes, `srcset`, `<meta http-equiv="refresh">`, inline
     /// `style` attributes, and `<style>` blocks.
@@ -775,6 +814,7 @@ public enum HTMLRewriter {
         onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)?
     ) throws {
         for el in try root.getAllElements().array() {
+            try WorkLimit.check()
             for attrName in singleURLAttributes {
                 if el.hasAttr(attrName) {
                     let oldVal = try el.attr(attrName)
@@ -878,6 +918,7 @@ public enum HTMLRewriter {
     private static func removeCommentNodes(in node: Node) throws {
         var remaining = [node]
         while let current = remaining.popLast() {
+            try WorkLimit.check()
             let children = current.getChildNodes()
             let kept = children.filter { !($0 is Comment) }
             // Removing them one by one would move all later children each time.
