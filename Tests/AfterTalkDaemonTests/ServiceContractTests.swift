@@ -129,7 +129,7 @@ struct ServiceContract: Sendable, CustomTestStringConvertible {
             config: { here in ["ports": .array([.string(here.ethernet + ":100-105:Lab")])] },
             actions: [Request("broadcast_rtmp", { _ in [:] })]
         ),
-        ServiceContract(kind: "macip", config: { here in ["transport": here.transport, "dns_server": .string("10.0.0.53")] }),
+        ServiceContract(kind: "macip", config: { here in ["transport": here.transport, "gateway_name": .string("Gateway"), "dns_server": .string("10.0.0.53")] }),
         ServiceContract(
             kind: "time_server",
             config: { here in

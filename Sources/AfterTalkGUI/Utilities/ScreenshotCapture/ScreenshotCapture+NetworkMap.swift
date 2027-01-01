@@ -73,6 +73,7 @@ extension ScreenshotCapture {
         ])
 
         appState.fileSharingService.serverName = "My AfterTalk"
+        appState.computerName.choose("My AfterTalk", save: false)
         appState.fileSharingService.volumes = [
             SharedVolumeConfig(name: "Public", path: "/Users/Shared/Public"),
         ]
@@ -200,7 +201,7 @@ extension ScreenshotCapture {
         ]
 
         let tashTalkIface = TashTalkConstants.interfaceString(device: "/dev/cu.usbserial-FT1")
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
         appState.links.interfaces = ["en0"]
         appState.links.enableTashTalk = true
         appState.links.tashTalkDevice = "/dev/cu.usbserial-FT1"
