@@ -33,7 +33,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "p2p_configure",
-            description: "Enable/disable host P2P Trusted Peers and update visibility ('unlisted'|'discoverable'|'public'), privacy_policy (who may ask to connect: 'directory_and_codes', 'codes_only' for people with your peer code or an invite, 'paused' for nobody), display name, AppleTalk zone, Nostr relays, TURN relay, or automatic safe soft-seed local LAN bridging.",
+            description: "Enable/disable host P2P Trusted Peers and update visibility ('unlisted'|'discoverable'|'public'), privacy_policy (who may ask to connect: 'directory_and_codes', 'codes_only' for people with your peer code or an invite, which also keeps this computer out of the Directory, 'paused' for nobody), display name, AppleTalk zone, Nostr relays, TURN relay, or automatic safe soft-seed local LAN bridging.",
             inputSchema: objSchema(properties: [
                 "enabled": ["type": "boolean"],
                 "visibility": ["type": "string", "enum": .array(PeerVisibility.allCases.map { .string($0.rawValue) })],

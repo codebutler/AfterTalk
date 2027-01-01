@@ -93,7 +93,8 @@ extension P2PManager {
 
     /// Sends a Trust Request to a peer known by its ID, or as soon as its keys are found. The
     /// request's `sentAt` tells which. `viaDirectory` tells the recipient that it was picked from the
-    /// public Directory, which `.codesAndInvitesOnly` nodes refuse.
+    /// public Directory, which `.codesAndInvitesOnly` nodes refuse. Those nodes are not in the
+    /// Directory, so this only matters for a card seen before the node changed its policy.
     @discardableResult
     public func sendTrustRequest(
         peerID: String,
@@ -344,7 +345,7 @@ extension P2PManager {
             notifCont.yield(.snapshotChanged)
 
         case .publicHello:
-            guard config.visibility == .publicOpen else { return }
+            guard config.effectiveVisibility == .publicOpen else { return }
             if let trusted = trustStore.trustedPeer(for: message.fromPeerID) {
                 // Never downgrade a trusted peer to a guest.
                 await openTrustedLink(to: trusted)
