@@ -167,7 +167,12 @@ public actor AURPRouterPort: RouterPort {
             }
         } catch {
             cont.finish()
-            if openGeneration == gen { await report(problem: error.localizedDescription) }
+            guard openGeneration == gen else { return }
+            #if os(WASI) // FoundationEssentials has no localizedDescription
+            await report(problem: "\(error)")
+            #else
+            await report(problem: error.localizedDescription)
+            #endif
             return
         }
         guard openGeneration == gen else {
