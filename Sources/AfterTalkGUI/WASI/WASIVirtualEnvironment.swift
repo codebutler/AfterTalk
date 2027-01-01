@@ -879,7 +879,7 @@ final class WASIVirtualEnvironment {
                     let clientTransport = WASINodeAFPTransport(node: Self.node, serverSLS: serverSLS)
                     await self.openInitialBrowserSession(
                         serverName: serverName,
-                        volumeName: "Macintosh HD",
+                        volumeName: builtinConfig.name,
                         transport: clientTransport,
                         appState: appState
                     )
@@ -897,6 +897,8 @@ final class WASIVirtualEnvironment {
         volume: WASIVFSVolume, builtin: SharedVolumeConfig
     ) async throws {
         let sharing = appState.fileSharingService
+        let isReadOnly = sharing.effectiveReadOnly(for: builtin)
+        volume.updateVolumeMetadata(name: builtin.name, isReadOnly: isReadOnly)
         // Bind DDP socket 250 (classic AFP Server Listening Socket) on our real AppleTalkNode.
         let sock = try await self.openServerSocket()
 
@@ -914,13 +916,7 @@ final class WASIVirtualEnvironment {
         afpConfig.enableTCP = Self.isVirtualLANMode
         afpConfig.tcpPort = 548
         afpConfig.advertisedTCPAddresses = ["10.0.2.1"]
-        afpConfig.volumeAccess = [
-            volume.volumeID: AFPVolumeAccess(
-                guestAllowed: sharing.allowGuest,
-                guestReadOnly: builtin.isReadOnly || builtin.guestReadOnly,
-                p2pAudience: builtin.p2pAudience
-            ),
-        ]
+        afpConfig.volumeAccess = [volume.volumeID: sharing.access(for: builtin)]
         if let mgr = appState.p2pService.manager {
             let metaRegistry = sharing.liveVolumeMeta
             afpConfig.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in
@@ -928,7 +924,8 @@ final class WASIVirtualEnvironment {
             }
             afpConfig.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
         }
-        if !Self.isVirtualLANMode {
+        afpConfig.loginMessage = sharing.loginMessage
+        if !Self.isVirtualLANMode, sharing.loginMessage.isEmpty {
             afpConfig.loginMessage = "Welcome to \(serverName) — real AFP 2.2 over EtherTalk Phase 2 in WebAssembly!"
         }
 
@@ -959,7 +956,7 @@ final class WASIVirtualEnvironment {
             : "Sharing \"\(serverName)\" on wasm0"
         sharing.liveVolumeIDs = [builtin.id: volume.volumeID]
         sharing.liveVolumeMeta.reset([
-            volume.volumeID: (builtin.name, builtin.p2pAudience, builtin.isReadOnly),
+            volume.volumeID: (builtin.name, builtin.p2pAudience, isReadOnly),
         ])
 
         await core.setSessionObserver { [weak sharing] _ in
