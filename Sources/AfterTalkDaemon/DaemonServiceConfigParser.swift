@@ -1295,6 +1295,7 @@ public enum DaemonServiceConfigParser {
             // daemon restart.
             id: dict["id"]?.stringValue ?? AFPBackupJobConfig.stableID(
                 transport: transport,
+                username: isGuest ? "" : username,
                 volumeName: volumeName,
                 remoteSubpath: remoteSubpath,
                 destinationPath: destination

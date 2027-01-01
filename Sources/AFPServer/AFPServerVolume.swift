@@ -1745,22 +1745,32 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// Mac name → host file name (`/` → `:`, and a period at the start → `:2e`).
     static func hostName(_ macName: String) -> String {
         let name = swapSeparators(macName)
-        if isHidden(name) {
-            return ":2e" + String(Substring(name.utf8.dropFirst()))
-        }
+        if isHidden(name) { return ":2e" + String(Substring(name.utf8.dropFirst())) }
         // A Mac name that looks like one of these two gets its own "/" written out, so that it can be told apart.
-        if name.utf8.starts(with: ":2e".utf8) || name.utf8.starts(with: ":2f".utf8) {
-            return ":2f" + String(Substring(name.utf8.dropFirst()))
-        }
-        return name
+        return escapeCode(name) == nil ? name : ":2f" + String(Substring(name.utf8.dropFirst()))
     }
 
     /// Host file name → Mac name, the reverse of ``hostName(_:)``.
     static func macName(_ hostName: String) -> String {
-        for (code, character) in [(":2e", "."), (":2f", "/")] where hostName.utf8.starts(with: code.utf8) {
-            return character + swapSeparators(String(Substring(hostName.utf8.dropFirst(3))))
+        let rest = String(Substring(hostName.utf8.dropFirst(3)))
+        switch escapeCode(hostName) {
+        case UInt8(ascii: "e"):
+            return "." + swapSeparators(rest)
+        // Any other name was not written here, such as `:2fNotes` from a host program.
+        case UInt8(ascii: "f") where escapeCode(":" + rest) != nil:
+            return "/" + swapSeparators(rest)
+        default:
+            return swapSeparators(hostName)
         }
-        return swapSeparators(hostName)
+    }
+
+    /// The last letter of `:2e` or `:2f`, in lower case, if the host name starts with one. In any case,
+    /// because a disk may not tell `:2E` from `:2e`.
+    private static func escapeCode(_ hostName: String) -> UInt8? {
+        let start = Array(hostName.utf8.prefix(3))
+        guard start.count == 3, start[0] == UInt8(ascii: ":"), start[1] == UInt8(ascii: "2") else { return nil }
+        let letter = start[2] | 0x20
+        return letter == UInt8(ascii: "e") || letter == UInt8(ascii: "f") ? letter : nil
     }
 
     /// Whether the host hides the name. Looks at bytes, because a period with an accent after it is another `Character`.
@@ -1955,8 +1965,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     private func shadowCheck(_ names: some Sequence<String>) -> (String) -> Bool {
         var all: Set<[UInt8]>?
         return { [self] name in
-            // ASCII has one form only.
-            guard name.utf8.contains(where: { $0 >= 0x80 }), let sent = try? hostElement(Self.macName(name)),
+            // Other names have one form only.
+            guard name.utf8.contains(where: { $0 >= 0x80 }) || Self.escapeCode(name) != nil, let sent = try? hostElement(Self.macName(name)),
                   !sent.utf8.elementsEqual(name.utf8) else { return false }
             if all == nil { all = Set(names.map { Array($0.utf8) }) }
             return all?.contains(Array(sent.utf8)) == true

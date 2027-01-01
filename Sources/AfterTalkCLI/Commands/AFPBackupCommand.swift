@@ -50,7 +50,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
     var volume: String?
 
     @Option(name: .long, help: "Remote folder subpath inside the volume (default: /)")
-    var path: String = "/"
+    var path: String?
 
     // MARK: - Backup Options
 
@@ -211,9 +211,10 @@ struct AFPBackupCommand: AsyncParsableCommand {
             destinationPath: destinationPath,
             snapshots: snapshots,
             host: host?.trimmingCharacters(in: .whitespacesAndNewlines),
-            port: connection.port == 548 ? nil : connection.port,
+            // 548 is also the value without `--port`. It counts only together with a server.
+            port: host == nil && connection.port == 548 ? nil : connection.port,
             volume: volume,
-            folder: path == "/" ? nil : path,
+            folder: path,
             interval: interval == .manual && overdueHours != nil ? .daily : interval,
             overdueAfterSeconds: overdueHours.map { $0 * 3600.0 }
         )
@@ -326,14 +327,15 @@ struct AFPBackupCommand: AsyncParsableCommand {
         return AFPBackupJobConfig(
             // Old snapshots are found and pruned by this ID, also after a restart.
             id: AFPBackupJobConfig.stableID(
-                transport: transport, volumeName: volume ?? "", remoteSubpath: path, destinationPath: destinationPath
+                transport: transport, username: isGuestMode ? "" : login.user ?? "", volumeName: volume ?? "",
+                remoteSubpath: path ?? "/", destinationPath: destinationPath
             ),
             name: displayName,
             transport: transport,
             isGuest: isGuestMode,
             username: login.user ?? "",
             volumeName: volume ?? "",
-            remoteSubpath: path,
+            remoteSubpath: path ?? "/",
             destinationPath: destinationPath,
             interval: interval,
             enabled: true,

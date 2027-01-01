@@ -769,8 +769,15 @@ struct AFPBackupTests {
         await manager.removeJob(id: "mac")
         _ = try await manager.upsertJob(job)
         _ = try? await manager.runBackupNow(jobID: "mac")
+        // Another server does not get them.
+        _ = try await manager.upsertJob(job, credentials: given)
+        var moved = job
+        moved.transport.host = "127.0.0.2"
+        _ = try await manager.upsertJob(moved)
+        _ = try? await manager.runBackupNow(jobID: "mac")
         #expect(await logins.seen == [
             given, given, AFPBackupCredentials(password: "other", volumePassword: "vol"), AFPBackupCredentials(),
+            AFPBackupCredentials(),
         ])
     }
 

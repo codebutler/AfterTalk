@@ -229,16 +229,19 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
     /// An ID that is the same for every run with the same source and destination.
     ///
     /// One-shot runs and jobs without a configured ID use it, so a later run recognizes the
-    /// snapshots of an earlier one.
+    /// snapshots of an earlier one. Users may see different files, so each has its own.
+    ///
+    /// - Parameter username: Empty for guests.
     public static func stableID(
         transport: AFPBackupTransportConfig,
+        username: String,
         volumeName: String,
         remoteSubpath: String,
         destinationPath: String
     ) -> String {
         let source = [
             transport.transportType.lowercased(), transport.host.lowercased(), String(transport.port),
-            transport.interface ?? "", volumeName, remoteSubpath, destinationPath,
+            transport.interface ?? "", username, volumeName, remoteSubpath, destinationPath,
         ].joined(separator: "\u{0}")
         #if os(WASI)
         // No crypto library there. The ID only has to be the same each time.

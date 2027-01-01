@@ -129,6 +129,10 @@ public actor AFPBackupManager {
             throw AFPBackupError.invalidConfiguration("Destination folder path cannot be empty.")
         }
 
+        // Passwords in memory are for the server and user they were given for.
+        if let old = jobs.first(where: { $0.id == job.id }), old.transport != job.transport || old.username != job.username {
+            unsavedCredentials.removeValue(forKey: job.id)
+        }
         if let credentials { keep(credentials, for: job) }
 
         var job = job
@@ -427,6 +431,7 @@ public actor AFPBackupManager {
             // next run needs the same one to find and prune them.
             config.id = AFPBackupJobConfig.stableID(
                 transport: config.transport,
+                username: config.isGuest ? "" : config.username,
                 volumeName: config.volumeName,
                 remoteSubpath: config.remoteSubpath,
                 destinationPath: config.destinationPath
