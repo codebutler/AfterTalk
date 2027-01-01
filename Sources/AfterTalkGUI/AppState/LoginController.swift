@@ -279,10 +279,13 @@ final class LoginController {
                 ))
             } catch {
                 await createdClient?.disconnect()
-                if !(error is CancellationError), self.connectGeneration == generation {
-                    self.host?.showError(
-                        title: "The connection could not be made.", message: error.localizedDescription
-                    )
+                if self.connectGeneration == generation {
+                    // Not after the user refused to send the password unencrypted.
+                    if !(error is CancellationError) {
+                        self.host?.showError(
+                            title: "The connection could not be made.", message: error.localizedDescription
+                        )
+                    }
                     // Without a login window there is nothing left to try again from.
                     if self.server == nil { self.host?.loginDidCancel() }
                 }

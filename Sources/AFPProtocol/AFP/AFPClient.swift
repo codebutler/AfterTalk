@@ -845,10 +845,11 @@ public actor AFPClient {
             password: password
         )
 
+        // Also when the server then asks for a new password, which continues this login.
+        sentPasswordUnencrypted = true
         _ = try await transport.sendAFPCommand(cmd)
 
         isLoggedIn = true
-        sentPasswordUnencrypted = true
         logger.info("Logged in as '\(username)' (cleartext)")
     }
 

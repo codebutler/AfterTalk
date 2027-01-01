@@ -27,6 +27,7 @@ struct AfterTalkScene: Scene {
         state._focusedGetInfo = nil
         // The services may still need a moment to stop.
         if state.isQuitting { return }
+        state.followToolsTunnel()
 
         // Render Platinum Widget Gallery if launched with --widget-gallery
         if state.showWidgetGallery {

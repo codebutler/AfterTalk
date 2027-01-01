@@ -73,4 +73,17 @@ struct NetworkMapDropTests {
         #expect(resolving.following(loginTo: twin) == nil)
         #expect(resolving.following(loginTo: found) != nil)
     }
+
+    @Test("The search leaves a tunnel to AppleTalk Tools while their window is open")
+    func toolsTunnel() {
+        app.resolverService.selectNetwork(of: "aurp://Router.example:387?localPort=3870")
+        app.followToolsTunnel()
+        #expect(app.toolsTunnel == nil)
+        app.showAppleTalkTools = true
+        app.followToolsTunnel()
+        #expect(app.toolsTunnel == AURPTunnelID(host: "router.example", localPort: 3870))
+        app.resolverService.selectNetwork(of: "eth0")
+        app.followToolsTunnel()
+        #expect(app.toolsTunnel == nil)
+    }
 }

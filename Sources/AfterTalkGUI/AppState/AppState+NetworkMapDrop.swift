@@ -525,6 +525,11 @@ extension AppState {
             awaitedBonjourName: bonjour?.serviceName
         )
         connectNetworkMapNodeAFP(node)
+        // No login has begun and none will, for example because the server has no method that AfterTalk knows.
+        if let pending = networkMapState.pendingAFPDropAfterConnect, pending.selection == nil,
+           pending.awaitedBonjourName == nil || bonjour?.hasCompatibleUAM != true {
+            networkMapState.pendingAFPDropAfterConnect = nil
+        }
     }
 
     /// Completes any deferred Network Map drop waiting for a newly opened AFP volume session.

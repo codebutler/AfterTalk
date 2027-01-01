@@ -185,6 +185,18 @@ extension AppState {
         chooserPrinters.reconcileSelection()
     }
 
+    /// Leaves the AURP tunnel that AppleTalk Tools is set to, while its window is open, to the tools.
+    func followToolsTunnel() {
+        let isTunnel = showAppleTalkTools && resolverService.activeTransportMode == .aurp
+        let tunnel = isTunnel ? AURPTunnelID(
+            host: resolverService.aurpPeerHost.trimmingCharacters(in: .whitespaces).lowercased(),
+            localPort: UInt16(resolverService.aurpLocalPort) ?? AURPConstants.defaultPort
+        ) : nil
+        guard tunnel != toolsTunnel else { return }
+        toolsTunnel = tunnel
+        updatePausedTunnels()
+    }
+
     /// Leaves an AURP tunnel to the connection that uses it, and searches it again afterwards.
     ///
     /// All other networks can be searched during a login. A tunnel has one session with its peer
@@ -193,9 +205,10 @@ extension AppState {
         let transports = [pendingLogin?.transport].compactMap { $0 }
             + clientContexts.values.map(\.selection.transport)
             + fskitService.mountedTransports
-        let used: [(host: String, localPort: UInt16)] = transports.compactMap {
+        var used: [(host: String, localPort: UInt16)] = transports.compactMap {
             if case .aurp(let host, _, let localPort, _) = $0 { (host.lowercased(), localPort) } else { nil }
         }
+        if let toolsTunnel { used.append((toolsTunnel.host, toolsTunnel.localPort)) }
         discovery.nbp.pause(Set(aurpInterfaces.filter { interface in
             guard let tunnel = AURPConstants.parseSpec(interface) else { return false }
             return used.contains { $0 == (tunnel.peerHost.lowercased(), tunnel.localPort) }

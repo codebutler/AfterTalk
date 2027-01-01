@@ -72,9 +72,12 @@ final class GameLobbyWatcher {
     ) -> AppleTalkToolTransportSpec? {
         let interface = target.interfaceName.isEmpty ? app.links.defaultInterface : target.interfaceName
         guard !interface.isEmpty else { return nil }
-        return AppleTalkToolTransportSpec(
+        let network = AppleTalkToolTransportSpec(
             interface: interface, useXPC: app.shouldUseHelper(forInterface: interface)
         )
+        // An AURP tunnel has one session with its peer, which belongs to the search for devices.
+        if case .aurp = network { return nil }
+        return network
     }
 
     /// Sends one AEP Echo request (`DDP type 4`, SAS socket 4)

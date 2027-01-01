@@ -181,6 +181,8 @@ final class AppState {
     let chooserPrinters = ChooserPrinters()
     @State var selectedRemoteControlHostID: String?
     var hasAutoStartedDiscovery: Bool = false
+    /// The AURP tunnel that AppleTalk Tools uses.
+    var toolsTunnel: AURPTunnelID?
     /// The server that the user is logging in to, until its volumes are shown or the login ends.
     var pendingLogin: ServerSelection?
 

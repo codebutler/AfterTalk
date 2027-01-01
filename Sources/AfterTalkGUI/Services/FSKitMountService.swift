@@ -609,8 +609,7 @@ final class FSKitMountService {
             statusMessage = ""
             return
         }
-        var request: AFPMountRequest
-        let temporaryLogin: AFPTemporaryMountLogin
+        let request: AFPMountRequest
         do {
             request = try AFPMountRequest(
                 network: selection.transport.network,
@@ -619,31 +618,29 @@ final class FSKitMountService {
                 username: isGuest ? nil : username,
                 readOnly: readOnly
             )
-            // Without "keep password" they are saved only for the mount.
-            temporaryLogin = try AFPTemporaryMountLogin(
-                serverKey: request.keychainKey,
-                username: isGuest ? nil : username,
-                password: password,
-                volumeName: volumeName,
-                volumePassword: volumePassword
-            )
         } catch {
             isMounting = false
             errorMessage = error.localizedDescription
             statusMessage = ""
             return
         }
-        func restoreKeychain() {
-            if keepPasswordInKeychain { temporaryLogin.keep() } else { temporaryLogin.restore() }
-        }
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                // The user already allowed this server to get the password unencrypted.
-                if let openClient, await openClient.sentPasswordUnencrypted { request.allowCleartextPassword() }
+                // Without "keep password" they are saved only for the mount.
+                let temporaryLogin = try AFPTemporaryMountLogin(
+                    serverKey: request.keychainKey,
+                    username: isGuest ? nil : username,
+                    password: password,
+                    volumeName: volumeName,
+                    volumePassword: volumePassword,
+                    allowsCleartext: await openClient?.sentPasswordUnencrypted ?? false
+                )
+                defer {
+                    if keepPasswordInKeychain { temporaryLogin.keep() } else { temporaryLogin.restore() }
+                }
                 let mountPoint = try await Self.performMount(url: request.url, volumeName: volumeName, readOnly: readOnly)
-                restoreKeychain()
                 self.statusMessage = readOnly
                     ? "Mounted \"\(volumeName)\" read-only in Finder."
                     : "Mounted \"\(volumeName)\" in Finder."
@@ -652,7 +649,6 @@ final class FSKitMountService {
                     PlatformBridge.openURL(mountPoint)
                 }
             } catch {
-                restoreKeychain()
                 self.errorMessage = PlatinumForm.friendlyError(error)
                 self.statusMessage = ""
             }

@@ -87,6 +87,13 @@ enum ChooserServerRow {
     }
 }
 
+/// What tells the AURP tunnels of this computer apart.
+struct AURPTunnelID: Equatable {
+    /// In lower case.
+    let host: String
+    let localPort: UInt16
+}
+
 /// A server selected for connection
 struct ServerSelection {
     enum Transport: Equatable {

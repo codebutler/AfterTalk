@@ -226,7 +226,8 @@ extension AppState {
     /// Whether the focused window is the screen of another computer, which then gets the keys.
     var controlsOtherComputer: Bool {
         switch _focusedWindow {
-        case .timbuktuRemoteScreen, .anaRemoteScreen: true
+        case .timbuktuRemoteScreen(let window): window.isControlMode
+        case .anaRemoteScreen(let window): window.isControlMode && !window.isScreenLocked
         default: false
         }
     }

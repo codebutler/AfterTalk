@@ -34,7 +34,7 @@ public struct AFPMountRequest: Sendable, Equatable {
         }
     }
 
-    public private(set) var url: URL
+    public let url: URL
     /// The server key of the passwords in the Keychain.
     public let keychainKey: String
 
@@ -74,20 +74,6 @@ public struct AFPMountRequest: Sendable, Equatable {
         guard let url = components.url else { throw Failure.invalidAddress }
         self.url = url
     }
-
-    /// Lets the extension log in with `Cleartxt Passwrd` if the server has nothing better. Only for a server
-    /// where the user has allowed this.
-    public mutating func allowCleartextPassword() {
-        url.append(queryItems: [URLQueryItem(name: Self.cleartextOption, value: "1")])
-    }
-
-    /// Whether `url` has the option that ``allowCleartextPassword()`` adds.
-    public static func allowsCleartextPassword(_ url: URL) -> Bool {
-        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
-            .contains { $0.name == cleartextOption && $0.value == "1" } ?? false
-    }
-
-    private static let cleartextOption = "cleartext"
 }
 
 extension AFPMountRequest {
@@ -110,6 +96,8 @@ public struct AFPTemporaryMountLogin: Sendable {
     private let serverKey: String
     private let login: (username: String, password: String)?
     private let volume: (name: String, password: String)?
+    /// The user whose password may be sent with `Cleartxt Passwrd`.
+    private let cleartextUser: String?
 
     /// Another mount is using a different password for the same login.
     public struct InUse: LocalizedError {
@@ -119,10 +107,14 @@ public struct AFPTemporaryMountLogin: Sendable {
     }
 
     /// Saves the passwords that are given, over those saved before.
+    /// - Parameter allowsCleartext: The user has allowed this server to get the password unencrypted. This is
+    ///   kept beside the password and not in the address, which any program can make up.
     public init(
-        serverKey: String, username: String?, password: String?, volumeName: String, volumePassword: String?
+        serverKey: String, username: String?, password: String?, volumeName: String, volumePassword: String?,
+        allowsCleartext: Bool
     ) throws {
         self.serverKey = serverKey
+        var cleartextUser: String?
         if let username, !username.isEmpty, let password, !password.isEmpty {
             login = (username, password)
             guard Self.values.begin(Self.loginKey(serverKey, username), value: password, load: {
@@ -130,9 +122,16 @@ public struct AFPTemporaryMountLogin: Sendable {
             }, store: {
                 AFPKeychainStore.savePassword(password, serverKey: serverKey, username: username)
             }) else { throw InUse() }
+            let approval = Self.approvalKey(serverKey)
+            if allowsCleartext, Self.values.begin(Self.loginKey(approval, username), value: "1", load: {
+                AFPKeychainStore.loadPassword(serverKey: approval, username: username)
+            }, store: {
+                AFPKeychainStore.savePassword("1", serverKey: approval, username: username)
+            }) { cleartextUser = username }
         } else {
             login = nil
         }
+        self.cleartextUser = cleartextUser
         guard let volumePassword, !volumePassword.isEmpty else {
             volume = nil
             return
@@ -149,8 +148,22 @@ public struct AFPTemporaryMountLogin: Sendable {
         volume = (volumeName, volumePassword)
     }
 
+    /// Whether the program that mounts a volume now says that the user's password may be sent unencrypted.
+    public static func allowsCleartextPassword(serverKey: String, username: String) -> Bool {
+        AFPKeychainStore.loadPassword(serverKey: approvalKey(serverKey), username: username) == "1"
+    }
+
+    private func endApproval() {
+        guard let cleartextUser else { return }
+        let approval = Self.approvalKey(serverKey)
+        Self.values.end(Self.loginKey(approval, cleartextUser)) { _ in
+            AFPKeychainStore.deletePassword(serverKey: approval, username: cleartextUser)
+        }
+    }
+
     /// Puts back what was in the Keychain before, once no other mount uses the same login.
     public func restore() {
+        endApproval()
         if let login {
             Self.values.end(Self.loginKey(serverKey, login.username)) { previous in
                 if let previous {
@@ -171,12 +184,14 @@ public struct AFPTemporaryMountLogin: Sendable {
         }
     }
 
-    /// Leaves the passwords in the Keychain.
+    /// Leaves the passwords in the Keychain. The permission to send them unencrypted is for one mount only.
     public func keep() {
+        endApproval()
         if let login { Self.values.keep(Self.loginKey(serverKey, login.username)) }
         if let volume { Self.values.keep(Self.volumeKey(serverKey, volume.name)) }
     }
 
+    private static func approvalKey(_ serverKey: String) -> String { "cleartext:\(serverKey)" }
     private static func loginKey(_ serverKey: String, _ username: String) -> String { "login \(username)@\(serverKey)" }
     private static func volumeKey(_ serverKey: String, _ name: String) -> String { "volume \(name)@\(serverKey)" }
 }
