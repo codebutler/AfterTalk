@@ -73,9 +73,6 @@ struct DialInCLIOptions: ParsableArguments {
     @Option(name: .long, help: "Server display name advertised during login / CHAP challenge (default: AfterTalk ARAP)")
     var serverName: String = ARAPServerConfiguration.Defaults.serverName
 
-    @Option(name: .long, help: "Optional greeting banner sent to ARAP dial-in clients during authentication")
-    var banner: String = ARAPServerConfiguration.Defaults.banner
-
     @Option(name: .long, help: "Maximum connection duration per dial-in session in seconds (0 = unlimited)")
     var maxConnectTime: UInt32 = ARAPServerConfiguration.Defaults.maxConnectTimeSeconds
 
@@ -250,7 +247,6 @@ struct DialInCLIOptions: ParsableArguments {
                 network: network,
                 zone: zone,
                 serverName: serverName,
-                banner: banner,
                 allowGuest: allowGuest,
                 users: accounts,
                 maxConnectTimeSeconds: maxConnectTime,

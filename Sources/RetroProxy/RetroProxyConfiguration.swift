@@ -156,13 +156,8 @@ extension RetroHTTPProxyConfiguration {
 
         let trimmedDate = (waybackDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveDate = trimmedDate.isEmpty ? RetroProxyDefaults.waybackDate : trimmedDate
-        // Validate Wayback timestamp when Wayback mode is active (4..14 ASCII digits per Wayback spec).
-        if transformMode == .wayback {
-            let validDigits = effectiveDate.count >= 4 && effectiveDate.count <= 14
-                && effectiveDate.allSatisfy { $0 >= "0" && $0 <= "9" }
-            guard validDigits else {
-                throw RetroProxyConfigError.invalidWaybackDate(effectiveDate)
-            }
+        if transformMode == .wayback, !WaybackURLRewriter.isValidDatePin(effectiveDate) {
+            throw RetroProxyConfigError.invalidWaybackDate(effectiveDate)
         }
 
         let trimmedBase = (waybackBaseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

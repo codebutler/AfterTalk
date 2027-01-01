@@ -28,7 +28,7 @@ struct AirPrintLimitsTests {
         )
         return AirPrintIPPServer(configuration: configuration, multipleOperationTimeout: holdTimeout, deliverJob: { job in
             try await Task.sleep(for: printing)
-            return (job.documentData.count, "ok")
+            return (job.documentData.count, 2, "ok")
         })
     }
 
@@ -332,7 +332,7 @@ struct AirPrintLimitsTests {
         }
         let server = AirPrintIPPServer(
             configuration: try AirPrintBridgeConfiguration.build(bindHost: "127.0.0.1", port: 0, enableBonjour: false, printers: printers),
-            deliverJob: { job in (job.documentData.count, job.printer.id) }
+            deliverJob: { job in (job.documentData.count, 1, job.printer.id) }
         )
         _ = try await server.start()
         let text = IPPAttribute(name: "document-format", value: .mimeMediaType("text/plain"))

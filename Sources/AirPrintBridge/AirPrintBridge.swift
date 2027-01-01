@@ -303,7 +303,7 @@ public actor AirPrintBridge {
     }
 
     /// Render `job` and send it to its printer once the reply socket is free.
-    func renderAndForwardViaAppleTalk(_ job: AirPrintSubmittedJob) async throws -> (forwardedBytes: Int, detail: String) {
+    func renderAndForwardViaAppleTalk(_ job: AirPrintSubmittedJob) async throws -> (forwardedBytes: Int, pages: Int?, detail: String) {
         guard let io = appleTalkIO, let localAddr = localAppleTalkAddress else {
             throw AirPrintServerError.notStarted
         }
@@ -329,7 +329,7 @@ public actor AirPrintBridge {
         with driver: any PrinterDriver,
         io: any AppleTalkDatagramIO,
         localAddr: AppleTalkAddress
-    ) async throws -> (forwardedBytes: Int, detail: String) {
+    ) async throws -> (forwardedBytes: Int, pages: Int?, detail: String) {
         let resolved = try await PAPPrinterResolver.resolve(
             target: Self.resolverTarget(for: job.printer),
             zone: job.printer.zone,
@@ -350,7 +350,8 @@ public actor AirPrintBridge {
 
         let copySuffix = copyCount > 1 ? " ×\(copyCount)" : ""
         let detail = "\(rendered.summary) -> \(resolved.name)\(copySuffix)"
-        return (rendered.wireData.count * copyCount, detail)
+        let pages = rendered.pageCount > 0 ? rendered.pageCount * copyCount : nil
+        return (rendered.wireData.count * copyCount, pages, detail)
     }
 
     /// The printer's name, or its address if it has no name.

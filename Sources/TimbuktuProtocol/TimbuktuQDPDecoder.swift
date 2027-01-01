@@ -576,8 +576,10 @@ public final class TimbuktuQDPDecoder {
 
     private struct PortState {
         var origin = TimbuktuCoordCoder.Point(v: 0, h: 0)
-        var clipRect: TimbuktuCoordCoder.Rect? = nil
-        var visRect: TimbuktuCoordCoder.Rect? = nil
+        /// The clipping region (`clipRgn`), `nil` when nothing is clipped.
+        var clip: PortClip? = nil
+        /// The part of the window that no other window covers (`visRgn`).
+        var visible: PortClip? = nil
         var fgColor: UInt32 = 0x0000_0000 // black
         var bgColor: UInt32 = 0x00FF_FFFF // white
         var hiliteColor: UInt32 = 0x0000_0001
@@ -592,6 +594,22 @@ public final class TimbuktuQDPDecoder {
         var fillPixPat: PixPatData? = nil
         var penPixPat: PixPatData? = nil
         var backPixPat: PixPatData? = nil
+    }
+
+    /// A region that limits drawing in a port, in the port's local coordinates.
+    private struct PortClip {
+        var bounds: TimbuktuCoordCoder.Rect
+        /// `nil` when the region is the rectangle `bounds`.
+        var region: TimbuktuRegion? = nil
+        /// How far the region has moved since it was sent. `bounds` has moved already.
+        var moved = (h: 0, v: 0)
+    }
+
+    /// The pixels of the screen that the active port may draw to.
+    private struct DrawingArea {
+        var minX: Int, minY: Int, maxX: Int, maxY: Int
+        /// Regions that limit the area further, and where their coordinate 0, 0 is on the screen.
+        var regions: [(region: TimbuktuRegion, h: Int, v: Int)] = []
     }
 
     private struct PixPatData {
@@ -645,7 +663,13 @@ public final class TimbuktuQDPDecoder {
     /// - `bpp <= 8`: CLUT index `0..255` (1bpp: `0` = white, `1` = black)
     /// - `bpp == 16`: RGB555 `0RRRRRGGGGGBBBBB`
     /// - `bpp == 32`: `0x00RRGGBB`
+    ///
+    /// Pixels that the host hasn't drawn yet also have the bit `undrawnFlag`. Drawing replaces it with the color.
     private var nativePixels: [UInt32]
+    /// Marks a pixel that is white only because nothing was drawn there. Above the bits of every pixel depth.
+    private static let undrawnFlag: UInt32 = 0x8000_0000
+    /// Whether the host has drawn anything. The size and the colors of the screen come before the first picture.
+    private var hasDrawn = false
     /// 256-entry CLUT storing `(r, g, b)` 8-bit channels for `bpp <= 8`.
     private var clut: [(r: UInt8, g: UInt8, b: UInt8)]
 
@@ -677,7 +701,7 @@ public final class TimbuktuQDPDecoder {
         self.width = clampedWidth
         self.height = min(max(1, initialHeight), Self.maxScreenDimension, Self.maxScreenPixels / clampedWidth)
         self.pixelDepth = Self.sanitizeDepth(initialDepth)
-        self.nativePixels = [UInt32](repeating: 0, count: self.width * self.height)
+        self.nativePixels = [UInt32](repeating: Self.undrawnFlag, count: self.width * self.height)
         self.clut = Self.defaultMacCLUT(forDepth: self.pixelDepth)
     }
 
@@ -861,7 +885,9 @@ public final class TimbuktuQDPDecoder {
             sequenceNumber: sequenceNumber,
             cursorX: cursorX,
             cursorY: cursorY,
-            cursor: cursor
+            cursor: cursor,
+            hasPicture: hasDrawn,
+            isFullyDrawn: hasDrawn && !nativePixels.contains { $0 & Self.undrawnFlag != 0 }
         )
     }
 
@@ -1035,6 +1061,8 @@ public final class TimbuktuQDPDecoder {
     private func executeCommandBatch(_ payload: [UInt8]) throws -> Bool {
         var c = 0
         var drew = false
+        var changedScreen = false
+        defer { if drew { hasDrawn = true } }
 
         while c < payload.count {
             let op = payload[c]
@@ -1095,23 +1123,26 @@ public final class TimbuktuQDPDecoder {
                 _ = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bpr, height: 16, bpp: crsrBpp)
 
             case 0x08:
-                ports[activePortIndex].clipRect = try readRegion(payload, cursor: &c)?.bbox
+                ports[activePortIndex].clip = try portClip(readRegion(payload, cursor: &c))
 
             case 0x09:
-                ports[activePortIndex].visRect = try readRegion(payload, cursor: &c)?.bbox
+                ports[activePortIndex].visible = try portClip(readRegion(payload, cursor: &c))
 
             case 0x0A:
                 let oldOrigin = ports[activePortIndex].origin
                 let newOrigin = try coords.readDeltaPoint(payload, cursor: &c)
-                if newOrigin != oldOrigin, let vis = ports[activePortIndex].visRect {
+                if newOrigin != oldOrigin, var visible = ports[activePortIndex].visible {
                     let dv = newOrigin.v &- oldOrigin.v
                     let dh = newOrigin.h &- oldOrigin.h
-                    ports[activePortIndex].visRect = TimbuktuCoordCoder.Rect(
-                        top: vis.top &+ dv,
-                        left: vis.left &+ dh,
-                        bottom: vis.bottom &+ dv,
-                        right: vis.right &+ dh
+                    visible.bounds = TimbuktuCoordCoder.Rect(
+                        top: visible.bounds.top &+ dv,
+                        left: visible.bounds.left &+ dh,
+                        bottom: visible.bounds.bottom &+ dv,
+                        right: visible.bounds.right &+ dh
                     )
+                    visible.moved.v += Int(dv)
+                    visible.moved.h += Int(dh)
+                    ports[activePortIndex].visible = visible
                 }
                 ports[activePortIndex].origin = newOrigin
 
@@ -1214,9 +1245,9 @@ public final class TimbuktuQDPDecoder {
                     width = newW
                     height = newH
                     try charge(width * height)
-                    nativePixels = [UInt32](repeating: whitePixelValue(), count: width * height)
+                    nativePixels = [UInt32](repeating: whitePixelValue() | Self.undrawnFlag, count: width * height)
                 }
-                drew = true
+                changedScreen = true
 
             case 0x3A:
                 // CLUT update: repeated (idx:i16 BE, R:u16 BE, G:u16 BE, B:u16 BE) until negative byte (2B sentinel)
@@ -1236,7 +1267,7 @@ public final class TimbuktuQDPDecoder {
                         clut[idx] = (UInt8(r16 >> 8), UInt8(g16 >> 8), UInt8(b16 >> 8))
                     }
                 }
-                drew = true
+                changedScreen = true
 
             case 0x3E:
                 try handleCopyBits(payload, cursor: &c)
@@ -1317,10 +1348,10 @@ public final class TimbuktuQDPDecoder {
                 drew = drew || points.count >= 2
 
             case 0x63:
-                ports[activePortIndex].clipRect = try coords.readDeltaRect(payload, cursor: &c)
+                ports[activePortIndex].clip = PortClip(bounds: try coords.readDeltaRect(payload, cursor: &c))
 
             case 0x64:
-                ports[activePortIndex].visRect = try coords.readDeltaRect(payload, cursor: &c)
+                ports[activePortIndex].visible = PortClip(bounds: try coords.readDeltaRect(payload, cursor: &c))
 
             case 0x65:
                 // SaveBits Push (max depth 7)
@@ -1360,7 +1391,7 @@ public final class TimbuktuQDPDecoder {
                 )
             }
         }
-        return drew
+        return drew || changedScreen
     }
 
     // MARK: - Direct Framebuffer Pixel-Block Opcodes (`0x05`, `0x15`, `0x16`, `0x33`)
@@ -1470,7 +1501,7 @@ public final class TimbuktuQDPDecoder {
             rawBytes = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bpr, height: dstRect.height, bpp: effBpp)
         }
 
-        let clip = globalClipBounds()
+        let area = drawingArea()
         if srcBpp == 0 {
             // 1-bit using active port ForeColor (1) / BackColor (0); srcOr (1) skips 0-bits
             let p = ports[activePortIndex]
@@ -1482,13 +1513,13 @@ public final class TimbuktuQDPDecoder {
                 palette: [p.bgColor, p.fgColor],
                 to: dstRect,
                 leftBitOffset: leftBitOff,
-                clip: clip,
+                area: area,
                 transparentZero: transparentZero
             )
         } else if let pal = localPal {
-            try blitIndexedBytes(rawBytes, packedBPR: bpr, indexBits: effBpp, palette: pal, to: dstRect, leftBitOffset: leftBitOff, clip: clip)
+            try blitIndexedBytes(rawBytes, packedBPR: bpr, indexBits: effBpp, palette: pal, to: dstRect, leftBitOffset: leftBitOff, area: area)
         } else {
-            try blitNativeBytes(rawBytes, bytesPerRow: bpr, bpp: effBpp, to: dstRect, clip: clip)
+            try blitNativeBytes(rawBytes, bytesPerRow: bpr, bpp: effBpp, to: dstRect, area: area)
         }
     }
 
@@ -1526,17 +1557,15 @@ public final class TimbuktuQDPDecoder {
         let maskBytes = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: maskBPR, height: dstRect.height, bpp: 1)
 
         // Blit pixels where mask bit == 1, respecting global port clip
-        let clip = globalClipBounds()
+        let area = drawingArea()
         let pal: [UInt32]? = srcBpp == 0 ? [ports[activePortIndex].bgColor, ports[activePortIndex].fgColor] : localPal
         let w = dstRect.width
         let h = dstRect.height
         try charge(w * h)
         for row in 0..<h {
             let py = Int(dstRect.top) + row
-            guard py >= clip.minY && py < clip.maxY else { continue }
-            for col in 0..<w {
-                let px = Int(dstRect.left) + col
-                guard px >= clip.minX && px < clip.maxX else { continue }
+            for px in try spans(onRow: py, from: Int(dstRect.left), to: Int(dstRect.left) + w, in: area).joined() {
+                let col = px - Int(dstRect.left)
                 let mBitIdx = col + maskOff
                 let mByteIdx = row * maskBPR + (mBitIdx >> 3)
                 guard mByteIdx >= 0 && mByteIdx < maskBytes.count else { continue }
@@ -2049,7 +2078,7 @@ public final class TimbuktuQDPDecoder {
         try charge(width * height)
         pixelDepth = Self.sanitizeDepth(depth)
         clut = Self.defaultMacCLUT(forDepth: pixelDepth)
-        nativePixels = [UInt32](repeating: whitePixelValue(), count: width * height)
+        nativePixels = [UInt32](repeating: whitePixelValue() | Self.undrawnFlag, count: width * height)
         resetPorts()
     }
 
@@ -2084,26 +2113,43 @@ public final class TimbuktuQDPDecoder {
         return TimbuktuCoordCoder.Point(v: pt.v &- o.v, h: pt.h &- o.h)
     }
 
-    /// Intersects the framebuffer bounds with the active port's `clipRect` and `visRect`
-    /// (transformed to global coordinates).
-    private func globalClipBounds() -> (minX: Int, minY: Int, maxX: Int, maxY: Int) {
-        var minX = 0, minY = 0, maxX = width, maxY = height
-        let p = ports[activePortIndex]
-        if let clip = p.clipRect {
-            let g = localToGlobal(clip)
-            minX = max(minX, Int(g.left))
-            minY = max(minY, Int(g.top))
-            maxX = min(maxX, Int(g.right))
-            maxY = min(maxY, Int(g.bottom))
+    private func portClip(_ region: RegionData?) throws -> PortClip? {
+        guard let region else { return nil }
+        return PortClip(bounds: region.bbox, region: region.rows.isEmpty ? nil : try runs(of: region))
+    }
+
+    private func runs(of region: RegionData) throws -> TimbuktuRegion {
+        try TimbuktuRegion(rows: region.rows, bottom: Int(region.bbox.bottom), charge: charge)
+    }
+
+    /// Where the active port may draw: on the screen, inside its clipping region and where no window covers it.
+    private func drawingArea() -> DrawingArea {
+        var area = DrawingArea(minX: 0, minY: 0, maxX: width, maxY: height)
+        let port = ports[activePortIndex]
+        for clip in [port.clip, port.visible].compactMap({ $0 }) {
+            let bounds = localToGlobal(clip.bounds)
+            area.minX = max(area.minX, Int(bounds.left))
+            area.minY = max(area.minY, Int(bounds.top))
+            area.maxX = min(area.maxX, Int(bounds.right))
+            area.maxY = min(area.maxY, Int(bounds.bottom))
+            if let region = clip.region {
+                area.regions.append((region, clip.moved.h - Int(port.origin.h), clip.moved.v - Int(port.origin.v)))
+            }
         }
-        if let vis = p.visRect {
-            let g = localToGlobal(vis)
-            minX = max(minX, Int(g.left))
-            minY = max(minY, Int(g.top))
-            maxX = min(maxX, Int(g.right))
-            maxY = min(maxY, Int(g.bottom))
+        return area
+    }
+
+    /// The pixels from `x0` up to `x1` on row `y` of the screen that lie in `area`, from left to right.
+    private func spans(onRow y: Int, from x0: Int, to x1: Int, in area: DrawingArea) throws -> [Range<Int>] {
+        let left = max(x0, area.minX), right = min(x1, area.maxX)
+        guard y >= area.minY, y < area.maxY, left < right else { return [] }
+        var spans = [left..<right]
+        for (region, h, v) in area.regions {
+            let inside = region.spans(onRow: y - v).map { ($0.lowerBound + h)..<($0.upperBound + h) }
+            try charge(inside.count)
+            spans = TimbuktuRegion.intersection(spans, inside)
         }
-        return (minX, minY, maxX, maxY)
+        return spans
     }
 
     private func whitePixelValue() -> UInt32 {
@@ -2153,23 +2199,18 @@ public final class TimbuktuQDPDecoder {
         bytesPerRow bpr: Int,
         bpp: Int,
         to rect: TimbuktuCoordCoder.Rect,
-        clip: (minX: Int, minY: Int, maxX: Int, maxY: Int)? = nil
+        area: DrawingArea? = nil
     ) throws {
-        let cMinX = clip?.minX ?? 0
-        let cMinY = clip?.minY ?? 0
-        let cMaxX = clip?.maxX ?? width
-        let cMaxY = clip?.maxY ?? height
+        let area = area ?? DrawingArea(minX: 0, minY: 0, maxX: width, maxY: height)
         let w = rect.width
         let h = rect.height
         try charge(w * h)
         for row in 0..<h {
             let py = Int(rect.top) + row
-            guard py >= cMinY && py < cMaxY else { continue }
             let rowOff = row * bpr
             let fbRow = py * width
-            for col in 0..<w {
-                let px = Int(rect.left) + col
-                guard px >= cMinX && px < cMaxX else { continue }
+            for px in try spans(onRow: py, from: Int(rect.left), to: Int(rect.left) + w, in: area).joined() {
+                let col = px - Int(rect.left)
                 nativePixels[fbRow + px] = extractNativePixel(bytes, rowOffset: rowOff, col: col, bpp: bpp)
             }
         }
@@ -2182,24 +2223,19 @@ public final class TimbuktuQDPDecoder {
         palette: [UInt32],
         to rect: TimbuktuCoordCoder.Rect,
         leftBitOffset: Int = 0,
-        clip: (minX: Int, minY: Int, maxX: Int, maxY: Int)? = nil,
+        area: DrawingArea? = nil,
         transparentZero: Bool = false
     ) throws {
-        let cMinX = clip?.minX ?? 0
-        let cMinY = clip?.minY ?? 0
-        let cMaxX = clip?.maxX ?? width
-        let cMaxY = clip?.maxY ?? height
+        let area = area ?? DrawingArea(minX: 0, minY: 0, maxX: width, maxY: height)
         let w = rect.width
         let h = rect.height
         try charge(w * h)
         for row in 0..<h {
             let py = Int(rect.top) + row
-            guard py >= cMinY && py < cMaxY else { continue }
             let rowOff = row * packedBPR
             let fbRow = py * width
-            for col in 0..<w {
-                let px = Int(rect.left) + col
-                guard px >= cMinX && px < cMaxX else { continue }
+            for px in try spans(onRow: py, from: Int(rect.left), to: Int(rect.left) + w, in: area).joined() {
+                let col = px - Int(rect.left)
                 let idx = extractPackedIndex(bytes, rowOffset: rowOff, pixelIndex: col + leftBitOffset, bitsPerPixel: indexBits)
                 if transparentZero && idx == 0 { continue }
                 nativePixels[fbRow + px] = idx < palette.count ? palette[idx] : 0
@@ -2272,15 +2308,15 @@ public final class TimbuktuQDPDecoder {
         let w = min(src.width, dst.width)
         let h = min(src.height, dst.height)
         // Clip to the visible destination before allocating: the wire rectangle may span 65535x65535.
-        var clip = globalClipBounds()
+        var area = drawingArea()
         if let limit = limit.map(localToGlobal) {
-            clip = (
-                max(clip.minX, Int(limit.left)), max(clip.minY, Int(limit.top)),
-                min(clip.maxX, Int(limit.right)), min(clip.maxY, Int(limit.bottom))
-            )
+            area.minX = max(area.minX, Int(limit.left))
+            area.minY = max(area.minY, Int(limit.top))
+            area.maxX = min(area.maxX, Int(limit.right))
+            area.maxY = min(area.maxY, Int(limit.bottom))
         }
-        let rowStart = max(0, clip.minY - Int(dst.top)), rowEnd = min(h, clip.maxY - Int(dst.top))
-        let colStart = max(0, clip.minX - Int(dst.left)), colEnd = min(w, clip.maxX - Int(dst.left))
+        let rowStart = max(0, area.minY - Int(dst.top)), rowEnd = min(h, area.maxY - Int(dst.top))
+        let colStart = max(0, area.minX - Int(dst.left)), colEnd = min(w, area.maxX - Int(dst.left))
         guard rowStart < rowEnd && colStart < colEnd else { return }
         let clippedW = colEnd - colStart
         try charge(clippedW * (rowEnd - rowStart))
@@ -2298,8 +2334,8 @@ public final class TimbuktuQDPDecoder {
         }
         for row in rowStart..<rowEnd {
             let dy = Int(dst.top) + row
-            for col in colStart..<colEnd {
-                nativePixels[dy * width + Int(dst.left) + col] = temp[(row - rowStart) * clippedW + (col - colStart)]
+            for x in try spans(onRow: dy, from: Int(dst.left) + colStart, to: Int(dst.left) + colEnd, in: area).joined() {
+                nativePixels[dy * width + x] = temp[(row - rowStart) * clippedW + (x - Int(dst.left) - colStart)]
             }
         }
     }
@@ -2373,38 +2409,25 @@ public final class TimbuktuQDPDecoder {
 
     private func applyShapeVerb(_ verb: Int, rect localRect: TimbuktuCoordCoder.Rect) throws {
         let rect = localToGlobal(localRect)
-        let p = ports[activePortIndex]
-        switch verb {
-        case 0: // Frame
-            let pw = max(1, Int(p.penSize.h))
-            let ph = max(1, Int(p.penSize.v))
-            try fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.top, left: rect.left, bottom: rect.top &+ Int16(ph), right: rect.right), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
-            try fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.bottom &- Int16(ph), left: rect.left, bottom: rect.bottom, right: rect.right), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
-            try fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.left &+ Int16(pw)), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
-            try fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.top, left: rect.right &- Int16(pw), bottom: rect.bottom, right: rect.right), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
-        case 1: // Paint
-            try fillPatternRect(rect, pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
-        case 2: // Erase
-            try fillPatternRect(rect, pat: p.backPat, pixPat: p.backPixPat, fg: p.fgColor, bg: p.bgColor)
-        case 3: // Invert
-            let clip = globalClipBounds()
-            let x0 = max(clip.minX, Int(rect.left)), y0 = max(clip.minY, Int(rect.top))
-            let x1 = min(clip.maxX, Int(rect.right)), y1 = min(clip.maxY, Int(rect.bottom))
-            if x0 < x1 && y0 < y1 {
-                try charge((x1 - x0) * (y1 - y0))
-                let mask: UInt32 = (pixelDepth == 16) ? 0x7FFF : (pixelDepth == 32 ? 0x00FF_FFFF : UInt32((1 << pixelDepth) - 1))
-                for y in y0..<y1 {
-                    for x in x0..<x1 {
-                        nativePixels[y * width + x] ^= mask
-                    }
-                }
-            }
-            ports[activePortIndex].hiliteOneShot = false
-        case 4: // Fill
-            try fillPatternRect(rect, pat: p.fillPat, pixPat: p.fillPixPat, fg: p.fgColor, bg: p.bgColor)
-        default:
-            break
+        let area = drawingArea()
+        let left = Int(rect.left), top = Int(rect.top), right = Int(rect.right), bottom = Int(rect.bottom)
+        func paint(top: Int, left: Int, bottom: Int, right: Int) throws {
+            let x0 = max(area.minX, left), y0 = max(area.minY, top)
+            let x1 = min(area.maxX, right), y1 = min(area.maxY, bottom)
+            guard x0 < x1 && y0 < y1 else { return }
+            try paintSpan(x0: x0, x1: x1, y0: y0, y1: y1, verb: verb, in: area)
         }
+        let pen = penSize()
+        if verb == 0, bottom - top > 2 * pen.height, right - left > 2 * pen.width {
+            // The sides don't touch each other, so that an XOR pen changes every pixel once.
+            try paint(top: top, left: left, bottom: top + pen.height, right: right)
+            try paint(top: bottom - pen.height, left: left, bottom: bottom, right: right)
+            try paint(top: top + pen.height, left: left, bottom: bottom - pen.height, right: left + pen.width)
+            try paint(top: top + pen.height, left: right - pen.width, bottom: bottom - pen.height, right: right)
+        } else {
+            try paint(top: top, left: left, bottom: bottom, right: right)
+        }
+        if verb == 3 { ports[activePortIndex].hiliteOneShot = false }
     }
 
     private func drawShape(_ kind: QuickDrawShape.Kind, verb: Int, rect localRect: TimbuktuCoordCoder.Rect) throws {
@@ -2419,184 +2442,149 @@ public final class TimbuktuQDPDecoder {
 
     /// Applies a verb (Frame, Paint, Erase, Invert, Fill) to a shape in global coordinates.
     private func drawShape(_ shape: QuickDrawShape, verb: Int) throws {
-        let p = ports[activePortIndex]
-        let clip = globalClipBounds()
-        let y0 = max(clip.minY, shape.top), y1 = min(clip.maxY, shape.bottom)
-        let x0 = max(clip.minX, shape.left), x1 = min(clip.maxX, shape.right)
+        let area = drawingArea()
+        let y0 = max(area.minY, shape.top), y1 = min(area.maxY, shape.bottom)
+        let x0 = max(area.minX, shape.left), x1 = min(area.maxX, shape.right)
         defer { if verb == 3 { ports[activePortIndex].hiliteOneShot = false } }
         guard x0 < x1 && y0 < y1 else { return }
         // Working out the runs costs up to a pixel's work per pixel, and every edge of a polygon is tested on every row.
         try charge((y1 - y0) * (x1 - x0))
         if case .polygon(let points) = shape.kind { try charge((y1 - y0) * points.count) }
-        let (pattern, pixPat): ([UInt8], PixPatData?) = switch verb {
-        case 2: (p.backPat, p.backPixPat)
-        case 4: (p.fillPat, p.fillPixPat)
-        default: (p.penPat, p.penPixPat)
-        }
-        let mask: UInt32 = (pixelDepth == 16) ? 0x7FFF : (pixelDepth == 32 ? 0x00FF_FFFF : UInt32((1 << pixelDepth) - 1))
+        let pen = penSize()
         for y in y0..<y1 {
             let spans = if verb == 0 {
-                shape.frameSpans(
-                    onRow: y, within: x0..<x1, penWidth: max(1, Int(p.penSize.h)), penHeight: max(1, Int(p.penSize.v))
-                )
+                shape.frameSpans(onRow: y, within: x0..<x1, penWidth: pen.width, penHeight: pen.height)
             } else {
                 shape.spans(onRow: y, within: x0..<x1)
             }
             for span in spans {
-                if verb == 3 {
-                    for x in span { nativePixels[y * width + x] ^= mask }
-                } else {
-                    try fillPatternSpan(
-                        x0: span.lowerBound, x1: span.upperBound, y0: y, y1: y + 1,
-                        pat: pattern, pixPat: pixPat, fg: p.fgColor, bg: p.bgColor
-                    )
-                }
+                try paintSpan(x0: span.lowerBound, x1: span.upperBound, y0: y, y1: y + 1, verb: verb, in: area)
             }
         }
     }
 
-    /// Evaluates a QuickDraw Region (including non-rectangular XOR inversion scanline rows per
-    /// *Inside Macintosh: Imaging with QuickDraw*, Ch. 2 "Regions") and paints each horizontal span.
-    private func applyRegionVerb(_ verb: Int, region: RegionData) throws {
-        if region.rows.isEmpty {
-            try applyShapeVerb(verb, rect: region.bbox)
+    /// Applies a verb (Frame, Paint, Erase, Invert, Fill) to a region, which may have any shape.
+    private func applyRegionVerb(_ verb: Int, region data: RegionData) throws {
+        if data.rows.isEmpty {
+            try applyShapeVerb(verb, rect: data.bbox)
             return
         }
-        let p = ports[activePortIndex]
-        let o = p.origin
-        let clip = globalClipBounds()
-        let (pat, pixPat): ([UInt8], PixPatData?)
+        let region = try runs(of: data)
+        let origin = ports[activePortIndex].origin
+        let area = drawingArea()
+        let pen = penSize()
+        let y0 = max(area.minY, region.rows.lowerBound - Int(origin.v))
+        let y1 = min(area.maxY, region.rows.upperBound - Int(origin.v))
+        for y in y0..<max(y0, y1) {
+            let localY = y + Int(origin.v)
+            let spans = if verb == 0 {
+                try region.frameSpans(onRow: localY, penWidth: pen.width, penHeight: pen.height, charge: charge)
+            } else {
+                region.spans(onRow: localY)
+            }
+            try charge(spans.count)
+            for span in spans {
+                let x0 = max(area.minX, span.lowerBound - Int(origin.h))
+                let x1 = min(area.maxX, span.upperBound - Int(origin.h))
+                guard x0 < x1 else { continue }
+                try paintSpan(x0: x0, x1: x1, y0: y, y1: y + 1, verb: verb, in: area)
+            }
+        }
+        if verb == 3 { ports[activePortIndex].hiliteOneShot = false }
+    }
+
+    private func penSize() -> (width: Int, height: Int) {
+        let size = ports[activePortIndex].penSize
+        return (max(1, Int(size.h)), max(1, Int(size.v)))
+    }
+
+    /// Changes the part of a rectangle that lies in `area` as a verb asks: Frame (0) and Paint (1) use the pen's
+    /// pattern and mode, Erase (2) the background pattern, Fill (4) the fill pattern, and Invert (3) swaps the colors.
+    ///
+    /// The pen's mode counts for the pen only. Erase and Fill always replace what was there (*Inside Macintosh:
+    /// Imaging With QuickDraw*, Ch. 3, `EraseRect`, `FillRect`).
+    private func paintSpan(x0: Int, x1: Int, y0: Int, y1: Int, verb: Int, in area: DrawingArea) throws {
+        let port = ports[activePortIndex]
+        let patCopy: UInt8 = 8
+        let (pattern, pixPat, mode): ([UInt8], PixPatData?, UInt8)
         switch verb {
-        case 1, 0: (pat, pixPat) = (p.penPat, p.penPixPat)
-        case 2:    (pat, pixPat) = (p.backPat, p.backPixPat)
-        case 4:    (pat, pixPat) = (p.fillPat, p.fillPixPat)
-        default:   (pat, pixPat) = (p.penPat, p.penPixPat)
+        case 2: (pattern, pixPat, mode) = (port.backPat, port.backPixPat, patCopy)
+        case 3: (pattern, pixPat, mode) = (Self.stdPatterns[3], nil, 10) // patXor with black
+        case 4: (pattern, pixPat, mode) = (port.fillPat, port.fillPixPat, patCopy)
+        default: (pattern, pixPat, mode) = (port.penPat, port.penPixPat, port.penMode)
         }
-        let isInvert = (verb == 3)
-        let mask: UInt32 = (pixelDepth == 16) ? 0x7FFF : (pixelDepth == 32 ? 0x00FF_FFFF : UInt32((1 << pixelDepth) - 1))
-
-        // QuickDraw region scanlines maintain a sorted toggle list of active X boundaries.
-        var activeXs: [Int] = []
-        for idx in 0..<region.rows.count {
-            let entry = region.rows[idx]
-            // Every transition is looked up in the active list, then the list is sorted and drawn.
-            try charge((entry.xs.count + 1) * (activeXs.count + entry.xs.count + 1))
-            // XOR-toggle each X coordinate in entry.xs into activeXs.
-            for x in entry.xs {
-                if let existing = activeXs.firstIndex(of: x) {
-                    activeXs.remove(at: existing)
-                } else {
-                    activeXs.append(x)
-                }
-            }
-            activeXs.sort()
-            let nextY = (idx + 1 < region.rows.count) ? region.rows[idx + 1].y : Int(region.bbox.bottom)
-            let gY0 = max(clip.minY, entry.y - Int(o.v))
-            let gY1 = min(clip.maxY, nextY - Int(o.v))
-            guard gY0 < gY1 else { continue }
-
-            var pairIdx = 0
-            while pairIdx + 1 < activeXs.count {
-                let gX0 = max(clip.minX, activeXs[pairIdx] - Int(o.h))
-                let gX1 = min(clip.maxX, activeXs[pairIdx + 1] - Int(o.h))
-                pairIdx += 2
-                guard gX0 < gX1 else { continue }
-                if isInvert {
-                    try charge((gX1 - gX0) * (gY1 - gY0))
-                    for y in gY0..<gY1 {
-                        let fbRow = y * width
-                        for x in gX0..<gX1 { nativePixels[fbRow + x] ^= mask }
-                    }
-                } else {
-                    try fillPatternSpan(x0: gX0, x1: gX1, y0: gY0, y1: gY1, pat: pat, pixPat: pixPat, fg: p.fgColor, bg: p.bgColor)
-                }
-            }
-        }
-        if isInvert {
-            ports[activePortIndex].hiliteOneShot = false
-        }
-    }
-
-    private func fillPatternRect(
-        _ rect: TimbuktuCoordCoder.Rect,
-        pat: [UInt8],
-        pixPat: PixPatData? = nil,
-        fg: UInt32,
-        bg: UInt32
-    ) throws {
-        let clip = globalClipBounds()
-        let x0 = max(clip.minX, Int(rect.left)), y0 = max(clip.minY, Int(rect.top))
-        let x1 = min(clip.maxX, Int(rect.right)), y1 = min(clip.maxY, Int(rect.bottom))
-        guard x0 < x1 && y0 < y1 else { return }
-        try fillPatternSpan(x0: x0, x1: x1, y0: y0, y1: y1, pat: pat, pixPat: pixPat, fg: fg, bg: bg)
-    }
-
-    private func fillPatternSpan(
-        x0: Int,
-        x1: Int,
-        y0: Int,
-        y1: Int,
-        pat: [UInt8],
-        pixPat: PixPatData?,
-        fg: UInt32,
-        bg: UInt32
-    ) throws {
         try charge((x1 - x0) * (y1 - y0))
         if let pp = pixPat, pp.width > 0, pp.height > 0 {
             let pw = pp.width
             let ph = pp.height
-            let alignH = Int(ports[activePortIndex].patAlign.h)
-            let alignV = Int(ports[activePortIndex].patAlign.v)
+            let alignH = Int(port.patAlign.h)
+            let alignV = Int(port.patAlign.v)
             for y in y0..<y1 {
                 let py = ((y + alignV) % ph + ph) % ph
                 let pRow = py * pw
                 let fbRow = y * width
-                for x in x0..<x1 {
+                for x in try spans(onRow: y, from: x0, to: x1, in: area).joined() {
                     let px = ((x + alignH) % pw + pw) % pw
                     nativePixels[fbRow + x] = pp.pixels[pRow + px]
                 }
             }
             return
         }
-        let penMode = ports[activePortIndex].penMode & 0x07
-        let isXor = (penMode == 2) // QuickDraw patXor (10 & 7 == 2) or srcXor (2)
-        let isOr  = (penMode == 1) // QuickDraw patOr (9 & 7 == 1)
+        let isXor = (mode & 0x07 == 2) // QuickDraw patXor (10 & 7 == 2) or srcXor (2)
+        let isOr  = (mode & 0x07 == 1) // QuickDraw patOr (9 & 7 == 1)
         let xorMask: UInt32 = (pixelDepth == 16) ? 0x7FFF : (pixelDepth == 32 ? 0x00FF_FFFF : UInt32((1 << pixelDepth) - 1))
         for y in y0..<y1 {
-            let patByte = pat[y & 7]
+            let patByte = pattern[y & 7]
             let fbRow = y * width
-            for x in x0..<x1 {
+            for x in try spans(onRow: y, from: x0, to: x1, in: area).joined() {
                 let bit = (patByte >> (7 - (x & 7))) & 1
                 if isXor {
                     if bit != 0 { nativePixels[fbRow + x] ^= xorMask }
                 } else if isOr {
-                    if bit != 0 { nativePixels[fbRow + x] = fg }
+                    if bit != 0 { nativePixels[fbRow + x] = port.fgColor }
                 } else {
-                    nativePixels[fbRow + x] = (bit != 0) ? fg : bg
+                    nativePixels[fbRow + x] = (bit != 0) ? port.fgColor : port.bgColor
                 }
             }
         }
     }
 
+    /// Draws a line with the pen: its rectangle, which hangs below and to the right of each point, moves along the
+    /// line (*Inside Macintosh: Imaging With QuickDraw*, Ch. 3, `LineTo`).
     private func drawLine(from localP0: TimbuktuCoordCoder.Point, to localP1: TimbuktuCoordCoder.Point) throws {
-        let p = ports[activePortIndex]
-        let p0 = localToGlobal(localP0)
-        let p1 = localToGlobal(localP1)
-        let clip = globalClipBounds()
-        var x0 = Int(p0.h), y0 = Int(p0.v)
-        let x1 = Int(p1.h), y1 = Int(p1.v)
-        let dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1
-        let dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1
-        var err = dx + dy
+        let p0 = localToGlobal(localP0), p1 = localToGlobal(localP1)
+        // From top to bottom, so that the points' rows count up.
+        let (start, end) = p0.v <= p1.v ? (p0, p1) : (p1, p0)
+        var x = Int(start.h), y = Int(start.v)
+        let x1 = Int(end.h), y1 = Int(end.v)
+        let dx = abs(x1 - x), sx = x < x1 ? 1 : -1
+        let dy = y - y1
         try charge(max(dx, -dy))
+        /// The first and last X of the line on each of its rows
+        var rows = [(first: Int, last: Int)]()
+        rows.reserveCapacity(1 - dy)
+        let firstRow = y
+        var err = dx + dy
         while true {
-            if x0 >= clip.minX && x0 < clip.maxX && y0 >= clip.minY && y0 < clip.maxY {
-                nativePixels[y0 * width + x0] = p.fgColor
-            }
-            if x0 == x1 && y0 == y1 { break }
+            if rows.count == y - firstRow { rows.append((x, x)) } else { rows[y - firstRow].last = x }
+            if x == x1 && y == y1 { break }
             let e2 = 2 * err
-            if e2 >= dy { err += dy; x0 += sx }
-            if e2 <= dx { err += dx; y0 += sy }
+            if e2 >= dy { err += dy; x += sx }
+            if e2 <= dx { err += dx; y += 1 }
+        }
+
+        // The pen covers row `y` while it is on one of the rows `y - height + 1 ... y`. The line runs in one
+        // direction, so the outermost of their points are on the first and the last of them. Each row is painted
+        // in one go, because an XOR pen must change every pixel once.
+        let area = drawingArea()
+        let pen = penSize()
+        for y in max(area.minY, firstRow)..<max(area.minY, firstRow, min(area.maxY, y1 + pen.height)) {
+            let upper = rows[max(0, y - firstRow - pen.height + 1)]
+            let lower = rows[min(rows.count - 1, y - firstRow)]
+            let left = max(area.minX, min(upper.first, upper.last, lower.first, lower.last))
+            let right = min(area.maxX, max(upper.first, upper.last, lower.first, lower.last) + pen.width)
+            guard left < right else { continue }
+            try paintSpan(x0: left, x1: right, y0: y, y1: y + 1, verb: 0, in: area)
         }
     }
 

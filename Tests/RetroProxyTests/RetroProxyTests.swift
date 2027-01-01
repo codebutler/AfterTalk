@@ -1080,7 +1080,7 @@ struct LoopbackIntegrationTests {
             // 2. Retro / Readability mode strips <script>/<style> and rewrites https:// -> http://
             var retroCfg = proxyConfig
             retroCfg.transformMode = .retro
-            await proxy.updateConfiguration(retroCfg)
+            try await proxy.updateConfiguration(retroCfg)
             let req2 = Data("GET http://127.0.0.1:\(originPort)/modern HTTP/1.0\r\n\r\n".utf8)
             let rawResp2 = try await sendRawTCPRequest(port: proxyPort, payload: req2, group: elg)
             let resp2 = try #require(try HTTPWireParser.parseResponse(from: rawResp2, eofReached: true))
@@ -1092,7 +1092,7 @@ struct LoopbackIntegrationTests {
             // 3. Wayback Machine Date-Pinning routes to /web/19991231id_/ and unwraps archive links
             var wbCfg = proxyConfig
             wbCfg.transformMode = .wayback
-            await proxy.updateConfiguration(wbCfg)
+            try await proxy.updateConfiguration(wbCfg)
             let req3 = Data("GET http://classic.test/index.html HTTP/1.0\r\n\r\n".utf8)
             let rawResp3 = try await sendRawTCPRequest(port: proxyPort, payload: req3, group: elg)
             let resp3 = try #require(try HTTPWireParser.parseResponse(from: rawResp3, eofReached: true))

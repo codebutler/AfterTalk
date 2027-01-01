@@ -302,27 +302,19 @@ public struct StyleWriterDecoder: Sendable {
     /// Scan raw GrayShare spool bytes for authentic 4-character `strm 128` QuickDraw tags
     /// without using regular expressions.
     public func detectQuickDrawStreamTags(in data: Data) -> [GrayShareQuickDrawTag] {
-        guard data.count >= 4 else { return [] }
-        let bytes = Array(data)
+        // Compared as numbers, because a job can have hundreds of millions of bytes.
+        var missing = GrayShareQuickDrawTag.allCases.map { tag in
+            (tag: tag, code: tag.fourBytes.reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
+        }
         var found: [GrayShareQuickDrawTag] = []
-        var seen: Set<GrayShareQuickDrawTag> = []
-
-        for i in 0...(bytes.count - 4) {
-            let b0 = bytes[i]
-            let b1 = bytes[i + 1]
-            let b2 = bytes[i + 2]
-            let b3 = bytes[i + 3]
-            for tag in GrayShareQuickDrawTag.allCases where !seen.contains(tag) {
-                let tb = tag.fourBytes
-                if b0 == tb[0] && b1 == tb[1] && b2 == tb[2] && b3 == tb[3] {
-                    seen.insert(tag)
-                    found.append(tag)
-                    break
-                }
-            }
-            if seen.count == GrayShareQuickDrawTag.allCases.count {
-                break
-            }
+        var lastFour: UInt32 = 0
+        var count = 0
+        for byte in data {
+            lastFour = lastFour << 8 | UInt32(byte)
+            count += 1
+            guard count >= 4, let index = missing.firstIndex(where: { $0.code == lastFour }) else { continue }
+            found.append(missing.remove(at: index).tag)
+            if missing.isEmpty { break }
         }
         return found
     }

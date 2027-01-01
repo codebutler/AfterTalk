@@ -133,6 +133,8 @@ final class ANARemoteScreenWindow: Identifiable {
     var lastPointerX: Int = -1
     var lastPointerY: Int = -1
     var wasLeftMouseDown: Bool = false
+    /// Keeps mouse and keyboard events in order on their way to the Mac.
+    let input = RemoteInputQueue()
     /// Observing has ended, because the window was closed or the connection was lost.
     var isDisconnected: Bool = false
     /// Text to type as soon as the first picture is there.
@@ -960,7 +962,7 @@ final class ANAService {
         }
 
         if let session = machine.activeSession {
-            Task { try? await session.sendMouseEvent(event) }
+            window.input.add { try? await session.sendMouseEvent(event) }
         }
     }
 
@@ -993,7 +995,7 @@ final class ANAService {
                 x: Int16(clamping: max(0, window.lastPointerX)),
                 y: Int16(clamping: max(0, window.lastPointerY))
             )
-            Task { try? await session.sendKeyEvent(event, at: pt) }
+            window.input.add { try? await session.sendKeyEvent(event, at: pt) }
         }
     }
 
@@ -1015,7 +1017,7 @@ final class ANAService {
             x: Int16(clamping: max(0, window.lastPointerX)),
             y: Int16(clamping: max(0, window.lastPointerY))
         )
-        Task {
+        window.input.add {
             try? await session.sendSpecialKeyCombo(combo, location: pt)
         }
     }

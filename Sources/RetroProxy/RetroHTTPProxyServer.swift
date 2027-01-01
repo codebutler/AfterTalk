@@ -87,7 +87,7 @@ public enum RetroProxyServerError: Error, LocalizedError, Equatable, Sendable {
 ///      (`Cookie`, `Authorization`, `Proxy-Authorization`) so private session tokens never
 ///      leak to `web.archive.org`.
 ///    - Previously downgraded HTTPS authorities (including explicit non-80 TLS ports such
-///      as `:8443` and `:443`) cached in `httpsAuthorities`, upgrading them back to HTTPS
+///      as `:8443` and `:443`) , upgrading them back to HTTPS
 ///      upstream automatically.
 ///    - Optimistic `http://` (port 80) → `https://` (port 443) upgrade when
 ///      `configuration.upgradeHTTPToHTTPS` is enabled, with plaintext fallback if TLS fails.
@@ -112,11 +112,12 @@ public actor RetroHTTPProxyServer {
     private var activeConnections: Int = 0
     private var totalRequests: UInt64 = 0
     private var totalBytesTransferred: UInt64 = 0
-    /// Cache of `(host, port)` authorities known to speak HTTPS upstream (populated both
-    /// from HTTP→HTTPS redirects and from downgraded `https://host[:port]/...` links in
-    /// HTML/CSS/Location headers, including explicit non-80 TLS ports like `:8443`).
+    /// Hosts that have answered over HTTPS. The browser asks for them with `http://`, but the proxy never does.
     private var httpsAuthorities: Set<HTTPSAuthorityKey> = []
-    /// Hosts that recently took no HTTPS connection, and pages whose HTTPS site sent the client back to HTTP, with
+    /// Hosts that a page or redirect named with `https://`, which the proxy changed to `http://`. HTTPS is tried
+    /// first. Any page can name any host, so this says nothing about whether HTTPS works there.
+    private var linkedHTTPSAuthorities: Set<HTTPSAuthorityKey> = []
+    /// Hosts with port that recently took no HTTPS connection, and pages whose HTTPS site sent the client back to HTTP, with
     /// the time until which that is believed. Without this, every request to a host that ignores port 443 would
     /// first wait for the connect timeout.
     private var plainHTTPTargets: [String: ContinuousClock.Instant] = [:]
@@ -169,7 +170,9 @@ public actor RetroHTTPProxyServer {
 
     /// Applies updated runtime transformation settings (mode, Wayback date, image transcoding)
     /// to subsequent requests without restarting the listener.
-    public func updateConfiguration(_ newConfig: RetroHTTPProxyConfiguration) {
+    /// - Throws: ``RetroProxyServerError/invalidWaybackDate(_:)``, and the old settings stay.
+    public func updateConfiguration(_ newConfig: RetroHTTPProxyConfiguration) throws {
+        try Self.checkWaybackDate(of: newConfig)
         self.configuration = newConfig
     }
 
@@ -183,6 +186,13 @@ public actor RetroHTTPProxyServer {
         )
     }
 
+    /// Without a valid date the proxy could only show today's web.
+    private static func checkWaybackDate(of configuration: RetroHTTPProxyConfiguration) throws {
+        if configuration.transformMode == .wayback, !WaybackURLRewriter.isValidDatePin(configuration.waybackDate) {
+            throw RetroProxyServerError.invalidWaybackDate(configuration.waybackDate)
+        }
+    }
+
     private var isStarting = false
     private var lifecycleGeneration: UInt64 = 0
 
@@ -194,10 +204,7 @@ public actor RetroHTTPProxyServer {
             throw RetroProxyServerError.alreadyRunning
         }
 
-        if configuration.transformMode == .wayback &&
-            !WaybackURLRewriter.isValidDatePin(configuration.waybackDate) {
-            throw RetroProxyServerError.invalidWaybackDate(configuration.waybackDate)
-        }
+        try Self.checkWaybackDate(of: configuration)
 
         isStarting = true
         lifecycleGeneration &+= 1
@@ -290,25 +297,30 @@ public actor RetroHTTPProxyServer {
         httpsAuthorities.insert(authority)
     }
 
-    fileprivate func rememberHTTPSAuthorities(_ authorities: [HTTPSAuthorityKey]) {
-        for auth in authorities {
-            rememberHTTPSAuthority(auth)
-        }
+    /// Remember that `authority` was linked with `https://`.
+    private func rememberHTTPSLink(to authority: HTTPSAuthorityKey) {
+        if linkedHTTPSAuthorities.count >= 4096 { linkedHTTPSAuthorities.removeAll(keepingCapacity: true) }
+        linkedHTTPSAuthorities.insert(authority)
     }
 
-    fileprivate func authorityPrefersHTTPS(host: String, port: UInt16) -> Bool {
+    /// Whether the host has answered over HTTPS.
+    private func usesHTTPS(host: String, port: UInt16) -> Bool {
         httpsAuthorities.contains(HTTPSAuthorityKey(host: host, port: port))
     }
 
-    /// - Parameter target: A lowercase host that takes no HTTPS connections, or the absolute URL of a single page
+    /// - Parameter target: The ``plainKey(of:)`` of a host that takes no HTTPS connections, or the absolute URL of a single page
     ///   that its HTTPS site sends back to HTTP. The other pages of that site are still fetched over HTTPS.
     private func rememberPlainHTTP(_ target: String) {
         if plainHTTPTargets.count >= 4096 { plainHTTPTargets.removeAll(keepingCapacity: true) }
         plainHTTPTargets[target] = .now + Self.plainHTTPMemory
     }
 
+    private static func plainKey(of endpoint: HTTPTargetEndpoint) -> String {
+        "\(endpoint.host.lowercased()):\(endpoint.port)"
+    }
+
     private func isPlainHTTP(_ endpoint: HTTPTargetEndpoint) -> Bool {
-        [endpoint.host.lowercased(), endpoint.absoluteURLString].contains { target in
+        [Self.plainKey(of: endpoint), endpoint.absoluteURLString].contains { target in
             guard let until = plainHTTPTargets[target] else { return false }
             if until > .now { return true }
             plainHTTPTargets[target] = nil
@@ -384,6 +396,11 @@ public actor RetroHTTPProxyServer {
         // Select initial upstream scheme/destination based on active mode and authority cache.
         let initialEndpoint: HTTPTargetEndpoint
         var allowPlainHTTPFallback = false
+        // Whether HTTPS is tried because of a link, not because the user's settings say so.
+        var isLinked = false
+        // An address with the standard port of HTTP stands for the standard port of HTTPS, and any other port for
+        // itself (such as :8443).
+        let tlsPort = originalEndpoint.port == limits.httpPort ? limits.httpsPort : originalEndpoint.port
         let stripCredentials = (cfg.transformMode == .wayback)
 
         if cfg.transformMode == .wayback,
@@ -394,14 +411,18 @@ public actor RetroHTTPProxyServer {
            ) {
             initialEndpoint = archiveEP
         } else if originalEndpoint.scheme == "http" &&
-                  authorityPrefersHTTPS(host: originalEndpoint.host, port: originalEndpoint.port) {
-            // Re-upgrade previously downgraded HTTPS authority:
-            // - port 80 -> 443 (standard HTTPS default port)
-            // - explicit non-80 TLS port (e.g. :8443, :443) -> same port over HTTPS!
-            let tlsPort: UInt16 = originalEndpoint.port == 80 ? 443 : originalEndpoint.port
+                  usesHTTPS(host: originalEndpoint.host, port: originalEndpoint.port) {
             initialEndpoint = originalEndpoint.withScheme("https", port: tlsPort)
-            // No plaintext fallback: the host is known to use HTTPS, so its cookies and
+            // No plaintext fallback: the host uses HTTPS, so its cookies and
             // passwords must not go out in the clear because someone blocks or fakes port 443.
+        } else if originalEndpoint.scheme == "http",
+                  linkedHTTPSAuthorities.contains(
+                      HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port)
+                  ),
+                  !isPlainHTTP(originalEndpoint) {
+            initialEndpoint = originalEndpoint.withScheme("https", port: tlsPort)
+            allowPlainHTTPFallback = true
+            isLinked = true
         } else if originalEndpoint.scheme == "http" &&
                   originalEndpoint.port == limits.httpPort &&
                   cfg.upgradeHTTPToHTTPS &&
@@ -445,24 +466,32 @@ public actor RetroHTTPProxyServer {
             var upstreamResponse: HTTPResponse
             do {
                 upstreamResponse = try await fetch(request, from: currentEndpoint, stripCredentials: stripCredentials)
-                if allowPlainHTTPFallback, (200..<300).contains(upstreamResponse.statusCode) {
+                if allowPlainHTTPFallback,
+                   (200..<300).contains(upstreamResponse.statusCode)
+                    || Self.setsCookieOverHTTPS(upstreamResponse, from: currentEndpoint) {
                     // It works over HTTPS, so from now on it must.
                     rememberHTTPSAuthority(HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port))
                 }
             } catch {
-                // Without a connection nothing was sent, so any request may be tried again.
+                // Without a connection nothing was sent, so any request may be tried again. But a form that a page
+                // sends with `https://` must not go out in the clear.
                 if allowPlainHTTPFallback, let failure = Self.httpsSetupFailure(error),
-                   isRepeatable || failure == .connection {
+                   isRepeatable || (failure == .connection && !isLinked) {
                     currentEndpoint = originalEndpoint
                     // The client asked for plain HTTP, and many old sites answer on port 443
                     // with a certificate for another name. But a bad certificate may also
                     // come from an attacker, and so may a closed or reset connection, so send
                     // nothing that identifies the user.
                     strippedCredentials = stripCredentials || failure != .connection
-                    upstreamResponse = try await fetch(
-                        request, from: currentEndpoint, stripCredentials: strippedCredentials
-                    )
-                    if failure == .connection { rememberPlainHTTP(originalEndpoint.host.lowercased()) }
+                    do {
+                        upstreamResponse = try await fetch(
+                            request, from: currentEndpoint, stripCredentials: strippedCredentials
+                        )
+                    } catch let plainError {
+                        // The link was to HTTPS, so its error is the one that helps.
+                        throw isLinked ? error : plainError
+                    }
+                    if failure == .connection { rememberPlainHTTP(Self.plainKey(of: originalEndpoint)) }
                 } else {
                     throw error
                 }
@@ -509,25 +538,26 @@ public actor RetroHTTPProxyServer {
 
                 if isSameHostHTTPSUpgrade || isWaybackRedirect || isReturnToHTTP {
                     if isReturnToHTTP { rememberPlainHTTP(originalEndpoint.absoluteURLString) }
-                    if isSameHostHTTPSUpgrade {
-                        rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: currentEndpoint.port))
-                        if resolvedRedirect.port != 443 {
-                            rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: resolvedRedirect.port))
-                        }
-                    }
+                    let plainPort = currentEndpoint.port
                     currentEndpoint = resolvedRedirect
                     // Cookies and passwords of a host known to use HTTPS never go out in the clear.
                     let mustStrip = isReturnToHTTP &&
-                        authorityPrefersHTTPS(host: originalEndpoint.host, port: originalEndpoint.port)
+                        usesHTTPS(host: originalEndpoint.host, port: originalEndpoint.port)
                     strippedCredentials = stripCredentials || mustStrip
                     upstreamResponse = try await fetch(
                         request, from: currentEndpoint, stripCredentials: strippedCredentials
                     )
+                    if isSameHostHTTPSUpgrade {
+                        rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: plainPort))
+                        if resolvedRedirect.port != 443 {
+                            rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: resolvedRedirect.port))
+                        }
+                    }
                     hops += 1
                 } else {
                     if resolvedRedirect.scheme == "https" {
                         let downgradedPort: UInt16 = resolvedRedirect.port == 443 ? 80 : resolvedRedirect.port
-                        rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: downgradedPort))
+                        rememberHTTPSLink(to: HTTPSAuthorityKey(host: resolvedRedirect.host, port: downgradedPort))
                     }
                     break
                 }
@@ -584,9 +614,7 @@ public actor RetroHTTPProxyServer {
                 isHeadRequest: request.method == "HEAD",
                 configuration: cfg
             )
-            if !discoveredHTTPSAuthorities.isEmpty {
-                rememberHTTPSAuthorities(discoveredHTTPSAuthorities)
-            }
+            for authority in discoveredHTTPSAuthorities { rememberHTTPSLink(to: authority) }
 
             let byteCount = UInt64(transformed.body.count)
             recordRequest(bytes: byteCount)
@@ -661,6 +689,14 @@ public actor RetroHTTPProxyServer {
             headers: [("Content-Type", "text/html; charset=iso-8859-1")],
             body: Data(html.utf8)
         )
+    }
+
+    /// Whether a site gave the browser a cookie over HTTPS and does not send it back to HTTP. A site answers a log-in
+    /// this way, with a redirect, and the cookie is then as good as the password.
+    private static func setsCookieOverHTTPS(_ response: HTTPResponse, from endpoint: HTTPTargetEndpoint) -> Bool {
+        guard response.headerValue(named: "Set-Cookie") != nil else { return false }
+        guard let location = response.headerValue(named: "Location") else { return true }
+        return resolveRedirectLocation(location, relativeTo: endpoint)?.scheme == "https"
     }
 
     /// Why no HTTPS connection could be set up.
@@ -784,6 +820,7 @@ public actor RetroHTTPProxyServer {
                         decoded,
                         unwrapWayback: false,
                         normalizeCharsetToUTF8: true,
+                        formCharset: formCharset,
                         onDowngradedAuthority: onDowngradedAuthority
                     )
                     // Keep HTTP Content-Type charset in strict agreement with emitted UTF-8 bytes.
@@ -793,6 +830,7 @@ public actor RetroHTTPProxyServer {
                         decoded,
                         unwrapWayback: true,
                         normalizeCharsetToUTF8: true,
+                        formCharset: formCharset,
                         onDowngradedAuthority: onDowngradedAuthority
                     )
                     response.setHeader("Content-Type", value: "\(mediaType); charset=utf-8")

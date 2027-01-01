@@ -32,8 +32,6 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
     public var zone: String
     /// Server display name advertised during ARAP login and PPP CHAP challenges.
     public var serverName: String
-    /// Optional greeting banner sent during ARAP authentication.
-    public var banner: String
     /// Guest and registered user authentication policy shared by ARAP (DES) and PPP (PAP/CHAP).
     public var authPolicy: ARAPAuthPolicy
     /// Maximum allowed connection duration in seconds (`0` = unlimited).
@@ -83,7 +81,6 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         network: UInt16 = ARAPConstants.defaultNetwork,
         zone: String = ARAPConstants.defaultZone,
         serverName: String = ARAPConstants.defaultServerName,
-        banner: String = "",
         authPolicy: ARAPAuthPolicy = ARAPAuthPolicy(),
         maxConnectTimeSeconds: UInt32 = 0,
         pppSubnet: IPv4Subnet = PPPIPAddressPool.defaultSubnet,
@@ -112,7 +109,6 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         self.network = network
         self.zone = zone
         self.serverName = serverName
-        self.banner = banner
         self.authPolicy = authPolicy
         self.maxConnectTimeSeconds = maxConnectTimeSeconds
         self.pppSubnet = pppSubnet
@@ -143,7 +139,6 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         public static let network: UInt16 = ARAPConstants.defaultNetwork
         public static let zone = ARAPConstants.defaultZone
         public static let serverName = ARAPConstants.defaultServerName
-        public static let banner = ""
         /// Guest access when no user accounts exist. With accounts it is off unless requested;
         /// pass `nil` to `build` for that.
         public static let allowGuest = true
@@ -175,7 +170,6 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         network: UInt16 = Defaults.network,
         zone: String? = nil,
         serverName: String? = nil,
-        banner: String? = nil,
         allowGuest: Bool? = nil,
         users: [ARAPUserAccount] = [],
         maxConnectTimeSeconds: UInt32 = Defaults.maxConnectTimeSeconds,
@@ -302,7 +296,6 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
             network: network,
             zone: effectiveZone,
             serverName: effectiveName,
-            banner: banner ?? Defaults.banner,
             authPolicy: ARAPAuthPolicy(allowGuest: allowGuest, users: users),
             maxConnectTimeSeconds: maxConnectTimeSeconds,
             pppSubnet: parsedSubnet,
@@ -336,7 +329,6 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
             : modemMode
         return ARAPSessionConfiguration(
             serverName: serverName,
-            banner: banner,
             authPolicy: authPolicy,
             modemMode: effectiveModemMode,
             baudRate: serialBaudRate,
