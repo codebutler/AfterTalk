@@ -776,7 +776,7 @@ final class P2PService {
     func copyGeneratedInviteLink() {
         guard !generatedInviteURI.isEmpty else { return }
         PlatformBridge.copyToClipboard(generatedInviteURI)
-        setTransientFeedback("Copied one-time Invite Link (single-use, expires in 7 days).")
+        setTransientFeedback("Copied the invite link (single-use, expires in 7 days).")
     }
 
     func sendTrustRequestFromDraft() {
@@ -789,7 +789,7 @@ final class P2PService {
             showAddPeerModal = false
             addPeerCodeDraft = ""
             addPeerNoteDraft = ""
-            setTransientFeedback("Sent Trust Request.")
+            setTransientFeedback("Sent the trust request.")
             return
         }
 
@@ -814,15 +814,15 @@ final class P2PService {
 
     private static func requestFeedback(_ request: PendingTrustRequest, peer: String) -> String {
         request.isWaitingToBeSent
-            ? "The Trust Request to \(peer) is sent once its keys and a relay are found."
-            : "Sent Trust Request to \(peer)."
+            ? "The trust request to \(peer) is sent once its keys and a relay are found."
+            : "Sent a trust request to \(peer)."
     }
 
     func requestDirectoryPeer(_ card: DirectoryPeerCard, customNote: String? = nil) {
         if demoMode {
             setTransientFeedback(card.isPublicOpen
                 ? "Connected as Guest to \(card.displayName)."
-                : "Sent Trust Request to \(card.displayName).")
+                : "Sent a trust request to \(card.displayName).")
             return
         }
         guard let mgr = manager else { return }
@@ -944,7 +944,7 @@ final class P2PService {
                 self.requestDraftPermissions.removeValue(forKey: req.peerID)
                 self.setTransientFeedback("\(req.displayName) is a trusted peer now.")
             } catch {
-                self.setTransientFeedback("Could not approve \(req.displayName): \(PlatinumForm.friendlyError(error))")
+                self.setTransientFeedback("Could not trust \(req.displayName): \(PlatinumForm.friendlyError(error))")
             }
             self.snapshot = await mgr.snapshot()
         }
@@ -1223,13 +1223,13 @@ final class P2PService {
         case .trustAccepted(let peer):
             appendLog(category: "Trust", target: peer.displayName, message: "Trust request approved (\(peer.fingerprint)).")
             PlatformBridge.postNotification(
-                title: "AfterTalk Trusted Peer",
+                title: "Trusted Peer",
                 body: "\(peer.displayName) agreed and is a trusted peer now. You can browse their shares."
             )
         case .peerConnected(let peerID, let displayName, let relayed):
             let path = relayed ? "relayed (TURN)" : "direct (ICE)"
             let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
-            appendLog(category: "Peer", target: label, message: "Peer tunnel established (\(path)).")
+            appendLog(category: "Peer", target: label, message: "Connected (\(path)).")
             onReachablePeersChanged?()
         case .peerDisconnected(let peerID, let displayName):
             let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
@@ -1408,8 +1408,8 @@ final class P2PService {
         )
         activityLog = [
             P2PActivityLogEntry(timestamp: now.addingTimeInterval(-18), category: "Trust", target: "Maya's Color Classic", message: "Incoming trust request (5566-7788) — \"Testing my BlueSCSI Wi-Fi bridge with AfterTalk!\""),
-            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-74), category: "Peer", target: "Bob's PowerMac", message: "Peer tunnel established (relayed TURN, 38 ms)."),
-            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-195), category: "Peer", target: "Alice's Mac", message: "Peer tunnel established (direct ICE, 14 ms), remapped Net 100–105 to 40000–40005."),
+            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-74), category: "Peer", target: "Bob's PowerMac", message: "Connected (relayed TURN, 38 ms)."),
+            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-195), category: "Peer", target: "Alice's Mac", message: "Connected (direct ICE, 14 ms), remapped Net 100–105 to 40000–40005."),
             P2PActivityLogEntry(timestamp: now.addingTimeInterval(-420), category: "Trust", target: "Dave's SE/30", message: "Incoming trust request (4455-6677) — \"Hey! Met on 68kMLA — want to swap System 7 fonts?\""),
             P2PActivityLogEntry(timestamp: now.addingTimeInterval(-912), category: "Relay", target: "wss://relay.snort.social", message: "Connected to signaling relay."),
             P2PActivityLogEntry(timestamp: now.addingTimeInterval(-1838), category: "Relay", target: "wss://nos.lol", message: "Connected to signaling relay."),

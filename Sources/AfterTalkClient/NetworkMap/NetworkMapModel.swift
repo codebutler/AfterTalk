@@ -228,8 +228,8 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
         case .time: return "TimeLord Time Server"
         case .chat: return "Chat Room"
         case .router: return "AppleTalk Router"
-        case .p2p: return "P2P Peering"
-        case .workstation: return "Classic Mac Workstation"
+        case .p2p: return "Peer Sharing"
+        case .workstation: return "Vintage Mac"
         case .other: return "AppleTalk NBP Service"
         }
     }
