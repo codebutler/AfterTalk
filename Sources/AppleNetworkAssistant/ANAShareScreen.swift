@@ -489,6 +489,11 @@ public actor ANAShareScreenSession {
         try await session.sendRawDatagram(ANADatagram(handlerID: ANAOpcodes.screenData, payload: ka))
         try await session.sendKeepalive()
         // No new picture comes while the screen stays as it is, so a part that got lost would stay wrong.
+        if encodingMode.usesTileProtocol, arqWindow.inFlightCount > 0 {
+            // The one probe behind the last picture, or the answer to it, got lost too. Ask again.
+            let probe = ANAWireCodec.encodeScreenPacket(arqWindow.makeSyncProbe())
+            try await session.sendRawDatagram(ANADatagram(handlerID: ANAOpcodes.screenData, payload: probe))
+        }
         if !lostClassicBatches.isEmpty, !isSendingFrame, let lastPicture {
             try await sendFrame(lastPicture.image, cursor: lastPicture.cursor)
         }

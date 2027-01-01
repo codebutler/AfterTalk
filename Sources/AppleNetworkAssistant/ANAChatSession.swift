@@ -358,7 +358,6 @@ public actor ANAChatSession {
     private var incomingTask: Task<Void, Never>?
     private var lastOutgoingActivity: ContinuousClock.Instant = .now
     private var lastPeerActivity: ContinuousClock.Instant = .now
-    private var lastSessionKeepalive: ContinuousClock.Instant = .now
     private var nextMessageSequence: UInt64 = 1
     /// Tracks whether `localLiveText` has been displayed on the remote workstation and should be
     /// committed via `[0x03, 0x00, 0x00, 0x00]` before replacing it with a subsequent message line.
@@ -418,7 +417,6 @@ public actor ANAChatSession {
         guard state == .active else { return }
         lastOutgoingActivity = .now
         lastPeerActivity = .now
-        lastSessionKeepalive = .now
         continuation.yield(.opened(workstationName: workstationName, adminName: adminName))
         let inStream = self.incomingStream
         incomingTask = Task { [weak self] in
@@ -679,12 +677,6 @@ public actor ANAChatSession {
                 await session.clearActiveChatSession(ifMatches: self)
                 return false
             }
-        }
-
-        // 3. Refresh the outer NetCommander 120s session idle timer (`0x002C`) every 60 seconds.
-        if (now - lastSessionKeepalive) >= .seconds(60) {
-            try? await session.sendKeepalive()
-            lastSessionKeepalive = now
         }
 
         return true

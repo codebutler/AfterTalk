@@ -18,8 +18,9 @@ final class BackupService: ManagedService {
         let config = start.config
         let sessionOpener = try Self.makeSessionOpener(
             useXPC: start.options.useXPC,
-            receiveInterface: start.defaultReceiveInterface
+            receiveInterface: start.defaults.receiveInterface
         )
+        start.networkUse.addReceiveInterface()
         let manager = AFPBackupManager(configURL: Self.settingsFile(config), sessionOpener: sessionOpener)
         // Read all jobs before saving the first, so a mistake in one leaves the saved jobs alone.
         let jobs = try (config["jobs"]?.arrayValue ?? []).compactMap(\.objectValue).map {

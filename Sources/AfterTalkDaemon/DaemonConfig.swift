@@ -406,12 +406,21 @@ public enum DaemonSecretRedactor {
         }
     }
 
-    /// Replaces the password part of a URL's user information (RFC 3986 section 3.2.1).
+    /// Replaces the password part of a URL's user information (RFC 3986 section 3.2.1), and the
+    /// passwords in its query (`afp://host/volume?volpass=...`, ``RemoteAFPProxyConfig/parse(_:)``).
     private static func redactURLPassword(_ text: String) -> String {
-        guard text.contains("://"), text.contains("@") else { return text }
+        guard text.contains("://"), text.contains("@") || text.contains("?") else { return text }
         guard var components = URLComponents(string: text) else { return placeholder }
-        guard components.password != nil else { return text }
-        components.password = "redacted"
+        func isSecret(_ item: URLQueryItem) -> Bool {
+            let name = item.name.lowercased()
+            return item.value?.isEmpty == false && (name == "volpass" || isSecretField(name))
+        }
+        let items = components.queryItems ?? []
+        guard components.password != nil || items.contains(where: isSecret) else { return text }
+        if components.password != nil { components.password = "redacted" }
+        if items.contains(where: isSecret) {
+            components.queryItems = items.map { isSecret($0) ? URLQueryItem(name: $0.name, value: "redacted") : $0 }
+        }
         return components.string ?? placeholder
     }
 }

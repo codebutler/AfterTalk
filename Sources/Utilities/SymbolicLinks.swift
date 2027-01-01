@@ -8,6 +8,25 @@
 
 public import Foundation
 
+/// Compares paths whose symbolic links are resolved.
+public enum HostPath {
+    /// Whether `path` is the file or folder `root`, or lies below it. For checks that keep something
+    /// out of reach: where the default file system ignores case, so does this.
+    public static func isPath(_ path: String, in root: String) -> Bool {
+        #if os(macOS)
+        isPath(path, in: root, ignoringCase: true)
+        #else
+        isPath(path, in: root, ignoringCase: false)
+        #endif
+    }
+
+    /// The same with or without regard to upper and lower case.
+    public static func isPath(_ path: String, in root: String, ignoringCase: Bool) -> Bool {
+        let root = ignoringCase ? root.lowercased() : root, path = ignoringCase ? path.lowercased() : path
+        return path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+    }
+}
+
 public extension URL {
     /// The path with the symbolic links in its longest existing part resolved, so that a file yet to
     /// be created is judged by the real location of its folder. Foundation alone resolves nothing on

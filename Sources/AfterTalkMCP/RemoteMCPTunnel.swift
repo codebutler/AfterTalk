@@ -102,7 +102,7 @@ public enum DaemonMCPTunnelFactory {
 
     /// What a client with `role` may do over the tunnel.
     static func configuration(
-        for role: AdminRole, config: DaemonConfig, configURL: URL?, identityURL: URL?
+        for role: AdminRole, config: DaemonConfig, configURL: URL?, keyFiles: [URL]
     ) -> MCPConfiguration {
         let effectiveReadOnly = (role != .admin)
         // The same folders as for file transfers: without configured ones the home folder, and for a
@@ -120,8 +120,9 @@ public enum DaemonMCPTunnelFactory {
             allowedLocalRoots: roots
         )
         mcpConfig.allowsConnections = !effectiveReadOnly
+        mcpConfig.isRemoteTunnel = true
         mcpConfig.privateLocalPaths = DaemonPrivateFiles.paths(
-            config: config, configURL: configURL, identityURL: identityURL
+            config: config, configURL: configURL, keyFiles: keyFiles
         )
         return mcpConfig
     }
@@ -139,14 +140,14 @@ public enum DaemonMCPTunnelFactory {
         supervisor: DaemonSupervisor,
         config: DaemonConfig,
         configURL: URL? = nil,
-        identityURL: URL? = nil,
+        keyFiles: [URL] = [],
         role: AdminRole
     ) -> BinaryTunnelOpenAck {
         guard config.remoteManagement.allowMCPTunneling else {
             return BinaryTunnelOpenAck(ok: false, error: "MCP tunneling is disabled on this daemon.")
         }
 
-        let mcpConfig = configuration(for: role, config: config, configURL: configURL, identityURL: identityURL)
+        let mcpConfig = configuration(for: role, config: config, configURL: configURL, keyFiles: keyFiles)
         let backend = StandaloneMCPBackend(
             configuration: mcpConfig,
             daemonSupervisor: supervisor

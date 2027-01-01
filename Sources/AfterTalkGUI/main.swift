@@ -141,10 +141,13 @@ MainActor.assumeIsolated {
             || ScreenshotCapture.isInteractiveMockMode
             || appState.confirmQuit()
     }
+    Application.onFinishQuitting = { await appState.finishQuitting { statusBar.stop() } }
     #if os(macOS)
     Application.onShouldTerminate = { mayQuit() ? .terminateNow : .terminateCancel }
     #elseif os(Linux)
     Application.onShouldQuit = mayQuit
+    Application.menus = [AppMenuBar.applicationMenu(for: appState)] + AppMenuBar.menus(for: appState)
+    Application.forwardsControlKeys = { appState.controlsOtherComputer }
     #endif
 
     #if os(macOS)
@@ -174,9 +177,6 @@ MainActor.assumeIsolated {
         onSettings: {
             appState.openSettingsWindow()
         },
-        onWillTerminate: {
-            appState.prepareToQuit { statusBar.stop() }
-        },
         menus: AppMenuBar.menus(for: appState)
     )
     #else
@@ -191,9 +191,6 @@ MainActor.assumeIsolated {
         onConfigure: { [weak appState] dpiScale in
             guard let appState else { return }
             appState.finishLaunching(dpiScale: dpiScale) { statusBar.start() }
-        },
-        onWillTerminate: {
-            appState.prepareToQuit { statusBar.stop() }
         }
     )
     #endif

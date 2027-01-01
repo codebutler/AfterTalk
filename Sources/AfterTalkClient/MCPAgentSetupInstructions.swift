@@ -300,10 +300,11 @@ public enum MCPAgentSetupInstructions {
 
     // MARK: - Individual Generators
 
-    /// `claude mcp add aftertalk -- <command> mcp` (Claude Code CLI; the `--` separates the
-    /// server's own argv from `claude` options).
+    /// `claude mcp add --scope user aftertalk -- <command> mcp` (Claude Code CLI; the `--` separates the
+    /// server's own argv from `claude` options). Without `--scope user`, Claude Code would use the server
+    /// only in the folder that the command was run in.
     public static func claudeCodeCommand(command: String) -> String {
-        "claude mcp add \(serverName) -- \(stdioCommand(command: command))"
+        "claude mcp add --scope user \(serverName) -- \(stdioCommand(command: command))"
     }
 
     /// `codex mcp add aftertalk -- <command> mcp` (OpenAI Codex CLI).

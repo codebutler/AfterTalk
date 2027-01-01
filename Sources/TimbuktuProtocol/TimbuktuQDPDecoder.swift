@@ -828,8 +828,13 @@ public final class TimbuktuQDPDecoder {
     /// a cached bitmap 3. Without a limit, one 64 KB chunk keeps the decoder busy for minutes.
     /// The limit is relative to the screen size, so it doesn't depend on what a real host draws at once.
     private func charge(_ amount: Int) throws {
+        try charge(amount, screenPixels: width * height)
+    }
+
+    /// Counts work against the limit for a screen with this many pixels, which may be one that is about to be set up.
+    private func charge(_ amount: Int, screenPixels: Int) throws {
         workDone += max(0, amount)
-        guard workDone <= workScreens * max(width * height, Self.minScreenPixelsForWorkLimit) else {
+        guard workDone <= workScreens * max(screenPixels, Self.minScreenPixelsForWorkLimit) else {
             throw TimbuktuError.qdpDecodeFailed("Too much drawing for the amount of data")
         }
     }
@@ -1242,9 +1247,10 @@ public final class TimbuktuQDPDecoder {
                     throw TimbuktuError.qdpDecodeFailed("Invalid 0x39 screen dimensions \(newW)x\(newH)")
                 }
                 if newW != width || newH != height {
+                    // The pixels always fit the size: nothing may throw between these three changes.
+                    try charge(newW * newH, screenPixels: newW * newH)
                     width = newW
                     height = newH
-                    try charge(width * height)
                     nativePixels = [UInt32](repeating: whitePixelValue() | Self.undrawnFlag, count: width * height)
                 }
                 changedScreen = true
@@ -2526,6 +2532,23 @@ public final class TimbuktuQDPDecoder {
                 for x in try spans(onRow: y, from: x0, to: x1, in: area).joined() {
                     let px = ((x + alignH) % pw + pw) % pw
                     nativePixels[fbRow + x] = pp.pixels[pRow + px]
+                }
+            }
+            return
+        }
+        // With the highlight bit cleared (`0x38`), Invert swaps the background and the highlight color and leaves all
+        // other pixels alone (*Inside Macintosh: Imaging With QuickDraw*, Ch. 4, "Highlighting"). If both are the
+        // same color, it inverts as usual, so that the selection can be seen.
+        if verb == 3, port.hiliteOneShot, port.hiliteColor != port.bgColor {
+            for y in y0..<y1 {
+                let fbRow = y * width
+                for x in try spans(onRow: y, from: x0, to: x1, in: area).joined() {
+                    let flag = nativePixels[fbRow + x] & Self.undrawnFlag
+                    switch nativePixels[fbRow + x] & ~Self.undrawnFlag {
+                    case port.bgColor: nativePixels[fbRow + x] = port.hiliteColor | flag
+                    case port.hiliteColor: nativePixels[fbRow + x] = port.bgColor | flag
+                    default: break
+                    }
                 }
             }
             return

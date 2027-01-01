@@ -302,6 +302,18 @@ public struct HTTPResponse: Sendable, Equatable {
         return true
     }
 
+    /// This response with 301 instead of 308, and 302 instead of 307, for browsers from before those codes.
+    ///
+    /// - Parameter isRepeatable: Whether the request was a GET or HEAD. Others keep their code, because old browsers
+    ///   follow a 301 or 302 after a POST with a GET, which loses the form (RFC 9110 §15.4.2 and §15.4.3).
+    public func withRedirectForOldBrowsers(isRepeatable: Bool) -> HTTPResponse {
+        guard isRepeatable, let code = [307: 302, 308: 301][statusCode] else { return self }
+        var response = self
+        response.statusCode = code
+        response.reasonPhrase = Self.defaultReasonPhrase(for: code)
+        return response
+    }
+
     /// Performs a case-insensitive lookup (RFC 9110 §5.1) for the first response header matching `name`.
     public func headerValue(named name: String) -> String? {
         let lower = name.lowercased()
@@ -504,8 +516,13 @@ public enum HTTPWireParser {
             throw HTTPParseError.invalidRequestLine(requestLine)
         }
         let method = String(parts[0]).uppercased()
-        let target = String(parts[1])
-        let version = parts.count >= 3 ? String(parts[2]).uppercased() : "HTTP/1.0"
+        let version = parts.count >= 3 ? parts[parts.count - 1].uppercased() : "HTTP/1.0"
+        // Links such as `<a href="my file.html">` were common, and some browsers send the space as it is. The version is
+        // the last word then. RFC 9112 §3.2 would rather have the request refused, because it may be made to get past
+        // a filter, but the proxy's own checks see the corrected address.
+        let target = parts.count > 3
+            ? parts[1].base[parts[1].startIndex..<parts[parts.count - 2].endIndex].replacingOccurrences(of: " ", with: "%20")
+            : String(parts[1])
         guard version.hasPrefix("HTTP/") else {
             throw HTTPParseError.invalidRequestLine(requestLine)
         }

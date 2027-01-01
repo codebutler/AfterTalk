@@ -175,6 +175,44 @@ struct AFPStoreGuard: Sendable {
     }
 }
 
+/// Keeps files of this computer, such as the keys of the daemon, out of a shared folder that is
+/// around them.
+///
+/// By path and not by file as ``AFPStoreGuard``: such a file may be created or replaced while the
+/// folder is shared.
+struct AFPPrivatePaths: Sendable {
+    /// Those in the shared folder, or around it. Without symbolic links.
+    private let paths: [String]
+    /// Their own names.
+    let names: Set<String>
+
+    init(_ paths: [String], root: URL) {
+        let root = Self.resolved(root)
+        self.paths = paths.map { Self.resolved(URL(fileURLWithPath: $0)) }
+            .filter { HostPath.isPath($0, in: root) || HostPath.isPath(root, in: $0) }
+        names = Set(self.paths.map { URL(fileURLWithPath: $0).lastPathComponent })
+    }
+
+    /// In the form in which the volume compares paths.
+    private static func resolved(_ url: URL) -> String {
+        url.resolvingExistingSymlinks.resolvingSymlinksInPath().path
+    }
+
+    /// Whether `url`, which has no links in it, is private or lies in a private folder.
+    func hides(_ url: URL) -> Bool {
+        guard !paths.isEmpty else { return false }
+        let path = url.standardizedFileURL.path
+        return paths.contains { HostPath.isPath(path, in: $0) }
+    }
+
+    /// Whether moving or deleting `url` itself would take a private file away from its path.
+    func needs(_ url: URL) -> Bool {
+        guard !paths.isEmpty else { return false }
+        let path = url.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent).path
+        return paths.contains { HostPath.isPath($0, in: path) }
+    }
+}
+
 /// Everything saved for one shared folder, as the volume holds it in memory.
 ///
 /// Handed over whole: dictionaries are copy-on-write, so the volume keeps serving while the store

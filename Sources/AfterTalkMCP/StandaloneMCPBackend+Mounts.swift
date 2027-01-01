@@ -94,7 +94,13 @@ extension StandaloneMCPBackend {
             volumeName: volName,
             readOnly: readOnly,
             uid: UInt32(Glibc.getuid()),
-            gid: UInt32(Glibc.getgid())
+            gid: UInt32(Glibc.getgid()),
+            credentials: AFPFuseReconnectCredentials(
+                username: managed.login.username,
+                password: managed.login.password,
+                isGuest: managed.login.isGuest,
+                volumePassword: managed.login.volumePassword
+            )
         )
         let fs = AFPFuseFileSystem(client: client, config: cfg)
         let fuseSession = FuseMountSession(mountPoint: resolvedMP, filesystem: fs, fsName: "aft://\(managed.hostDescription)/\(volName)")
@@ -140,7 +146,8 @@ extension StandaloneMCPBackend {
             username: login.username,
             password: login.password,
             volumeName: volume ?? "",
-            volumePassword: login.volumePassword
+            volumePassword: login.volumePassword,
+            approval: request.approval
         )
         defer { temporaryLogin.restore() }
         var args = ["-F", "-t", "aft"]
@@ -188,10 +195,11 @@ extension StandaloneMCPBackend {
         )
         let username = login.isGuest ? nil : login.username
         do {
-            let request = try AFPMountRequest(
+            var request = try AFPMountRequest(
                 network: network, address: address?.description, volumeName: volume ?? "", username: username,
                 readOnly: readOnly
             )
+            if credentials?.allowCleartextPassword == true { request.allowCleartextPassword() }
             return (request, (username, login.password, volumePassword))
         } catch let error as AFPMountRequest.Failure {
             throw AfterTalkMCPError.invalidArgument(error.localizedDescription)

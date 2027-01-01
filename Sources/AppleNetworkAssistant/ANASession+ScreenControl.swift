@@ -74,7 +74,8 @@ extension ANASession {
         screenFramebuffer = fb
         screenARQ = ANAScreenARQReceiver(sessionID: sessionID)
         activeScreenSessionID = sessionID
-        classicBatchFrameSeq = 0
+        lastSignOfLife = .now
+        classicBatchFrameSeq = nil
         classicBatchReceivedMask = 0
         classicBatchEndsPicture = false
         activeScreenControlMode = controlMode
@@ -156,6 +157,20 @@ extension ANASession {
         endScreenStream()
     }
 
+    /// Ends the stream when the observed workstation says that it stops (`0x23 sub=6`, or `sub=3`), as it does when its
+    /// client quits (`docs/reverse-engineering/01-ana-ard.md` §5.1, `INIT_26.bin @ 0x5c28`).
+    ///
+    /// - Returns: Whether the packet was about the observed screen.
+    internal func handleIncomingObserveControl(_ payload: Data) -> Bool {
+        guard activeScreenSessionID != 0, let control = try? ANAWireCodec.decodeScreenControl(payload),
+              control.sessionID == activeScreenSessionID, activeShareScreenSession?.sessionID != control.sessionID,
+              control.subcommandRaw == ANAScreenShareSubcommand.remoteStop.rawValue
+                || control.subcommandRaw == ANAScreenShareSubcommand.stopSession.rawValue else { return false }
+        activeScreenSessionID = 0
+        endScreenStream()
+        return true
+    }
+
     private func endScreenStream() {
         screenStreamContinuation?.finish()
         screenStreamContinuation = nil
@@ -214,6 +229,8 @@ extension ANASession {
             return
         }
         guard var fb = screenFramebuffer else { return }
+        lastSignOfLife = .now
+        unansweredProbes = 0
         // Hold the only reference while drawing, so a packet changes the pixels in place instead of copying them all.
         screenFramebuffer = nil
         defer { screenFramebuffer = fb }
@@ -288,11 +305,7 @@ extension ANASession {
             }
 
         case .legacyRect(let subType, let sid, _, _, let frameSeq, let pktIdx, let lastPktIdx, let rect, _, let endOfFrame, _, _, _):
-            if frameSeq != classicBatchFrameSeq {
-                classicBatchFrameSeq = frameSeq
-                classicBatchReceivedMask = 0
-                classicBatchEndsPicture = false
-            }
+            if frameSeq != classicBatchFrameSeq { beginClassicBatch(frameSeq) }
             if pktIdx < 32 {
                 classicBatchReceivedMask |= (UInt32(1) << UInt32(pktIdx))
             }
@@ -303,9 +316,7 @@ extension ANASession {
                     )
                 }
             }
-            let expectedCount = min(32, Int(lastPktIdx) + 1)
-            let expectedMask: UInt32 = expectedCount >= 32 ? 0xFFFF_FFFF : ((UInt32(1) << UInt32(expectedCount)) - 1)
-            let batchComplete = (expectedMask & ~classicBatchReceivedMask) == 0
+            let batchComplete = missingClassicPackets(lastPacketIndex: lastPktIdx) == 0
             // Every band ends with `endOfFrame`, so only the band at the bottom of the screen ends the
             // picture, and only once a retransmission has filled any gap in its batch.
             if endOfFrame, Int(rect.bottom) >= fb.height { classicBatchEndsPicture = true }
@@ -318,6 +329,9 @@ extension ANASession {
             }
 
         case .clutUpdate(let sid, let frameSeq, let chunkIdx, let lastChunkIdx, _, _, _, _):
+            // A palette is a batch too: 256 colors take two packets, and either can get lost.
+            if frameSeq != classicBatchFrameSeq { beginClassicBatch(frameSeq) }
+            if chunkIdx < 32 { classicBatchReceivedMask |= UInt32(1) << UInt32(chunkIdx) }
             if let applied = try? fb.apply(pkt) {
                 if applied > 0 {
                     screenStreamContinuation?.yield(
@@ -325,8 +339,8 @@ extension ANASession {
                     )
                 }
             }
-            if chunkIdx == lastChunkIdx {
-                sendClassicFrameAck(sessionID: sid, frameSeq: frameSeq, lastPacketIndex: lastChunkIdx)
+            if chunkIdx == lastChunkIdx || missingClassicPackets(lastPacketIndex: lastChunkIdx) == 0 {
+                sendClassicBatchARQ(sessionID: sid, frameSeq: frameSeq, lastPacketIndex: lastChunkIdx)
             }
 
         case .monoCursor, .colorCursor:
@@ -346,6 +360,9 @@ extension ANASession {
             // batch ACK/NACK or the batch's last packet was lost. Reply with selective NACK
             // (`0x0012`) for any missing packets in the active `frameSeq`, or ACK (`0x0010`)
             // once the batch is complete (`ARD Agent` `Handler_0x03 case 4` -> `FUN_00035c24`).
+            // A batch that is newer than the last one was lost completely.
+            let isNewer = classicBatchFrameSeq.map { Int32(bitPattern: frameSeq &- $0) > 0 } ?? true
+            if isNewer { beginClassicBatch(frameSeq) }
             if frameSeq == classicBatchFrameSeq {
                 sendClassicBatchARQ(sessionID: sid, frameSeq: frameSeq, lastPacketIndex: lastPktIdx)
             } else {
@@ -361,13 +378,24 @@ extension ANASession {
         }
     }
 
+    private func beginClassicBatch(_ frameSeq: UInt32) {
+        classicBatchFrameSeq = frameSeq
+        classicBatchReceivedMask = 0
+        classicBatchEndsPicture = false
+    }
+
+    /// The packets of the current batch that have not arrived, as bits `1 << pktIdx`.
+    private func missingClassicPackets(lastPacketIndex: UInt16) -> UInt32 {
+        let count = min(32, Int(lastPacketIndex) + 1)
+        let expected: UInt32 = count >= 32 ? 0xFFFF_FFFF : ((UInt32(1) << UInt32(count)) - 1)
+        return expected & ~classicBatchReceivedMask
+    }
+
     /// Send an authentic 22-byte opcode `0x05` ACK (`0x0010`) or selective NACK (`0x0012`)
     /// for a Classic ANA 3.x/4.0 `sub=2/3` packet batch (`PROC_501.bin` `FUN_10002448`:
     /// `local_2c[0]` uses LSB-first `1 << pktIdx` for `pktIdx = 0...min(31, lastPacketIndex)`).
     private func sendClassicBatchARQ(sessionID: UInt16, frameSeq: UInt32, lastPacketIndex: UInt16) {
-        let count = min(32, Int(lastPacketIndex) + 1)
-        let expectedMask: UInt32 = count >= 32 ? 0xFFFF_FFFF : ((UInt32(1) << UInt32(count)) - 1)
-        let missingMask = expectedMask & ~classicBatchReceivedMask
+        let missingMask = missingClassicPackets(lastPacketIndex: lastPacketIndex)
         let pkt = ANAARQPacket(
             sessionID: sessionID,
             sequence: frameSeq,

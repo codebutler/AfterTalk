@@ -50,12 +50,13 @@ final class GameLobbyWatcher {
     }
 
     private func makeMonitor(app: AppState) -> NetworkMapGameLatencyMonitor {
-        let interface = app.links.defaultInterface
-        let useXPC = app.shouldUseHelper(forInterface: interface)
-        return NetworkMapGameLatencyMonitor(
+        NetworkMapGameLatencyMonitor(
             pollInterval: .seconds(3),
             maxWindowSize: 8,
-            probe: { await Self.echoTime(of: $0, fallbackInterface: interface, useXPC: useXPC) },
+            probe: { [weak app] target in
+                guard let app, let network = await Self.network(to: target, app: app) else { return nil }
+                return await Self.echoTime(of: target, through: network)
+            },
             onUpdate: { [weak self] updated in
                 Task { @MainActor [weak self] in
                     guard let self, !self.isDemo else { return }
@@ -65,30 +66,28 @@ final class GameLobbyWatcher {
         )
     }
 
+    /// The network that leads to the game's host.
+    private static func network(
+        to target: NetworkMapGameLatencyMonitor.Target, app: AppState
+    ) -> AppleTalkToolTransportSpec? {
+        let interface = target.interfaceName.isEmpty ? app.links.defaultInterface : target.interfaceName
+        guard !interface.isEmpty else { return nil }
+        let network = AppleTalkToolTransportSpec(
+            interface: interface, useXPC: app.shouldUseHelper(forInterface: interface)
+        )
+        // An AURP tunnel has one session with its peer, which belongs to the search for devices.
+        if case .aurp = network { return nil }
+        return network
+    }
+
     /// Sends one AEP Echo request (`DDP type 4`, SAS socket 4)
     /// and returns the round-trip time in milliseconds, or `nil` when no answer comes.
     private static func echoTime(
-        of target: NetworkMapGameLatencyMonitor.Target,
-        fallbackInterface: String,
-        useXPC: Bool
+        of target: NetworkMapGameLatencyMonitor.Target, through spec: AppleTalkToolTransportSpec
     ) async -> Double? {
-        let rawIface = target.interfaceName.isEmpty ? fallbackInterface : target.interfaceName
-        let lower = rawIface.lowercased()
-        let spec: AppleTalkToolTransportSpec
-        if lower.hasPrefix(LToUDPConstants.interfacePrefix),
-           let parsed = LToUDPConstants.parseSpec(rawIface) {
-            spec = .ltoUDP(group: parsed.group, port: parsed.port)
-        } else if lower.hasPrefix(AURPConstants.interfacePrefix),
-                  let parsed = AURPConstants.parseSpec(rawIface) {
-            spec = .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: AURPConstants.defaultPort)
-        } else {
-            let effectiveIface = (lower.hasPrefix("p2p:") || rawIface.isEmpty) ? fallbackInterface : rawIface
-            guard !effectiveIface.isEmpty else { return nil }
-            spec = .etherTalk(interface: effectiveIface, useXPC: useXPC)
-        }
-
-        let clientSocket: UInt8 = 241
-        let io = spec.makeDatagramIO(socket: clientSocket, preferredNode: nil)
+        let io = spec.makeDatagramIO(socket: 241, preferredNode: nil)
+        // On the links to peers, the socket has a number of its own.
+        let clientSocket = (io as? AppleTalkHostSocket)?.number ?? 241
         do {
             try await io.open(interface: spec.interfaceSpec, promiscuous: true)
             let client = AEPPingClient(io: io)

@@ -241,7 +241,12 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             if isGuest {
                 try await client.loginGuest()
             } else {
-                try await client.login(username: username, password: password)
+                try await client.login(
+                    username: username, password: password,
+                    allowCleartext: AFPTemporaryMountLogin.allowsCleartextPassword(
+                        for: url, serverKey: keychainServerKey, username: username
+                    )
+                )
             }
 
             let availableVolumes = try await client.getVolumes()

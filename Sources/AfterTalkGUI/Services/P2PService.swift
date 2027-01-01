@@ -492,6 +492,9 @@ final class P2PService {
         }
     }
 
+    /// Returns when Peer Sharing, after ``stop(persistStop:)``, has closed its connections.
+    func waitUntilStopped() async { await lifecycleTask?.value }
+
     func clearActivityLog() {
         activityLog.removeAll()
     }

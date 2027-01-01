@@ -237,7 +237,7 @@ public struct PAPDataPacket: Equatable, Sendable {
 /// Parsed PAP `Status` (Function 9, connectionless ATP TResp) reply per
 /// *Inside AppleTalk, 2nd Ed.*, Ch. 10 (p. 10-12).
 ///
-/// Preserves both the MacRoman-decoded ``status`` string (LaserWriter, DeskWriter) and the
+/// Preserves both the ``status`` in words (``PAPWire/statusText(_:)``) and the
 /// exact raw ``rawStatus`` bytes (ImageWriter II/LQ binary bitmask `[0x80, 0x00]` / `[0x80, 0x80]`).
 public struct PAPStatusReply: Equatable, Sendable {
     public let status: String
@@ -256,6 +256,11 @@ public struct PAPStatusReply: Equatable, Sendable {
 /// Ch. 10).
 public enum PAPWire {
     // MARK: Status Field (Pascal Length + MacRoman or Binary Bitmask)
+
+    /// A printer's status in words: the text that it sent, or what an ImageWriter's two bytes of flags mean.
+    public static func statusText(_ raw: Data) -> String {
+        ImageWriterStatusBitmask.describe(raw) ?? AppleTalkNameCodec.decode(raw)
+    }
 
     /// Encode raw PAP status bytes (such as ImageWriter II/LQ 2-byte binary bitmasks from
     /// `PDEF 5` `FUN_0000137a`) as `[length: UInt8][rawBytes...]`, clamped to 255 bytes.
@@ -388,7 +393,7 @@ public enum PAPWire {
         guard let rawStatus = decodePascalStatusBytes(statusSlice) else {
             return nil
         }
-        let status = AppleTalkNameCodec.decode(rawStatus)
+        let status = statusText(rawStatus)
         return PAPOpenConnReply(
             connID: header.connID,
             serverSocket: rs,
@@ -588,7 +593,7 @@ public enum PAPWire {
         guard let rawStatus = decodePascalStatusBytes(statusSlice) else {
             return nil
         }
-        return PAPStatusReply(status: AppleTalkNameCodec.decode(rawStatus), rawStatus: rawStatus)
+        return PAPStatusReply(status: statusText(rawStatus), rawStatus: rawStatus)
     }
 
     // MARK: ATP Release (TRel)

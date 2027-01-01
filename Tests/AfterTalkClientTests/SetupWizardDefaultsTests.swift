@@ -99,8 +99,8 @@ struct SetupWizardDefaultsTests {
         #expect(json.contains("\"command\": \"/usr/local/bin/aft\""))
         #expect(json.contains("\"args\": [\"mcp\"]"))
 
-        #expect(SetupWizardDefaults.claudeCodeMCPCommand(command: "/Applications/AfterTalk.app/Contents/MacOS/aft") == "claude mcp add aftertalk -- /Applications/AfterTalk.app/Contents/MacOS/aft mcp")
-        #expect(SetupWizardDefaults.claudeCodeMCPCommand(command: "/Applications/After Talk.app/Contents/MacOS/aft") == "claude mcp add aftertalk -- '/Applications/After Talk.app/Contents/MacOS/aft' mcp")
+        #expect(SetupWizardDefaults.claudeCodeMCPCommand(command: "/Applications/AfterTalk.app/Contents/MacOS/aft") == "claude mcp add --scope user aftertalk -- /Applications/AfterTalk.app/Contents/MacOS/aft mcp")
+        #expect(SetupWizardDefaults.claudeCodeMCPCommand(command: "/Applications/After Talk.app/Contents/MacOS/aft") == "claude mcp add --scope user aftertalk -- '/Applications/After Talk.app/Contents/MacOS/aft' mcp")
 
         #expect(SetupWizardDefaults.proxyEndpoint(hostIP: "192.168.1.42", port: "1984") == "192.168.1.42:1984")
         #expect(SetupWizardDefaults.proxyEndpoint(hostIP: nil, port: "") == "<this-computer-ip>:1984")
@@ -136,13 +136,13 @@ struct SetupWizardDefaultsTests {
         #expect(item.snippets.count == 1)
         #expect(item.snippets[0].format == .shell)
         #expect(item.snippets[0].copyLabel == "Copy Command")
-        #expect(item.snippets[0].text == "claude mcp add aftertalk -- \(Self.appCLI) mcp")
+        #expect(item.snippets[0].text == "claude mcp add --scope user aftertalk -- \(Self.appCLI) mcp")
 
         let spaced = MCPAgentSetupInstructions.instructions(
             for: .claudeCode,
             context: MCPAgentSetupContext(command: Self.spacedCLI, platform: .macOS)
         )
-        #expect(spaced.snippets[0].text == "claude mcp add aftertalk -- '\(Self.spacedCLI)' mcp")
+        #expect(spaced.snippets[0].text == "claude mcp add --scope user aftertalk -- '\(Self.spacedCLI)' mcp")
     }
 
     @Test func claudeDesktopInstructionsAndPlatformPaths() throws {

@@ -128,6 +128,9 @@ struct TimeActivityScreen: Screen {
                 let controlsW = filterW + clearW + 8
 
                 let footerSummary: String = {
+                    if rows.isEmpty && !timeServer.recentSyncs.isEmpty {
+                        return "No requests match the filter."
+                    }
                     if !timeServer.isRunning && rows.isEmpty {
                         return "Start the server to answer Tardis / TimeLord and Mac OS 8.5–9 Date & Time requests."
                     }
