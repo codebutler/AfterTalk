@@ -775,8 +775,11 @@ struct AfterTalkMCPTests {
             ("gui_dispatch", ["action": .string("window.open")], "guiDispatch"),
             ("gui_screenshot", [:], "guiScreenshot"),
         ]
+        var calls: Set<String> = []
         for tool in tools {
-            #expect(!app.calls.contains(tool.call))
+            // Several tools can lead to the same call.
+            calls.formUnion(app.calls)
+            app.forgetCalls()
             let answer = try await client.callTool(name: tool.name, arguments: tool.arguments)
             #expect(answer.isError != true, "\(tool.name): \(answer.content)")
             #expect(app.calls.contains(tool.call), "\(tool.name)")
@@ -789,7 +792,7 @@ struct AfterTalkMCPTests {
             _ = try await client.readResource(uri: uri)
             #expect(app.calls.contains(call), "\(uri)")
         }
-        #expect(app.calls.count == 18)
+        #expect(calls.union(app.calls).count == 18)
 
         eventTask.cancel()
         await client.disconnect()
@@ -1913,6 +1916,8 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     private var recorded: Set<String> = []
     /// The names of the calls that arrived here.
     var calls: Set<String> { lock.withLock { recorded } }
+
+    func forgetCalls() { lock.withLock { recorded = [] } }
 
     private func record(_ name: String = #function) -> Value {
         lock.withLock { _ = recorded.insert(String(name.prefix { $0 != "(" })) }

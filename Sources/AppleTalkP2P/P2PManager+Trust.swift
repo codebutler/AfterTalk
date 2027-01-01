@@ -328,7 +328,8 @@ extension P2PManager {
             guard let peer = trustStore.markOutgoingAccepted(
                 peerID: message.fromPeerID,
                 displayName: message.displayName,
-                zoneName: message.zoneName
+                zoneName: message.zoneName,
+                inviteToken: message.inviteToken
             ) ?? acceptedFromLobby(message) else { return }
             disconnectedPeers.remove(peer.peerID)
             await prepareBridge(for: peer)

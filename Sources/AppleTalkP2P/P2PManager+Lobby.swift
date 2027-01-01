@@ -71,6 +71,8 @@ extension P2PManager {
     private static let linkContext = "aftertalk.lobby-link.v1"
     /// One computer can't fill the list of requests with ever new peer IDs.
     private static let lobbyRequestInterval: Duration = .seconds(600)
+    /// How long an approval counts. The request can arrive a week late, and wait for its user.
+    private static let lobbyAnswerTime: TimeInterval = 90 * 24 * 3600
 
     /// Asks a computer in the Lobby to become a trusted peer (`docs/P2P_PROTOCOL.md` §11.7). Only that
     /// computer learns who we are. It shows up among the trusted peers once its user approved.
@@ -80,7 +82,7 @@ extension P2PManager {
         guard isRunning else { throw LobbyService.Problem.isOff }
         guard await lobby.nodes.contains(where: { $0.id == id && !$0.isSelf }) else { throw LobbyService.Problem.hasLeft }
         // Asked again with the same token, so that it doesn't matter which request is approved.
-        let token = lobbyRequests[id].flatMap { trustStore.hasInvite($0) ? $0 : nil } ?? trustStore.createOneTimeInvite().token
+        let token = lobbyRequests[id].flatMap { trustStore.hasInvite($0) ? $0 : nil } ?? trustStore.createOneTimeInvite(expiresIn: Self.lobbyAnswerTime, isOfLobby: true).token
         lobbyRequests[id] = token
         let message = InboxMessage(
             kind: TrustInboxKind.trustRequest.rawValue, displayName: config.displayName, zoneName: config.zoneName,
@@ -143,14 +145,16 @@ extension P2PManager {
         }
         guard P2PClock.isAcceptable(message.timestamp, maxAge: InboxMessage.retentionSeconds, now: Date()) else { return }
         // The Lobby keeps it for a week and can deliver it again after a crash.
-        guard trustStore.markInboxMessageHandled(
-            peerID: peerID, timestamp: message.timestamp, digest: Data(SHA256.hash(data: verified.signedBytes))
-        ) else { return }
+        let digest = Data(SHA256.hash(data: verified.signedBytes))
+        guard trustStore.isNewInboxMessage(peerID: peerID, timestamp: message.timestamp, digest: digest) else { return }
         trustStore.rememberKeys(verified.senderKeys)
-        await handle(trustStore.recordIncomingRequest(
+        let outcome = trustStore.recordIncomingRequest(
             peerID: peerID, displayName: message.displayName, zoneName: message.zoneName, note: message.note,
             inviteToken: nil, privacyPolicy: config.privacyPolicy, answerToken: token
-        ))
+        )
+        // Only now, so that a request isn't lost if the program ends in between. One that comes twice changes nothing.
+        _ = trustStore.markInboxMessageHandled(peerID: peerID, timestamp: message.timestamp, digest: digest)
+        await handle(outcome)
     }
 
     /// Connects the Lobby to the link of a trusted peer, which carries data now. Public Guests are

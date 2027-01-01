@@ -253,6 +253,8 @@ public struct OneTimeInviteToken: Identifiable, Codable, Equatable, Sendable {
     public var presetShareOverrides: [String: AFPShareAccessLevel]
     public let createdAt: Date
     public let expiresAt: Date
+    /// Whether it went out with a request in the Lobby (`docs/P2P_PROTOCOL.md` §11.7).
+    var isOfLobby: Bool?
 
     public init(
         token: String,
@@ -435,20 +437,22 @@ public final class TrustStore: @unchecked Sendable {
     public func createOneTimeInvite(
         permissions: PeerPermissions = .defaultTrusted,
         shareOverrides: [String: AFPShareAccessLevel] = [:],
-        expiresIn: TimeInterval = 7 * 24 * 3600
+        expiresIn: TimeInterval = 7 * 24 * 3600,
+        isOfLobby: Bool = false
     ) -> OneTimeInviteToken {
         var bytes = [UInt8](repeating: 0, count: 16)
         for i in 0..<bytes.count { bytes[i] = UInt8.random(in: 0...255) }
         let tokenStr = Data(bytes).p2pHexString
         let now = Date()
-        let token = OneTimeInviteToken(
+        var token = OneTimeInviteToken(
             token: tokenStr,
             presetPermissions: permissions,
             presetShareOverrides: shareOverrides,
             createdAt: now,
             expiresAt: now.addingTimeInterval(expiresIn)
         )
-        change {
+        token.isOfLobby = isOfLobby ? true : nil
+        change { [token] in
             state.inviteTokens.removeAll { $0.isExpired(at: now) }
             state.inviteTokens.append(token)
             persistLocked()
@@ -461,7 +465,30 @@ public final class TrustStore: @unchecked Sendable {
         lock.withLock { state.inviteTokens.contains { $0.token == token && !$0.isExpired(at: now) } }
     }
 
+    /// An answer uses an invite up, also if its sender is trusted already. Returns whether that changed something.
+    private func useUpLocked(_ token: String?) -> Bool {
+        guard let token, let index = state.inviteTokens.firstIndex(where: { $0.token == token }) else { return false }
+        state.inviteTokens.remove(at: index)
+        return true
+    }
+
+    /// Takes back what was asked in the Lobby when trust in a peer ends. Nothing says which of the requests went to
+    /// that peer, and its late answer must not make it trusted again.
+    private func withdrawLobbyInvitesLocked() {
+        state.inviteTokens.removeAll { $0.isOfLobby == true }
+    }
+
     // MARK: - Inbox Replay Protection
+
+    /// Whether ``markInboxMessageHandled(peerID:timestamp:digest:)`` would accept this message.
+    func isNewInboxMessage(peerID: String, timestamp: Int64, digest: Data) -> Bool {
+        lock.withLock { Self.isNew(timestamp, digest.p2pHexString, after: state.inboxMarks[peerID.lowercased()]) }
+    }
+
+    private static func isNew(_ timestamp: Int64, _ digest: String, after mark: InboxMark?) -> Bool {
+        guard let mark, timestamp <= mark.timestamp else { return true }
+        return timestamp == mark.timestamp && !mark.digests.contains(digest) && mark.digests.count < 16
+    }
 
     /// Records a verified Trust Inbox message as handled.
     ///
@@ -475,9 +502,8 @@ public final class TrustStore: @unchecked Sendable {
         let digest = digest.p2pHexString
         return change {
             var marks = state.inboxMarks
-            if let mark = marks[key], timestamp <= mark.timestamp {
-                guard timestamp == mark.timestamp, !mark.digests.contains(digest),
-                      mark.digests.count < 16 else { return false }
+            guard Self.isNew(timestamp, digest, after: marks[key]) else { return false }
+            if marks[key]?.timestamp == timestamp {
                 marks[key]?.digests.append(digest)
             } else {
                 marks[key] = InboxMark(timestamp: timestamp, digests: [digest])
@@ -651,10 +677,9 @@ public final class TrustStore: @unchecked Sendable {
                 return .ignored(reason: "Peer is blocked.")
             }
             if let index = state.trustedPeers.firstIndex(where: { $0.peerID == key }) {
-                if let answerToken {
-                    state.trustedPeers[index].answerToken = answerToken
-                    persistLocked()
-                }
+                let usedUp = useUpLocked(inviteToken)
+                if let answerToken { state.trustedPeers[index].answerToken = answerToken }
+                if usedUp || answerToken != nil { persistLocked() }
                 return .alreadyTrusted(state.trustedPeers[index])
             }
             if let until = state.ignoredCooldownUntil[key], now < until {
@@ -796,17 +821,20 @@ public final class TrustStore: @unchecked Sendable {
     }
 
     /// Called when a peer we sent an outgoing request to sends back `trust_accepted`.
+    /// - Parameter inviteToken: The one in the answer, if it is to a request in the Lobby.
     @discardableResult
     public func markOutgoingAccepted(
         peerID: String,
         displayName: String,
-        zoneName: String
+        zoneName: String,
+        inviteToken: String? = nil
     ) -> TrustedPeerRecord? {
         let key = peerID.lowercased()
         return change {
             if let existing = state.trustedPeers.first(where: { $0.peerID == key }) {
                 // Both sides may have approved. A request of ours that is still open is answered as well.
-                if state.pendingRequests.contains(where: { $0.peerID == key }) {
+                let usedUp = useUpLocked(inviteToken)
+                if usedUp || state.pendingRequests.contains(where: { $0.peerID == key }) {
                     state.pendingRequests.removeAll { $0.peerID == key }
                     persistLocked()
                 }
@@ -817,6 +845,7 @@ public final class TrustStore: @unchecked Sendable {
             }
             let req = state.pendingRequests.remove(at: idx)
             state.unsentNotices?[key] = nil
+            _ = useUpLocked(inviteToken)
             // The peer may have asked as well. Its request is settled now.
             state.pendingRequests.removeAll { $0.peerID == key }
             let record = TrustedPeerRecord(
@@ -848,6 +877,7 @@ public final class TrustStore: @unchecked Sendable {
         change {
             if state.trustedPeers.contains(where: { $0.peerID == key }) { noteLocked(.trustRevoked, for: key) }
             state.trustedPeers.removeAll { $0.peerID == key }
+            withdrawLobbyInvitesLocked()
             persistLocked()
         }
     }
@@ -863,6 +893,7 @@ public final class TrustStore: @unchecked Sendable {
             if state.trustedPeers.contains(where: { $0.peerID == key }) { noteLocked(.trustRevoked, for: key) }
             state.trustedPeers.removeAll { $0.peerID == key }
             state.pendingRequests.removeAll { $0.peerID == key }
+            withdrawLobbyInvitesLocked()
             if !state.blockedPeers.contains(where: { $0.peerID == key }) {
                 state.blockedPeers.insert(BlockedPeerRecord(peerID: key, displayName: knownName), at: 0)
             }

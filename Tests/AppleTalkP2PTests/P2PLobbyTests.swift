@@ -169,6 +169,30 @@ struct P2PLobbyTests {
         for node in nodes { await node.stop() }
     }
 
+    @Test("An answer uses up the invite, and no answer counts after trust has ended", arguments: [true, false])
+    func lateApproval(wasAnswered: Bool) async throws {
+        let (nodes, ids) = try await strangers()
+        _ = try await nodes[0].requestLink(toLobbyNodeNamed: "Cleo")
+        let token = try #require(nodes[0].trustStore.activeInviteTokens.first?.token)
+        #expect(await eventually { await nodes[2].snapshot().incomingRequests.count == 1 })
+        // Cleo became a trusted peer another way.
+        _ = nodes[0].trustStore.recordOutgoingRequest(peerID: ids[2].peerID, displayName: "Cleo")
+        _ = nodes[0].trustStore.markOutgoingAccepted(peerID: ids[2].peerID, displayName: "Cleo", zoneName: "")
+        let answer = IncomingTrustMessage(
+            kind: .trustAccepted, fromPeerID: ids[2].peerID, displayName: "Cleo", zoneName: "", note: "",
+            inviteToken: token, viaDirectory: false
+        )
+        if wasAnswered {
+            await nodes[0].handleTrustMessage(answer)
+            #expect(nodes[0].trustStore.activeInviteTokens.isEmpty)
+        }
+        await nodes[0].revokePeer(peerID: ids[2].peerID)
+        #expect(nodes[0].trustStore.activeInviteTokens.isEmpty)
+        await nodes[0].handleTrustMessage(answer)
+        #expect(nodes[0].trustStore.trustedPeer(for: ids[2].peerID) == nil)
+        for node in nodes { await node.stop() }
+    }
+
     @Test("An approval that answers nothing makes nobody trusted")
     func unaskedApproval() async throws {
         let (nodes, ids) = try await strangers()

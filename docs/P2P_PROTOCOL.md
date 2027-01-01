@@ -1124,4 +1124,5 @@ payload   = SignedMessage (§3.2) of an inbox message (§3.4) with the sender's 
 - The Lobby ID in the plaintext must be that of the line's author, so nobody can send a copy as their own.
 - Type `1` is a link request. The inbox message has the kind `trust_request` and an `inviteToken` that the sender made for this request.
 - The recipient's user finds it among the other Trust Requests, and the same rules apply: no blocked peers, nothing twice, nothing older than 7 days. The token does **not** make the sender trusted there. A node handles one request from a Lobby ID in 10 minutes.
-- An approval is the usual `trust_accepted` through the Trust Inbox, with the same `inviteToken`. The sender has never seen the peer ID it comes from, so it accepts it only with a token that it made and that was not used yet.
+- An approval is the usual `trust_accepted` through the Trust Inbox, with the same `inviteToken`. The sender has never seen the peer ID it comes from, so it accepts it only with a token that it made and that was not used yet. Any approval with the token uses it up. Tokens of link requests count for 90 days, because the request can wait for its user, and end when the sender revokes or blocks a peer.
+- The two nodes then reach each other like all Trusted Peers, so they need a relay in common (§3).
