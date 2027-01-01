@@ -67,6 +67,26 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         var keys: [Data]
         var dropped: LobbyStamp
         var clockCorrection: Int64
+
+        /// Adds what another program saved that runs with the same keys.
+        ///
+        /// It may judge times by a different clock, so this doesn't look at them. Only what this one has
+        /// dropped stays away.
+        func merging(_ other: Saved, limit: Int, author: (_ publicKeys: Data) -> Data?) -> Saved {
+            var all = self
+            var known = Set((lines + waiting).map(\.stamp))
+            func isNew(_ record: LobbyRecord) -> Bool { record.stamp > dropped && known.insert(record.stamp).inserted }
+            all.lines += other.lines.filter(isNew)
+            all.waiting += other.waiting.filter(isNew)
+            if all.lines.count > limit {
+                let first = all.lines.map(\.stamp).sorted()[all.lines.count - limit]
+                all.lines.removeAll { $0.stamp < first }
+            }
+            let authors = Set((all.lines + all.waiting).map(\.stamp.run.author))
+            all.keys += Set(other.keys).subtracting(keys)
+            all.keys = all.keys.filter { author($0).map(authors.contains) == true }
+            return all
+        }
     }
 
     public enum Problem: Error, Sendable, Equatable { case tooLong }
@@ -368,17 +388,6 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
                 news.lines.append(record)
             }
         }
-    }
-
-    /// Takes in lines that another program of this computer saved, which has the same keys.
-    /// - Returns: The new ones.
-    public mutating func merge(_ saved: Saved, now date: Date) -> News {
-        for key in saved.keys {
-            if let author = keys.author(of: key), publicKeys[author] == nil { publicKeys[author] = key }
-        }
-        var news = News()
-        for record in saved.lines + saved.waiting where record.kind == .line { take(record, date, &news) }
-        return news
     }
 
     private func isAuthentic(_ record: LobbyRecord) -> Bool {

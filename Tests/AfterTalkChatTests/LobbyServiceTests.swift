@@ -121,6 +121,27 @@ struct LobbyServiceTests {
         await nodes[0].stop()
     }
 
+    @Test("Saving keeps lines of another program whose clock is far ahead, and not what this one dropped")
+    func mergedClocks() throws {
+        typealias Mesh = LobbyMesh<UUID>
+        let now = Date()
+        func saved(_ run: UInt64, _ texts: [String], at date: Date, lines: Int = 2_000) throws -> Mesh.Saved {
+            var limits = Mesh.Limits()
+            limits.lines = lines
+            var mesh = Mesh(keys: SimulatedKeys(1), run: run, limits: limits, now: date)
+            for text in texts { try mesh.post(Data(text.utf8), now: date) }
+            return mesh.saved
+        }
+        func texts(_ saved: Mesh.Saved) -> [String] { saved.lines.map { String(decoding: $0.body, as: UTF8.self) } }
+        let (here, ahead) = (try saved(1, ["a", "b"], at: now), try saved(2, ["far ahead"], at: now + 200_000))
+        #expect(texts(here.merging(ahead, limit: 9, author: { $0 })) == ["a", "b", "far ahead"])
+        #expect(texts(here.merging(ahead, limit: 2, author: { $0 })) == ["b", "far ahead"])
+        #expect(here.merging(here, limit: 9, author: { $0 }) == here)
+        // "a" and "b" of the same program, which the first one still has.
+        let full = try saved(1, ["a", "b", "c", "d"], at: now, lines: 2)
+        #expect(texts(full.merging(here, limit: 9, author: { $0 })) == ["c", "d"])
+    }
+
     @Test("What could not be saved is saved later")
     func failedSaving() async throws {
         let store = Store()

@@ -31,6 +31,29 @@ struct P2PConfigureTests {
         await supervisor.shutdown()
     }
 
+    @Test("The daemon's service takes over from the node that p2p_configure started")
+    func serviceTakesOver() async throws {
+        func node() async throws -> P2PManager {
+            P2PManager(
+                identity: try NodeIdentity(), trustStore: TrustStore(storageURL: nil),
+                config: P2PNodeConfig(displayName: "N", visibility: .unlisted, powDifficulty: 0),
+                signaling: await InMemorySignalingHub().makeClient(), enableSTUN: false
+            )
+        }
+        let (own, service) = (try await node(), try await node())
+        let supervisor = DaemonSupervisor(config: DaemonConfig(), p2pManager: service)
+        let backend = StandaloneMCPBackend(
+            configuration: MCPConfiguration(mode: .standalone), daemonSupervisor: supervisor
+        )
+        await own.start()
+        await backend.adopt(own)
+        _ = try await backend.startService(kind: "p2p", config: nil, serviceID: "p2p")
+        #expect(await !own.snapshot().isRunning)
+        #expect(await service.snapshot().isRunning)
+        await backend.shutdown()
+        #expect(await !service.snapshot().isRunning)
+    }
+
     /// `docs/P2P_PROTOCOL.md` §3.3: only a listed node publishes a Directory card.
     @Test("A new visibility is announced, but not if the same call turns Peer Sharing off", arguments: [true, false])
     func disableAndList(staysEnabled: Bool) async throws {

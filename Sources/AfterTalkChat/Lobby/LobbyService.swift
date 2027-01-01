@@ -4,6 +4,7 @@
 #if os(WASI)
 public import FoundationEssentials
 #else
+import Dispatch
 public import Foundation
 #endif
 import Logging
@@ -50,6 +51,8 @@ public actor LobbyService {
     private let limits: LobbyMesh<UUID>.Limits
     /// `nil` while the Lobby is turned off.
     private var mesh: LobbyMesh<UUID>?
+    /// What ``start()`` and ``stop()`` last asked for.
+    private var isWanted = false
     private var nodeName: String
     private var people: [LobbyPerson] = []
 
@@ -79,9 +82,15 @@ public actor LobbyService {
     public var isOn: Bool { mesh != nil }
 
     /// Turns the Lobby on. Nobody is in it before ``setPeople(_:)``.
-    public func start() {
+    public func start() async {
+        isWanted = true
         guard mesh == nil else { return }
-        let saved = storage?.load().flatMap { try? JSONDecoder().decode(Mesh.Saved.self, from: $0) }
+        let storage = storage
+        let saved = try? await Self.withFiles {
+            storage?.load().flatMap { try? JSONDecoder().decode(Mesh.Saved.self, from: $0) }
+        }
+        // It may have been turned on twice, or off, meanwhile.
+        guard isWanted, mesh == nil else { return }
         var mesh = Mesh(keys: keys, run: .random(in: 1...UInt64.max), saved: saved, limits: limits, now: Date())
         for link in links.keys { mesh.open(link, now: Date()) }
         savedVersion = mesh.historyVersion
@@ -97,7 +106,8 @@ public actor LobbyService {
     }
 
     /// Turns the Lobby off and saves the history. The peers go on without this node.
-    public func stop() {
+    public func stop() async {
+        isWanted = false
         guard mesh != nil else { return }
         clock?.cancel()
         clock = nil
@@ -105,41 +115,63 @@ public actor LobbyService {
         try? mesh?.setPresence(nil, now: Date())
         send()
         for link in links.values { link.yield(.leave) }
-        save()
+        let unsaved = mesh.flatMap { $0.historyVersion == savedVersion ? nil : $0.saved }
         mesh = nil
         tell(.people)
+        if let unsaved { _ = await write(unsaved) }
     }
 
-    private func tick() {
+    private func tick() async {
         guard mesh != nil else { return }
         for link in failedLinks where links[link] != nil { mesh?.open(link, now: Date()) }
         failedLinks = []
         if let news = mesh?.tick(now: Date()) { take(news) }
         send()
         // All of it is written each time, so not for every line. Peers have what a crash loses.
-        if ContinuousClock.now - savedAt >= .seconds(60) { save() }
+        if ContinuousClock.now - savedAt >= .seconds(60) { await save() }
     }
 
-    func save() {
+    func save() async {
         savedAt = .now
-        guard let storage, var mesh, mesh.historyVersion != savedVersion else { return }
+        guard let mesh, mesh.historyVersion != savedVersion else { return }
+        // Turned off and on again meanwhile, there is another history.
+        if await write(mesh.saved), self.mesh?.run == mesh.run { savedVersion = mesh.historyVersion }
+    }
+
+    private func write(_ saved: Mesh.Saved) async -> Bool {
+        guard let storage else { return true }
+        let (limit, keys) = (limits.lines, keys)
         do {
-            var news = Mesh.News()
-            try storage.replace { old in
-                // The desktop app and `aft` can run at once and share the file.
-                if let old = old.flatMap({ try? JSONDecoder().decode(Mesh.Saved.self, from: $0) }) {
-                    news = mesh.merge(old, now: Date())
+            try await Self.withFiles {
+                try storage.replace { old in
+                    // The desktop app and `aft` can run at once and share the file.
+                    let other = old.flatMap { try? JSONDecoder().decode(Mesh.Saved.self, from: $0) }
+                    return try JSONEncoder().encode(other.map { saved.merging($0, limit: limit, author: keys.author(of:)) } ?? saved)
                 }
-                return try JSONEncoder().encode(mesh.saved)
             }
-            savedVersion = mesh.historyVersion
-            self.mesh = mesh
-            take(news)
+            return true
         } catch {
             // The next time is in a minute.
             logger.warning("Could not save the history of the Lobby: \(error)")
+            return false
         }
     }
+
+    /// Reads or writes files without holding up others, one after the other. Another program can have the
+    /// lock for a while.
+    private static func withFiles<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+        #if os(WASI)
+        return try body()
+        #else
+        return try await withCheckedThrowingContinuation { (done: CheckedContinuation<T, any Error>) in
+            files.async { done.resume(with: Result(catching: body)) }
+        }
+        #endif
+    }
+
+    #if !os(WASI)
+    private static let files = DispatchQueue(label: "com.codebutler.aftertalk.lobby.files")
+    #endif
 
     // MARK: - Links
 
