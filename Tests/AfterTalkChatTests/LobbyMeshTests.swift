@@ -112,7 +112,7 @@ struct LobbyMeshTests {
         for number in 0..<1_500 { try nodes.post("\(number) " + String(repeating: "x", count: 600), at: 0) }
         nodes.meshes[0].open(0, now: nodes.now)
         nodes.meshes[1].open(0, now: nodes.now)
-        for _ in 0..<3 {
+        for _ in 0..<8 {
             let messages = [0, 1].map { nodes.meshes[$0].messages(for: 0, now: nodes.now) }
             for node in 0...1 {
                 for message in messages[node] where node == 0 || { if case .received = message { false } else { true } }() {
@@ -171,11 +171,80 @@ struct LobbyMeshTests {
         }
     }
 
+    @Test("A clock that is set right while the Lobby runs is right at once, and who is there stays known")
+    func clockIsSet() throws {
+        // Two nodes, of which the second is three hours slow. Each has its own clock here.
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var clocks = [now, now - 10_800]
+        var meshes = [0, 1].map { Mesh(keys: SimulatedKeys($0 + 1), run: UInt64($0) + 1, now: clocks[$0]) }
+        func exchange() {
+            for _ in 0..<10 {
+                for node in 0...1 {
+                    for message in meshes[node].messages(for: 0, now: clocks[node]) {
+                        _ = meshes[1 - node].receive(message, from: 0, now: clocks[1 - node])
+                    }
+                }
+            }
+        }
+        func wait(_ seconds: Double) {
+            for node in 0...1 {
+                clocks[node] += seconds
+                _ = meshes[node].tick(now: clocks[node])
+            }
+            exchange()
+        }
+        for node in 0...1 { meshes[node].open(0, now: clocks[node]) }
+        exchange()
+        #expect(meshes[1].clockProblem == .seconds(10_800))
+        try meshes[1].setPresence(Data("Ada".utf8), now: clocks[1])
+        exchange()
+        clocks[1] += 10_800
+        wait(1)
+        #expect(meshes[1].clockProblem == nil)
+        #expect(try meshes[1].post(Data("Hi".utf8), now: clocks[1]).stamp.time == 1_800_000_001_000)
+        for _ in 0..<20 { wait(60) }
+        #expect(meshes[0].presences.count == 1)
+        #expect(meshes[0].records.count == 1)
+    }
+
+    @Test("Someone whose clock was ahead is seen after it was corrected")
+    func presenceAfterCorrection() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var mesh = Mesh(keys: SimulatedKeys(1), run: 1, now: now + 10_800)
+        try mesh.setPresence(Data("Ada".utf8), now: now + 10_800)
+        for link in 1...2 {
+            mesh.open(link, now: now + 10_800)
+            _ = mesh.receive(
+                .hello(version: 1, session: 5, answering: nil, time: 1_800_000_000_000), from: link, now: now + 10_800
+            )
+        }
+        _ = mesh.tick(now: now + 10_801)
+        #expect(mesh.presences.map(\.stamp.time) == [1_800_000_001_000])
+    }
+
+    @Test("An old line doesn't come again when the clock goes back")
+    func expiredStaysAway() throws {
+        var nodes = TwoNodes()
+        nodes.link()
+        try nodes.post("old", at: 0)
+        nodes.exchange()
+        // Only the second node's clock runs ahead for a moment.
+        _ = nodes.meshes[1].tick(now: nodes.now + 8 * 86_400)
+        #expect(nodes.texts(1).isEmpty)
+        for _ in 0..<30 { nodes.wait(60) }
+        #expect(nodes.texts(0) == ["old"])
+        #expect(nodes.texts(1).isEmpty)
+        try nodes.post("new", at: 0)
+        nodes.exchange()
+        #expect(nodes.texts(1) == ["new"])
+    }
+
     @Test("Lines stay after a restart and no number is used twice")
     func saved() throws {
         var nodes = TwoNodes()
         nodes.link()
         try nodes.post("one", at: 0)
+        nodes.exchange()
         try nodes.post("two", at: 1)
         nodes.exchange()
         let file = try JSONEncoder().encode(nodes.meshes[0].saved)
@@ -270,8 +339,9 @@ struct LobbyMeshTests {
         #expect(LobbyRecord(content: late, signature: Data()) == nil)
 
         let numbers: [UInt32] = [1, 2, 3, 5, .max - 1, .max]
+        let last: ClosedRange<UInt32> = (.max - 1)...(.max)
         let holdings = LobbyHoldings(floor: stamp, stamps: numbers.map { LobbyStamp(time: 1, run: run, number: $0) })
-        #expect(holdings.ranges() == [run: [1...3, 5...5, (.max - 1)...(.max)]])
+        #expect(holdings.ranges() == [run: [1...3, 5...5, last]])
         #expect(LobbyHoldings(floor: stamp, stamps: []).ranges() == [:])
     }
 }

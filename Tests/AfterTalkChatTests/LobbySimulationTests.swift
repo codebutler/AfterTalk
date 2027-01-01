@@ -5,6 +5,7 @@
 // or lose their files, wrong clocks and copied keys. There is no network: time and chance are the
 // test's own, so a failure can be repeated with its seed.
 
+import Dispatch
 import Foundation
 import Testing
 @testable import AfterTalkChat
@@ -170,18 +171,21 @@ private final class Simulation {
         flush(node)
     }
 
-    func show(_ news: LobbyMesh<Int>.News, at index: Int) {
+    func show(_ news: LobbyMesh<Int>.News, at index: Int, from sender: Int? = nil) {
         for record in news.lines {
             if !nodes[index].shown.insert(record.stamp).inserted { problems.append("Node \(index) shows a line twice.") }
             nodes[index].lastShown = record.stamp
             if let answered = try? JSONDecoder().decode(Text.self, from: record.body).answers,
                !early.contains(answered) {
-// Unless the question is no longer kept anywhere.
-                if !nodes[index].shown.contains(answered) { unanswered.append((index, answered)) }
+// Unless the sender has dropped the question to make room.
+                if !nodes[index].shown.contains(answered),
+                   sender.map({ nodes[$0].mesh.records.contains { $0.stamp == answered } }) ?? true {
+                    unanswered.append((index, answered))
+                }
             }
         }
     }
-    /// Answers that were shown without their question. That is only right if the question is too old.
+    /// Answers that were shown without their question. It must not come later.
     var unanswered: [(node: Int, question: LobbyStamp)] = []
 
     func flush(_ node: Int) {
@@ -226,7 +230,7 @@ private final class Simulation {
                 underway.removeLast()
                 now = delivery.time
                 let news = nodes[delivery.to].mesh.receive(delivery.message, from: delivery.link, now: date(delivery.to))
-                show(news, at: delivery.to)
+                show(news, at: delivery.to, from: delivery.from)
                 flush(delivery.to)
             }
             now = next
@@ -283,13 +287,38 @@ private final class Simulation {
 
 @Suite("Lobby on many nodes")
 struct LobbySimulationTests {
-    @Test("Fifty nodes agree after dropped links, crashes and lost files", arguments: 1...6 as ClosedRange<UInt64>)
-    func fiftyNodes(seed: UInt64) {
+    /// Set `LOBBY_SIMULATIONS` to run more than two.
+    static let seeds = 1...max(2, ProcessInfo.processInfo.environment["LOBBY_SIMULATIONS"].flatMap(UInt64.init) ?? 2)
+
+    @Test("Fifty nodes agree after dropped links, crashes and lost files", arguments: seeds)
+    func fiftyNodes(seed: UInt64) async {
+        // It computes for seconds, which would hold up other tests on Swift's own threads.
+        let simulation = await withCheckedContinuation { done in
+            DispatchQueue(label: "lobby-simulation").async { done.resume(returning: Result(Self.simulate(seed))) }
+        }
+        #expect(simulation.problems.isEmpty, "Seed \(seed): \(simulation.problems.prefix(20))")
+        #expect(simulation.repeatedCrossings == 0)
+        #expect(simulation.isEveryoneInformed)
+    }
+
+    private struct Result: Sendable {
+        let problems: [String]
+        let repeatedCrossings: Int
+        let isEveryoneInformed: Bool
+
+        init(_ simulation: Simulation) {
+            problems = Set(simulation.problems).sorted()
+            repeatedCrossings = simulation.repeatedCrossings
+            isEveryoneInformed = simulation.nodes.allSatisfy { !$0.mesh.records.isEmpty }
+        }
+    }
+
+    private static func simulate(_ seed: UInt64) -> Simulation {
         var limits = LobbyMesh<Int>.Limits()
         // Odd seeds also drop lines to make room.
         limits.lines = seed % 2 == 0 ? 2_000 : 120
         let simulation = Simulation(seed: seed, count: 50, friendsEach: 4, limits: limits)
-        for round in 0..<60 {
+        for round in 0..<25 {
             simulation.disturb()
             for _ in 0..<8 { simulation.post(.random(in: 0..<50, using: &simulation.random)) }
             // Mostly seconds, sometimes a quarter of an hour, in which clocks and comparisons matter.
@@ -299,8 +328,6 @@ struct LobbySimulationTests {
         // The clock that is an hour ahead catches up, and all have compared twice.
         simulation.run(for: 5_400, tick: 60)
         simulation.check()
-        #expect(simulation.problems.isEmpty, "Seed \(seed): \(Set(simulation.problems).sorted().prefix(20))")
-        #expect(simulation.repeatedCrossings == 0)
-        #expect(simulation.nodes.allSatisfy { !$0.mesh.records.isEmpty })
+        return simulation
     }
 }

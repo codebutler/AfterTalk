@@ -1044,14 +1044,14 @@ Integers are big-endian. Nodes pass on both as they are.
 | `2` presence | Who is at the author's node now. The number is 0. Only the newest of a run counts. An empty body means nobody. Repeated every 5 minutes and forgotten after 15. |
 
 - **Run:** a random number, new with each start of the program. So no number is used twice, even if a node lost its files or two computers have the same keys.
-- **Time:** milliseconds since 1970, and always later than every line that the author had received (a hybrid logical clock). `time || Lobby ID || run || number` is the line's **stamp**. Sorting by stamp gives the same order everywhere, in which an answer never comes before what it answers.
+- **Time:** milliseconds since 1970, later than every line that the author had received (a hybrid logical clock). The only exception are lines more than 20 minutes ahead, left from before a wrong clock was corrected, which other nodes don't show yet. `time || Lobby ID || run || number` is the line's **stamp**. Sorting by stamp gives the same order everywhere, in which an answer never comes before what it answers.
 
 ### 11.3 What a Node Keeps
 
 - The lines with the **2,000** highest stamps, of the last **7 days**. Which ones are dropped depends on the stamps only, so nodes that have received the same lines keep the same ones.
 - A line that it still has, or that is older than the last one dropped, is refused. This stops loops and repetitions without a hop count.
 - A line more than **10 minutes** ahead of the node's clock waits until its time has come, and is neither shown nor passed on before. An answer to it has a later time and so waits as well. A line more than a day ahead is refused.
-- A node compares its clock with those of its peers (`hello`) and uses the middle of all, its own included, if that is more than a minute away. Of two it takes the one ahead.
+- A node compares its clock with those of its peers (`hello`) and uses the middle of all, its own included, if that is more than a minute away. Of two it takes the one ahead. If its clock was set, it starts the exchange again with a new `hello`.
 
 ### 11.4 Messages
 
@@ -1065,8 +1065,8 @@ Two nodes speak over an ordered, reliable channel. Messages are the JSON encodin
 | `received` | how many records arrived in this session | After `records` |
 | `leave` | | The Lobby was turned off |
 
-- **Order:** a node sends the lines that the peer lacks in the order in which it received them itself, old ones and new ones alike. So whoever gets a line has got what its author had seen, or gets it first.
-- **Flow control:** at most 256 KiB of records are on the way before `received` has to come. A node delays it for a peer that sends more than 20 records a second after the first 4,000, and takes nothing more from one that doesn't wait.
+- **Order:** a node sends the lines that the peer lacks in the order in which it received them itself, old ones and new ones alike. So whoever gets a line has got what its author had seen, or gets it first, unless the sender has dropped that to make room.
+- **Flow control:** once 256 KiB of records are on the way, no more are added until `received` comes. A node delays it for a peer that sends more than 20 records a second after the first 4,000, and takes nothing more from one that doesn't wait.
 - **Verification:** the hash of an author's keys must be its Lobby ID, and the signature must be valid. Anything else is dropped.
 
 Nobody can be removed from the Lobby as a whole. A node that doesn't want to show someone's lines still passes them on, so that the others don't miss any.

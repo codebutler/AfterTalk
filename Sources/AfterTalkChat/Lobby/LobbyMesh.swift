@@ -39,7 +39,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         public var compareInterval: Duration = .seconds(600)
         /// How many authors' keys are kept without need.
         public var keys = 2_000
-        /// How many bytes are sent ahead of the peer's acknowledgement, and in one message.
+        /// Once this many bytes are ahead of the peer's acknowledgement, or in one message, no record is
+        /// added. So a little more than this is sent.
         public var window = 262_144
         public var batch = 32_768
         /// How many records a peer may send at once, and how many a second after that.
@@ -127,7 +128,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     private var lines: [Line] = []
     private var stamps: Set<LobbyStamp> = []
     private var nextPosition: UInt64 = 1
-    /// The last line that was dropped to make room, in the order of stamps.
+    /// The last line, in the order of stamps, that was dropped to make room or because of its age.
     private var dropped = LobbyStamp.zero
     /// Lines from a clock that is ahead, by stamp.
     private var waiting: [LobbyRecord] = []
@@ -203,8 +204,9 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         guard body.count <= LobbyRecord.maxBodyLength else { throw Problem.tooLong }
         let now = time(now)
         expire(now)
-        // Later than all that this node has shown, except its own lines from before a clock that was far
-        // ahead was corrected. The others don't show those yet.
+        // Later than all that this node has shown, except what is far ahead because it was written before
+        // a wrong clock was corrected. The others don't show that yet, and would only show this line
+        // after it, maybe hours from now.
         let limit = now + 2 * Self.milliseconds(limits.clockTolerance)
         let newest = max(dropped.time, lines.lazy.map(\.record.stamp.time).filter { $0 <= limit }.max() ?? 0)
         let stamp = LobbyStamp(time: max(now, newest + 1), run: run, number: nextNumber)
@@ -223,7 +225,9 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     }
 
     private mutating func announce(_ body: Data?, _ now: Int64) throws {
-        let time = max(now, ownPresenceTime + 1)
+        // The others refused a presence from a clock that was far ahead, so the next one need not be later.
+        let wasCorrected = ownPresenceTime > now + Self.milliseconds(limits.clockTolerance)
+        let time = wasCorrected ? now : max(now, ownPresenceTime + 1)
         // An empty body: nobody is here.
         let record = try sign(.presence, LobbyStamp(time: time, run: run, number: 0), body: body ?? Data())
         ownPresenceTime = time
@@ -329,7 +333,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
             // Two computers with the same keys differ in the run.
             guard record.stamp.run != run, record.stamp.time > now - Self.milliseconds(limits.presenceAge),
                   record.stamp.time <= now + Self.milliseconds(limits.clockTolerance),
-                  record.stamp.time > presenceByRun[record.stamp.run]?.stamp.time ?? 0,
+                  isNewer(presence: record, now),
                   isAuthentic(record) else { return }
             take(presence: record)
             news.presence = true
@@ -347,6 +351,13 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
                 news.lines.append(record)
             }
         }
+    }
+
+    /// Whether a presence replaces the one that this node has.
+    private func isNewer(presence record: LobbyRecord, _ now: Int64) -> Bool {
+        guard let known = presenceByRun[record.stamp.run]?.stamp.time else { return true }
+        // One that is far ahead came while this node and the author had a wrong clock.
+        return record.stamp.time > known || known > now + Self.milliseconds(limits.clockTolerance)
     }
 
     private func isAuthentic(_ record: LobbyRecord) -> Bool {
@@ -403,6 +414,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         // Also lines so far ahead that nobody takes them, which stay behind when a wrong clock is set right.
         let limit = now + Self.milliseconds(limits.waitingTime)
         guard lines.contains(where: { $0.record.stamp <= floor || $0.record.stamp.time > limit }) else { return }
+        // If the clock goes back, old lines must not come again from peers that still have them.
+        dropped = max(dropped, lines.lazy.map(\.record.stamp).filter { $0 <= floor }.max() ?? .zero)
         lines.removeAll { $0.record.stamp <= floor || $0.record.stamp.time > limit }
         stamps = Set(lines.map(\.record.stamp))
     }
@@ -419,7 +432,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         let old = presenceByRun.filter { $0.value.stamp.time <= now - Self.milliseconds(limits.presenceAge) }.keys
         for run in old { presenceByRun[run] = nil }
         news.presence = !old.isEmpty
-        if ownPresence != nil, now - ownPresenceTime >= Self.milliseconds(limits.presenceInterval) {
+        if ownPresence != nil, now - ownPresenceTime >= Self.milliseconds(limits.presenceInterval)
+            || ownPresenceTime > now + Self.milliseconds(limits.clockTolerance) {
             try? announce(ownPresence, now)
         }
 
@@ -432,6 +446,10 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
 
         // A clock that was set back must not stop anything.
         let uncorrected = Self.milliseconds(date)
+        // Someone set the clock, or the computer slept. Starting over compares the clocks again.
+        if !(-1_000...120_000).contains(uncorrected - allowancesAt) {
+            for (link, state) in links where state.peer != nil { links[link] = newState(allowance: state.allowance) }
+        }
         let seconds = max(0, Double(uncorrected - allowancesAt) / 1_000)
         allowancesAt = uncorrected
         let compares = abs(uncorrected - comparedAt) >= Self.milliseconds(limits.compareInterval)
@@ -439,7 +457,10 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         for link in links.keys {
             guard var state = links[link] else { continue }
             state.allowance = min(Double(limits.burst), state.allowance + seconds * Double(limits.rate))
-            state.peerLines?.formIntersection(stamps.union(waiting.map(\.stamp)))
+            // Lines that this node no longer has don't matter.
+            if state.peerLines?.count ?? 0 > stamps.count + 1_000 {
+                state.peerLines?.formIntersection(stamps.union(waiting.map(\.stamp)))
+            }
             if compares, state.isOpen { state.queue.append(.have(holdings(now))) }
             links[link] = state
         }
