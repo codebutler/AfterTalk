@@ -413,7 +413,12 @@ class Lab:
         # The Chooser misses a click while it still adds servers to the list.
         raise LiveMacError("The Chooser did not select the first item in its list")
 
-    def mount(self, server: Server, volume: str = VOLUME_NAME, zone_row: Optional[int] = None, user: Optional[str] = None) -> None:
+    def mount(self, server: Server, volume: str = VOLUME_NAME, zone_row: Optional[int] = None, *,
+              user: Optional[str] = None, asks_for_name: bool = False) -> None:
+        """Mount `volume` from the Chooser, as a guest or as `user`.
+
+        `asks_for_name` tells that the server has users, so that the login dialog starts with a name field.
+        """
         mac, start = self.mac, server.size()
         self.open_chooser()
         mac.click(*self.at.appleshare)
@@ -425,7 +430,11 @@ class Lab:
         mac.wait_ink(*self.at.first_choice)
         mac.screenshot("server-in-chooser")
         self.pick_first_choice()
-        mac.act(lambda: mac.key("Return"))
+        if asks_for_name:
+            mac.key("Return")
+            time.sleep(6)  # The dialog's blinking caret never lets the screen settle
+        else:
+            mac.act(lambda: mac.key("Return"))
         self.log_in(server, volume, start, user)
 
     def mount_by_address(self, server: Server, address: str) -> None:
@@ -716,11 +725,11 @@ def test_two_networks(lab: Lab) -> None:
                 server.wait_for(f"[network] On eth{number}", 30)
             with concurrent.futures.ThreadPoolExecutor() as pool:
                 list(pool.map(Lab.boot, (lab, far)))
-            lab.mount(server)
+            lab.mount(server, asks_for_name=True)
             copy_both_ways(lab)
             for name in ("Upload Me", "._Upload Me"):
                 lab.share.joinpath(name).unlink()
-            far.mount(server, user=user)
+            far.mount(server, user=user, asks_for_name=True)
             copy_both_ways(far)
             expect("logged in as a registered user" in server.text(), "Nobody logged in with the password")
         finally:
