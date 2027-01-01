@@ -187,7 +187,7 @@ public actor LobbyRoom {
     /// Shows the people of other nodes to the Macs here.
     private func showGuests() async {
         guard let server else { return }
-        let nodes = await lobby.nodes.filter { !$0.isSelf }
+        let nodes = await lobby.nodes.filter { !$0.isSelf && !$0.isBlocked }
         // The room shares its places among the nodes, so with many nodes only the first people of each matter,
         // and those who are shown already.
         let perNode = (1...LobbyPeopleContent.maxPeople).first { count in

@@ -285,6 +285,8 @@ final class AppState {
             try await self?.requestLobbyLink(id, from: name)
         }
         chatRoomService.lobbyAccess = { [weak self] in self?.lobbyAccess ?? .closed("") }
+        chatRoomService.isPeer = { [weak self] in self?.isLobbyPeer($0) ?? false }
+        p2pService.onLobbyMail = { [weak self] in await self?.chatRoomService.follow($0) }
         p2pService.onConnectionFailure = { [weak self] title, message in
             self?.showError(title: title, message: message)
         }

@@ -165,7 +165,257 @@ struct P2PLobbyTests {
         #expect(await nodes[2].snapshot().incomingRequests.isEmpty)
         // Both requests carry the same token.
         #expect(nodes[0].trustStore.activeInviteTokens.count == 1)
-        await #expect(throws: LobbyLinkError.notFound("Dora")) { try await nodes[0].requestLink(toLobbyNodeNamed: "Dora") }
+        await #expect(throws: LobbyAddressError.notFound("Dora")) { try await nodes[0].requestLink(toLobbyNodeNamed: "Dora") }
+        for node in nodes { await node.stop() }
+    }
+
+    @Test("A message to one person reaches only that computer, and an answer comes back")
+    func messages() async throws {
+        let (nodes, ids) = try await strangers()
+        for node in nodes { await node.lobby.setPeople([.init(name: "Ben", computer: "Quadra 650"), person]) }
+        #expect(await eventually { await nodes[0].lobby.nodes.allSatisfy { $0.people.count == 2 } })
+        try await nodes[0].sendLobbyMessage("Psst", toNodeNamed: "cleo", as: "Anna")
+        #expect(await eventually { await nodes[2].lobbyMail.messages.count == 1 })
+        let message = try #require(await nodes[2].lobbyMail.messages.first)
+        #expect((message.name, message.node, message.text, message.isOwn) == ("Anna", "Anna", "Psst", false))
+        #expect(message.correspondent == LobbyAddress(node: ids[0].lobbyKeys.author))
+        try await nodes[2].sendLobbyMessage("/me nods", toNodeNamed: message.correspondent.node.p2pHexString, as: "Cleo")
+        #expect(await eventually { await nodes[0].lobbyMail.messages.map(\.text) == ["Psst", "nods"] })
+        #expect(await nodes[0].lobbyMail.messages.map(\.isAction) == [false, true])
+        #expect(await nodes[1].lobbyMail.messages.isEmpty)
+        for node in nodes { #expect(await node.lobby.lines.isEmpty) }
+        for node in nodes { await node.stop() }
+    }
+
+    @Test("Who blocks a computer hears nothing from it, and the others still do")
+    func blocking() async throws {
+        let (nodes, _) = try await strangers()
+        #expect(try await nodes[2].setLobbyBlocked(true, nodeNamed: "Anna") == "Anna")
+        try await nodes[0].sendLobbyMessage("Cleo only", toNodeNamed: "Cleo", as: "Anna")
+        _ = try await nodes[0].requestLink(toLobbyNodeNamed: "Cleo")
+        try await nodes[0].lobby.post("Everybody", as: person)
+        // So that Cleo has all of that when Ben's line comes.
+        #expect(await eventually { await nodes[1].lobby.lines.count == 1 })
+        try await nodes[1].lobby.post("After that", as: person)
+        #expect(await eventually { await nodes[2].lobby.lines.map(\.text) == ["After that"] })
+        #expect(await nodes[2].lobbyMail.messages.isEmpty)
+        #expect(await nodes[2].snapshot().incomingRequests.isEmpty)
+        #expect(await nodes[2].lobby.nodes.filter(\.isBlocked).map(\.name) == ["Anna"])
+
+        _ = try await nodes[2].setLobbyBlocked(false, nodeNamed: "Anna")
+        #expect(await nodes[2].lobby.lines.count == 2)
+        // What came meanwhile stays hidden when the settings change, which reads it again.
+        await nodes[2].updateConfig { $0.lobbyMessagesFromAnyone = false }
+        await nodes[2].updateConfig { $0.lobbyMessagesFromAnyone = true }
+        #expect(await nodes[2].lobbyMail.messages.isEmpty)
+        #expect(await nodes[2].snapshot().incomingRequests.isEmpty)
+        try await nodes[0].sendLobbyMessage("Hello again", toNodeNamed: "Cleo", as: "Anna")
+        #expect(await eventually { await nodes[2].lobbyMail.messages.map(\.text) == ["Hello again"] })
+        for node in nodes { await node.stop() }
+    }
+
+    @Test("What a blocked computer sent stays hidden after a restart")
+    func hiddenAfterRestart() async throws {
+        let folder = try makeTempDir("lobby-mail")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("mail.json")
+        let storage = LobbyStorage(
+            load: { try? Data(contentsOf: file) }, replace: { try $0(try? Data(contentsOf: file)).write(to: file) }
+        )
+        let (annaKeys, cleoKeys) = (try NodeIdentity().lobbyKeys, try NodeIdentity().lobbyKeys)
+        let (from, to) = (annaKeys.author, cleoKeys.author)
+        let (anna, cleo) = (LobbyService(keys: annaKeys, nodeName: "Anna"), LobbyService(keys: cleoKeys, nodeName: "Cleo"))
+        let id = UUID()
+        for (a, b) in [(anna, cleo), (cleo, anna)] {
+            await a.start()
+            await a.setPeople([person])
+            await a.connect(id) { await b.receive($0, from: id) }
+        }
+        #expect(await eventually { await anna.nodes.count == 2 })
+        let (sender, first) = (LobbyMail(anna), LobbyMail(cleo, storage: storage))
+        await first.load()
+        await first.setBlocked(true, from, name: "Anna")
+        try await sender.send("While blocked", to: person, at: to, named: "Cleo", as: person)
+        #expect(await eventually { await cleo.sealed.count == 1 })
+        for sealed in await cleo.sealed { await first.receive(sealed) }
+
+        // Here the Lobby is not open when the block ends.
+        let second = LobbyMail(LobbyService(keys: cleoKeys, nodeName: "Cleo"), storage: storage)
+        await second.load()
+        await second.setBlocked(false, from, name: "Anna")
+        let third = LobbyMail(cleo, storage: storage)
+        await third.load()
+        for sealed in await cleo.sealed { await third.receive(sealed) }
+        #expect(await third.messages.isEmpty)
+        #expect(await third.blocks.isEmpty)
+        try await sender.send("After that", to: person, at: to, named: "Cleo", as: person)
+        #expect(await eventually { await cleo.sealed.count == 2 })
+        for sealed in await cleo.sealed { await third.receive(sealed) }
+        #expect(await third.messages.map(\.text) == ["After that"])
+        await #expect(throws: LobbyService.Problem.tooLong) {
+            try await sender.send(String(repeating: "a", count: 501), to: person, at: to, named: "Cleo", as: person)
+        }
+        await anna.stop()
+        await cleo.stop()
+    }
+
+    @Test("Someone who has left can still be written to and asked to link after a restart")
+    func awayAfterRestart() async throws {
+        let folder = try makeTempDir("lobby-away")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (identity, cleoKeys) = (try NodeIdentity(), try NodeIdentity().lobbyKeys)
+        func anna() -> P2PManager {
+            P2PManager(identity: identity, trustStore: TrustStore(storageURL: folder.appendingPathComponent("peers.json")),
+                       config: P2PNodeConfig(displayName: "Anna", visibility: .unlisted, powDifficulty: 0),
+                       signaling: InMemorySignalingClient(hub: InMemorySignalingHub()), enableSTUN: false)
+        }
+        let (first, cleo) = (anna(), LobbyService(keys: cleoKeys, nodeName: "Cleo"))
+        func link(_ node: LobbyService) async {
+            let id = UUID()
+            await node.connect(id) { await cleo.receive($0, from: id) }
+            await cleo.connect(id) { await node.receive($0, from: id) }
+        }
+        await first.start()
+        await cleo.start()
+        // Cleo says nothing, so nothing in the history is Cleo's.
+        await cleo.setPeople([person])
+        await link(first.lobby)
+        #expect(await eventually { await first.lobby.nodes.count == 1 })
+        try await first.sendLobbyMessage("Hello", toNodeNamed: "Cleo", as: "Anna")
+        await first.stop()
+
+        let second = anna()
+        await second.start()
+        #expect(await second.lobby.nodes.isEmpty)
+        #expect(await second.lobbyMail.messages.map(\.text) == ["Hello"])
+        // As `aft` and MCP do it, by name.
+        #expect(try await second.sendLobbyMessage("Still there?", toNodeNamed: "cleo", as: "Anna").name == person.name)
+        #expect(try await second.requestLink(toLobbyNodeNamed: "Cleo") == "Cleo")
+        await #expect(throws: LobbyService.Problem.hasLeft) { try await second.requestLink(toLobbyNode: Data([1])) }
+        await link(second.lobby)
+        let mail = LobbyMail(cleo)
+        #expect(await eventually { await cleo.sealed.count == 3 })
+        for sealed in await cleo.sealed { await mail.receive(sealed) }
+        #expect(await mail.messages.map(\.text) == ["Hello", "Still there?"])
+        await second.stop()
+        await cleo.stop()
+    }
+
+    @Test("Someone who only wrote to us can be answered after a restart, also when the Lobby has forgotten the message")
+    func answerAfterRestart() async throws {
+        let folder = try makeTempDir("lobby-answer")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("mail.json")
+        let storage = LobbyStorage(
+            load: { try? Data(contentsOf: file) }, replace: { try $0(try? Data(contentsOf: file)).write(to: file) }
+        )
+        let (annaKeys, cleoKeys) = (try NodeIdentity().lobbyKeys, try NodeIdentity().lobbyKeys)
+        let (anna, cleo) = (LobbyService(keys: annaKeys, nodeName: "Anna"), LobbyService(keys: cleoKeys, nodeName: "Cleo"))
+        let id = UUID()
+        for (a, b) in [(anna, cleo), (cleo, anna)] {
+            await a.start()
+            await a.setPeople([person])
+            await a.connect(id) { await b.receive($0, from: id) }
+        }
+        #expect(await eventually { await cleo.nodes.count == 2 })
+        try await LobbyMail(cleo).send("Hi Anna", to: person, at: annaKeys.author, named: "Anna", as: person)
+        #expect(await eventually { await anna.sealed.count == 1 })
+        let first = LobbyMail(anna, storage: storage)
+        // The settings can have the same message read again while it arrives.
+        let sealed = try #require(await anna.sealed.first)
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<50 { group.addTask { await first.receive(sealed) } }
+        }
+        #expect(await first.messages.count == 1)
+        await anna.stop()
+        await cleo.stop()
+
+        // Without a history of the Lobby.
+        let later = LobbyService(keys: annaKeys, nodeName: "Anna")
+        await later.start()
+        #expect(await !later.canReach(cleoKeys.author))
+        let second = LobbyMail(later, storage: storage)
+        await second.load()
+        #expect(await second.correspondents.map(\.name) == ["Cleo"])
+        try await second.send("Hi Cleo", to: person, at: cleoKeys.author, named: "Cleo", as: person)
+        #expect(await second.messages.map(\.text) == ["Hi Anna", "Hi Cleo"])
+        await later.stop()
+    }
+
+    @Test("A conversation that is over for a week counts no more, also without a new message")
+    func expiredCorrespondent() async throws {
+        func message(daysAgo: Double, _ node: UInt8) -> LobbyMessageToOne {
+            let time = Int64((Date().timeIntervalSince1970 - daysAgo * 86_400) * 1_000)
+            return LobbyMessageToOne(
+                id: LobbyStamp(time: time, run: LobbyRun(author: Data([node]), number: 1), number: 1),
+                correspondent: LobbyAddress(node: Data([node])), name: "Ada", node: "Studio", guest: nil, isOwn: false,
+                text: "Hi", isAction: false
+            )
+        }
+        let file = try JSONEncoder().encode(LobbyMail.Saved(messages: [message(daysAgo: 7 - 1 / 86_400, 1), message(daysAgo: 1, 2)]))
+        let mail = LobbyMail(
+            LobbyService(keys: try NodeIdentity().lobbyKeys, nodeName: "Anna"),
+            storage: LobbyStorage(load: { file }, replace: { _ = try $0(file) })
+        )
+        await mail.load()
+        #expect(await eventually { await mail.correspondents.map(\.id) == [Data([2])] })
+    }
+
+    @Test("Two blocked computers with one name are told apart by their IDs")
+    func ambiguousBlock() async throws {
+        let (nodes, _) = try await strangers()
+        for id in [Data([1]), Data([2])] { await nodes[2].lobbyMail.setBlocked(true, id, name: "Den") }
+        await #expect(throws: LobbyAddressError.ambiguous("den", ["01", "02"])) {
+            try await nodes[2].setLobbyBlocked(false, nodeNamed: "den")
+        }
+        #expect(try await nodes[2].setLobbyBlocked(false, nodeNamed: "02") == "Den")
+        #expect(await nodes[2].lobbyMail.blocks.map(\.node) == [Data([1])])
+        for node in nodes { await node.stop() }
+    }
+
+    @Test("A Lobby ID that a peer tells before the Lobby has the link is kept")
+    func earlyLobbyID() async throws {
+        let (here, there) = InMemoryPeerChannelLink.makePair(peerA: "a", peerB: "b")
+        let fanout = PeerChannelLinkFanout(upstream: here)
+        let message = P2PControlMessage.lobbyID(keys: Data([1]), signature: Data([2]))
+        try await there.sendControl(message.encoded())
+        try await Task.sleep(for: .milliseconds(300))
+        guard case .lobbyID(let keys, _) = fanout.setLobbyHandler({ _ in }) else {
+            Issue.record("It was dropped")
+            return
+        }
+        #expect(keys == Data([1]))
+        await fanout.close()
+    }
+
+    @Test("Messages from strangers can be refused, except answers. Peers know each other's Lobby ID")
+    func strangersRefused() async throws {
+        let (nodes, ids) = try await strangers()
+        #expect(await eventually {
+            await nodes[2].snapshot().trustedPeers.map(\.lobbyID) == [ids[1].lobbyKeys.author]
+        })
+        await nodes[2].updateConfig { $0.lobbyMessagesFromAnyone = false }
+        try await nodes[0].sendLobbyMessage("From a stranger", toNodeNamed: "Cleo", as: "Anna")
+        try await nodes[1].sendLobbyMessage("From a peer", toNodeNamed: "Cleo", as: "Ben")
+        try await nodes[0].lobby.post("After that", as: person)
+        #expect(await eventually { await nodes[2].lobbyMail.messages.count == 1 })
+        #expect(await eventually { await !nodes[2].lobby.lines.isEmpty })
+        #expect(await nodes[2].lobbyMail.messages.map(\.text) == ["From a peer"])
+        try await nodes[2].sendLobbyMessage("Who are you?", toNodeNamed: "Anna", as: "Cleo")
+        #expect(await eventually { await nodes[0].lobbyMail.messages.count == 2 })
+        try await nodes[0].sendLobbyMessage("Anna", toNodeNamed: "Cleo", as: "Anna")
+        #expect(await eventually { await nodes[2].lobbyMail.messages.last?.text == "Anna" })
+        for node in nodes { await node.stop() }
+    }
+
+    @Test("Macs alone at a computer can't get messages")
+    func onlyMacs() async throws {
+        let (nodes, _) = try await strangers()
+        await nodes[2].lobby.setPeople([.init(name: "Joan", computer: "Quadra 650")])
+        #expect(await eventually { await nodes[0].lobby.nodes.last?.people.first?.name == "Joan" })
+        await #expect(throws: LobbyAddressError.nobody("Cleo")) {
+            try await nodes[0].sendLobbyMessage("Hi", toNodeNamed: "Cleo", as: "Anna")
+        }
         for node in nodes { await node.stop() }
     }
 
@@ -238,6 +488,7 @@ struct P2PLobbyTests {
         let node = makeNode()
         await node.start()
         try await node.lobby.post("Note to self", as: person)
+        await node.lobbyMail.setBlocked(true, Data(repeating: 7, count: 32), name: "Noisy")
         await node.stop()
         let path = folder.appendingPathComponent("lobby.json").path
         let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int
@@ -245,6 +496,7 @@ struct P2PLobbyTests {
         let again = makeNode()
         await again.start()
         #expect(await again.lobby.lines.map(\.text) == ["Note to self"])
+        #expect(await again.lobbyMail.blocks.map(\.name) == ["Noisy"])
         await again.stop()
     }
 }

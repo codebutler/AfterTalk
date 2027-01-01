@@ -14,6 +14,20 @@ import Testing
 import Utilities
 @testable import AfterTalkCLI
 
+@Suite("aft: lines typed in the Lobby")
+struct LobbyCommandTests {
+    @Test("A command is found also after spaces and tabs, so that a private message does not go to everybody")
+    func commands() {
+        for line in ["/msg Anna Are you there?", "  /msg Anna Are you there?", "\t/MSG\tAnna  Are you there?", "/msg \"Anna\" Are you there?"] {
+            let command = LobbyCommand(line)
+            #expect([command.name, command.computer, command.text] == ["msg", "Anna", "Are you there?"], "\(line)")
+        }
+        #expect(LobbyCommand(" /block Ben's Mac ").computer == "Ben's Mac")
+        #expect(LobbyCommand("/mgs Anna Hello").name == "mgs", "Refused, not sent")
+        for line in ["Hello /msg", "/etc/hosts is a file", "/", "// no"] { #expect(LobbyCommand(line).name.isEmpty, "\(line)") }
+    }
+}
+
 @Suite("aft: completing a line with Tab")
 struct CompletionTests {
     private func complete(_ line: String, remote: [String] = []) -> [String] {

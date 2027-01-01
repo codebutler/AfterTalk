@@ -40,9 +40,11 @@ public enum MCPToolRegistrar {
             ].contains(tool.name)
         }
 
+        /// - Parameter unrecorded: Arguments that the list of recent calls leaves out, such as private messages.
         func add(
             _ tool: Tool,
             mutating: Bool = false,
+            unrecorded: Set<String> = [],
             isMutating: (@Sendable ([String: Value]) -> Bool)? = nil,
             staysOnThisComputer: (@Sendable ([String: Value]) -> Bool)? = nil,
             handler: @escaping @Sendable ([String: Value], Server.HandlerContext) async throws -> CallTool.Result
@@ -77,7 +79,7 @@ public enum MCPToolRegistrar {
                     await approvalStore?.recordActivity(
                         clientName: resolvedClientName,
                         operation: tool.name,
-                        detail: MCPToolRegistrar.summarizeArgs(args),
+                        detail: MCPToolRegistrar.summarizeArgs(args.filter { !unrecorded.contains($0.key) }),
                         succeeded: !result.isError
                     )
                     return result

@@ -653,6 +653,16 @@ Graceful teardown notification sent before closing `"ctrl"` and the WebRTC `Peer
 }
 ```
 
+#### `lobbyID`
+
+The keys that the sender uses in the Lobby, sent once to a Trusted Peer on each link (§11.1). Both fields are Base64.
+
+```json
+{
+  "lobbyID": { "keys": "...", "signature": "..." }
+}
+```
+
 #### `lobby`
 
 One message of the exchange between two nodes that share the Lobby (§11.4), sent only to Trusted Peers. A node without the Lobby ignores it.
@@ -1043,7 +1053,9 @@ A node signs with keys made for the Lobby only, so that others there don't learn
 lobbySeed = HKDF-SHA256(IKM = seed, salt = "aftertalk.identity.v2", info = "lobby", L = 32)
 ```
 
-All keys follow from `lobbySeed` as in §2.1, and the **Lobby ID** is the hash of their bundle, made like a peer ID. Linked peers can tell which Lobby ID belongs to whom, others can't.
+All keys follow from `lobbySeed` as in §2.1, and the **Lobby ID** is the hash of their bundle, made like a peer ID.
+
+Trusted peers tell each other which one is theirs, with the control message `lobbyID` (§5) at the start of each link. It carries the bundle of the Lobby keys and their signature over the text `aftertalk.lobby-owner.v1:<peer ID of the sender>:<peer ID of the recipient>`. So a peer can't claim someone else's Lobby ID. Nobody else learns it, except a node that gets a link request (§11.7).
 
 ### 11.2 Records
 
@@ -1129,3 +1141,18 @@ payload   = SignedMessage (§3.2) of an inbox message (§3.4) with the sender's 
 - The recipient's user finds it among the other Trust Requests, and the same rules apply: no blocked peers, nothing twice, nothing older than 7 days. The token does **not** make the sender trusted there. A node handles one request from a Lobby ID in 10 minutes.
 - An approval is the usual `trust_accepted` through the Trust Inbox, with the same `inviteToken`. The sender has never seen the peer ID it comes from, so it accepts it only with a token that it made and that was not used yet. Any approval with the token uses it up. Tokens of link requests count for 90 days, because the request can wait for its user, and end when the sender revokes or blocks a peer.
 - The two nodes then reach each other like all Trusted Peers, so they need a relay in common (§3).
+
+### 11.8 Messages to One Person
+
+A message to one person is a sealed line too (§11.7), with the type `2`. Its payload is JSON:
+
+```json
+{"kind": "say", "node": "Anna", "from": {"name": "Anna"}, "to": {"name": "Cleo"}, "text": "Hello"}
+```
+
+- `kind` is `say` or `do`, as in a line (§11.5). `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room.
+- It is encrypted to the recipient's **node**, so that node's user can read it, also where `to` names a person at a Mac behind it. AfterTalk only writes to its own users so far, because GlobalTalk Chat has no messages to one person.
+- All can see who wrote to someone, when, and how long the message is, but not to whom or what.
+- The sender can't open its own sealed line again. Each node keeps the messages that it sent and received for 7 days, at most 2,000, in `lobby-messages.json` beside its keys, which only the user can read.
+- A user can refuse messages from people who are no trusted peers. Who got a message from the user may still answer.
+- A user can block a node by its Lobby ID. Its lines, messages and link requests are then not shown, and Macs behind the user's node don't see them either. What it sent to the user alone during the block also stays hidden after it ends. It is not told, and the node still passes its lines on to others. A new identity has a new Lobby ID, so a block doesn't hold someone who starts over.

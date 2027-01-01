@@ -1,0 +1,289 @@
+// LobbyMail.swift
+// AfterTalkChat
+
+#if os(WASI)
+public import FoundationEssentials
+#else
+public import Foundation
+#endif
+import Logging
+
+private let logger = Logger(label: "com.codebutler.aftertalk.lobby")
+
+/// Someone to write to: a computer in the Lobby, and who there.
+public struct LobbyAddress: Sendable, Hashable, Codable {
+    /// The Lobby ID.
+    public let node: Data
+    /// The person at a computer behind the node. `nil` for the one who uses AfterTalk there, whose name can
+    /// change.
+    public let guest: LobbyPerson?
+
+    public init(node: Data, guest: LobbyPerson? = nil) {
+        (self.node, self.guest) = (node, guest)
+    }
+
+    public init(node: Data, person: LobbyPerson) {
+        self.init(node: node, guest: person.computer == nil ? nil : person)
+    }
+}
+
+/// A message between two people in the Lobby.
+public struct LobbyMessageToOne: Sendable, Hashable, Codable, Identifiable {
+    public let id: LobbyStamp
+    /// The other one.
+    public let correspondent: LobbyAddress
+    /// The names of the other one and their computer, as of this message.
+    public let name: String
+    public let node: String
+    /// Who it is from or to at a computer behind this one. `nil` for the one who uses AfterTalk here.
+    public let guest: LobbyPerson?
+    /// Whether it was written here.
+    public let isOwn: Bool
+    public let text: String
+    public let isAction: Bool
+
+    public var date: Date { Date(timeIntervalSince1970: Double(id.time) / 1_000) }
+}
+
+/// What is sealed for the recipient, as JSON.
+private struct LobbyMailContent: Codable {
+    /// `say` or `do`, as in a line.
+    let kind: String
+    let node: String
+    let from: LobbyPerson
+    let to: LobbyPerson
+    let text: String
+}
+
+/// The messages between two people in the Lobby, and whom the user has blocked
+/// (docs/P2P_PROTOCOL.md section 11.8).
+///
+/// The Lobby carries them as sealed lines. What the user wrote can't be opened again, so this keeps it, in a
+/// file of its own together with what came.
+public actor LobbyMail {
+    public enum Update: Sendable {
+        case message(LobbyMessageToOne)
+        /// Someone was blocked or unblocked.
+        case blocked
+    }
+
+    /// A computer whose people the user doesn't want to hear.
+    public struct Block: Sendable, Equatable, Codable {
+        public let node: Data
+        public let name: String
+        var isActive: Bool
+        /// The last change counts, whichever program made it.
+        var date: Date
+
+        public init(node: Data, name: String, isActive: Bool, date: Date) {
+            (self.node, self.name, self.isActive, self.date) = (node, name, isActive, date)
+        }
+    }
+
+    struct Saved: Codable, Equatable {
+        var messages: [LobbyMessageToOne] = []
+        var blocks: [Block] = []
+        /// What blocked ones sent to the user alone. The Lobby still has it after the block has ended.
+        var hidden: Set<LobbyStamp> = []
+        /// The public keys of the nodes that the user wrote to, and of the last ones that wrote.
+        var keys: [Data: Data] = [:]
+
+        /// Adds what another program saved.
+        func merging(_ other: Saved) -> Saved {
+            var all = self
+            let known = Set(messages.map(\.id))
+            all.messages += other.messages.filter { !known.contains($0.id) }
+            for block in other.blocks { all.set(block) }
+            all.hidden.formUnion(other.hidden)
+            all.keys.merge(other.keys) { own, _ in own }
+            all.trim(now: Date())
+            return all
+        }
+
+        mutating func set(_ block: Block) {
+            if let index = blocks.firstIndex(where: { $0.node == block.node }) {
+                if block.date > blocks[index].date { blocks[index] = block }
+            } else {
+                blocks.append(block)
+            }
+        }
+
+        /// Messages stay as long as the lines of the Lobby.
+        mutating func trim(now: Date) {
+            messages.removeAll { now.timeIntervalSince($0.date) > LobbyMail.retention }
+            messages.sort { $0.id < $1.id }
+            messages.removeFirst(max(0, messages.count - 2_000))
+            // A key has a few kilobytes, and strangers can write from any number of nodes.
+            var needed = Set(messages.filter(\.isOwn).map(\.correspondent.node))
+            var strangers = 0
+            for message in messages.reversed() where strangers < 100 && needed.insert(message.correspondent.node).inserted {
+                strangers += 1
+            }
+            keys = keys.filter { needed.contains($0.key) }
+            hidden = hidden.filter { now.timeIntervalSince1970 - Double($0.time) / 1_000 <= LobbyMail.retention }
+            // More than the Lobby keeps, so what is left out here is gone there too.
+            if hidden.count > 5_000 { hidden = Set(hidden.sorted().suffix(4_000)) }
+        }
+    }
+
+    private let lobby: LobbyService
+    private let storage: LobbyStorage?
+    private var saved = Saved()
+    private var loading: Task<Void, Never>?
+    private var listeners: [UUID: AsyncStream<Update>.Continuation] = [:]
+
+    public init(_ lobby: LobbyService, storage: LobbyStorage? = nil) {
+        (self.lobby, self.storage) = (lobby, storage)
+    }
+
+    /// Reads the file, once. Before the Lobby is turned on, so that nothing of a blocked one gets through.
+    public func load() async {
+        let task = loading ?? Task {
+            guard let storage else { return }
+            let data = try? await LobbyFiles.run { storage.load() }
+            if let old = data.flatMap({ $0 }).flatMap({ try? JSONDecoder().decode(Saved.self, from: $0) }) {
+                saved = saved.merging(old)
+            }
+            await lobby.setBlocked(blockedNodes)
+            await lobby.remember(keys: Array(saved.keys.values))
+        }
+        loading = task
+        await task.value
+    }
+
+    private func save() async {
+        guard let storage else { return }
+        let saved = saved
+        do {
+            try await LobbyFiles.run {
+                try storage.replace { old in
+                    let other = old.flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
+                    return try JSONEncoder().encode(other.map(saved.merging) ?? saved)
+                }
+            }
+        } catch {
+            logger.warning("Could not save the messages of the Lobby: \(error)")
+        }
+    }
+
+    // MARK: - Messages
+
+    /// How long messages are kept.
+    public static let retention: TimeInterval = 7 * 86_400
+
+    /// By time.
+    public var messages: [LobbyMessageToOne] {
+        let now = Date()
+        return saved.messages.filter { now.timeIntervalSince($0.date) <= Self.retention }
+    }
+
+    /// Who uses AfterTalk at the nodes with which the user has a conversation, as of its last message.
+    public var correspondents: [LobbyNode] {
+        let latest = Dictionary(messages.filter { $0.guest == nil && $0.correspondent.guest == nil }.map { ($0.correspondent.node, $0) }) { $1 }
+        return latest.values.map {
+            LobbyNode(id: $0.correspondent.node, name: $0.node, isSelf: false, people: [LobbyPerson(name: $0.name)])
+        }.sorted { $0.id.lexicographicallyPrecedes($1.id) }
+    }
+
+    /// Writes to one person, whether they are in the Lobby now or come back within a week.
+    ///
+    /// - Parameters:
+    ///   - node: The Lobby ID of the recipient's node.
+    ///   - sender: Who writes, at this computer or behind it.
+    @discardableResult
+    public func send(
+        _ text: String, to recipient: LobbyPerson, at node: Data, named nodeName: String, as sender: LobbyPerson, isAction: Bool = false
+    ) async throws -> LobbyMessageToOne {
+        guard let text = LobbyText.visible(text) else { throw LobbyService.Problem.noText }
+        guard LobbyText.fits(text, limit: GlobalTalkChat.maxTextLength) else { throw LobbyService.Problem.tooLong }
+        guard let sender = LobbyText.clean(sender) else { throw LobbyService.Problem.noName }
+        let content = LobbyMailContent(
+            kind: isAction ? "do" : "say", node: await lobby.nodeName, from: sender, to: recipient, text: text
+        )
+        let stamp = try await lobby.post(.message, JSONEncoder().encode(content), toNode: node)
+        let message = LobbyMessageToOne(
+            id: stamp, correspondent: LobbyAddress(node: node, person: recipient), name: recipient.name,
+            node: nodeName, guest: sender.computer == nil ? nil : sender, isOwn: true, text: text, isAction: isAction
+        )
+        await add(message)
+        return message
+    }
+
+    /// Takes a message that arrived.
+    public func receive(_ sealed: LobbySealed) async {
+        guard sealed.kind == .message, await admits(sealed),
+              !saved.messages.contains(where: { $0.id == sealed.id }),
+              let content = try? JSONDecoder().decode(LobbyMailContent.self, from: sealed.payload),
+              let isAction = ["say": false, "do": true][content.kind],
+              let from = LobbyText.clean(content.from), let to = LobbyText.clean(content.to),
+              let node = LobbyText.clean(content.node),
+              let text = LobbyText.clean(content.text, limit: GlobalTalkChat.maxTextLength) else { return }
+        await add(LobbyMessageToOne(
+            id: sealed.id, correspondent: LobbyAddress(node: sealed.author, person: from), name: from.name, node: node,
+            guest: to.computer == nil ? nil : to, isOwn: false, text: text, isAction: isAction
+        ))
+    }
+
+    private func add(_ message: LobbyMessageToOne) async {
+        // Can be there already, when another call took the same one meanwhile.
+        let node = message.correspondent.node, keys = await lobby.publicKeys(of: node)
+        // No `await` from here until it is in the list.
+        guard !saved.messages.contains(where: { $0.id == message.id }) else { return }
+        if let keys { saved.keys[node] = keys }
+        saved.messages.append(message)
+        saved.trim(now: Date())
+        tell(.message(message))
+        if let keys { await lobby.remember(keys: [keys]) }
+        await save()
+    }
+
+    // MARK: - Blocking
+
+    /// The computers that are blocked, by name.
+    public var blocks: [Block] { saved.blocks.filter(\.isActive).sorted { $0.name < $1.name } }
+
+    private var blockedNodes: Set<Data> { Set(saved.blocks.filter(\.isActive).map(\.node)) }
+
+    public func isBlocked(_ node: Data) -> Bool { blockedNodes.contains(node) }
+
+    /// Whether the user may see something that was sent to this computer alone. What comes from a blocked
+    /// one stays hidden, also after the block has ended.
+    public func admits(_ sealed: LobbySealed) async -> Bool {
+        if saved.hidden.contains(sealed.id) { return false }
+        guard isBlocked(sealed.author) else { return true }
+        saved.hidden.insert(sealed.id)
+        saved.trim(now: Date())
+        await save()
+        return false
+    }
+
+    /// Hides what the people at a computer say, in the room and to one person, and drops their link
+    /// requests. They are not told.
+    public func setBlocked(_ isBlocked: Bool, _ node: Data, name: String) async {
+        if !isBlocked, self.isBlocked(node) {
+            // Some of it may still be on its way here.
+            saved.hidden.formUnion(await lobby.sealed.filter { $0.author == node }.map(\.id))
+        }
+        saved.set(Block(node: node, name: name, isActive: isBlocked, date: Date()))
+        await lobby.setBlocked(blockedNodes)
+        tell(.blocked)
+        await save()
+    }
+
+    // MARK: - Updates
+
+    /// What happens from now on.
+    public func updates() -> AsyncStream<Update> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream.makeStream(of: Update.self, bufferingPolicy: .bufferingNewest(2_000))
+        listeners[id] = continuation
+        continuation.onTermination = { [weak self] _ in Task { await self?.removeListener(id) } }
+        return stream
+    }
+
+    private func removeListener(_ id: UUID) { listeners[id] = nil }
+
+    private func tell(_ update: Update) {
+        for listener in listeners.values { listener.yield(update) }
+    }
+}

@@ -269,6 +269,7 @@ struct StoredSettingsTests {
             {
               "autoLANBridgeEnabled": true,
               "lobbyEnabled": true,
+              "lobbyMessagesFromAnyone": true,
               "displayName": "Me",
               "enabled": true,
               "note": "n",

@@ -63,6 +63,7 @@ final class P2PService {
             .value("turnRelayOnly", \.turnRelayOnly),
             .value("autoLANBridgeEnabled", \.autoLANBridgeEnabled),
             .value("lobbyEnabled", \.lobbyEnabled),
+            .value("lobbyMessagesFromAnyone", \.lobbyMessagesFromAnyone),
         ]
     )
 
@@ -82,6 +83,8 @@ final class P2PService {
     @State var autoLANBridgeEnabled: Bool = true
     /// Whether this computer takes part in the chat Lobby that peers share.
     @State var lobbyEnabled: Bool = true
+    /// Whether people in the Lobby who are no trusted peers may write to the user alone.
+    @State var lobbyMessagesFromAnyone: Bool = true
 
     // Live UI state
     @State var isStarting: Bool = false
@@ -285,7 +288,8 @@ final class P2PService {
                 interfaces: P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(configuredIfaces),
                 fallbackZoneName: resolvedZone
             ),
-            lobbyEnabled: lobbyEnabled
+            lobbyEnabled: lobbyEnabled,
+            lobbyMessagesFromAnyone: lobbyMessagesFromAnyone
         )
     }
 
@@ -392,6 +396,8 @@ final class P2PService {
     /// Where Macs find the Lobby. Keeps the last places when it closes, because lookups find them for a
     /// while longer.
     @State var lobbyPlaces: [AppleTalkServedNetwork] = []
+    /// Gets the messages to one person before the Lobby opens.
+    var onLobbyMail: (LobbyMail) async -> Void = { _ in }
     private var lobbyWatch: Task<Void, Never>?
 
     private func closeLobbyRoom() {
@@ -444,6 +450,10 @@ final class P2PService {
             guard let self, self.lifecycleGeneration == gen else { return }
             await mgr.updateConfig { $0 = cfg }
             guard self.lifecycleGeneration == gen else { return }
+            #if !os(WASI)
+            await self.onLobbyMail(mgr.lobbyMail)
+            guard self.lifecycleGeneration == gen else { return }
+            #endif
             await mgr.start()
             guard self.lifecycleGeneration == gen else {
                 await mgr.stop()

@@ -4,7 +4,6 @@
 #if os(WASI)
 public import FoundationEssentials
 #else
-import Dispatch
 public import Foundation
 #endif
 import Logging
@@ -30,21 +29,7 @@ public actor LobbyService {
         case isOff, noText, tooLong, noName, hasLeft
     }
 
-    /// Where the history stays while the program doesn't run.
-    public struct Storage: Sendable {
-        let load: @Sendable () -> Data?
-        let replace: @Sendable (_ contents: (Data?) throws -> Data) throws -> Void
-
-        /// - Parameter replace: Calls its argument with what is there now, which another program may have
-        ///   written, and keeps the answer. No other program may write in between.
-        public init(
-            load: @escaping @Sendable () -> Data?,
-            replace: @escaping @Sendable (_ contents: (Data?) throws -> Data) throws -> Void
-        ) {
-            self.load = load
-            self.replace = replace
-        }
-    }
+    public typealias Storage = LobbyStorage
 
     private typealias Mesh = LobbyMesh<UUID>
 
@@ -53,6 +38,10 @@ public actor LobbyService {
     private let limits: LobbyMesh<UUID>.Limits
     /// `nil` while the Lobby is turned off.
     private var mesh: LobbyMesh<UUID>?
+    /// Lobby IDs of computers whose people are not shown here. Their lines are still passed on.
+    private var blocked: Set<Data> = []
+    /// Keys of nodes that the user wrote to. The mesh only keeps those of authors whose lines it has.
+    private var rememberedKeys: [Data: Data] = [:]
     /// What ``start()`` and ``stop()`` last asked for.
     private var isWanted = false
     /// The name under which the others see this node.
@@ -94,7 +83,7 @@ public actor LobbyService {
         isWanted = true
         guard mesh == nil else { return }
         let storage = storage
-        let saved = try? await Self.withFiles {
+        let saved = try? await LobbyFiles.run {
             storage?.load().flatMap { try? JSONDecoder().decode(Mesh.Saved.self, from: $0) }
         }
         // It may have been turned on twice, or off, meanwhile.
@@ -150,7 +139,7 @@ public actor LobbyService {
         guard let storage else { return true }
         let (saved, floor, limits, keys) = (mesh.saved, mesh.floor(Date()), limits, keys)
         do {
-            try await Self.withFiles {
+            try await LobbyFiles.run {
                 try storage.replace { old in
                     // The desktop app and `aft` can run at once and share the file.
                     let other = old.flatMap { try? JSONDecoder().decode(Mesh.Saved.self, from: $0) }
@@ -164,22 +153,6 @@ public actor LobbyService {
             return false
         }
     }
-
-    /// Reads or writes files without holding up others, one after the other. Another program can have the
-    /// lock for a while.
-    private static func withFiles<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
-        #if os(WASI)
-        return try body()
-        #else
-        return try await withCheckedThrowingContinuation { (done: CheckedContinuation<T, any Error>) in
-            files.async { done.resume(with: Result(catching: body)) }
-        }
-        #endif
-    }
-
-    #if !os(WASI)
-    private static let files = DispatchQueue(label: "com.codebutler.aftertalk.lobby.files")
-    #endif
 
     // MARK: - Links
 
@@ -279,7 +252,9 @@ public actor LobbyService {
             read[record.stamp.run] = old?.stamp == record.stamp ? old : (record.stamp, node(of: record))
         }
         readPresences = read
-        return read.values.compactMap(\.node).sorted {
+        return read.values.compactMap(\.node).map {
+            LobbyNode(id: $0.id, name: $0.name, isSelf: $0.isSelf, people: $0.people, isBlocked: blocked.contains($0.id))
+        }.sorted {
             let (a, b) = ($0.name.lowercased(), $1.name.lowercased())
             return a == b ? $0.id.lexicographicallyPrecedes($1.id) : a < b
         }
@@ -322,7 +297,35 @@ public actor LobbyService {
     // MARK: - Conversation
 
     /// What was said, in the order in which it came here.
-    public var lines: [LobbyLine] { mesh?.records.compactMap { LobbyLine($0, own: keys.author) } ?? [] }
+    public var lines: [LobbyLine] {
+        mesh?.records.compactMap { blocked.contains($0.stamp.run.author) ? nil : LobbyLine($0, own: keys.author) } ?? []
+    }
+
+    /// What is here that only this node can read, also from blocked nodes: ``LobbyMail`` keeps it from the user.
+    public var sealed: [LobbySealed] { mesh?.records.compactMap(opened) ?? [] }
+
+    private func opened(_ record: LobbyRecord) -> LobbySealed? {
+        let author = record.stamp.run.author
+        return author == keys.author ? nil : LobbySealed(record, keys: keys)
+    }
+
+    /// The keys with which something is sealed for a node. `nil` if it is not known any more.
+    func publicKeys(of node: Data) -> Data? { mesh?.publicKeys(of: node) ?? rememberedKeys[node] }
+
+    /// Whether something can be sent to a node alone. It arrives when that node is back within a week.
+    public func canReach(_ node: Data) -> Bool { node != keys.author && publicKeys(of: node) != nil }
+
+    /// Lets the user write to these nodes again after a restart, also while they are away.
+    func remember(keys bundles: [Data]) {
+        for bundle in bundles { if let node = keys.author(of: bundle) { rememberedKeys[node] = bundle } }
+    }
+
+    /// Hides what the people at these computers say from now on.
+    public func setBlocked(_ blocked: Set<Data>) {
+        guard blocked != self.blocked else { return }
+        self.blocked = blocked
+        tell(.people)
+    }
 
     /// Says something for a person at this node.
     /// - Returns: The line's place in the order.
@@ -341,11 +344,16 @@ public actor LobbyService {
     }
 
     /// Sends something that only the node with this Lobby ID can read.
-    public func post(_ kind: LobbySealed.Kind, _ payload: Data, toNode author: Data) throws {
-        guard let mesh else { throw Problem.isOff }
-        guard author != keys.author, let recipient = mesh.publicKeys(of: author) else { throw Problem.hasLeft }
-        try self.mesh?.post(LobbySealed.body(kind, payload, from: keys, to: recipient), now: Date())
+    /// - Returns: Its place in the order.
+    @discardableResult
+    public func post(_ kind: LobbySealed.Kind, _ payload: Data, toNode author: Data) throws -> LobbyStamp {
+        guard mesh != nil, let recipient = publicKeys(of: author), author != keys.author else {
+            throw mesh == nil ? Problem.isOff : Problem.hasLeft
+        }
+        let body = try LobbySealed.body(kind, payload, from: keys, to: recipient)
+        guard let record = try mesh?.post(body, now: Date()) else { throw Problem.isOff }
         send()
+        return record.stamp
     }
 
     /// What happens from now on.
@@ -362,8 +370,8 @@ public actor LobbyService {
     private func take(_ news: LobbyMesh<UUID>.News) {
         for record in news.lines {
             if let line = LobbyLine(record, own: keys.author) {
-                tell(.line(line))
-            } else if record.stamp.run.author != keys.author, let sealed = LobbySealed(record, keys: keys) {
+                if !blocked.contains(record.stamp.run.author) { tell(.line(line)) }
+            } else if let sealed = opened(record) {
                 tell(.sealed(sealed))
             }
         }

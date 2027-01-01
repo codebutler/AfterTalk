@@ -626,8 +626,11 @@ struct P2PCommand: AsyncParsableCommand {
         @Flag(inversion: .prefixedNo, help: "Take part in the chat Lobby that peers share: pass on what its people say, and let Macs with GlobalTalk Chat in (default: --lobby)")
         var lobby: Bool = true
 
-        @Option(name: .long, help: "Enter the Lobby under this name: shows what people say, and sends each line you type ('/me waves' tells what you do, '/link Anna' asks the computer Anna to become a trusted peer)")
+        @Option(name: .long, help: "Enter the Lobby under this name: shows what people say, and sends each line you type ('/me waves' tells what you do, '/msg Anna Hello' writes to the person at the computer Anna alone, '/link Anna' asks that computer to become a trusted peer, '/block Anna' and '/unblock Anna' hide and show what comes from there. Put a name with spaces in quotes)")
         var lobbyName: String?
+
+        @Flag(inversion: .prefixedNo, help: "Accept messages to you alone from people in the Lobby who are no peers of yours (default: --lobby-messages-from-anyone)")
+        var lobbyMessagesFromAnyone: Bool = true
 
         @Flag(name: .long, help: "Emit newline-delimited JSON status events on stdout")
         var statusJson: Bool = false
@@ -688,7 +691,8 @@ struct P2PCommand: AsyncParsableCommand {
                     interfaces: interface,
                     fallbackZoneName: zone
                 ),
-                lobbyEnabled: lobby
+                lobbyEnabled: lobby,
+                lobbyMessagesFromAnyone: lobbyMessagesFromAnyone
             )
             let manager = P2PManager(
                 identity: identity,
@@ -983,13 +987,35 @@ struct P2PCommand: AsyncParsableCommand {
                     printAtOnce("[\(time)] " + (line.isAction ? "* \(name) \(line.text)" : "\(name): \(line.text)"))
                 }
             }
+            @Sendable func showMessage(_ message: LobbyMessageToOne) {
+                guard message.guest == nil else { return }
+                if statusJson {
+                    emitJSON([
+                        "event": "lobby_message", "name": message.name, "node": message.node, "text": message.text,
+                        "isAction": message.isAction, "isOwn": message.isOwn,
+                    ])
+                } else {
+                    let time = message.date.formatted(date: .omitted, time: .shortened)
+                    let person = "\(message.name)/\(message.node)"
+                    let writer = message.isOwn ? "You" : person
+                    printAtOnce(
+                        "[\(time)] (\(message.isOwn ? "only to \(person)" : "only to you")) "
+                            + (message.isAction ? "* \(writer) \(message.text)" : "\(writer): \(message.text)")
+                    )
+                }
+            }
             try await room.enter(as: lobbyName)
             if !statusJson {
                 printAtOnce("You are in the Lobby as \(lobbyName). People beyond your own peers can see you and read what you write.")
             }
             let updates = await lobby.updates()
             for line in await lobby.lines.suffix(20) { show(line) }
+            let mail = await manager.lobbyMail.updates()
+            for message in await manager.lobbyMail.messages.suffix(20) { showMessage(message) }
             return [
+                Task {
+                    for await case .message(let message) in mail { showMessage(message) }
+                },
                 Task {
                     for await update in updates {
                         switch update {
@@ -1007,23 +1033,73 @@ struct P2PCommand: AsyncParsableCommand {
                 Task {
                     while let line = await TerminalHelpers.readLineAsync() {
                         do {
-                            let words = line.split(separator: " ", maxSplits: 1)
-                            if words.first == "/link" {
-                                let name = try await manager.requestLink(
-                                    toLobbyNodeNamed: words.count == 2 ? String(words[1]) : "", from: lobbyName
-                                )
-                                if statusJson {
-                                    emitJSON(["event": "lobby_link_requested", "node": name])
-                                } else {
-                                    printAtOnce("Asked \(name). It becomes a trusted peer when its user approves.")
-                                }
-                            } else {
-                                try await room.post(line)
+                            try await Self.lobbyCommand(line, as: lobbyName, manager, room) { event, text in
+                                if statusJson { emitJSON(event) } else { printAtOnce(text) }
                             }
                         } catch { complain(error) }
                     }
                 },
             ]
+        }
+
+        /// Sends what was typed in the Lobby, or carries out a command that begins with a slash.
+        private static func lobbyCommand(
+            _ line: String, as person: String, _ manager: P2PManager, _ room: LobbyRoom,
+            report: @Sendable (_ event: [String: Any], _ text: String) -> Void
+        ) async throws {
+            let words = LobbyCommand(line)
+            switch words.name {
+            case "link":
+                let name = try await manager.requestLink(toLobbyNodeNamed: words.computer, from: person)
+                report(
+                    ["event": "lobby_link_requested", "node": name],
+                    "Asked \(name). It becomes a trusted peer when its user approves."
+                )
+            case "msg":
+                try await manager.sendLobbyMessage(words.text, toNodeNamed: words.computer, as: person)
+            case "block", "unblock":
+                let isBlocked = words.name == "block"
+                let name = try await manager.setLobbyBlocked(isBlocked, nodeNamed: words.computer)
+                report(
+                    ["event": "lobby_blocked", "node": name, "isBlocked": isBlocked],
+                    isBlocked ? "You no longer see what comes from \(name)." : "You see what comes from \(name) again."
+                )
+            case "", "me":
+                try await room.post(line.trimmingCharacters(in: .whitespaces))
+            default:
+                // A mistyped "/msg" must not go to everybody.
+                throw ValidationError("There is no command \"/\(words.name)\" in the Lobby. Use /me, /msg, /link, /block or /unblock.")
+            }
+        }
+    }
+}
+
+/// A command typed in the Lobby: `/name computer text`. A computer with spaces in its name is in quotes.
+struct LobbyCommand {
+    /// Empty for a line that is no command, such as a path ("/etc/hosts is a file").
+    var name = ""
+    var computer = ""
+    var text = ""
+
+    init(_ line: String) {
+        let line = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard line.hasPrefix("/") else { return }
+        let parts = line.dropFirst().split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: \.isWhitespace)
+        let word = parts.first ?? ""
+        guard !word.isEmpty, word.allSatisfy(\.isLetter) else { return }
+        name = word.lowercased()
+        guard parts.count == 2 else { return }
+        let rest = parts[1].drop(while: \.isWhitespace)
+        if rest.first == "\"", let end = rest.dropFirst().firstIndex(of: "\"") {
+            computer = String(rest[rest.index(after: rest.startIndex)..<end])
+            text = String(rest[rest.index(after: end)...].drop(while: \.isWhitespace))
+        } else if name == "msg" {
+            let words = rest.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+            computer = words.first.map(String.init) ?? ""
+            text = words.count == 2 ? String(words[1].drop(while: \.isWhitespace)) : ""
+        } else {
+            // The whole line is the name.
+            computer = String(rest)
         }
     }
 }

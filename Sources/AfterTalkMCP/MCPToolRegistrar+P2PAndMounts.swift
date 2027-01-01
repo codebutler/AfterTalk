@@ -47,6 +47,7 @@ extension MCPToolRegistrar {
                 "turn_password": ["type": "string"],
                 "relay_only": ["type": "boolean", "description": "Connect to peers only through the TURN relay."],
                 "lobby": ["type": "boolean", "description": "Take part in the chat Lobby that trusted peers share, by passing on what its people say (default true)."],
+                "lobby_messages_from_anyone": ["type": "boolean", "description": "Accept messages to this computer alone from people in the Lobby who are no trusted peers (default true)."],
                 "auto_lan_bridge": ["type": "boolean", "description": "Automatically attach a safe soft-seed local AppleTalk LAN bridge when trusted peers have bridge_local_macs enabled (default true)."],
                 "auto_lan_bridge_interfaces": ["type": "array", "items": ["type": "string"], "description": "Optional explicit local AppleTalk interfaces (e.g. en0, ltoudp, tashtalk@/dev/...) for automatic soft-seed LAN bridging."],
             ]),
@@ -61,6 +62,8 @@ extension MCPToolRegistrar {
             inputSchema: objSchema(properties: [
                 "after": ["type": "integer", "description": "Only messages after the one with this id."],
                 "limit": ["type": "integer", "description": "At most this many, the newest (default 100, up to 500)."],
+                "private": ["type": "boolean", "description": "Instead of the room, the messages between the user and single people there."],
+                "computer": ["type": "string", "description": "With private: only those to and from the computer with this name or id."],
             ]),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
@@ -69,16 +72,17 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "p2p_lobby_send",
-            description: "Write a message in the chat Lobby. Everyone in it can read it, also people beyond the trusted peers, and it can't be taken back. Only send what the user asked for.",
+            description: "Write a message in the chat Lobby. Everyone in it can read it, also people beyond the trusted peers. With `computer` it goes only to the person who uses AfterTalk there, and nobody else can read it. It can't be taken back. Only send what the user asked for.",
             inputSchema: objSchema(
                 properties: [
                     "text": ["type": "string", "description": "At most 500 characters. '/me waves' tells what someone does."],
+                    "computer": ["type": "string", "description": "For a message to one person: the name of their computer in the Lobby, or its id from `p2p_status` where several have the name."],
                     "nickname": ["type": "string", "description": "The name to write under. The desktop app uses the nickname of its settings if this is left out."],
                 ],
                 required: ["text"]
             ),
             annotations: [.nonDestructive, .openWorld]
-        ), mutating: true) { args, _ in
+        ), mutating: true, unrecorded: ["text", "computer"]) { args, _ in
             MCPValueCodec.result(try await backend.p2pLobby(action: "send_message", params: args))
         }
 
@@ -95,6 +99,22 @@ extension MCPToolRegistrar {
             annotations: [.nonDestructive, .openWorld]
         ), mutating: true) { args, _ in
             MCPValueCodec.result(try await backend.p2pLobby(action: "request_link", params: args))
+        }
+
+        await ctx.add(Tool(
+            name: "p2p_lobby_block",
+            description: "Hide everything that comes from a computer in the chat Lobby: what its people write, their messages to the user alone and their link requests. They are not told. `p2p_status` shows who is blocked.",
+            inputSchema: objSchema(
+                properties: [
+                    "computer": ["type": "string", "description": "The name of the computer in the Lobby, or its id from `p2p_status`."],
+                    "blocked": ["type": "boolean", "description": "False shows it again (default true)."],
+                ],
+                required: ["computer"]
+            ),
+            annotations: [.nonDestructive, .openWorld]
+        ), mutating: true) { args, _ in
+            let action = args["blocked"]?.boolValue == false ? "unblock" : "block"
+            return MCPValueCodec.result(try await backend.p2pLobby(action: action, params: args))
         }
 
         await ctx.add(Tool(

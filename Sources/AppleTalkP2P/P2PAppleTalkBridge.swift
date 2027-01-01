@@ -42,6 +42,8 @@ public enum P2PControlMessage: Codable, Equatable, Sendable {
     case goodbye
     /// The exchange between two nodes that have the Lobby turned on (section 11).
     case lobby(LobbyMessage)
+    /// The keys that the sender uses in the Lobby, with a signature that they are its own (section 11.1).
+    case lobbyID(keys: Data, signature: Data)
 
     /// The JSON for the channel. `/` stays as it is: a backslash before each one in Base64 can make a message too long.
     func encoded() throws -> Data {
@@ -526,7 +528,7 @@ public actor P2PRouterPort: RouterPort {
             remoteRoutes = P2PNetworkOwnership.usableAdvertisements(updated)
             await applyRemoteRoutes(remoteRoutes)
 
-        case .serviceCapabilities, .keepalive, .lobby:
+        case .serviceCapabilities, .keepalive, .lobby, .lobbyID:
             break
 
         case .goodbye:
@@ -851,7 +853,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
                 removedStarts.contains(adv.networkStart) || added.contains { $0.networkStart == adv.networkStart }
             }
             peer.adverts.append(contentsOf: added)
-        case .hello, .serviceCapabilities, .keepalive, .goodbye, .lobby:
+        case .hello, .serviceCapabilities, .keepalive, .goodbye, .lobby, .lobbyID:
             // The virtual network in `hello` is a claim; the real one follows from the peer's
             // public key and is already mapped.
             return
@@ -1220,7 +1222,8 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
     private var isClosed = false
     private var ddpPumpTask: Task<Void, Never>?
     private var ctrlPumpTask: Task<Void, Never>?
-    private var lobbyHandler: (@Sendable (LobbyMessage) async -> Void)?
+    private var lobbyHandler: (@Sendable (P2PControlMessage) async -> Void)?
+    private var earlyLobbyID: P2PControlMessage?
 
     public init(upstream: any PeerChannelLink) {
         self.upstream = upstream
@@ -1302,17 +1305,29 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
     }
 
     /// Takes the messages of the Lobby from now on, one after the other. Without a handler they are
-    /// dropped: a node that has the Lobby turned off doesn't answer.
-    func setLobbyHandler(_ handler: (@Sendable (LobbyMessage) async -> Void)?) {
-        lock.withLock { lobbyHandler = handler }
+    /// dropped, because the exchange starts again later.
+    /// - Returns: The peer's Lobby ID if it came before. The peer tells it only once.
+    func setLobbyHandler(_ handler: @escaping @Sendable (P2PControlMessage) async -> Void) -> P2PControlMessage? {
+        lock.withLock {
+            lobbyHandler = handler
+            defer { earlyLobbyID = nil }
+            return earlyLobbyID
+        }
     }
 
     private func broadcastControl(_ data: Data) async {
         let message = try? JSONDecoder().decode(P2PControlMessage.self, from: data)
-        if case .lobby(let message) = message {
+        switch message {
+        case .lobby, .lobbyID:
             // Waiting here leaves later messages with the link, which limits how many it keeps.
-            await lock.withLock { lobbyHandler }?(message)
+            guard let message else { return }
+            let handler = lock.withLock {
+                if lobbyHandler == nil, case .lobbyID = message { earlyLobbyID = message }
+                return lobbyHandler
+            }
+            await handler?(message)
             return
+        default: break
         }
         let targets = lock.withLock { () -> [SubscriberLink] in
             switch message {
