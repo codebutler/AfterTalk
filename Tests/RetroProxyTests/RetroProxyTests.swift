@@ -788,7 +788,7 @@ struct RewriterTests {
         let properties = CGImageSourceCopyPropertiesAtIndex(turned, 0, nil) as? [CFString: Any]
         #expect((properties?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1 == 1)
         let upright = try #require(CGImageSourceCreateImageAtIndex(turned, 0, nil))
-        #expect([upright.width, upright.height] == [20, 40])
+        #expect(upright.width == 20 && upright.height == 40)
 
         // A JPEG that is upright already stays as it is.
         let plain = RetroImageTranscoder.transcodeIfNeeded(data: try photo(orientation: 1), contentType: "image/jpeg", maxWidth: 20)

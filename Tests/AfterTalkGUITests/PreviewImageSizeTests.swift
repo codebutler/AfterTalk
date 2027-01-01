@@ -65,7 +65,7 @@ struct PreviewImageSizeTests {
         #expect(CGImageDestinationFinalize(destination))
 
         let shown = try #require(PlatformBridge.decodeImage(jpeg as Data))
-        #expect([shown.width, shown.height] == [40, 80])
+        #expect(shown.width == 40 && shown.height == 80)
         let top = 4 * (5 * shown.width + 20), bottom = 4 * (75 * shown.width + 20)
         #expect(shown.rgba[top] > 150 && shown.rgba[top + 2] < 100)
         #expect(shown.rgba[bottom] < 100 && shown.rgba[bottom + 2] > 150)
