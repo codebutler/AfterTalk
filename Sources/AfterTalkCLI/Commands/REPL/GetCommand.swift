@@ -269,8 +269,7 @@ struct Get: AsyncParsableCommand {
         }
 
         // Write file
-        var written: Set<String> = []
-        try writeDownloadedFile(result: result, localPath: localPath, written: &written)
+        try writeDownloadedFile(result: result, localPath: localPath, serverFiles: [])
 
         // Show completion
         let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)".sanitizedForDisplay() }
@@ -372,8 +371,8 @@ struct Get: AsyncParsableCommand {
             return elapsed > 0 ? Double(downloadedBytes) / elapsed : 0
         }
 
-        /// The local files that this download wrote.
-        var written: Set<String> = []
+        /// Where the server's own files go.
+        let serverFiles = Set(sortedFiles.map { URL(fileURLWithPath: $0.localPath).path })
 
         // Navigate into the root download directory
         try await state.changeDirectory(remotePath)
@@ -466,7 +465,7 @@ struct Get: AsyncParsableCommand {
                 }
 
                 // Write file
-                try writeDownloadedFile(result: result, localPath: file.localPath, written: &written)
+                try writeDownloadedFile(result: result, localPath: file.localPath, serverFiles: serverFiles)
 
                 let fileBytes = Int64(result.data.count) + Int64(result.resourceFork.count)
                 downloadedBytes += fileBytes
@@ -641,38 +640,28 @@ struct Get: AsyncParsableCommand {
     /// Write downloaded file data to disk atomically (with cleanup on error)
     ///
     /// Outside macOS the resource fork and the Finder information of "Name" go to "._Name". A server can also
-    /// have a file of that name, and only one of the two fits here.
-    /// - Parameter written: The files that this download wrote already. None of them is replaced.
+    /// have a file of that name. Only one of the two fits here, and the server's file is the one that is kept.
+    /// - Parameter serverFiles: The local paths of all files that this download saves.
     private func writeDownloadedFile(
         result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?),
         localPath: String,
-        written: inout Set<String>
+        serverFiles: Set<String>
     ) throws {
         let url = URL(fileURLWithPath: localPath)
-        #if !os(macOS)
-        let sidecar = MetadataPreserver.appleDoubleURL(for: url.path).path
-        guard !written.contains(url.path) else {
-            throw CLIError.commandFailed("not saved, because the resource fork or file type of another file is there")
-        }
-        #endif
         try result.data.write(to: url, options: .atomic)
-        written.insert(url.path)
         url.markAsDownloaded()
         #if !os(macOS)
-        guard !written.contains(sidecar) else {
-            // The server's own "._Name" was saved first.
+        let sidecar = MetadataPreserver.appleDoubleURL(for: url.path)
+        guard !serverFiles.contains(sidecar.path) else {
             if !result.resourceFork.isEmpty || result.finderInfo?.data.contains(where: { $0 != 0 }) == true {
                 throw CLIError.commandFailed(
-                    "saved without its resource fork and file type, because the server has a file '\(URL(fileURLWithPath: sidecar).lastPathComponent)' too"
+                    "saved without its resource fork and file type, because the server has a file '\(sidecar.lastPathComponent)' too"
                 )
             }
             return
         }
         // On macOS the resource fork went with the file that was replaced. Here it is in a file of its own.
         try MetadataPreserver.removeSidecar(at: url.path)
-        defer {
-            if FileManager.default.fileExists(atPath: sidecar) { written.insert(sidecar) }
-        }
         #endif
 
         // Write resource fork if present

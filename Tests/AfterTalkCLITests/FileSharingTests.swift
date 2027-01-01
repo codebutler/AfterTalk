@@ -142,21 +142,22 @@ struct FileSharingTests {
         }
     }
 
-    @Test("A downloaded \"._Name\" is not lost when \"Name\" is saved after it")
-    func appleDoubleOnServer() async throws {
+    /// "!Logo" comes before "._!Logo" in the folder, and "Logo" comes after "._Logo".
+    @Test("A downloaded \"._Name\" is not lost when \"Name\" is saved too", arguments: ["Logo", "!Logo"])
+    func appleDoubleOnServer(name: String) async throws {
         let sidecar = AppleDouble.build(finderInfo: nil, resourceFork: Data("only copy".utf8))
         var image = HFSImageBuilder(volumeName: "Mixed Disk")
-        image.addFile("._Logo", type: "????", creator: "????", dataFork: sidecar)
-        image.addFile("Logo", type: "TEXT", creator: "ttxt", dataFork: Data("picture".utf8))
+        image.addFile("._\(name)", type: "????", creator: "????", dataFork: sidecar)
+        image.addFile(name, type: "TEXT", creator: "ttxt", dataFork: Data("picture".utf8))
         let disk = computer.home.appendingPathComponent("mixed.dsk")
         try image.build().write(to: disk)
         try await sharing(["--image", disk.path]) {
             let result = try await connect(["--guest", "--volume", "Mixed Disk", "--command", "get / Copy"])
             let copy = computer.home.appendingPathComponent("Copy")
-            #expect(try Data(contentsOf: copy.appendingPathComponent("Logo")) == Data("picture".utf8))
-            #expect(MetadataPreserver.readResourceFork(at: copy.appendingPathComponent("Logo").path) == Data("only copy".utf8))
+            #expect(try Data(contentsOf: copy.appendingPathComponent(name)) == Data("picture".utf8))
+            #expect(MetadataPreserver.readResourceFork(at: copy.appendingPathComponent(name).path) == Data("only copy".utf8))
             #if !os(macOS)
-            // The type of "Logo" has no place.
+            // The type of `name` has no place.
             #expect(result.exitCode != 0 && result.output.contains("without its resource fork"), "\(result)")
             #endif
         }

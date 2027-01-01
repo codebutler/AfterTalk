@@ -207,7 +207,9 @@ extension StandaloneMCPBackend {
                 "creator": fi.map { .string($0.creator.stringValue) } ?? .null,
             ]
             if isDir, includeRecursiveSize {
-                dict["recursive_total_bytes"] = .int(Int(clamping: try await Self.localTreeSize(at: expanded)))
+                let size = try await Self.localTreeSize(at: expanded)
+                dict["recursive_total_bytes"] = .int(Int(clamping: size.bytes))
+                if size.isPartial { dict["recursive_total_is_partial"] = .bool(true) }
             }
             return .object(dict)
 
@@ -1021,7 +1023,8 @@ extension StandaloneMCPBackend {
     }
 
     /// The bytes of all files below a folder of this computer, without following symbolic links.
-    private static func localTreeSize(at path: String) async throws -> Int64 {
+    /// The size is partial when something in the folder can't be read.
+    private static func localTreeSize(at path: String) async throws -> (bytes: Int64, isPartial: Bool) {
         // On macOS this size includes the resource fork. Elsewhere that is in a file of its own.
         #if canImport(Darwin)
         let sizeKey = URLResourceKey.totalFileSizeKey
@@ -1029,22 +1032,31 @@ extension StandaloneMCPBackend {
         let sizeKey = URLResourceKey.fileSizeKey
         #endif
         let keys: [URLResourceKey] = [.isRegularFileKey, sizeKey]
+        var isPartial = false
         guard let files = FileManager.default.enumerator(
-            at: URL(fileURLWithPath: path), includingPropertiesForKeys: keys
+            at: URL(fileURLWithPath: path), includingPropertiesForKeys: keys,
+            errorHandler: { _, _ in
+                isPartial = true
+                return true
+            }
         ) else {
             throw AfterTalkMCPError.operationFailed("The folder can't be read.")
         }
         var total: Int64 = 0
         while let file = files.nextObject() as? URL {
             try Task.checkCancellation()
-            guard let values = try? file.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
+            guard let values = try? file.resourceValues(forKeys: Set(keys)) else {
+                isPartial = true
+                continue
+            }
+            guard values.isRegularFile == true else { continue }
             #if canImport(Darwin)
             total = total.saturatingAdd(Int64(values.totalFileSize ?? 0))
             #else
             total = total.saturatingAdd(Int64(values.fileSize ?? 0))
             #endif
         }
-        return total
+        return (total, isPartial)
     }
 
     private func afpTreeSize(client: AFPClient, volumeID: UInt16, directoryID: UInt32) async throws -> Int64 {

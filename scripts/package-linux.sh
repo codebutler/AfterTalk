@@ -579,8 +579,8 @@ case "$1" in
     fi
     # An installed daemon (deploy/raspberry-pi/install-pi-daemon.sh) goes on running the old program until
     # it is restarted. One that is stopped stays stopped.
-    if [ -d /run/systemd/system ]; then
-      systemctl try-restart aftertalk-daemon.service || true
+    if [ -d /run/systemd/system ] && systemctl --quiet is-active aftertalk-daemon.service; then
+      deb-systemd-invoke restart aftertalk-daemon.service || true
     fi
     ;;
 esac
@@ -672,8 +672,8 @@ case "$1" in
     fi
     # An installed daemon (deploy/raspberry-pi/install-pi-daemon.sh) goes on running the old program until
     # it is restarted. One that is stopped stays stopped.
-    if [ -d /run/systemd/system ]; then
-      systemctl try-restart aftertalk-daemon.service || true
+    if [ -d /run/systemd/system ] && systemctl --quiet is-active aftertalk-daemon.service; then
+      deb-systemd-invoke restart aftertalk-daemon.service || true
     fi
     ;;
 esac
