@@ -1,6 +1,6 @@
 # AfterTalk `aft` CLI Cheat Sheet
 
-Verified cheat sheet for all **15 `aft` subcommands** from `Sources/AfterTalkCLI/`. Run `aft <subcommand> --help` for full option details.
+Verified cheat sheet for all `aft` subcommands from `Sources/AfterTalkCLI/`. Run `aft <subcommand> --help` for full option details.
 
 ## Global Options, Transports & Credentials
 
@@ -99,6 +99,8 @@ aft timbuktu observe --interface en0 "Quadra 650" -o quadra.png
 - **`aft proxy serve|http|tls`** — Retro HTTP Proxy (`-p 1984`, `--transform passthrough|retro|wayback`, `--wayback-date`) & TLS Bridge (`--list-presets`, `--preset irc|imaps|pop3s|smtps|smtp-starttls|nntps`, `-f/--forward`)
 - **`aft macip start`** — Userspace NAT MacIP Gateway (`-i/--interface`, `--subnet`, `--dns`, `--zone`)
 - **`aft p2p`** — Serverless Internet Peering (`id`, `invite`, `trust`, `approve`, `ignore`, `cancel`, `permissions`, `share-acl`, `revoke`, `block`, `unblock`, `directory`, `status`, `export`, `import`, `run`)
+- **`aft chat serve|rooms|join|send`** — Chat rooms for classic Macs with GlobalTalk Chat (`--name`, `-n/--nickname`, `--zone`, `-i/--interface`, `--transport ethertalk|ltoudp|aurp`)
+- **`aft daemon`** — Headless daemon that runs several services from one `daemon.json` (`init`, `run`, `status`, `invite`, `keys list|revoke`, `remote pair|status|browse|upload|download|…`; `-c/--config`, `--json`)
 - **`aft time serve|query`** — TimeLord (ATP) & SNTP/NTP (UDP 123) time server/client
 - **`aft netboot serve|list|shadows`** — Classic Mac NetBoot 1.0/2.0 server (`--images-dir`, `--clients-dir`, `--enable-netboot1`)
 - **`aft mcp`** — MCP server (`--standalone`, `--require-gui`, `--profile all|core|services|p2p|mounts|remote|gui`, `--read-only`, `--transport stdio|http`, `--port 8748`, `--default-interface`)

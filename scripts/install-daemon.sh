@@ -118,7 +118,8 @@ sudo launchctl bootout system/com.codebutler.aftertalk.helper 2>/dev/null || tru
 # Run a root-owned copy. Members of the admin group can replace an app in /Applications, and
 # launchd would then start their file as root.
 codesign --verify --strict "$HELPER_INSTALLED"
-sudo rm -rf "$HELPER_DIR" "$LEGACY_HELPER"
+# Only the helper's own folders: deploy/README.md puts the `aft` daemon beside them.
+sudo rm -rf "$HELPER_DIR/MacOS" "$HELPER_DIR/Frameworks" "$LEGACY_HELPER"
 sudo install -d -o root -g wheel -m 0755 "$HELPER_DIR" "$HELPER_DIR/MacOS" "$HELPER_DIR/Frameworks"
 sudo install -o root -g wheel -m 0755 "$HELPER_INSTALLED" "$HELPER_DST"
 codesign --verify --strict "$HELPER_DST"
@@ -129,8 +130,8 @@ while IFS= read -r framework; do
     codesign --verify --strict "$HELPER_DIR/Frameworks/$framework"
     echo "Installed $HELPER_DIR/Frameworks/$framework"
 done
-sudo chown -R root:wheel "$HELPER_DIR"
-sudo chmod -R go-w "$HELPER_DIR"
+sudo chown -R root:wheel "$HELPER_DIR/MacOS" "$HELPER_DIR/Frameworks"
+sudo chmod -R go-w "$HELPER_DIR/MacOS" "$HELPER_DIR/Frameworks"
 
 # Install launchd daemon plist pointing to the root-owned helper copy
 echo

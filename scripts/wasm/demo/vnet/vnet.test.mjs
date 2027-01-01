@@ -609,3 +609,34 @@ test('TCP still receives after closing its own side, and ignores a repeated FIN'
   assert.equal(dec.decode(second.sent.at(-1).tcpData), 'answer');
   second.conn.abort();
 });
+
+test('TCP answers a repeated SYN with the same SYN-ACK, and one with another number with a new connection', () => {
+  const sw = new L2EthernetSwitch();
+  const router = new VirtualTCPIPRouter();
+  router.attachToSwitch(sw);
+  const answers = [];
+  sw.attach('guest', (f) => answers.push(parseEthernet(f).tcp));
+  let accepted = 0;
+  router.listenTcp(8080, () => { accepted++; });
+  const send = (tcp) => {
+    answers.length = 0;
+    sw.send('guest', encodeEthernetFrame({
+      eth: { dest: router.gatewayMac, src: GUEST_MAC, ethertype: ETHERTYPE_IPV4 },
+      ipv4: { proto: IPV4_PROTO_TCP, src: GUEST_IP, dest: GW_IP },
+      tcp: { sport: 49300, dport: 8080, ackn: 0, winsize: 32768, ...tcp },
+    }));
+    return answers.map((a) => ({ syn: a.syn, ack: a.ack, rst: a.rst, seq: a.seq, ackn: a.ackn }));
+  };
+  const first = send({ seq: 0xffffffff, syn: true });
+  assert.equal(first.length, 1);
+  assert.deepEqual(send({ seq: 0xffffffff, syn: true }), first);
+  assert.equal(accepted, 1);
+
+  send({ seq: 0, ackn: first[0].seq + 1, ack: true });
+  assert.deepEqual(send({ seq: 0xffffffff, syn: true }).map((a) => [a.syn, a.ack, a.rst]), [[false, true, false]]);
+  assert.equal(accepted, 1);
+
+  send({ seq: 5000, syn: true });
+  assert.equal(accepted, 2);
+  router.destroy();
+});

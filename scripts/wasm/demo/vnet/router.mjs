@@ -1179,7 +1179,7 @@ export class VirtualTCPIPRouter {
 
     const existing = this.tcpConnsByTuple.get(tuple);
     if (existing) {
-      if (tcp.syn && !tcp.ack) {
+      if (tcp.syn && !tcp.ack && !existing.isRepeatedSyn(tcp)) {
         existing.abort();
       } else {
         existing.process(tcp, parsed.tcpData);
@@ -1271,8 +1271,8 @@ export class VirtualTCPIPRouter {
     // Existing connection?
     const existing = this.tcpConnsByTuple.get(tuple);
     if (existing) {
-      if (tcp.syn && !tcp.ack) {
-        // Fresh SYN replaces stale connection on the same 4-tuple
+      if (tcp.syn && !tcp.ack && !existing.isRepeatedSyn(tcp)) {
+        // A SYN with another sequence number replaces the stale connection on the same 4-tuple
         existing.abort();
       } else {
         existing.process(tcp, parsed.tcpData);

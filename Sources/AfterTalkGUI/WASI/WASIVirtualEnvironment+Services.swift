@@ -302,7 +302,9 @@ extension WASIVirtualEnvironment {
 
     /// Starts (or replaces) the virtual TCP/IP DSI (`10.0.2.1:<port>`) and SLPv1/v2 (`UDP :427`)
     /// frontends for `core` in virtual LAN demo mode.
-    func startVirtualTCPServices(core: AFPServerCore, serverName: String, tcpPort: UInt16 = 548) async -> (dsiRunning: Bool, slpRunning: Bool) {
+    func startVirtualTCPServices(
+        core: AFPServerCore, serverName: String, tcpPort: UInt16, usesSLP: Bool
+    ) async -> (dsiRunning: Bool, slpRunning: Bool) {
         await stopVirtualTCPServices()
         guard Self.isVirtualLANMode else { return (false, false) }
         var dsiOk = false
@@ -313,6 +315,7 @@ extension WASIVirtualEnvironment {
             self.dsiTCPRunning = true
             dsiOk = true
         }
+        guard usesSLP else { return (dsiOk, false) }
         let slp = WASISLPResponder(serverName: serverName, host: "10.0.2.1", afpPort: tcpPort)
         if (try? await slp.start()) != nil {
             self.slpResponder = slp

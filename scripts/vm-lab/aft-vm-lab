@@ -15,11 +15,13 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from results_store import (  # noqa: E402
+    detect_git_info,
     import_swift_test_log,
     init_results,
     load_catalog,
     make_run_id,
     save_results_and_history,
+    utc_now_iso,
 )
 from runner import (  # noqa: E402
     TEST_AGENT_ACTIONS,
@@ -328,7 +330,12 @@ def cmd_import_swift_test(args: argparse.Namespace) -> int:
 
     log_text = Path(args.logfile).read_text(encoding="utf-8", errors="replace")
     summary = import_swift_test_log(catalog, results_doc, log_text, target_id=args.target)
+    if summary["parsedSuites"] == 0:
+        print("No test results in this log. Nothing was imported.", file=sys.stderr)
+        return 1
     results_doc["runId"] = make_run_id("swift-test")
+    results_doc["timestamp"] = utc_now_iso()
+    results_doc["gitSha"], results_doc["gitBranch"] = detect_git_info(root)
     results_doc["label"] = args.label or f"swift test import ({summary['target']})"
 
     save_results_and_history(catalog, results_doc, rpath, hpath, write_snapshot=args.snapshot)
@@ -339,6 +346,9 @@ def cmd_import_swift_test(args: argparse.Namespace) -> int:
             f"Imported {summary['parsedSuites']} Swift test suite(s) into {summary['target']}; "
             f"updated {len(summary['updatedTests'])} matrix test(s)."
         )
+    if not summary["complete"]:
+        print("The test run did not reach its end, so tests are missing. Look at the end of the log.", file=sys.stderr)
+        return 1
     return 0
 
 

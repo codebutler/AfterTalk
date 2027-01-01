@@ -28,12 +28,14 @@ from l2_hub import (  # noqa: E402
 )
 from qmp import QMPClient, QMPError, ppm_bytes_to_png_bytes, ppm_to_png  # noqa: E402
 from results_store import (  # noqa: E402
+    detect_git_info,
     detect_host_target,
     import_swift_test_log,
     init_results,
     load_catalog,
     parse_swift_test_log,
     save_results_and_history,
+    swift_test_log_is_complete,
     validate_catalog,
     validate_results,
 )
@@ -199,6 +201,62 @@ class ResultsStoreTests(unittest.TestCase):
             self.assertEqual(results["AT-004"][host]["notes"], "Seen live")
             self.assertEqual(results["ARC-003"][host]["status"], "fail")
 
+    def test_what_a_crash_left_unfinished_is_a_failure(self) -> None:
+        log = "\n".join([
+            "◇ Test run started.",
+            "◇ Suite \"TashTalk Tests\" started.",
+            "◇ Suite \"StuffItTests\" started.",
+            "✔ Test \"One\" passed after 0.001 seconds.",
+            "✔ Suite \"StuffItTests\" passed after 0.002 seconds.",
+            "Test Case '-[AppleTalkCoreTests.AEPTests testEchoTimeout]' started.",
+            "error: Exited with unexpected signal code 5",
+        ])
+        suites = parse_swift_test_log(log)
+        self.assertEqual(suites["TashTalk Tests"]["failed"], 1)
+        self.assertEqual(suites["AEPTests"]["failed"], 1)
+        self.assertEqual(suites["StuffItTests"]["failed"], 0)
+        self.assertFalse(swift_test_log_is_complete(log))
+
+        doc = init_results(self.catalog, repo_root=REPO_ROOT, run_id="swift-crash-test")
+        import_swift_test_log(self.catalog, doc, log, target_id="host-macos")
+        self.assertEqual(doc["results"]["TR-004"]["host-macos"]["status"], "fail")
+
+    def test_a_log_is_complete_only_with_the_end_of_every_run(self) -> None:
+        end = "✔ Test run with 1 test in 1 suite passed after 0.001 seconds."
+        self.assertTrue(swift_test_log_is_complete(f"◇ Test run started.\n{end}"))
+        self.assertFalse(swift_test_log_is_complete(f"◇ Test run started.\n{end}\n◇ Test run started."))
+        self.assertFalse(swift_test_log_is_complete("error: fatalError"))
+
+    def test_importing_a_log_records_the_current_commit_and_reports_a_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            log, results = Path(folder, "log"), Path(folder, "results.json")
+
+            def run() -> int:
+                return subprocess.run([
+                    sys.executable, str(CLI_PATH), "import-swift-test", str(log),
+                    "--results", str(results), "--history", str(Path(folder, "history.json")),
+                ], capture_output=True).returncode
+
+            log.write_text("error: fatalError\n")
+            self.assertEqual(run(), 1)
+            self.assertFalse(results.exists())
+
+            suite = "◇ Test run started.\n◇ Suite \"StuffItTests\" started.\n"
+            log.write_text(suite)
+            self.assertEqual(run(), 1)
+            doc = json.loads(results.read_text())
+            doc.update(gitSha="old", timestamp="old")
+            results.write_text(json.dumps(doc))
+
+            log.write_text(
+                suite + "✔ Suite \"StuffItTests\" passed after 0.002 seconds.\n"
+                "✔ Test run with 1 test in 1 suite passed after 0.002 seconds.\n"
+            )
+            self.assertEqual(run(), 0)
+            doc = json.loads(results.read_text())
+            self.assertEqual(doc["gitSha"], detect_git_info(REPO_ROOT)[0])
+            self.assertNotEqual(doc["timestamp"], "old")
+
     def test_parse_and_import_swift_test_log(self) -> None:
         sample_log = "\n".join([
             "Test Suite 'All tests' started at 2026-12-26 00:00:00.000.",
@@ -209,6 +267,7 @@ class ResultsStoreTests(unittest.TestCase):
             "◇ Suite \"StuffItTests\" started.",
             "✔ Test \"Method 13 ROM table\" passed after 0.012 seconds.",
             "✔ Test \"Method 15 Arsenic\" passed after 0.019 seconds.",
+            "✔ Suite \"StuffItTests\" passed after 0.032 seconds.",
         ])
 
         parsed = parse_swift_test_log(sample_log)
