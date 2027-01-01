@@ -57,7 +57,7 @@ async function main() {
     }
     await setColorScheme('light');
 
-    // Inject a browser WebMCP (`navigator.modelContext`) harness before document load
+    // Inject a browser WebMCP (`document.modelContext`) harness before document load
     // so AfterTalk's startup auto-registration is captured cleanly for end-to-end verification.
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
       source: `
@@ -65,22 +65,23 @@ async function main() {
           const capturedTools = new Map();
           window.__webmcpCapturedTools = capturedTools;
           const modelContext = {
-            registerTool(tool) {
+            registerTool(tool, options) {
               capturedTools.set(tool.name, tool);
-              return { unregister() { capturedTools.delete(tool.name); } };
-            },
-            unregisterTool(name) {
-              capturedTools.delete(name);
+              if (options && options.signal) {
+                options.signal.addEventListener('abort', () => {
+                  capturedTools.delete(tool.name);
+                }, { once: true });
+              }
             },
           };
           try {
-            Object.defineProperty(navigator, 'modelContext', {
+            Object.defineProperty(document, 'modelContext', {
               value: modelContext,
               configurable: true,
               enumerable: true,
             });
           } catch {
-            navigator.modelContext = modelContext;
+            document.modelContext = modelContext;
           }
         })();
       `,
@@ -717,20 +718,20 @@ async function main() {
     await waitFrames(cdp, 8);
     console.log('==> Confirmed Quadra 650:AFPServer@* live on AfterTalk Network Map!');
 
-    // Step B2: End-to-End WebMCP (`navigator.modelContext`) Verification against live Quadra 650!
+    // Step B2: End-to-End WebMCP (`document.modelContext`) Verification against live Quadra 650!
     // 1. Confirm AfterTalk auto-registered its live MCP tools on startup via `registerTool(...)`.
     const webmcpStartup = await cdp.eval(`
       (function() {
         const captured = Array.from(window.__webmcpCapturedTools?.keys() || []);
         const status = window.afterTalkDemo.getAfterTalkStatus()?.webMCP || null;
-        const bridgeStatus = window.aftertalkMCP?.status?.() || null;
+        const bridgeStatus = window.afterTalkDemo.getWebMCP()?.status?.() || null;
         return { captured, status, bridgeStatus };
       })()
     `);
     console.log('==> WebMCP startup registration:', JSON.stringify(webmcpStartup));
     for (const requiredTool of ['talk_discover', 'talk_probe', 'afp_connect', 'afp_ls', 'ana_discover', 'ana_screenshot', 'gui_state', 'gui_action']) {
       if (!webmcpStartup.captured.includes(requiredTool)) {
-        throw new Error(`Expected WebMCP tool '${requiredTool}' to be registered via navigator.modelContext.registerTool, got: ${JSON.stringify(webmcpStartup.captured)}`);
+        throw new Error(`Expected WebMCP tool '${requiredTool}' to be registered via document.modelContext.registerTool, got: ${JSON.stringify(webmcpStartup.captured)}`);
       }
     }
     if (!webmcpStartup.status?.browserSupported || !String(webmcpStartup.status?.statusMessage || '').includes('WebMCP active')) {
@@ -851,7 +852,7 @@ async function main() {
 
     // Close MCP Activity, toggle from Network Map -> Chooser via the real Chooser toolbar button,
     // and double-click "Quadra 650" directly in AfterTalk's floating Chooser window!
-    await cdp.eval(`window.aftertalkMCP.callTool('gui_action', { action: 'close_window', window: 'mcp_activity' })`);
+    await cdp.eval(`window.__webmcpCapturedTools.get('gui_action').execute({ action: 'close_window', window: 'mcp_activity' }, { name: 'WebMCP Agent' })`);
     await setColorScheme('light');
     await waitFrames(cdp, 12);
 

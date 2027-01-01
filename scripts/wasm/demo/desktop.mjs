@@ -920,7 +920,7 @@ export async function bootDesktop(bootOptions = {}) {
       wm.focus('aftertalk');
     },
     getWebMCP() {
-      return aftertalkHost?.webmcp || window.aftertalkMCP || null;
+      return aftertalkHost?.webmcp || null;
     },
     openARAPSettings() {
       aftertalkHost?.openARAPSettings();

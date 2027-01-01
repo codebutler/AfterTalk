@@ -79,10 +79,9 @@ final class WASIMCPBridge {
 
     init() {}
 
-    /// Binds the live `AppState` during `wasi_gui_init` and updates the tool count on `MCPBridgeService`.
+    /// Binds the live `AppState` during `wasi_gui_init` and refreshes the status line on `MCPBridgeService`.
     func attach(appState: AppState) {
         boundAppState = appState
-        appState.mcpService.registeredToolCount = toolDescriptors.count
         appState.mcpService.updateStatusLine()
     }
 

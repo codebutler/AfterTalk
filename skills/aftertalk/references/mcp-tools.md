@@ -151,6 +151,6 @@ Enable profiles via `aft mcp --profile <all|core|services|p2p|mounts|remote|gui>
 
 ## Browser WebMCP (`/demo/`)
 
-When running AfterTalk's WebAssembly Virtual LAN demo at `/demo/` in a browser supporting `navigator.modelContext` (WebMCP), AfterTalk can expose a 19-tool browser subset (enabled in **Settings → MCP** or **MCP Activity**, with optional Read-Only Mode):
+When running AfterTalk's WebAssembly Virtual LAN demo at `/demo/` in a browser supporting `document.modelContext` (WebMCP), AfterTalk exposes a 20-tool browser subset (configurable in **Settings → MCP** or **MCP Activity**, with optional Read-Only Mode):
 
-`talk_list_interfaces`, `talk_discover`, `talk_probe`, `talk_decode_packet`, `afp_connect`, `afp_disconnect`, `afp_volumes`, `afp_ls`, `afp_stat`, `afp_read_file`, `afp_write_file`, `afp_manage_entry`, `ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`, `applescript_run`, `gui_state`, `gui_action`.
+`talk_list_interfaces`, `talk_discover`, `talk_probe`, `talk_decode_packet`, `afp_connect`, `afp_disconnect`, `afp_volumes`, `afp_ls`, `afp_stat`, `afp_read_file`, `afp_write_file`, `afp_manage_entry`, `ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`, `ppc_list_ports`, `applescript_run`, `gui_state`, `gui_action`.

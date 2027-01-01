@@ -44,7 +44,7 @@ struct MCPActivityEntry: Equatable, Identifiable, Sendable {
     }
 }
 
-/// MainActor observable controller backing AfterTalk's live WebMCP (`navigator.modelContext`)
+/// MainActor observable controller backing AfterTalk's live WebMCP (`document.modelContext`)
 /// bridge inside WebAssembly. Mirrors native `MCPBridgeService`'s observable properties so
 /// shared `SettingsScreen`, `ToolbarScreen`, and `AppState` code needs zero `#if os(WASI)` guards.
 @MainActor
@@ -58,9 +58,9 @@ final class MCPBridgeService {
     @State var isEnabled: Bool = true
     @State var readOnly: Bool = false
 
-    @State var isListening: Bool = true
-    @State var socketPath: String = "navigator.modelContext"
-    @State var statusMessage: String = "WebMCP ready (awaiting browser support)"
+    @State var isListening: Bool = false
+    @State var socketPath: String = "document.modelContext"
+    @State var statusMessage: String = "WebMCP unavailable"
     @State var errorMessage: String = ""
     @State var pendingApprovals: [String] = []
     @State var approvedClients: [String] = []
@@ -71,12 +71,13 @@ final class MCPBridgeService {
     @State var webMCPAPIVariant: String = ""
     @State var registeredToolCount: Int = 0
 
+    var canStart: Bool { webMCPBrowserSupported }
+
     var isDemoSeeded = false
 
     init() {
-        registeredToolCount = WASIMCPBridge.shared.toolDescriptors.count
         loadPersistedConfig()
-        isListening = isEnabled
+        isListening = false
         updateStatusLine()
     }
 
@@ -85,12 +86,17 @@ final class MCPBridgeService {
 
     func startIfEnabled(appState: AppState) {
         WASIMCPBridge.shared.attach(appState: appState)
-        isListening = isEnabled
+        isListening = isEnabled && webMCPBrowserSupported
         updateStatusLine()
     }
 
     func start(appState: AppState, persistStart: Bool = true) {
         WASIMCPBridge.shared.attach(appState: appState)
+        guard webMCPBrowserSupported else {
+            isListening = false
+            updateStatusLine()
+            return
+        }
         isEnabled = true
         if persistStart { persistConfig() }
         isListening = true
@@ -113,16 +119,19 @@ final class MCPBridgeService {
 
     func updateBrowserWebMCPStatus(supported: Bool, registeredCount: Int, apiVariant: String) {
         webMCPBrowserSupported = supported
-        if registeredCount > 0 {
-            registeredToolCount = registeredCount
-        } else {
-            registeredToolCount = WASIMCPBridge.shared.toolDescriptors.count
-        }
+        registeredToolCount = supported
+            ? (registeredCount > 0 ? registeredCount : WASIMCPBridge.shared.toolDescriptors.count)
+            : 0
         webMCPAPIVariant = apiVariant
+        isListening = supported && isEnabled
         updateStatusLine()
     }
 
     func updateStatusLine() {
+        guard webMCPBrowserSupported else {
+            statusMessage = "WebMCP unavailable"
+            return
+        }
         guard isListening else {
             statusMessage = "WebMCP is off."
             return
@@ -130,11 +139,7 @@ final class MCPBridgeService {
         let toolCount = registeredToolCount > 0
             ? registeredToolCount
             : WASIMCPBridge.shared.toolDescriptors.count
-        if webMCPBrowserSupported {
-            statusMessage = "WebMCP active (\(toolCount) tools registered)"
-        } else {
-            statusMessage = "WebMCP ready (awaiting browser support)"
-        }
+        statusMessage = "WebMCP active (\(toolCount) tools)"
     }
 
     func recordActivity(
@@ -166,16 +171,13 @@ extension MCPBridgeService {
     var activityPresentation: MCPActivityPresentation {
         let subtitle: String
         let readOnlyPrefix = readOnly ? "Read-Only, " : ""
-        if !isListening {
-            subtitle = "Start WebMCP here or in Settings > MCP to accept browser AI agent tool calls."
-        } else if webMCPBrowserSupported {
-            let apiLabel = webMCPAPIVariant.isEmpty
-                ? "navigator.modelContext"
-                : "navigator.modelContext.\(webMCPAPIVariant)"
-            subtitle = "\(readOnlyPrefix)\(apiLabel), Live EtherTalk Phase 2 & AFP 2.2 bridge"
+        if !webMCPBrowserSupported {
+            subtitle = "This browser does not support WebMCP."
+        } else if !isListening {
+            subtitle = "Turn on WebMCP to accept tool calls from browser AI agents."
         } else {
             let toolCount = max(registeredToolCount, WASIMCPBridge.shared.toolDescriptors.count)
-            subtitle = "\(readOnlyPrefix)Requires browser navigator.modelContext, \(toolCount) tools ready via window.aftertalkMCP"
+            subtitle = "\(readOnlyPrefix)\(toolCount) tools registered with browser."
         }
 
         let position: ImVec2? = if let workArea = WASIAssetRegistry.hostWorkArea {
@@ -204,14 +206,14 @@ extension SettingsScreen {
         let subtitle: String
         let control: SettingsServiceControl
 
-        if !mcp.isListening {
-            subtitle = "Turn on WebMCP to expose AfterTalk's live AppleTalk & AFP tools via navigator.modelContext."
+        if !mcp.webMCPBrowserSupported {
+            subtitle = "This browser does not support WebMCP."
+            control = .stopped(canStart: false) {}
+        } else if !mcp.isListening {
+            subtitle = "Turn on WebMCP to expose AfterTalk's tools to browser AI agents."
             control = .stopped(canStart: true) { [self] in mcp.start(appState: appState) }
-        } else if mcp.webMCPBrowserSupported {
-            subtitle = "Browser navigator.modelContext connected, Live Classic Mac LAN tools active."
-            control = .running { mcp.stop() }
         } else {
-            subtitle = "Awaiting browser navigator.modelContext support, Tools ready via window.aftertalkMCP."
+            subtitle = "Browser AI agents can call AfterTalk's AppleTalk, AFP, and remote tools."
             control = .running { mcp.stop() }
         }
 
@@ -232,26 +234,26 @@ extension SettingsScreen {
         let mcp = appState.mcpService
         let boxInnerWidth: Float = width - 20
 
-        PlatinumGroupBox("Browser WebMCP (navigator.modelContext)", width: width) {
-            let readOnlyBinding = Binding<Bool>(
-                get: { mcp.readOnly },
-                set: { newValue in
-                    guard newValue != mcp.readOnly else { return }
-                    mcp.readOnly = newValue
-                    mcp.persistConfig()
-                    mcp.updateStatusLine()
-                }
-            )
-            Checkbox("Read-Only Mode (disable AFP writes, deletes, and ANA remote input)", value: readOnlyBinding)
-            Spacing()
-            Caption("Exposes AfterTalk's live EtherTalk Phase 2, AFP 2.2, Apple Network Assistant, and AppleScript tools to browser AI agents with zero local server required.")
+        PlatinumGroupBox("WebMCP", width: width) {
+            BeginDisabled(!mcp.webMCPBrowserSupported) {
+                let readOnlyBinding = Binding<Bool>(
+                    get: { mcp.readOnly },
+                    set: { newValue in
+                        guard newValue != mcp.readOnly else { return }
+                        mcp.readOnly = newValue
+                        mcp.persistConfig()
+                        mcp.updateStatusLine()
+                    }
+                )
+                Checkbox("Read-Only Mode (disable AFP writes, deletes, and remote input)", value: readOnlyBinding)
+            }
         }
 
         Spacing()
 
         let tools = WASIMCPBridge.shared.toolDescriptors
         let tableH = max(140, (UI.contentRegionAvail.y - PlatinumGroupBox.chromeHeight()).rounded(.down))
-        PlatinumGroupBox("Registered Tools (\(tools.count))", width: width) {
+        PlatinumGroupBox("Tools (\(tools.count))", width: width) {
             ListTable(
                 "##wasi_mcp_tools_table",
                 columns: 2,
