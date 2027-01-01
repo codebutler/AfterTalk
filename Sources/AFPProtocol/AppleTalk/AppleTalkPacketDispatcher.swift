@@ -79,7 +79,7 @@ public actor AppleTalkPacketDispatcher {
 
     // For Write flow: AsyncStream continuations for event-driven WriteContinue delivery
     private var writeContinueContinuations: [UInt32: AsyncStream<WriteContinueRequest>.Continuation] = [:]
-    private var writeContinueEnabled = false
+    private(set) var writeContinueEnabled = false
     private var expectedWriteSequence: UInt16 = 0
 
     private var isRunning = false
@@ -477,9 +477,10 @@ public actor AppleTalkPacketDispatcher {
         }
     }
 
-    /// Clean up WriteContinue stream when done
+    /// Clean up WriteContinue stream when done. The next write may have begun by then: this call comes from a task of
+    /// its own, and actors run the jobs that wait for them by priority.
     public func endWriteCapture(sequence: UInt16) {
-        writeContinueEnabled = false
+        if expectedWriteSequence == sequence { writeContinueEnabled = false }
         let key = WriteKeyGenerator.makeKey(sessionID: sessionID, sequence: sequence)
         if let continuation = writeContinueContinuations.removeValue(forKey: key) {
             continuation.finish()

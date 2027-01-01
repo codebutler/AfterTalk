@@ -330,6 +330,17 @@ struct ConcurrentSessionTests {
         await client.transport.close()
     }
 
+    @Test("The end of one write does not stop the next one's requests for data")
+    func writesInARow() async {
+        let dispatcher = AppleTalkPacketDispatcher(io: NullDatagramIO(), sourceSocket: 130)
+        _ = await dispatcher.writeContinueStream(sequence: 7)
+        _ = await dispatcher.writeContinueStream(sequence: 8)
+        await dispatcher.endWriteCapture(sequence: 7)
+        #expect(await dispatcher.writeContinueEnabled)
+        await dispatcher.endWriteCapture(sequence: 8)
+        #expect(await !dispatcher.writeContinueEnabled)
+    }
+
     @Test("Session sender checks: network 0 equals the learned network; other networks, nodes and sockets don't")
     func senderAddressRule() async {
         let dispatcher = AppleTalkPacketDispatcher(io: NullDatagramIO(), sourceSocket: 130)

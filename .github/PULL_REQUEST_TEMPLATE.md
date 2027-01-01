@@ -1,7 +1,17 @@
 ## Summary
-<!-- Briefly describe what this PR changes and why. -->
+<!-- What does this change, and why? -->
+
+## Testing
+<!-- What did you run or try, with which Mac or emulator, and what was the result? -->
+- [ ] `swift build` and `swift test` pass
 
 ## Screenshots / Media
+<!-- Before and after pictures of anything that looks different. If nothing does, write:
+Screenshots / Media: N/A (no UI changes or visual bug fix). -->
+
+<details>
+<summary>Full checklist, for coding agents and larger changes</summary>
+
 <!--
 REQUIRED for:
 1. Any PR touching Sources/AfterTalkGUI/, Packages/SwiftImGui/, icons, themes, layout, dialogs, or web dashboards (e.g. docs/test-matrix/).
@@ -15,8 +25,6 @@ For purely non-UI / headless PRs with no visual symptom, write:
 Screenshots / Media: N/A (no UI changes or visual bug fix).
 -->
 
-## Verification
-- [ ] `swift build` and `swift test` pass
 - [ ] Shared logic lives in library targets under `Sources/` (no duplicated protocol, transport, parsing, or inspection logic across CLI, GUI, and MCP)
 - [ ] `Sources/AfterTalkMCP` and `Tests/AfterTalkMCPTests` updated if new user-facing features, transports, services, decoders, or GUI screens were added (or N/A)
 - [ ] `project.yml` updated and verified locally with `xcodegen generate` if files/targets/settings changed (`AfterTalk.xcodeproj/` is gitignored and never committed)
@@ -26,4 +34,6 @@ Screenshots / Media: N/A (no UI changes or visual bug fix).
 - [ ] Crash/bug fix PR includes **Before** and **After** image(s) or video demonstrating the fix (or explains why visual evidence is N/A)
 - [ ] UI changes strictly follow Classic Mac OS 8/9 Platinum HIG (no colored accent bars, pastel/tinted banners, pill badges/chips, colored category headings, toast stacks, or activity-feed cards)
 - [ ] Structured formats (HTML, XML, CSS, URLs, HTTP, MIME, JSON, SQL, wire protocols) use real spec-compliant parsers/tokenizers — no fragile regex chains
-- [ ] Protocol, codec, framing, state-machine, and file-format code includes extensive doc comments and inline comments citing authoritative spec sections at all three levels (types, functions/methods/properties, and non-trivial inline logic)
+- [ ] Protocol and file format code names the specification or finding it follows, with the exact section where the format or a quirk would surprise a reader
+
+</details>

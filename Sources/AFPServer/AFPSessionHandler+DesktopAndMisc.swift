@@ -376,10 +376,11 @@ extension AFPSessionHandler {
     static let utf8TextEncodingHint: UInt32 = 0x0800_0103
 
     /// Encode the 16-byte AFP 3.0+ `FPUnixPrivs` block (`UID`, `GID`, `Permissions`, `UA_Permissions`).
-    static func unixPrivs16(isDirectory: Bool, uid: UInt32, isReadOnlyVolume: Bool) -> Data {
-        let mode: UInt32 = isDirectory
-            ? (isReadOnlyVolume ? 0o040555 : 0o040755)
-            : (isReadOnlyVolume ? 0o100444 : 0o100644)
+    ///
+    /// `permissions` are those on the server's disk, or nil if the volume keeps none. On a read-only volume nobody can write.
+    static func unixPrivs16(isDirectory: Bool, permissions: UInt16?, uid: UInt32, isReadOnlyVolume: Bool) -> Data {
+        let bits = UInt32(permissions ?? (isDirectory ? 0o755 : 0o644)) & (isReadOnlyVolume ? 0o555 : 0o777)
+        let mode = (isDirectory ? 0o040000 : 0o100000) | bits
         let uaRights: UInt32 = isReadOnlyVolume ? 0x83_03_03_03 : 0x87_07_07_07
         var out = Data(capacity: 16)
         out.append(contentsOf: uid.bigEndianBytes)
@@ -442,6 +443,7 @@ extension AFPSessionHandler {
         if isAFP3 && bitmap & 0x8000 != 0 {
             params.append(contentsOf: Self.unixPrivs16(
                 isDirectory: false,
+                permissions: item.unixMode,
                 uid: isGuest ? 0 : userID,
                 isReadOnlyVolume: isReadOnlyVolume
             ))

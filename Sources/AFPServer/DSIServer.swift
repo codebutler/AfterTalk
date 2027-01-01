@@ -215,7 +215,7 @@ public actor DSIServer: AFPServerTransport {
     /// The actual bound TCP port (useful when `requestedPort == 0`).
     public private(set) var boundPort: UInt16 = 0
 
-    private var serverInfoPayload = Data()
+    private var serverInfo: @Sendable () -> Data = { Data() }
     private var serverChannel: (any Channel)?
     private var isRunning = false
     private var isStarting = false
@@ -256,12 +256,13 @@ public actor DSIServer: AFPServerTransport {
         self.sessionContinuation = cont
     }
 
-    public func setServerInfo(_ payload: Data) {
-        self.serverInfoPayload = payload
+    /// Sets what builds the reply to `DSIGetStatus`, each time a client asks.
+    public func setServerInfo(_ build: @escaping @Sendable () -> Data) {
+        serverInfo = build
     }
 
     public func handleGetStatus() async throws -> Data {
-        serverInfoPayload
+        serverInfo()
     }
 
     public var sessionIDs: [UInt8] {
@@ -554,6 +555,8 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
     /// holds a bounded amount of memory.
     private var unanswered = 0
     private static let maxUnanswered = 32
+    /// A note that the client is alive waits for its turn. One is enough, however many tickles arrive meanwhile.
+    private var activityNoted = false
     /// Queue packets that arrive on the same TCP segment right behind DSIOpenSession
     private var sessionSetupPending = false
     private var isChannelInactive = false
@@ -585,6 +588,16 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
         unanswered -= 1
         if unanswered == Self.maxUnanswered - 1 {
             channel.setOption(ChannelOptions.autoRead, value: true).whenFailure { _ in }
+        }
+    }
+
+    /// The client sent something that gets no reply. (On the event loop.)
+    private func noteActivity(of session: DSIServerSessionImpl) {
+        guard !activityNoted else { return }
+        activityNoted = true
+        work.yield { [weak self, channel] in
+            await session.noteActivity()
+            channel.eventLoop.execute { [weak self] in self?.activityNoted = false }
         }
     }
 
@@ -637,7 +650,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
         // Ignore client replies to server-initiated DSIAttention / DSITickle
         if packet.header.isReply {
             if let activeSession = session {
-                work.yield { await activeSession.noteActivity() }
+                noteActivity(of: activeSession)
             }
             return
         }
@@ -712,7 +725,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
 
         case .tickle:
             if let activeSession = session {
-                work.yield { await activeSession.noteActivity() }
+                noteActivity(of: activeSession)
             }
 
         case .closeSession:
@@ -786,7 +799,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
 
         case .attention:
             if let activeSession = session {
-                work.yield { await activeSession.noteActivity() }
+                noteActivity(of: activeSession)
             }
         }
     }

@@ -131,7 +131,7 @@ Persisted atomically at `~/.config/aftertalk/p2p_trust.json` (`version: 2`) with
 | `PeerVisibility.discoverable` | `"discoverable"` | Publishes signed Directory card with `accessMode = "approval"`. Strangers must request approval. |
 | `PeerVisibility.publicOpen` | `"public"` | Publishes signed Directory card with `accessMode = "public"`. Strangers may connect immediately as restricted Public Guests. |
 | `RequestPrivacyPolicy.directoryAndCodes` | `"directory_and_codes"` | Accepts incoming Trust Requests from Directory and Peer Codes. |
-| `RequestPrivacyPolicy.codesAndInvitesOnly` | `"codes_only"` | Ignores Trust Requests that say they come from the Directory (`viaDirectory`, Section 3.4), and accepts those made with a Peer Code or Invite Link. The sender makes that statement, so this keeps ordinary Directory visitors away but not a modified client. |
+| `RequestPrivacyPolicy.codesAndInvitesOnly` | `"codes_only"` | Accepts Trust Requests made with a Peer Code or Invite Link. A Peer Code holds only the peer ID, which a Directory card also shows, so the node acts as `unlisted` whatever its visibility (`P2PNodeConfig.effectiveVisibility`): it publishes no Directory card and admits no Public Guests. It also ignores Trust Requests that say they come from the Directory (`viaDirectory`, Section 3.4), which only an old card can cause. Someone who learned the peer ID elsewhere can still ask. |
 | `RequestPrivacyPolicy.paused` | `"paused"` | Silently ignores new non-invite, non-mutual incoming Trust Requests. |
 
 #### Roles & Permissions (`PeerPermissions` → `PortForwardingPolicy`)
@@ -159,6 +159,7 @@ AfterTalk defines two distinct P2P peer roles:
 4. **Valid One-Time Invite Token:** purge expired tokens; if `inviteToken` matches an active `OneTimeInviteToken`, consume token, promote peer to `trustedPeers` with `presetPermissions` & `presetShareOverrides`, and return `.autoApprovedByInvite`.
 5. **Mutual Request Shortcut:** if an `.outgoing` request already exists for `peerID`, remove it, promote peer with `outgoing.draftPermissions`, and return `.autoApprovedByInvite`.
 6. **Paused Policy (`privacyPolicy == .paused`):** return `.ignored`.
+   **Codes Only (`privacyPolicy == .codesAndInvitesOnly`) with `viaDirectory`:** return `.ignored`.
 7. **Deduplicated Queue:** at most one `.incoming` request per `peerID` (refreshes metadata if already queued) and at most **100** in total (the oldest is dropped); return `.queued`.
 
 #### Effective AFP Share Access Resolution (`TrustStore.effectiveShareAccess`)
@@ -318,7 +319,7 @@ A node also learns keys from Directory cards and inbox messages, which carry the
 
 ### 3.3 Public Directory Presence (`DirectoryCard`)
 
-A signed message (§3.2) to everybody, with the sender's keys and proof of work, not sealed, inside NIP-01 **kind `20000`** on `directoryTopicHash`. **NEVER contains IP addresses, ports, or SDP.** **NEVER published when `visibility == .unlisted`.** Its payload:
+A signed message (§3.2) to everybody, with the sender's keys and proof of work, not sealed, inside NIP-01 **kind `20000`** on `directoryTopicHash`. **NEVER contains IP addresses, ports, or SDP.** **NEVER published when `visibility == .unlisted` or `privacyPolicy == .codesAndInvitesOnly`.** Its payload:
 
 ```json
 {
@@ -362,7 +363,7 @@ A signed message with the sender's keys, sealed to the recipient (§3.2), on `in
   - `"trust_request"` — request mutual trust (optionally carrying a single-use `inviteToken` for auto-approval).
   - `"trust_accepted"` — recipient approved the request; triggers pairwise topic subscription and WebRTC connection. Without a relay, or without the peer's keys, it waits like a `trust_request`, and `trust_revoked` does too. The waiting ones are kept in the trust store (`unsentNotices`), so they also go out after a restart, until a relay answers `["OK", <event id>, true, ...]` (NIP-01). It undoes a Disconnect (§3.5) only if this node had asked for it, with a waiting request or an invite.
   - `"trust_revoked"` — sender revoked or blocked the peer; triggers immediate session teardown.
-  - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen`.
+  - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen` (and not `privacyPolicy == .codesAndInvitesOnly`).
 - **Field bounds:** `displayName` max `48` chars, `zoneName` max `32` chars, `note` max `140` chars.
 - **`viaDirectory`** (optional, `false` if absent): the sender picked the recipient from the public Directory instead of using a Peer Code or Invite Link.
 - **Receiver validation:** the seal opens; proof of work and signature are valid for the receiver's own ID; `version` is the receiver's own (§3.0); the timestamp is at most **7 days** old (the inbox retention; **300 seconds** for the ephemeral kinds) and at most **300 seconds** in the future.
@@ -885,6 +886,7 @@ Executed on every inbound DDP datagram in both `P2PRouterPort` and `P2PAppleTalk
 - During `P2PRouterPort.open()` (before `activePorts[port.id]` is registered), `AppleTalkRouter.attachPort` passes `fallbackKind` and `fallbackPolicy` into `exportRoutesAndZones` so initial `routesSync` enforces identical isolation rules (and unknown ports fail closed with `([], [:])`).
 - **Source ownership:** An inbound datagram is dropped unless its source is a unicast node on a network that this peer advertised on `"ctrl"`, after remapping (standalone mode also accepts its key-derived virtual network). Source network 0 is dropped as well. Without this rule a guest could write the address of a trusted peer, or of the local LAN, into the source field and get that origin's access. The one addition is a router-bridged peer's own router, which sends NBP and ZIP datagrams, and only those, from its key-derived network although it advertises just the cables behind it.
 - **Reaching a standalone peer's server from a browser node:** The in-page machine answers AARP for the networks of standalone peers itself, although it also has a router. It treats the key-derived network of each connected peer, and only that one, as directly reachable, so the check that ties an AFP session to a verified hardware address asks for the peer's address and not the router's. The entry goes when the peer disconnects. Networks that a peer merely advertises are not included, so an AFP session to a server on one of them is refused in this mode.
+- **Sessions from a peer's number:** the server asks whether the `OpenSess` request really arrived over that peer's link. A computer on the local network can use any network number, so a session that did not arrive over the link gets only what both the peer and a local guest may do, and needs the same login as any local computer. One peer has at most 32 sessions, and a session without a login ends after 10 minutes.
 - `P2PManager.PeerOriginTable` maintains a lock-protected synchronous map from each peer's virtual network and remapped alias ranges to `AFPSessionOrigin`. The networks of a departed peer stay attributed to it for 10 minutes, because an ASP session can outlive the link. For the same time no other peer can get them: `DepartedNetworks` counts them as occupied, so that what a server still sends on that session does not reach somebody else. Of a guest only the key-derived network is kept, for at most 256 guests. `PeerOriginTable` powers both `AFPServerConfig.sessionOriginResolver` and `dynamicAccessResolver`.
 
 ---

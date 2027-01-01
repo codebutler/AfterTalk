@@ -230,6 +230,8 @@ public enum MacPICTDecoder {
             canvas.drawShape(shape, paint: paint(verb: verb), pen: verb == 0 ? penSize : nil)
         }
         func drawPolygon(_ points: [(x: Int, y: Int)], verb: UInt16) {
+            // Going through the points takes time also when none is on the canvas, and one byte draws them all again.
+            guard canvas.charge(points.count) else { return }
             if verb != 0 {
                 canvas.drawShape(QuickDrawShape(polygon: points), paint: paint(verb: verb), pen: nil)
             } else if points.count >= 2 {
@@ -1617,10 +1619,18 @@ public enum MacPICTDecoder {
         mutating func drawShape(_ shape: QuickDrawShape, paint: Paint, pen: (w: Int, h: Int)?) {
             let bounds = QDRect(top: shape.top, left: shape.left, bottom: shape.bottom, right: shape.right)
             guard let visible = visiblePart(of: bounds) else { return }
-            var rowCost = visible.width
-            // Each row tests every edge. That is much cheaper than a pixel write, so eight count as one.
-            if case .polygon(let points) = shape.kind { rowCost += points.count / 8 }
-            guard charge(visible.height * rowCost) else { return }
+            var cost = visible.height * visible.width
+            if case .polygon(let points) = shape.kind, var previous = points.last {
+                // Each row tests every edge, which is cheaper than a pixel write, and sorts the places where edges
+                // cross it, which costs much more.
+                cost += visible.height * (points.count / 4)
+                for point in points {
+                    let first = max(visible.top, min(point.y, previous.y))
+                    cost += 12 * max(0, min(visible.bottom, max(point.y, previous.y)) - first)
+                    previous = point
+                }
+            }
+            guard charge(cost) else { return }
             let columns = visible.left..<visible.right
             for y in visible.top..<visible.bottom {
                 let spans = if let pen {

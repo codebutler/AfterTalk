@@ -138,6 +138,9 @@ struct P2PRequestDeliveryTests {
         #expect(await eventually { await isConnected() })
         await annasNode.disconnectPeer(peerID: ben.peerID)
         #expect(await eventually { await !isConnected() })
+        // Ben may still be sending his first offer. Anna answers it with a goodbye, and ending his link would end
+        // the one that she opens below too: in-memory links of two nodes share one pair and one session nonce.
+        await bensNode.stop()
 
         func approval() -> IncomingTrustMessage {
             IncomingTrustMessage(
@@ -154,7 +157,6 @@ struct P2PRequestDeliveryTests {
         #expect(await annasNode.disconnectedPeers.isEmpty)
         #expect(await eventually { await isConnected() })
         await annasNode.stop()
-        await bensNode.stop()
     }
 
     @Test("A Public peer that the user visits is a guest here only while this computer is Public too")

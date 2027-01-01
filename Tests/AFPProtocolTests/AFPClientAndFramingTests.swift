@@ -333,3 +333,24 @@ struct WriteExtReplyTests {
         }
     }
 }
+
+@Suite("Folder listings without an end")
+struct EndlessListingTests {
+    @Test("The names of the items count too")
+    func longNames() async throws {
+        let transport = MockAFPTransport(statusResponse: MockAFPTransport.defaultServerInfoPayload(versions: ["AFP3.1"]))
+        // Each reply has 250 files with UTF-8 names of 60,000 bytes: just under the 16 MB limit of one frame.
+        let name = Data(repeating: 0x61, count: 60_000)
+        let length = { (value: Int) in Data([UInt8(value >> 8), UInt8(value & 255)]) }
+        let entry = Data([0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0]) + length(name.count) + name
+        var reply = Data([0x20, 0, 0x20, 0, 0, 250])
+        for _ in 0..<250 { reply += length(entry.count + 2) + entry }
+        let sent = reply
+        await transport.setCommandHandler { _ in sent }
+        let client = AFPClient(transport: transport)
+        try await client.connect()
+        await #expect(throws: AFPTreeLimit.Exceeded.self) {
+            _ = try await client.enumerate(volumeID: 1, directoryID: 2)
+        }
+    }
+}

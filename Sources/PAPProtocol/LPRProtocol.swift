@@ -729,7 +729,7 @@ public struct LPRSessionStateMachine: Sendable {
                         break loop
                     }
                     received.append(buffer.prefix(available))
-                    buffer.removeFirst(available)
+                    buffer.discardFirst(available)
                 }
                 if received.count == expectedBytes {
                     // RFC 1179 §6.2: client MUST follow the file body with a single 0x00 octet.
@@ -737,7 +737,7 @@ public struct LPRSessionStateMachine: Sendable {
                         phase = .receivingControlFile(queue: queue, fileName: fileName, expectedBytes: expectedBytes, received: received)
                         break loop
                     }
-                    buffer.removeFirst(1)
+                    buffer.discardFirst(1)
                     guard terminator == LPRConstants.ackByte else {
                         phase = .closed
                         actions.append(.sendNak)
@@ -769,7 +769,7 @@ public struct LPRSessionStateMachine: Sendable {
                         break loop
                     }
                     received.append(buffer.prefix(available))
-                    buffer.removeFirst(available)
+                    buffer.discardFirst(available)
                 }
                 if received.count == expectedBytes {
                     // RFC 1179 §6.3: client MUST follow the data body with a single 0x00 octet.
@@ -777,7 +777,7 @@ public struct LPRSessionStateMachine: Sendable {
                         phase = .receivingDataFileFixed(queue: queue, fileName: fileName, expectedBytes: expectedBytes, received: received)
                         break loop
                     }
-                    buffer.removeFirst(1)
+                    buffer.discardFirst(1)
                     guard terminator == LPRConstants.ackByte else {
                         phase = .closed
                         actions.append(.sendNak)
@@ -1072,7 +1072,7 @@ public struct LPRSessionStateMachine: Sendable {
         let line = Data(buffer[buffer.startIndex..<nlIndex])
         // Use distance(from:to:) so slices with non-zero startIndex remove the exact byte count.
         let removeCount = buffer.distance(from: buffer.startIndex, to: nlIndex) + 1
-        buffer.removeFirst(removeCount)
+        buffer.discardFirst(removeCount)
         return line
     }
 

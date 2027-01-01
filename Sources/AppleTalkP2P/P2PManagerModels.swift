@@ -32,6 +32,14 @@ public struct P2PNodeConfig: Equatable, Sendable {
     /// Whether people in the Lobby who are no trusted peers may write to this computer alone.
     public var lobbyMessagesFromAnyone: Bool
 
+    /// The visibility that strangers get. Under `.codesAndInvitesOnly` it is `.unlisted`: a Directory
+    /// card carries the peer ID, which is all that a peer code holds, so anyone who saw the card could
+    /// ask as if they had the code. Without a card nobody can visit as a Public Guest either
+    /// (`docs/P2P_PROTOCOL.md` §2.4).
+    public var effectiveVisibility: PeerVisibility {
+        privacyPolicy == .codesAndInvitesOnly ? .unlisted : visibility
+    }
+
     public init(
         displayName: String = ComputerName.system,
         zoneName: String = "AfterTalk",
@@ -192,6 +200,49 @@ final class PeerOriginTable: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
+    /// The latest ASP `OpenSess` requests that each peer's link delivered, oldest first, by the address and
+    /// transaction they name here.
+    private var openings: [String: [(opening: AFPSessionOpening, at: ContinuousClock.Instant)]] = [:]
+    /// Enough for a peer that opens as many sessions as the server gives it at once.
+    private static let maxOpenings = 128
+    /// A server answers an `OpenSess`, or gives up checking who sent it, long before this.
+    private static let openingLifetime: Duration = .seconds(10)
+
+    /// A datagram came in over the peer's link, already with the network numbers used here. An `OpenSess` is
+    /// remembered, so that the file server can tell it from one that only carries the peer's network number.
+    func noteArrival(of datagram: DDPDatagram, from peerID: String) {
+        guard datagram.protocolType == DDPConstants.protocolATP, let header = ATPHeader(data: datagram.payload),
+              header.control & ATPPacketBuilder.controlMask == ATPPacketBuilder.requestControl,
+              header.userBytes >> 24 == 4 /* OpenSess, Inside AppleTalk, 2nd Ed., Ch. 11 Fig. 11-10 */ else { return }
+        let opening = AFPSessionOpening(
+            source: datagram.source, transactionID: header.transactionID, userBytes: header.userBytes
+        )
+        let now = ContinuousClock.now, key = peerID.lowercased()
+        lock.withLock {
+            var recent = openings[key, default: []]
+            // A request that the link repeats counts again: the server may have dropped the first session because its
+            // reply could not be sent.
+            recent.removeAll { $0.opening == opening || now - $0.at > Self.openingLifetime }
+            recent.append((opening, now))
+            if recent.count > Self.maxOpenings { recent.removeFirst() }
+            openings[key] = recent
+        }
+    }
+
+    /// Whether the link of the peer that owns the address delivered this `OpenSess`. Each one counts for one session,
+    /// so a copy of it from elsewhere opens none.
+    func takeDelivery(of opening: AFPSessionOpening) -> Bool {
+        guard let peerID = resolve(opening.source).peerID?.lowercased() else { return false }
+        let now = ContinuousClock.now
+        return lock.withLock {
+            guard let index = openings[peerID]?.firstIndex(where: {
+                $0.opening == opening && now - $0.at <= Self.openingLifetime
+            }) else { return false }
+            openings[peerID]?.remove(at: index)
+            return true
+        }
+    }
+
     private var isPublic = false
 
     /// Whether strangers may use the Public shares of this node (`docs/P2P_PROTOCOL.md` §2.4). A link to a
@@ -247,6 +298,7 @@ final class PeerOriginTable: @unchecked Sendable {
             entry.departedAt.map { now - $0 < Self.departedRetention } ?? true
         }
         entries[peerID.lowercased()]?.departedAt = now
+        openings[peerID.lowercased()] = nil
     }
 
     /// The peer to which a datagram for `address` goes now. Unlike in ``resolve(_:)``, a peer that left has

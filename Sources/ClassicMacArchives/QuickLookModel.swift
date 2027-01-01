@@ -322,7 +322,9 @@ public enum QuickLookClassifier {
         }
         if nonASCII * 10 > sampleLen * 3 {
             let prefix = data.safeSubdata(offset: 0, length: sampleLen) ?? data
-            if String(data: prefix, encoding: .utf8) != nil {
+            // The sample can end inside a character, which has up to four bytes.
+            let cut = data.count > sampleLen ? 3 : 0
+            if (0...cut).contains(where: { String(data: prefix.dropLast($0), encoding: .utf8) != nil }) {
                 return true
             }
             // High ratio of non-UTF-8 high bytes is likely compressed/binary rather than MacRoman prose.

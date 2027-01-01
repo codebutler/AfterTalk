@@ -103,7 +103,7 @@ final class BackupService: ManagedService {
             return answer(["job_id": .string(jobID), "cancelled": true, "ok": true])
         case "list_snapshots":
             if let jobID {
-                let snapshots = try await manager.listSnapshots(forJobID: jobID).map { $0.withoutEntries() }
+                let snapshots = try await manager.listSnapshots(forJobID: jobID)
                 return answer([
                     "job_id": .string(jobID),
                     "count": .int(snapshots.count),
@@ -135,7 +135,7 @@ final class BackupService: ManagedService {
         guard let path = params["destination"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
               !path.isEmpty else { return nil }
         let destination = DaemonConfigStore.expandPath(path)
-        let snapshots = await AFPBackupEngine.listSnapshots(in: destination).map { $0.withoutEntries() }
+        let snapshots = await AFPBackupEngine.listSnapshots(in: destination)
         return [
             "destination": .string(destination),
             "count": .int(snapshots.count),

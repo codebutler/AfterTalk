@@ -783,6 +783,23 @@ struct CrashReportingTests {
         #expect(bodyText.contains("SIGABRT"))
     }
 
+    @Test("When crash reporting is turned off, no more reports are sent, and they are kept")
+    func uploadStops() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aft-crash-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let report = "FORMAT=1\nTIMESTAMP=\(Int(Date().timeIntervalSince1970))\nSIGNAL=11\nSIGNAL_NAME=SIGSEGV\nCOMPONENT=gui\nAPP_VERSION=1\nOS=Linux\nARCH=x86_64\nEND\n"
+        for number in 1...3 { try Data(report.utf8).write(to: directory.appendingPathComponent("crash-\(number)-1-0.crash")) }
+        let transport = CancellingTransport()
+        let uploader = PendingCrashUploader(
+            crashDirectory: directory, dsn: try SentryDSN(parsing: "https://key@example.invalid/1"), environment: "test", transport: transport)
+        let summary = await Task { await uploader.uploadPendingCrashes() }.value
+        #expect(summary == PendingCrashUploadSummary())
+        #expect(await transport.posts == 1)
+        // No marks for failed tries either.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 3)
+    }
+
     @Test("PendingCrashUploader tracks transient 503 retries and discards after maxRetries")
     func pendingCrashUploaderBoundedRetries() async throws {
         let tempDir = FileManager.default.temporaryDirectory
@@ -853,6 +870,16 @@ private struct StubEnvelopeTransport: SentryEnvelopeTransport, Sendable {
 }
 
 #if !os(WASI)
+/// Crash reporting is turned off while it sends the first report.
+private actor CancellingTransport: SentryEnvelopeTransport {
+    private(set) var posts = 0
+    func postEnvelope(_ body: Data, to url: URL, sentryAuthHeader: String, timeoutSeconds: Int) async throws -> Int {
+        posts += 1
+        withUnsafeCurrentTask { $0?.cancel() }
+        throw CancellationError()
+    }
+}
+
 private struct CapturedEnvelopeRequest: Sendable {
     let method: String
     let uri: String

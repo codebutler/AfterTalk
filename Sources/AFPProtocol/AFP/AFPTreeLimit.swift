@@ -45,6 +45,12 @@ public struct AFPTreeLimit: Sendable {
         itemsLeft -= items
     }
 
+    /// Counts the items in one reply of a folder's listing, with their names.
+    mutating func count(listed items: [AFPFileInfo]) throws {
+        try count(items: items.count)
+        for item in items { try count(path: item.name) }
+    }
+
     /// Counts a path that the walk keeps, also as a list of names.
     public mutating func count(path: String, names: Int = 0) throws {
         let bytes = path.utf8.count + names * MemoryLayout<String>.stride

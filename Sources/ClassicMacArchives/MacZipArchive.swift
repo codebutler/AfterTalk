@@ -77,9 +77,10 @@ public struct MacZipEntry: Equatable, Sendable {
 
     /// Convenience initializer wrapping a ``ClassicMacFile`` at `pathComponents`.
     ///
-    /// If `pathComponents` is empty, uses `[file.filename]`.
+    /// If `pathComponents` is empty, uses the file's name. "/" and "\" are ordinary characters in Mac names, as in
+    /// "Report 9/1/99", and separate folders in an archive. So "/" becomes ":", as macOS shows it, and "\" a "-".
     public init(pathComponents: [String] = [], file: ClassicMacFile) {
-        let resolvedPath = pathComponents.isEmpty ? [file.filename] : pathComponents
+        let resolvedPath = pathComponents.isEmpty ? [Self.component(named: file.filename)] : pathComponents
         self.init(
             pathComponents: resolvedPath,
             isDirectory: false,
@@ -90,6 +91,25 @@ public struct MacZipEntry: Equatable, Sendable {
             modificationDate: file.modificationDate,
             hasAppleDoubleMetadata: !file.resourceFork.isEmpty || file.finderInfo.data.contains(where: { $0 != 0 })
         )
+    }
+
+    /// The path component for a Mac name.
+    public static func component(named name: String) -> String {
+        let component = name.replacingScalars { $0 == "/" ? ":" : $0 == "\\" ? "-" : $0 == "\0" ? nil : $0 }
+        return ["", ".", ".."].contains(component) ? "Untitled" : component
+    }
+
+    /// A name for a folder that no folder beside it has, with a number if `component` is taken.
+    ///
+    /// ``MacZipWriter`` knows folders only by their path, so two Mac folders that end up with one name here, such as
+    /// "A\\B" and "A-B", would become one folder. Files don't need this, the writer numbers them itself.
+    public static func folderComponent(_ component: String, taken: inout Set<String>) -> String {
+        var name = component, number = 2
+        while !taken.insert(name).inserted {
+            name = "\(component) \(number)"
+            number += 1
+        }
+        return name
     }
 
     /// Convert a file entry into a ``ClassicMacFile`` ready for AFP upload or MacBinary/local export.
@@ -541,9 +561,19 @@ public struct MacZipArchive: Equatable, Sendable {
         // Assemble final entries, merging any paired `__MACOSX/.../._<name>` AppleDouble metadata.
         var entries: [MacZipEntry] = []
         entries.reserveCapacity(regularItems.count)
+        var usedSidecars: Set<[String]> = []
 
         for item in regularItems {
             let sidecar = sidecarMap[item.pathComponents]
+            // Entries with the same path share a sidecar, and each becomes a file with its own copy of the fork.
+            if let fork = sidecar?.resourceFork, !item.isDirectory, !usedSidecars.insert(item.pathComponents).inserted {
+                guard fork.count <= maxTotalBytes - totalUncompressed else {
+                    throw ClassicMacArchiveError.corruptedStructure(
+                        "ZIP total uncompressed size exceeds \(maxTotalBytes)-byte safety limit"
+                    )
+                }
+                totalUncompressed += fork.count
+            }
             let finderInfo: FinderInfo?
             if let rawFI = sidecar?.finderInfo, rawFI.count >= 32 {
                 // macOS `ditto` appends an `ATTR` extended-attributes trailer after byte 32 inside

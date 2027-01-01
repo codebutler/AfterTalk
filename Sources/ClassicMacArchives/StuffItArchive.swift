@@ -665,6 +665,10 @@ public struct StuffItArchive: Sendable {
             // For file records, non-zero dataPassInfoLen at +44 places encryption info bytes at +48
             // immediately BEFORE the filename (UnStuffEnginePPC.pef FUN_1000dc44 / FUN_1000ef30).
             let dataPassInfoLen = isDir ? 0 : Int(data.byte(at: cursor + 44) ?? 0)
+            // No system that StuffIt 5 runs on has longer names. Every entry stores its whole path.
+            guard nameSize <= 255 else {
+                throw ClassicMacArchiveError.corruptedStructure("StuffIt 5 filename of \(nameSize) bytes")
+            }
             let nameStart = 48 + dataPassInfoLen
             guard nameStart + nameSize <= headerSize,
                   let nameData = data.safeSubdata(offset: cursor + nameStart, length: nameSize) else {

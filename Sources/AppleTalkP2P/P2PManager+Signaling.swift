@@ -106,7 +106,7 @@ extension P2PManager {
         // brand-new peer joins the Directory, reply once (rate-limited to 0.5s, or
         // deferred once if we just published) so late-joining peers discover each
         // other immediately regardless of startup ordering.
-        if isNewPeer, (config.visibility == .discoverable || config.visibility == .publicOpen) {
+        if isNewPeer, (config.effectiveVisibility == .discoverable || config.effectiveVisibility == .publicOpen) {
             let elapsed = Date().timeIntervalSince(lastPresencePublishAt)
             if elapsed >= 0.5 {
                 await publishPresenceIfVisible()
@@ -658,12 +658,14 @@ extension P2PManager {
 
     func publishPresenceIfVisible() async {
         guard isRunning else { return }
-        // Unlisted nodes NEVER publish anything to the public Directory!
-        guard config.visibility == .discoverable || config.visibility == .publicOpen else { return }
+        // Unlisted nodes NEVER publish anything to the public Directory! Nor do nodes that take
+        // requests only by peer code or invite link: the card would give away the peer ID.
+        let visibility = config.effectiveVisibility
+        guard visibility == .discoverable || visibility == .publicOpen else { return }
         // A relay that the user removed must not get the new settings; `configChanged` publishes afterwards.
         guard relayChangesInProgress == 0 else { return }
         lastPresencePublishAt = Date()
-        let mode = config.visibility == .publicOpen ? "public" : "approval"
+        let mode = visibility == .publicOpen ? "public" : "approval"
         do {
             let content = try DirectoryCard(
                 displayName: config.displayName,

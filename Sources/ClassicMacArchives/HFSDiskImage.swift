@@ -1079,7 +1079,7 @@ public struct HFSVolume: Sendable {
     ///   `offset = (((ctrl & 0x03) << 8) | nextByte) + 1` (`1..1024`).
     /// - `ctrl & 0x40 != 0`: 3-byte back-reference: `len = (ctrl & 0x3F) + 4` (`4..67`),
     ///   `offset = ((b1 << 8) | b2) + 1` (`1..65536`).
-    private static func decompressADC(_ input: Data, expectedLength: Int) throws -> Data {
+    static func decompressADC(_ input: Data, expectedLength: Int) throws -> Data {
         let bytes = [UInt8](input)
         var out: [UInt8] = []
         out.reserveCapacity(expectedLength)
@@ -1124,11 +1124,15 @@ public struct HFSVolume: Sendable {
                 }
             }
         }
+        // Also when the stream stops between two tokens: the rest of the sectors would read as zeros.
+        guard out.count == expectedLength else {
+            throw ClassicMacArchiveError.truncatedData("ADC stream ends after \(out.count) of \(expectedLength) bytes")
+        }
         return Data(out)
     }
 
     /// Decompress a DART 16-bit word RLE (NDIF chunk type `0x81`, `hdi2_129.pef`) stream.
-    private static func decompressDARTRLE16(_ input: Data, expectedLength: Int) throws -> Data {
+    static func decompressDARTRLE16(_ input: Data, expectedLength: Int) throws -> Data {
         let bytes = [UInt8](input)
         var out: [UInt8] = []
         out.reserveCapacity(expectedLength)
@@ -1159,6 +1163,9 @@ public struct HFSVolume: Sendable {
                 out.append(contentsOf: bytes[pos..<(pos + toCopy)])
                 pos += byteCount
             }
+        }
+        guard out.count == expectedLength else {
+            throw ClassicMacArchiveError.truncatedData("DART RLE stream ends after \(out.count) of \(expectedLength) bytes")
         }
         return Data(out)
     }

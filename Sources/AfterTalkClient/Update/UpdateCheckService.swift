@@ -469,7 +469,7 @@ public struct UpdateCheckConfiguration: Sendable, Equatable {
             detection: detection,
             currentVersion: AfterTalkVersionResolver.resolve(probe: probe, infoDictionaryVersion: infoDictionaryVersion),
             architecture: .current,
-            appImagePath: probe.environment["APPIMAGE"]
+            appImagePath: probe.appImagePath
         )
     }
 }

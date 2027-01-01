@@ -116,9 +116,9 @@ struct AfterTalkMCPTests {
         #expect(capText.contains("\"mode\""))
         #expect(capText.contains("standalone"))
 
-        // Prompts (all 7)
+        // Prompts (all 8)
         let promptsRes = try await client.listPrompts()
-        #expect(promptsRes.prompts.count == 7)
+        #expect(promptsRes.prompts.count == 8)
         let promptResult = try await client.getPrompt(
             name: "install_vintage_software",
             arguments: [
@@ -128,6 +128,30 @@ struct AfterTalkMCPTests {
             ]
         )
         #expect(!promptResult.messages.isEmpty)
+
+        // The steps to install AfterTalk Chat: in short where every assistant sees them, and in full as a resource.
+        // Some clients cut instructions off after 2 KB.
+        let instructions = try #require(initResult.instructions)
+        #expect(String(decoding: instructions.utf8.prefix(2048), as: UTF8.self).contains(ClassicChatInstallGuide.summary))
+        let guide = Self.resourceText(try await client.readResource(uri: ClassicChatInstallGuide.resourceURI).contents)
+        #expect(guide == ClassicChatInstallGuide.text)
+        // Each word in backticks or at the start of an example that looks like a tool must be one.
+        let prefixes = ["talk_", "ana_", "afp_", "applescript_", "service_", "timbuktu_"]
+        let mentioned = Set((guide + instructions).split { !($0.isLetter || $0.isNumber || $0 == "_") }.map(String.init))
+            .filter { word in prefixes.contains { word.hasPrefix($0) && word != $0 } }
+        #expect(mentioned.subtracting(toolNames).subtracting(["afp_server"]).isEmpty)
+        let installChat = try await client.getPrompt(
+            name: ClassicChatInstallGuide.promptName,
+            arguments: ["target": "Mac Plus", "program_path": "/tmp/AfterTalkChat.bin", "name": "Ada"]
+        )
+        guard case .text(let request, _, _) = try #require(installChat.messages.first).content else {
+            Issue.record("The prompt is not a text")
+            return
+        }
+        #expect(request.contains("'Mac Plus'"))
+        #expect(request.contains("/tmp/AfterTalkChat.bin"))
+        #expect(request.contains("'Ada'"))
+        #expect(request.hasSuffix(guide))
 
         eventTask.cancel()
         await client.disconnect()

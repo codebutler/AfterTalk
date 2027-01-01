@@ -172,3 +172,15 @@ public extension Data {
         append(UInt8(value & 0xFF))
     }
 }
+
+extension Data {
+    /// Removes the first bytes of a receive buffer, and gives their memory back.
+    ///
+    /// `removeFirst` only moves the start of the data. When more is appended, everything that was removed stays in
+    /// memory, so a buffer that is used for a whole connection grows by all that is received over it. This copies what
+    /// is left once more has been removed than that, so the copying never costs more than the receiving did.
+    public mutating func discardFirst(_ count: Int) {
+        removeFirst(count)
+        if startIndex >= self.count { self = Data(self[...]) }
+    }
+}

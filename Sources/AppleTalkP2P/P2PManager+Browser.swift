@@ -177,7 +177,7 @@ extension P2PManager {
             config.displayName,
             config.zoneName,
             config.note,
-            config.visibility.rawValue,
+            config.effectiveVisibility.rawValue,
             config.advertisedServices,
             config.relays
         )
@@ -194,6 +194,7 @@ extension P2PManager {
             table.setServiceRanges(ranges, for: peerID)
             netCache.setRanges(ranges, own: ownRange, for: peerID)
         }
+        await datagramService.setArrivalCallback { table.noteArrival(of: $1, from: $0) }
         await datagramService.setOccupiedRangesProvider { [weak self] peerKey in
             await self?.routerRanges(excludingPeer: peerKey) ?? []
         }
@@ -215,7 +216,7 @@ extension P2PManager {
             config.displayName,
             config.zoneName,
             config.note,
-            config.visibility.rawValue,
+            config.effectiveVisibility.rawValue,
             config.advertisedServices,
             config.relays,
             trusted
