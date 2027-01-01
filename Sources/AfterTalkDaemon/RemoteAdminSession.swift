@@ -225,6 +225,8 @@ public actor RemoteAdminDispatcher {
     private var configRevision: UInt64 = 0
     /// Authenticated sessions, so that revoking a key can end them.
     private var sessions: [UUID: LiveSession] = [:]
+    /// The peer ID of each client whose invite is being checked, until its session is registered.
+    private var pairingClients: [String] = []
     private var pendingHandshakes: [PendingHandshake] = []
     private var revocationWatchdog: Task<Void, Never>?
     private let revocationCheckInterval: Duration
@@ -335,6 +337,7 @@ public actor RemoteAdminDispatcher {
         hasPaired: Bool,
         close: @escaping @Sendable () async -> Void
     ) -> UUID? {
+        if hasPaired { endPairing(of: peerID) }
         guard hasPaired || AdminSessionLimit.admits(
             peerID: peerID, role: role, open: openSessions, maximum: Self.maximumSessions
         ) else { return nil }
@@ -345,8 +348,14 @@ public actor RemoteAdminDispatcher {
         return id
     }
 
+    /// The open sessions, and a place for each client that is pairing. Its role is not known yet, so it
+    /// counts as one that leaves room for administrators.
     private var openSessions: [(peerID: String, role: AdminRole)] {
-        sessions.values.map { ($0.peerID, $0.role) }
+        sessions.values.map { ($0.peerID, $0.role) } + pairingClients.map { ($0, .readOnly) }
+    }
+
+    private func endPairing(of peerID: String) {
+        if let index = pairingClients.firstIndex(of: peerID) { pairingClients.remove(at: index) }
     }
 
     /// Saves when a paired key was last used (``AuthorizedAdminKey/lastSeenAt``). A client that
@@ -490,7 +499,13 @@ public actor RemoteAdminDispatcher {
         clientID: Data, clientLabel: String, pairingProof: Data, transcriptHash: Data
     ) async throws -> AdminPairingResult {
         let identity = daemonIdentity
+        let peerID = clientID.p2pHexString
         let open = openSessions
+        // Holds the place while the configuration is saved. ``registerSession(peerID:role:hasPaired:close:)``
+        // gives it to the session.
+        pairingClients.append(peerID)
+        var hasPaired = false
+        defer { if !hasPaired { endPairing(of: peerID) } }
         var result = try await editConfig { config in
             var changed = config
             let result = try AdminPairingAuthority.verifyAndConsumePairing(
@@ -498,11 +513,12 @@ public actor RemoteAdminDispatcher {
                 transcriptHash: transcriptHash, daemonIdentity: identity, config: &changed
             )
             guard AdminSessionLimit.admits(
-                peerID: clientID.p2pHexString, role: result.role, open: open, maximum: Self.maximumSessions
+                peerID: peerID, role: result.role, open: open, maximum: Self.maximumSessions
             ) else { throw DaemonError.unauthorized(Self.tooManySessions) }
             config = changed
             return result
         }
+        hasPaired = true
         result.hostName = configSnapshot.hostName
         result.hostID = configSnapshot.hostID
         return result

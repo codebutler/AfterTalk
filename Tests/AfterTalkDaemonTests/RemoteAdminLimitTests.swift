@@ -156,11 +156,17 @@ struct RemoteAdminLimitTests {
         config.remoteManagement.authorizedAdmins = try readers.map {
             try RemoteAdminHandshakeTests.authorizedKey(for: $0, role: .readOnly)
         }
+        // With a file, saving the configuration lets others in between.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let configURL = folder.appendingPathComponent("daemon.json")
+        try DaemonConfigStore.save(config, to: configURL)
         let dispatcher = RemoteAdminDispatcher(
-            supervisor: DaemonSupervisor(config: config), daemonIdentity: daemon, config: config
+            supervisor: DaemonSupervisor(config: config), daemonIdentity: daemon, config: config, configURL: configURL
         )
         let server = LocalAdminControlServer(dispatcher: dispatcher, daemonIdentity: daemon)
         let port = try await server.start()
+        defer { try? FileManager.default.removeItem(at: folder) }
         func pair(_ invite: String) async throws -> RemoteAdminClient {
             try await LocalAdminControlClientConnector.connectAndPair(
                 host: "127.0.0.1", port: port, clientIdentity: try NodeIdentity(), clientLabel: "New",
@@ -191,6 +197,19 @@ struct RemoteAdminLimitTests {
             if paired == nil { try await Task.sleep(for: .milliseconds(100)) }
         }
         #expect(paired != nil)
+
+        // Two that pair at once do not both get the last place.
+        await held.removeFirst().close()
+        try await Task.sleep(for: .milliseconds(500))
+        let invites = [
+            try await dispatcher.createInvite(role: .readOnly, label: "A").adminKey,
+            try await dispatcher.createInvite(role: .readOnly, label: "B").adminKey,
+        ]
+        async let first = try? pair(invites[0])
+        async let second = try? pair(invites[1])
+        let both = await [first, second]
+        #expect(both.count(where: { $0 != nil }) == 1)
+        for client in both { await client?.close() }
         await paired?.close()
         for client in held { await client.close() }
         await server.stop()
