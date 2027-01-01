@@ -537,6 +537,13 @@ struct CrashReportingTests {
         )))
     }
 
+    @Test("A program without a bundle reports the version it is given")
+    func versionWithoutBundle() {
+        #expect(CrashReportingConfig.forComponent(.cli, appVersion: "9.8.7", infoDictionary: nil).releaseName.contains("9.8.7"))
+        let bundle = ["CFBundleShortVersionString": "1.2.3"]
+        #expect(CrashReportingConfig.forComponent(.fskitExtension, infoDictionary: bundle).releaseName.contains("1.2.3"))
+    }
+
     @Test("CrashReportingService is a strict no-op when unconfigured or opted out")
     func serviceNoOpWhenUnconfigured() {
         let service = CrashReportingService()

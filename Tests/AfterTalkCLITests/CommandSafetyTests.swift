@@ -120,5 +120,65 @@ struct CommandSafetyTests {
         #expect(!result.errorOutput.contains("Missing value"), "\(result)")
         #expect(result.exitCode != 64 || !result.errorOutput.contains("--id"), "\(result)")
     }
+
+    @Test("`aft netboot serve --apple2` enforces non-default, MacRoman, and isolated stdin credential rules")
+    func apple2NetBootCredentialValidationCLI() async throws {
+        defer { computer.remove() }
+        let bootDir = try computer.folder("a2boot")
+
+        // 1. Both stdin flags simultaneously are refused
+        let bothStdin = try await computer.aft([
+            "netboot", "serve", "--apple2", "--boot-dir", bootDir.path,
+            "--afp-password-stdin", "--a2-afp-password-stdin",
+        ])
+        #expect(bothStdin.exitCode == 64, "\(bothStdin)")
+        #expect(bothStdin.errorOutput.contains("not both"), "\(bothStdin)")
+
+        // 2. Non-MacRoman Apple II username is rejected before binding sockets
+        let badMacRoman = try await computer.aft(
+            [
+                "netboot", "serve", "--apple2", "--boot-dir", bootDir.path,
+                "--no-a2-guest", "--afp-user", "ユーザー",
+            ],
+            environment: ["AFTERTALK_APPLE2_PASSWORD": "secret12"]
+        )
+        #expect(badMacRoman.exitCode == 64, "\(badMacRoman)")
+        #expect(badMacRoman.errorOutput.contains("MacRoman"), "\(badMacRoman)")
+
+        // 3. Case-folded built-in default ("NetBoot" / "netboot") is rejected when Guest is disabled
+        let foldedDefault = try await computer.aft(
+            [
+                "netboot", "serve", "--apple2", "--boot-dir", bootDir.path,
+                "--no-a2-guest", "--a2-afp-user", "NetBoot",
+            ],
+            environment: ["AFTERTALK_APPLE2_PASSWORD": "netboot"]
+        )
+        #expect(foldedDefault.exitCode == 64, "\(foldedDefault)")
+        #expect(foldedDefault.errorOutput.contains("custom non-default"), "\(foldedDefault)")
+
+        // 4. AFTERTALK_APPLE2_PASSWORD pairs with explicit --afp-user when --a2-afp-user is omitted
+        //    (passes credential validation and proceeds to transport open, failing only on invalid iface)
+        let pairedEnv = try await computer.aft(
+            [
+                "netboot", "serve", "--apple2", "--boot-dir", bootDir.path,
+                "--no-a2-guest", "--afp-user", "bootuser", "--interface", "nonexistent_a2_iface0",
+            ],
+            environment: ["AFTERTALK_APPLE2_PASSWORD": "secret12"]
+        )
+        #expect(pairedEnv.exitCode != 64, "Expected credential validation to succeed and fail only on transport: \(pairedEnv)")
+        #expect(!pairedEnv.errorOutput.contains("custom non-default"), "\(pairedEnv)")
+
+        // 5. --a2-afp-password-stdin pairs with --a2-afp-user without touching PowerPC
+        let stdinA2 = try await computer.aft(
+            [
+                "netboot", "serve", "--apple2", "--boot-dir", bootDir.path,
+                "--no-a2-guest", "--a2-afp-user", "iigsuser", "--a2-afp-password-stdin",
+                "--interface", "nonexistent_a2_iface0",
+            ],
+            input: "secret12\n"
+        )
+        #expect(stdinA2.exitCode != 64, "Expected --a2-afp-password-stdin to pass validation: \(stdinA2)")
+        #expect(!stdinA2.errorOutput.contains("custom non-default"), "\(stdinA2)")
+    }
 }
 #endif

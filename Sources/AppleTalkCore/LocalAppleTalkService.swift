@@ -134,6 +134,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     private var pendingDatagrams: [AppleTalkDatagram] = []
     /// Raw frames read by `readFrame()` but not yet returned.
     private var pendingFrames: [Data] = []
+    /// Address acquisitions that run while someone else reads datagrams.
+    private var addressProbes = 0
     /// Reads answered from a queue without suspending, since the last
     /// suspension (see `paceBurst()`).
     private var unsuspendedReads = 0
@@ -296,6 +298,23 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         }
     }
 
+    /// Finds a free address on the cable while another task goes on reading datagrams. That task hands over
+    /// the AARP packets it reads, or a station that objects to the address might not be noticed (*Inside
+    /// AppleTalk, 2nd Ed.*, Ch. 2 pp. 2-12–2-16). ``setLocalAddress(network:node:)`` then takes the address.
+    func acquireAddressWhileReading(
+        in range: AppleTalkNetworkRange, probeInterval: Double = AppleTalkAddressAcquirer.defaultProbeIntervalSeconds
+    ) async throws -> AppleTalkAddress {
+        addressProbes += 1
+        defer {
+            addressProbes -= 1
+            if addressProbes == 0 { pendingFrames.removeAll() }
+        }
+        return try await AppleTalkAddressAcquirer.acquire(
+            interface: trackedInterface ?? "", io: self, probeIntervalSeconds: probeInterval,
+            networkRange: range.start...range.end
+        )
+    }
+
     public func sendDDP(
         destination: AppleTalkAddress,
         sourceSocket: UInt8,
@@ -359,7 +378,11 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
                 return pendingDatagrams.isEmpty ? nil : pendingDatagrams.removeFirst()
             }
             guard let readDevice = receiveDevice ?? device else { throw AppleTalkIOError.deviceNotOpen }
-            ingest(try readDevice.readFrames())
+            let frames = try readDevice.readFrames()
+            ingest(frames)
+            if addressProbes > 0 {
+                pendingFrames.append(contentsOf: frames.filter { EtherTalkFramer.parse($0)?.isAppleTalk == false })
+            }
             if !pendingDatagrams.isEmpty {
                 await paceBurst()
                 return pendingDatagrams.isEmpty ? nil : pendingDatagrams.removeFirst()
@@ -910,7 +933,11 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         while true {
             if aarpCache.isTrusted(cacheKey) { return aarpCache.mac(for: cacheKey) }
             guard let readDevice = receiveDevice ?? device else { throw AppleTalkIOError.deviceNotOpen }
-            ingest(try readDevice.readFrames())
+            let frames = try readDevice.readFrames()
+            ingest(frames)
+            if addressProbes > 0 {
+                pendingFrames.append(contentsOf: frames.filter { EtherTalkFramer.parse($0)?.isAppleTalk == false })
+            }
             if aarpCache.isTrusted(cacheKey) { return aarpCache.mac(for: cacheKey) }
             let remaining = deadline - ContinuousClock.now
             guard remaining > .zero else { return nil }

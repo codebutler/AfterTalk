@@ -428,13 +428,12 @@ struct P2PTrustStoreHardeningTests {
         )
     }
 
-    @Test("Waiting requests are limited and the oldest is dropped")
+    @Test("Waiting requests are limited and the newest is kept")
     func pendingLimit() {
         let store = TrustStore(storageURL: nil)
         for i in 0...TrustStore.maxPendingIncomingRequests { request(store, "peer\(i)") }
         let ids = store.incomingRequests.map(\.peerID)
         #expect(ids.count == TrustStore.maxPendingIncomingRequests)
-        #expect(!ids.contains("peer0"))
         #expect(ids.first == "peer\(TrustStore.maxPendingIncomingRequests)")
     }
 

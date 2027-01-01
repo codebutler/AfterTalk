@@ -192,9 +192,11 @@ private final class BSDPDatagramHandler: ChannelInboundHandler, @unchecked Senda
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     typealias OutboundOut = AddressedEnvelope<ByteBuffer>
 
-    private let onDatagram: @Sendable (SocketAddress, Data) -> Void
+    /// The sender, the bytes, and the index of the interface they came in on.
+    typealias OnDatagram = @Sendable (SocketAddress, Data, Int?) -> Void
+    private let onDatagram: OnDatagram
 
-    init(onDatagram: @escaping @Sendable (SocketAddress, Data) -> Void) {
+    init(onDatagram: @escaping OnDatagram) {
         self.onDatagram = onDatagram
     }
 
@@ -202,7 +204,7 @@ private final class BSDPDatagramHandler: ChannelInboundHandler, @unchecked Senda
         let env = unwrapInboundIn(data)
         var buf = env.data
         guard let bytes = buf.readBytes(length: buf.readableBytes) else { return }
-        onDatagram(env.remoteAddress, Data(bytes))
+        onDatagram(env.remoteAddress, Data(bytes), env.metadata?.packetInfo?.interfaceIndex)
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
@@ -302,9 +304,9 @@ public actor BSDPServer {
         }
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let handler = BSDPDatagramHandler { [weak self] remoteAddress, payload in
+        let handler = BSDPDatagramHandler { [weak self] remoteAddress, payload, interface in
             Task { [weak self] in
-                await self?.handleIncomingDatagram(from: remoteAddress, data: payload)
+                await self?.handleIncomingDatagram(from: remoteAddress, data: payload, interface: interface)
             }
         }
 
@@ -313,6 +315,7 @@ public actor BSDPServer {
         // test sockets remain exclusively owned on Linux (`udp_lib_get_port()`).
         var bootstrap = DatagramBootstrap(group: group)
             .channelOption(ChannelOptions.socketOption(.so_broadcast), value: 1)
+            .channelOption(ChannelOptions.receivePacketInfo, value: true)
             .channelInitializer { channel in
                 channel.pipeline.addHandler(handler)
             }
@@ -397,8 +400,8 @@ public actor BSDPServer {
 
     /// Decode an incoming UDP datagram, pre-provision any required shadow image asynchronously,
     /// run ``NetBootProtocolResponder``, and transmit the reply only for valid Apple NetBoot clients.
-    private func handleIncomingDatagram(from remote: SocketAddress, data: Data) async {
-        guard isRunning, let channel else { return }
+    private func handleIncomingDatagram(from remote: SocketAddress, data: Data, interface: Int?) async {
+        guard isRunning else { return }
         let remoteDesc = remote.ipAddress ?? remote.description
 
         guard let request = try? BOOTPPacket.parse(data),
@@ -474,10 +477,19 @@ public actor BSDPServer {
         }
 
         let wireBytes = reply.packet.encode()
-        var outBuf = activeChannel.allocator.buffer(capacity: wireBytes.count)
-        outBuf.writeBytes(wireBytes)
-        let envelope = AddressedEnvelope(remoteAddress: destAddress, data: outBuf)
-        channel.writeAndFlush(envelope, promise: nil)
+        do {
+            var outBuf = activeChannel.allocator.buffer(capacity: wireBytes.count)
+            outBuf.writeBytes(wireBytes)
+            let envelope = AddressedEnvelope(remoteAddress: destAddress, data: outBuf)
+            if destHost == NetBootIPv4.broadcast.description, let interface {
+                try await Self.broadcast(envelope, onInterface: interface, through: activeChannel).get()
+            } else {
+                try await activeChannel.writeAndFlush(envelope)
+            }
+        } catch {
+            bsdpLogger.warning("Reply to \(mac) was not sent: \(error)")
+            return
+        }
 
         switch reply.kind {
         case .bsdpList: bsdpListCount += 1
@@ -527,10 +539,34 @@ public actor BSDPServer {
     }
 
     /// Determine whether an incoming packet will need a per-client shadow image provisioned.
+    /// Sends a broadcast on the interface that the request came in on. The kernel would send it on the network
+    /// of the default route, which need not be the one the Mac is on.
+    private static func broadcast(
+        _ envelope: AddressedEnvelope<ByteBuffer>, onInterface index: Int, through channel: any Channel
+    ) -> EventLoopFuture<Void> {
+        #if canImport(Darwin)
+        let name = IP_BOUND_IF
+        let value = CInt(index)
+        #else
+        let name = CInt(50) // IP_UNICAST_IF, ip(7): the index is in network byte order.
+        let value = CInt(index).bigEndian
+        #endif
+        let option = NIOBSDSocket.Option(rawValue: name)
+        // The option also filters what a socket receives on macOS. Nothing is received before it is reset,
+        // because all of this is one step of the event loop.
+        return channel.eventLoop.flatSubmit {
+            guard let options = channel as? any SocketOptionProvider else { return channel.writeAndFlush(envelope) }
+            return options.unsafeSetSocketOption(level: .ip, name: option, value: value).flatMap {
+                let sent = channel.writeAndFlush(envelope)
+                return options.unsafeSetSocketOption(level: .ip, name: option, value: CInt(0)).flatMap { sent }
+            }
+        }
+    }
+
     private func resolveImageForPreProvision(request: BOOTPPacket) -> NetBootAdvertisedImage? {
         if request.dhcpMessageType == .inform,
            let vc = request.vendorClassIdentifier,
-           BSDPVendorClass.parse(vc) != nil,
+           let client = BSDPVendorClass.parse(vc),
            let opt43 = request.optionValue(.vendorSpecificInformation),
            let bsdp = try? BSDPOptions.parse(opt43),
            bsdp.messageType == .select {
@@ -540,7 +576,7 @@ public actor BSDPServer {
             if let requestedID = bsdp.selectedBootImageID {
                 return responder.images.first(where: { $0.id == requestedID })
             }
-            return responder.images.first(where: \.isDefault) ?? responder.images.first
+            return responder.images.defaultImage(for: client.architecture)
         }
 
         if responder.netBoot1.isEnabled {
@@ -552,7 +588,7 @@ public actor BSDPServer {
             // Top-level DHCP option 230 (`DHCP_TAG_SERVER_VERS`) per `Mac OS ROM` `FUN_0020c980`.
             let hasMacNCTag230 = request.optionValue(.serverVersion) != nil
             if isMacNC || hasMacNCTag230 {
-                return responder.images.first(where: \.isDefault) ?? responder.images.first
+                return responder.images.defaultImage(for: "ppc")
             }
         }
         return nil

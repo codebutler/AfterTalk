@@ -89,10 +89,7 @@ public enum ChunkedFileTransfer {
         configURL: URL? = nil,
         role: AdminRole
     ) throws -> URL {
-        let hasConfiguredRoots = config.remoteManagement.allowedBrowseRoots.contains {
-            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        guard role == .admin || hasConfiguredRoots else {
+        guard role == .admin || RemoteHostPathBrowser.hasConfiguredRoots(config) else {
             throw DaemonError.unauthorized(
                 "File downloads require the 'admin' role unless 'allowed_browse_roots' is set in the daemon configuration."
             )

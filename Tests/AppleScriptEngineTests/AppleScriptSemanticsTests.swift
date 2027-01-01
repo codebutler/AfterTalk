@@ -80,7 +80,7 @@ struct AppleScriptSemanticsTests {
         ("items 2 thru -1 of {1, 2, 3}", "{2, 3}"),
         ("items -2 thru -1 of {1, 2, 3}", "{2, 3}"),
         ("item -1 of {1, 2, 3}", "3"),
-        (#"characters 1 thru -2 of "abc""#, #""ab""#),
+        (#"characters 1 thru -2 of "abc""#, #"{"a", "b"}"#),
         (#"text 2 thru -1 of "abc""#, #""bc""#),
     ])
     func localExpression(source: String, expected: String) async throws {
@@ -150,6 +150,8 @@ struct AppleScriptSemanticsTests {
         (#"open file "x" in folder "A""#, #"odoc «class file» "x" of «class cfol» "A""#),
         (#"save document 1 in file "Copy""#, #"save «class docu» 1 kfil=«class file» "Copy""#),
         (#"save (document 1 in window 1) in file "Copy""#, #"save «class docu» 1 of «class cwin» 1 kfil=«class file» "Copy""#),
+        (#"make new document with data "Hello""#, #"crel kocl=«class docu» data="Hello""#),
+        (#"save document 1 in file "Copy" in folder "Docs""#, #"save «class docu» 1 kfil=«class file» "Copy" of «class cfol» "Docs""#),
         // One of the matches, not all of them
         (#"delete first file of desktop whose name contains "x""#, #"delo first «class file» of every «class file» whose (...) of property «desk»"#),
         (#"delete last file whose name contains "x""#, #"delo last «class file» of every «class file» whose (...)"#),
@@ -185,16 +187,21 @@ struct AppleScriptSemanticsTests {
         func sent(_ test: String) async -> [PPCToolbox.AppleEvent] {
             let transport = RecordingTransport()
             _ = try? await AppleScriptInterpreter.run(
-                "set target to \"Report\"\ntell application \"Finder\" of machine \"m\"\n"
-                    + "get every file whose name is \(test) \(preposition) folder \"Docs\"\nend tell",
+                "global target\nset target to \"Report\"\nfind(\"Report\")\non find(wanted)\n"
+                    + "tell application \"Finder\" of machine \"m\"\n"
+                    + "get every file whose name is \(test) \(preposition) folder \"Docs\"\nend tell\nend find",
                 transport: transport
             )
             return await transport.sent
         }
-        let variable = await sent("target"), text = await sent("\"Report\"")
-        #expect(variable.count == 1)
-        #expect(variable.first?.directObject == text.first?.directObject)
-        #expect(describe(variable.first) == #"getd every «class file» whose (...) of «class cfol» "Docs""#)
+        let text = await sent("\"Report\"")
+        // `wanted` is a parameter of the handler, `target` a variable.
+        for name in ["wanted", "target"] {
+            let variable = await sent(name)
+            #expect(variable.count == 1)
+            #expect(variable.first?.directObject == text.first?.directObject)
+        }
+        #expect(describe(text.first) == #"getd every «class file» whose (...) of «class cfol» "Docs""#)
     }
 
     @Test("A variable named like an expression does not replace the expression in a test")
@@ -208,11 +215,24 @@ struct AppleScriptSemanticsTests {
         #expect(describe(await transport.sent.first) == #"getd every «class file» whose (...) of «class cfol» "Docs""#)
     }
 
+    @Test("A handler's parameter is no variable outside of it")
+    func parameterOutsideHandler() async throws {
+        let transport = RecordingTransport()
+        _ = try await AppleScriptInterpreter.run(
+            "set theRecord to {wanted:\"Report\"}\ntell application \"Finder\" of machine \"m\"\n"
+                + "get every file of desktop whose name is wanted of theRecord\nend tell\n"
+                + "on helper(wanted)\nreturn wanted\nend helper",
+            transport: transport
+        )
+        #expect(await transport.sent.count == 1)
+    }
+
     @Test("A script that cannot be sent as written sends nothing", arguments: [
         // `delete` has no such parameter, and without it the command would mean more files.
         #"delete every file using folder "Old""#,
         #"delete every file at folder "Old""#,
         #"delete every file with replacing"#,
+        #"delete (get every file of desktop) using folder "Old""#,
         #"get every file whose name is "a" whose name is "b""#,
         "make new nonsense at desktop",
         "make new",

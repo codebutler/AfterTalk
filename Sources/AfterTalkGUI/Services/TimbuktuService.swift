@@ -156,9 +156,9 @@ final class TimbuktuService {
     var isDemoMode: Bool = false
     var lastError: String = ""
 
-    // Auth / FlashNote modal state (hosted inside Chooser when a Timbuktu host is selected)
+    // Login and FlashNote dialogs. They keep the host itself, because a scan can miss it meanwhile.
     @State var showAuthModal: Bool = false
-    @State var authHostID: String?
+    @State var authHost: TimbuktuHostEntry?
     @State var authPendingControlMode: Bool = false
     @State var authPendingFlashNote: Bool = false
     @State var authUseGuest: Bool = true
@@ -167,7 +167,7 @@ final class TimbuktuService {
     @State var authErrorText: String = ""
 
     @State var showFlashNoteModal: Bool = false
-    @State var flashNoteHostID: String?
+    @State var flashNoteHost: TimbuktuHostEntry?
     @State var flashNoteDraft: String = ""
     @State var flashNoteErrorText: String = ""
 
@@ -215,11 +215,14 @@ final class TimbuktuService {
         }
     }
 
-    private func mergeDiscoveredAppleTalk(_ discovered: [TimbuktuEndpoint]) {
-        // Keep manually added IP hosts and update/add discovered AppleTalk hosts.
+    func mergeDiscoveredAppleTalk(_ discovered: [TimbuktuEndpoint]) {
+        // Keep manually added IP hosts and hosts with an open window, and update/add discovered ones.
+        let openWindowHostIDs = Set(remoteWindows.filter(\.isOpen).map(\.hostID))
         var byID: [String: TimbuktuHostEntry] = [:]
         for existing in hosts {
             if case .ip = existing.endpoint.address {
+                byID[existing.id] = existing
+            } else if openWindowHostIDs.contains(existing.id) {
                 byID[existing.id] = existing
             }
         }
@@ -232,6 +235,15 @@ final class TimbuktuService {
             }
         }
         hosts = byID.values.sorted { $0.endpoint.name.localizedCaseInsensitiveCompare($1.endpoint.name) == .orderedAscending }
+    }
+
+    /// The entry of this host in the list, where its window looks it up. A scan during the login can
+    /// have taken it off, or found it again as a new entry.
+    private func listedHost(_ entry: TimbuktuHostEntry) -> TimbuktuHostEntry {
+        if let listed = hosts.first(where: { $0.id == entry.id }) { return listed }
+        hosts.append(entry)
+        hosts.sort { $0.endpoint.name.localizedCaseInsensitiveCompare($1.endpoint.name) == .orderedAscending }
+        return entry
     }
 
     @discardableResult
@@ -272,7 +284,7 @@ final class TimbuktuService {
     }
 
     private func promptLogin(to entry: TimbuktuHostEntry, forFlashNote: Bool, error: String = "") {
-        authHostID = entry.id
+        authHost = entry
         authPendingFlashNote = forFlashNote
         authErrorText = error
         showAuthModal = true
@@ -280,7 +292,7 @@ final class TimbuktuService {
 
     /// Opens the FlashNote dialog, after asking how to log in if the host is not known yet.
     func promptFlashNote(to entry: TimbuktuHostEntry) {
-        flashNoteHostID = entry.id
+        flashNoteHost = entry
         flashNoteDraft = ""
         flashNoteErrorText = ""
         if isDemoMode || savedCredentialsByHostID[entry.id] != nil {
@@ -291,7 +303,7 @@ final class TimbuktuService {
     }
 
     func submitAuthModal() {
-        guard let hostID = authHostID, let entry = hosts.first(where: { $0.id == hostID }) else {
+        guard let entry = authHost else {
             showAuthModal = false
             return
         }
@@ -307,7 +319,7 @@ final class TimbuktuService {
         savedCredentialsByHostID[entry.id] = creds
         showAuthModal = false
         if authPendingFlashNote {
-            flashNoteHostID = entry.id
+            flashNoteHost = entry
             showFlashNoteModal = true
         } else {
             openRemoteScreen(for: entry, controlMode: authPendingControlMode, credentials: creds)
@@ -340,6 +352,7 @@ final class TimbuktuService {
             return
         }
 
+        let entry = listedHost(entry)
         let win = TimbuktuRemoteScreenWindow(entry: entry, controlMode: controlMode)
         remoteWindows.append(win)
         entry.statusText = controlMode ? "Controlling" : "Observing"
@@ -497,7 +510,7 @@ final class TimbuktuService {
             }
             return
         }
-        flashNoteHostID = entry.id
+        flashNoteHost = entry
         flashNoteDraft = message
         if case TimbuktuError.authenticationFailed = error {
             savedCredentialsByHostID.removeValue(forKey: entry.id)

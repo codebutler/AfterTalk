@@ -473,20 +473,21 @@ public enum TFTPPathValidator {
         }
 
         // Open Firmware / BSDP boot file names often begin with "/" relative to the TFTP root.
-        let trimmed = rawPath.drop(while: { $0 == "/" })
+        // Split at every "/" scalar, as the file system does, also at one that a combining mark follows.
+        let trimmed = rawPath.unicodeScalars.drop(while: { $0 == "/" })
         guard !trimmed.isEmpty else { return nil }
 
         let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
         var components: [String] = []
         components.reserveCapacity(parts.count)
 
-        for rawPart in parts {
+        for rawPart in parts.map({ String($0) }) {
             // Reject empty segments ("a//b" or trailing "/") and any "." / ".." traversal.
             if rawPart.isEmpty || rawPart == "." || rawPart == ".." {
                 return nil
             }
             // Reject classic drive prefix tricks like "C:" or colon-injected paths.
-            if rawPart.contains(":") {
+            if rawPart.unicodeScalars.contains(":") {
                 return nil
             }
             components.append(String(rawPart))

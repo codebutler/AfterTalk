@@ -5,10 +5,12 @@
 // Dial-In server. All peers are in-process.
 
 import Foundation
+import Synchronization
 import Testing
 import AppleTalkCore
 import AppleTalkRouter
 import MacIPGateway
+import Utilities
 #if !os(WASI)
 import NIOCore
 import NIOPosix
@@ -273,12 +275,97 @@ struct DialInLimitsTests {
         #expect(try await proposedAuthentication(policy: ARAPAuthPolicy(users: [user]), mode: .none) == .chapMD5)
     }
 
+    /// Dials in over PPP with PAP and returns whether the login was accepted.
+    private func logIn(password: String, throttle: LoginThrottle, caller: String) async throws -> Bool {
+        let (serverEnd, clientEnd) = VirtualSerialEndpoint.makePair(label: caller)
+        let session = PPPSession(
+            stream: serverEnd,
+            configuration: PPPSessionConfiguration(
+                authPolicy: ARAPAuthPolicy(users: [ARAPUserAccount(username: "alice", password: "pw")]),
+                authMode: .pap, modemMode: .directRawMNP4
+            ),
+            networkBridge: MockPPPNetworkBridge(),
+            loginThrottle: throttle
+        )
+        let peer = TestPPPClientPeer(endpoint: clientEnd)
+        try await peer.open()
+        try await session.start()
+        try await peer.sendFrame(
+            protocolID: PPPProtocol.lcp,
+            information: PPPControlPacket(code: .configureRequest, identifier: 1, data: Data()).encode()
+        )
+        while let frame = await peer.nextFrame() {
+            if frame.protocolID == PPPProtocol.pap, let answer = PAPPacket.decode(frame.information) {
+                await session.stop(sendTerminate: false)
+                if case .authenticateAck = answer { return true }
+                return false
+            }
+            guard let packet = PPPControlPacket.decode(frame.information), packet.code == .configureRequest else { continue }
+            try await peer.sendFrame(
+                protocolID: PPPProtocol.lcp,
+                information: PPPControlPacket(code: .configureAck, identifier: packet.identifier, data: packet.data).encode()
+            )
+            try await peer.sendFrame(
+                protocolID: PPPProtocol.pap,
+                information: PAPPacket.authenticateRequest(identifier: 1, peerID: "alice", password: password).encode()
+            )
+        }
+        return false
+    }
+
+    @Test("Many other clients do not end the lockout of one")
+    func throttleCapacity() {
+        let throttle = LoginThrottle()
+        for _ in 0..<LoginThrottle.maxFailuresPerClient { throttle.failed("locked") }
+        for number in 0..<LoginThrottle.maxClients + 100 { throttle.failed("client \(number)") }
+        #expect(throttle.isLockedOut("locked"))
+    }
+
+    @Test("A caller that keeps guessing passwords is locked out over new connections, others are not", .timeLimit(.minutes(1)))
+    func loginThrottle() async throws {
+        let throttle = LoginThrottle()
+        #expect(try await logIn(password: "pw", throttle: throttle, caller: "a"))
+        for _ in 0..<LoginThrottle.maxFailuresPerClient {
+            #expect(try await !logIn(password: "guess", throttle: throttle, caller: "a"))
+        }
+        #expect(try await !logIn(password: "pw", throttle: throttle, caller: "a"))
+        #expect(try await logIn(password: "pw", throttle: throttle, caller: "b"))
+    }
+
     // MARK: - PPP keepalive
 
     @Test("A PPP caller is disconnected when the time limit is reached", .timeLimit(.minutes(1)))
     func pppTimeLimit() async throws {
         let echoes = try await runPPPCaller(echoInterval: 30_000, timeLimit: 1)
         #expect(echoes == 0)
+    }
+
+    @Test("The time limit counts from the moment the caller is connected", .timeLimit(.minutes(1)))
+    func pppTimeLimitStart() async throws {
+        let connected = Mutex<ContinuousClock.Instant?>(nil)
+        _ = try await runPPPCaller(echoInterval: 30_000, timeLimit: 2, wait: .milliseconds(2_500), onConnected: { _ in
+            connected.withLock { $0 = .now }
+        })
+        let start = try #require(connected.withLock { $0 })
+        #expect(ContinuousClock.now - start >= .milliseconds(1_500))
+    }
+
+    @Test("Packets are split to the size a PPP caller asked for", .timeLimit(.minutes(1)))
+    func pppPacketSize() async throws {
+        let sizes = Mutex<[Int]>([])
+        let packet = IPv4Packet(
+            identification: 9, ttl: 64, protocolNumber: 17, source: IPv4Address(10, 0, 0, 1),
+            destination: IPv4Address(10, 0, 0, 2), payload: Data(count: 1_300)
+        )
+        _ = try await runPPPCaller(echoInterval: 30_000, timeLimit: 1, mru: 576, onIPv4: { data in
+            sizes.withLock { $0.append(data.count) }
+        }) { session in
+            await session.sendOutboundIPv4(packet.serialize())
+        }
+        let received = sizes.withLock { $0 }
+        #expect(received.count == 3)
+        #expect(received.allSatisfy { $0 <= 576 })
+        #expect(received.reduce(0) { $0 + $1 - 20 } == 1_300)
     }
 
     @Test("A silent PPP caller is probed with Echo-Request and disconnected", .timeLimit(.minutes(1)))
@@ -288,7 +375,10 @@ struct DialInLimitsTests {
 
     /// Connects a caller that stops answering once it is active, and returns how many Echo-Requests it got before
     /// it was disconnected.
-    private func runPPPCaller(echoInterval: Int, timeLimit: UInt32 = 0) async throws -> Int {
+    private func runPPPCaller(
+        echoInterval: Int, timeLimit: UInt32 = 0, mru: UInt16? = nil, wait: Duration = .zero,
+        onIPv4: (Data) -> Void = { _ in }, onConnected: (PPPSession) async -> Void = { _ in }
+    ) async throws -> Int {
         let (serverEnd, clientEnd) = VirtualSerialEndpoint.makePair(label: "ppp-echo")
         let bridge = MockPPPNetworkBridge()
         let session = PPPSession(
@@ -307,17 +397,25 @@ struct DialInLimitsTests {
         try await peer.open()
         try await session.start()
 
+        try await Task.sleep(for: wait)
+
         // Acknowledge every server request and send our own; stop answering once active.
         try await peer.sendFrame(
             protocolID: PPPProtocol.lcp,
-            information: PPPControlPacket(code: .configureRequest, identifier: 1, data: Data()).encode()
+            information: PPPControlPacket(
+                code: .configureRequest, identifier: 1,
+                data: PPPConfigOption.encodeList(mru.map { [LCPOptionCodec.mru($0)] } ?? [])
+            ).encode()
         )
         var echoes = 0
         var ipcpRequested = false
         while let frame = await peer.nextFrame() {
+            if frame.protocolID == PPPProtocol.ipv4 { onIPv4(frame.information) }
             guard let packet = PPPControlPacket.decode(frame.information) else { continue }
             if packet.code == .echoRequest {
                 echoes += 1
+            } else if frame.protocolID == PPPProtocol.ipcp, packet.code == .configureAck {
+                await onConnected(session)
             } else if packet.code == .configureRequest {
                 try await peer.sendFrame(
                     protocolID: frame.protocolID,
@@ -375,6 +473,71 @@ struct DialInLimitsTests {
         }
         #expect(tags == [3, 4])
         await port.close()
+    }
+
+    @Test("A running server moves its port between routers, and callers keep their node numbers")
+    func movesBetweenRouters() async throws {
+        func hasPort(_ router: AppleTalkRouter) async -> Bool {
+            await router.snapshot().ports.contains { $0.id == "arap:601" }
+        }
+        let server = ARAPServer(configuration: ARAPServerConfiguration(tcpPort: 0, network: 601))
+        try await server.start()
+        let node = try #require(await server.routerPort.registerSession(sessionID: "s", preferredNode: 40) { _ in })
+            .clientAddress.node
+
+        let shared = AppleTalkRouter(config: AppleTalkRouterConfig(ports: []), ports: [])
+        try await shared.start()
+        await server.attachRouter(shared)
+        #expect(await hasPort(shared))
+        await server.attachRouter(shared)
+        #expect(await server.snapshot().isRunning)
+
+        await server.attachRouter(nil)
+        #expect(await !hasPort(shared))
+        let again = try #require(await server.routerPort.registerSession(sessionID: "t", preferredNode: node) { _ in })
+        #expect(again.clientAddress.node != node, "the first caller still has it")
+
+        await server.attachRouter(shared)
+        #expect(await hasPort(shared))
+        await server.stop()
+        #expect(await !hasPort(shared))
+        await shared.stop()
+    }
+
+    @Test("A router whose cable has the dial-in network number is not joined", arguments: [false, true])
+    func routerWithSameNetwork(runsFirst: Bool) async throws {
+        let cable = ARAPRouterPort(id: "cable", network: 602, zone: "LAN")
+        let other = AppleTalkRouter(config: AppleTalkRouterConfig(ports: [cable.config]), ports: [cable])
+        try await other.start()
+        let free = AppleTalkRouter(config: AppleTalkRouterConfig(ports: []), ports: [])
+        try await free.start()
+
+        let server = ARAPServer(
+            configuration: ARAPServerConfiguration(tcpPort: 0, network: 602), router: runsFirst ? other : nil
+        )
+        try await server.start()
+        let node = try #require(await server.routerPort.registerSession(sessionID: "s", preferredNode: 40) { _ in })
+            .clientAddress.node
+        if !runsFirst { await server.attachRouter(other) }
+        #expect(await server.snapshot().isRunning)
+        #expect(await server.snapshot().routerProblem?.contains("port cable") == true)
+        #expect(await other.snapshot().ports.map(\.id) == ["cable"])
+        let again = try #require(await server.routerPort.registerSession(sessionID: "t", preferredNode: node) { _ in })
+        #expect(again.clientAddress.node != node, "the first caller still has it")
+
+        await server.attachRouter(free)
+        #expect(await server.snapshot().routerProblem == nil)
+        #expect(await free.snapshot().ports.contains { $0.id == "arap:602" && $0.isSeeded })
+
+        // A second server with the same number does not push the first one out.
+        let second = ARAPServer(configuration: ARAPServerConfiguration(tcpPort: 0, network: 602), router: free)
+        try await second.start()
+        #expect(await second.snapshot().routerProblem != nil)
+        await second.stop()
+        #expect(await free.snapshot().ports.contains { $0.id == "arap:602" && $0.isSeeded })
+        await server.stop()
+        await free.stop()
+        await other.stop()
     }
 
     #if !os(WASI)

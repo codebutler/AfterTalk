@@ -36,9 +36,7 @@ struct ANACopyItemsModal: Screen {
         PopupModal(popupID, onDismiss: { ana.discardStagedCopyItem() }) { [self] in
             let modalW: Float = 468
             let resolvedMachine = targetMachine
-                ?? ana.machines.first(where: { $0.id == ana.copyItemsTargetMachineID })
-                ?? ana.selectedMachine
-            let targetName = resolvedMachine?.endpoint.name ?? "Selected Computer"
+            let targetName = resolvedMachine?.endpoint.name ?? "Classic Mac"
 
             // Classic Mac OS 9 dialog header with 32x32 folder icon + Charcoal/Geneva text
             Image(textureID: SystemIconTextures.shared.folder32, size: ImVec2(32, 32))

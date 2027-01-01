@@ -247,6 +247,8 @@ final class AppState {
         chooserServers = ChooserServers(discovery: discovery, saved: savedServerStore)
         let defaults = UserDefaults.standard
         macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
+        arapService.routerProvider = { [weak self] in self?.routerService.activeRouter }
+        routerService.onRouterWillStop = { [weak self] in await self?.arapService.followRouter().value }
         arapService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         timbuktuService.usesHelper = { [weak self] in self?.shouldUseHelper(forInterface: $0) ?? false }
         timbuktuService.confirmReadablePassword = { [weak self] hostName in
@@ -688,7 +690,7 @@ final class AppState {
 
         // Dial-In (ARAP) Server
         if arapService.autoStart && !arapService.isRunning && !arapService.isStarting {
-            arapService.start(attachedRouter: routerService.activeRouter)
+            arapService.start()
         }
 
         // NetBoot Server

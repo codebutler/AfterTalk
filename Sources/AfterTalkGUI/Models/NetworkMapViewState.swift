@@ -91,7 +91,7 @@ final class NetworkMapViewState {
     var pendingArchiveDrop: NetworkMapPendingArchiveDrop?
     /// Trigger for opening the authentic ANA Copy Items modal directly from a Network Map drop.
     @State var showDropANACopyModal: Bool = false
-    var dropANACopyTargetMachineID: String?
+    var dropANACopyTarget: ANALabMachine?
 
     // Camera (world coordinate at viewport center + zoom scale)
     var zoom: Float = 1.0

@@ -31,7 +31,7 @@ extension SettingsScreen {
 
     @UIBuilder func renderFinderBody(width: Float) -> Void {
         let boxInnerWidth = width - 20
-        let actionBtnW: Float = 164
+        let actionBtnW = max(164, ceil(UI.calcTextSize("Open System Settings...").x + 24))
 
         PlatinumGroupBox("AfterTalk File System", width: width) { [self] in
             Image(textureID: SystemIconTextures.shared.extension32, size: ImVec2(32, 32))
@@ -78,7 +78,17 @@ extension SettingsScreen {
                 }
             }
 
-            if fskit.helperStatus == .notRegistered || (fskit.helperStatus == .notFound && !fskit.isRunningFromApplications) {
+            let showInstallHelperButton: Bool = {
+                switch fskit.helperStatus {
+                case .notRegistered, .error:
+                    return true
+                case .notFound:
+                    return !fskit.isRunningFromApplications
+                case .checking, .enabled, .requiresApproval:
+                    return false
+                }
+            }()
+            if showInstallHelperButton {
                 Spacing()
                 Dummy(size: ImVec2(0, 0))
                 SameLine(offsetFromStartX: boxInnerWidth - actionBtnW)
@@ -104,6 +114,17 @@ extension SettingsScreen {
                     Button("Helper Monitor...", size: ImVec2(actionBtnW, 0)) { [self] in
                         appState.openHelperMonitorWindow()
                     }
+                }
+            }
+
+            if let helperError = fskit.helperErrorMessage, !helperError.isEmpty {
+                let alreadyShownInGuidance: Bool = {
+                    if case .error = fskit.helperStatus { return true }
+                    return false
+                }()
+                if !alreadyShownInGuidance {
+                    Spacing()
+                    ErrorText(helperError)
                 }
             }
         }
@@ -319,12 +340,15 @@ extension SettingsScreen {
         case .requiresApproval:
             return "Approve AfterTalk Helper in System Settings > Login Items & Extensions."
         case .notRegistered:
-            return "Click Enable Helper to register the background service."
+            return "Click Install Helper to register the background service."
         case .notFound:
             return fskit.isRunningFromApplications
                 ? "The helper service is missing from this build."
                 : "Move AfterTalk.app into /Applications to enable the helper service."
         case .error(let msg):
+            if let helperError = fskit.helperErrorMessage, !helperError.isEmpty {
+                return helperError
+            }
             return PlatinumForm.friendlyError(msg)
         case .checking, .enabled:
             return nil

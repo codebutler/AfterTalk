@@ -801,7 +801,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
 actor DSIServerSessionImpl: AFPServerSession {
     public nonisolated let sessionID: UInt8
     public nonisolated let clientDescription: String
-    /// Remote client IP address (without ephemeral TCP port) used to bucket `AFPLoginThrottle`
+    /// Remote client IP address (without ephemeral TCP port) used to bucket `LoginThrottle`
     /// independently per TCP client instead of collapsing all TCP clients onto key `0`.
     public nonisolated let clientIPAddress: String
 

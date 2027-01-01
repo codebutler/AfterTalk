@@ -80,6 +80,16 @@ public actor AppleTalkRouter {
     private var pendingZIPQueries: [UInt16: (portID: String, router: AppleTalkAddress?)] = [:]
     /// Networks learned from RTMP that AURP peers hear about as soon as their zones are known.
     private var unannouncedNetworks: Set<UInt16> = []
+
+    /// One route that an exterior peer offers, with the zones it gave for it.
+    private struct ExteriorReport {
+        let route: AURPRouteTuple
+        var zones: [String]?
+    }
+
+    /// What each exterior port's peer offers now, by port and first network number, whether or not
+    /// the routing table uses it. See ``restoreExteriorRoutes()``.
+    private var exteriorReports: [String: [UInt16: ExteriorReport]] = [:]
     /// The last range each port was refused, so that a repeated one is logged once.
     private var refusedRanges: [String: AppleTalkNetworkRange] = [:]
 
@@ -189,7 +199,7 @@ public actor AppleTalkRouter {
                     active.isSeeded = true
                     zit.setCompleteZones(
                         for: range,
-                        zones: port.config.zones,
+                        zones: port.config.seedZones,
                         defaultZone: port.config.effectiveDefaultZone
                     )
                 }
@@ -312,11 +322,23 @@ public actor AppleTalkRouter {
 
     /// Dynamically attach and open a `RouterPort` while the router is running
     /// (used for `P2PRouterPort` as Trusted Peers come online without restarting local LAN ports).
-    public func attachPort(_ port: any RouterPort) async throws {
+    ///
+    /// - Parameter onlyIfFree: Throw, and change nothing, if a port with this ID exists or its network
+    ///   range is taken, after waiting for a probe that decides that. Otherwise it replaces that port, and gets no route for a range that another
+    ///   cable has.
+    public func attachPort(_ port: any RouterPort, onlyIfFree: Bool = false) async throws {
         guard isRunning else {
             throw RouterConfigError.invalidPortSpec("Router is not running")
         }
         let gen = lifecycleGeneration
+        if onlyIfFree {
+            let detachGen = portDetachGenerations[port.id] ?? 0
+            await waitForProbes(overlapping: port)
+            guard isRunning, lifecycleGeneration == gen, (portDetachGenerations[port.id] ?? 0) == detachGen else {
+                throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
+            }
+            try checkIsFree(port)
+        }
         if activePorts[port.id] != nil {
             await detachPort(id: port.id)
         }
@@ -354,6 +376,16 @@ public actor AppleTalkRouter {
             throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
         }
 
+        if onlyIfFree {
+            // Checked again, because `open` suspends. Nothing suspends from here until the port has its route.
+            do {
+                try checkIsFree(port)
+            } catch {
+                await port.close()
+                throw error
+            }
+        }
+
         // If another attachPort for the same ID completed while we were suspended, replace it cleanly.
         if activePorts[port.id] != nil {
             let beforeReplaceGen = portDetachGenerations[port.id] ?? 0
@@ -381,7 +413,7 @@ public actor AppleTalkRouter {
            connectCable(range, portID: port.id, isExtended: port.isExtended) {
             active.networkRange = range
             active.isSeeded = true
-            zit.setCompleteZones(for: range, zones: port.config.zones, defaultZone: port.config.effectiveDefaultZone)
+            zit.setCompleteZones(for: range, zones: port.config.seedZones, defaultZone: port.config.effectiveDefaultZone)
         }
 
         activePorts[port.id] = active
@@ -401,6 +433,34 @@ public actor AppleTalkRouter {
         routerLogger.info("Hot-plugged router port '\(port.id)' (\(port.config.kind.rawValue))")
     }
 
+    /// Throws if `port` exists already, or if its range overlaps a known route or the range that another
+    /// port will use when its probe finds no router (ranges of two networks must not overlap, Inside
+    /// AppleTalk, 2nd Ed., Ch. 5 p. 5-25).
+    private func checkIsFree(_ port: any RouterPort) throws {
+        guard activePorts[port.id] == nil else { throw RouterConfigError.duplicatePortID(port.id) }
+        guard let range = port.config.networkRange else { return }
+        let routed = routingTable.entries.first {
+            !$0.state.isBad && RoutingTable.rangesOverlap($0.networkRange, range)
+        }?.portID
+        if let other = routed ?? portsPlanning(range).first { throw RouterConfigError.overlappingRanges(port.id, other) }
+    }
+
+    /// The ports that have no network yet and will use one that overlaps `range` if they find no router.
+    private func portsPlanning(_ range: AppleTalkNetworkRange) -> [String] {
+        activePorts.values.filter { other in
+            let config = other.port.config
+            return !config.kind.isExterior && !other.isSeeded && config.seedMode != .nonSeed
+                && config.networkRange.map { RoutingTable.rangesOverlap($0, range) } == true
+        }.map(\.port.id)
+    }
+
+    /// Waits until each port that may want the range of `port` has its network. A router on its cable can
+    /// give it another one, and then the range is free.
+    private func waitForProbes(overlapping port: any RouterPort) async {
+        guard let range = port.config.networkRange else { return }
+        for probe in portsPlanning(range).compactMap({ softSeedTasks[$0] }) { await probe.value }
+    }
+
     /// Dynamically detach and close a port, withdrawing its routes/zones and notifying peers.
     public func detachPort(id portID: String) async {
         // Bump synchronously before any `await` so any concurrent `attachPort` suspended
@@ -416,6 +476,8 @@ public actor AppleTalkRouter {
         for range in removed {
             zit.removeNetwork(range)
         }
+        exteriorReports.removeValue(forKey: portID)
+        if !removed.isEmpty { restoreExteriorRoutes() }
 
         let removedActive = activePorts.removeValue(forKey: portID)
         removedActive?.packetQueue.stop()
@@ -652,6 +714,14 @@ public actor AppleTalkRouter {
                 deletedEntries.append(entry)
             }
         }
+        if restoreExteriorRoutes() {
+            // An outside peer's route took the place of one that was still in the table, but bad.
+            for entry in routingTable.entries where exteriorPorts.contains(entry.portID) {
+                guard let old = preEntriesByRange[entry.networkRange], !exteriorPorts.contains(old.portID),
+                      !deletedRanges.contains(entry.networkRange) else { continue }
+                deletedEntries.append(old)
+            }
+        }
         if !deletedEntries.isEmpty {
             // Validity aging only ever deletes indirect RTMP routes (distance > 0; Inside AppleTalk
             // 2nd Ed., Ch. 5 p. 5-23), so pushExteriorDeletion forwards ND updates to AURP peers
@@ -742,7 +812,7 @@ public actor AppleTalkRouter {
         activePorts[portID] = active
         zit.setCompleteZones(
             for: range,
-            zones: active.port.config.zones,
+            zones: active.port.config.seedZones,
             defaultZone: active.port.config.effectiveDefaultZone
         )
         // Re-acquire an AARP/node address inside the fallback cable range if the port opened
@@ -1371,6 +1441,7 @@ public actor AppleTalkRouter {
             for added in delta.added {
                 zit.ensureNetwork(added)
             }
+            restoreExteriorRoutes()
             if !delta.added.isEmpty {
                 let targetAddr = AppleTalkAddress(network: rtmp.header.routerNet, node: rtmp.header.routerNode, socket: ZIPConstants.socket)
                 await sendZIPQuery(for: delta.added.map(\.start), outPort: packet.portID, target: .unicast(targetAddr))
@@ -2167,6 +2238,10 @@ public actor AppleTalkRouter {
     private func handleExteriorEvent(_ event: ExteriorPortRoutingEvent) async {
         switch event {
         case .routesSynced(let portID, let routes, let zonesByNet):
+            exteriorReports[portID] = Dictionary(
+                routes.map { ($0.rangeStart, ExteriorReport(route: $0, zones: zonesByNet[$0.rangeStart])) },
+                uniquingKeysWith: { _, last in last }
+            )
             let oldRanges = Set(routingTable.entries.filter { $0.portID == portID }.map(\.networkRange))
             var newRanges = Set<AppleTalkNetworkRange>()
             for route in routes {
@@ -2177,6 +2252,7 @@ public actor AppleTalkRouter {
             for stale in oldRanges.subtracting(newRanges) {
                 withdrawExteriorRoute(range: stale, portID: portID)
             }
+            restoreExteriorRoutes()
             if var active = activePorts[portID] {
                 active.isSeeded = !routes.isEmpty
                 activePorts[portID] = active
@@ -2190,16 +2266,22 @@ public actor AppleTalkRouter {
                 let range = AppleTalkNetworkRange(start: route.rangeStart, end: route.rangeEnd)
                 switch ev.eventCode {
                 case .netAdded, .netDistChange:
+                    exteriorReports[portID, default: [:]][route.rangeStart] = ExteriorReport(
+                        route: route,
+                        zones: zonesByNet[route.rangeStart] ?? exteriorReports[portID]?[route.rangeStart]?.zones
+                    )
                     installExteriorRoute(route, portID: portID, zones: zonesByNet[route.rangeStart])
                     routesChanged = true
                 case .netDeleted, .netRouteChange:
                     // RFC 1504 p. 36 & AIR 3.0.1 CODE:1 `0x628c` (`09-appletalk-core-aurp.md` §3.4):
                     // `NRC` (event code 3, `.netRouteChange`) deletes the route from the peer.
+                    exteriorReports[portID]?.removeValue(forKey: route.rangeStart)
                     withdrawExteriorRoute(range: range, portID: portID)
                     routesChanged = true
                 case .netZoneChange:
-                    if let zones = zonesByNet[route.rangeStart], !zones.isEmpty,
-                       routingTable.entry(forExactRange: range)?.portID == portID {
+                    guard let zones = zonesByNet[route.rangeStart], !zones.isEmpty else { break }
+                    exteriorReports[portID]?[route.rangeStart]?.zones = zones
+                    if routingTable.entry(forExactRange: range)?.portID == portID {
                         zit.setCompleteZones(for: range, zones: zones)
                     }
                 case .null:
@@ -2207,10 +2289,12 @@ public actor AppleTalkRouter {
                 }
             }
             if routesChanged {
+                restoreExteriorRoutes()
                 await broadcastRTMPDataAllPorts()
             }
 
         case .peerDisconnected(let portID):
+            exteriorReports.removeValue(forKey: portID)
             let removed = routingTable.removeRoutes(forPort: portID)
             for range in removed {
                 zit.removeNetwork(range)
@@ -2219,7 +2303,35 @@ public actor AppleTalkRouter {
                 active.isSeeded = false
                 activePorts[portID] = active
             }
+            if restoreExteriorRoutes() { await broadcastRTMPDataAllPorts() }
         }
+    }
+
+    /// Installs the routes that exterior peers offer to networks which no longer have a usable one.
+    ///
+    /// The table holds one route per network, so an offer that is not the shortest is refused or
+    /// replaced (*Inside AppleTalk, 2nd Ed.*, Ch. 5, p. 5-25). An RTMP router offers its table
+    /// again after ten seconds, but an AURP or P2P peer sends only what changes (RFC 1504, Routing
+    /// Information Update packets), so what it offered last is kept in ``exteriorReports``.
+    /// - Returns: Whether a route was installed.
+    @discardableResult
+    private func restoreExteriorRoutes() -> Bool {
+        guard exteriorReports.contains(where: { !$0.value.isEmpty }) else { return false }
+        let usable = Set(routingTable.entries.lazy.filter { !$0.state.isBad }.map(\.networkRange))
+        let offers = portOrder
+            .filter { activePorts[$0] != nil }
+            .flatMap { portID in (exteriorReports[portID] ?? [:]).values.map { (portID: portID, report: $0) } }
+            .filter { !usable.contains(AppleTalkNetworkRange(start: $0.report.route.rangeStart, end: $0.report.route.rangeEnd)) }
+            .sorted { ($0.report.route.distance, $0.report.route.rangeStart) < ($1.report.route.distance, $1.report.route.rangeStart) }
+        var restored = false
+        for (portID, report) in offers {
+            let range = AppleTalkNetworkRange(start: report.route.rangeStart, end: report.route.rangeEnd)
+            // The nearest offer comes first.
+            if let entry = routingTable.entry(forExactRange: range), !entry.state.isBad { continue }
+            installExteriorRoute(report.route, portID: portID, zones: report.zones)
+            if routingTable.entry(forExactRange: range)?.portID == portID { restored = true }
+        }
+        return restored
     }
 
     /// Installs a route advertised by an exterior peer, and its zones only if the routing table

@@ -20,7 +20,7 @@ import Utilities
 struct PrintCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "print",
-        abstract: "AppleTalk, LPR & AirPrint Printing (PAP: LaserWriter, ImageWriter II/LQ, DeskWriter; RFC 1179 LPR; AirPrint/IPP 2.0)",
+        abstract: "AppleTalk, LPR & AirPrint Printing (PAP: LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus; RFC 1179 LPR; AirPrint/IPP 2.0)",
         subcommands: [List.self, Discover.self, Status.self, Send.self, Utility.self, Serve.self, AirPrint.self, CUPS.self]
     )
 
@@ -73,7 +73,7 @@ struct PrintCommand: AsyncParsableCommand {
         zone: String,
         client: AppleTalkClient
     ) async throws -> (name: String, address: AppleTalkAddress, printerType: ClassicPrinterType) {
-        let searchTypes = explicitType.map { [$0.nbpType] } ?? ClassicPrinterType.allSupportedNBPTypes
+        let searchTypes = explicitType?.allNBPTypes ?? ClassicPrinterType.allSupportedNBPTypes
         do {
             let resolved = try await PAPPrinterResolver.resolve(
                 target: target,
@@ -158,7 +158,7 @@ struct PrintCommand: AsyncParsableCommand {
     struct List: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "list",
-            abstract: "Discover AppleTalk printers (LaserWriter, ImageWriter, LQ, DeskWriter, StyleWriter) via NBP and query PAP status"
+            abstract: "Discover AppleTalk printers (LaserWriter, ImageWriter, LQ, DeskWriter, EPSON Stylus, StyleWriter) via NBP and query PAP status"
         )
 
         @OptionGroup var parent: PrintCommand
@@ -169,7 +169,7 @@ struct PrintCommand: AsyncParsableCommand {
         @Option(name: .long, help: "NBP discovery timeout in seconds (default: 3.0)")
         var timeout: Double = 3.0
 
-        @Option(name: .long, help: "Filter by printer type: laserwriter, imagewriter, lq, deskwriter, stylewriter (repeatable/comma-separated)")
+        @Option(name: .long, help: "Filter by printer type: laserwriter, imagewriter, lq, deskwriter, epson, stylewriter (repeatable/comma-separated)")
         var type: [String] = []
 
         func run() async throws {
@@ -182,7 +182,7 @@ struct PrintCommand: AsyncParsableCommand {
     struct Discover: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "discover",
-            abstract: "Discover AppleTalk printers (LaserWriter, ImageWriter II/LQ, DeskWriter, StyleWriter) via NBP and query live PAP status"
+            abstract: "Discover AppleTalk printers (LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, StyleWriter) via NBP and query live PAP status"
         )
 
         @OptionGroup var parent: PrintCommand
@@ -193,7 +193,7 @@ struct PrintCommand: AsyncParsableCommand {
         @Option(name: .long, help: "NBP discovery timeout in seconds (default: 3.0)")
         var timeout: Double = 3.0
 
-        @Option(name: .long, help: "Filter by printer type: laserwriter, imagewriter, lq, deskwriter, stylewriter (repeatable/comma-separated)")
+        @Option(name: .long, help: "Filter by printer type: laserwriter, imagewriter, lq, deskwriter, epson, stylewriter (repeatable/comma-separated)")
         var type: [String] = []
 
         func run() async throws {
@@ -214,7 +214,7 @@ struct PrintCommand: AsyncParsableCommand {
         @Argument(help: "Printer name (NBP object or object:Type) or AppleTalk address (net.node.socket)")
         var printer: String
 
-        @Option(name: .long, help: "Printer type hint: laserwriter, imagewriter, lq, deskwriter, stylewriter")
+        @Option(name: .long, help: "Printer type hint: laserwriter, imagewriter, lq, deskwriter, epson, stylewriter")
         var type: String?
 
         @Option(name: .long, help: "AppleTalk zone for NBP lookup (default: '*')")
@@ -252,7 +252,7 @@ struct PrintCommand: AsyncParsableCommand {
     struct Send: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "send",
-            abstract: "Send a PostScript, PDF, image, plain-text, or raw file to a LaserWriter, ImageWriter II/LQ, or DeskWriter over PAP"
+            abstract: "Send a PostScript, PDF, image, plain-text, or raw file to a LaserWriter, ImageWriter II/LQ, DeskWriter, or EPSON Stylus over PAP"
         )
 
         @OptionGroup var parent: PrintCommand
@@ -263,10 +263,10 @@ struct PrintCommand: AsyncParsableCommand {
         @Option(name: [.short, .long], help: "Printer name (NBP object or object:Type) or AppleTalk address (net.node.socket)")
         var printer: String
 
-        @Option(name: .long, help: "Target printer type override: laserwriter, imagewriter, lq, deskwriter (auto-detected from NBP)")
+        @Option(name: .long, help: "Target printer type override: laserwriter, imagewriter, lq, deskwriter, epson (auto-detected from NBP)")
         var type: String?
 
-        @Flag(name: .long, help: "Enable 4-color CMYK ribbon/ink encoding when printing images to ImageWriter II/LQ or DeskWriter")
+        @Flag(name: .long, help: "Enable 4-color CMYK ribbon/ink encoding when printing images to ImageWriter II/LQ, DeskWriter or EPSON Stylus")
         var color: Bool = false
 
         @Option(name: .long, help: "AppleTalk zone for NBP lookup (default: '*')")
@@ -278,7 +278,7 @@ struct PrintCommand: AsyncParsableCommand {
             let explicitType: ClassicPrinterType?
             if let rawType = type {
                 guard let parsed = ClassicPrinterType.from(cliToken: rawType) else {
-                    throw ValidationError("Unknown printer type '\(rawType)'. Valid types: laserwriter, imagewriter, lq, deskwriter.")
+                    throw ValidationError("Unknown printer type '\(rawType)'. Valid types: laserwriter, imagewriter, lq, deskwriter, epson.")
                 }
                 explicitType = parsed
             } else {

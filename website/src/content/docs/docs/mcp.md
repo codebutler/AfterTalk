@@ -251,7 +251,7 @@ Connect local AI clients (Claude Desktop, Claude Code, Codex, Cursor, VS Code) t
 }
 ```
 
-For first-time pairing, pass `--pair aftadmin1...` once to register the client’s identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools. See [Headless Daemon & Remote Control](/AfterTalk/docs/remote-daemon/).
+For first-time pairing, pass `--pair aftadmin1...` once to register the client’s identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools that do not connect to other computers, so no `talk_discover`, `talk_probe` or `afp_connect`. See [Headless Daemon & Remote Control](/AfterTalk/docs/remote-daemon/).
 
 ## Real-hardware service & transport options
 

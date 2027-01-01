@@ -1083,6 +1083,15 @@ public enum DaemonServiceConfigParser {
         let a2VolDir = a2Obj?["volume_dir"]?.stringValue ?? cfg["apple2_volume_dir"]?.stringValue
         let a2VolName = a2Obj?["volume_name"]?.stringValue ?? cfg["apple2_volume_name"]?.stringValue
         let a2AllowGuest = a2Obj?["allow_guest"]?.boolValue ?? cfg["apple2_allow_guest"]?.boolValue ?? true
+        let a2AFPUsername = a2Obj?["afp_username"]?.stringValue
+            ?? a2Obj?["username"]?.stringValue
+            ?? cfg["apple2_afp_username"]?.stringValue
+        let a2AFPPassword: String?
+        if let a2Obj, let nested = try secrets.value(of: "afp_password", in: a2Obj) ?? secrets.value(of: "password", in: a2Obj) {
+            a2AFPPassword = nested
+        } else {
+            a2AFPPassword = try secrets.value(of: "apple2_afp_password", in: cfg)
+        }
 
         let defaultEnablePPC = !(enableA2 && cfg["images_dir"] == nil)
         let enablePPC = cfg["enable_ppc"]?.boolValue ?? defaultEnablePPC
@@ -1125,7 +1134,9 @@ public enum DaemonServiceConfigParser {
             apple2EnableAFP: a2EnableAFP,
             apple2AFPVolumeDirectoryPath: a2VolDir,
             apple2AFPVolumeName: a2VolName,
-            apple2AFPAllowGuest: a2AllowGuest
+            apple2AFPAllowGuest: a2AllowGuest,
+            apple2AFPUsername: a2AFPUsername,
+            apple2AFPPassword: a2AFPPassword
         )
     }
 

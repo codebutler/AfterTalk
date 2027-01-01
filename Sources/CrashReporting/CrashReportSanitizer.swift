@@ -54,6 +54,7 @@ public enum CrashReportSanitizer {
         "imagewriter",
         "deskwriter",
         "stylewriter",
+        "epsonlq2",
         "workstation",
         "timelord",
         "ppctoolbox",

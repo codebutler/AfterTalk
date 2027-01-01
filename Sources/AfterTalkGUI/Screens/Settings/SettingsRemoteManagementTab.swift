@@ -46,6 +46,14 @@ extension SettingsScreen {
 
     @UIBuilder func renderRemoteManagementBody(width: Float) -> Void {
         let rm = appState.remoteManagementService
+        #if !os(WASI)
+        if !appState.isInteractiveMockMode && !ScreenshotCapture.isAutomatedCaptureSession {
+            let _ = rm.refreshRepeatedly { [weak appState] in
+                appState?.showSettings == true
+                    && appState?.selectedSettingsTab == SettingsPane.remoteManagement.rawValue
+            }
+        }
+        #endif
         let labelColX = PlatinumForm.labelColumnX(
             labels: ["LAN Port:"],
             startX: 0,
