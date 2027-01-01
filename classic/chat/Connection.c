@@ -122,7 +122,11 @@ static void TakeNickname(Connection *connection) {
     // A longer one than that becomes shorter in the room too.
     unsigned char text[3 * 31];
     long length = RomanToText(gSettings.nickname + 1, gSettings.nickname[0], text, sizeof text);
-    while (length > 63 || (length > 0 && length < (long)sizeof text && (text[length] & 0xC0) == 0x80)) length--;
+    if (length > 63) {
+        length = 63;
+        while (length > 0 && (text[length] & 0xC0) == 0x80) length--;  // Not in the middle of a character
+    }
+    if (length < 0) length = 0;
     connection->nickname[0] = length;
     BlockMove((Ptr)text, (Ptr)connection->nickname + 1, length);
 }
@@ -370,6 +374,8 @@ static void Joined(Connection *connection, Reader *answer) {
 
 static void RunJoining(Connection *connection) {
     Str31 machine;
+    Str63 text;
+    long length;
     short result;
     Reader answer;
     if (Ended(&connection->door, &result, &answer)) {
@@ -395,7 +401,9 @@ static void RunJoining(Connection *connection) {
     Put(&connection->door, connection->nonce, 4);
     PutString(&connection->door, connection->nickname);
     GetMachineName(machine);
-    PutString(&connection->door, machine);
+    length = RomanToText(machine + 1, machine[0], text + 1, 63);
+    text[0] = length < 0 ? 0 : length;
+    PutString(&connection->door, text);
     connection->nextTry = Ticks() + 2 * kTicksPerSecond;
     Start(connection, &connection->door, kJoin, true);
 }
@@ -478,7 +486,8 @@ static void ReadPeople(Connection *connection, Reader *answer) {
         connection->loading = old;
         connection->peopleCount = total;
         connection->peopleLoading = 0;
-        connection->wantsPeople = false;
+        // A poll can have told of a newer one while this one was on its way.
+        connection->wantsPeople = (long)(connection->newestPeople - version) > 0;
         ShowPeople(connection);
     }
 }
@@ -519,7 +528,10 @@ static void RunQueue(Connection *connection) {
         BlockMove((Ptr)next->text, (Ptr)request->end, next->length);
         request->end += next->length;
         connection->nextSend = Ticks() + kTicksPerSecond / 2;
-        Start(connection, request, kPost, true);
+        if (Start(connection, request, kPost, true) != noErr) {
+            connection->nextSend = Ticks() + kTicksPerSecond;
+            Failed(connection);
+        }
     }
 }
 
@@ -552,7 +564,12 @@ static void RunJoined(Connection *connection) {
         Put(request, connection->lastEvent, 4);
         Put(request, connection->newestPeople, 4);
         Put(request, kPollSeconds, 1);
-        if (Start(connection, request, kPoll, false) != noErr) connection->nextTry = Ticks() + kTicksPerSecond;
+        if (Start(connection, request, kPoll, false) != noErr) {
+            // AppleTalk was turned off, for example.
+            connection->nextTry = Ticks() + kTicksPerSecond;
+            Failed(connection);
+            if (connection->state != kJoined) return;
+        }
     }
     if (connection->wantsPeople && !connection->list.isRunning && Ticks() >= connection->nextTry) {
         Request *request = &connection->list;

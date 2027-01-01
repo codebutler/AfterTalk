@@ -415,6 +415,10 @@ void EndGlyphs(GlyphLine *line) {
     FontInfo font;
     short i;
     if (line->length == 0) return;
+    if ((*line->field)->teLength > kFieldLimit - line->length) {
+        line->length = line->runs = 0;  // TextEdit does not check this itself
+        return;
+    }
     styles = (StScrpHandle)NewHandle(sizeof(short) + line->runs * sizeof(ScrpSTElement));
     if (styles == NULL) {
         line->length = line->runs = 0;  // Lost, but there is room for what follows
@@ -582,7 +586,7 @@ __asm__(
 void ShowColorEmoji(TEHandle field) {
     ProcPtr hook = (ProcPtr)DrawHook;
     long version;
-    if (gHasColor && Gestalt('te  ', &version) == noErr && version >= kTextEditVersion) TECustomHook(kDrawHook, &hook, field);
+    if (gHasColor && Ask('te  ', &version) && version >= kTextEditVersion) TECustomHook(kDrawHook, &hook, field);
 }
 
 typedef struct {

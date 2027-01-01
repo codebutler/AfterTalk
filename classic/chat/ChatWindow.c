@@ -17,8 +17,9 @@ enum {
     kMargin = 4,
     kPaletteIcon = 0,            // The first emoji, a smiling face
     kZoomWindow = 8,             // A document window with a zoom box (Toolbox Essentials, p. 4-9)
-    // TextEdit stops at 32,767 characters, and at as many dots from top to bottom.
-    kTranscriptLimit = 20000, kTranscriptCut = 5000,
+    // TextEdit stops at 32,767 characters, and at as many dots from top to bottom. What the room sends at once can be
+    // 13,600 characters here: 500 emoji without a picture, as their names.
+    kTranscriptLimit = 18000, kTranscriptKept = 13000,
     kLineLimit = 1800,
     kSpareMemory = 40 * 1024L,   // A new window must leave this much
 };
@@ -257,12 +258,12 @@ typedef struct {
     Boolean follows;
 } ChatLine;
 
-// Takes the oldest lines away before TextEdit has too much.
+// Takes the oldest lines away, so that the next one has room.
 static void CutOldLines(Chat *chat) {
     TEPtr text = *chat->transcript;
     short cut = 0, selected, end;
-    if (text->teLength > kTranscriptLimit) cut = kTranscriptCut;
-    else if (text->nLines > kLineLimit) cut = text->lineStarts[kLineLimit / 4];
+    if (text->nLines > kLineLimit) cut = text->lineStarts[text->nLines - kLineLimit * 3 / 4];
+    if (text->teLength > kTranscriptLimit && cut < text->teLength - kTranscriptKept) cut = text->teLength - kTranscriptKept;
     if (cut == 0) return;
     while (cut < text->teLength && (*(CharsHandle)text->hText)[cut] != '\r') cut++;
     if (cut < text->teLength) cut++;
@@ -728,7 +729,7 @@ static void Send(Chat *chat) {
 
 void TypeInChatWindow(WindowPtr window, char key) {
     Chat *chat = ChatOf(window);
-    Boolean isArrow = key >= 28 && key <= 31, isDelete = key == 8;
+    Boolean isArrow = key >= 28 && key <= 31, isDelete = key == 8 || key == kForwardDelete;
     SetPort(window);
     switch (key) {
     case 1: ScrollTo(chat, 0); return;                                       // Home
@@ -741,6 +742,7 @@ void TypeInChatWindow(WindowPtr window, char key) {
         Send(chat);
     } else if (isArrow || isDelete || (unsigned char)key >= ' ') {
         if (!isArrow && !isDelete && SpareBytes(chat->input, kMaxText) < KeyBytes(key)) SysBeep(5);
+        else if (key == kForwardDelete) DeleteForward(chat->input);
         else TypeGlyph(chat->input, key);
     }
 }

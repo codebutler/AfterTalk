@@ -95,7 +95,7 @@ static long ApplicationLimit(void) { return *(volatile long *)0x130; }
 // MARK: - Text
 
 typedef struct {
-    char text[600];
+    char text[kMaxText];
     short length;
 } Text;
 

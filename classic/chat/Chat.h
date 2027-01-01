@@ -29,6 +29,9 @@ enum {
     kMaxText = 500,           // Bytes in a message that we send (docs/CLASSIC_CHAT_PROTOCOL.md)
     kGeneva = 3,              // Font numbers (Inside Macintosh, Volume I, p. 219)
     kScrollBarWidth = 15,
+    kFieldLimit = 32000,      // Characters in a field of TextEdit, which counts them up to 32,767
+    kForwardDelete = 127,     // The key's character
+    kUnknownTrap = 0xA89F,    // `_Unimplemented`, whose address a trap has that isn't there
 };
 
 // Resources, see Chat.r.
@@ -44,6 +47,10 @@ enum {
 };
 
 // MARK: - Support.c
+
+// Asks the Gestalt Manager, if there is one. Use it instead of `Gestalt`.
+Boolean Ask(OSType selector, long *answer);
+void DeleteForward(TEHandle field);
 
 typedef struct {
     Str31 nickname;         // In MacRoman, as it is typed

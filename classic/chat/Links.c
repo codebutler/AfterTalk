@@ -27,7 +27,7 @@ pascal long ConfigLaunch(ComponentInstance config, ConstStringPtr hint, Ptr text
 static ComponentInstance OpenInternetConfig(void) {
     ComponentInstance config;
     long answer;
-    if (Gestalt('cpnt', &answer) != noErr) return NULL;
+    if (!Ask('cpnt', &answer)) return NULL;
     config = OpenConfig(kConfigType, kConfigSubtype);
     if (config == NULL) return NULL;
     if (ConfigStart(config, 'ATch') == noErr) {

@@ -198,6 +198,30 @@ def use_emoji(macs: Dict[str, Mac], room: Server) -> bool:
     return ok
 
 
+def fill_up(macs: Dict[str, Mac], room: Server) -> bool:
+    """Many long messages: the program forgets the oldest lines and goes on. The forward Delete key deletes."""
+    for _ in range(8):
+        room.type("\U0001FAE9" * 450)  # Without a picture, so the Macs show its name
+        time.sleep(2)
+    time.sleep(20)
+    ok = True
+    for name, mac in macs.items():
+        mac.screenshot("full")
+        try:
+            if isinstance(mac, SnowMac):
+                say(mac, "Still here", room, f"{shown(name)}: Still here")
+            else:
+                mac.type("Still herex")
+                mac.key("Left")
+                mac.key("Delete")
+                say(mac, "!", room, f"{shown(name)}: Still here!")
+        except Exception as error:
+            log(f"PROBLEM {name}: {error}")
+            ok = False
+        mac.screenshot("full-later")
+    return ok
+
+
 def find_link(mac: Mac) -> Optional[Tuple[int, int]]:
     """A dot of a line under a link in the transcript, where the window opens: blue, and blue beside it."""
     pixels = mac.pixels()
@@ -376,6 +400,8 @@ def main() -> int:
                     macs[name].click(*place)
                     time.sleep(30)
                     macs[name].screenshot("link-clicked")
+            if not fill_up({name: macs[name] for name in joined}, room):
+                ok = False
             for name in joined:
                 if isinstance(macs[name], SnowMac) or name in ("Alan", "Edsger"):  # These show something else
                     continue

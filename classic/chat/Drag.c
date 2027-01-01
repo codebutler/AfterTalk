@@ -18,7 +18,7 @@ static Boolean gIsLit;            // The field that a drop would go in
 static Boolean CanDrag(void) {
     static char known;            // 1 for no, 2 for yes
     long answer;
-    if (known == 0) known = Gestalt('drag', &answer) == noErr && (answer & 1) != 0 ? 2 : 1;
+    if (known == 0) known = Ask('drag', &answer) && (answer & 1) != 0 ? 2 : 1;
     return known == 2;
 }
 
