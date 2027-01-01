@@ -28,7 +28,7 @@ extension StandaloneMCPBackend {
         let effectiveZone = (zone?.isEmpty == false) ? zone! : "*"
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 300)
 
-        if case .etherTalk(let iface) = tx {
+        if case .etherTalk(let iface) = tx, !configuration.useXPC {
             let device = try await PlatformFactory.createRawEthernetDeviceAsync(
                 interface: iface,
                 promiscuous: true,
@@ -481,7 +481,7 @@ extension StandaloneMCPBackend {
 
         let tx = try resolveAppleTalkTransport(transport)
         let directAddr = try? AddressParser.parseAddress(trimmed)
-        if case .etherTalk(let iface) = tx {
+        if case .etherTalk(let iface) = tx, !configuration.useXPC {
             let device = try await PlatformFactory.createRawEthernetDeviceAsync(
                 interface: iface,
                 promiscuous: true,

@@ -93,7 +93,7 @@ struct PeerFileServerTests {
         await alice.start()
         await bob.start()
         let aliceNode = try await alice.startAppleTalkNode()
-        try await bob.startAppleTalkNode()
+        let bobNode = try await bob.startAppleTalkNode()
         await bob.attachAFPServer(server, offersToPeers: true)
 
         _ = try await alice.sendTrustRequest(peerReference: bobID.peerCode, note: "")
@@ -160,6 +160,24 @@ struct PeerFileServerTests {
         }
         try await client.closeFork(writeFork)
         #expect(try Data(contentsOf: root.appendingPathComponent("From Alice")) == payload)
+
+        // Alice can also open an ADSP connection to Bob, as to a StyleWriter that he shares, but not Bob to her.
+        let listener = try await ADSPListener.listen(on: bobNode.openSocket())
+        async let accepted = listener.accept()
+        let caller = try await ADSPConnection.connect(to: #require(listener.localAddress), over: aliceNode.openSocket())
+        try await caller.send(Data("Hello".utf8), eom: true)
+        #expect(try await accepted.receive()?.data == Data("Hello".utf8))
+        let aliceListener = try await ADSPListener.listen(on: aliceNode.openSocket())
+        let aliceAddress = try #require(aliceListener.localAddress)
+        await #expect(throws: (any Error).self) {
+            try await ADSPConnection.connect(
+                to: aliceAddress, over: bobNode.openSocket(),
+                configuration: ADSPConfiguration(openRetryInterval: .milliseconds(50), maxOpenRetries: 2)
+            )
+        }
+        await caller.close()
+        await listener.close()
+        await aliceListener.close()
 
         // Detaching ends the session, and the server still serves the local network.
         #expect(await server.sessions().count == 1)

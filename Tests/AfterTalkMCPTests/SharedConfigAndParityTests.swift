@@ -975,5 +975,20 @@ struct SharedConfigAndParityTests {
         let stopped = try await backend.stopService(serviceID: "router_udpeth_mcp", graceSeconds: nil, message: nil)
         #expect(stopped.objectValue?["stopped"]?.boolValue == true)
     }
+
+    @Test("StandaloneMCPBackend propagates useXPC into DaemonSupervisor options and capabilities")
+    func testMCPUseXPCPropagation() async {
+        let xpcBackend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone, useXPC: true))
+        defer { Task { await xpcBackend.shutdown() } }
+        #expect(await xpcBackend.daemonSupervisor.options.useXPC == true)
+        let xpcCaps = await xpcBackend.capabilitiesSnapshot()
+        #expect(xpcCaps.objectValue?["use_xpc"]?.boolValue == true)
+
+        let standaloneBackend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone, useXPC: false))
+        defer { Task { await standaloneBackend.shutdown() } }
+        #expect(await standaloneBackend.daemonSupervisor.options.useXPC == false)
+        let standaloneCaps = await standaloneBackend.capabilitiesSnapshot()
+        #expect(standaloneCaps.objectValue?["use_xpc"]?.boolValue == false)
+    }
 }
 #endif

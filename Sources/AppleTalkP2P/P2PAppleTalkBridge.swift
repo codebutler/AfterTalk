@@ -993,18 +993,24 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     /// Whether `datagram` belongs to something this node asked of the peer. The permissions say what the peer
     /// may use here, so they do not apply to that.
     ///
-    /// This is ATP to a socket from which this node contacted a server of the peer: responses, and the
-    /// server's own requests on the session, such as `Tickle` and `WriteContinue` (Ch. 11 pp. 11-14-11-19).
+    /// - ATP to a socket from which this node contacted a server of the peer: responses, and the server's own
+    ///   requests on the session, such as `Tickle` and `WriteContinue` (Ch. 11 pp. 11-14-11-19).
+    /// - ADSP to a socket from which this node opened a connection to the peer, such as a shared StyleWriter's
+    ///   (Ch. 12). Only a new connection from the peer is not an answer.
     private func isAnswer(_ datagram: DDPDatagram, from peer: AttachedPeer) -> Bool {
+        guard [DDPConstants.protocolATP, DDPConstants.protocolADSP].contains(datagram.protocolType) else { return false }
         // A server never opens a session or asks for a status, so that is not an answer. The socket may
         // belong to a server of this node by now.
-        datagram.protocolType == DDPConstants.protocolATP
-            && peer.clientSockets.contains(datagram.destination.socket) && !Self.isClientContact(datagram)
+        return peer.clientSockets.contains(datagram.destination.socket) && !Self.isClientContact(datagram)
     }
 
     /// Whether `datagram` is a client's first request to a server: ASP `GetStatus` (3) or `OpenSess` (4)
-    /// (Ch. 11), or a PAP contact. A server never sends these, so its sockets are never taken for a client's.
-    private static func isClientContact(_ datagram: DDPDatagram) -> Bool {
+    /// (Ch. 11), a PAP contact, or ADSP's Open Connection Request (Ch. 12 p. 12-14). A server never sends these, so
+    /// its sockets are never taken for a client's.
+    static func isClientContact(_ datagram: DDPDatagram) -> Bool {
+        if datagram.protocolType == DDPConstants.protocolADSP {
+            return datagram.payload.dropFirst(12).first.map { ADSPDescriptor(rawValue: $0).controlCode } == .openRequest
+        }
         let bytes = [UInt8](datagram.payload.prefix(6))
         guard datagram.protocolType == DDPConstants.protocolATP, bytes.count == 6, bytes[0] & 0xC0 == 0x40 else {
             return false

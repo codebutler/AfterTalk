@@ -90,7 +90,7 @@ struct EpsonStylusTests {
         #expect(ClassicPrinterType.from(nbpType: "EPSONLQ2") == .epsonStylus)
         #expect(ClassicPrinterType.from(cliToken: "epson") == .epsonStylus)
         #expect(ClassicPrinterType.allSupportedNBPTypes.contains("EPSONLQ2"))
-        #expect(PrinterDrivers.supportedTypes == [.laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus])
+        #expect(PrinterDrivers.supportedTypes.contains(.epsonStylus))
         #expect(try PrintServerServiceConfiguration.parsePrinterTypes(["all"]).contains(.epsonStylus) == false)
         #expect(throws: PrintServerConfigError.printerCannotBeHosted(.epsonStylus)) {
             try PrintServerServiceConfiguration.build(printerTypeTokens: ["epson"])

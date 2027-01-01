@@ -862,16 +862,52 @@ public final class DaemonProtocolTunnelHandler: Sendable {
                 io = try await factory(iface, txType, promiscuous)
             } else {
                 let spec = DaemonTransportSpec(type: txType, interface: iface)
+                let resolvedTransport = try spec.resolveNetworkTransport().transport
+                let isUDPEthernet: Bool
+                if case .etherTalk(let resolvedInterface) = resolvedTransport,
+                   UDPEthernetSpec.isUDPEthernetInterface(resolvedInterface) {
+                    isUDPEthernet = true
+                } else {
+                    isUDPEthernet = false
+                }
+                let effectiveMode: RuntimeMode
+                if isUDPEthernet {
+                    // Rootless udp:// and udp-eth:// Ethernet interfaces are multi-socket UDP
+                    // devices that do not require BPF or the single-socket macOS XPC helper.
+                    effectiveMode = .standalone
+                } else if supervisor.options.useXPC,
+                          case .etherTalk(let resolvedInterface) = resolvedTransport,
+                          !PeerAppleTalkNode.isPeerInterface(resolvedInterface) {
+                    return BinaryTunnelOpenAck(
+                        ok: false,
+                        error: "Raw EtherTalk DDP tunnels require multi-socket and local-address control, which the single-socket macOS XPC helper does not support. Run the daemon in --mode standalone or tunnel over LToUDP, TashTalk, or AURP."
+                    )
+                } else {
+                    effectiveMode = supervisor.options.useXPC ? .xpc : .standalone
+                }
+                let effectiveReceiveInterface = await Self.resolveDefaultReceiveInterface(supervisor: supervisor)
+                // Rootless udp:// and udp-eth:// Ethernet transports send and receive encapsulated
+                // frames on the same UDP socket; do not attach a BPF receive interface (e.g. pktap).
+                let tunnelReceiveInterface = isUDPEthernet ? nil : effectiveReceiveInterface
                 let opened = try await AppleTalkDatagramOpener.open(
-                    transport: spec.resolveNetworkTransport().transport,
-                    mode: .standalone,
+                    transport: resolvedTransport,
+                    mode: effectiveMode,
                     replySocket: 0x20,
+                    receiveInterface: tunnelReceiveInterface,
                     promiscuous: promiscuous
                 )
                 io = opened.io
             }
         } catch {
             return BinaryTunnelOpenAck(ok: false, error: error.localizedDescription)
+        }
+
+        if io.isSingleSocketBound {
+            await io.close()
+            return BinaryTunnelOpenAck(
+                ok: false,
+                error: "Raw DDP tunnels require multi-socket and local-address control, which single-socket transports do not support."
+            )
         }
 
         Task {
@@ -1146,6 +1182,15 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         }
 
         return BinaryTunnelOpenAck(ok: true)
+    }
+
+    /// Resolves the daemon's effective receive interface (runtime option override falling back
+    /// to `daemon.json`'s `defaultReceiveInterface`, matching `DaemonSupervisor.startService`).
+    static func resolveDefaultReceiveInterface(supervisor: DaemonSupervisor) async -> String? {
+        if let option = supervisor.options.defaultReceiveInterface {
+            return option
+        }
+        return await supervisor.config.defaultReceiveInterface
     }
 
     // MARK: Shared Checks

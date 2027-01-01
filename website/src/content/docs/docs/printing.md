@@ -3,7 +3,7 @@ title: Printing
 description: Print in both directions between vintage Macs and modern printers, save printouts as PDF files, or share vintage AppleTalk printers over AirPrint.
 ---
 
-AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appears as a printer in the Chooser so you can print from any classic application to a PDF file or a modern printer connected to your computer. In the other direction, AfterTalk can send files directly to vintage AppleTalk printers — or bridge them onto your network via **AirPrint / IPP 2.0** so iPhones, iPads, Macs, Linux, and Windows computers can print to a LaserWriter, ImageWriter II/LQ, HP DeskWriter, or EPSON Stylus with zero CUPS configuration.
+AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appears as a printer in the Chooser so you can print from any classic application to a PDF file or a modern printer connected to your computer. In the other direction, AfterTalk can send files directly to vintage AppleTalk printers — or bridge them onto your network via **AirPrint / IPP 2.0** so iPhones, iPads, Macs, Linux, and Windows computers can print to a LaserWriter, ImageWriter II/LQ, HP DeskWriter, EPSON Stylus, or a shared StyleWriter with zero CUPS configuration.
 
 ## Save a printout as a PDF
 
@@ -67,6 +67,8 @@ On an iPhone, iPad, or Mac on the same Wi-Fi/LAN, open **Print** in any app and 
 ## Print on a vintage printer
 
 To print a file directly from your computer on a LaserWriter, ImageWriter, DeskWriter, EPSON Stylus or other printer on your AppleTalk network, open **Chooser → Printers** in AfterTalk (or click the printer on the **Network Map**). Select the printer, click **Refresh Status**, then click **Print File…** and choose a document.
+
+A StyleWriter has no network connection, but a Mac can share one: in the Mac’s **Chooser**, select the StyleWriter driver and its port, click **Setup…** and turn on **Share this Printer** without a password. AfterTalk then lists the printer and can send it text and pictures. The Mac prints them, so it must stay on, and it shows any problem with the printer on its own screen. If it says that there is not enough memory to print a color picture, click **Adjust Memory Size** there, or send the picture without color.
 
 ## LaserWriter Utility (PAP)
 

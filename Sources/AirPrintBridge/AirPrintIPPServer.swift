@@ -684,13 +684,18 @@ public actor AirPrintIPPServer {
             : "AppleTalk \(printer.address) (Zone \(printer.zone))"
 
         // PWG 5100.14 / AirPrint media-col & media-size-supported (US Letter: 215.9mm x 279.4mm =
-        // 21590 x 27940 hundredths of mm; 12pt margins = 423 hundredths of mm).
+        // 21590 x 27940 hundredths of mm).
+        // StyleWriterPrintFile has the print record of US Letter only. Its sheet starts 19 points above the printable
+        // area and 17 to the left, and ends 20 below and 18 to the right. The others have 12 points on every side.
+        let letterOnly = printer.printerType == .styleWriter
+        let margins: MediaMargins = letterOnly ? (671, 600, 706, 635) : (423, 423, 423, 423)
         let letterSizeCol = makeMediaSizeCol(xDim: 21590, yDim: 27940)
         let a4SizeCol = makeMediaSizeCol(xDim: 21000, yDim: 29700)
         let legalSizeCol = makeMediaSizeCol(xDim: 21590, yDim: 35560)
-        let letterMediaCol = makeMediaCol(xDim: 21590, yDim: 27940, margin: 423, type: "stationery")
-        let a4MediaCol = makeMediaCol(xDim: 21000, yDim: 29700, margin: 423, type: "stationery")
-        let legalMediaCol = makeMediaCol(xDim: 21590, yDim: 35560, margin: 423, type: "stationery")
+        let letterMediaCol = makeMediaCol(xDim: 21590, yDim: 27940, margins: margins, type: "stationery")
+        let a4MediaCol = makeMediaCol(xDim: 21000, yDim: 29700, margins: margins, type: "stationery")
+        let legalMediaCol = makeMediaCol(xDim: 21590, yDim: 35560, margins: margins, type: "stationery")
+
 
         let pagesPerMinute: Int32 = {
             switch printer.printerType {
@@ -834,21 +839,20 @@ public actor AirPrintIPPServer {
             // Media & PWG 5100.14 media-col collections required by iOS AirPrint & macOS IPP Everywhere
             IPPAttribute(name: "media-default", value: .keyword("na_letter_8.5x11in")),
             IPPAttribute(name: "media-ready", value: .keyword("na_letter_8.5x11in")),
-            IPPAttribute(name: "media-supported", values: [
-                .keyword("na_letter_8.5x11in"),
+            IPPAttribute(name: "media-supported", values: [.keyword("na_letter_8.5x11in")] + (letterOnly ? [] : [
                 .keyword("iso_a4_210x297mm"),
                 .keyword("na_legal_8.5x14in"),
-            ]),
-            IPPAttribute(name: "media-size-supported", values: [letterSizeCol, a4SizeCol, legalSizeCol]),
+            ])),
+            IPPAttribute(name: "media-size-supported", values: [letterSizeCol] + (letterOnly ? [] : [a4SizeCol, legalSizeCol])),
             IPPAttribute(name: "media-source-supported", values: [.keyword("auto"), .keyword("main")]),
             IPPAttribute(name: "media-type-supported", value: .keyword("stationery")),
-            IPPAttribute(name: "media-bottom-margin-supported", value: .integer(423)),
-            IPPAttribute(name: "media-left-margin-supported", value: .integer(423)),
-            IPPAttribute(name: "media-right-margin-supported", value: .integer(423)),
-            IPPAttribute(name: "media-top-margin-supported", value: .integer(423)),
+            IPPAttribute(name: "media-bottom-margin-supported", value: .integer(margins.bottom)),
+            IPPAttribute(name: "media-left-margin-supported", value: .integer(margins.left)),
+            IPPAttribute(name: "media-right-margin-supported", value: .integer(margins.right)),
+            IPPAttribute(name: "media-top-margin-supported", value: .integer(margins.top)),
             IPPAttribute(name: "media-col-default", value: letterMediaCol),
             IPPAttribute(name: "media-col-ready", value: letterMediaCol),
-            IPPAttribute(name: "media-col-database", values: [letterMediaCol, a4MediaCol, legalMediaCol]),
+            IPPAttribute(name: "media-col-database", values: [letterMediaCol] + (letterOnly ? [] : [a4MediaCol, legalMediaCol])),
             IPPAttribute(name: "media-col-supported", values: [
                 .keyword("media-size"),
                 .keyword("media-bottom-margin"),
@@ -1600,13 +1604,16 @@ public actor AirPrintIPPServer {
         ])
     }
 
-    private func makeMediaCol(xDim: Int32, yDim: Int32, margin: Int32, type: String) -> IPPValue {
+    /// The parts of a sheet that a printer leaves white, in 1/100 mm (the margins of `media-col`, PWG 5100.7).
+    private typealias MediaMargins = (top: Int32, left: Int32, bottom: Int32, right: Int32)
+
+    private func makeMediaCol(xDim: Int32, yDim: Int32, margins: MediaMargins, type: String) -> IPPValue {
         .collection([
             IPPAttribute(name: "media-size", value: makeMediaSizeCol(xDim: xDim, yDim: yDim)),
-            IPPAttribute(name: "media-bottom-margin", value: .integer(margin)),
-            IPPAttribute(name: "media-left-margin", value: .integer(margin)),
-            IPPAttribute(name: "media-right-margin", value: .integer(margin)),
-            IPPAttribute(name: "media-top-margin", value: .integer(margin)),
+            IPPAttribute(name: "media-bottom-margin", value: .integer(margins.bottom)),
+            IPPAttribute(name: "media-left-margin", value: .integer(margins.left)),
+            IPPAttribute(name: "media-right-margin", value: .integer(margins.right)),
+            IPPAttribute(name: "media-top-margin", value: .integer(margins.top)),
             IPPAttribute(name: "media-type", value: .keyword(type)),
         ])
     }
