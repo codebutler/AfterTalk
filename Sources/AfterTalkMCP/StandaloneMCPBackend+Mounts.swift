@@ -173,11 +173,14 @@ extension StandaloneMCPBackend {
             // The extension then looks for a password in the Keychain itself.
             try MCPStoredSecrets.require(for: "the Keychain")
         }
-        let volumePassword = credentials?.resolveVolumePassword(serverKey: saved?.key, volumeName: volume)
-            ?? saved.flatMap { $0.volumePassword.isEmpty ? nil : $0.volumePassword }
-        if volumePassword != nil, volume?.isEmpty ?? true {
-            // The extension takes the first volume then, and looks for the password under its name.
+        // Without a name the extension takes the first volume, and looks for a saved password under its name.
+        let named = volume?.isEmpty == false ? volume : nil
+        var volumePassword = credentials?.resolveVolumePassword(serverKey: saved?.key, volumeName: named)
+        if named == nil, volumePassword != nil {
             throw AfterTalkMCPError.invalidArgument("Provide 'volume' together with a volume password.")
+        }
+        if named != nil, volumePassword == nil, let saved, !saved.volumePassword.isEmpty {
+            volumePassword = saved.volumePassword
         }
         let (network, address) = try spec.resolveNetworkTransport(
             defaultInterface: configuration.defaultInterface,
