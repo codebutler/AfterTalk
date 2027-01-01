@@ -42,6 +42,15 @@ struct ChatCommand: AsyncParsableCommand {
         }
     }
 
+    /// The network for the room, if not all.
+    struct ServerNetwork: ParsableArguments {
+        @Option(name: [.short, .long], help: "Serve only this network: an interface name (e.g. en0, vmenet0), 'ltoudp', 'ltoudp://group:port', or 'aurp://host:port' (default: all networks of this computer)")
+        var interface: String?
+
+        @Option(name: .long, help: "Serve only this transport: ethertalk, ltoudp, or aurp")
+        var transport: String?
+    }
+
     /// A room on the network and who to be there.
     struct Visit: ParsableArguments {
         @Argument(help: "The room's name, or its AppleTalk address (net.node.socket)")
@@ -72,7 +81,7 @@ struct ChatCommand: AsyncParsableCommand {
         )
 
         @OptionGroup var parent: ChatCommand
-        @OptionGroup var network: Network
+        @OptionGroup var network: ServerNetwork
 
         @Option(name: .long, help: "The room's name (default: host name, at most 26 characters)")
         var name: String?
@@ -83,7 +92,7 @@ struct ChatCommand: AsyncParsableCommand {
         @Option(name: .long, help: "AppleTalk zone of the room (default: '*')")
         var zone: String = "*"
 
-        @Option(name: .long, help: "Static DDP socket (default: 205)")
+        @Option(name: .long, help: "Static DDP socket (default: a free one)")
         var socket: UInt8?
 
         private func roomConfiguration() throws -> ChatServerConfiguration {
@@ -102,25 +111,15 @@ struct ChatCommand: AsyncParsableCommand {
             let options = parent.root.globalOptions
             options.configureLogging()
             let config = try roomConfiguration()
-            let network = try AppleTalkDatagramOpener.make(
-                transport: try network.resolve(), mode: options.mode,
-                replySocket: config.socket ?? ChatServerConfiguration.defaultStandaloneSocket,
-                receiveInterface: options.receiveInterface, isServerNode: true
-            )
+            let networks = try options.networks(interface: network.interface, transport: network.transport)
             let shutdown = ShutdownSignal()
-            try await network.io.open(interface: network.openSpec, promiscuous: true)
-            let server = ChatServer(io: network.io, interface: network.interface, ownsIO: false, configuration: config) { event in
+            let server = ChatServer(on: networks, configuration: config) { event in
                 if case .line(let line) = event { show(line) }
             }
-            do {
-                let address = try await server.start()
-                printAtOnce("Chat room '\(config.roomName)' is open at \(address.network).\(address.node).\(address.socket) on \(network.interface)")
-                printAtOnce("Join it on a Mac with GlobalTalk Chat, or with 'aft chat join'. Press Ctrl+C to stop.")
-            } catch {
-                await server.stop()
-                await network.io.close()
-                throw error
-            }
+            try await server.start()
+            printAtOnce("Chat room '\(config.roomName)' is open.")
+            printAtOnce("Join it on a Mac with GlobalTalk Chat, or with 'aft chat join'. Press Ctrl+C to stop.")
+            let following = Task { await ServedNetworks.follow({ await server.snapshot().networks }, show: printAtOnce) }
             if config.nickname != nil {
                 Task {
                     while let line = await TerminalHelpers.readLineAsync() {
@@ -129,8 +128,8 @@ struct ChatCommand: AsyncParsableCommand {
                 }
             }
             await CLIServerTelemetry.withHeartbeat { await shutdown.wait() }
+            following.cancel()
             await server.stop()
-            await network.io.close()
         }
     }
 

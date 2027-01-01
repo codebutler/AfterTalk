@@ -40,7 +40,8 @@ private func trust(_ identity: NodeIdentity, in store: TrustStore, bridge: Bool 
 /// Nodes that reach each other in memory.
 private struct Neighbourhood {
     let hub = InMemorySignalingHub()
-    let network = InMemoryPeerNetwork()
+    /// Without it the nodes connect with WebRTC.
+    var network: InMemoryPeerNetwork? = InMemoryPeerNetwork()
 
     func node(_ identity: NodeIdentity, _ store: TrustStore, _ name: String) -> P2PManager {
         P2PManager(
@@ -70,6 +71,48 @@ struct P2PRestartAndTrustTests {
 
         _ = try await bensNode.sendTrustRequest(peerReference: anna.peerCode, note: "hi")
         #expect(await eventually { !annasStore.incomingRequests.isEmpty })
+        await annasNode.stop()
+        await bensNode.stop()
+    }
+
+    @Test("A peer that the user disconnected stays so until the user connects it or starts again")
+    func disconnectLasts() async throws {
+        let neighbourhood = Neighbourhood(network: nil)
+        let anna = try NodeIdentity(), ben = try NodeIdentity()
+        let annasStore = TrustStore(storageURL: nil), bensStore = TrustStore(storageURL: nil)
+        trust(ben, in: annasStore)
+        trust(anna, in: bensStore)
+        let annasNode = neighbourhood.node(anna, annasStore, "Anna")
+        let bensNode = neighbourhood.node(ben, bensStore, "Ben")
+        await annasNode.start()
+        await bensNode.start()
+        func connected() async -> [Bool] {
+            await [
+                annasNode.snapshot().connectionStates[ben.peerID]?.isConnected == true,
+                bensNode.snapshot().connectionStates[anna.peerID]?.isConnected == true,
+            ]
+        }
+        #expect(await eventually { await connected() == [true, true] })
+
+        await annasNode.disconnectPeer(peerID: ben.peerID)
+        #expect(await eventually { await connected() == [false, false] })
+        // What both nodes do when they see the other's card in the directory.
+        await annasNode.openTrustedLink(to: try #require(annasStore.trustedPeer(for: ben.peerID)))
+        #expect(await connected()[0] == false)
+        await bensNode.openTrustedLink(to: try #require(bensStore.trustedPeer(for: anna.peerID)))
+        #expect(await eventually { await connected() == [false, false] })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await connected() == [false, false])
+        #expect(annasStore.isTrusted(ben.peerID))
+
+        await annasNode.connectPeer(peerID: ben.peerID)
+        #expect(await eventually { await connected() == [true, true] })
+
+        await annasNode.disconnectPeer(peerID: ben.peerID)
+        #expect(await eventually { await connected() == [false, false] })
+        await annasNode.stop()
+        await annasNode.start()
+        #expect(await eventually { await connected() == [true, true] })
         await annasNode.stop()
         await bensNode.stop()
     }

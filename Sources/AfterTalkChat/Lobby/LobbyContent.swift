@@ -89,6 +89,18 @@ enum LobbyText {
     /// One line without invisible characters, or `nil` if nothing is left. Names that end up in a terminal
     /// or a window must not be able to change what is around them.
     static func clean(_ text: String, limit: Int = GlobalTalkChat.maxNicknameLength) -> String? {
+        guard var result = visible(text)?.prefix(limit) else { return nil }
+        while result.last == " " { result.removeLast() }
+        return fits(result, limit: limit) ? String(result) : nil
+    }
+
+    /// A single character can hold any number of accents, so their number has a limit too.
+    static func fits(_ text: some StringProtocol, limit: Int) -> Bool {
+        text.count <= limit && text.unicodeScalars.count <= 4 * limit
+    }
+
+    /// The whole text on one line, without invisible characters and without spaces around it.
+    static func visible(_ text: String) -> String? {
         let scalars = text.unicodeScalars.map { scalar -> Unicode.Scalar in
             switch scalar.properties.generalCategory {
             case .control, .lineSeparator, .paragraphSeparator: " "
@@ -99,11 +111,9 @@ enum LobbyText {
             scalar.properties.generalCategory != .format || scalar == "\u{200D}"
         }
         var result = String(String.UnicodeScalarView(scalars))[...]
-        result = result.drop { $0 == " " }.prefix(limit)
+        result = result.drop { $0 == " " }
         while result.last == " " { result.removeLast() }
-        // A single character can hold any number of accents.
-        guard !result.isEmpty, result.unicodeScalars.count <= 4 * limit else { return nil }
-        return String(result)
+        return result.isEmpty ? nil : String(result)
     }
 
     static func clean(_ person: LobbyPerson) -> LobbyPerson? {

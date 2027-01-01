@@ -1075,4 +1075,27 @@ private final class AttemptTracker: @unchecked Sendable {
     func snapshot() -> (afpXIDs: [UInt16], lprXIDs: [UInt16], afpSecondPRList: [String], lprSecondPRList: [String]) {
         lock.withLock { (afpXIDs, lprXIDs, afpSecondPRList, lprSecondPRList) }
     }
+
+    @Test("A peer is told only addresses that it can reach", arguments: [
+        // A cable without a DHCP server: self-assigned addresses on both ends, and Wi-Fi beside it.
+        ("169.254.9.9", ["169.254.1.1"]), ("192.168.1.9", ["192.168.1.5"]),
+        // Behind a router.
+        ("10.9.9.9", ["192.168.1.5"]), ("127.0.0.1", ["127.0.0.1", "169.254.1.1", "192.168.1.5"]),
+    ])
+    func reachableAddresses(peer: String, expected: [String]) {
+        let registrations = ["127.0.0.1", "169.254.1.1", "192.168.1.5"].map {
+            SLPServiceRegistration.afpOverTCP(name: "Server", host: $0, port: 548)
+        }
+        let selected = SLPServiceAgent.selectRegistrationsForPeer(
+            peerHost: peer, registrations: registrations,
+            localSubnets: [
+                SLPIPv4Subnet(address: "169.254.1.1", addressValue: 0xA9FE_0101, netmask: 0xFFFF_0000),
+                SLPIPv4Subnet(address: "192.168.1.5", addressValue: 0xC0A8_0105, netmask: 0xFFFF_FF00),
+            ],
+            fallbackLocalAddresses: ["169.254.1.1", "192.168.1.5"]
+        )
+        let hosts = selected.registrations.compactMap { SLPServiceURL.parse($0.url)?.host }
+        #expect(hosts.sorted() == expected)
+        #expect(peer == "127.0.0.1" || selected.localAddresses == Set(expected))
+    }
 }

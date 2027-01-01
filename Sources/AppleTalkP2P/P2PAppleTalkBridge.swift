@@ -881,13 +881,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         if destination.network == 0 || destination.node == 0xFF {
             let priority = P2PGameModeClassifier.classify(datagram, gameLobbySockets: gameLobbySockets)
             for peer in peers.values {
-                let rewritten = peer.remapper.rewriteEgress(datagram)
-                let wire = DDPHelper.buildLongHeader(
-                    destination: rewritten.destination,
-                    source: rewritten.source,
-                    protocolType: rewritten.protocolType,
-                    payload: rewritten.payload
-                )
+                guard let wire = wireForm(of: datagram, for: peer) else { continue }
                 try? await dispatchEgress(wire: wire, to: peer.link, priority: priority)
             }
             return
@@ -901,23 +895,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             if sourceSocket != P2PManager.afpSocket, Self.isClientContact(datagram) {
                 peers[target.peerID]?.clientSockets.insert(sourceSocket)
             }
-            serviceGates.gate(forPeer: target.peerID).willSend(datagram)
-            var datagram = datagram
-            if protocolType == DDPConstants.protocolNBP {
-                guard let visible = P2PPacketPolicyFilter.hidingServices(
-                    inNBP: datagram.payload, policy: target.policy
-                ) else { return }
-                datagram = DDPDatagram(
-                    source: src, destination: destination, protocolType: protocolType, payload: visible
-                )
-            }
-            let rewritten = target.remapper.rewriteEgress(datagram)
-            let wire = DDPHelper.buildLongHeader(
-                destination: rewritten.destination,
-                source: rewritten.source,
-                protocolType: rewritten.protocolType,
-                payload: rewritten.payload
-            )
+            guard let wire = wireForm(of: datagram, for: target) else { return }
             let priority = P2PGameModeClassifier.classify(datagram, gameLobbySockets: gameLobbySockets)
             try await dispatchEgress(wire: wire, to: target.link, priority: priority)
             return
@@ -926,6 +904,30 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         // Nobody owns the network, for example because the peer's link just went down. The datagram
         // may hold that peer's data, so no other peer may see it (`docs/P2P_PROTOCOL.md` §7.3).
         bridgeLogger.debug("No peer has network \(destination.network); dropping a type \(protocolType) datagram")
+    }
+
+    /// A datagram as it goes to one peer: in the peer's network numbers, and with only the names of
+    /// services that the peer may use.
+    /// - Returns: nil if nothing is left of it for this peer.
+    private func wireForm(of datagram: DDPDatagram, for peer: AttachedPeer) -> Data? {
+        serviceGates.gate(forPeer: peer.peerID).willSend(datagram)
+        var payload = datagram.payload
+        if datagram.protocolType == DDPConstants.protocolNBP {
+            guard let visible = P2PPacketPolicyFilter.hidingServices(inNBP: payload, policy: peer.policy) else {
+                return nil
+            }
+            payload = visible
+        }
+        let rewritten = peer.remapper.rewriteEgress(DDPDatagram(
+            source: datagram.source, destination: datagram.destination,
+            protocolType: datagram.protocolType, payload: payload
+        ))
+        return DDPHelper.buildLongHeader(
+            destination: rewritten.destination,
+            source: rewritten.source,
+            protocolType: rewritten.protocolType,
+            payload: rewritten.payload
+        )
     }
 
     /// Makes an outgoing NBP `LkUp` or `LkUp-Reply` name this node's own address.

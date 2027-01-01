@@ -75,8 +75,7 @@ struct StoredSettingsTests {
             {
               "autoStart": true,
               "nickname": "Ada",
-              "roomName": "Lounge",
-              "selectedInterface": "eth1"
+              "roomName": "Lounge"
             }
             """
         )

@@ -122,7 +122,7 @@ struct GUIServiceStatusTests {
         case .chat:
             let service = app.chatRoomService
             service.roomName = "Lounge"
-            service.start(availableInterfaces: [setup.ethernet])
+            service.start(on: try setup.networks())
             try await wait(for: service.isRunning, or: service.errorMessage)
             service.nickname = "Ada"
             service.openOwnRoom()
@@ -354,7 +354,7 @@ struct GUIServiceStatusTests {
             let setup = try Setup()
             let service = setup.app.chatRoomService
             service.nickname = ""
-            service.start(availableInterfaces: [setup.ethernet])
+            service.start(on: try setup.networks())
             try await wait(for: service.isRunning, or: service.errorMessage)
             let hello: [String: Value] = ["text": .string("Hello")]
             await #expect(throws: (any Error).self) {

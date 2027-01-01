@@ -13,7 +13,43 @@ struct ChatRoomTests {
     private let otherMac = ChatNode(network: 1, node: 11)
 
     private func join(_ room: inout ChatRoom, _ name: String, _ node: ChatNode?, after seconds: Int = 0) throws -> ChatSession {
+        let session = try logIn(&room, name, node, after: seconds)
+        room.keepAlive(session.id, now: start + .seconds(seconds), date: date)
+        return session
+    }
+
+    /// Without the next request, which lets the user in.
+    private func logIn(_ room: inout ChatRoom, _ name: String, _ node: ChatNode?, after seconds: Int = 0) throws -> ChatSession {
         try room.logIn(ChatLogin(nickname: name), from: node, now: start + .seconds(seconds), date: date).session
+    }
+
+    @Test func aLoginAloneIsNotSeen() throws {
+        var room = ChatRoom()
+        let ada = try logIn(&room, "Ada", mac)
+        #expect(room.lines.isEmpty && room.users.isEmpty && room.sessions.isEmpty)
+        #expect(room.endSilentSessions(now: start + .seconds(14), date: date).isEmpty)
+        #expect(room.endSilentSessions(now: start + .seconds(15), date: date) == [ada.id])
+        #expect(room.lines.isEmpty && room.user(ada.user) == nil)
+    }
+
+    @Test func loginsWithoutANextRequestDoNotFillTheRoom() throws {
+        var limits = ChatRoom.Limits()
+        limits.users = 30
+        var room = ChatRoom(limits: limits)
+        let ada = try join(&room, "Ada", mac)
+        let gone = try join(&room, "Gone", otherMac)
+        try room.post("Bye", in: gone.id, now: start, date: date)
+        room.logOut(gone.id, date: date)
+        for number in 0..<500 {
+            _ = try logIn(&room, "Nobody \(number)", ChatNode(network: 2, node: UInt8(number % 250 + 1)), after: number)
+        }
+        // Nor do logins that claim to come from Ada's own Mac end Ada's session.
+        for number in 0..<20 { _ = try logIn(&room, "Nobody", mac, after: 600 + number) }
+        #expect(room.session(ada.id, from: mac) != nil)
+        #expect(room.users.map(\.nickname) == ["Ada", "Gone"])
+        #expect(room.lines.count == 4)
+        for number in 0..<28 { _ = try join(&room, "Guest \(number)", ChatNode(network: 3, node: UInt8(number + 1)), after: 700) }
+        #expect(room.users.count { $0.presence == .online } == 29)
     }
 
     @Test func peopleComeTalkAndLeave() throws {
@@ -47,7 +83,7 @@ struct ChatRoomTests {
         let quiet = try join(&room, "Quiet", mac)
         let busy = try join(&room, "Busy", otherMac)
         let host = try join(&room, "Host", nil)
-        room.keepAlive(busy.id, now: start + .seconds(60))
+        room.keepAlive(busy.id, now: start + .seconds(60), date: date)
         #expect(room.endSilentSessions(now: start + .seconds(89), date: date).isEmpty)
         #expect(room.endSilentSessions(now: start + .seconds(90), date: date) == [quiet.id])
         #expect(room.lines.last?.summary == "Quiet left (connection lost)")
@@ -102,6 +138,7 @@ struct ChatRoomTests {
         let sessions = try (0..<4).map { try join(&room, "Ada", mac, after: $0 * 2) }
         let result = try room.logIn(ChatLogin(nickname: "Ada"), from: mac, now: start + .seconds(20), date: date)
         #expect(result.ended == [sessions[0].id])
+        room.keepAlive(result.session.id, now: start + .seconds(20), date: date)
         #expect(room.sessions.count == 4)
         #expect(room.lines.count == 1)
     }

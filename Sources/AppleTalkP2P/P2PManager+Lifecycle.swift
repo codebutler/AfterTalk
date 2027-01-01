@@ -113,6 +113,7 @@ extension P2PManager {
         guard !isRunning else { return }
         isRunning = true
         self.linksToPeers = linksToPeers
+        disconnectedPeers.removeAll()
         // Everything below reads the current state.
         _ = trustStore.takeOutsideChanges()
         lifecycleGeneration &+= 1

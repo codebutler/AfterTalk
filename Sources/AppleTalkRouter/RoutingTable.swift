@@ -269,7 +269,8 @@ public struct RoutingTable: Sendable {
     ///
     /// Implements Split Horizon (omitting entries whose `portID == outPort`), Notify Neighbor
     /// (advertising `.bad0`/`.bad1` entries with distance `31`), and AppleTalk Phase 1 ↔ Phase 2
-    /// Transition Router projection when `phase1NonExtended == true`:
+    /// Transition Router projection when `phase1NonExtended == true`, which is only for EtherTalk
+    /// Phase 1 frames, not for LocalTalk:
     /// - Suppresses multi-network extended ranges (`start != end`) that cannot be represented in
     ///   Phase 1 RTMP without violating Phase 1 single-network invariants.
     /// - Suppresses multi-zone networks (`zoneCountForRange?(range) > 1`) that violate Phase 1's

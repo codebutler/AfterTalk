@@ -20,6 +20,8 @@ public final class BPFDevice: RawEthernetIO, IPv4FilteringDevice, @unchecked Sen
     /// Owns and closes the device.
     private let readWaiter: DescriptorReadWaiter
     private var pendingFrames: [Data] = []
+    /// The packet filter also passes on what this device sent.
+    private let sentFrames = SentFrames()
     private(set) var bufferLength: Int = 0
     private(set) var interfaceName: String
 
@@ -90,7 +92,7 @@ public final class BPFDevice: RawEthernetIO, IPv4FilteringDevice, @unchecked Sen
         return first
     }
 
-    /// Read all available frames (non-blocking). Returns empty array if no data.
+    /// Read all available frames (non-blocking), without this device's own. Returns empty array if no data.
     public func readFrames() throws -> [Data] {
         let (currentFD, buffered) = lock.withLock { () -> (Int32, [Data]) in
             let drained = pendingFrames
@@ -125,7 +127,7 @@ public final class BPFDevice: RawEthernetIO, IPv4FilteringDevice, @unchecked Sen
             return buffered
         }
 
-        let parsed = parseFrames(from: buffer, bytesRead: bytesRead)
+        let parsed = parseFrames(from: buffer, bytesRead: bytesRead).filter { !sentFrames.contains($0) }
         return buffered.isEmpty ? parsed : buffered + parsed
     }
 
@@ -133,6 +135,7 @@ public final class BPFDevice: RawEthernetIO, IPv4FilteringDevice, @unchecked Sen
         guard !frame.isEmpty else { return }
         let currentFD = lock.withLock { fd }
         guard currentFD >= 0 else { throw BPFError.notOpen }
+        sentFrames.record(frame)
         while true {
             let written = unsafe frame.withUnsafeBytes { rawBuffer -> Int in
                 guard let baseAddress = rawBuffer.baseAddress else { return -1 }

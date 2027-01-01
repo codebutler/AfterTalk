@@ -30,7 +30,7 @@ Before configuring ports, it helps to know the concepts AppleTalk routers use:
 
 AfterTalk includes built-in AppleTalk Phase 1 ↔ Phase 2 transition routing so older System 6 / Phase 1 Macs can interoperate seamlessly with Phase 2 networks:
 
-- **LocalTalk ports are Phase 1 automatically:** **TashTalk (LocalTalk)** and **LocalTalk over UDP** ports always run as non-extended Phase 1 networks (single network number, single zone) and translate transparently to extended Phase 2 EtherTalk, AURP, and [Internet Peering](/AfterTalk/docs/peers/) segments.
+- **LocalTalk ports are Phase 1 automatically:** **TashTalk (LocalTalk)** and **LocalTalk over UDP** ports always run as non-extended Phase 1 networks (single network number, single zone) and translate transparently to extended Phase 2 EtherTalk, AURP, and [Internet Peering](/AfterTalk/docs/peers/) segments. Two routers can also be joined by LocalTalk: each learns all networks and zones of the other.
 - **EtherTalk Phase 1 on Ethernet:** Enable **Phase 1 transition routing** under **Settings → Router → Advanced** to serve **EtherTalk Phase 1** (Ethernet II `0x809B` DDP / `0x80F3` AARP) alongside Phase 2 (IEEE 802.3 LLC/SNAP) on your Ethernet ports.
 
 ### Join a network that already has a router

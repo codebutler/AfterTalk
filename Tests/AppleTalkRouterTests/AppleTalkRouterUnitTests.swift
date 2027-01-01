@@ -390,6 +390,42 @@ struct AppleTalkRouterUnitTests {
         )
         await port.close()
     }
+
+    @Test("A passive AURP port sends data under the name that its peer calls it")
+    func aurpPassiveDomainIdentifier() async throws {
+        actor Wire: AURPWireLink {
+            private var deliver: (@Sendable (Data) -> Void)?
+            private(set) var sent: [Data] = []
+            func open(onPacket: @escaping @Sendable (Data) -> Void) async throws -> (localDI: AURPDomainIdentifier, peerDI: AURPDomainIdentifier) {
+                deliver = onPacket
+                return (.ipv4(127, 0, 0, 1), .null)
+            }
+            func send(_ data: Data) async throws { sent.append(data) }
+            func close() async {}
+            func receive(_ packet: AURPPacket) { deliver?(packet.encode()) }
+        }
+        let wire = Wire()
+        let port = AURPRouterPort(
+            config: RouterPortConfig(id: "aurp:any", kind: .aurp, interface: "0.0.0.0:387", seedMode: .nonSeed), link: wire
+        )
+        _ = try await port.open(onPacket: { _ in }, onExteriorEvent: { _ in }, exportRoutesAndZones: { ([], [:]) })
+        await wire.receive(.routing(
+            destinationDI: .ipv4(192, 168, 1, 5), sourceDI: .ipv4(192, 168, 1, 9), connectionID: 5, sequenceNumber: 0,
+            flags: [], command: .openReq(version: 1, options: [])
+        ))
+        for _ in 0..<500 where await wire.sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try await port.sendDDP(
+            DDPDatagram(
+                source: AppleTalkAddress(network: 100, node: 1, socket: 4),
+                destination: AppleTalkAddress(network: 200, node: 2, socket: 4), protocolType: 4, payload: Data([1])
+            ),
+            target: .broadcast
+        )
+        let last = try #require(await wire.sent.last.flatMap(AURPPacket.decode))
+        #expect(last.domainHeader.sourceDI == .ipv4(192, 168, 1, 5))
+        #expect(last.domainHeader.destinationDI == .ipv4(192, 168, 1, 9))
+        await port.close()
+    }
     #endif
 
     @Test("RouterSnapshot stopped state and RouteTableEntrySnapshot display formatting")

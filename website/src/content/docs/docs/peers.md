@@ -59,6 +59,8 @@ The interactive browser [Web Demo](/AfterTalk/demo/) runs the exact same AppleTa
 
 If a peer appears offline, click **Activity…** in Peers settings to check direct UDP connectivity and relay status.
 
+To end the connection to a peer, select it in Peers Activity and click **Disconnect**. You stay trusted peers, but it cannot connect again until you click **Connect** or start Peer Sharing again.
+
 ### Automatic Low-Latency Game Traffic Prioritization
 
 Classic AppleTalk lockstep games like **Marathon** and **Bolo** rely on unbatched real-time DDP datagrams that can stutter behind noisy NBP, RTMP, ZIP, or print-spooling traffic over the internet. AfterTalk’s P2P transport automatically prioritizes real-time game DDP datagrams and AEP latency probes ahead of interactive file sharing and background chatter — with built-in anti-starvation scheduling so RTMP, NBP, and ZIP keepalives always stay healthy even during saturated transfers, with no manual toggle required.

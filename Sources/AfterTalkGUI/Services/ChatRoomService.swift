@@ -19,7 +19,6 @@ final class ChatRoomService {
         key: "AfterTalkGUI.ChatRoomConfig.v1",
         fields: [
             .value("roomName", \.roomName),
-            .value("selectedInterface", \.selectedInterface),
             .value("nickname", \.nickname),
             .value("autoStart", \.autoStart),
         ]
@@ -30,7 +29,6 @@ final class ChatRoomService {
     private(set) var server: ChatServer?
 
     @State var roomName: String = ChatServerConfiguration.defaultRoomName()
-    @State var selectedInterface: String = ""
     /// The name of the person at this computer, in every room.
     @State var nickname: String = ""
     @State var autoStart: Bool = false
@@ -39,8 +37,6 @@ final class ChatRoomService {
     @State var isStarting: Bool = false
     @State var errorMessage: String = ""
     @State var snapshot: ChatServerSnapshot?
-    /// The interface of the running room.
-    @State var interface: String = ""
 
     @State var windows: [ChatWindow] = []
 
@@ -65,20 +61,20 @@ final class ChatRoomService {
     /// People who are in the room now.
     var userCount: Int { snapshot?.users.count { $0.presence == .online } ?? 0 }
 
-    var addressString: String {
-        snapshot?.boundAddress.map { "\($0.network).\($0.node).\($0.socket)" } ?? ""
-    }
+    /// Why the room is not on some of the networks.
+    var networkWarning: String { NetworkInterfaceDisplay.problems(of: snapshot?.networks ?? []) }
 
     /// The state of the room in one line.
     var statusLine: String {
         guard isRunning, let snapshot else { return "" }
         return "\"\(snapshot.roomName)\", \(PlatinumForm.plural(userCount, "person", "people")), "
-            + PlatinumForm.plural(snapshot.messageCount, "message")
+            + PlatinumForm.plural(snapshot.messageCount, "message") + ", "
+            + NetworkInterfaceDisplay.summary(of: snapshot.networks)
     }
 
     // MARK: - The room of this computer
 
-    func start(availableInterfaces: [String], useXPC: (String) -> Bool = { _ in false }) {
+    func start(on networks: AppleTalkNetworks) {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
         let configuration: ChatServerConfiguration
@@ -88,22 +84,11 @@ final class ChatRoomService {
             errorMessage = error.localizedDescription
             return
         }
-        let valid = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
-        if !valid.contains(selectedInterface) {
-            guard let first = valid.first else {
-                errorMessage = "No AppleTalk interface is available for the chat room."
-                return
-            }
-            selectedInterface = first
-        }
-        let interface = selectedInterface
-        let useXPC = useXPC(interface)
-
         autoStart = true
         persistConfig()
         isStarting = true
         runner.start { [self] run in
-            let server = try Self.makeServer(configuration, interface: interface, useXPC: useXPC, for: run)
+            let server = Self.makeServer(configuration, on: networks)
             run.onStop { await server.stop() }
             try await server.start()
             try run.checkWanted()
@@ -111,7 +96,6 @@ final class ChatRoomService {
             let snapshot = await server.snapshot()
             try run.checkWanted()
             self.server = server
-            self.interface = interface
             isStarting = false
             isRunning = true
             show(snapshot)
@@ -149,7 +133,6 @@ final class ChatRoomService {
     private func showStopped() {
         server = nil
         snapshot = nil
-        interface = ""
         isStarting = false
         isRunning = false
         Self.roomsChanged()
@@ -193,8 +176,9 @@ final class ChatRoomService {
 
     /// Whether a room that was found on the network is the one of this computer.
     func isOwn(_ room: DiscoveredServer) -> Bool {
-        guard let snapshot, let address = snapshot.boundAddress else { return false }
-        return address == AppleTalkAddress(network: room.network, node: room.node, socket: room.socket)
+        guard let snapshot else { return false }
+        let address = AppleTalkAddress(network: room.network, node: room.node, socket: room.socket)
+        return snapshot.networks.contains { $0.address == address }
             && AppleTalkNameCodec.equalsCaseInsensitive(snapshot.roomName, room.object)
     }
 
@@ -332,7 +316,10 @@ final class ChatRoomService {
         func come(_ nickname: String, _ node: UInt8?, machine: String, system: UInt32, minutesAgo: Double) -> UInt32 {
             let login = ChatLogin(nickname: nickname, system: system, machineName: machine)
             let node = node.map { ChatNode(network: 65280, node: $0) }
-            return (try? room.logIn(login, from: node, date: now - minutesAgo * 60))?.session.id ?? 0
+            let date = now - minutesAgo * 60
+            guard let session = try? room.logIn(login, from: node, date: date).session.id else { return 0 }
+            room.keepAlive(session, date: date)
+            return session
         }
         func say(_ text: String, _ session: UInt32, isAction: Bool = false, minutesAgo: Double) {
             _ = try? room.post(text, isAction: isAction, in: session, date: now - minutesAgo * 60)
@@ -349,14 +336,12 @@ final class ChatRoomService {
         say("Nice, I will copy it to the Quadra.", alan, minutesAgo: 3)
         roomName = "Lounge"
         nickname = "Ada"
-        selectedInterface = interface
-        self.interface = interface
         errorMessage = ""
         guard let configuration = try? ChatServerConfiguration(roomName: roomName) else { return }
         isRunning = true
         show(ChatServerSnapshot(
             configuration: configuration, room: room, nickname: nickname,
-            networks: [ChatNetwork(interface: interface, address: AppleTalkAddress(network: 65280, node: 12, socket: 130))],
+            networks: [AppleTalkServedNetwork(interface: interface, address: AppleTalkAddress(network: 65280, node: 12, socket: 130))],
             startedAt: now, messageCount: messages
         ))
     }

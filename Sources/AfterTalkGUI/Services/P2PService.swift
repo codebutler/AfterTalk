@@ -870,7 +870,18 @@ final class P2PService {
         }
     }
 
-    /// Disconnects a live P2P peer session without revoking trust.
+    /// Connects to a trusted peer again that the user disconnected.
+    func connectPeer(peerID: String, displayName: String) {
+        guard let mgr = manager, !demoMode else { return }
+        setTransientFeedback("Connecting to \(displayName)...")
+        Task { @MainActor [weak self] in
+            await mgr.connectPeer(peerID: peerID)
+            if let self { self.snapshot = await mgr.snapshot() }
+        }
+    }
+
+    /// Disconnects a live P2P peer session without revoking trust. A trusted peer stays disconnected until
+    /// the user connects it again, or Peer Sharing is started again.
     func disconnectPeer(peerID: String, displayName: String) {
         let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
         if demoMode {

@@ -221,11 +221,8 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
         // Extract source MAC from Ethernet header (slice-safe)
         let frameMac = Array(frame[(base + 6)..<(base + 12)])
 
-        // Filter out our own frames
-        if frameMac == sourceMac {
-            return nil  // Don't log - too noisy
-        }
-
+        // A frame with this computer's hardware address comes from another program on it, such as
+        // AfterTalk's router: the device leaves out what it sent itself (`SentFrames`).
         stateLock.withLock { frameObserverStorage }?(frame)
 
         // Parse the frame

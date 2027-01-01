@@ -32,7 +32,7 @@ extension SettingsScreen {
 
     @UIBuilder func renderChatBody(width: Float) -> Void {
         let innerWidth: Float = width - 20
-        let fieldX = PlatinumForm.labelColumnX(labels: ["Room Name:", "Interface:", "Nickname:"], startX: 0, gap: 10)
+        let fieldX = PlatinumForm.labelColumnX(labels: ["Room Name:", "Nickname:"], startX: 0, gap: 10)
         let fieldWidth = max(140, innerWidth - fieldX)
 
         PlatinumGroupBox("Chat Room", width: width) { [self] in
@@ -44,18 +44,6 @@ extension SettingsScreen {
                     get: { chat.roomName },
                     set: { chat.roomName = $0; chat.persistConfig() }
                 ))
-
-                Text("Interface:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: fieldX)
-                NetworkInterfacePicker(
-                    "##chat_iface",
-                    items: NetworkInterfaceDisplay.items(for: appState.chatRoomInterfaces),
-                    selectedBSDName: Binding(
-                        get: { appState.chatRoomInterface },
-                        set: { chat.selectedInterface = $0; chat.persistConfig() }
-                    ),
-                    width: fieldWidth
-                )
             }
             if let problem = chat.problem { ErrorText(problem) }
         }
@@ -78,7 +66,7 @@ extension SettingsScreen {
             }
         }
 
-        renderPaneError(chat.errorMessage)
+        renderPaneError(chat.errorMessage.isEmpty ? chat.networkWarning : chat.errorMessage)
 
         renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",

@@ -115,6 +115,20 @@ final class NetworkLinks {
         return Self.isLToUDP(interface) ? enableLToUDP : !offInterfaces.contains(interface)
     }
 
+    /// Fails when `transport` needs a network that is off, for example for a server saved earlier.
+    func checkIsOn(_ transport: ServerSelection.Transport) throws {
+        let interface: String
+        switch transport {
+        case .etherTalk(let name, _): interface = name
+        case .ltoUDP: interface = LToUDPConstants.interfaceString()
+        case .tcp, .tashTalk, .aurp: return
+        }
+        guard !isOn(interface) else { return }
+        throw StartProblem(
+            "\(NetworkInterfaceDisplay.label(for: interface)) is off. Turn it on in Settings > Network to use this server."
+        )
+    }
+
     /// The browser's built-in network is the only way to its emulated Macs, so it is always on.
     func canTurnOff(_ interface: String) -> Bool { interface != "wasm0" }
 

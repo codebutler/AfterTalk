@@ -173,7 +173,7 @@ public actor AURPRouterPort: RouterPort {
         )
         let pkt = AURPPacket.appleTalkDDP(
             destinationDI: session?.peerDI ?? peerDI,
-            sourceDI: localDI,
+            sourceDI: session?.localDI ?? localDI,
             ddpBytes: ddpBytes
         )
         try await link.send(pkt.encode())

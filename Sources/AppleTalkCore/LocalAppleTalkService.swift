@@ -570,7 +570,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     ///   verifies with an AARP Request, and keeps the entry if unanswered.
     /// - Data packet: only fills an empty entry or confirms it; a different
     ///   MAC changes nothing (see `glean`).
-    /// Never for this node (any network), our MAC, or a group address.
+    /// Never for this node (any network) or a group address.
     /// Passively track `A-ROUTER` from periodic RTMP Data broadcasts (Ch. 5 pp. 5-19–5-20).
     /// Validates `THIS-NET-RANGE` consistency when a router is already known and resets the 50s timer.
     private func observePassiveRTMP(_ ddp: DDPDatagram, linkSource: [UInt8]?) {
@@ -611,7 +611,10 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         if let localAddress, address.node == localAddress.node,
            address.network == localAddress.network || address.network == 0 { return }
         if address.node == 0 || address.node == 0xFF { return }
-        if mac == sourceMac || mac.bytes.first.map({ $0 & 0x01 != 0 }) ?? true { return }
+        // Our own hardware address is also the one of every other node on this computer. Before this node
+        // has an address, such a frame can be its own.
+        if mac == sourceMac, localAddress == nil { return }
+        if mac.bytes.first.map({ $0 & 0x01 != 0 }) ?? true { return }
         let existing = aarpCache.entry(for: address)
         switch function {
         case 3:
@@ -640,7 +643,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         guard frame.count >= 14, let localAddress, ddp.destination.node == localAddress.node,
               frame[frame.startIndex] & 0x01 == 0 else { return }
         let mac = MacAddress(bytes: Array(frame[frame.startIndex + 6..<frame.startIndex + 12]))
-        guard mac != sourceMac, (mac.bytes.first ?? 1) & 0x01 == 0 else { return }
+        guard (mac.bytes.first ?? 1) & 0x01 == 0 else { return }
         if let router = activeRouter, !isLocalNetwork(ddp.source.network, router: router) {
             // Remote network packet arrived via a router: record in best-router cache.
             let now = ContinuousClock.now

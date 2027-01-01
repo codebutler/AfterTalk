@@ -140,6 +140,7 @@ extension P2PManager {
         guard let peer = trustStore.approveIncoming(
             peerID: peerID, permissions: permissions, shareOverrides: shareOverrides
         ) else { return nil }
+        disconnectedPeers.remove(peer.peerID)
         await prepareBridge(for: peer)
         await signalApproval(of: peer, link: .waitForOffer)
         notifCont.yield(.snapshotChanged)
@@ -162,11 +163,23 @@ extension P2PManager {
 
     // MARK: - Ending Trust
 
-    /// Disconnects a peer without revoking trust: closes its link, router port and AFP sessions.
+    /// Disconnects a peer without revoking trust: closes its link, router port and AFP sessions. A trusted
+    /// peer stays disconnected, whatever it sends, until ``connectPeer(peerID:)`` or the next start.
     public func disconnectPeer(peerID: String) async {
         let key = peerID.lowercased()
+        // First, so that nothing connects it again while the link is closed.
+        if isRunning, trustStore.isTrusted(key) { disconnectedPeers.insert(key) }
         await sayGoodbye(to: key)
         await endSession(peerID: key)
+        notifCont.yield(.snapshotChanged)
+    }
+
+    /// Connects to a trusted peer again that was disconnected.
+    public func connectPeer(peerID: String) async {
+        let key = peerID.lowercased()
+        disconnectedPeers.remove(key)
+        guard isRunning, let peer = trustStore.trustedPeer(for: key) else { return }
+        await openTrustedLink(to: peer)
         notifCont.yield(.snapshotChanged)
     }
 
@@ -198,6 +211,7 @@ extension P2PManager {
     }
 
     private func endTrust(peerID key: String, revoked: TrustedPeerRecord?) async {
+        disconnectedPeers.remove(key)
         await cutOff(peerID: key, revoked: revoked)
         // The automatic bridge may have run only for this peer.
         if revoked?.permissions.allowRouterBridge == true {
@@ -316,6 +330,7 @@ extension P2PManager {
                 displayName: message.displayName,
                 zoneName: message.zoneName
             ) else { return }
+            disconnectedPeers.remove(peer.peerID)
             await prepareBridge(for: peer)
             await openTrustedLink(to: peer)
             notifCont.yield(.trustAccepted(peer))
