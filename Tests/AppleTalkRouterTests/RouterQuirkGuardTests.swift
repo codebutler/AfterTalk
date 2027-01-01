@@ -80,6 +80,53 @@ struct RouterQuirkGuardTests {
 
     // MARK: - Linux 6.9+ 0.0 Source Drop (tashrouter #8)
 
+    @Test("A port that is only attached if free never takes the networks of another port")
+    func attachOnlyIfFree() async throws {
+        func port(_ id: String, _ mode: RouterSeedMode, _ range: ClosedRange<UInt16>) -> QuirkMockRouterPort {
+            QuirkMockRouterPort(config: RouterPortConfig(
+                id: id, kind: .etherTalk, interface: id, seedMode: mode,
+                networkRange: AppleTalkNetworkRange(start: range.lowerBound, end: range.upperBound), zones: ["Lab"]
+            ))
+        }
+        let ports = [port("seed", .seed, 10...19), port("probing", .softSeed, 20...29)]
+        let router = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: ports.map(\.config), softSeedProbeTimeout: .milliseconds(300)), ports: ports
+        )
+        try await router.start()
+        for (range, other) in [(15...15, "seed"), (29...30, "probing")] as [(ClosedRange<UInt16>, String)] {
+            await #expect(throws: RouterConfigError.overlappingRanges("new", other)) {
+                try await router.attachPort(port("new", .seed, range), onlyIfFree: true)
+            }
+        }
+        try await router.attachPort(port("new", .seed, 30...30), onlyIfFree: true)
+        await #expect(throws: RouterConfigError.duplicatePortID("new")) {
+            try await router.attachPort(port("new", .seed, 31...31), onlyIfFree: true)
+        }
+        #expect(await Set(router.snapshot().ports.map(\.id)) == ["seed", "probing", "new"])
+        await router.stop()
+
+        // A router on the cable gives the probing port other networks, so the ones it had planned are free.
+        let cable = port("cable", .softSeed, 20...29)
+        let joining = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: [cable.config], softSeedProbeTimeout: .seconds(30)), ports: [cable]
+        )
+        try await joining.start()
+        let attaching = Task { try await joining.attachPort(port("new", .seed, 20...20), onlyIfFree: true) }
+        try await Task.sleep(for: .milliseconds(50))
+        // ZIP GetNetInfoReply: flags, range 200-205, empty zone, multicast address, default zone.
+        let reply: [UInt8] = [ZIPConstants.getNetInfoReply, 0x80, 0, 200, 0, 205, 0, 6, 9, 0, 7, 0, 0, 1, 3] + Array("Lab".utf8)
+        await cable.inject(DDPDatagram(
+            source: AppleTalkAddress(network: 200, node: 1, socket: ZIPConstants.socket),
+            destination: AppleTalkAddress(network: 20, node: 128, socket: ZIPConstants.socket),
+            protocolType: DDPConstants.protocolZIP, payload: Data(reply)
+        ))
+        let started = ContinuousClock.now
+        try await attaching.value
+        #expect(ContinuousClock.now - started < .seconds(20), "waited for the whole probe")
+        #expect(await joining.snapshot().ports.contains { $0.id == "new" && $0.isSeeded })
+        await joining.stop()
+    }
+
     @Test("Router drops bogus 0.0 source datagrams cleanly and increments bogusSourceDrops")
     func routerDropsBogusZeroSource() async throws {
         let ethCfg = RouterPortConfig(

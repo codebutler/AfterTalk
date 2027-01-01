@@ -30,7 +30,8 @@ public enum VintagePrinterEncoder {
     /// Appends `text` with CR+LF line ends and a form feed that ejects the last page.
     ///
     /// A form feed that already ends the text is that one: a second would eject an empty sheet. Blank lines
-    /// after it are left out, because they would only move the next job down the page.
+    /// after it are left out, because they would only move the next job down the page. So are blank lines
+    /// at the end of a text without one: after a full page they would begin an empty sheet.
     private static func appendTextAndFormFeed(_ text: String, to out: inout Data) {
         let normalized = text
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -39,6 +40,9 @@ public enum VintagePrinterEncoder {
         if let lastFormFeed = scalars.lastIndex(of: "\u{0C}"),
            scalars[lastFormFeed...].allSatisfy(\.properties.isWhitespace) {
             scalars = scalars[..<lastFormFeed]
+        } else if let lastVisible = scalars.lastIndex(where: { !$0.properties.isWhitespace }),
+                  let lineEnd = scalars[lastVisible...].firstIndex(of: "\n") {
+            scalars = scalars[...lineEnd]
         }
         for scalar in scalars {
             switch scalar {
@@ -481,6 +485,14 @@ public enum VintagePrinterEncoder {
         case .green: return y && c
         case .purple: return m && c
         }
+    }
+
+    /// The inks that a pixel takes on an inkjet printer with four of them, or whether it is black enough to print
+    /// with black only.
+    static func inks(for pixel: RasterColor, color: Bool) -> (c: Bool, m: Bool, y: Bool, k: Bool) {
+        guard color else { return (false, false, false, pixelFiresPin(pixel, forRibbon: .black, colorMode: false)) }
+        guard pixel.a >= 128 else { return (false, false, false, false) }
+        return separateCMYK(pixel, includeBlack: true)
     }
 
     /// Simple thresholded RGB -> CMY / CMYK ink separation for vintage 1-bit-per-plane printers.

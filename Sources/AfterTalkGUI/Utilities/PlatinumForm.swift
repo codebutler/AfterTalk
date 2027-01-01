@@ -527,7 +527,11 @@ enum PlatinumForm {
         if lower.contains("-5017") || lower.contains("object exists") {
             return "An item with that name already exists."
         }
-        if lower.contains("-5006") || lower.contains("disk full") {
+        if lower.contains("-5006") || lower.contains("sharing mode conflict")
+            || lower.contains("-5010") || lower.contains("file busy") {
+            return "The item is in use by another program or computer."
+        }
+        if lower.contains("-5008") || lower.contains("disk full") {
             return "The server volume does not have enough free space."
         }
         if lower.contains("-5022") || lower.contains("session closed") {

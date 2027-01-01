@@ -30,8 +30,10 @@ BOOT_FILES = ("a2gs/a2gs-netboot-files.tar.gz", "6df79a0096b6a7e050d9d1d4fd6371b
 EMULATOR_URL = "https://downloads.sourceforge.net/project/gsport/GSport-0.31/gsport_0.31.tar.gz"
 EMULATOR_SHA256 = "b6b8e4cd1487f22b90cb6d380e9bb626862a84bf3c45d4dd6a580552cbe89df5"
 DISPLAY = ":95"
-# `aft netboot serve` always has this one user.
-USER = PASSWORD = "netboot"
+# Explicit non-default Apple II AFP credentials for the registered-user boot test
+# (`aft netboot serve --apple2` never registers PowerPC BSDP's built-in `netboot`/`netboot` fallback).
+USER = "a2user"
+PASSWORD = "gsos86"
 
 
 def apple_file(asset: Sequence[str]) -> Path:
@@ -180,10 +182,15 @@ def start_and_save(aft: str, folder: Path, shots: Path, user: str) -> None:
             # GSport's LocalTalk bridge learns its network number from a router.
             router = Server("router", [aft, "router", "start", "--port", network.add_host_port("rt") + ":100-100:Here"], folder / "router.log")
             router.wait_for("Router active", 30)
-            server = Server("NetBoot server", [
+            server_argv = [
                 aft, "--log-level", "debug", "netboot", "serve", "--apple2", "--boot-dir", str(folder / "boot"),
                 "--a2-volume-dir", str(volume), "--interface", network.add_host_port("nb"),
-            ], folder / "server.log")
+            ]
+            server_env = None
+            if user:
+                server_argv += ["--no-a2-guest", "--a2-afp-user", user]
+                server_env = {"AFTERTALK_APPLE2_PASSWORD": PASSWORD}
+            server = Server("NetBoot server", server_argv, folder / "server.log", env=server_env)
             server.wait_for("Press Ctrl+C", 40)
             gs = AppleIIgs(folder, shots, network.add_host_port("gs"))
             server.wait_for("ProDOS16 Boot Blocks (1 blk", 60)

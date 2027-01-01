@@ -56,7 +56,13 @@ extension ARAPSharingService {
         try run.checkWanted()
         platformRuntime = server
         showStarted(snapshot)
+        // The router may have started or stopped since.
+        followRouter()
         await run.untilStopped()
+    }
+
+    func moveServer(to router: AppleTalkRouter?) async {
+        await activeServer?.attachRouter(router)
     }
 
     func disconnectClient(id: String, message: String = "Disconnected by administrator.") async -> Bool {

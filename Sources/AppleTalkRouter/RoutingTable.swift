@@ -351,7 +351,7 @@ public struct RoutingTable: Sendable {
         return deleted
     }
 
-    private static func rangesOverlap(_ a: AppleTalkNetworkRange, _ b: AppleTalkNetworkRange) -> Bool {
+    static func rangesOverlap(_ a: AppleTalkNetworkRange, _ b: AppleTalkNetworkRange) -> Bool {
         a.start <= b.end && b.start <= a.end
     }
 

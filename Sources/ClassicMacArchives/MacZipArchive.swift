@@ -691,23 +691,22 @@ public struct MacZipArchive: Equatable, Sendable {
         guard !rawPath.contains("\0") else {
             throw ClassicMacArchiveError.invalidFormat("ZIP entry path contains NUL byte")
         }
-        guard !rawPath.hasPrefix("/"), !rawPath.hasPrefix("\\") else {
+        guard rawPath.utf8.first != UInt8(ascii: "/"), rawPath.utf8.first != UInt8(ascii: "\\") else {
             throw ClassicMacArchiveError.invalidFormat("ZIP entry has forbidden absolute path '\(rawPath)'")
         }
-        guard !rawPath.contains("\\") else {
+        guard !rawPath.containsASCII(anyOf: "\\") else {
             throw ClassicMacArchiveError.invalidFormat("ZIP entry contains forbidden backslash path separator '\(rawPath)'")
         }
 
         let isTrailingSlash = rawPath.hasSuffix("/")
         let trimmed = isTrailingSlash ? String(rawPath.dropLast()) : rawPath
         // Code that walks the unpacked folders calls itself once per level, so a deep path would overflow the stack.
-        // Counted in bytes, because a separator followed by a combining mark is not a `Character` of its own.
         guard trimmed.utf8.count(where: { $0 == UInt8(ascii: "/") }) <= StuffItArchive.maxFolderDepth else {
             throw ClassicMacArchiveError.archiveLimitExceeded(
                 "ZIP folder nesting exceeds \(StuffItArchive.maxFolderDepth) levels"
             )
         }
-        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let parts = trimmed.splitScalars(separator: "/", omittingEmptySubsequences: false)
 
         var components: [String] = []
         components.reserveCapacity(parts.count)
@@ -733,9 +732,7 @@ public struct MacZipArchive: Equatable, Sendable {
             guard !comp.isEmpty,
                   comp != ".",
                   comp != "..",
-                  !comp.contains("/"),
-                  !comp.contains("\\"),
-                  !comp.contains("\0") else {
+                  !comp.containsASCII(anyOf: "/\\\0") else {
                 throw ClassicMacArchiveError.invalidFormat("Unsafe ZIP path component '\(comp)'")
             }
         }

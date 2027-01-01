@@ -421,7 +421,8 @@ public actor RetroHTTPProxyServer {
         // Whether the last fetch left out cookies and passwords; a repeat of it must do the same.
         var strippedCredentials = stripCredentials
         @Sendable func fetch(
-            _ request: HTTPRequest, from endpoint: HTTPTargetEndpoint, stripCredentials: Bool
+            _ request: HTTPRequest, from endpoint: HTTPTargetEndpoint, stripCredentials: Bool,
+            acceptEncoding: String = "gzip, deflate"
         ) async throws -> HTTPResponse {
             try await Self.fetchUpstream(
                 request: request,
@@ -430,6 +431,7 @@ public actor RetroHTTPProxyServer {
                 via: via,
                 allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
                 stripCredentials: stripCredentials,
+                acceptEncoding: acceptEncoding,
                 timeoutSeconds: cfg.connectTimeoutSeconds,
                 maxBodyBytes: cfg.maxBodyBytes,
                 eventLoopGroup: eventLoopGroup
@@ -542,19 +544,22 @@ public actor RetroHTTPProxyServer {
             // cannot be rewritten by itself. Answer with the whole page, as a server without range support does
             // (RFC 9110 §14.2). Downloads, which are not rewritten, still resume.
             var isRewrittenPart = false
-            if isRepeatable, upstreamResponse.statusCode == 206 {
-                isRewrittenPart = Self.rewriting(
+            if request.method == "GET", [206, 416].contains(upstreamResponse.statusCode) {
+                isRewrittenPart = upstreamResponse.statusCode == 206 && Self.rewriting(
                     of: upstreamResponse, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg
                 ) != nil
-                if !isRewrittenPart, !upstreamResponse.body.isEmpty,
-                   !Self.namesMediaType(upstreamResponse.headerValue(named: "Content-Type")) {
-                    // Without a type the first bytes tell what the file is, and this part may not have them.
+                if !isRewrittenPart, upstreamResponse.statusCode == 416
+                    || !Self.namesMediaType(upstreamResponse.headerValue(named: "Content-Type")) {
+                    // Without a type the first bytes tell what the file is, and this part may not have them. An
+                    // error (416) says nothing about the file: the original may just be shorter than the page.
                     var startRequest = request
                     startRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
                     startRequest.headers.append((name: "Range", value: "bytes=0-1023"))
-                    // If the start can't be read, the browser gets the part it asked for.
+                    // It has to come uncompressed to be recognized. If it can't be read, the browser gets the
+                    // part it asked for.
                     if let start = try? await fetch(
-                        startRequest, from: currentEndpoint, stripCredentials: strippedCredentials
+                        startRequest, from: currentEndpoint, stripCredentials: strippedCredentials,
+                        acceptEncoding: "identity"
                     ), (200..<300).contains(start.statusCode) {
                         isRewrittenPart = Self.rewriting(
                             of: start, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg
@@ -857,14 +862,15 @@ public actor RetroHTTPProxyServer {
         return nil
     }
 
-    /// Whether a `Content-Type` tells what a file is; `application/octet-stream` says only that it has bytes.
+    /// Whether a `Content-Type` tells what a file is. `application/octet-stream` says only that it has bytes, and
+    /// `multipart/byteranges` that the answer has several parts of it (RFC 9110 §14.6).
     private static func namesMediaType(_ contentType: String?) -> Bool {
         let mediaType = (contentType ?? "")
             .split(separator: ";", maxSplits: 1)
             .first?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased() ?? ""
-        return !["", "application/octet-stream", "binary/octet-stream"].contains(mediaType)
+        return !["", "application/octet-stream", "binary/octet-stream", "multipart/byteranges"].contains(mediaType)
     }
 
     /// Resolves the effective MIME `Content-Type` for transformation, honoring explicit
@@ -947,6 +953,7 @@ public actor RetroHTTPProxyServer {
         via: String,
         allowInsecureTLS: Bool,
         stripCredentials: Bool,
+        acceptEncoding: String,
         timeoutSeconds: Int,
         maxBodyBytes: Int,
         eventLoopGroup: any EventLoopGroup
@@ -968,6 +975,7 @@ public actor RetroHTTPProxyServer {
         let resolver = PermittedAddressResolver(access: access, eventLoop: eventLoop)
         let requestBytes = request.serializeUpstreamRequest(
             endpoint: endpoint,
+            acceptEncoding: acceptEncoding,
             stripCredentials: stripCredentials,
             via: via
         )

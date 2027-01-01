@@ -481,6 +481,53 @@ struct ATPCompletionTests {
         await dispatcher.stop()
     }
 
+    @Test("A cancelled write still sends its data, so the server is not left waiting; the next one is not sent")
+    func cancelledWriteIsFinished() async throws {
+        let received = Box(Data()), asked = Box<SentRequest?>(nil), nextSequence = Box<UInt32?>(nil)
+        let io = RespondingDatagramIO { request, payload in
+            if request.control & 0xC0 == 0x80, request.transactionID == 0x7777 {
+                received.update { $0.append(payload) }
+                guard let write = asked.get() else { return [] }
+                return [(tresp(write.transactionID, seq: 0, eom: true, [0, 0, 0, 5]), sss)]
+            }
+            guard request.isRequest else { return [] }
+            switch request.userBytes >> 24 {
+            case 4: return [(tresp(request.transactionID, seq: 0, userBytes: 0xFB01_0000), sls)]
+            case 6: asked.update { $0 = request }
+            case 2:
+                nextSequence.update { $0 = request.userBytes & 0xFFFF }
+                return [(tresp(request.transactionID, seq: 0, eom: true), sss)]
+            default: break
+            }
+            return []
+        }
+        let dispatcher = await startedDispatcher(io)
+        let asp = ASPClient(dispatcher: dispatcher, serverSLS: sls, sourceSocket: 130)
+        try await asp.openSession(retryPolicy: quickRetries)
+
+        let isNextRefused = Box(false)
+        let writing = Task {
+            _ = try await asp.sendWrite(Data([0x21, 0, 0, 1]), writeData: Data("Hello".utf8))
+            do {
+                _ = try await asp.sendWrite(Data([0x21, 0, 0, 1]), writeData: Data("again".utf8))
+            } catch is CancellationError {
+                isNextRefused.update { $0 = true }
+            }
+        }
+        while asked.get() == nil { try await Task.sleep(for: .milliseconds(5)) }
+        writing.cancel()
+        try await Task.sleep(for: .milliseconds(50))
+        io.deliver(writeContinue(for: try #require(asked.get())), from: sss)
+        try await writing.value
+        #expect(received.get() == Data("Hello".utf8))
+        #expect(isNextRefused.get())
+        // The write that was not sent leaves no gap in the numbers.
+        _ = try await asp.sendCommand(Data([0x04, 0]))
+        #expect(nextSequence.get() == (try #require(asked.get())).userBytes & 0xFFFF + 1)
+        await asp.abandon()
+        await dispatcher.stop()
+    }
+
     @Test("A write in progress ends when the connection does")
     func writeEndsWithDispatcher() async throws {
         let io = RespondingDatagramIO { request, _ in

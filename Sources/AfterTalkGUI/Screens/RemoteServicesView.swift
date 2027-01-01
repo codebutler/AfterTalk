@@ -51,17 +51,29 @@ struct RemoteServicesView: Screen {
                 wrapped: true
             )
             Spacing()
-            // Below the list are one row of buttons and one line for an error.
-            renderTable(size: ImVec2(size.x, max(120, UI.contentRegionAvail.y - 60)))
+            renderTable(size: ImVec2(size.x, max(120, UI.contentRegionAvail.y - UI.frameHeight - UI.itemSpacing.y * 2)))
             Spacing()
-            ListButtonBar(id: "remote_service", width: size.x, others: [
-                button("Start", .start), button("Stop", .stop), button("Restart", .restart),
-            ])
-            if !host.serviceError.isEmpty {
-                ErrorText(host.serviceError, wrapped: false)
-            }
+            renderButtons(width: size.x)
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
+    }
+
+    /// The buttons, and to their left the last error. In a row of its own it would leave a gap when there is none.
+    @UIBuilder private func renderButtons(width: Float) -> Void {
+        let start = UI.cursorPos
+        let buttons = [button("Start", .start), button("Stop", .stop), button("Restart", .restart)]
+        if !host.serviceError.isEmpty {
+            let room = width - ListButtonBar.width(of: buttons) - ErrorText.textIndent - 12
+            let text = TextFit.line(host.serviceError, font: AppFonts.geneva, maxWidth: room)
+            SetCursorPosY(start.y + (UI.frameHeight - 16) / 2)
+            if text == host.serviceError {
+                ErrorText(text, wrapped: false)
+            } else {
+                Group { ErrorText(text, wrapped: false) }.tooltip(host.serviceError)
+            }
+            SetCursorPos(start)
+        }
+        ListButtonBar(id: "remote_service", width: width, others: buttons)
     }
 
     private func button(_ title: String, _ action: RemoteServiceAction) -> ListButtonBar.Item {

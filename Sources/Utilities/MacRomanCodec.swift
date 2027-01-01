@@ -131,14 +131,13 @@ public enum MacRomanCodec {
 
         let isAbsolute = cleaned.hasPrefix("/")
         // Split collapsing repeated slashes so "//" never turns into Classic Mac "::" parent traversal
-        let rawComponents = cleaned.split(separator: "/", omittingEmptySubsequences: true)
+        let rawComponents = cleaned.splitScalars(separator: "/")
         if rawComponents.isEmpty {
             return ""
         }
 
         var macComponents: [String] = []
-        for comp in rawComponents {
-            let s = String(comp)
+        for s in rawComponents {
             if s == "." {
                 continue
             } else if s == ".." {
@@ -146,7 +145,7 @@ public enum MacRomanCodec {
                 macComponents.append("")
             } else {
                 // Escape literal ':' within a Unix filename component as '/'
-                macComponents.append(String(s.map { $0 == ":" ? "/" : $0 }))
+                macComponents.append(s.replacingScalars { $0 == ":" ? "/" : $0 })
             }
         }
 
@@ -168,7 +167,7 @@ public enum MacRomanCodec {
 
         let isRelative = cleaned.hasPrefix(":")
         let body = isRelative ? String(cleaned.dropFirst()) : cleaned
-        let rawParts = body.split(separator: ":", omittingEmptySubsequences: false)
+        let rawParts = body.splitScalars(separator: ":", omittingEmptySubsequences: false)
 
         var unixComponents: [String] = []
         for (idx, part) in rawParts.enumerated() {
@@ -184,7 +183,7 @@ public enum MacRomanCodec {
                 }
             } else {
                 // Swap Classic Mac literal '/' inside a filename component to ':'
-                unixComponents.append(String(part.map { $0 == "/" ? ":" : $0 }))
+                unixComponents.append(part.replacingScalars { $0 == "/" ? ":" : $0 })
             }
         }
 

@@ -146,8 +146,9 @@ extension SettingsScreen {
                 SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(92)
                 InputText("##mcp_http_port", text: portBinding)
+                    .onDeactivatedAfterEdit { mcp.applyTypedHTTPPort() }
                 SameLine(spacing: 10)
-                Caption("http://127.0.0.1:\(mcp.httpPort.isEmpty ? "8748" : mcp.httpPort)/mcp").alignTextToFramePadding()
+                Caption("http://127.0.0.1:\(mcp.reachableHTTPPort.isEmpty ? "8748" : mcp.reachableHTTPPort)/mcp").alignTextToFramePadding()
 
                 let regenerateW: Float = 104
                 Text("HTTP Token:").alignTextToFramePadding()

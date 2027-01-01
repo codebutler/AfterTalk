@@ -1610,7 +1610,8 @@ public actor AFPClient {
 
     // MARK: - Fork Operations
 
-    /// Open a fork for reading/writing
+    /// Open a fork for reading/writing. When the calling task is cancelled meanwhile, the fork is closed
+    /// again and this throws `CancellationError`.
     public func openFork(
         volumeID: UInt16,
         directoryID: UInt32,
@@ -1632,8 +1633,14 @@ public actor AFPClient {
             pathType: preferredPathnameType
         )
 
-        let response = try await transport.sendAFPCommand(cmd)
+        try Task.checkCancellation()
+        // In a task of its own: once the request is out, only the reply names the fork to close.
+        let response = try await Task { [transport] in try await transport.sendAFPCommand(cmd) }.value
         let result = try AFPCommandBuilder.parseOpenFork(data: response)
+        if Task.isCancelled {
+            try? await closeFork(result.forkRefNum)
+            throw CancellationError()
+        }
 
         openForks[result.forkRefNum] = OpenForkInfo(
             volumeID: volumeID,

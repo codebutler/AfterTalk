@@ -213,7 +213,7 @@ final class RemoteHostController {
             errorMessage = "Use a secure daemon URL such as wss://192.168.1.50:8749/ws."
             return false
         }
-        let address = "\(host.lowercased()):\(port)"
+        let address = Self.lanAddress(host: host, port: port)
         let saved = savedHosts.first { $0.lanAddress?.lowercased() == address }
         if let key, let saved, !saved.daemonPeerID.isEmpty,
            (try? NodeIdentity.parsePeerReference(saved.daemonPeerID).peerID) != key.daemonPeerID {
@@ -381,6 +381,12 @@ final class RemoteHostController {
         showTrustDetails = false
         trustPrompt = nil
         onTrustedHostConnected = nil
+    }
+
+    /// `host:port` as it stands in a URL, where an IPv6 address needs brackets (RFC 3986, 3.2.2).
+    nonisolated static func lanAddress(host: String, port: Int) -> String {
+        let host = host.lowercased()
+        return host.contains(":") && !host.hasPrefix("[") ? "[\(host)]:\(port)" : "\(host):\(port)"
     }
 
     /// Connects to a previously saved remote daemon host with the saved identity.

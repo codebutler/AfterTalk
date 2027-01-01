@@ -269,13 +269,18 @@ final class ANAService {
     @State var usernameDraft: String = ""
     @State var passwordDraft: String = ""
     @State var passwordPromptError: String = ""
-    var pendingAuthMachineID: String?
+    /// Kept as the object, because a scan can miss the computer while its login dialog is open.
+    var pendingAuthMachine: ANALabMachine?
     var pendingAuthAction: PendingAuthAction?
 
     @State var showConnectIPModal: Bool = false
     @State var connectIPProtocol: Int32 = 0 // 0 = ANA/ARD (UDP 3283), 1 = Program Linking (eppc:// TCP 3031)
     @State var connectIPHostDraft: String = ""
     @State var connectIPPortDraft: String = "3283"
+
+    /// The computer that the open dialog of the main window is about. Neither a new selection nor a
+    /// scan that misses it can turn a Restart or a message toward another computer.
+    @State var dialogMachine: ANALabMachine?
 
     @State var showSendMessageModal: Bool = false
     @State var messageBodyDraft: String = ""
@@ -310,10 +315,8 @@ final class ANAService {
     @State var copyItemsProgressFraction: Float = 0
     @State var copyItemsProgressLabel: String = ""
     @State var copyItemsErrorText: String = ""
-    var copyItemsTargetMachineID: String?
 
     @State var showQuitAppsModal: Bool = false
-    var quitAppsTargetMachineID: String?
 
     enum PendingAuthAction {
         case observe(controlMode: Bool)
@@ -1331,13 +1334,24 @@ final class ANAService {
     /// The Connect dialog was closed without connecting, so its action will not happen.
     func cancelPasswordPrompt() {
         showPasswordModal = false
+        passwordPromptError = ""
         if case .copyItems = pendingAuthAction { discardStagedCopyItem() }
         pendingAuthAction = nil
+        pendingAuthMachine = nil
+    }
+
+    /// Lists a computer again that a scan missed, or listed anew, while the user logged in to it.
+    private func putInList(_ machine: ANALabMachine) {
+        if let index = machines.firstIndex(where: { $0.id == machine.id }) {
+            machines[index] = machine
+        } else {
+            machines.append(machine)
+        }
     }
 
     func promptPassword(for machine: ANALabMachine, action: PendingAuthAction) {
         pendingTyping = nil
-        pendingAuthMachineID = machine.id
+        pendingAuthMachine = machine
         pendingAuthAction = action
         usernameDraft = machine.sessionUsername
         passwordDraft = machine.sessionPassword.isEmpty ? ANAConstants.defaultClassicPassword : machine.sessionPassword
@@ -1346,8 +1360,7 @@ final class ANAService {
     }
 
     func submitPasswordPrompt(useHelperForInterface: @escaping @MainActor (String) -> Bool) {
-        guard let machineID = pendingAuthMachineID,
-              let machine = machines.first(where: { $0.id == machineID }),
+        guard let machine = pendingAuthMachine,
               let action = pendingAuthAction else {
             cancelPasswordPrompt()
             return
@@ -1411,6 +1424,7 @@ final class ANAService {
                     Task { await earlier.disconnect() }
                 }
                 machine.activeSession = session
+                self.putInList(machine)
                 machine.sessionUsername = user
                 machine.sessionPassword = pwd
                 machine.statusText = "Connected"

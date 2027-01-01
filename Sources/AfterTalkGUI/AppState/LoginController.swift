@@ -141,6 +141,11 @@ final class LoginController {
 
     /// Log in with a saved login, asking for the password only when it is missing.
     func begin(for selection: ServerSelection, with saved: SavedLogin) {
+        // The login window may be open for another server. Its form is used for this one now, and an
+        // attempt that is still running must not close it again.
+        stopProbeAndPasswordChange()
+        cancelConnecting()
+        close()
         fillForm(from: saved)
         host?.loginWillBegin(for: selection)
         if !saved.isGuest && password.isEmpty {
@@ -256,6 +261,8 @@ final class LoginController {
                         guard await client.requiresPasswordChange else { throw error }
                         try self.checkCurrent(generation)
                         self.restrictedClient = client
+                        // A saved login has no login window yet, and Change Password opens over it.
+                        self.server = selection
                         self.supportsChangePassword = true
                         self.isConnecting = false
                         self.openChangePassword(reason: Self.requiredChangeReason(error))

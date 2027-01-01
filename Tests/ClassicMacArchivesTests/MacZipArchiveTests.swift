@@ -284,6 +284,9 @@ struct MacZipArchiveTests {
             "/etc/passwd",
             "\\windows\\system32\\cmd.exe",
             "dir/./sneaky.txt",
+            "../\u{301}evil.txt",
+            "/\u{301}evil.txt",
+            "a\\\u{301}evil.txt",
             "bad\0name.txt",
         ]
 

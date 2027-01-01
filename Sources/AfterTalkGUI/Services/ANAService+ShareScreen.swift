@@ -29,9 +29,8 @@ final class ANAShareScreenGUIState {
     /// Whether the Share Screen Platinum modal dialog is open.
     @State var showModal: Bool = false
     /// Target machine ID currently configured in the Share Screen dialog.
-    var targetMachineID: String?
+    var targetMachine: ANALabMachine?
     /// Target machine display name shown in `"Select a screen to share with \"...\""`.
-    var targetMachineName: String = ""
 
     /// Selected screen source (`0` = Display, `1` = Window, `2` = Active Remote Screen, `3` = Image File).
     @State var sourceKindRaw: Int32 = 0
@@ -113,8 +112,7 @@ extension ANAService {
     /// Open the Classic Mac OS 9 Platinum Share Screen dialog for `machine` and refresh
     /// real host displays & visible windows asynchronously.
     func openShareScreenDialog(for machine: ANALabMachine) {
-        shareScreen.targetMachineID = machine.id
-        shareScreen.targetMachineName = machine.endpoint.name
+        shareScreen.targetMachine = machine
         shareScreen.errorMessage = ""
         shareScreen.showModal = true
 

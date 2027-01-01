@@ -289,12 +289,26 @@ struct AURPPeerSessionTests {
         return probe.boundLocalPort
     }
 
+    /// Opens a link on a free port. Another test may take the port between the search and the opening;
+    /// then another one is tried.
+    private static func openOnFreePort(
+        peerHost: String, peerPort: UInt16 = AURPConstants.defaultPort, onPacket: @escaping @Sendable (Data) -> Void
+    ) async throws -> (link: AURPUDPWireLink, port: UInt16) {
+        for _ in 0..<20 {
+            let port = try freeUDPPort()
+            let link = AURPUDPWireLink(peerHost: peerHost, peerPort: peerPort, localPort: port)
+            if (try? await link.open(onPacket: onPacket)) != nil { return (link, port) }
+        }
+        let port = try freeUDPPort()
+        let link = AURPUDPWireLink(peerHost: peerHost, peerPort: peerPort, localPort: port)
+        _ = try await link.open(onPacket: onPacket)
+        return (link, port)
+    }
+
     @Test("Without a configured peer, only an Open-Req selects one, and others cannot take over")
     func wildcardPeerCannotBeHijacked() async throws {
-        let port = try Self.freeUDPPort()
-        let link = AURPUDPWireLink(peerHost: "*", localPort: port)
         let (received, continuation) = AsyncStream<Data>.makeStream()
-        _ = try await link.open { continuation.yield($0) }
+        let (link, port) = try await Self.openOnFreePort(peerHost: "*") { continuation.yield($0) }
         var packets = received.makeAsyncIterator()
 
         func packet(_ command: AURPCommand) -> Data {
@@ -338,13 +352,11 @@ struct AURPPeerSessionTests {
 
     @Test("Several peers share the one local port", arguments: secondPeerAddresses)
     func severalPeersOnOnePort(secondAddress: String) async throws {
-        let port = try Self.freeUDPPort()
         let peers = try [LoopbackPeer(), LoopbackPeer(address: secondAddress)]
-        let first = AURPUDPWireLink(peerHost: "127.0.0.1", peerPort: peers[0].port, localPort: port)
-        let second = AURPUDPWireLink(peerHost: secondAddress, peerPort: peers[1].port, localPort: port)
         let (toFirst, firstContinuation) = AsyncStream<Data>.makeStream()
+        let (first, port) = try await Self.openOnFreePort(peerHost: "127.0.0.1", peerPort: peers[0].port) { firstContinuation.yield($0) }
+        let second = AURPUDPWireLink(peerHost: secondAddress, peerPort: peers[1].port, localPort: port)
         let (toSecond, secondContinuation) = AsyncStream<Data>.makeStream()
-        _ = try await first.open { firstContinuation.yield($0) }
         _ = try await second.open { secondContinuation.yield($0) }
 
         for index in UInt8(0)..<3 {
@@ -373,13 +385,11 @@ struct AURPPeerSessionTests {
 
     @Test("A passive link keeps its peer when another link is configured for the same address")
     func passiveAndConfiguredPeer() async throws {
-        let port = try Self.freeUDPPort()
         let peers = try [LoopbackPeer(), LoopbackPeer()]
-        let passive = AURPUDPWireLink(peerHost: "*", localPort: port)
-        let configured = AURPUDPWireLink(peerHost: "127.0.0.1", peerPort: peers[1].port, localPort: port)
         let (toPassive, passiveContinuation) = AsyncStream<Data>.makeStream()
+        let (passive, port) = try await Self.openOnFreePort(peerHost: "*") { passiveContinuation.yield($0) }
+        let configured = AURPUDPWireLink(peerHost: "127.0.0.1", peerPort: peers[1].port, localPort: port)
         let (toConfigured, configuredContinuation) = AsyncStream<Data>.makeStream()
-        _ = try await passive.open { passiveContinuation.yield($0) }
         let request = AURPPacket.routing(
             destinationDI: .null, sourceDI: .ipv4(127, 0, 0, 1),
             connectionID: 7, sequenceNumber: 0, flags: .allSUI,

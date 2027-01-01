@@ -427,6 +427,13 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
         }
     }
 
+    /// How a file is opened on the server. POSIX programs don't lock each other out by opening a
+    /// file, so no deny modes are asked for (*Inside AppleTalk, 2nd Ed.*, Ch. 13, FPOpenFork): a
+    /// fork that denies writing would also refuse the second fork this volume opens for a writer.
+    private static func accessMode(writable: Bool) -> ForkAccessMode {
+        writable ? .readWrite : .read
+    }
+
     /// Reopen a fork transparently if the AFP session reconnected, or return existing valid forkRef
     private func ensureValidFork(for afpItem: AFPItem, requireWrite: Bool) async throws -> UInt16 {
         let state = withStateLock { () -> (entry: OpenForkEntry?, gen: UInt64) in
@@ -449,7 +456,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
             throw POSIXError(.EBADF)
         }
 
-        let accessMode: ForkAccessMode = modes.contains(.write) ? .readWrite : .readOnly
+        let accessMode = Self.accessMode(writable: modes.contains(.write))
         do {
             let (newForkRef, openGen): (UInt16, UInt64) = try await withReconnect(.safeToRepeat) {
                 let gen = self.currentGeneration
@@ -1344,7 +1351,7 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
             return
         }
 
-        let accessMode: ForkAccessMode = wantsWrite ? .readWrite : .readOnly
+        let accessMode = Self.accessMode(writable: wantsWrite)
         let sendableReply = unsafeBitCast(reply, to: (@Sendable ((any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {

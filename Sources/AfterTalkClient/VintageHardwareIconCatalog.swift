@@ -780,7 +780,7 @@ public enum VintageHardwareIconCatalog {
     }
 
     /// Returns `true` when an AppleTalk NBP type string identifies a StyleWriter,
-    /// Color StyleWriter, GrayShare, or HP DeskWriter inkjet printer.
+    /// Color StyleWriter, GrayShare, HP DeskWriter, or EPSON Stylus inkjet printer.
     public static func isStyleWriterOrDeskWriterNBPType(_ rawType: String) -> Bool {
         classifyPrinterSignal(rawType) == .styleWriter
     }
@@ -802,6 +802,7 @@ public enum VintageHardwareIconCatalog {
             || trimmed.contains("deskwriter")
             || trimmed.contains("desk writer")
             || trimmed.contains("deskjet")
+            || trimmed.contains("epson")
             || trimmed.contains("grayshare") {
             return .styleWriter
         }
@@ -829,14 +830,19 @@ public enum VintageHardwareIconCatalog {
         let trimmed = VintageHardwareStringHelpers.asciiTrim(raw)
         guard !trimmed.isEmpty else { return nil }
 
-        // First try Bonjour Apple model identifier syntax (`PowerMac3,6`, `PowerBook6,5`, `PowerMac10,1`)
-        if let bonjourHit = hardwareIcon(forBonjourModel: trimmed) {
-            // Guard against generic "PowerMac" / "PowerBook" without suffix only if it's truly generic;
-            // wait: "PowerBook" IS specifically a PowerBook silhouette, whereas "Power Macintosh" has a space!
-            return bonjourHit
+        let lower = trimmed.lowercased()
+
+        // Bonjour model identifiers (`PowerMac3,6`, `PowerBook6,5`, `PowerMac10,1`) have a comma. Without
+        // one it is a name: "PowerMac7500" is a beige desktop, not a tower.
+        if parseAppleModelIdentifier(lower).minor != nil, let icon = hardwareIcon(forBonjourModel: trimmed) {
+            return icon
         }
 
-        let lower = trimmed.lowercased()
+        /// Whether one of `words` starts a word of the name and is not cut out of a longer one
+        /// ("mac se" is not in "mac server"). `then` lists what may follow without a space.
+        func has(_ words: String..., then suffixes: [String] = []) -> Bool {
+            words.contains { containsWord(lower, $0, then: suffixes) }
+        }
         let compact = VintageHardwareStringHelpers.alphanumericLowercase(lower)
 
         // Never hijack generic stock AFP / server strings — let OS-era / fileServer fallback handle them.
@@ -862,17 +868,17 @@ public enum VintageHardwareIconCatalog {
         }
 
         // 2. Mac mini (`Mac mini`, `Mac mini G4`)
-        if compact.contains("macmini") {
+        if has("mac mini", "macmini", then: ["g4"]) {
             return .macMiniG4
         }
 
         // 3. iBook (`iBook`, `iBook G3`, `iBook G4`, `Clamshell`)
-        if compact.contains("ibook") || lower.contains("clamshell") {
+        if has("ibook", then: ["g3", "g4"]) || trimmed.contains("iBook") || lower.contains("clamshell") {
             return .macIBook
         }
 
         // 4. iMac (`iMac`, `iMac G3`, `Bondi`)
-        if compact.contains("imac") || lower.contains("bondi") {
+        if has("imac", then: ["g3", "g4", "g5"]) || trimmed.contains("iMac") || has("bondi") {
             return .macIMacG3
         }
 
@@ -882,7 +888,8 @@ public enum VintageHardwareIconCatalog {
             || lower.contains("pismo")
             || lower.contains("lombard")
             || lower.contains("tibook")
-            || lower.contains("kanga") {
+            || lower.hasPrefix("macbook")
+            || has("kanga") {
             return .macPowerBook
         }
 
@@ -891,7 +898,7 @@ public enum VintageHardwareIconCatalog {
             || lower.contains("colour classic")
             || lower.contains("mac tv")
             || lower.contains("macintosh tv")
-            || lower.contains("emac")
+            || has("emac") || trimmed.contains("eMac")
             || matchesAnyModelNumber(lower, prefixes: ["performa", "lc", "powermac", "power mac", "power macintosh", "mac"], numbers: [
                 "250", "520", "550", "575", "577", "578", "580", "588",
                 "5200", "5260", "5300", "5400", "5500",
@@ -902,12 +909,7 @@ public enum VintageHardwareIconCatalog {
         // 7. Compact Macs (`Plus`, `SE/30`, `Mac SE`, `Classic`, `Classic II`, `128K`, `512K`, `512Ke`, `Performa 200`)
         if lower.contains("se/30")
             || lower.contains("se30")
-            || lower.contains("mac plus")
-            || lower.contains("macintosh plus")
-            || lower.contains("mac se")
-            || lower.contains("macintosh se")
-            || lower.contains("mac classic")
-            || lower.contains("macintosh classic")
+            || has("mac plus", "macintosh plus", "mac se", "macintosh se", "mac classic", "macintosh classic")
             || lower.contains("classic ii")
             || lower.contains("128k")
             || lower.contains("512k")
@@ -916,8 +918,7 @@ public enum VintageHardwareIconCatalog {
         }
 
         // 8. G3 Blue & White / G4 / G5 Towers (check BEFORE Beige G3 Desktop / generic PowerMac!)
-        if lower.contains("g4")
-            || lower.contains("g5")
+        if has("g4", "g5", "powermac g4", "powermacg4", "powermac g5", "powermacg5", "macpro", "rackmac")
             || lower.contains("blue & white")
             || lower.contains("blue and white")
             || lower.contains("b&w")
@@ -925,7 +926,7 @@ public enum VintageHardwareIconCatalog {
             || lower.contains("sawtooth")
             || lower.contains("quicksilver")
             || lower.contains("mirrored drive")
-            || lower.contains("mdd")
+            || has("mdd")
             || lower.contains("graphite")
             || lower.contains("xserve") {
             return .macTowerG4
@@ -946,8 +947,7 @@ public enum VintageHardwareIconCatalog {
             || matchesWordToken(lower, token: "lc")
             || lower.contains("lc ii")
             || lower.contains("lc iii")
-            || lower.contains("lc2")
-            || lower.contains("lc3")
+            || has("lc2", "lc3")
             || matchesAnyModelNumber(lower, prefixes: ["lc", "quadra", "centris", "performa", "powermac", "power mac", "power macintosh", "mac"], numbers: [
                 "400", "405", "410", "430", "450", "460", "466", "467", "475", "476",
                 "605", "610", "660", "660av", "6100", "6110", "6112", "6115", "6116", "6117", "6118",
@@ -961,8 +961,7 @@ public enum VintageHardwareIconCatalog {
             || lower.contains("iifx")
             || lower.contains("iivi")
             || lower.contains("iivx")
-            || lower.contains("mac ii")
-            || lower.contains("macintosh ii")
+            || has("mac ii", "macintosh ii", then: ["x"])
             || lower.contains("beige g3")
             || lower.contains("g3 desktop")
             || matchesAnyModelNumber(lower, prefixes: ["centris", "quadra", "performa", "lc", "powermac", "power mac", "power macintosh", "mac"], numbers: [
@@ -1110,6 +1109,18 @@ public enum VintageHardwareIconCatalog {
             idx += 1
         }
         return false
+    }
+
+    /// Whether `word` starts a word of `text` and no letter follows it, other than one of `suffixes`.
+    private static func containsWord(_ text: String, _ word: String, then suffixes: [String]) -> Bool {
+        let bytes = Array(text.utf8), word = Array(word.utf8)
+        guard bytes.count >= word.count else { return false }
+        return (0...(bytes.count - word.count)).contains { start in
+            guard bytes[start...].starts(with: word), start == 0 || !isASCIIAlnum(bytes[start - 1]) else { return false }
+            let rest = bytes[(start + word.count)...]
+            guard let next = rest.first, isASCIIAlnum(next), !(0x30...0x39).contains(next) else { return true }
+            return suffixes.contains { rest.starts(with: $0.utf8) }
+        }
     }
 
     /// Returns `true` when `token` appears as a standalone ASCII word inside `lower`.

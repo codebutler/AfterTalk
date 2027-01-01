@@ -27,8 +27,8 @@ import Utilities
 
 @MainActor
 final class FSKitMountService {
-    static let extensionBundleID = "com.codebutler.aftertalk.fs"
-    static let helperPlistName = "com.codebutler.aftertalk.helper.plist"
+    nonisolated static let extensionBundleID = "com.codebutler.aftertalk.fs"
+    nonisolated static let helperPlistName = "com.codebutler.aftertalk.helper.plist"
 
     @State var mountedVolumes: [MountedVolumeEntry] = []
     @State var selectedMountID: String? = nil
@@ -40,7 +40,10 @@ final class FSKitMountService {
     @State var linuxMountBaseDirectory: String = ""
     @State var isMounting: Bool = false
     @State var statusMessage: String = ""
+    /// Volume mount/eject error message (displayed in Mounted Volumes).
     @State var errorMessage: String = ""
+    /// Helper daemon registration / `/Applications` move error message (separate from mount/eject errors).
+    @State var helperErrorMessage: String? = nil
 
     #if os(macOS)
     private nonisolated(unsafe) var mountObserver: (any NSObjectProtocol)?
@@ -84,12 +87,18 @@ final class FSKitMountService {
         return mountedVolumes.first(where: { $0.id == id })
     }
 
+    /// Optional QA/screenshot capture override simulating an installed `/Applications/AfterTalk.app` bundle.
+    var isRunningFromApplicationsOverride: Bool? = nil
+
     /// True when the running executable is inside `/Applications/AfterTalk.app`.
     var isRunningFromApplications: Bool {
+        if let override = isRunningFromApplicationsOverride {
+            return override
+        }
         #if os(macOS)
-        ApplicationsInstallPlanner.isInApplicationsFolder(bundlePath: Bundle.main.bundlePath)
+        return ApplicationsInstallPlanner.isInApplicationsFolder(bundlePath: Bundle.main.bundlePath)
         #else
-        false
+        return false
         #endif
     }
 
@@ -237,35 +246,143 @@ final class FSKitMountService {
         #endif
     }
 
+    /// Platform-independent snapshot of `SMAppService.Status` so helper status mapping
+    /// can be unit-tested cleanly on both macOS and Linux.
+    enum SMAppServiceStatusSnapshot: Equatable, Sendable {
+        case enabled
+        case requiresApproval
+        case notRegistered
+        case notFound
+    }
+
+    /// Expected bundled LaunchDaemon plist path inside an `.app` bundle.
+    nonisolated static func helperLaunchDaemonPlistURL(
+        bundleURL: URL = Bundle.main.bundleURL,
+        plistName: String = helperPlistName
+    ) -> URL {
+        bundleURL
+            .appendingPathComponent("Contents/Library/LaunchDaemons", isDirectory: true)
+            .appendingPathComponent(plistName)
+    }
+
+    /// True when the LaunchDaemon plist is actually bundled inside the running app bundle.
+    nonisolated static func isHelperPlistBundled(
+        bundleURL: URL = Bundle.main.bundleURL,
+        plistName: String = helperPlistName,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> Bool {
+        fileExists(helperLaunchDaemonPlistURL(bundleURL: bundleURL, plistName: plistName).path)
+    }
+
+    /// Maps a raw `SMAppService` status and bundle plist presence to `HelperDaemonStatusKind`.
+    ///
+    /// On fresh macOS installs (including macOS 27), `backgroundtaskmanagementd` has no BTM
+    /// record yet and `SMAppService.daemon(plistName:).status` returns `.notFound` even when
+    /// `Contents/Library/LaunchDaemons/<plistName>` is bundled inside `AfterTalk.app`.
+    /// Treat `.notFound` as `.notRegistered` whenever the plist exists in the bundle so the
+    /// UI offers "Install Helper" instead of claiming the helper is missing from the build.
+    nonisolated static func mapHelperStatus(
+        _ status: SMAppServiceStatusSnapshot,
+        bundlePlistExists: Bool
+    ) -> HelperDaemonStatusKind {
+        switch status {
+        case .enabled:
+            return .enabled
+        case .requiresApproval:
+            return .requiresApproval
+        case .notRegistered:
+            return .notRegistered
+        case .notFound:
+            return bundlePlistExists ? .notRegistered : .notFound
+        }
+    }
+
+    #if os(macOS)
+    /// Maps an Apple `SMAppService.Status` and bundle plist presence to `HelperDaemonStatusKind`.
+    nonisolated static func mapHelperStatus(
+        _ status: SMAppService.Status,
+        bundlePlistExists: Bool
+    ) -> HelperDaemonStatusKind {
+        let snapshot: SMAppServiceStatusSnapshot = switch status {
+        case .enabled: .enabled
+        case .requiresApproval: .requiresApproval
+        case .notRegistered: .notRegistered
+        case .notFound: .notFound
+        @unknown default: .notRegistered
+        }
+        return mapHelperStatus(snapshot, bundlePlistExists: bundlePlistExists)
+    }
+    #endif
+
+    /// Applies a refreshed helper status and clears stale helper registration errors whenever
+    /// the helper transitions into `.enabled` or `.requiresApproval`, without disturbing any
+    /// unrelated volume mount/eject `errorMessage`.
+    func applyRefreshedHelperStatus(_ status: HelperDaemonStatusKind) {
+        helperStatus = status
+        if status == .enabled || status == .requiresApproval {
+            helperErrorMessage = nil
+        }
+    }
+
     func refreshHelperStatus() {
         #if os(macOS)
         let service = SMAppService.daemon(plistName: Self.helperPlistName)
-        switch service.status {
-        case .enabled: helperStatus = .enabled
-        case .requiresApproval: helperStatus = .requiresApproval
-        case .notRegistered: helperStatus = .notRegistered
-        case .notFound: helperStatus = .notFound
-        @unknown default: helperStatus = .notRegistered
-        }
+        let mapped = Self.mapHelperStatus(
+            service.status,
+            bundlePlistExists: Self.isHelperPlistBundled()
+        )
+        applyRefreshedHelperStatus(mapped)
         #else
         helperStatus = .notFound
         #endif
     }
 
-    func registerHelperDaemon() {
-        #if os(macOS)
-        errorMessage = ""
-        let service = SMAppService.daemon(plistName: Self.helperPlistName)
+    /// Executes `register` and refreshes helper status on both success and failure.
+    ///
+    /// On a fresh macOS install, `SMAppService.daemon(...).register()` registers the daemon
+    /// with BTM in `pending authorization` state and throws `Operation not permitted`
+    /// (`kSMErrorLaunchDeniedByUser`). Refreshing status in `catch` preserves
+    /// `.requiresApproval` / `.enabled` and clears `helperErrorMessage` instead of surfacing a red error.
+    func performHelperRegistration(
+        register: () throws -> Void,
+        refreshStatus: () -> Void
+    ) {
+        helperErrorMessage = nil
         do {
-            try service.register()
-            refreshHelperStatus()
+            try register()
+            refreshStatus()
             statusMessage = helperStatus == .requiresApproval
                 ? "Helper registered — approve it in System Settings > Login Items & Extensions."
                 : "AfterTalk Helper enabled."
         } catch {
-            helperStatus = .error(error.localizedDescription)
-            errorMessage = PlatinumForm.friendlyError(error)
+            refreshStatus()
+            if helperStatus == .requiresApproval {
+                helperErrorMessage = nil
+                statusMessage = "Helper registered — approve it in System Settings > Login Items & Extensions."
+            } else if helperStatus == .enabled {
+                helperErrorMessage = nil
+                statusMessage = "AfterTalk Helper enabled."
+            } else {
+                helperStatus = .error(error.localizedDescription)
+                helperErrorMessage = PlatinumForm.friendlyError(error)
+                statusMessage = ""
+            }
         }
+    }
+
+    func registerHelperDaemon() {
+        #if os(macOS)
+        let service = SMAppService.daemon(plistName: Self.helperPlistName)
+        performHelperRegistration(
+            register: { try service.register() },
+            refreshStatus: { [self] in
+                let mapped = Self.mapHelperStatus(
+                    service.status,
+                    bundlePlistExists: Self.isHelperPlistBundled()
+                )
+                self.applyRefreshedHelperStatus(mapped)
+            }
+        )
         #endif
     }
 
@@ -303,7 +420,7 @@ final class FSKitMountService {
     /// Returns `true` when the app should immediately quit to complete the restart.
     func moveToApplicationsAndScheduleRelaunch() -> Bool {
         #if os(macOS)
-        errorMessage = ""
+        helperErrorMessage = nil
         let sourceURL = Bundle.main.bundleURL
         let sourcePath = sourceURL.path
 
@@ -319,7 +436,7 @@ final class FSKitMountService {
                 statusMessage = "Switching to /Applications/AfterTalk.app..."
                 return true
             }
-            errorMessage = "Run AfterTalk.app (not a bare debug binary) to move it into /Applications and install the Helper or Finder Driver."
+            helperErrorMessage = "Run AfterTalk.app (not a bare debug binary) to move it into /Applications and install the Helper or Finder Driver."
             return false
         }
 
@@ -343,7 +460,7 @@ final class FSKitMountService {
             // Fall back to authenticated macOS copy when /Applications requires administrator permission.
             installedDirectly = Self.copyAppWithAdminPrivileges(from: sourcePath, to: destPath)
             if !installedDirectly {
-                errorMessage = "Could not move AfterTalk to /Applications: \(PlatinumForm.friendlyError(error))"
+                helperErrorMessage = "Could not move AfterTalk to /Applications: \(PlatinumForm.friendlyError(error))"
                 return false
             }
         }
@@ -808,8 +925,7 @@ final class FSKitMountService {
 
     private nonisolated static func sanitizedMountDirectoryName(_ raw: String) -> String {
         let filtered = raw
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "\0", with: "")
+            .replacingScalars { $0 == "/" ? "_" : $0 == "\0" ? nil : $0 }
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if filtered.isEmpty || filtered == "." || filtered == ".." {
             return "AFPVolume"

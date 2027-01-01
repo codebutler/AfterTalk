@@ -292,7 +292,7 @@ public struct PCL3Decoder: Sendable {
             planeBuffers = Array(repeating: [], count: 4)
         }
 
-        /// Whether the last line feed ejected a full page and nothing has been printed since.
+        /// Whether the last line feed ejected a full page and nothing has moved or printed since.
         var pageEndedByItself = false
 
         func commitPage() throws {
@@ -314,6 +314,7 @@ public struct PCL3Decoder: Sendable {
 
         /// Moves down one line, or to the next page when this one is full.
         func lineFeed() throws {
+            pageEndedByItself = false
             cursorY = clampAddNonNegative(cursorY, max(1, Int((Double(dpi) / linesPerInch).rounded())))
             let top = Int((options.marginTopInches * Double(dpi)).rounded())
             if cursorY >= geometry.height - top && pageHasInk() {

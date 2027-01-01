@@ -138,7 +138,7 @@ public enum P2PPacketPolicyFilter {
     ///   `"ColorStyleWriter2400"`, `"ColorStyleWriterPro"`, `"GrayShare"`, `"Printer Share"`)
     public static func isClassicPrinterNBPEntityType(_ entityType: String) -> Bool {
         let lowered = entityType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lowered == "lq" {
+        if lowered == "lq" || lowered == "epsonlq2" {
             return true
         }
         return lowered.contains("laserwriter")

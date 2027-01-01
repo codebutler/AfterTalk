@@ -87,6 +87,126 @@ struct AFPVolumeStateStoreTests {
 
     // MARK: - Restart
 
+    // MARK: - Names that differ only in case
+
+    /// Whether `share` tells "a" from "A": usually on Linux, usually not on macOS.
+    private func isCaseSensitive(_ fixture: Fixture) throws -> Bool {
+        try fixture.write("probe")
+        defer { try? FileManager.default.removeItem(at: fixture.share.appendingPathComponent("probe")) }
+        return !FileManager.default.fileExists(atPath: fixture.share.appendingPathComponent("PROBE").path)
+    }
+
+    private func names(_ volume: LocalFilesystemVolume, _ directory: UInt32 = 2) async throws -> [String] {
+        try await volume.enumerate(directoryID: directory, path: "").map(\.name).sorted()
+    }
+
+    @Test("Folders whose names differ only in case are separate, also after a restart")
+    func caseTwins() async throws {
+        let fixture = try Fixture()
+        guard try isCaseSensitive(fixture) else { return }
+        for name in ["Docs", "docs"] {
+            try FileManager.default.createDirectory(at: fixture.share.appendingPathComponent(name), withIntermediateDirectories: false)
+            try fixture.write("\(name)/a.txt", "in \(name)")
+        }
+        var volume = await fixture.volume()
+        #expect(try await names(volume) == ["Docs", "docs"])
+        let upper = try await id(volume, "Docs"), lower = try await id(volume, "docs")
+        #expect(upper != lower)
+        for (folder, text) in [(upper, "in Docs"), (lower, "in docs")] {
+            let fork = try await volume.openFork(directoryID: folder, path: "a.txt", resourceFork: false, accessMode: 1)
+            #expect(try await fork.read(offset: 0, length: 100) == Data(text.utf8))
+            try await fork.close()
+        }
+        // DeleteInhibit on one of them.
+        var locked = SettableFileDirParams()
+        locked.bitmap = SettableFileDirParams.attributesBit
+        locked.attributes = 0x8100
+        try await volume.setFileDirParams(directoryID: 2, path: "Docs", params: locked)
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "docs").attributes == 0)
+
+        await volume.closeStateStore()
+        volume = await fixture.volume()
+        #expect(try await id(volume, "Docs") == upper)
+        #expect(try await id(volume, "docs") == lower)
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "Docs").attributes == 0x0100)
+
+        let renaming = await #expect(throws: AFPVolumeError.self) { try await volume.rename(directoryID: 2, oldPath: "docs", newName: "Docs") }
+        #expect(renaming?.resultCode == AFPVolumeError.objectExists.resultCode)
+        let moving = await #expect(throws: AFPVolumeError.self) { try await volume.move(directoryID: 2, path: "docs", to: 2, newName: "Docs") }
+        #expect(moving?.resultCode == AFPVolumeError.objectExists.resultCode)
+        try await volume.delete(directoryID: lower, path: "a.txt")
+        try await volume.delete(directoryID: 2, path: "docs")
+        #expect(try await names(volume) == ["Docs"])
+        #expect(try await names(volume, upper) == ["a.txt"])
+        await volume.closeStateStore()
+    }
+
+    @Test("A folder keeps its ID, contents and attributes when only the case of its name changes on the host", arguments: [false, true])
+    func hostChangesCase(listed: Bool) async throws {
+        let fixture = try Fixture()
+        let volume = await fixture.volume()
+        let folder = try await volume.createDirectory(directoryID: 2, name: "Foo")
+        try await volume.createFile(directoryID: folder, name: "a")
+        let file = try await id(volume, "a", in: folder)
+        var set = SettableFileDirParams()
+        set.bitmap = SettableFileDirParams.attributesBit
+        set.attributes = 0x8100
+        try await volume.setFileDirParams(directoryID: 2, path: "Foo", params: set)
+        #expect(rename(fixture.share.path + "/Foo", fixture.share.path + "/foo") == 0)
+
+        if listed { #expect(try await names(volume) == ["foo"]) }
+        // The Mac may still use the name it knows.
+        let info = try await volume.getFileDirParams(directoryID: 2, path: listed ? "foo" : "Foo")
+        #expect(info.nodeID == folder)
+        #expect(info.attributes == 0x0100)
+        #expect(try await names(volume, folder) == ["a"])
+        #expect(try await id(volume, "a", in: folder) == file)
+        await volume.closeStateStore()
+    }
+
+    @Test("A new file does not get the ID of a deleted one with another case")
+    func deletedAndCreatedWithAnotherCase() async throws {
+        let fixture = try Fixture()
+        let volume = await fixture.volume()
+        try fixture.write("Foo")
+        let old = try await id(volume, "Foo")
+        try FileManager.default.removeItem(at: fixture.share.appendingPathComponent("Foo"))
+        try await volume.createFile(directoryID: 2, name: "foo")
+        #expect(try await id(volume, "foo") != old)
+        await volume.closeStateStore()
+    }
+
+    @Test("Of two names that are the same to the Mac, only the one it can reach is listed")
+    func accentTwins() async throws {
+        let fixture = try Fixture()
+        try fixture.write("caf\u{E9}", "one")
+        try fixture.write("cafe\u{301}", "two")
+        let entries = try FileManager.default.contentsOfDirectory(atPath: fixture.share.path)
+        // macOS keeps only one of them.
+        guard entries.count == 2 else { return }
+        let volume = await fixture.volume()
+        #expect(try await names(volume).map { Array($0.utf8) } == [Array("caf\u{E9}".utf8)])
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "").offspringCount == 1)
+        try await volume.delete(directoryID: 2, path: "caf\u{E9}")
+        #expect(try String(contentsOf: fixture.share.appendingPathComponent("cafe\u{301}"), encoding: .utf8) == "two")
+        await volume.closeStateStore()
+    }
+
+    @Test("Names that differ in case are kept apart when their accents are characters of their own")
+    func caseTwinsWithAccents() async throws {
+        let fixture = try Fixture()
+        try fixture.write("Cafe\u{301}", "upper")
+        try fixture.write("cafe\u{301}", "lower")
+        // Most Macs keep only one of them.
+        guard try FileManager.default.contentsOfDirectory(atPath: fixture.share.path).count == 2 else { return }
+        let volume = await fixture.volume()
+        #expect(try await names(volume).count == 2)
+        try await volume.delete(directoryID: 2, path: "caf\u{E9}")
+        #expect(try String(contentsOf: fixture.share.appendingPathComponent("Cafe\u{301}"), encoding: .utf8) == "upper")
+        #expect(try await names(volume).count == 1)
+        await volume.closeStateStore()
+    }
+
     @Test("A restart keeps IDs, attributes, backup dates, ProDOS info, comments, icons and APPL mappings")
     func restart() async throws {
         let fixture = try Fixture()
@@ -597,6 +717,16 @@ struct AFPVolumeStateStoreTests {
         try await third.delete(directoryID: 2, path: "Album")
         #expect(try await id(third, "One.jpg", in: after[0]) == before[3])
         await third.closeStateStore()
+    }
+
+    @Test("A name with a separator and an accent after it is refused")
+    func separatorWithAccent() async throws {
+        let fixture = try Fixture()
+        let volume = await fixture.volume()
+        let folder = try await volume.createDirectory(directoryID: 2, name: "Folder")
+        await #expect(throws: AFPVolumeError.self) { try await volume.createFile(directoryID: folder, name: "..:\u{301}x") }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.share.path).filter { !$0.hasPrefix(".") } == ["Folder"])
+        await volume.closeStateStore()
     }
 
     // MARK: - Guest Access
