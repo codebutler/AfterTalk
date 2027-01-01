@@ -312,6 +312,31 @@ struct AirPrintLimitsTests {
         }
     }
 
+    @Test("A numeric SC 880 queue stays on the cable that answered discovery")
+    func sc880Interface() async throws {
+        let printer = AirPrintBridgedPrinterConfig(
+            displayName: "Lab", appleTalkTarget: "0.50.251", printerType: .epsonShared,
+            interface: "lab", colorSupported: false, enabled: true
+        )
+        let lab = SilentIO()
+        let office = SilentIO()
+        let address = AppleTalkAddress(network: 65_280, node: 1, socket: 0x24)
+        let bridge = AirPrintBridge(
+            configuration: try AirPrintBridgeConfiguration.build(
+                bindHost: "127.0.0.1", port: 0, enableBonjour: false, printers: [printer]
+            ),
+            clients: [
+                AppleTalkClient(io: office, interface: "office", address: address),
+                AppleTalkClient(io: lab, interface: "lab", address: address),
+            ]
+        )
+        _ = try await bridge.start()
+        _ = await bridge.probeAppleTalkPrinterStatus(printer)
+        await bridge.stop()
+        #expect(await !lab.contactedNodes.isEmpty)
+        #expect(await office.contactedNodes.isEmpty)
+    }
+
     @Test("Jobs for two printers use the shared reply socket one after the other", .timeLimit(.minutes(1)))
     func serializedPAPAccess() async throws {
         let printers = [50, 51].map { node in

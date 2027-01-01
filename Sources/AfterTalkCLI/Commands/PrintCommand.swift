@@ -77,8 +77,8 @@ struct PrintCommand: AsyncParsableCommand {
         }
     }
 
-    /// Finds `target` on one of several networks. An address alone does not tell on which, so then
-    /// `interface` is empty.
+    /// A bare address usually bypasses discovery. SC 880 commands require the NBP
+    /// object (§4.7), so even a numeric target has a confirmed interface.
     static func resolvePrinter(
         target: String, explicitType: ClassicPrinterType?, zone: String, clients: [AppleTalkClient]
     ) async throws -> (name: String, address: AppleTalkAddress, printerType: ClassicPrinterType, interface: String) {
@@ -87,7 +87,8 @@ struct PrintCommand: AsyncParsableCommand {
             for client in clients {
                 group.addTask {
                     let found = try await resolvePrinter(target: target, explicitType: explicitType, zone: zone, client: client)
-                    return (found.name, found.address, found.printerType, isAddress ? "" : client.interface)
+                    let verified = !isAddress || found.printerType == .epsonShared
+                    return (found.name, found.address, found.printerType, verified ? client.interface : "")
                 }
             }
             var problem: any Error = ValidationError("No AppleTalk network can be used.")
