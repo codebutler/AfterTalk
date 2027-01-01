@@ -305,7 +305,12 @@ struct PeerServicesTests {
         // Its level stays for the same folder, but ends when another one takes the name.
         await pair.supervisor.peers.claimName(for: AFPSharedVolumeConfig(name: "Friends", path: folder), volumeID: 9, of: "gone")
         #expect(levels() == ["Friends": .hidden])
-        await pair.supervisor.peers.claimName(for: AFPSharedVolumeConfig(name: "Friends", path: "/other"), volumeID: 9, of: "gone")
+        // Also one that had the name only in the settings of a disabled service.
+        let other = AFPSharedVolumeConfig(name: "Friends", path: "/other")
+        for volumes in [[AFPSharedVolumeConfig(name: "Friends", path: folder)], [other], []] {
+            await pair.supervisor.peers.forget("afp_server", keeping: volumes)
+        }
+        await pair.supervisor.peers.claimName(for: other, volumeID: 9, of: "gone")
         #expect(levels() == [:])
         await pair.stop()
     }

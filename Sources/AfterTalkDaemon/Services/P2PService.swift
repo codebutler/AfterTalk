@@ -190,7 +190,10 @@ actor DaemonPeers {
             }
         }
         startVolumes[serviceID] = kept.isEmpty ? nil : kept
-        for (name, volume) in known where kept[name]?.source != volume.source { retiredVolumes[name] = volume.source }
+        for (name, volume) in known where kept[name]?.source != volume.source && retiredVolumes[name] == nil {
+            // An earlier entry is the last volume of that name that peers could open. This one never started.
+            retiredVolumes[name] = volume.source
+        }
     }
 
     private func attachServer() async {
