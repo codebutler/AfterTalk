@@ -12,6 +12,8 @@ import AFPProtocol
 /// such character is kept as `%` and its two-digit code: `.Notes` is `%2eNotes`, and `Notes 1/2` is `Notes 1%2f2`.
 ///
 /// A `%` that would read as such a code is kept as `%25`. Others stay, so `100%` and `Save%20As` keep their names.
+/// Codes are in lower case. Programs write `Part%2FSerial` in upper case, and such a file keeps its name too, but a
+/// Mac's `%2F` is kept as `%252F`, because a disk may not tell it from `%2f`.
 /// Names with a period at the start would be accepted, but those are the computer's hidden files.
 public enum AFPBrowserFolderName {
     /// The host name for a name from a client, checked like ``AFPHostName/element(_:normalize:)``.
@@ -42,7 +44,7 @@ public enum AFPBrowserFolderName {
         var index = 0
         while index < name.count {
             if name[index] == percent, let length = codeLength(in: name, at: index),
-               let byte = hexByte(in: name, at: index + 1) {
+               let byte = hexByte(in: name, at: index + 1), name[index + 2] == hexDigit(byte & 15) {
                 result.append(byte)
                 // After `%25`, the rest of the code is text.
                 if byte == percent { result += name[(index + 3)..<(index + length)] }
@@ -73,7 +75,8 @@ public enum AFPBrowserFolderName {
 
     private static func isRefused(_ byte: UInt8, atStart: Bool, atEnd: Bool) -> Bool {
         switch byte {
-        case 0x00..<0x20, 0x7F: true
+        // NUL is in no Mac name.
+        case 0x01..<0x20, 0x7F: true
         case UInt8(ascii: "\""), UInt8(ascii: "*"), UInt8(ascii: "/"), UInt8(ascii: "<"), UInt8(ascii: ">"),
              UInt8(ascii: "?"), UInt8(ascii: "\\"), UInt8(ascii: "|"): true
         case UInt8(ascii: " "), UInt8(ascii: "."), UInt8(ascii: "~"): atStart || atEnd

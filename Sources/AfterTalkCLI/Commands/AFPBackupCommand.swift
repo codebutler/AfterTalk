@@ -241,7 +241,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
         print("Backup destination: \(destinationPath)")
         print("Health: \(health.health.displayName)")
         if let warning = health.overdueWarning {
-            print("Warning: \(warning)")
+            printLine("Warning: \(warning)")
         }
         if snapshots.isEmpty {
             print("No snapshots found.")
@@ -273,7 +273,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
         guard let seconds = interval.intervalSeconds else { return }
 
         if !json {
-            print("Starting scheduled incremental AFP backup (\(interval.displayName)) for '\(job.name)' -> \(job.destinationPath)")
+            printLine("Starting scheduled incremental AFP backup (\(interval.displayName)) for '\(job.name)' -> \(job.destinationPath)")
             print("Press Ctrl-C to stop.")
         }
 
@@ -354,9 +354,9 @@ struct AFPBackupCommand: AsyncParsableCommand {
         let header = manifest.status == .dryRun
             ? "Dry-run incremental backup complete"
             : "Incremental backup \(manifest.status.displayName.lowercased())"
-        print("\(header): \(manifest.serverName) / \(manifest.volumeName)")
+        printLine("\(header): \(manifest.serverName) / \(manifest.volumeName)")
         if manifest.status != .dryRun {
-            print("  Snapshot:    \(manifest.snapshotPath)")
+            printLine("  Snapshot:    \(manifest.snapshotPath)")
         }
         if let prev = manifest.previousSnapshotID {
             print("  Baseline:    \(prev)")
@@ -368,7 +368,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
         if !manifest.errors.isEmpty {
             print("  Errors (\(manifest.errors.count)):")
             for err in manifest.errors.prefix(10) {
-                print("    - \(err.relativePath): \(err.message)")
+                printLine("    - \(err.relativePath): \(err.message)")
             }
         }
     }

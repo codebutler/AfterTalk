@@ -95,9 +95,12 @@ public struct MacClipboardContent: Equatable, Sendable {
     public let text: String?
     /// Host-normalized PNG image bytes, if a `PICT` or PNG image was present.
     public let pngImage: Data?
-    /// Decoded image width in pixels when `pngImage != nil`.
+    /// The JPEG file inside a `PICT` that holds nothing else to draw, as QuickTime programs make them. There is no
+    /// JPEG decoder here, so ``pngImage`` is `nil` then, and the app's image loader has to convert it.
+    public let jpegImage: Data?
+    /// Width in pixels of ``pngImage`` or ``jpegImage``.
     public let imageWidth: Int?
-    /// Decoded image height in pixels when `pngImage != nil`.
+    /// Height in pixels of ``pngImage`` or ``jpegImage``.
     public let imageHeight: Int?
     /// Raw Classic Mac Scrap Manager flavors preserved verbatim (when pulled from Classic Mac OS
     /// or pre-encoded for push).
@@ -107,23 +110,31 @@ public struct MacClipboardContent: Equatable, Sendable {
     public init(
         text: String? = nil,
         pngImage: Data? = nil,
+        jpegImage: Data? = nil,
         imageWidth: Int? = nil,
         imageHeight: Int? = nil,
         rawFlavors: [MacScrapFlavor] = []
     ) {
         self.text = text
         self.pngImage = pngImage
+        self.jpegImage = jpegImage
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
         self.rawFlavors = rawFlavors
     }
 
-    /// True if neither text, PNG image, nor raw flavors are present.
-    public var isEmpty: Bool {
-        text == nil && pngImage == nil && rawFlavors.isEmpty
+    /// The image as it can be saved to a file or handed on: ``pngImage``, or else ``jpegImage``.
+    public var imageFile: (data: Data, formatName: String, mimeType: String)? {
+        if let pngImage { return (pngImage, "PNG", "image/png") }
+        return jpegImage.map { ($0, "JPEG", "image/jpeg") }
     }
 
-    /// True if an image payload is present.
+    /// True if neither text, an image, nor raw flavors are present.
+    public var isEmpty: Bool {
+        text == nil && pngImage == nil && jpegImage == nil && rawFlavors.isEmpty
+    }
+
+    /// True if a PNG image is present, the only kind that can be sent to a Classic Mac.
     public var hasImage: Bool {
         pngImage != nil
     }
@@ -145,6 +156,9 @@ public struct MacClipboardContent: Equatable, Sendable {
             } else {
                 parts.append("image (\(png.count) B PNG)")
             }
+        } else if let jpeg = jpegImage {
+            let size = if let w = imageWidth, let h = imageHeight { " \(w)x\(h)" } else { "" }
+            parts.append("image\(size) (\(jpeg.count) B JPEG)")
         }
         if parts.isEmpty && !rawFlavors.isEmpty {
             let codes = rawFlavors.map { "'\($0.typeCode)' (\($0.data.count) B)" }.joined(separator: ", ")
@@ -277,6 +291,9 @@ public enum MacClipboardCodec {
     ///
     /// Uses ``MacPICTDecoder/decode(_:hasFileHeader:)`` and ``MacIconParser/encodePNG(rgba:width:height:)``.
     /// If the PICT embeds a raw PNG via `CompressedQuickTime` (`0x8200`), returns it directly.
+    ///
+    /// Returns `nil` for a picture whose content is a JPEG (see ``classicPICTToHostJPEG(_:)``) or another
+    /// QuickTime format: those are not decoded here, and the empty canvas is not the picture.
     public static func classicPICTToHostPNG(_ pictData: Data) -> (png: Data, width: Int, height: Int)? {
         guard let decoded = MacPICTDecoder.decode(pictData) else {
             return nil
@@ -284,6 +301,9 @@ public enum MacClipboardCodec {
         if decoded.embeddedImageFormat == "PNG", let embedded = decoded.embeddedImageData {
             return (embedded, decoded.width, decoded.height)
         }
+        if decoded.embeddedImageFormat == "JPEG" { return nil }
+        // Beside an unknown QuickTime image there can be drawings, and often a text for Macs without QuickTime.
+        if decoded.embeddedImageFormat != nil, decoded.rgba.allSatisfy({ $0 == 255 }) { return nil }
         guard let png = MacIconParser.encodePNG(
             rgba: Data(decoded.rgba),
             width: decoded.width,
@@ -292,6 +312,13 @@ public enum MacClipboardCodec {
             return nil
         }
         return (png, decoded.width, decoded.height)
+    }
+
+    /// Returns the JPEG file that a QuickDraw `'PICT'` holds in a `CompressedQuickTime` (`0x8200`) opcode.
+    public static func classicPICTToHostJPEG(_ pictData: Data) -> (jpeg: Data, width: Int, height: Int)? {
+        guard let decoded = MacPICTDecoder.decode(pictData), decoded.embeddedImageFormat == "JPEG",
+              let jpeg = decoded.embeddedImageData else { return nil }
+        return (jpeg, decoded.width, decoded.height)
     }
 
     /// Converts a modern host PNG image into raw Classic Mac OS Scrap Manager QuickDraw `'PICT'`
@@ -437,18 +464,21 @@ public enum MacClipboardCodec {
         }
 
         var pngImage: Data?
+        var jpegImage: Data?
         var width: Int?
         var height: Int?
-        if let pictFlavor = flavors.first(where: { $0.type == MacScrapFlavor.typePICT }),
-           let converted = classicPICTToHostPNG(pictFlavor.data) {
-            pngImage = converted.png
-            width = converted.width
-            height = converted.height
+        if let pict = flavors.first(where: { $0.type == MacScrapFlavor.typePICT })?.data {
+            if let converted = classicPICTToHostPNG(pict) {
+                (pngImage, width, height) = converted
+            } else if let converted = classicPICTToHostJPEG(pict) {
+                (jpegImage, width, height) = converted
+            }
         }
 
         return MacClipboardContent(
             text: text,
             pngImage: pngImage,
+            jpegImage: jpegImage,
             imageWidth: width,
             imageHeight: height,
             rawFlavors: flavors

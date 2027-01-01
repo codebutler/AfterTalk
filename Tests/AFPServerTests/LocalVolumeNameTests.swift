@@ -41,7 +41,7 @@ struct LocalVolumeNameTests {
         let written = [
             ".Notes": "%2eNotes", "Notes 1/2": "Notes 1%2f2", "Icon\r": "Icon%0d", "What?": "What%3f", "end.": "end%2e",
             " a ": "%20a%20", "~a~": "%7ea%7e", "a~b": "a~b", "100%": "100%", "Save%20As": "Save%20As", "%2eNotes": "%252eNotes",
-            "%252E": "%25252E", "a%2Fb": "a%252Fb", "a%20": "a%2520", "%20.": "%2520%2e", "%25.": "%25%2e", "%": "%",
+            "%252E": "%25252E", "Part%2FSerial": "Part%252FSerial", "a%2Fb": "a%252Fb", "a%20": "a%2520", "%20.": "%2520%2e", "%25.": "%25%2e", "%": "%",
             "caf\u{e9}.txt": "caf\u{e9}.txt", ".DS_Store": "%2eDS_Store", "._a": "%2e_a", "...": "%2e.%2e",
         ]
         for (macName, hostName) in written {
@@ -49,6 +49,13 @@ struct LocalVolumeNameTests {
             #expect(AFPBrowserFolderName.macName(hostName) == macName)
         }
         #expect(["a:b", "%2e", "%2e%2e"].map(AFPBrowserFolderName.macName) == ["a/b", "%2e", "%2e%2e"])
+        // Names from programs on the host stay what they are.
+        for name in ["Part%2FSerial", "%2ENotes", "a%00b", "50%3Foff"] { #expect(AFPBrowserFolderName.macName(name) == name) }
+        let pairs = ["%2e", "%252e", "Part%2fA", "Part:A", ".env", "b"]
+        #expect(AFPHostName.listed(pairs, macName: AFPBrowserFolderName.macName, hostName: AFPBrowserFolderName.hostName)
+            == ["%252e", "Part%2fA", "b"])
+        #expect(AFPHostName.listed([":2fNotes", ":2f2fNotes", ":2EA", "e\u{301}", "\u{e9}"])
+            == [":2f2fNotes", ":2EA", "e\u{301}", "\u{e9}"])
         for name in ["", ".", "..", "a:b", "a\0"] {
             #expect(throws: AFPVolumeError.self) { try AFPBrowserFolderName.element(name) }
         }

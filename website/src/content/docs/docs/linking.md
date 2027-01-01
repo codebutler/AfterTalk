@@ -20,12 +20,12 @@ Program Linking lets AfterTalk send Apple events to Finder and other scriptable 
 
 1. In AfterTalk, choose **Network → Program Linking…** on macOS, or **Utilities → Program Linking…** in the toolbar.
 2. Select the Mac under **Program Linking Hosts** and sign in with the account you allowed.
-3. Select an application under **Linkable Applications** to send remote Finder or Apple events directly, or open the **Scripting Dictionary (GetAETE)** tab to browse its commands and parameters.
+3. Select an application under **Linkable Applications** to send it commands such as quitting, or open the **Scripting Dictionary (GetAETE)** tab to browse its commands and parameters.
 
 ![Program Linking window in AfterTalk showing discovered vintage Mac hosts, linkable applications, remote actions, and the Apple Event log](/AfterTalk/gui/light/program-linking.png)
 ![Program Linking window in AfterTalk showing discovered vintage Mac hosts, linkable applications, remote actions, and the Apple Event log](/AfterTalk/gui/dark/program-linking.png)
 
-*Program Linking browser and remote Apple Event actions in AfterTalk*
+*Program Linking in AfterTalk*
 
 ## Run a script
 
@@ -58,10 +58,9 @@ A script can pass **Check Syntax** and still fail if the application doesn’t s
 
 ## Clipboard sync
 
-Program Linking also powers native bidirectional clipboard sync over AppleTalk ADSP and Mac OS 9 `eppc://` (via Standard Additions `'Jons'/'gClp'` & `'pClp'`, with automatic Core Suite `'pcli'` fallback for System 7.5–8.1):
+With Program Linking on, you can copy text and pictures between your computer and the Mac. In the Program Linking window, click **Pull Clipboard** to get what’s on the Mac’s clipboard, or **Push Clipboard** to send yours.
 
-- **Program Linking window:** Under **Remote Actions → Clipboard Sync**, click **Pull Clipboard** or **Push Clipboard** to transfer text (`'TEXT'` MacRoman + CR ↔ UTF-8 + LF) and graphics (`'PICT'` ↔ PNG) between your desktop and the selected Mac.
-- **Network Map, Remote Control & Edit menu:** The same **Pull Clipboard from Mac** and **Push Clipboard to Mac** actions are available from the **Network Map** context menu and **Get Info → Actions**, from the global **Edit** menu, and automatically inside [ANA / ARD Remote Control](/AfterTalk/docs/remote/#clipboard-sync) windows whenever a companion Program Linking host is discovered on the same Mac.
+**Pull Clipboard from Mac** and **Push Clipboard to Mac** are also in AfterTalk’s **Edit** menu and when you right-click the Mac on the [Network Map](/AfterTalk/docs/network-map/). Program Linking adds them to [Network Assistant and Remote Desktop windows](/AfterTalk/docs/remote/#clipboard-sync) too.
 
 ## Use Program Linking from Terminal
 
@@ -87,5 +86,7 @@ aft ppc clipboard get --interface en0 "Power Mac G4" --user alex --password-stdi
 aft ppc clipboard set --host eppc://192.168.1.50 "Hello from AfterTalk" \
   --user alex --password-stdin
 ```
+
+The user name and password are for the Mac that you chose: the one in `--host`, or the **Target** in Script Editor. AfterTalk connects as a guest to any other Mac that a script names. Without `--host`, `--user` is for every Mac that the script names. To log in to another Mac as well, write the name and password in the script: `of machine "eppc://alex:secret@192.168.1.50"`.
 
 To check a script’s syntax locally without sending it, add `--check-only` to `aft ppc eval` or `aft ppc run`. See [`aft ppc`](/AfterTalk/docs/cli/#aft-ppc--program-linking--applescript) in the [CLI reference](/AfterTalk/docs/cli/) for all Program Linking and clipboard flags and subcommands.

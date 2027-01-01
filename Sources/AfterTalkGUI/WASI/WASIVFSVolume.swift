@@ -224,10 +224,7 @@ actor WASIVFSVolume: AFPServerVolume {
 
         var results: [ServerFileInfo] = []
         results.reserveCapacity(entries.count)
-        for entry in entries where !AFPHostName.isHidden(entry) {
-            // Of two host names for one Mac name, such as `:2fNotes` and `:2f2fNotes`, the one that is opened.
-            let canonical = AFPHostName.hostName(AFPHostName.macName(entry))
-            if entry != canonical, entries.contains(canonical) { continue }
+        for entry in AFPHostName.listed(entries) {
             let childRel = Self.join(dirRel, entry)
             if let info = try? buildFileInfo(relativePath: childRel, parentID: parentID) {
                 results.append(info)
@@ -728,7 +725,7 @@ actor WASIVFSVolume: AFPServerVolume {
             info.proDOSInfo = AFPProDOSInfo.defaultDirectory.wireData
         }
         if let contents = try? FileManager.default.contentsOfDirectory(atPath: rootPath) {
-            info.offspringCount = UInt16(min(Int(UInt16.max), contents.filter { !AFPHostName.isHidden($0) }.count))
+            info.offspringCount = UInt16(min(Int(UInt16.max), AFPHostName.listed(contents).count))
         }
         return info
     }
@@ -769,7 +766,7 @@ actor WASIVFSVolume: AFPServerVolume {
                 info.proDOSInfo = AFPProDOSInfo.defaultDirectory.wireData
             }
             if let contents = try? FileManager.default.contentsOfDirectory(atPath: full) {
-                info.offspringCount = UInt16(min(Int(UInt16.max), contents.filter { !AFPHostName.isHidden($0) }.count))
+                info.offspringCount = UInt16(min(Int(UInt16.max), AFPHostName.listed(contents).count))
             }
         } else {
             info.dataForkLength = Int64((try? dataForkSize(at: full)) ?? 0)
@@ -847,7 +844,7 @@ actor WASIVFSVolume: AFPServerVolume {
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: fullPath(for: dirRel)) else {
             return nil
         }
-        for entry in entries where !AFPHostName.isHidden(entry) {
+        for entry in AFPHostName.listed(entries) {
             if MacRomanFastRelString.equal(AFPHostName.macName(entry), macName) {
                 return entry
             }

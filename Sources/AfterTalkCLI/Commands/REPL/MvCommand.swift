@@ -13,6 +13,6 @@ struct Mv: AsyncParsableCommand {
 
     func run() async throws {
         try await REPLCommands.state.renameFile(AFPPath(oldName), to: AFPPath(newName))
-        print("Renamed: \(oldName) -> \(newName)")
+        printLine("Renamed: \(oldName) -> \(newName)")
     }
 }

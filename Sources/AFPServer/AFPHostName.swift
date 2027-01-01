@@ -60,6 +60,23 @@ public enum AFPHostName {
     /// Whether the host hides the name. Looks at bytes, because a period with an accent after it is another `Character`.
     public static func isHidden(_ hostName: String) -> Bool { hostName.utf8.first == UInt8(ascii: ".") }
 
+    /// The host names in a folder that clients see: not the hidden ones, and of several that give one Mac name only
+    /// the one that is opened by it. Two such names come from programs on the host, as `:2fNotes` and `:2f2fNotes`.
+    public static func listed(
+        _ hostNames: [String], macName: (String) -> String = macName, hostName: (String) -> String = hostName
+    ) -> [String] {
+        // As bytes, because Swift takes two spellings of an accent for equal.
+        let all = Set(hostNames.map { Array($0.utf8) })
+        var seen: Set<[UInt8]> = []
+        return hostNames.filter { name in
+            guard !isHidden(name) else { return false }
+            let mac = macName(name)
+            let opened = Array(hostName(mac).utf8)
+            guard opened == Array(name.utf8) || !all.contains(opened) else { return false }
+            return seen.insert(Array(mac.utf8)).inserted
+        }
+    }
+
     /// The last letter of `:2e` or `:2f`, in lower case, if the host name starts with one. In any case,
     /// because a disk may not tell `:2E` from `:2e`.
     static func escapeCode(_ hostName: String) -> UInt8? {

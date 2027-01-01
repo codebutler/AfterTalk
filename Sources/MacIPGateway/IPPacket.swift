@@ -287,6 +287,8 @@ public struct IPv4Reassembler: Sendable {
     private struct Buffer: Sendable {
         var firstHeader: IPv4Packet
         var chunks: [Int: Data] = [:]
+        /// The size of all `chunks` together.
+        var storedBytes = 0
         var totalLength: Int?
         var createdAt: Date
     }
@@ -330,7 +332,13 @@ public struct IPv4Reassembler: Sendable {
         if packet.fragmentOffsetBytes == 0 {
             buf.firstHeader = packet
         }
-        buf.chunks[packet.fragmentOffsetBytes] = packet.payload
+        let replaced = buf.chunks.updateValue(packet.payload, forKey: packet.fragmentOffsetBytes)
+        buf.storedBytes += packet.payload.count - (replaced?.count ?? 0)
+        // The parts of a real packet don't overlap, so together they are never larger than the packet.
+        guard buf.storedBytes <= maxReassembledSize else {
+            pending.removeValue(forKey: key)
+            return nil
+        }
         if !packet.moreFragments {
             buf.totalLength = endOffset
         }

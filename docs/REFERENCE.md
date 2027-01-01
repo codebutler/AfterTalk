@@ -261,6 +261,7 @@ aft talk ping --interface vmenet0 65280.226.254
 aft talk info --interface en0 "Quadra 800"
 aft talk info --interface en0 "Quadra 800" --deep --user alex --password-stdin
 aft talk info --tcp 192.168.1.50 --json
+aft talk info Mac9                       # a plain name means AppleTalk, a name with a dot or port TCP/IP
 ```
 Flags: `--zone <zone>`, `--tcp`, `--port <port>` (default `548`), `--ping-count <n>` (default `3`, `0` to skip), `--timeout <sec>` (default `2.5`), `--deep`, `-u, --user <name>`, `--password-stdin`, and `--json`.
 
@@ -726,6 +727,8 @@ aft ppc eval --host eppc://192.168.1.50:3031 --user eric --password-stdin --pret
   'tell application "Finder" to return {version:version, startup:name of startup disk}'
 
 # Syntax-check or run an .applescript file (or '-' for stdin; supports --pretty / --no-pretty)
+# --user and --password-stdin are for the Mac in --host; other Macs that a script names get a guest
+# connection. Without --host they are for every Mac that the script names.
 aft ppc eval --check-only 'tell application "Finder" to empty trash'
 aft ppc run --interface vmenet0 --host "Power Mac G4" --user eric --password-stdin --pretty script.applescript
 ```
@@ -945,6 +948,7 @@ aft mac encode SimpleText --output SimpleText.zip --format maczip
 # Decode MacBinary / BinHex or extract a StuffIt / Mac .zip archive preserving forks & FinderInfo
 aft mac decode ClassicApp.sit --output-dir ./extracted
 aft mac decode ClassicApp.zip --output-dir ./extracted
+aft mac decode Games.dsk --output-dir ./extracted
 # Peel all nested layers recursively (e.g., .img inside .sit inside .bin inside .hqx)
 aft mac decode ClassicApp.img.sit.bin.hqx --recursive --max-depth 4 --output-dir ./extracted
 
@@ -1353,7 +1357,7 @@ Policy is re-evaluated fresh on launch and before every 24-hour heartbeat tick. 
 Release builds ship with AfterTalk's public Sentry ingest DSN (`codebutler/aftertalk`, overridable via `AfterTalkSentryDSN` in `Info.plist` or `AFTERTALK_SENTRY_DSN`) to capture fatal crashes and stack traces across macOS (`AfterTalk.app`, `AfterTalkFS.appex`, `AfterTalkHelper`, and `aft`) and Linux (`AfterTalk` desktop app and `aft` CLI):
 
 - **macOS:** Uses `sentry-cocoa` (`Sentry-WithoutUIKitOrAppKit`, Mac App Store & App Sandbox compatible, with view hierarchy, screenshot, session replay, swizzling, breadcrumb, and network tracing disabled).
-- **Linux:** Installs an async-signal-safe POSIX fatal signal handler (`SIGSEGV`, `SIGABRT`, `SIGILL`, `SIGBUS`, `SIGFPE`) that writes a crash record under `$XDG_CACHE_HOME/aftertalk/crashes/` (or `~/.cache/aftertalk/crashes/`), preserves default exit/core behavior, and uploads it as a standard Sentry Envelope on the next launch off the main thread.
+- **Linux:** Installs an async-signal-safe POSIX fatal signal handler (`SIGSEGV`, `SIGABRT`, `SIGILL`, `SIGTRAP`, `SIGBUS`, `SIGFPE`) that writes a crash record under `$XDG_CACHE_HOME/aftertalk/crashes/` (or `~/.cache/aftertalk/crashes/`), preserves default exit/core behavior, and uploads it as a standard Sentry Envelope on the next launch off the main thread.
 - **What is collected:** OS version, app version/build, CPU architecture, crash signal/exception type, and anonymized stack trace frames (library, symbol, offset, filename without user path).
 - **What is stripped / never collected (`sendDefaultPii = false`):** All reports pass through the shared `CrashReportSanitizer` before leaving the machine, removing user home directory prefixes (`/Users/<name>/` and `/home/<name>/` → `~/`), IPv4/IPv6 addresses, AppleTalk `net.node.socket` addresses and NBP `Object:Type@Zone` names, AFP/AFT/EPPC/PAP URLs and credentials, Tailscale (`*.ts.net`) and mDNS (`*.local`) hostnames, peer IDs, device hostnames, environment variables, local stack variables, breadcrumbs, and command-line arguments.
 - **No-op by default & opt-out controls:** Crash reporting is a complete no-op (zero network calls) when no DSN is configured (`AfterTalkSentryDSN` Info.plist key or `AFTERTALK_SENTRY_DSN` environment variable), in `DEBUG` builds, in CI or screenshot capture runs (`CI`, `AFTERTALK_CAPTURE_DIR`, `AFTERTALK_SCREENSHOT_MODE`), when unchecked in **Settings → Application → General** (**Send anonymous crash reports**), or when `DO_NOT_TRACK=1`, `AFTERTALK_NO_TELEMETRY=1`, or `AFTERTALK_NO_CRASH_REPORTS=1` is set.

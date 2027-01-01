@@ -114,12 +114,16 @@ extension StandaloneMCPBackend {
                         "creator": .string(e.creator.stringValue),
                     ]))
                 }
-                return .object([
+                var listing: [String: Value] = [
                     "kind": .string("archive"),
                     "format": .string("stuffit"),
                     "count": .int(entries.count),
                     "entries": .array(entries),
-                ])
+                ]
+                if let truncation = sit.truncation {
+                    listing["warning"] = .string(truncation.localizedDescription)
+                }
+                return .object(listing)
             }
             let decoded = try decodeSingleFileArchive(archiveData)
             return .object([
@@ -491,6 +495,10 @@ extension StandaloneMCPBackend {
                 }
                 if overwrite {
                     try classicFile.dataFork.write(to: dstURL, options: .atomic)
+                    #if os(Linux)
+                    // It belongs to the file that was there.
+                    try MetadataPreserver.removeSidecar(at: expanded)
+                    #endif
                 } else {
                     // Checked again: the file may have appeared during the transfer.
                     try Self.requireAbsent(expanded)

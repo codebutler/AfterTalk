@@ -58,16 +58,16 @@ public struct AppleScriptInterpreter: Sendable {
         defaultTarget: AppleScriptTargetSpec? = nil
     ) async -> AppleScriptRunReport {
         let runner = ExecutionContext(transport: transport, defaultTarget: defaultTarget)
-        defer {
-            if let transport {
-                Task { await transport.closeAll() }
-            }
-        }
         let outcome: Result<AppleScriptExecutionResult, any Error>
         do {
             outcome = .success(try await runner.execute(program))
         } catch {
             outcome = .failure(error)
+        }
+        if let transport {
+            // Wait for it: `aft ppc run` ends right after this, and a session that was not closed stays open on
+            // the Mac. In a task of its own, so that stopping the script does not also stop the closing.
+            await Task { await transport.closeAll() }.value
         }
         return AppleScriptRunReport(outcome: outcome, logs: runner.logs, eventLog: runner.eventLog)
     }
@@ -103,6 +103,7 @@ private final class ExecutionContext {
         let params: [String]
         let body: [AppleScriptStatement]
         let globals: Set<String>
+        let location: AppleScriptSourceLocation
     }
 
     /// Variables of one running handler call (*AppleScript Language Guide*, Ch. 8, "Scope of
@@ -131,6 +132,8 @@ private final class ExecutionContext {
     private(set) var eventLog: [AppleScriptEventLogEntry] = []
     private var loadedDictionaries: [AETEDictionary] = []
     private var callDepth: Int = 0
+    /// Whether the script's own statements have called its `run` handler.
+    private var hasCalledRunHandler = false
     private var eventCounter: Int = 0
     private var lastPause = ContinuousClock.now
 
@@ -146,8 +149,10 @@ private final class ExecutionContext {
             switch stmt {
             case .globalDeclaration(let names, _):
                 scriptGlobals.formUnion(names.map { $0.lowercased() })
-            case .handlerDecl(let name, let params, let body, _):
-                handlers[name.lowercased()] = Handler(params: params, body: body, globals: scriptGlobals)
+            case .handlerDecl(let name, let params, let body, let location):
+                handlers[name.lowercased()] = Handler(
+                    params: params, body: body, globals: scriptGlobals, location: location
+                )
             default:
                 continue
             }
@@ -158,6 +163,14 @@ private final class ExecutionContext {
             for stmt in program.statements {
                 if case .handlerDecl = stmt { continue }
                 try await executeStatement(stmt)
+            }
+            // Running a script sends it the `run` command, so its `on run` handler is the script's main part
+            // (*AppleScript Language Guide*, "Run Handlers"). There are no arguments here: `on run argv` gets an
+            // empty list.
+            if let run = handlers["run"], !hasCalledRunHandler {
+                lastResult = try await evalHandlerCall(
+                    name: "run", argExprs: run.params.map { _ in .list([]) }, at: run.location
+                )
             }
         } catch ControlFlow.returnValue(let val) {
             lastResult = val
@@ -246,8 +259,8 @@ private final class ExecutionContext {
                 }
             }
 
-        case .handlerDecl(let name, let params, let body, _):
-            handlers[name.lowercased()] = Handler(params: params, body: body, globals: scriptGlobals)
+        case .handlerDecl(let name, let params, let body, let location):
+            handlers[name.lowercased()] = Handler(params: params, body: body, globals: scriptGlobals, location: location)
 
         case .globalDeclaration(let names, _):
             // Top-level declarations were collected before execution; variables there are global anyway.
@@ -348,7 +361,8 @@ private final class ExecutionContext {
                 application: appName,
                 machine: machineName,
                 zone: zoneName,
-                auth: defaultTarget?.auth
+                // They belong to the default machine, not to one that the script names.
+                auth: machineExpr == nil && !appName.lowercased().hasPrefix("eppc://") ? defaultTarget?.auth : nil
             )
             recordEvent(
                 kind: .tell,
@@ -582,6 +596,16 @@ private final class ExecutionContext {
             setVariable(listVar, value: try checkedNesting(.list(arr), at: loc))
 
         case .objectReference(let refNode):
+            // `set end of myList to x` and `set beginning of myList to x` add an item (*AppleScript Language
+            // Guide*, "List").
+            if case .property(let place, .containerExpr(.identifier(let varName, _))) = refNode,
+               ["end", "beginning"].contains(place.lowercased()),
+               case .list(var items)? = lookupVariable(varName) {
+                items.insert(value, atEnd: place.lowercased() == "end")
+                setVariable(varName, value: try checkedNesting(.list(items), at: loc))
+                return
+            }
+
             // Local record mutation: `set foo of myRec to 123`
             if case .property(let propName, .containerExpr(.identifier(let varName, _))) = refNode,
                let existing = lookupVariable(varName),
@@ -650,8 +674,8 @@ private final class ExecutionContext {
             }
             return try checkedNesting(.record(AppleScriptRecord(out)), at: nil)
 
-        case .rawChevron(let inner, _):
-            return parseRawChevronValue(inner)
+        case .rawChevron(let inner, let loc):
+            return try rawCodeValue(inner, at: loc)
 
         case .identifier(let name, let loc):
             return try await evalIdentifier(name, resolveRemoteObjects: resolveRemoteObjects, at: loc)
@@ -1011,6 +1035,7 @@ private final class ExecutionContext {
             )
         }
 
+        if name.lowercased() == "run" { hasCalledRunHandler = true }
         var evaluatedArgs: [AppleScriptValue] = []
         evaluatedArgs.reserveCapacity(argExprs.count)
         for arg in argExprs {
@@ -1156,7 +1181,7 @@ private final class ExecutionContext {
                     return .string(String(chars[z]))
                 }
                 if c == "word" || c == "words" {
-                    let words = s.split(whereSeparator: \.isWhitespace).map(String.init)
+                    let words = Self.words(of: s)
                     let z = try resolveAppleScriptIndex(rawIdx, count: words.count, at: loc)
                     return .string(words[z])
                 }
@@ -1179,7 +1204,7 @@ private final class ExecutionContext {
                 let c = cls.lowercased()
                 let elements: [AppleScriptValue]
                 if c == "word" || c == "words" {
-                    elements = s.split(whereSeparator: \.isWhitespace).map { .string(String($0)) }
+                    elements = Self.words(of: s).map { .string($0) }
                 } else if c == "paragraph" || c == "paragraphs" || c == "line" || c == "lines" {
                     elements = Self.paragraphs(of: s).map { .string(String($0)) }
                 } else {
@@ -1216,7 +1241,7 @@ private final class ExecutionContext {
                 let parts: [String]
                 switch c {
                 case "item", "items", "character", "characters": parts = str.map { String($0) }
-                case "word", "words": parts = str.split(whereSeparator: \.isWhitespace).map(String.init)
+                case "word", "words": parts = Self.words(of: str)
                 case "paragraph", "paragraphs", "line", "lines": parts = Self.paragraphs(of: str).map(String.init)
                 default: return nil
                 }
@@ -1631,6 +1656,41 @@ private final class ExecutionContext {
         return text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
     }
 
+    /// The words of `text`, without the punctuation between them (*AppleScript Language Guide*, "Word").
+    ///
+    /// A word is a run of letters, digits, currency signs, percent signs and underscores. An apostrophe or a hyphen
+    /// belongs to it between two of those, as in `don't`, and a comma or a period between two digits, as in
+    /// `1,000.50`. Not compared with a Mac. The system's own word rules are not used, because
+    /// they differ between macOS, Linux and the browser.
+    static func words(of text: String) -> [String] {
+        let characters = Array(text)
+        func isWordCharacter(_ index: Int) -> Bool {
+            guard characters.indices.contains(index) else { return false }
+            let character = characters[index]
+            return character.isLetter || character.isNumber || character.isCurrencySymbol
+                || character == "%" || character == "_"
+        }
+        func isDigit(_ index: Int) -> Bool { characters.indices.contains(index) && characters[index].isNumber }
+
+        var words: [String] = []
+        var word = ""
+        for index in characters.indices {
+            let belongsToWord = switch characters[index] {
+            case "'", "’", "-": isWordCharacter(index - 1) && isWordCharacter(index + 1)
+            case ",", ".": isDigit(index - 1) && isDigit(index + 1)
+            default: isWordCharacter(index)
+            }
+            if belongsToWord {
+                word.append(characters[index])
+            } else if !word.isEmpty {
+                words.append(word)
+                word = ""
+            }
+        }
+        if !word.isEmpty { words.append(word) }
+        return words
+    }
+
     /// How many elements of a class a local value has, or `nil` if values of its kind have no such elements.
     private static func countElements(_ elementClass: String, of value: AppleScriptValue) -> Int? {
         switch (value, elementClass) {
@@ -1642,7 +1702,7 @@ private final class ExecutionContext {
              (.string(let text), "character"), (.string(let text), "characters"):
             return text.count
         case (.string(let text), "word"), (.string(let text), "words"):
-            return text.split(whereSeparator: \.isWhitespace).count
+            return words(of: text).count
         case (.string(let text), "paragraph"), (.string(let text), "paragraphs"),
              (.string(let text), "line"), (.string(let text), "lines"):
             return paragraphs(of: text).count
@@ -1863,21 +1923,15 @@ private final class ExecutionContext {
         }
     }
 
-    private func parseRawChevronValue(_ inner: String) -> AppleScriptValue {
-        let parts = inner.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1)
-        if parts.count == 2 {
-            let tag = parts[0].lowercased()
-            let codeStr = String(parts[1])
-            if let fourCC = AEFourCC(macRoman: codeStr) {
-                if tag == "class" || tag == "property" {
-                    return .typeCode(fourCC)
-                }
-                if tag == "constant" {
-                    return .enumerated(fourCC)
-                }
-            }
+    private func rawCodeValue(_ inner: String, at loc: AppleScriptSourceLocation) throws -> AppleScriptValue {
+        switch AppleScriptRawCode(inner) {
+        case .type(let code): return .typeCode(code)
+        case .constant(let code): return .enumerated(code)
+        case .data(let type, let bytes): return .raw(type: type, data: bytes)
+        // The parser refuses these. A program built by hand must not run past them either.
+        case .event, nil:
+            throw AppleScriptError.runtimeError(message: "'«\(inner)»' is not a value.", number: -1700, location: loc)
         }
-        return .string("«\(inner)»")
     }
 
     private var currentTargetLabel: String? {

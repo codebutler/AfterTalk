@@ -797,7 +797,7 @@ struct AirPrintIPPServerIntegrationTests {
                     jobName: job.jobName,
                     wireData: rendered.wireData
                 )
-                return (rendered.wireData.count, rendered.summary)
+                return (rendered.wireData.count, rendered.pageCount, rendered.summary)
             }
         )
 
@@ -1087,7 +1087,7 @@ struct AirPrintIPPServerIntegrationTests {
                     throw error
                 }
                 await receivedBox.markClientDone()
-                return (rendered.wireData.count, rendered.summary)
+                return (rendered.wireData.count, rendered.pageCount, rendered.summary)
             }
         )
 
@@ -1177,7 +1177,7 @@ struct AirPrintIPPServerIntegrationTests {
                 await tracker.begin(job.jobID)
                 try await Task.sleep(for: .milliseconds(60))
                 await tracker.end()
-                return (job.documentData.count, "Delivered \(job.jobID)")
+                return (job.documentData.count, 1, "Delivered \(job.jobID)")
             }
         )
         let port = try await bridge.start()

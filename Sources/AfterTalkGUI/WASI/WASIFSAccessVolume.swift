@@ -623,11 +623,11 @@ actor WASIFSAccessVolume: AFPServerVolume {
     func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
         let dirPath = try await resolveExistingPath(directoryID: directoryID, path: path)
         let entries = try await bridge.listDir(handleID: handleID, relPath: dirPath)
+        let listed = Set(Self.listed(entries.map(\.name)).map { Array($0.utf8) })
         let parentNodeID = getOrCreateNodeID(for: dirPath)
 
         return entries.compactMap { entry -> ServerFileInfo? in
-            // The bridge leaves hidden files out already.
-            if AFPHostName.isHidden(entry.name) { return nil }
+            guard listed.contains(Array(entry.name.utf8)) else { return nil }
             return buildFileInfo(entry: entry, parentID: parentNodeID, basePath: dirPath)
         }
     }
@@ -929,12 +929,13 @@ actor WASIFSAccessVolume: AFPServerVolume {
 
     private func findMatchingChild(in dirPath: String, macName: String) async throws -> String? {
         let entries = try await bridge.listDir(handleID: handleID, relPath: dirPath)
-        for entry in entries where !AFPHostName.isHidden(entry.name) {
-            if MacRomanFastRelString.equal(AFPBrowserFolderName.macName(entry.name), macName) {
-                return entry.name
-            }
+        return Self.listed(entries.map(\.name)).first {
+            MacRomanFastRelString.equal(AFPBrowserFolderName.macName($0), macName)
         }
-        return nil
+    }
+
+    private static func listed(_ names: [String]) -> [String] {
+        AFPHostName.listed(names, macName: AFPBrowserFolderName.macName, hostName: AFPBrowserFolderName.hostName)
     }
 
     private func resolveExistingPath(directoryID: UInt32, path: String) async throws -> String {

@@ -34,8 +34,17 @@ struct DaemonTransportSpecTests {
         #expect(try DaemonTransportSpec().resolveNetworkTransport(defaultTransportType: "ltoudp").transport == .ltoUDP())
         let settings = DaemonTransportSpec(host: "65280.12.250")
         let (transport, address) = try settings.resolveNetworkTransport(defaultInterface: "eth9", defaultTransportType: "ltoudp")
-        #expect(transport == .etherTalk(interface: "eth9"))
+        // An AppleTalk address doesn't say which AppleTalk network it is on.
+        #expect(transport == .ltoUDP())
         #expect(address == AppleTalkAddress(network: 65280, node: 12, socket: 250))
+        for host in ["65280.12.250", nil] {
+            let onEthernet = DaemonTransportSpec(host: host, interface: "eth0.100")
+            #expect(try onEthernet.resolveNetworkTransport(defaultTransportType: "ltoudp").transport
+                == .etherTalk(interface: "eth0.100"))
+            let inGroup = DaemonTransportSpec(host: host, interface: "239.1.2.3")
+            #expect(try inGroup.resolveNetworkTransport(defaultTransportType: "ltoudp").transport
+                == .ltoUDP(group: "239.1.2.3"))
+        }
     }
 
     @Test("The default interface is used only for its own network")
