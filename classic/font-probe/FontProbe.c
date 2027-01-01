@@ -299,9 +299,11 @@ static void TryFamilies(Boolean all) {
     for (i = 0; i < 3; i++) {
         LogNumber("way", i);
         TextFont(16200 + i);
+        TextMode(i == 0 ? srcCopy : i == 1 ? 36 : 32);  // 36: transparent, 32: blend
         MoveTo(250, 75 + i * 14); DrawText((Ptr)text, 0, 20);
     }
     TextFont(kGeneva);
+    TextMode(srcOr);
 }
 
 // MARK: - A character that comes later
@@ -311,7 +313,7 @@ static void TryLateCharacter(void) {
     static const short base[] = {0, 1, 2};
     unsigned char both[2] = {kFirst, kFirst + 40};
     short i;
-    TextFont(kSoft + (gInColor ? 20 : 0)); TextSize(9); TextFace(0); TextMode(srcOr);
+    TextFont(kSoft + (gInColor ? 20 : 0)); TextSize(9); TextFace(0); TextMode(Depth() > 8 ? 36 : srcOr);
     MoveTo(380, 262); DrawText((Ptr)both, 0, 2);
     for (i = 0; i < 3; i++) {
         Handle font = Get1Resource('NFNT', kEmoji + 60 + base[i]);
@@ -430,6 +432,8 @@ int main(void) {
         }
         LogNumber("--- screen depth", Depth());
         gInColor = Depth() >= 4;
+        // On a screen without a color table, srcOr turns the colors around.
+        (*gText)->txMode = Depth() > 8 ? 36 : srcOr;
         Fill();
         Draw();
         Pause(60);
@@ -438,6 +442,7 @@ int main(void) {
         TryFamilies(false);
         TryLateCharacter();
         LogNumber("free", FreeMem());
+        Pause(60); Draw(); TryFamilies(false);
         // The test takes a picture when the log says so.
         LogNumber("look", depths[i]);
         Pause(60 * 6);
