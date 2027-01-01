@@ -50,6 +50,8 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         public var servicesQueue = 512
         /// Names on all sockets together.
         public var names = 256
+        /// End the host when its last socket closes, for one that a single server runs on.
+        public var stopsWithLastSocket = false
 
         public init(ownsTransport: Bool = true, address: AppleTalkAddress? = nil) {
             self.ownsTransport = ownsTransport
@@ -92,6 +94,8 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     private var services: DatagramQueue?
     private var tasks: [Task<Void, Never>] = []
     private var stats = AppleTalkNode.Statistics()
+    private var hidesNames = false
+    private var secretName: NBPName?
 
     /// - Parameters:
     ///   - io: The transport. Nothing else may read from it while the host runs.
@@ -147,6 +151,22 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
             result.overflowed += (services?.dropped ?? 0) + sockets.values.reduce(0) { $0 + $1.queue.dropped }
             return result
         }
+    }
+
+    /// Whether lookups for the names on this node stay unanswered. Its sockets go on working, so whoever
+    /// is connected already notices nothing.
+    ///
+    /// A computer with two connections to one network uses it: its servers would otherwise be listed twice.
+    var isHidden: Bool {
+        get { lock.withLock { hidesNames } }
+        set { lock.withLock { hidesNames = newValue } }
+    }
+
+    /// A name that this node answers for even while ``isHidden``, but only to a lookup that spells out its
+    /// type. So it does not show up in a list of everything on the network.
+    var mark: NBPName? {
+        get { lock.withLock { secretName } }
+        set { lock.withLock { secretName = newValue } }
     }
 
     // MARK: - Start and stop
@@ -334,6 +354,11 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         socket.queue.close()
     }
 
+    fileprivate func socketClosed() async {
+        guard options.stopsWithLastSocket, boundSockets.isEmpty else { return }
+        await stop()
+    }
+
     /// Changes the names of a socket that is still bound.
     fileprivate func changeNames(of socket: AppleTalkHostSocket, _ change: (inout NBPNameTable) throws -> Void) throws {
         try lock.withLock {
@@ -480,10 +505,17 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         while !Task.isCancelled {
             guard let datagram = try? await queue.pop() else { return }
             await pacer.step()
-            let state = lock.withLock { currentAddress.map { ($0, learnedZone, names) } }
-            guard let (address, zone, names) = state else { return }
+            let state = lock.withLock { currentAddress.map { ($0, learnedZone, hidesNames ? nil : names, secretName) } }
+            guard let (address, zone, names, mark) = state else { return }
             if datagram.protocolType == DDPConstants.protocolNBP {
-                await io.answerNBPLookup(datagram, at: address, localZone: zone) { names.candidates(for: $0) }
+                await io.answerNBPLookup(datagram, at: address, localZone: zone) { request in
+                    if let mark, request.type == mark.type {
+                        return [NBPRegisteredName(
+                            object: mark.object, type: mark.type, zone: mark.zone, socket: NBPConstants.nisSocket
+                        )]
+                    }
+                    return names?.candidates(for: request) ?? []
+                }
             } else if let reply = AEPResponder.makeReply(for: datagram, localAddress: address) {
                 // Most transports answer echoes themselves and do not pass them on.
                 try? await io.sendReply(
@@ -552,7 +584,10 @@ public final class AppleTalkHostSocket: AppleTalkServerSocket, AppleTalkSelfAddr
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {}
 
     /// Releases the socket and its names. Safe to call more than once.
-    public func close() async { closeNow() }
+    public func close() async {
+        closeNow()
+        await host.socketClosed()
+    }
 
     public func closeNow() { host.release(self) }
 
