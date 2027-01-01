@@ -550,6 +550,11 @@ static void RunJoined(Connection *connection) {
     }
 }
 
+RoomState GetRoomState(const Connection *connection) {
+    if (connection->isOver) return kRoomRefused;
+    return connection->state == kJoined ? kRoomIsOpen : kRoomIsAsked;
+}
+
 Boolean SendText(Connection *connection, long to, Boolean isAction, const unsigned char *text, short length) {
     Outgoing *last;
     if (connection->isOver || connection->queued >= kQueue) return false;

@@ -78,21 +78,23 @@ static Boolean IsLinkStart(const unsigned char *text, short length) {
 
 Boolean FindLink(const unsigned char *text, short length, short from, short *start, short *end) {
     short i, stop;
-    Boolean hasBracket;
+    short open;  // Brackets
     for (i = from; i < length; i++) {
         if (i > 0 && IsLetterOrDigit(text[i - 1])) continue;
         if (!IsLinkStart(text + i, length - i)) continue;
-        hasBracket = false;
+        open = 0;
         for (stop = i; stop < length; stop++) {
             unsigned char c = text[stop];
             if (c <= ' ' || c >= 0x7F || c == '<' || c == '>' || c == '"') break;
-            if (c == '(') hasBracket = true;
+            if (c == '(') open++;
+            if (c == ')') open--;
         }
-        // The end of a sentence is not part of the address.
+        // The end of a sentence is not part of the address, nor is a bracket that was opened before it.
         while (stop > i) {
             unsigned char c = text[stop - 1];
             if (c != '.' && c != ',' && c != ';' && c != ':' && c != '!' && c != '?' && c != '\''
-                && !(c == ')' && !hasBracket)) break;
+                && !(c == ')' && open < 0)) break;
+            if (c == ')') open++;
             stop--;
         }
         if (stop - i > kMaxLink || !IsLinkStart(text + i, stop - i)) continue;

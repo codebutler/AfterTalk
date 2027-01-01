@@ -29,7 +29,7 @@ static const Rect kListFrame = {26, 12, 130, 288}, kNameFrame = {142, 92, 162, 2
 
 static Room gRooms[kMaxRooms];
 static short gCount;
-static Boolean gHasLooked;
+static Boolean gHasLooked, gIsWanted;  // Wanted: by a script, while the window is closed
 static NBPBlock gLookup;
 static Boolean gIsLooking;
 static long gNextLook;
@@ -39,6 +39,7 @@ Boolean IsRoomList(WindowPtr window) { return window != NULL && window == gWindo
 
 static short SelectedRoom(void) {
     Cell cell;
+    if (gWindow == NULL) return -1;
     SetPt(&cell, 0, 0);
     return LGetSelect(true, &cell, gList) && cell.v < gCount ? cell.v : -1;
 }
@@ -52,8 +53,34 @@ Boolean GetRoom(short index, StringPtr name, ATAddress *address) {
 
 void SetNickname(ConstStringPtr name) {
     if (EqualString(name, gSettings.nickname, true, true)) return;
+    if (gWindow != NULL) {
+        // The field follows, unless the person has typed something else there.
+        TEPtr field = *gName;
+        if (field->teLength == gSettings.nickname[0]
+            && IUMagIDString(*field->hText, (Ptr)gSettings.nickname + 1, field->teLength, field->teLength) == 0) {
+            GrafPtr port;
+            GetPort(&port);
+            SetPort(gWindow);
+            TESetText((Ptr)name + 1, name[0], gName);
+            InvalRect(&gWindow->portRect);
+            SetPort(port);
+        }
+    }
     CopyString(gSettings.nickname, name, 31);
     SaveSettings();
+}
+
+void FindRoomsNow(void) {
+    long limit = Ticks() + 10 * kTicksPerSecond;
+    if (gWindow != NULL && gHasLooked) return;  // At most some seconds old
+    if (gWindow == NULL) {
+        gHasLooked = false;
+        gCount = 0;
+    }
+    gIsWanted = true;
+    gNextLook = 0;
+    while (!gHasLooked && Ticks() < limit) RunWhileWaiting();
+    gIsWanted = false;
 }
 
 // MARK: - Looking for rooms
@@ -67,9 +94,11 @@ static void UpdateJoin(void) {
 }
 
 static void ShowRooms(ConstStringPtr selected) {
-    short rows = (*gList)->dataBounds.bottom, i;
+    short rows, i;
     Cell cell;
     GrafPtr port;
+    if (gWindow == NULL) return;
+    rows = (*gList)->dataBounds.bottom;
     GetPort(&port);
     SetPort(gWindow);
     LSetDrawingMode(false, gList);
@@ -130,8 +159,8 @@ void RunRoomList(void) {
         gIsLooking = false;
         gNextLook = Ticks() + kLookEvery;
         // A full buffer still holds the ones that fit.
-        if (gWindow != NULL && (gLookup.ioResult == noErr || gLookup.ioResult == kNBPBufferOverflow)) TakeResults();
-    } else if (gWindow != NULL && Ticks() >= gNextLook) {
+        if ((gWindow != NULL || gIsWanted) && (gLookup.ioResult == noErr || gLookup.ioResult == kNBPBufferOverflow)) TakeResults();
+    } else if ((gWindow != NULL || gIsWanted) && Ticks() >= gNextLook) {
         ATMakeEntity(gEntity, "\p=", "\pAfterTalk Room", "\p*");
         gIsLooking = ATLookupStart(&gLookup, gEntity, gResults, sizeof gResults, kMaxRooms) == noErr;
         gNextLook = Ticks() + kLookEvery;

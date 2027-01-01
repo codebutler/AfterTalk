@@ -270,6 +270,14 @@ static void ShutDown(void) {
     TellLostMessage();
 }
 
+void RunWhileWaiting(void) {
+    EventRecord event;
+    // No kind of event is asked for, so this only gives time to the other programs.
+    WaitNextEvent(0, &event, kSleep, NULL);
+    RunRoomList();
+    RunConnections();
+}
+
 int main(void) {
     EventRecord event;
     if (!StartUp()) return 0;

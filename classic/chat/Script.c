@@ -33,7 +33,8 @@ static OSErr Fail(AppleEvent *reply, OSErr error, ConstStringPtr text) {
     return error;
 }
 
-// Leaves `text` empty if the script does not give the parameter.
+// Leaves `text` empty if the script does not give the parameter. An empty or too long one is an error, and not the
+// same as none: a message to nobody must not go to everybody.
 static OSErr GetText(const AppleEvent *event, AEKeyword keyword, StringPtr text, short limit) {
     DescType type;
     Size length;
@@ -41,7 +42,8 @@ static OSErr GetText(const AppleEvent *event, AEKeyword keyword, StringPtr text,
     text[0] = 0;
     if (error == errAEDescNotFound) return noErr;
     if (error != noErr) return error;
-    text[0] = length > limit ? limit : length;
+    if (length == 0 || length > limit) return paramErr;
+    text[0] = length;
     return noErr;
 }
 
@@ -71,12 +73,28 @@ static pascal OSErr ListRooms(const AppleEvent *event, AppleEvent *reply, long r
     OSErr error;
     (void)reference;
     if (HasMissedParameters(event)) return errAEParamMissed;
+    FindRoomsNow();
     error = AECreateList(NULL, 0, false, &list);
     if (error != noErr) return error;
     for (i = 0; error == noErr && GetRoom(i, name, &address); i++) error = PutName(&list, name);
     if (error == noErr) error = AEPutParamDesc(reply, kDirect, &list);
     AEDisposeDesc(&list);
     return error;
+}
+
+// The command ends when the room has let us in, so that a script can write something next.
+static OSErr WaitForRoom(ConstStringPtr room, AppleEvent *reply) {
+    long limit = Ticks() + 30 * kTicksPerSecond;  // AppleScript itself waits for a minute
+    do {
+        WindowPtr window = FindRoomWindow(room);
+        if (window == NULL) return Fail(reply, kFailed, "\pThere is not enough memory for another room.");
+        switch (GetRoomState(WindowConnection(window))) {
+        case kRoomIsOpen: return noErr;
+        case kRoomRefused: return Fail(reply, kFailed, "\pThe room did not let you in. Its window says why.");
+        case kRoomIsAsked: RunWhileWaiting();
+        }
+    } while (Ticks() < limit);
+    return Fail(reply, kFailed, "\pThe room has not answered yet.");
 }
 
 static pascal OSErr JoinRoom(const AppleEvent *event, AppleEvent *reply, long reference) {
@@ -89,12 +107,13 @@ static pascal OSErr JoinRoom(const AppleEvent *event, AppleEvent *reply, long re
     if (error == noErr) error = GetText(event, kNickname, nickname, 31);
     if (error != noErr) return error;
     if (HasMissedParameters(event)) return errAEParamMissed;
+    FindRoomsNow();
     for (i = 0; GetRoom(i, name, &address); i++) {
         if (!EqualString(name, room, false, true)) continue;
         if (nickname[0] != 0) SetNickname(nickname);
         if (gSettings.nickname[0] == 0) return Fail(reply, kFailed, "\pGive a nickname.");
         OpenRoomWindow(name, address);
-        return noErr;
+        return WaitForRoom(name, reply);
     }
     return Fail(reply, kNoSuchThing, "\pThere is no such room on the network.");
 }

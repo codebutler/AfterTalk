@@ -72,6 +72,11 @@ Boolean CanOpenLinks(void);
 Boolean FindLink(const unsigned char *text, short length, short from, short *start, short *end);
 void OpenLink(const unsigned char *text, short length);
 
+// MARK: - Main.c
+
+// One turn of the event loop that leaves the events alone: for a script's command that must wait.
+void RunWhileWaiting(void);
+
 // MARK: - Script.c
 
 void InstallScriptCommands(void);
@@ -115,6 +120,8 @@ Boolean HasConnections(void);
 // not done while the connections are at work.
 void TellLostMessage(void);
 ConstStringPtr RoomName(const Connection *connection);
+typedef enum { kRoomIsAsked, kRoomIsOpen, kRoomRefused } RoomState;
+RoomState GetRoomState(const Connection *connection);
 short CountPeople(const Connection *connection);
 Boolean GetPerson(const Connection *connection, short index, Person *person);
 
@@ -149,6 +156,8 @@ void OpenDirectWindow(WindowPtr window);
 void ShowRoomList(void);
 // A room that was found on the network, by its place in the list.
 Boolean GetRoom(short index, StringPtr name, ATAddress *address);
+// For scripts, which can also look for rooms while the window is closed. Takes some seconds then.
+void FindRoomsNow(void);
 void SetNickname(ConstStringPtr name);
 void RunRoomList(void);
 // Ends the look-up, which uses our memory.
