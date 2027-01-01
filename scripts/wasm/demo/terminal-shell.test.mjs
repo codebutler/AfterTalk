@@ -452,6 +452,12 @@ test('BusyBoxShell supports interactive line editing, history, Ctrl-C, and Tab c
     shell.handleInput('\x03');
     assert.equal(shell.line, '');
 
+    // A line with a password is not kept
+    for (const option of ['--password', '--volume-password']) {
+      shell._remember(`aft afp mount Shared ${option} secret`);
+      assert.equal(shell.history.at(-1), 'echo hi');
+    }
+
     // Keys move over and remove a whole emoji
     shell.handleInput('a😀b😀\x7f');
     assert.equal(shell.line, 'a😀b');

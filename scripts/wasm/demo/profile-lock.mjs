@@ -270,6 +270,9 @@ function generateRequestId() {
   return `req-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+/** Closes the message that is shown now. */
+let closeOpenNotice = null;
+
 /**
  * Renders an authentic Mac OS 9 Platinum modal alert dialog when AfterTalk is
  * already open in another tab (or closing during handoff). Respects Light and
@@ -278,9 +281,6 @@ function generateRequestId() {
  * @param {string} [initialTitle]
  * @param {string} [initialBody]
  */
-/** Closes the message that is shown now. */
-let closeOpenNotice = null;
-
 export function showProfileNotice(
   initialTitle = 'AfterTalk is open in another tab',
   initialBody = 'AfterTalk runs in one tab at a time to protect your saved data, P2P identity, and virtual network state.',
