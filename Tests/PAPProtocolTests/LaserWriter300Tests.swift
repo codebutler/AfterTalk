@@ -76,6 +76,34 @@ struct LaserWriter300Tests {
         }
     }
 
+    /// The printable area on a US Letter sheet, in dots: columns, then rows.
+    @Test("A sheet loses exactly the margins that the printer can't reach", arguments: [
+        (StyleWriterPrintFile.Model.laserWriter300, 300, 74..<2474, 61..<3236), (.styleWriter, 360, 89..<2969, 99..<3859),
+    ])
+    func sheetEdges(_ model: StyleWriterPrintFile.Model, _ dpi: Int, _ columns: Range<Int>, _ rows: Range<Int>) async throws {
+        try await onOwnThreads {
+            /// The page of a sheet that is black outside of these dots.
+            func page(_ columns: Range<Int>, _ rows: Range<Int>) throws -> Data {
+                var sheet = RasterPage(width: dpi * 17 / 2, height: dpi * 11, dpiX: dpi, dpiY: dpi)
+                for y in 0..<sheet.height {
+                    for x in 0..<sheet.width where !rows.contains(y) || !columns.contains(x) {
+                        sheet.setPixel(x: x, y: y, color: .pureBlack)
+                    }
+                }
+                var file = StyleWriterPrintFile(for: model)
+                try file.appendImage(sheet, isSheet: true, color: false)
+                return file.pages[0]
+            }
+            let empty = try page(columns, rows)
+            #expect(empty.count < 100, "nothing but margins")
+            let (left, right, top, bottom) = (columns.lowerBound, columns.upperBound, rows.lowerBound, rows.upperBound)
+            try #expect(page((left + 1)..<right, rows) != empty)
+            try #expect(page(left..<(right - 1), rows) != empty)
+            try #expect(page(columns, (top + 1)..<bottom) != empty)
+            try #expect(page(columns, top..<(bottom - 1)) != empty)
+        }
+    }
+
     @Test("A saved StyleWriter job prints on a LaserWriter 300, and the other way round")
     func adapted() throws {
         var file = StyleWriterPrintFile()

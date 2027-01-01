@@ -697,16 +697,14 @@ public actor AirPrintIPPServer {
 
         // PWG 5100.14 / AirPrint media-col & media-size-supported (US Letter: 215.9mm x 279.4mm =
         // 21590 x 27940 hundredths of mm).
-        // StyleWriterPrintFile has the print record of US Letter only. Its sheet starts 19 points above the printable
-        // area and 17 to the left, and ends 20 below and 18 to the right. For a LaserWriter 300 it is 61, 74, 62 and
-        // 75 dots of 1/300 inch. The other printers have 12 points on every side.
-        let sharedModel = StyleWriterPrintFile.Model(printer.printerType)
-        let letterOnly = sharedModel != nil
-        let margins: MediaMargins = switch sharedModel {
-        case .styleWriter: (671, 600, 706, 635)
-        case .laserWriter300: (517, 627, 525, 635)
-        case nil: (423, 423, 423, 423)
-        }
+        // StyleWriterPrintFile has the print record of US Letter only, with its own margins. Each is rounded up, so
+        // that nothing inside them is cut off. The other printers have 12 points on every side.
+        let sheetMargins = StyleWriterPrintFile.Model(printer.printerType)?.sheetMargins
+        let letterOnly = sheetMargins != nil
+        let margins: MediaMargins = sheetMargins.map {
+            func hundredthsOfMM(_ points: Double) -> Int32 { Int32((points * 2540 / 72).rounded(.up)) }
+            return (hundredthsOfMM($0.top), hundredthsOfMM($0.left), hundredthsOfMM($0.bottom), hundredthsOfMM($0.right))
+        } ?? (423, 423, 423, 423)
         let letterSizeCol = makeMediaSizeCol(xDim: 21590, yDim: 27940)
         let a4SizeCol = makeMediaSizeCol(xDim: 21000, yDim: 29700)
         let legalSizeCol = makeMediaSizeCol(xDim: 21590, yDim: 35560)

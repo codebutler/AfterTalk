@@ -60,6 +60,21 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
             }
         }
 
+        /// The sheet in the printer's dots, seen from the printable area (`printX`). Apple's drivers round it down
+        /// for `rPaper`.
+        fileprivate var paperDots: [Int] {
+            switch self {
+            case .styleWriter: [-99, -89, 3860, 2970]
+            case .laserWriter300: [-61, -74, 3237, 2475]
+            }
+        }
+
+        /// The parts of a US Letter sheet that the printer can't reach, in points.
+        public var sheetMargins: (top: Double, left: Double, bottom: Double, right: Double) {
+            let top = Double(-paperDots[0] * 72) / Double(dpi), left = Double(-paperDots[1] * 72) / Double(dpi)
+            return (top, left, 792 - top - Double(pageHeight), 612 - left - Double(pageWidth))
+        }
+
         /// The printer's dots per inch.
         var dpi: Int {
             switch self {
@@ -184,8 +199,6 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         let isLaser = model == .laserWriter300
         /// Points in the printer's dots.
         func dots(_ points: Int) -> Int { points * model.dpi / 72 }
-        // The paper in dots for `printX`, as recorded. It is a little more exact than `rPaper`.
-        let paper = isLaser ? [-61, -74, 3237, 2475] : [-99, -89, 3860, 2970]
         var record = Data()
         record.append(be16: 0x000C) // iPrVersion: driver version 12
         for value in [0, 72, 72, 0, 0, model.pageHeight, pageWidth] { record.append(be16: UInt16(value)) } // prInfo
@@ -199,7 +212,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         // prJob: first and last page, copies, bJDocLoop 0 and fFromUsr, no idle procedure, no file
         for value: UInt16 in [1, 9999, 1, 0x0001, 0, 0, 0, 0, 0, 0] { record.append(be16: value) }
         // printX: the driver's private part. After some flags, it has the paper in dots.
-        for value in [0x4000, 0, 0, 0, 0, 0] + paper + [8, 0, 0, 1, 0, 0, 0, 0, 0] {
+        for value in [0x4000, 0, 0, 0, 0, 0] + model.paperDots + [8, 0, 0, 1, 0, 0, 0, 0, 0] {
             record.append(be16: UInt16(truncatingIfNeeded: value))
         }
         return record
@@ -443,8 +456,8 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         var width = image.widthPoints, height = image.heightPoints
         var left = 0.0, top = 0.0
         if isSheet, width <= 613, height <= 793 { // US Letter, with a point to spare for rounding
-            left = Double(model.paper.left)
-            top = Double(model.paper.top)
+            left = -model.sheetMargins.left
+            top = -model.sheetMargins.top
         } else if width > Double(pageWidth) || height > Double(pageHeight) {
             let factor = min(Double(pageWidth) / width, Double(pageHeight) / height)
             width *= factor
