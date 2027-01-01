@@ -33,7 +33,12 @@ final class NBPBrowseService {
     /// Callback fired whenever published results or statuses update.
     var onUpdate: (() -> Void)?
 
-    var workerTasks: [Task<Void, Never>] = []
+    /// The running search on each interface.
+    private var workers: [String: Task<Void, Never>] = [:]
+    /// How to start a search again with the settings of the last ``start(interfaces:accessMode:helperWorking:)``.
+    private var startWorker: ((_ interface: String) -> Task<Void, Never>)?
+    /// Interfaces that something else needs for itself now. What was found on them stays in the list.
+    private var pausedInterfaces: Set<String> = []
     var generation: UInt64 = 0
     var zoneSelectionVersion: UInt64 = 0
     var peerLookupVersion: UInt64 = 0
@@ -86,8 +91,8 @@ final class NBPBrowseService {
         }
         recomputePublished()
 
-        for iface in valid {
-            let task = Task { @MainActor [weak self] in
+        let startWorker = { [weak self] (iface: String) in
+            Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.runInterfaceWorker(
                     interface: iface,
@@ -96,16 +101,35 @@ final class NBPBrowseService {
                     generation: gen
                 )
             }
-            workerTasks.append(task)
+        }
+        self.startWorker = startWorker
+        for iface in valid where !pausedInterfaces.contains(iface) { workers[iface] = startWorker(iface) }
+    }
+
+    /// Searches on all interfaces but these, until called again.
+    func pause(_ interfaces: Set<String>) {
+        guard interfaces != pausedInterfaces else { return }
+        pausedInterfaces = interfaces
+        guard isBrowsing, let startWorker else { return }
+        for iface in statusByInterface.keys {
+            if interfaces.contains(iface) {
+                workers.removeValue(forKey: iface)?.cancel()
+            } else if workers[iface] == nil {
+                workers[iface] = startWorker(iface)
+            }
         }
     }
 
+    /// Whether a search runs on `interface`, and is not paused.
+    func isSearching(_ interface: String) -> Bool { workers[interface] != nil }
+
     func stop() {
         generation &+= 1
-        for task in workerTasks {
+        for task in workers.values {
             task.cancel()
         }
-        workerTasks.removeAll()
+        workers = [:]
+        startWorker = nil
         isBrowsing = false
     }
 

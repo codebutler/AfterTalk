@@ -95,7 +95,6 @@ uint8_t* CImGui_DecodePNG(const void* data, size_t len, size_t maxPixels, int* o
     if (!png_image_begin_read_from_memory(&image, data, len)) {
         return nullptr;
     }
-    // Only the header has been read so far.
     if (image.width == 0 || image.height == 0 || image.width > maxPixels / image.height) {
         png_image_free(&image);
         return nullptr;

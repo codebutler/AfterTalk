@@ -90,7 +90,7 @@ struct AppleTalkToolsScreen: Screen {
         }
     }
 
-    // MARK: - Shared Transport Bar (EtherTalk / LToUDP / AURP)
+    // MARK: - Shared Transport Bar
 
     @UIBuilder private func renderTransportBar(ifaceBinding: Binding<String>) -> Void {
         ContentRegion { [self] avail in
@@ -98,7 +98,10 @@ struct AppleTalkToolsScreen: Screen {
             let transports = AppleTalkToolTransportMode.available(on: appState.mountLabels)
             let transportIndex = Binding<Int32>(
                 get: { Int32(transports.firstIndex(of: resolver.activeTransportMode) ?? 0) },
-                set: { resolver.transportMode = transports[max(0, min(Int($0), transports.count - 1))].rawValue }
+                set: {
+                    resolver.transportMode = transports[max(0, min(Int($0), transports.count - 1))].rawValue
+                    resolver.peerInterface = PeerAppleTalkNode.interface
+                }
             )
             Text("Transport:").alignTextToFramePadding()
             SameLine(spacing: 6)
@@ -144,6 +147,18 @@ struct AppleTalkToolsScreen: Screen {
                 SameLine(spacing: 6)
                 SetNextItemWidth(58)
                 InputText("##at_aurp_local_port", text: resolver.$aurpLocalPort)
+            case .tashTalk:
+                let _ = {
+                    if resolver.tashTalkDevice.isEmpty { resolver.tashTalkDevice = appState.links.tashTalkDevice }
+                }()
+                Text("Device:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(240)
+                InputTextWithHint("##at_tashtalk_device", hint: "Serial port", text: resolver.$tashTalkDevice)
+            case .peers:
+                Caption(
+                    resolver.peerInterface == PeerAppleTalkNode.interface ? "All connected peers" : "One connected peer"
+                ).alignTextToFramePadding()
             }
 
             let routerText = inspector.routerSummaryText
@@ -511,7 +526,7 @@ struct AppleTalkToolsScreen: Screen {
                     TextDisabled(
                         snap.isRunning
                             ? "No RTMP routes learned yet."
-                            : "AppleTalk Router is off. Open Network > AppleTalk Router to view active RTMP routing entries."
+                            : "The router is off. Start it in Settings > Router to see its routes."
                     )
                 }
             } else {

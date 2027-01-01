@@ -47,7 +47,7 @@ public struct MenuItem: UIComponent {
         action: (() -> Void)? = nil
     ) {
         self.label = label
-        self.shortcut = shortcut
+        self.shortcut = shortcut.map { ShortcutText.shown($0) }
         self.selected = selected
         self.enabled = enabled
         self.action = action
@@ -75,7 +75,7 @@ public struct MenuItem: UIComponent {
     /// Sets the keyboard shortcut display text.
     public func shortcut(_ shortcut: String) -> MenuItem {
         var copy = self
-        copy.shortcut = shortcut
+        copy.shortcut = ShortcutText.shown(shortcut)
         return copy
     }
 

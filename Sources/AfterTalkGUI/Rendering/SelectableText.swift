@@ -151,7 +151,7 @@ struct SelectableText: Screen {
         let origin = UI.cursorPos
         KeyboardShortcut(ImGuiKey(ImGuiKey_C.rawValue), modifiers: .command) { state.copySelection() }
         KeyboardShortcut(ImGuiKey(ImGuiKey_A.rawValue), modifiers: .command) { state.selectAll() }
-        #if !os(macOS)
+        #if os(WASI)
         // Text fields take Ctrl here too.
         KeyboardShortcut(ImGuiKey(ImGuiKey_C.rawValue), modifiers: .ctrl) { state.copySelection() }
         KeyboardShortcut(ImGuiKey(ImGuiKey_A.rawValue), modifiers: .ctrl) { state.selectAll() }

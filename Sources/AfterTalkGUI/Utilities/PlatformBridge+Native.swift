@@ -568,8 +568,6 @@ extension PlatformBridge {
 
     // MARK: - Image Codecs & Extended Attributes
 
-    /// - Returns: nil also for a picture of more than ``MacPICTDecoder/maxPixels``, before it is decoded: a small
-    ///   file can hold a picture that fills the memory.
     nonisolated static func decodePNG(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {
         #if os(macOS)
         return decodeImage(data)
@@ -578,7 +576,7 @@ extension PlatformBridge {
         var h: Int32 = 0
         guard let rawPtr = data.withUnsafeBytes({ buf -> UnsafeMutablePointer<UInt8>? in
             guard let base = buf.baseAddress else { return nil }
-            return CImGui_DecodePNG(base, buf.count, MacPICTDecoder.maxPixels, &w, &h)
+            return CImGui_DecodePNG(base, buf.count, PreviewImageSize.maxPixels, &w, &h)
         }) else {
             return nil
         }
@@ -591,21 +589,19 @@ extension PlatformBridge {
         #endif
     }
 
-    /// The same limit as for ``decodePNG(_:)``.
     nonisolated static func decodeImage(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {
         #if os(macOS)
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let declaredWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-              let declaredHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
-              declaredWidth > 0, declaredHeight > 0,
-              declaredWidth <= MacPICTDecoder.maxPixels / declaredHeight,
+              let declaredWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+              let declaredHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+              PreviewImageSize.canDecode(width: declaredWidth, height: declaredHeight),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return nil
         }
         let width = cgImage.width
         let height = cgImage.height
-        guard width > 0, height > 0 else { return nil }
+        guard PreviewImageSize.canDecode(width: width, height: height) else { return nil }
         var rgba = [UInt8](repeating: 0, count: width * height * 4)
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard let ctx = CGContext(

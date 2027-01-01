@@ -36,7 +36,7 @@ struct ImageSizeTests {
         let small = try #require(PlatformBridge.decodePNG(png(width: 40, height: 30)))
         #expect(small.width == 40 && small.height == 30 && small.rgba.count == 40 * 30 * 4)
         #expect(PlatformBridge.decodeImage(png(width: 40, height: 30))?.width == 40)
-        for (width, height) in [(4097, 4096), (30_000, 30_000), (1, 30_000_000)] as [(UInt32, UInt32)] {
+        for (width, height) in [(8193, 8192), (30_000, 30_000), (1, 100_000_000)] as [(UInt32, UInt32)] {
             let took = ContinuousClock().measure {
                 #expect(PlatformBridge.decodePNG(png(width: width, height: height)) == nil)
                 #expect(PlatformBridge.decodeImage(png(width: width, height: height)) == nil)
