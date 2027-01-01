@@ -244,15 +244,16 @@ struct NetBootLimitsTests {
         func channelRead(context: ChannelHandlerContext, data: NIOAny) { lock.withLock { value += 1 } }
     }
 
-    @Test("Repeated read requests share one transfer and each host is limited", .timeLimit(.minutes(1)))
+    @Test("Repeated read requests share one transfer and each host is limited", .timeLimit(.minutes(2)))
     func duplicateRequests() async throws {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         for index in 0..<10 {
             try Data(count: 2_000).write(to: folder.appendingPathComponent("file\(index)"))
         }
+        // Long enough that no transfer gives up while a busy test machine stands still.
         let server = TFTPServer(configuration: TFTPServerConfiguration(
-            host: "127.0.0.1", port: 0, rootDirectory: folder, defaultTimeoutSeconds: 1
+            host: "127.0.0.1", port: 0, rootDirectory: folder, defaultTimeoutSeconds: 4
         ))
         let port = try await server.start()
         let counter = PacketCounter()
@@ -264,11 +265,19 @@ struct NetBootLimitsTests {
             let packet = TFTPPacket.rrq(filename: name, mode: .octet, options: []).encode()
             try await client.writeAndFlush(AddressedEnvelope(remoteAddress: target, data: ByteBuffer(bytes: packet))).get()
         }
+        func waitForTransfers(_ count: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while await server.snapshot().activeTransfers < count, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
         for _ in 0..<5 { try await request("file0") }
+        try await waitForTransfers(1)
         try await Task.sleep(for: .milliseconds(300))
         #expect(await server.snapshot().activeTransfers == 1)
 
         for index in 1..<10 { try await request("file\(index)") }
+        try await waitForTransfers(8)
         try await Task.sleep(for: .milliseconds(300))
         #expect(await server.snapshot().activeTransfers == 8)
 

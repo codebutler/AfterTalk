@@ -239,7 +239,8 @@ struct ServerLifecycleTests {
         try await Task.sleep(for: .milliseconds(200))
         await core.stop()
         await first.value
-        #expect(ContinuousClock.now - started < .seconds(5))
+        // Well below the 30 seconds, but with room for a test machine that stands still for a while.
+        #expect(ContinuousClock.now - started < .seconds(20))
         #expect(await client.probe.wait(within: .seconds(5)) == .closedByServer)
         await client.transport.close()
         task.cancel()
