@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        step: [watch raw letter, watch raw gray, watch raw color]
+        step: [watch raw apple-text, watch raw short, watch raw geneva, watch raw apple-greys, color "Color SW 2500", watch raw monaco1, color "Color SW 1500", color "Color SW Pro"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: aft

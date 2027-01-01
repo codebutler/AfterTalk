@@ -535,7 +535,95 @@ def variant():
     in_lab("variant-" + kind, work)
 
 
-JOBS = {"letter": "eNrl2ktoE0EcBvDZSXxU0wZDoVgUFlGsYqW2Nd1akEpRrFTpI1QUQYpJHxobCFFr0eJBQfAiCB4UBS+K4EFB9CIIXoSiF0HwUiiKJ/FxEgRhndns/q2PKvTr58UJDZOdSfMbkvTf/XaUo1R9s7ItphLmfqe5maY/6Xb/vf8xFte9Wb2gLvbVTFTOsDNsR6vuLm1XjjmSVcHh4PnO2qTplftha5/R96/5t5LVS6+oxeXZ6odW3R+9qlqm/YTyTYvGzDEzEj5w1BKZuUFVqPjC3YXRgUMF64+rSnOkTq1UqeqduXy+4A4WC0fdbYOlXDEzkD+izFiTSu3vGhnNuZvcwqA74OZzJTO60T1RKGbxO/sKW1WqZa5Pr1Odka+R5ctAvoORr4nlOwz5jkW+ZpbvDOS7EPk2s3yXId+NyJdm+e5AvoeRr4XlewL5nkc+j+V7BfneRL5Wlu8D5Psif58bCEDjc+Iq5QHrc5Ii3EQS1oLCNSJsJAkbQGGbCJtIwh2gsEeEzSThAVA4JMLNJGERFJ4WYZokPA8KL4mwhSS8Dgpvi9AjCe+DwscibCUJJ0HhS/mfmlVTpkHhOxGyaspnTKgdEZJqik6AwhoRkmqKXgUK60VIqinaA4UdIiTVFL0HFO4TIamm6CwoLIiQVFP0OCg8J0JSTdEXQeFVEZJqir4JCu9JDkKqKfoRKHwqQlJN0S9A4ZQIOTXFJohng3Tx2fymi8iqzS1aNalO2YzTAxPMUEiqUzbl9MAMMxSS6pTNOT0wxQyFpDplk04PzDFDIalO2azTA5PMUEiqUzbt9MAsMxSS6pTNOz0wzQzzcFKdsomnB+aZoZBUp2zm6YGJZigknfvY1BM6f4yLkJWnJUFhrQhZedoaUNggQlae1gYKd4iQlaf1gMIDImTlaUOgsChCVp52GhSeFyErT7sECq/LNUxWnnYbFN4XIStPewwKJ0XIukbzEhROi5BVU96Bws8iZOVpDniGmxAhK0+rAYWrRMjK0+pBoSdCVp7WAQr3iJCVp+0DhVkRsvK0Aigcl30nrDztHCi8KEJWnnYVFN4UIesazT1Q+EiErGs0T0HhCxGyasoUJPSVqn4dbNc8Pr+ZZrhqVp5WB56Dy77NNCtP2woKZedmmpWnZUCh7N1Ms/K0w6BQdm+mWXnaGfTbt+5BefNybIv5TpkfNaH+v9a9pKv8xpTGSvP1O92KGRu1Z2nJqr7SyXxub3HEzHQ7O82hsXnZtj5r++O29eXlT4JyOnf1Nv7Ed1K+//cVVfUNDxRzWbe7ODJqpv5mRuWMFQcL/qU56//FW14ZEt1APFfHLN+cFaav+zK9rplQ2927vUNp1djdt73LjPVPx75XtuknQT8TPDgV9Mds920i6F8Ijk/YvrMomO8E/dW2/w1l32FH", "gray": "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f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+V8z/i4JuyTskrBLwi4JuyTskrBLwv/2JeGLhq8bXRL2JMmfP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/F0SdknYJWGXhF0SdknYJWGXhOfoJeGNw9dNLgl7kuTPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//i4JuyTskrBLwi4JuyTskrBLwnP0kvCm4SNAXBL2JMmfP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/F0SdknYJWGXhF0SdknYJWGXhOfmJeGR6UeAxS4Je5Lkz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/4uCbsk7JKwS8IuCbsk7JKwS8Jz9JLw4uEjwJhLwp4k+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz5+/S8IuCbsk7JKwS8IuCbsk7JLwHL0kPDZ8BFjikrAnSf78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPn75KwS8IuCbsk7JKwS8IuCbskPEcvCS8ZPgIsdUnYkyR//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz583dJ2CVhl4RdEnZJ2CVhl4RdEp6jl4SnbwiPuyTsSZI/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+bsk7JKwS8IuCbsk7JKwS8IuCc/RS8Ljw0eAlS4Je5Lkz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/4uCbsk7JKwS8IuCbsk7JKwS8Jz9JLwyuEjwFqXhD1J8ufPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9/l4RdEnZJ2CVhl4RdEnZJ2CXhOXpJeO3wEWC9S8KeJPnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+f/zV0SXj6JuDJycjwZd4+yejw75yU/3+NbzO++tjjjt1r7dqj/8++5tg2+x5x3OHrDj7sqCP/5cyihSuOO+Goww9dt2Y4ObZs2fBDx2fBzCnnmWPOo5tGl05dNnX5vC1Gl68a3XKPeW2aamT1yOrpzy7cMH9pRoYfWTUjOFLHnXdftPndP23qrKlzFu04/8zNJ6KvPrnT5q8zsuzA5Xv/px9/ZIepqf/+N1q4YvVh6w5fNTa+bs0xw9F/MrHdP/zGM7/wf2lkz2uCfLvNP+LYzE/8v/05/sV/ObsM34+uOHj52HBg5/Hl+++X0ew9vmL/g4afO2TjvKmrbnFvPH/m/cEzfzhx5v3x028vWTDz/tSZj580/X5kq5n5kZn3u02//w+fgxjX", "color": "eNrt2geQnHUdx+Hfu0UOEpIFsYCoq6KcqBixY1tE8IKoZ4JgN2iCQVqMUUERN4oVC7ZTTtGzYjf2roi9oIi9RwU7Ervv3//r+u5mYeCEYUYZ52buWebu1mT5AfPM95N5Z4willxwfgxfRSytv0/Vf9WvxrZGb3DR4OJmq7FqbaM92czF8CPri/XD3122ZUkvivpX1sbol7f//Xsvr99tfz9+9S7zfnDm4Kzluy2ZjYnxP+1yrwsOvuSfGrs0BktjUL8u+b361+rfGf+PIna69JOzw7Mz/dGvT7bn6u+t0fup8VcnutEc//Mu+9r+2fr3h5fj8M2DcwebY3OcEZsHmwdnXPp++KvnXsXPy39y+9+9/ffcddddd91111133XXXXXfdvZrv/i9PgZ36Z9dToLvuuuuuu+6666677rrr7iJ5CuzWP1d4CnTXXXfdddddd91111133V0kT4Erhv+HVU+B7rrrrrvuuuuuu+666667i+QpcPj8N+0p0F133XXXXXfdddddd911d5E8BU7XP9d4CnTXXXfdddddd91111133V0kT4Fr6p8bPAW666677rrrrrvuuuuuu+4ukqfADfXPvqdAd91111133XXXXXfdddfdRfIUOPy7TvcU6K677rrrrrvuuuuuu+66u0ieAk+vf855CnTXXXfdddddd91111133V0kT4HDT2/xFOiuu+6666677rrrrrvuurtIngK31D/P9hTorrvuuuuuu+6666677rq7SJ4Cz65/njd8CmynMqqibFTN3ErtfI28Q5rIO+ad0pK8NO+cluXlVafcpdq1vGa1W75Wuna+Tr5u2j3vka+X9szXzzdIN8zd6kbljaublHtVN803S3vnyXzztE++Rb5lulXeN986rci3qfYrb1vdrrx9dYd8x3SnfOe8f7pLvmu+W7p7vkfupQPyPasDy3tVB5UHV/fOU2llPiTfJx2a75vvl+6fp/MD0qq8ujqsfGB1eHlE9aD84PSQ/ND8sPTw/Ij8yLQmH5kflR6d11bryqOqx5Trq6PzY9Mx+dh8XDo+n5A3pMfljfnxaVN+QvXE8knVieVJ1ZPzU9LJ+an5lPS03M+b09PzM/Kp6Zn5WdWzy+dUzy2fV52Wn59ekF+YX5ROzy/OL0kvzS/LL08z+RXVK8szqtnyVdWr85npNfm1eS69Lr8+vyG9Mb8pvzmdld9SvbV8W/X28h3VO/O70rvzlvye9N78vvz+9IH8wfyh9OH8keqj5ceqj5efqD6ZP5XOzp/O56TP5M/mz6XP5y/kL6Yv5S9XXym/Wp1bfq36ej4vfSOfn7+ZvpW/nb+Tvpu/l7+ffpB/WP2o/HH1k/Kn1db8s/Tz/It8Qbow/zL/Kv06/yb/Nv0u/766qPxDdXG5rfpj/lP6c/5L/mv6W/57/kcqc8r/TDlX1b/o06e/OPW13/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+tpv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz79hakfsxExmOnH8DXZnqu/t0bvp8ZfnehGMyZi/mv42fPqn1sbvQh/gmgIffr0PT3wt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769Olrv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09/YejHbEQMZvoxfE225+rvrdH7qfFXJ7rRjImY/xp+dmv9c1ujF+FPEA2hT5++pwf+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3tt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OkvDP2YjYjBTD+Gr8n2XP29NXo/Nf7qRDeaMRHzX8PPbosootGL8CeIhtCnT9/TA3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvZbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/nTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369BeGfsxGxGCmH8PXZHuu/t4avZ8af3WiG82YiPmv+rNF/aPoNHoR/gTREPr06Xt64G/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/69OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+f/sLQj9mIGMz0Y/iabM/V31uj91Pjr050oxkTMf9Vf7boRBTdRi/CnyAaQp8+fU8P/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362m/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t50+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnTXxj6MRsRg5l+DF+T7bn6e2v0fmr81YluNGMi5r/qzxbdiGJFoxfhTxANoU+fvqcH/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597bd++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77286dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpLwz9mI2IwUw/hq/J9lz9vTV6PzX+6kQ3mjER81/1Z4sVEUWv0YvwJ4iG0KdP39MDf+unT5++9vO3fvr06Ws/f+unT5++9vO3fvr06Ws/f+unT5++9vO3fvr06Ws/f+unT5++9vO3fvr06Ws/f+unT5++9vO3fvr06Ws/f+unT5++9vO3fvr06Ws/f+unT5++9vO3fvr06Ws/f+unT5++9ls/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0F4Z+zEbEYKYfw9dke67+3hq9nxp/daIbzZiI+a/6s0Uvophu1N/9CaIh9OnT9/TA3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/dZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/vTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz79haEfsxExmOnH8DXZnqu/t0bvp8ZfnehGMyZi/qv+bDEdUaxp9CL8CaIh9OnT9/TA3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/dZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/vTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz79haEfsxExmOnH8DXZnqu/t0bvp8ZfnehGMyZi/qv+bLEmotjQ6EX4E0RD6NOn7+mBv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+62fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/OnTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn36C0M/ZiNiMNOP4WuyPVd/b43eT42/OtGNZkzE/Ff92WJDRNFv9CL8CaIh9OnT9/TA3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/dZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/vTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz79haEfg4g4NaKofzT3j2jUX3FKLL7X9I7T60/YdMK+GzYcd7Xd7O54wFGb1m087Mhjj7nSzyxftnrTSceuO2Lj0fUnuytX1r90Yiytv0/Vf9WvxrZGb3DR4OJmq7FqbaM92cxDqmJ9sX74u8u2LOlFUf/K2pFgMTpZ7L18/O4KX4MzB2ct323JbExs//TlfnP38Z1i5SGr9pv3r1/sOhhc9X/RstXrj9y4bm13euPRx9cfvYJP7HyZ/+LRf/B/vIp9/h/kO4//Fbujf+P/9t/jSpazZ/2+sfqwVd36A3tMrzrowGjEftOrDzq0/r3DtzYHg0s+uPWc0fvDRv/j5NH7E4dvL1w6en/a6NdPGb4vdhh9vhi932v4/t+AU07H"}
+def color():
+    """Prints from a Color StyleWriter driver of the 9.0.4 disk to `aft`, and opens its Setup."""
+    name = sys.argv[2]
+
+    def work(lab):
+        host = lab.mac
+        spec = load_machine("mac-os-9.0.4")
+        image = lab.dir / "nine" / "disk.dsk"
+        image.parent.mkdir()
+        shutil.copyfile(fetch_asset(spec["assetBaseUrl"], spec["assets"]["disk"], lt.ROOT / "assets"), image)
+        local = image.parent / "driver"
+        with HFSDisk(image) as disk:
+            path = disk.find(":", name)
+            print("driver", path)
+            disk.save_macbinary(path, local)
+            fork = disk.read_file(path)[1]
+        image.unlink()
+        for kind, rid, label, body in resources(fork):
+            if kind in ("STR ", "PREC", "vers") and len(body) < 300:
+                print(kind, rid, label, body[:80].hex(), printable(body[:80]))
+            if kind == "DITL":  # Macintosh Toolbox Essentials, 6-153
+                at = 2
+                for n in range(struct.unpack_from(">h", body)[0] + 1):
+                    rect, what, size = struct.unpack_from(">4h", body, at + 4), body[at + 12] & 127, body[at + 13]
+                    print("DITL", rid, n + 1, rect, what, printable(body[at + 14:at + 14 + size]))
+                    at += 14 + size + (size & 1)
+        with HFSDisk(host.disk) as disk:
+            disk.add_macbinary(":System Folder:Extensions:", local)
+            for n, d in documents().items():
+                doc = lab.dir / "document"
+                doc.write_bytes(desktop_file(n, b"PICT", b"ttxt", d))
+                disk.add_macbinary(":Desktop Folder:", doc)
+        lab.boot()
+        tap = (host.dir / "tap").read_text().strip()
+        pcap = lab.dir / "wire.pcap"
+        td = subprocess.Popen(["tcpdump", "-i", tap, "-s0", "-U", "-w", str(pcap)], stderr=subprocess.DEVNULL)
+        server = lt.Server("own printer", [str(lab.aft), "--log-level", "debug", "print", "--interface", lab.network.add_host_port("sv"),
+                           "serve", "--type", "stylewriter", "--name", "AfterTalk SW", "--output-dir", str(lab.dir / "saved")], lab.dir / "own.log")
+        lab.servers.append(server)
+        server.wait_for("Press Ctrl+C", 30)
+        try:
+            lab.open_chooser()
+            host.type(name.lower()[:9] if " SW " in name else "csw")
+            time.sleep(8)
+            host.screenshot("chosen")
+            host.click(*SETUP)
+            time.sleep(4)
+            host.screenshot("setup")
+            host.key("Return")
+            time.sleep(3)
+            host.click(420, 144)  # The third row, below the two serial ports
+            time.sleep(4)
+            host.screenshot("picked")
+            host.click(*lab.at.chooser_close)
+            time.sleep(4)
+            host.screenshot("closed")
+            host.key("Return")
+            time.sleep(2)
+            for doc in list(documents())[:3]:
+                host.click(400, 400)
+                host.type(doc[:4])
+                time.sleep(1)
+                host.key("alt+o")
+                time.sleep(6)
+                host.key("alt+p")
+                time.sleep(5)
+                host.screenshot(f"{doc}-dialog")
+                host.key("Return")
+                time.sleep(25)
+                host.screenshot(f"{doc}-printed")
+                host.key("alt+q")
+                time.sleep(3)
+        finally:
+            td.terminate()
+            td.wait()
+        for f in sorted((lab.dir / "saved").rglob("*")):
+            if f.is_file():
+                print("saved", f, f.stat().st_size)
+        show(pcap.read_bytes())
+    in_lab("color-" + name.replace(" ", ""), work)
+
+
+JOBS = {
+    "apple-greys": "eNrlVr9LAnEUf9/vaVqaWjRYNNwgFA0Njk1GCBoNolKzoKF0NBw3WEg0uNXg0BBBQ1NrQ39Bf0FDQaNLYxThclBd7/u8U/thiqhd9DlOPt/33t1734/48QsMYPQIBDh48TOGl1g88YjxYDxKDp7Mcue89IKFwPIsL7K+C08EGEayQGF6ns35kTG440tgIgJNGKfGuX/KcwLuejV8xLzVFSa44QUDYaUwhhlzcQY3OKl4foxy15g93q83crc0jJm3iDKz5+1upaWjq8FYiAA8RgBJIYCjQgDnJQFG7gjgeiE0emYhDAqoAAEddKZzXdIdulMf0V2/FCBFxJ4DQ1bE6qmgIprtFAngdMGOihz2VRGrp4aKlGynSBCnk4esiNWzhIqUbaWIcJxyT27UvQPVBuNAr8+gvIX/pAPVBuNAqIhmO0W6c6DKYBwIFSnZTpHuHKgyGAdCRcq2UgRdxjlZPxxJeIqik9Qe/D8kxtZympZTF7Wi1q93yqPLm/jKdEbZalvj96W0HSW3oRawUo7HMVTsy7G4LX48Fk/TmgOLrybDn8Znk4bReUe+VD6j5rJyQi1sY+k3FeMtO6YNfwFbGMZXPm6OKNPEvc7R5pczi5yn0kkZC2YSyegKihpOpKJrmFuvSs1/9+oV8TQtSsSLgt57iR9QfE9wRj5UZcRDgr8DDcts1Q==",
+    "apple-text": "eNrlU79PwkAUfncF5TdiGNA4dDCRIGFgdEINEQxDbRudiT1DY4WkNgYTw+Tmf2Di4OTq3+Do5ODgyOJoNM6a890BASWoIcTF79Lme7+u373rAwJAbkGAQgTfJVzCeKEF/sSfFR/VLepPK2+YCKRGaiIauw4XgKDHAumW9WQpjozAA12BLgrQB7/gV/Fk+BwCnWz4jHTvq5CgPAIc0QuhDyNd4xLuUamoD8nYHUazEARlaoPV2VEVQMEVxbPkwCcrZtZSWyAeWM5biRJznIZqeMcO23Ftj7lYHYCk37QP2CFWJrE2BRkrbLDdRt1SHbvOUDzuczqWzt9qS4P1/jq+OpLttFTB3sv+t+D/QQtVmIdNy3lNb1J7qsHVPdzSrDr7I3PisYEbU8tldDUnMkwj8e0wzUmbAilv6vkv8sks5z+fKGbUqi6zVM216+InHEZ04MTywEMgmb+48mhXoioVj6tjxOQsIKeGqauYMK/pxXVsal4zihWMbbeV/uS3byQ3pXEieVPQx4jkZ9LfEpxMy3wi+aLgHxsKndA=",
+    "geneva": "eNrl2E1oE0EUAOA3s/WnbX4wBsSiMIhikCpt0japgkRKtZEgMQmKRZBANiYaE1iiRtHiQUHoRRA8KApeFMGDQsGLIPQiCB4FjwHxJP6cBEFYZzfZZ/yJQl+fF9+S5e3M7M43CckLAwIgnAQnBPj0eUYfOuQnmbTf2x+NPpktyhUR46twhpRF2ekNPBpMgtAtRXCb2/dvDeqsnXci2ZXbt+37wfDgTVjdme2HWLvgzQprpO0DW4fXp9t0T+dCwACOHIZ+MFbuM2vmmQKAoQ+/bonARgiFZ8xqta5KVv2U2lNqmFa+UD0Jui8Godl0pWaqUVUvqYKqmg3du0OdrVtF+smZYTeE4ku9PQIpzxfl8uVJvmOeL8blO0HynfZ8Y1y+SyTfvOcb5/LdIPnuer4JLt9Dku+J54tz+RZJvpeeL8Hle03yvfF8k1y+DyTfF/x9HmEAap/og1CCsD4RROEok3CIKNyCwiiTcIQo3IXCGJNwL1F4EIVjTMKjROFxFI4zCS2i8CIKJ5iEV4nC6yiMMwnvEIUPUJhgEi4Qhc9QOMkkfEEUvsL/1Fw1pUUUvkMhV035TBNKgUKmmiJ9ROE6FDLVFLmJKNyOQqaaIhNE4RQKmWqKPEAUHkEhU02RRaKwjkKmmiLPE4VXUMhUU+Q1ovAWCplqirxHFD7GfRCmmiKfEoXPUchTU5z9ucvtjTxjJ4DUL5iD/y8yA+n2G9toNpbrmaq/a9OyRwQDuca5qnnYquiRKpXSTc1l2cLtGX/cwl3feY5I7c9Gf+KLkG3/fUWBXLlgmUWVsSo1PfQ3I/xdK3YX/EuIbf/iI/d3iMoVL9XR45uzQecyl88qPWAok52eAgnRTG46rfsOtYzv++KtRTfPuxcX3LzppG99bj7vts85uVjljhduvtnJvwF88wYV",
+    "monaco1": "eNrl2E1oE0EUAOA3k/jTNj8YAmJRGEQxiEqbtE2qIJFSaSRKTEJFESSYjanGLCwRo2jxoCD0IggeFAUviuBBQfAiCL0IghdB8CIExZP4cxIEYZ3dZJ/xJwp9fV58IcvLzNvdbxKSFwYEQPQ1OCEgoI9T+qFDfpJp+7390eeX+bJcEvN9FU5JVVSd2dC9gTQIPVIGd7h9/oawztp5J9JduX3dvh2ODlyF5Z27/RDRae+usELaAbB1eHN6TM90Xgjox8pN0Af+pbvNeumwCeADPwT1SAzWQCQ6ZdRqpqpY5nG1o9IwrGKpdgz0XAIiB7IzdUMNK7OiSqpmNPTsFnXStMr0g3OH7RBJLvT0GGQ8X5zLVyT5Dnm+BJfvKMl3wvONcPnOkXxznm+Uy3eF5Lvp+ca4fHdJvoeeL8nlmyf5nnm+FJfvJcn3xvONc/k+kHxf8Pd5iAGofcIPkRRhfSKMwmEm4SBRuB6FcSbhEFG4DYUJJuFOonAvCkeYhAeJwiMoHGUSWkThWRSOMQkvEoWXUZhkEt4gCu+gMMUkfEAUPkbhOJPwKVH4Av9Tc/WUFlH4DoVcPeUzTSgFCpl6igwQhStRyNRT5FqicDMKmXqKTBGFEyhk6ilyD1G4H4VMPUWWiUIThUw9RZ4mCi+gkKmnyEtE4TUUMvUUeYsovI/7IEw9RT4iCp+gkKmnyOdE4SsU8vQUZwfxfHur0bcVQOonzML/F7n+bPuNbTQbi3VN1de1rdojwqFC41TN2GfN6EqVyeih5qJsMveMP24yr+pcR2R25eM/8UXEtv++olChWrKMsspZM3Vd+puKYNeK3QX/EmLjv/jIgx2icsULdfT45qzWuSwU80oXDObykxMgIZ4rTGb13HTL933nvjXv5kX3xRk3bzrp24Cbz7njs04ulrn1ws3XOfk3anw+GQ==",
+    "short": "eNpjYGRgYJzCAAKMDDxA0gMIgYDpA5PD/7f/3zOzMAWlMLFqMP9hBCnJYMwAyfJt4HZgYASKpDCAhSH61fmBLAgbChyQ2P/n/l/OL8I9i4EDahsKYOSA2cogyPSfh+E/EMDkgGJAGZhCBi64Sh0GTgYWNt/8vMTkfAYGZgYWBl6giAaDLIOQiEdqTk6+QlpRfq6CY1pJalFIYk42A1DOmEEoyiczL1XBUCE/TSFRISe1BCirp1CeX5RCOQGywY5ByJxc7SA/t0ACh9kK6EsgZqhjGHkggMsHEi8lFSXUMlOBEykh4AD8fMEllTmp4UWZQJUKnp5AoQqqZAucAG+2kISaw+jpFWSE5nxGof//CfuILzgjsSg1RSGgKDMPqBSLCl4kH4M9jAEYtegR5bxQJyqAXUyuO3DkHBkgmyk4JEgBqEAqIMjVmYGJwSgg2NUHKBf2gBlR1jw4BGaHgDk1YHYFiPmUB8zuBovXgdiM7GD1jGC2CogNAG2fqcI=",
+}
 
 
 def watch():
@@ -598,11 +686,9 @@ def watch():
             time.sleep(3)
             host.screenshot("time")
             host.key("Return")
-            for n in range(20):
+            for n in range(14):
                 time.sleep(6)
                 host.screenshot(f"w{n:02}")
-                if n == 7:
-                    host.key("Return")  # Adjust Memory Size, where it asks
             spool("t1")
         finally:
             td.terminate(); td.wait()
@@ -610,7 +696,7 @@ def watch():
         for f in sorted(lab.dir.glob("t*.*src")) + sorted(lab.dir.glob("t*.data")):
             print("@@SPOOL", f.name, base64.b64encode(f.read_bytes()).decode())
         show(pcap.read_bytes())
-    in_lab("watch-" + kind, work)
+    in_lab("watch-" + "-".join(sys.argv[2:]), work)
 
 
-{"disks": disks, "facts": facts, "share": share, "to-mac": to_mac, "from-mac": from_mac, "variant": variant, "watch": watch}[sys.argv[1]]()
+{"disks": disks, "facts": facts, "share": share, "to-mac": to_mac, "from-mac": from_mac, "variant": variant, "watch": watch, "color": color}[sys.argv[1]]()
