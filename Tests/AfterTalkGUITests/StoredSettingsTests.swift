@@ -280,6 +280,7 @@ struct StoredSettingsTests {
             stored: """
             {
               "autoLANBridgeEnabled": true,
+              "lobbyEnabled": true,
               "displayName": "Me",
               "enabled": true,
               "note": "n",

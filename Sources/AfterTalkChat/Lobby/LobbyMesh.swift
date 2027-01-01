@@ -67,6 +67,33 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         var keys: [Data]
         var dropped: LobbyStamp
         var clockCorrection: Int64
+
+        /// Adds what another program saved that runs with the same keys.
+        ///
+        /// It may judge times by a different clock, so this doesn't look at them. Only what this one has
+        /// dropped stays away.
+        ///
+        /// - Parameter floor: Lines that wait and are not after this go first when there are too many. The clock can
+        ///   be wrong for a moment, so they stay as long as there is room.
+        func merging(_ other: Saved, limits: Limits, floor: LobbyStamp, author: (_ publicKeys: Data) -> Data?) -> Saved {
+            var all = self
+            var known = Set((lines + waiting).map(\.stamp))
+            func isNew(_ record: LobbyRecord) -> Bool { record.stamp > dropped && known.insert(record.stamp).inserted }
+            all.lines += other.lines.filter(isNew)
+            all.waiting += other.waiting.filter(isNew)
+            // What comes first stays, as in the running exchange.
+            // But what nobody was there to show in time makes room for the others.
+            all.waiting.sort { ($0.stamp <= floor ? 1 : 0, $0.stamp) < ($1.stamp <= floor ? 1 : 0, $1.stamp) }
+            all.waiting = all.waiting.prefix(limits.waitingLines).sorted { $0.stamp < $1.stamp }
+            if all.lines.count > limits.lines {
+                let first = all.lines.map(\.stamp).sorted()[all.lines.count - limits.lines]
+                all.lines.removeAll { $0.stamp < first }
+            }
+            let authors = Set((all.lines + all.waiting).map(\.stamp.run.author))
+            all.keys += Set(other.keys).subtracting(keys)
+            all.keys = all.keys.filter { author($0).map(authors.contains) == true }
+            return all
+        }
     }
 
     public enum Problem: Error, Sendable, Equatable { case tooLong }
@@ -127,13 +154,15 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     private var links: [Link: LinkState] = [:]
 
     /// By position.
-    private var lines: [Line] = []
+    private var lines: [Line] = [] { didSet { historyVersion += 1 } }
     private var stamps: Set<LobbyStamp> = []
     private var nextPosition: UInt64 = 1
     /// The last line, in the order of stamps, that was dropped to make room or because of its age.
     private var dropped = LobbyStamp.zero
     /// Lines from a clock that is ahead, by stamp.
-    private var waiting: [LobbyRecord] = []
+    private var waiting: [LobbyRecord] = [] { didSet { historyVersion += 1 } }
+    /// Changes whenever the lines in ``saved`` may have changed.
+    public private(set) var historyVersion = 0
     /// Lines that wait although they were shown already.
     private var shownBefore: Set<LobbyStamp> = []
     private var presenceByRun: [LobbyRun: LobbyRecord] = [:]
@@ -166,10 +195,10 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         for record in saved.lines.suffix(limits.lines) where !stamps.contains(record.stamp) && isAuthentic(record) {
             append(record, time(now))
         }
-        for record in saved.waiting.prefix(limits.waitingLines) where !stamps.contains(record.stamp) && isAuthentic(record) {
+        for record in saved.waiting.sorted(by: { $0.stamp < $1.stamp }).prefix(limits.waitingLines)
+            where !stamps.contains(record.stamp) && isAuthentic(record) {
             waiting.append(record)
         }
-        waiting.sort { $0.stamp < $1.stamp }
         expire(now)
     }
 
@@ -415,7 +444,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     ///
     /// Of this clock and the corrected one, the one that is behind decides. What expires doesn't come back,
     /// so neither one peer with a wrong clock nor an old correction may decide it.
-    private func floor(_ date: Date) -> LobbyStamp {
+    func floor(_ date: Date) -> LobbyStamp {
         let now = min(Self.milliseconds(date), time(date))
         return max(dropped, LobbyStamp(time: now - Self.milliseconds(limits.age), run: LobbyStamp.zero.run, number: 0))
     }
@@ -436,6 +465,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     private mutating func releaseWaiting(_ now: Int64) -> [LobbyRecord] {
         let limit = now + Self.milliseconds(limits.clockTolerance)
         let due = waiting.prefix { $0.stamp.time <= limit }
+        guard !due.isEmpty else { return [] }
         waiting.removeFirst(due.count)
         return due.filter { append($0, now) && shownBefore.remove($0.stamp) == nil }
     }

@@ -60,6 +60,7 @@ final class P2PService {
             .value("turnUsername", \.turnUsername),
             .value("turnRelayOnly", \.turnRelayOnly),
             .value("autoLANBridgeEnabled", \.autoLANBridgeEnabled),
+            .value("lobbyEnabled", \.lobbyEnabled),
         ]
     )
 
@@ -77,6 +78,8 @@ final class P2PService {
     @State var turnPassword: String = ""
     @State var turnRelayOnly: Bool = false
     @State var autoLANBridgeEnabled: Bool = true
+    /// Whether this computer takes part in the chat Lobby that peers share.
+    @State var lobbyEnabled: Bool = true
 
     // Live UI state
     @State var isStarting: Bool = false
@@ -275,7 +278,8 @@ final class P2PService {
                 enabled: autoLANBridgeEnabled,
                 interfaces: P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(configuredIfaces),
                 fallbackZoneName: resolvedZone
-            )
+            ),
+            lobbyEnabled: lobbyEnabled
         )
     }
 
