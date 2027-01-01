@@ -695,17 +695,25 @@ final class WASIVirtualEnvironment {
         hostedServerName = serverName
 
         // Configure browser virtual TCP/IP defaults (`10.0.2.1/24`, Retro Proxy `:8080`,
-        // MacIP pool `10.0.2.200–10.0.2.240`) so starting services works out of the box.
+        // MacIP pool `10.0.2.200–10.0.2.240`) so starting services works out of the box. Settings that were
+        // changed before the page was reloaded stay. The pool follows from the subnet when MacIP starts.
         if Self.isVirtualLANMode {
-            appState.retroProxyService.httpBindHost = "10.0.2.1"
-            appState.retroProxyService.httpPort = "8080"
-            appState.macIPGatewayService.subnetCIDR = "10.0.2.0/24"
-            appState.macIPGatewayService.gatewayIPOverride = "10.0.2.1"
-            appState.macIPGatewayService.gatewayIPDisplay = "10.0.2.1"
-            appState.macIPGatewayService.poolStart = "10.0.2.200"
-            appState.macIPGatewayService.poolEnd = "10.0.2.240"
-            appState.macIPGatewayService.dnsServer = "10.0.2.1"
+            if !RetroProxyService.settings.areStored() {
+                appState.retroProxyService.httpBindHost = "10.0.2.1"
+                appState.retroProxyService.httpPort = "8080"
+            }
+            if !MacIPGatewayService.settings.areStored() {
+                appState.macIPGatewayService.subnetCIDR = "10.0.2.0/24"
+                appState.macIPGatewayService.gatewayIPDisplay = "10.0.2.1"
+                appState.macIPGatewayService.dnsServer = ""
+            }
+            if appState.macIPGatewayService.dnsServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                appState.macIPGatewayService.dnsServer = "10.0.2.1"
+            }
         }
+        // Looked up now: starting the services stores their settings.
+        let hadStoredSharing = FileSharingService.settings.areStored()
+        let hadStoredPrinting = PrintSharingService.settings.areStored()
 
         // Ensure `"wasm0"` is active, configure browser WebSerial defaults, and start live NBP discovery.
         appState.refreshInterfaces()
@@ -798,10 +806,12 @@ final class WASIVirtualEnvironment {
                 // The emulated Mac signs in as a guest and must be able to save to its own shared folder.
                 let builtinGuestReadOnly = persistedBuiltin?.guestReadOnly ?? false
                 sharing.serverName = serverName
-                sharing.enableTCP = Self.isVirtualLANMode
-                sharing.tcpPort = "548"
-                sharing.enableBonjour = false
-                sharing.enableSLP = Self.isVirtualLANMode
+                if !hadStoredSharing {
+                    sharing.enableTCP = Self.isVirtualLANMode
+                    sharing.tcpPort = "548"
+                    sharing.enableBonjour = false
+                    sharing.enableSLP = Self.isVirtualLANMode
+                }
                 var builtinConfig = persistedBuiltin ?? SharedVolumeConfig(
                     name: volumeName,
                     path: Self.sharedVolumePath,
@@ -816,8 +826,8 @@ final class WASIVirtualEnvironment {
                 sharing.selectedVolumeIndex = 0
 
                 // 3. Start the AFP server. Passwords are not kept, so without guests nobody could log in to it
-                //    after a page reload: a normal start then says which password to enter.
-                if sharing.allowGuest {
+                //    after a page reload: a normal start then says which password to enter, or that the port is wrong.
+                if sharing.allowGuest, !(sharing.enableTCP && sharing.parsedTCPPort == 0) {
                     try await self.startGuestServer(
                         appState: appState, nodeAddress: nodeAddr, serverName: serverName, volume: volume, builtin: builtinConfig
                     )
@@ -836,20 +846,25 @@ final class WASIVirtualEnvironment {
 
                 // 4. In virtual LAN demo mode, automatically start the default "AfterTalk LaserWriter"
                 //    PAP virtual printer on our EtherTalk Phase 2 node so System 7.5.5 and Mac OS 8.1
-                //    discover it immediately in Chooser -> LaserWriter 8 without extra setup.
+                //    discover it immediately in Chooser -> LaserWriter 8 without extra setup. Printers that
+                //    were chosen before the page was reloaded start instead.
                 if Self.isVirtualLANMode {
                     let printing = appState.printSharingService
-                    printing.enableLaserWriter = true
-                    printing.enableImageWriterII = false
-                    printing.enableImageWriterLQ = false
-                    printing.enableDeskWriter = false
-                    printing.enableStyleWriter = false
-                    printing.enableLPR = false
-                    printing.destinationKind = PrintDestinationKind.savePDF.rawValue
+                    if !hadStoredPrinting {
+                        printing.enableLaserWriter = true
+                        printing.enableImageWriterII = false
+                        printing.enableImageWriterLQ = false
+                        printing.enableDeskWriter = false
+                        printing.enableStyleWriter = false
+                        printing.enableLPR = false
+                        printing.destinationKind = PrintDestinationKind.savePDF.rawValue
+                    }
                     if printing.outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         printing.outputDirectory = "/Downloads/AfterTalk Prints"
                     }
-                    printing.start(on: appState.serviceNetworks)
+                    if printing.canStartVirtualPrinters {
+                        printing.start(on: appState.serviceNetworks)
+                    }
                 }
 
                 // 5. Start live NBP + SLP discovery across the virtual EtherTalk & TCP/IP LAN.
@@ -883,6 +898,9 @@ final class WASIVirtualEnvironment {
         volume: WASIVFSVolume, builtin: SharedVolumeConfig
     ) async throws {
         let sharing = appState.fileSharingService
+        let usesTCP = Self.isVirtualLANMode && sharing.enableTCP
+        let tcpPort = sharing.parsedTCPPort
+        let tcpAddress = tcpPort == 548 ? "10.0.2.1" : "10.0.2.1:\(tcpPort)"
         let isReadOnly = sharing.effectiveReadOnly(for: builtin)
         volume.updateVolumeMetadata(name: builtin.name, isReadOnly: isReadOnly)
         // Bind DDP socket 250 (classic AFP Server Listening Socket) on our real AppleTalkNode.
@@ -899,9 +917,9 @@ final class WASIVirtualEnvironment {
         )
         afpConfig.machineType = "Macintosh"
         afpConfig.enableAppleTalk = true
-        afpConfig.enableTCP = Self.isVirtualLANMode
-        afpConfig.tcpPort = 548
-        afpConfig.advertisedTCPAddresses = ["10.0.2.1"]
+        afpConfig.enableTCP = usesTCP
+        afpConfig.tcpPort = tcpPort
+        if usesTCP { afpConfig.advertisedTCPAddresses = ["10.0.2.1"] }
         afpConfig.volumeAccess = [volume.volumeID: sharing.access(for: builtin)]
         if let mgr = appState.p2pService.manager {
             let metaRegistry = sharing.liveVolumeMeta
@@ -928,16 +946,16 @@ final class WASIVirtualEnvironment {
         // volume, active sessions, and supports adding real local folders via the
         // File System Access API (`window.showDirectoryPicker()`) live without restart.
         sharing.serverCore = core
-        sharing.boundTCPAddress = Self.isVirtualLANMode ? "10.0.2.1" : ""
+        sharing.boundTCPAddress = usesTCP ? tcpAddress : ""
         sharing.networks = [AppleTalkServedNetwork(interface: "wasm0", address: sock.boundAddress)]
-        sharing.boundTCPPort = Self.isVirtualLANMode ? 548 : 0
-        sharing.slpActive = Self.isVirtualLANMode
+        sharing.boundTCPPort = usesTCP ? tcpPort : 0
+        sharing.slpActive = usesTCP && sharing.enableSLP
         sharing.startedAt = Date()
         sharing.isStarting = false
         sharing.isRunning = true
         sharing.errorMessage = ""
-        sharing.statusMessage = Self.isVirtualLANMode
-            ? "Sharing \"\(serverName)\" on wasm0 & TCP/IP (10.0.2.1)"
+        sharing.statusMessage = usesTCP
+            ? "Sharing \"\(serverName)\" on wasm0 & TCP/IP (\(tcpAddress))"
             : "Sharing \"\(serverName)\" on wasm0"
         sharing.liveVolumeIDs = [builtin.id: volume.volumeID]
         sharing.liveVolumeMeta.reset([
@@ -972,10 +990,12 @@ final class WASIVirtualEnvironment {
 
         // In virtual LAN mode, also expose AfterTalk's real AFPServerCore over
         // virtual TCP/IP DSI (`10.0.2.1:548`) and advertise it via SLPv1/v2 (UDP :427).
-        if Self.isVirtualLANMode {
-            let (dsiOk, slpOk) = await self.startVirtualTCPServices(core: core, serverName: serverName, tcpPort: 548)
-            sharing.boundTCPAddress = dsiOk ? "10.0.2.1" : ""
-            sharing.boundTCPPort = dsiOk ? 548 : 0
+        if usesTCP {
+            let (dsiOk, slpOk) = await self.startVirtualTCPServices(
+                core: core, serverName: serverName, tcpPort: tcpPort, usesSLP: sharing.enableSLP
+            )
+            sharing.boundTCPAddress = dsiOk ? tcpAddress : ""
+            sharing.boundTCPPort = dsiOk ? tcpPort : 0
             sharing.slpActive = slpOk
         }
     }

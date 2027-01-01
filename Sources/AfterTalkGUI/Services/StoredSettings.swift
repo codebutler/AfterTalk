@@ -29,6 +29,11 @@ struct StoredSettings<Service: AnyObject> {
         defaults.set(data, forKey: key)
     }
 
+    /// Whether settings were stored before.
+    func areStored(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.data(forKey: key) != nil
+    }
+
     /// - Returns: whether settings were stored before.
     @discardableResult
     func load(into service: Service, from defaults: UserDefaults = .standard) -> Bool {

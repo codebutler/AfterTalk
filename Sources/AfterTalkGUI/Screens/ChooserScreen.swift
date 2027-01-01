@@ -623,7 +623,7 @@ struct ChooserBodyView: Screen {
     // MARK: - Chat Room List
 
     @UIBuilder private func renderChatRoomList(width: Float, height: Float) -> Void {
-        let rooms = state.chatRooms
+        let rooms = state.chooserChatRooms
         let service = state.chatRoomService
         let selection = Binding<Int32>(
             get: { state.selectedChatRoomIndex },
@@ -642,11 +642,15 @@ struct ChooserBodyView: Screen {
                     let room = rooms[i]
                     Image(textureID: SystemIconTextures.shared.chat16, size: ImVec2(16, 16))
                     SameLine(spacing: 6)
-                    if service.isOwn(room) {
+                    switch room {
+                    case .lobby:
+                        Text(room.displayName)
+                    case .network(let found) where service.isOwn(found):
                         Text("\(room.displayName) (this computer)")
-                    } else if (counts[room.displayName.lowercased()]?.count ?? 0) > 1, !room.interface.isEmpty {
-                        Text("\(room.displayName) (\(NetworkInterfaceDisplay.shortLabel(for: room.interface)))")
-                    } else {
+                    case .network(let found)
+                        where (counts[room.displayName.lowercased()]?.count ?? 0) > 1 && !found.interface.isEmpty:
+                        Text("\(room.displayName) (\(NetworkInterfaceDisplay.shortLabel(for: found.interface)))")
+                    case .network:
                         Text(room.displayName)
                     }
                 }
@@ -661,9 +665,14 @@ struct ChooserBodyView: Screen {
                             state.selectedChatRoomID = rooms[i].id
                             state.openChatRoom(rooms[i])
                         }
-                        if service.isOwn(rooms[i]) {
+                        switch rooms[i] {
+                        case .lobby:
+                            MenuItem("Chat Settings...") { state.openChatSettingsWindow() }
+                        case .network(let found) where service.isOwn(found):
                             MenuItem("Chat Activity...") { state.openChatActivityWindow() }
                             MenuItem("Chat Settings...") { state.openChatSettingsWindow() }
+                        case .network:
+                            let _ = ()
                         }
                     }
                 }
@@ -957,7 +966,7 @@ struct ChooserBodyView: Screen {
     }
 
     private func moveChatRoomSelection(delta: Int) {
-        let count = state.chatRooms.count
+        let count = state.chooserChatRooms.count
         guard count > 0 else { return }
         let current = Int(state.selectedChatRoomIndex)
         let next = current < 0 ? (delta > 0 ? 0 : count - 1) : max(0, min(count - 1, current + delta))
@@ -1004,7 +1013,7 @@ struct ChooserBodyView: Screen {
             guard let target = toStart ? hosts.first : hosts.last else { return }
             state.selectRemoteControlHost(target)
         case .chat:
-            state.selectedChatRoomIndex = toStart ? 0 : Int32(state.chatRooms.count) - 1
+            state.selectedChatRoomIndex = toStart ? 0 : Int32(state.chooserChatRooms.count) - 1
         }
     }
 
@@ -1068,7 +1077,7 @@ struct ChooserBodyView: Screen {
                         if let match = KeyboardNavState.shared.matchListTypeAhead(
                             listID: 0xC005_0004,
                             typed: typed,
-                            labels: state.chatRooms.map(\.displayName),
+                            labels: state.chooserChatRooms.map(\.displayName),
                             isSelectable: { _ in true },
                             currentIndex: Int(state.selectedChatRoomIndex)
                         ) {
