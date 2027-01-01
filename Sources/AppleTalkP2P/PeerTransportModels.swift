@@ -19,11 +19,11 @@ public enum PeerTransportError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .closed: return "Peer transport is closed."
-        case .handshakeTimeout: return "Timed out establishing direct P2P tunnel."
+        case .handshakeTimeout: return "Timed out establishing direct connection to the peer."
         case .natBlockedTurnRequired: return "Symmetric NAT detected — configure a TURN relay in Settings."
         case .stunFailed(let msg): return "STUN discovery failed: \(msg)"
         case .turnFailed(let msg): return "TURN relay failed: \(msg)"
-        case .invalidPacket: return "Malformed P2P packet."
+        case .invalidPacket: return "Malformed packet from the peer."
         }
     }
 }

@@ -104,7 +104,7 @@ Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshga
 
 ## Connecting over the internet
 
-- **[Internet Peering](/AfterTalk/docs/peers/):** Link your AppleTalk network directly to a friend’s over the internet with a single invite code — no port forwarding, static IP, or VPN required.
+- **[Peer Sharing](/AfterTalk/docs/peers/):** Link your AppleTalk network directly to a friend’s over the internet with an invite link — no port forwarding, static IP, or VPN required.
 - **[AppleTalk Router (AURP & GlobalTalk)](/AfterTalk/docs/routing/#aurp-tunnels):** Tunnel AppleTalk over UDP port `387` to connect with [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), [jrouter](https://drjosh.dev/jrouter/), or [GlobalTalk](https://marchintosh.com/globaltalk.html) peers.
 
 For Macs connected over a serial cable or modem, see [Dial-In](/AfterTalk/docs/dial-in/). To give a LocalTalk-only Mac an IP address over AppleTalk, see [MacIP](/AfterTalk/docs/dial-in/#macip). For every transport flag in Terminal (`--interface`, `--ltoudp`, `--serial-device`, `--aurp`), see [Common AppleTalk transport options](/AfterTalk/docs/cli/#common-appletalk-transport-options) in the [CLI reference](/AfterTalk/docs/cli/).
