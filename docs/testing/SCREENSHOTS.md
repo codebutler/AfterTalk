@@ -54,6 +54,8 @@ done
 
 **NEVER** open Finder, toggle Light/Dark appearance, or run `screencapture` on a developer's host macOS desktop. Always capture real macOS Finder and wallpaper/menu bar inside the dedicated macOS UTM VM (`eric@Erics-Virtual-Machine.local`, fallback `192.168.64.11`).
 
+> **Isolated macOS live testing (FSKit, `SMAppService`, `AfterTalkHelper` XPC, signed `AfterTalk.app`) & `UTM Input Automation Suite`:** See [MACOS_VM_TESTING.md](MACOS_VM_TESTING.md) for booting the macOS UTM VM via `utmctl`, driving System Settings and live app UI with UTM's AppleScript `UTMi` commands (`capture screen`, `input mouse click`, `input keystroke`, `input scan code`), and macOS 27 FSKit/XPC/vmnet notes.
+
 ### Non-interactive SSH authentication (CRITICAL)
 - **NEVER** use `/usr/bin/expect` or a Python `pty` wrapper for SSH against macOS `sshd` — macOS uses `keyboard-interactive` (`Password:` with capital `P`), causing `expect`/`pty` scripts to hang indefinitely.
 - **ALWAYS** use OpenSSH's built-in `SSH_ASKPASS_REQUIRE=force` to install your local `~/.ssh/id_ed25519.pub` into the VM's `~/.ssh/authorized_keys` once, then use passwordless `ssh`/`scp` with `-o ConnectTimeout=5`:

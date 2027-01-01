@@ -26,8 +26,9 @@ public struct AppleScriptParser: Sendable {
     private var inNamesParameter = false
     /// Lowercase names of the handlers that the script defines.
     private let handlerNames: Set<String>
-    /// Lowercase names of the variables that the script sets, without the ones that are also properties.
-    private let variableNames: Set<String>
+    /// Lowercase names of the variables that the script sets and, inside a handler, of its parameters, without the
+    /// ones that are also properties.
+    private var variableNames: Set<String>
 
     /// Limit on constructs that enclose one another.
     ///
@@ -87,6 +88,11 @@ public struct AppleScriptParser: Sendable {
             let isCopy = word(index - 1) == "to" && endsStatement
             if isSet || isLoop || isCopy { names.insert(name) }
         }
+        return usableAsVariables(names)
+    }
+
+    /// `names` without those that mean something else in an expression.
+    private static func usableAsVariables(_ names: Set<String>) -> Set<String> {
         let resolver = AppleScriptTermResolver()
         // `length of` and `count of` are expressions, whatever variables there are.
         return names.subtracting(["length", "count"]).filter { resolver.resolvePropertyCode(named: $0) == nil }
@@ -645,8 +651,11 @@ public struct AppleScriptParser: Sendable {
         // `exit repeat` in a handler cannot leave a loop around the call or the declaration.
         let outerLoopDepth = loopDepth
         loopDepth = 0
+        let outerVariableNames = variableNames
+        variableNames.formUnion(Self.usableAsVariables(Set(params.map { $0.lowercased() })))
         let body = try parseBlock(stopWords: ["end"])
         loopDepth = outerLoopDepth
+        variableNames = outerVariableNames
         try expectWord("end", context: "to close handler '\(name)'")
         if case .word = current.kind {
             advance() // optional handler name after 'end'
@@ -838,6 +847,8 @@ public struct AppleScriptParser: Sendable {
             }
             if let label = current.lowercasedWord, Self.commandPrepositions.contains(label) {
                 advance()
+                // The destination has been named: a further `in` is the folder that holds it.
+                if label == "in" { inNamesParameter = false }
                 let val = try parseExpression(stopAtPrepositions: true)
                 params.append(CommandParameter(label: label, value: val))
                 continue
