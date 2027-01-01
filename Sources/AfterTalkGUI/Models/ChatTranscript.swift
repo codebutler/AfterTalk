@@ -6,8 +6,8 @@ import Foundation
 import Utilities
 
 /// The lines of a chat room as text with styles: the time in gray, the names bold, and what people do or
-/// who comes and goes in italics. A note from the program can follow the last line. Emoji are names such as `:tada:`,
-/// because the fonts of the window have none.
+/// who comes and goes in italics. A note from the program can follow the last line. Names such as `:tada:`, which
+/// rooms of GlobalTalk Chat send, are shown as the emoji, and emoji without a picture as their name.
 struct ChatTranscript: Equatable {
     let text: DecodedMacStyledText
 

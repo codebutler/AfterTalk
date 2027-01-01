@@ -5,6 +5,7 @@
 import AfterTalkChat
 import Foundation
 import Testing
+import Utilities
 
 @Suite("Emoji in the app's text")
 struct EmojiTests {
@@ -30,6 +31,28 @@ struct EmojiTests {
         #expect(EmojiPictures.readable("A \u{1FACD}!") == "A :orca:!")
     }
 
+    /// As rooms of GlobalTalk Chat send them, whose text has no emoji.
+    @Test func receivedNamesBecomePictures() {
+        let date = Date(timeIntervalSince1970: 0)
+        let line = ChatLine(
+            id: 1, date: date, event: .message, user: 1, nickname: "Ada",
+            text: "Hi :tada::+1: :flag_ca: :orca: at 10:100:20 :nothing:"
+        )
+        #expect(ChatTranscript([line]).text.plainText.hasSuffix("Ada: Hi 🎉👍 🇨🇦 :orca: at 10:100:20 :nothing:"))
+    }
+
+    @Test(arguments: [
+        (":tada", "", ":tada:", 6, true), ("Hi ", " you", "Hi :tada: you", 9, true),  // Typed, pasted
+        ("🎉", "", ":tada:", 6, false), ("🐱", "", ":cat:", 5, false),                   // Undone
+        (":cat", ":", ":cat:", 5, false),                                               // The cursor moved
+    ])
+    func onlyTypedNamesAreReplaced(before: String, after: String, now: String, cursor: Int, isTyped: Bool) {
+        let old = before.utf8.count
+        #expect(EmojiInput.isTyped(
+            before: cursor, in: Array(now.utf8), previous: Array((before + after).utf8), selection: old..<old
+        ) == isTyped)
+    }
+
     @Test(arguments: [
         ("Hi :tada:", 9, 3..<9), (":+1:", 4, 0..<4), ("é :heart:", 10, 3..<10), ("a:b:tada: c", 9, 3..<9),
     ])
@@ -38,7 +61,7 @@ struct EmojiTests {
         #expect(found == range)
     }
 
-    @Test(arguments: [("10:30:", 6), (":tada", 5), ("::", 2), (":tada:", 5), (":", 1), ("", 0), (":tada:", 9)])
+    @Test(arguments: [("10:30:", 6), (":tada", 5), ("::", 2), (":tada:", 5), (":", 1), ("", 0), (":tada:", 9), (":orca:", 6)])
     func otherTextStays(text: String, cursor: Int) {
         #expect(EmojiInput.name(before: cursor, in: Array(text.utf8)) == nil)
     }

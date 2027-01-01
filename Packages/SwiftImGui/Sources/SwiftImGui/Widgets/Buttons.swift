@@ -369,6 +369,16 @@ public struct PlatinumBevelButton: UIComponent {
     private static var standardPopupWasOpen: Set<String> = []
     @MainActor
     private static var standardSuppressReopen: Set<String> = []
+    /// The size of each open menu in the frame before, when all windows share one surface.
+    private static var standardPopupSize: [String: ImVec2] = [:]
+
+    /// Top-left corner of a menu that stays on the surface of size `limit`: below the button, or above it if there is
+    /// only room for it there.
+    nonisolated static func menuOrigin(anchor: ImVec2, pivot: Float, buttonHeight: Float, size: ImVec2, limit: ImVec2) -> ImVec2 {
+        let above = anchor.y - buttonHeight - size.y
+        let y = anchor.y + size.y <= limit.y ? anchor.y : above >= 0 ? above : max(limit.y - size.y, 0)
+        return ImVec2(max(min(anchor.x - size.x * pivot, limit.x - size.x), 0), y)
+    }
 
     /// Standard height (in logical points) for compact Control-Strip-style labeled bevel buttons.
     public static let compactHeight: Float = 28
@@ -734,10 +744,18 @@ public struct PlatinumBevelButton: UIComponent {
                     )
                 }
             } else {
-                ImGui.SetNextWindowPos(anchor, 0, ImVec2(menuPivot, 0))
+                if let size = Self.standardPopupSize[popupId] {
+                    ImGui.SetNextWindowPos(Self.menuOrigin(
+                        anchor: anchor, pivot: menuPivot, buttonHeight: buttonSize.y, size: size,
+                        limit: ImGui.GetIO().pointee.DisplaySize
+                    ), 0, ImVec2(0, 0))
+                } else {
+                    ImGui.SetNextWindowPos(anchor, 0, ImVec2(menuPivot, 0))
+                }
                 if let menuPadding { CImGui_SetNextPopupPadding(menuPadding) }
                 if ImGui.BeginPopup(popupId, 0) {
                     menuContent()
+                    Self.standardPopupSize[popupId] = ImGui.GetWindowSize()
                     ImGui.EndPopup()
                 }
             }

@@ -78,6 +78,37 @@ public enum EmojiNames {
         return String(result)
     }
 
+    /// The opposite of `spellOut`: the text with the emoji for each name between colons, such as `:tada:`, if
+    /// `isWanted` is true for it. A name that touches a letter or digit stays, as in `10:100:20`.
+    public static func replaceNames(in text: String, where isWanted: (Unicode.Scalar) -> Bool) -> String {
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count > 2 else { return text }
+        let touches = { (character: Character?) in character.map { $0.isLetter || $0.isNumber } ?? false }
+        var result = String(parts[0])
+        var i = 1
+        while i < parts.count {
+            // parts[i] has a colon before it, and one after it if it isn't the last.
+            if i + 1 < parts.count, !touches(result.last), !touches(parts[i + 1].first),
+               let emoji = emojiOrFlag(named: String(parts[i])), emoji.unicodeScalars.allSatisfy(isWanted) {
+                result += emoji + parts[i + 1]
+                i += 2
+            } else {
+                result += ":" + parts[i]
+                i += 1
+            }
+        }
+        return result
+    }
+
+    private static func emojiOrFlag(named name: String) -> String? {
+        if let emoji = emoji(named: name) { return String(emoji) }
+        let letters = name.lowercased().unicodeScalars.suffix(2).compactMap {
+            ("a"..."z").contains($0) ? Unicode.Scalar($0.value - 0x61 + 0x1F1E6) : nil
+        }
+        guard name.utf8.count == 7, name.lowercased().hasPrefix("flag_"), letters.count == 2 else { return nil }
+        return String(String.UnicodeScalarView(letters))
+    }
+
     /// Two of these make a flag (Unicode Technical Standard #51, Annex B).
     private static func flagLetter(_ scalar: Unicode.Scalar) -> Character? {
         guard (0x1F1E6...0x1F1FF).contains(scalar.value) else { return nil }

@@ -154,7 +154,7 @@ def picture(icon):
     width, height = icon.get("width", 32), icon.get("height", 32)
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
            f'viewBox="0 0 {width} {height}">{icon["body"]}</svg>')
-    return png(Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg, width=32, height=32)))).convert("RGBA"))
+    return png(Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg, width=32, height=32)))).convert("RGBA").crop((0, 0, 32, 32)))
 
 
 def letter_tile(glyph):

@@ -50,8 +50,12 @@ enum EmojiPictures {
     private static let file = PlatformBridge.loadBundledData(named: "Emoji.pictures", in: "Fonts")
         .flatMap(EmojiPictureFile.init)
 
-    /// The text with a name such as `:orca:` for each emoji that has no picture, as the newest ones.
+    static func has(_ emoji: Unicode.Scalar) -> Bool { file?.has(emoji.value) == true }
+
+    /// The text with a name such as `:orca:` for each emoji that has no picture, as the newest ones, and with the emoji
+    /// for each name that has one. Rooms of GlobalTalk Chat only carry names.
     static func readable(_ text: String) -> String {
+        let text = EmojiNames.replaceNames(in: text, where: has)
         func lacksPicture(_ scalar: Unicode.Scalar) -> Bool {
             scalar.value > 0x2000 && file?.has(scalar.value) != true && EmojiNames.name(of: scalar) != nil
         }
