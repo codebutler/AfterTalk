@@ -92,11 +92,18 @@ public protocol RouterPort: Sendable {
     func updateAddress(network: UInt16, node: UInt8) async throws
     func currentAddress() async -> AppleTalkAddress
     func sendDDP(_ datagram: DDPDatagram, target: RouterPortDeliveryTarget) async throws
+    /// Sends a datagram to a station of the cable it came from, unless the station got it already.
+    /// - Returns: false if it did.
+    func repeatDDP(_ datagram: DDPDatagram, to station: AppleTalkAddress) async throws -> Bool
     func pushExteriorUpdate(_ events: [AURPEventTuple]) async
     func close() async
 }
 
 public extension RouterPort {
     var phase1TransitionEnabled: Bool { false }
+    func repeatDDP(_ datagram: DDPDatagram, to station: AppleTalkAddress) async throws -> Bool {
+        try await sendDDP(datagram, target: .unicast(station))
+        return true
+    }
     func pushExteriorUpdate(_ events: [AURPEventTuple]) async {}
 }

@@ -1234,7 +1234,13 @@ public actor AppleTalkRouter {
         }
 
         do {
-            try await egress.port.sendDDP(datagram, target: target)
+            if ingressPortID == egressPortID, destinationRoute.distance == 0, case .unicast(let station) = target {
+                // Another program on this computer, such as AfterTalk's file server, has the same
+                // hardware address as this port and got the datagram already.
+                guard try await egress.port.repeatDDP(datagram, to: station) else { return }
+            } else {
+                try await egress.port.sendDDP(datagram, target: target)
+            }
             // Mutate `activePorts[egressPortID]` in-place AFTER the `await` suspension point so
             // concurrent actor-reentrant updates (`rxPackets`, `droppedPackets`, `txPackets`,
             // `policy`) on the same port are never clobbered by a stale pre-`await` struct copy.
@@ -1366,7 +1372,7 @@ public actor AppleTalkRouter {
                 let tuples = routingTable.tuplesForBroadcast(
                     outPort: packet.portID,
                     splitHorizon: splitHorizon,
-                    phase1NonExtended: replyAsPhase1,
+                    phase1NonExtended: packet.isPhase1Frame,
                     zoneCountForRange: { zitSnapshot.localZones(for: $0).count }
                 ).filter { visible?.contains($0.networkRange.start) != false }
                 let effectiveRange = replyAsPhase1
@@ -1513,16 +1519,14 @@ public actor AppleTalkRouter {
         let src = AppleTalkAddress(network: active.address.network, node: active.address.node, socket: RTMPConstants.socket)
         let dst = AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket)
 
-        // Non-extended Phase 1 ports (LocalTalk / TashTalk / LToUDP) automatically emit strictly
-        // Phase 1 non-extended RTMP Data (7-byte header + 3-byte non-extended tuples only,
-        // suppressing multi-net extended ranges and multi-zone networks per transition rules).
-        let portIsNonExtended = !active.port.isExtended
+        // The header depends on the cable the packet is for, each tuple on the network it describes
+        // (*Inside AppleTalk, 2nd Ed.*, Ch. 5 pp. 5-15–5-17). So routers on LocalTalk learn about
+        // ranges and networks with several zones as well. Other nodes there use the header only.
         let zitSnapshot = zit
         let tuples = routingTable.tuplesForBroadcast(
             outPort: portID,
             splitHorizon: true,
-            phase1NonExtended: portIsNonExtended,
-            zoneCountForRange: { zitSnapshot.localZones(for: $0).count }
+            phase1NonExtended: false
         )
         let payloads = RTMPBuilder.dataPackets(
             routerNet: active.address.network,
@@ -1756,11 +1760,13 @@ public actor AppleTalkRouter {
 
         case ZIPConstants.query:
             guard let queriedNets = ZIPParser.parseQuery(ddp.payload) else { return }
-            let pairs = visibleZones.answerZIPQuery(for: queriedNets, singleZoneOnly: usePhase1Semantics)
+            // Only routers send ZIP Queries. One on LocalTalk gets all zones of a network as well
+            // (*Inside AppleTalk, 2nd Ed.*, Ch. 8 pp. 8-11–8-12); only Phase 1 knows just one.
+            let pairs = visibleZones.answerZIPQuery(for: queriedNets, singleZoneOnly: packet.isPhase1Frame)
             guard !pairs.isEmpty else { return }
             let packets = ZIPBuilder.replyPackets(
                 networkZones: pairs,
-                allowExtendedReply: !usePhase1Semantics
+                allowExtendedReply: !packet.isPhase1Frame
             )
             for payload in packets {
                 let reply = DDPDatagram(

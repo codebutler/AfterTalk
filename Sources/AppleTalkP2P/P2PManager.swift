@@ -145,6 +145,8 @@ public actor P2PManager {
     var pendingPresenceReplyTask: Task<Void, Never>?
     var publicGuests: [String: PublicGuest] = [:]
     var linkFailures: [String: LinkFailure] = [:]
+    /// Trusted peers that the user disconnected. They stay so until ``connectPeer(peerID:)`` or the next start.
+    var disconnectedPeers: Set<String> = []
     /// Digests of signals already handled, per peer, with the time each may be forgotten.
     var handledSignals: [String: [Data: ContinuousClock.Instant]] = [:]
     var pendingWebRTCTransports: [String: PendingWebRTC] = [:]

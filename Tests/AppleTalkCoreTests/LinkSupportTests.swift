@@ -563,3 +563,29 @@ struct TashTalkSerialLinkTests {
         await link.close()
     }
 }
+
+@Suite("Echoes of sent frames")
+struct SentFramesTests {
+    @Test("A sent frame is recognized until its time is over, however often it was sent")
+    func window() {
+        let sent = SentFrames(), start = ContinuousClock.now
+        let frame = Data([1, 2, 3]), other = Data([1, 2, 4])
+        #expect(!sent.contains(frame, now: start))
+        sent.record(frame, now: start)
+        sent.record(frame, now: start + .seconds(5))
+        #expect(sent.contains(Data([0, 1, 2, 3]).dropFirst(), now: start + .seconds(1)))
+        #expect(!sent.contains(other, now: start + .seconds(1)))
+        #expect(sent.contains(frame, now: start + .seconds(14)))
+        #expect(!sent.contains(frame, now: start + .seconds(16)))
+    }
+
+    @Test("Only the latest frames are kept")
+    func capacity() {
+        let sent = SentFrames(), now = ContinuousClock.now
+        func frame(_ number: Int) -> Data { Data("\(number)".utf8) }
+        for number in 0..<(SentFrames.capacity * 3) { sent.record(frame(number), now: now) }
+        #expect(sent.contains(frame(SentFrames.capacity * 3 - 1), now: now))
+        #expect(sent.contains(frame(SentFrames.capacity * 2), now: now))
+        #expect(!sent.contains(frame(SentFrames.capacity * 2 - 1), now: now))
+    }
+}

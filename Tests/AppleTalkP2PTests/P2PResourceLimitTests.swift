@@ -69,6 +69,33 @@ struct P2PResourceLimitTests {
         #expect(P2PPacketPolicyFilter.hidingServices(inNBP: lookup, policy: noPrinting) == lookup)
     }
 
+    @Test("An answer to everybody names to each peer only what it may use")
+    func broadcastReplies() async throws {
+        let service = P2PAppleTalkService(virtualNetwork: 40000)
+        var links: [InMemoryPeerChannelLink] = []
+        for (id, network, policy) in [("bb", UInt16(50000), noPrinting), ("cc", 50001, printing)] {
+            let (near, far) = InMemoryPeerChannelLink.makePair(peerA: "aa", peerB: id)
+            await service.attachPeer(
+                peerID: id, displayName: id, isPublicGuest: false, remoteVirtualNetwork: network, policy: policy, link: near
+            )
+            links.append(far)
+        }
+        let tuples = ["LaserWriter", "AFPServer"].map {
+            NBPTuple(network: 40000, node: 1, socket: 0x90, enumerator: 1, object: "Mac", type: $0, zone: "*")
+        }
+        try await service.sendDDP(
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: 2), sourceSocket: 2,
+            protocolType: DDPConstants.protocolNBP, payload: NBPBuilder.lookupReplyPacket(id: 9, tuples: tuples)
+        )
+        for (link, types) in zip(links, [["AFPServer"], ["LaserWriter", "AFPServer"]]) {
+            var received = link.incomingDDP.makeAsyncIterator()
+            let wire = try #require(await received.next())
+            let datagram = try #require(DDPHelper.parse(wire, lapType: 2))
+            #expect(NBPParser.parseLookupReply(datagram.payload).map(\.type) == types)
+        }
+        await service.close()
+    }
+
     @Test("A peer that cannot be reached does not hold up datagrams for others")
     func unreachablePeer() async throws {
         let service = P2PAppleTalkService(virtualNetwork: 40000)

@@ -116,7 +116,8 @@ public struct ChatRoom: Sendable {
         case nickname
         /// Not logged in, or not from this Mac.
         case session
-        case empty
+        /// Empty or too long.
+        case text(ChatServerError)
         case tooFast
         case full
     }
@@ -240,11 +241,20 @@ public struct ChatRoom: Sendable {
         _ text: String, isAction: Bool = false, in session: UInt32, now: ContinuousClock.Instant = .now, date: Date
     ) throws(Problem) {
         guard let session = sessionsByID[session] else { throw .session }
-        let text = Self.clean(text, limit: GlobalTalkChat.maxTextLength)
-        guard !text.isEmpty else { throw .empty }
+        let line: String
+        do { line = try Self.message(text) } catch { throw .text(error) }
         try spend(session.node, now: now)
         usersByID[session.user]?.lastActive = date
-        add(isAction ? .action : .message, user: session.user, text: text, date: date)
+        add(isAction ? .action : .message, user: session.user, text: line, date: date)
+    }
+
+    /// A message as it is sent. One that is too long is refused, not cut, so that nobody thinks that all of it
+    /// was sent.
+    static func message(_ text: String) throws(ChatServerError) -> String {
+        let clean = clean(text, limit: .max)
+        guard !clean.isEmpty else { throw .emptyMessage }
+        guard clean.unicodeScalars.count <= GlobalTalkChat.maxTextLength else { throw .messageTooLong }
+        return clean
     }
 
     // MARK: - Private

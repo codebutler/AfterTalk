@@ -356,6 +356,8 @@ export class BrowserP2PBridge {
     this._pairwisePeers = new Map();
     /** @type {Map<string, object>} peerId -> active Nostr WebRTC negotiation */
     this._webrtcSessions = new Map();
+    /** Trusted peers that the user disconnected. They stay so until the user connects them or this stops. */
+    this._disconnectedPeers = new Set();
     /** @type {Map<string, { timer: any, attempts: number, sessionNonce: string }>} trusted links that are down */
     this._reconnects = new Map();
     /** @type {Map<string, Map<string, number>>} peerId -> digest of a handled signal -> expiry (ms) */
@@ -547,6 +549,7 @@ export class BrowserP2PBridge {
   stop() {
     if (!this.running) return;
     this.running = false;
+    this._disconnectedPeers.clear();
     this._initialPresencePublished = false;
 
     if (this._heartbeatTimer) { clearInterval(this._heartbeatTimer); this._heartbeatTimer = null; }
@@ -808,6 +811,7 @@ export class BrowserP2PBridge {
         break;
       }
       case 'approve_request': {
+        this._disconnectedPeers.delete(peerID);
         this._registerPairwisePeer(peerID, displayName, false);
         if (!this._canSendNow(peerID, actionObj)) return;
         await this._sendTrustNotice('trust_accepted', peerID, actionObj);
@@ -817,6 +821,7 @@ export class BrowserP2PBridge {
         break;
       }
       case 'connect_trusted': {
+        this._disconnectedPeers.delete(peerID);
         // Trusted again, so a revocation that was not sent yet no longer holds.
         if (this._waitingActions.get(peerID)?.action === 'revoke_peer') this._waitingActions.delete(peerID);
         this._registerPairwisePeer(peerID, displayName, false);
@@ -824,6 +829,7 @@ export class BrowserP2PBridge {
         break;
       }
       case 'revoke_peer': {
+        this._disconnectedPeers.delete(peerID);
         this.disconnectWebRTCPeer(peerID, true);
         this._unregisterPairwisePeer(peerID);
         if (String(actionObj.notify) !== 'true' || !this._canSendNow(peerID, actionObj)) return;
@@ -835,6 +841,7 @@ export class BrowserP2PBridge {
         break;
       }
       case 'disconnect_peer': {
+        if (String(actionObj.stay) === 'true') this._disconnectedPeers.add(peerID);
         // Tell the peer this is deliberate; it would otherwise try to reconnect.
         this.disconnectWebRTCPeer(peerID, this._webrtcSessions.has(peerID));
         break;
@@ -1073,6 +1080,7 @@ export class BrowserP2PBridge {
   async initiateWebRTCConnection(peerID, displayName, isPublicGuest = false) {
     if (!this.running || !this._RTCPeerConnection) return;
     const key = String(peerID).toLowerCase();
+    if (this._disconnectedPeers.has(key)) return;
     if (this._webrtcSessions.has(key) || this.peers.get(key)?.transport === 'webrtc') return;
     this._registerPairwisePeer(key, displayName, isPublicGuest);
     if (!this._knownKeys.has(key)) {
@@ -1229,6 +1237,12 @@ export class BrowserP2PBridge {
   async _handleOffer(peerInfo, signal, offerHash, existing) {
     const key = peerInfo.peerID;
     if (!signal.sdp || !signal.keyExchange) return;
+    if (this._disconnectedPeers.has(key)) {
+      // The user disconnected this peer. It learns that, and does not offer again on its own.
+      const bye = { kind: 'bye', sessionNonce: signal.sessionNonce };
+      await this._publishSignal(key, await signPairwiseSignal(bye, this.identity, this._knownKeys.get(key)));
+      return;
+    }
     if (existing) {
       if (existing.sessionNonce === signal.sessionNonce && existing.answered) return;
       // The peer gave this offer up when it answered ours; relays do not keep the order (NIP-01).
