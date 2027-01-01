@@ -78,6 +78,9 @@ struct AppleScriptSharingTests {
         #expect(try await AppleScriptInterpreter.run(
             "set r to {«class abcd»:1, «class ABCD»:2}\nset City of r to 3\nreturn {«class ABCD» of r, city of r}", transport: nil
         ).formattedResult == "{2, 3}")
+        #expect(try await AppleScriptInterpreter.run(
+            "set r to {«class abcd»:1}\nset «CLASS abcd» of r to 2\nreturn {«property abcd» of r, count of r}", transport: nil
+        ).formattedResult == "{2, 1}")
     }
 
     @Test("A dictionary that can't be read is named in the log and in the error for an unknown word")

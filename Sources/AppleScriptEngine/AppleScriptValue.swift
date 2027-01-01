@@ -66,9 +66,14 @@ public struct AppleScriptList: RandomAccessCollection, ExpressibleByArrayLiteral
 
 /// Fields of an AppleScript record, together with how deeply they nest. See ``AppleScriptList``.
 public struct AppleScriptRecord: RandomAccessCollection, ExpressibleByArrayLiteral, Sendable {
-    /// The key as it is compared: names without regard to case, but codes such as `«class abcd»` exactly.
+    /// The key as it is compared: names without regard to case, and codes by their four bytes, so `«class abcd»` is
+    /// the same as `«property abcd»` but not as `«class ABCD»`.
     static func normalizedKey(_ key: String) -> String {
-        AppleScriptTermResolver.rawCode(key) == nil ? key.lowercased() : key
+        switch AppleScriptTermResolver.rawCode(key) {
+        case .type(let code): "«class \(code.rawValue)»"
+        case nil: key.lowercased()
+        default: key
+        }
     }
 
     static func isSameKey(_ lhs: String, _ rhs: String) -> Bool {
