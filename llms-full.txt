@@ -71,6 +71,8 @@ Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for
 
 The main window shows the [Network Map](https://codebutler.github.io/AfterTalk/docs/network-map/): your computer, the networks it’s connected to, and the vintage Macs and printers on them. If you prefer a list, press **⌘2** for the [Chooser](https://codebutler.github.io/AfterTalk/docs/chooser/). **⌘1** brings the map back.
 
+On Linux, hold **Ctrl** wherever this guide says **⌘**. If a shortcut also needs **⇧** or **⌥**, use the **Super** (Windows) key instead. While you control another computer, all keys go to that computer.
+
 The toolbar above it has buttons for connecting to a server, for mounted disks and utilities, and for each service you run, such as file sharing.
 
 ![AfterTalk main window showing the unified icon-only top toolbar and live 3-level orthogonal Network Map across EtherTalk, LocalTalk, and Internet Peering](https://codebutler.github.io/AfterTalk/gui/light/network-map.png)
@@ -2219,7 +2221,7 @@ When something on your network doesn’t work, these tools help you find out why
 
 ## Open AppleTalk Tools
 
-Click **Utilities** in the toolbar and choose **Network Inspector…** or **Packet Monitor…**. On a Mac, they’re also in the **Network** menu. Both open the same window. At the top, choose the network to look at. The Web Demo leaves out **LocalTalk over UDP**, which browsers can’t open.
+Click **Utilities** in the toolbar and choose **Network Inspector…** or **Packet Monitor…**. On a Mac, they’re also in the **Network** menu. Both open the same window. At the top, choose the network to look at: Ethernet, LocalTalk over UDP, a TashTalk adapter, an AURP tunnel, or your connected peers. Packet Monitor can’t watch peers. The Web Demo only offers Ethernet and AURP.
 
 ## Network Inspector
 
