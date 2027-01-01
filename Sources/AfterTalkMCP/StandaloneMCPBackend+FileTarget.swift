@@ -1045,7 +1045,9 @@ extension StandaloneMCPBackend {
         var total: Int64 = 0
         while let file = files.nextObject() as? URL {
             try Task.checkCancellation()
-            guard !privatePaths.contains(where: { HostPath.isPath(file.path, in: $0) }) else {
+            // macOS lists the files of /var as /private/var. The private paths were resolved in this same way.
+            let resolved = privatePaths.isEmpty ? file.path : file.resolvingSymlinksInPath().path
+            guard !privatePaths.contains(where: { HostPath.isPath(resolved, in: $0) }) else {
                 isPartial = true
                 files.skipDescendants()
                 continue
