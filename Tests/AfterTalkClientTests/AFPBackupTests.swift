@@ -763,7 +763,9 @@ struct AFPBackupTests {
         _ = try await manager.upsertJob(job, credentials: given)
         await manager.runDueJobsIfNeeded()
         // An edit without passwords keeps them, a run can bring its own, and a removed job takes them along.
-        _ = try await manager.upsertJob(job)
+        var changed = job
+        changed.transport.uam = "randnum"
+        _ = try await manager.upsertJob(changed)
         _ = try? await manager.runBackupNow(jobID: "mac")
         _ = try? await manager.runBackupNow(jobID: "mac", credentials: AFPBackupCredentials(password: "other"))
         await manager.removeJob(id: "mac")

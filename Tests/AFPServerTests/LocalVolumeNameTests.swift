@@ -45,6 +45,7 @@ struct LocalVolumeNameTests {
         #expect(LocalFilesystemVolume.hostName("/2ENotes").lowercased() != LocalFilesystemVolume.hostName(".Notes").lowercased())
         // Host names that are no code of ours keep their own name, and a name listed twice would hide a file.
         #expect(LocalFilesystemVolume.macName(":2fNotes") == "/2fNotes")
+        #expect([":2E", ":2e."].map(LocalFilesystemVolume.macName) == ["/2E", "/2e."])
         try await withVolume { volume, root in
             for name in [":Notes", ":2fNotes", ":2eDup", ":2EDup"] {
                 try Data(name.utf8).write(to: root.appendingPathComponent(name))

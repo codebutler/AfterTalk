@@ -1754,7 +1754,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     static func macName(_ hostName: String) -> String {
         let rest = String(Substring(hostName.utf8.dropFirst(3)))
         switch escapeCode(hostName) {
-        case UInt8(ascii: "e"):
+        // Not `.` and `..`, which are no names.
+        case UInt8(ascii: "e") where !rest.isEmpty && rest != ".":
             return "." + swapSeparators(rest)
         // Any other name was not written here, such as `:2fNotes` from a host program.
         case UInt8(ascii: "f") where escapeCode(":" + rest) != nil:

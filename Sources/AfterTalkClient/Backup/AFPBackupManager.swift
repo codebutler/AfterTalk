@@ -130,7 +130,11 @@ public actor AFPBackupManager {
         }
 
         // Passwords in memory are for the server and user they were given for.
-        if let old = jobs.first(where: { $0.id == job.id }), old.transport != job.transport || old.username != job.username {
+        func account(_ job: AFPBackupJobConfig) -> [String] {
+            let transport = job.transport
+            return [transport.transportType, transport.host, String(transport.port), transport.interface ?? "", job.username]
+        }
+        if let old = jobs.first(where: { $0.id == job.id }), account(old) != account(job) {
             unsavedCredentials.removeValue(forKey: job.id)
         }
         if let credentials { keep(credentials, for: job) }
