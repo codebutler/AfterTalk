@@ -375,6 +375,7 @@ extension WASIVirtualEnvironment {
         let chooserService: String = switch appState?.selectedChooserService {
         case .printers: "printers"
         case .remoteControl: "remoteControl"
+        case .chat: "chat"
         default: "appleShare"
         }
 

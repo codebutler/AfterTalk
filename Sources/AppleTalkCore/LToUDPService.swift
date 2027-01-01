@@ -239,8 +239,8 @@ public enum LToUDPError: Error, LocalizedError, Sendable {
 /// Low-level POSIX UDP multicast socket wrapper using `DispatchSourceRead` for
 /// zero-polling, sub-millisecond packet delivery on both macOS and Linux.
 ///
-/// Joins `IP_ADD_MEMBERSHIP` on both `INADDR_ANY` (active LAN interface) and `127.0.0.1`
-/// (`lo0`) and maintains a loopback multicast fallback sender so same-host LToUDP peers
+/// Joins the group on both the active LAN interface and `127.0.0.1` (`lo0`), follows when another LAN
+/// interface becomes the active one or the first one comes up, and maintains a loopback multicast fallback sender so same-host LToUDP peers
 /// (Mini vMac, Snow, GSport, TashRouter) continue to interoperate even when macOS Local
 /// Network Privacy / Application Firewall drops `en0` multicast loopback or no LAN is up.
 public final class LToUDPMulticastSocket: @unchecked Sendable {
@@ -252,8 +252,18 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
     private var readSource: (any DispatchSourceRead)?
     private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.ltoudp.rx", qos: .userInitiated)
     private var groupAddr = sockaddr_in()
+    private var membership: MulticastMembership?
+    private var interfaceTimer: (any DispatchSourceTimer)?
+    private let wantedInterfaces: @Sendable (in_addr) -> Set<UInt32>
 
-    public init() {}
+    public convenience init() {
+        self.init(wantedInterfaces: MulticastInterfaces.loopbackAndSending(to:))
+    }
+
+    /// - Parameter wantedInterfaces: The indexes of the interfaces to listen on now. Tests pass their own.
+    init(wantedInterfaces: @escaping @Sendable (in_addr) -> Set<UInt32>) {
+        self.wantedInterfaces = wantedInterfaces
+    }
 
     /// Bind the LToUDP multicast socket on `group:port` (`239.192.76.84:1954` by default),
     /// joining both the default LAN interface and `127.0.0.1` loopback, and start dispatching
@@ -309,41 +319,20 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
                 throw LToUDPError.socketFailed(operation: "bind", errno: errno)
             }
 
-            // Parse multicast group address
-            var mcastAddr = in_addr()
-            guard unsafe inet_pton(AF_INET, group, &mcastAddr) == 1 else {
+            guard var membership = MulticastMembership(group: group) else {
                 throw LToUDPError.invalidAddress("Invalid LToUDP multicast group: \(group)")
             }
+            let mcastAddr = membership.group
 
             // Join multicast on the default LAN interface (for remote LAN peers) AND on
             // 127.0.0.1 loopback (for same-host emulators when macOS Application Firewall /
             // Local Network Privacy drops `en0` multicast or when the host is offline).
-            var mreqAny = ip_mreq()
-            mreqAny.imr_multiaddr = mcastAddr
-            mreqAny.imr_interface = in_addr(s_addr: in_addr_t(INADDR_ANY).bigEndian)
-            let joinAnyRes = unsafe setsockopt(
-                sockFD,
-                Int32(IPPROTO_IP),
-                IP_ADD_MEMBERSHIP,
-                &mreqAny,
-                socklen_t(MemoryLayout<ip_mreq>.size)
-            )
-            let joinAnyErrno = errno
-
-            var loopbackAddr = in_addr(s_addr: in_addr_t(INADDR_LOOPBACK).bigEndian)
-            var mreqLo = ip_mreq()
-            mreqLo.imr_multiaddr = mcastAddr
-            mreqLo.imr_interface = loopbackAddr
-            let joinLoRes = unsafe setsockopt(
-                sockFD,
-                Int32(IPPROTO_IP),
-                IP_ADD_MEMBERSHIP,
-                &mreqLo,
-                socklen_t(MemoryLayout<ip_mreq>.size)
-            )
-            guard joinAnyRes == 0 || joinLoRes == 0 else {
-                throw LToUDPError.socketFailed(operation: "IP_ADD_MEMBERSHIP", errno: joinAnyErrno)
+            // `refreshInterfaces()` joins those that come up later.
+            membership.update(on: sockFD, wanted: wantedInterfaces(mcastAddr))
+            if membership.interfaces.isEmpty {
+                ltoUDPLogger.warning("LToUDP cannot listen on any interface yet")
             }
+            var loopbackAddr = in_addr(s_addr: in_addr_t(INADDR_LOOPBACK).bigEndian)
 
             // Enable multicast loopback so local emulators / processes on the same machine can communicate.
             #if canImport(Darwin)
@@ -361,7 +350,7 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
             // Dedicated non-blocking loopback multicast sender (IP_MULTICAST_IF = 127.0.0.1).
             // Used automatically until/unless the default LAN interface is observed looping back
             // our own multicast frames, guaranteeing zero-config same-host delivery on macOS.
-            if joinLoRes == 0 {
+            do {
                 #if canImport(Darwin)
                 let candidateLo = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
                 #elseif canImport(Glibc)
@@ -469,15 +458,25 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
                 #endif
             }
 
+            let timer = DispatchSource.makeTimerSource(queue: readQueue)
+            timer.schedule(
+                deadline: .now() + MulticastInterfaces.checkInterval,
+                repeating: MulticastInterfaces.checkInterval, leeway: .milliseconds(500)
+            )
+            timer.setEventHandler { [weak self] in self?.refreshInterfaces() }
+
             lock.withLock {
                 self.fd = sockFD
                 self.loopbackSendFD = loFD
                 self.ownSenderIDPrefix = nil
                 self.defaultInterfaceLoopbackVerified = false
                 self.groupAddr = dest
+                self.membership = membership
                 self.readSource = source
+                self.interfaceTimer = timer
             }
             source.resume()
+            timer.resume()
         } catch {
             #if canImport(Darwin)
             Darwin.close(sockFD)
@@ -485,6 +484,18 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
             Glibc.close(sockFD)
             #endif
             throw error
+        }
+    }
+
+    /// Joins the group on the interfaces that packets go out on now, and leaves it on the others.
+    func refreshInterfaces() {
+        guard let group = lock.withLock({ membership?.group }) else { return }
+        let wanted = wantedInterfaces(group)
+        lock.withLock {
+            guard fd >= 0, membership?.update(on: fd, wanted: wanted) == true else { return }
+            // Whether the new interface hands our own packets back is not known.
+            defaultInterfaceLoopbackVerified = false
+            ltoUDPLogger.debug("LToUDP now listens on interfaces \(membership?.interfaces.sorted() ?? [])")
         }
     }
 
@@ -531,9 +542,14 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
         if sendOnLoopback, loFD >= 0 {
             (sentLo, errLo) = sendOn(loFD)
         }
+        // Transient send-buffer exhaustion on non-blocking multicast sockets behaves like a link drop.
+        let isTransientMain = (errMain == EAGAIN || errMain == EWOULDBLOCK || errMain == ENOBUFS)
+        if sentMain < 0, !isTransientMain, !sendOnLoopback, loFD >= 0 {
+            // The LAN interface is gone, and with it the copies that programs on this computer got.
+            lock.withLock { defaultInterfaceLoopbackVerified = false }
+            (sentLo, errLo) = sendOn(loFD)
+        }
         if sentMain < 0 && sentLo < 0 {
-            // Transient send-buffer exhaustion on non-blocking multicast sockets behaves like a link drop.
-            let isTransientMain = (errMain == EAGAIN || errMain == EWOULDBLOCK || errMain == ENOBUFS)
             let isTransientLo = (!sendOnLoopback || loFD < 0 || errLo == EAGAIN || errLo == EWOULDBLOCK || errLo == ENOBUFS)
             if !(isTransientMain && isTransientLo) {
                 throw LToUDPError.socketFailed(operation: "sendto", errno: errMain)
@@ -547,13 +563,17 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
 
     /// Close the multicast socket and cancel its read dispatch source.
     public func close() {
-        let sourceToCancel = lock.withLock { () -> (any DispatchSourceRead)? in
-            let src = readSource
-            readSource = nil
-            fd = -1
-            loopbackSendFD = -1
-            return src
+        let (sourceToCancel, timerToCancel) = lock.withLock {
+            defer {
+                readSource = nil
+                interfaceTimer = nil
+                membership = nil
+                fd = -1
+                loopbackSendFD = -1
+            }
+            return (readSource, interfaceTimer)
         }
+        timerToCancel?.cancel()
         sourceToCancel?.cancel()
     }
 }

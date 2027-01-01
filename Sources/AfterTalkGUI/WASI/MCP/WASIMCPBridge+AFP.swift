@@ -186,8 +186,8 @@ extension WASIMCPBridge {
             return .successJSON(.object([
                 "session_id": .string(sid),
                 "volume": .string(stats.name.isEmpty ? (vol ?? managed.openedVolumes.first ?? "") : stats.name),
-                "total_bytes": .int(Int(clamping: stats.totalBytes)),
-                "free_bytes": .int(Int(clamping: stats.freeBytes)),
+                "total_bytes": .number(stats.totalBytes),
+                "free_bytes": .number(stats.freeBytes),
                 "block_size": .number(stats.blockSize),
                 "read_only": .bool(stats.attributes.contains(.readOnly)),
             ]))
@@ -265,26 +265,20 @@ extension WASIMCPBridge {
 
         let fork = (args["fork"]?.stringValue ?? "data").lowercased()
         let encoding = (args["encoding"]?.stringValue ?? "auto").lowercased()
-        let offset = max(0, args["offset"]?.intValue ?? 0)
-        let requestedLen = args["length"]?.intValue
+        let offset = Int64(max(0, args["offset"]?.intValue ?? 0))
+        let maxLength = 512 * 1024
+        let length = min(max(0, args["length"]?.intValue ?? maxLength), maxLength)
 
         let info = try await managed.session.getFileInfo(name, in: folder)
-        let rawBytes: Data
-        if fork == "resource" {
-            rawBytes = try await managed.session.downloadResourceFork(name, in: folder)
-        } else {
-            let downloaded = try await managed.session.download(name, in: folder)
-            rawBytes = downloaded.dataFork
+        guard !info.isDirectory else {
+            throw WASIMCPError.invalidArgument("'\(normalizedPath)' is a folder.")
         }
-
-        let sliced: Data
-        if offset < rawBytes.count {
-            let maxLen = min(requestedLen ?? (rawBytes.count - offset), 512 * 1024)
-            let end = min(rawBytes.count, offset + max(0, maxLen))
-            sliced = rawBytes.subdata(in: offset..<end)
-        } else {
-            sliced = Data()
-        }
+        let isResourceFork = fork == "resource"
+        let size = isResourceFork ? info.resourceForkLength : info.dataForkLength
+        // Only this part is read from the server: a caller fetches a long file with many calls.
+        let sliced = try await managed.session.readFork(
+            name, in: folder, resourceFork: isResourceFork, offset: offset, length: min(Int64(length), size - offset)
+        )
 
         let fileType = info.finderInfo?.fileType.stringValue ?? ""
         let resolvedEncoding: String
@@ -311,7 +305,7 @@ extension WASIMCPBridge {
             "path": .string(normalizedPath),
             "fork": .string(fork),
             "encoding": .string(resolvedEncoding),
-            "total_bytes": .int(rawBytes.count),
+            "total_bytes": .number(size),
             "bytes_returned": .int(sliced.count),
             "file_type": .string(fileType),
             "creator": .string(info.finderInfo?.creator.stringValue ?? ""),

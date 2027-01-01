@@ -59,19 +59,14 @@ public enum P2PPacketPolicyFilter {
         case DDPConstants.protocolNBP:
             // Inspect NBP tuple type strings when filtering is selective
             if policy.allowAppleShare && policy.allowPrinting { return true }
+            // The permissions say what the peer may use here. An answer names what it offers itself.
+            if datagram.payload.first.map({ $0 >> 4 }) == NBPConstants.lookupReply { return true }
             if let entityType = extractFirstNBPEntityType(datagram.payload) {
-                let lowered = entityType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if lowered.contains("afpserver") && !policy.allowAppleShare {
-                    return false
-                }
-                if isClassicPrinterNBPEntityType(lowered) && !policy.allowPrinting {
-                    return false
-                }
+                if !policy.allowAppleShare, isFileServerNBPEntityType(entityType) { return false }
+                if !policy.allowPrinting, isClassicPrinterNBPEntityType(entityType) { return false }
             }
             return true
         default:
-            // A lookup for every type (`=`) shows the peer no printer, but it can still guess an address.
-            if !policy.allowPrinting, isPAPContact(datagram) { return false }
             // ATP/ASP/PAP traffic: allow if at least one service or LAN bridge is enabled
             return policy.allowAppleShare || policy.allowPrinting || policy.allowLocalLANBridge
         }
@@ -100,8 +95,9 @@ public enum P2PPacketPolicyFilter {
     }
 
     /// The NBP packet to send to a peer: without the printers in a `LkUp-Reply` if it may not print, and
-    /// without the file servers if it may not use AppleShare (*Inside AppleTalk, 2nd Ed.*, Ch. 7 Figs. 7-1 and 7-2), or `nil` when no tuple is left. A lookup
-    /// for all types is allowed, so the answers have to be filtered. Other packets pass unchanged.
+    /// without the file servers if it may not use AppleShare (*Inside AppleTalk, 2nd Ed.*, Ch. 7 Figs. 7-1
+    /// and 7-2), or `nil` when no tuple is left. A lookup for all types is allowed, so the answers have to be
+    /// filtered. Other packets pass unchanged.
     static func hidingServices(inNBP payload: Data, policy: PortForwardingPolicy) -> Data? {
         guard !policy.allowPrinting || !policy.allowAppleShare else { return payload }
         let bytes = [UInt8](payload)
@@ -120,12 +116,17 @@ public enum P2PPacketPolicyFilter {
             }
             let type = AppleTalkNameCodec.decode(Data(fields[1]))
             if !policy.allowPrinting, isClassicPrinterNBPEntityType(type) { continue }
-            if !policy.allowAppleShare, type.lowercased().contains("afpserver") { continue }
+            if !policy.allowAppleShare, isFileServerNBPEntityType(type) { continue }
             kept += bytes[start..<offset]
             count += 1
         }
         guard count > 0 else { return nil }
         return Data([(NBPConstants.lookupReply << 4) | count, bytes[1]] + kept)
+    }
+
+    /// Whether `entityType` is that of a file server, `AFPServer` (*Inside AppleTalk, 2nd Ed.*, Ch. 13).
+    static func isFileServerNBPEntityType(_ entityType: String) -> Bool {
+        entityType.lowercased().contains("afpserver")
     }
 
     /// Returns `true` if `entityType` matches any Classic Mac AppleTalk printer NBP type
@@ -241,6 +242,8 @@ public actor P2PRouterPort: RouterPort {
     /// Called with the peer's local (remapped) ranges whenever they change, and with an empty
     /// list on close, before the router learns the routes.
     private let onOwnedRangesChanged: (@Sendable ([AppleTalkNetworkRange]) -> Void)?
+    /// Which services the peer may use. What it learned stays useful when a new port replaces this one.
+    private let serviceGate: PeerServiceGate
 
     public nonisolated let remapper = NetworkNumberRemapper()
     private var policy: PortForwardingPolicy
@@ -263,6 +266,7 @@ public actor P2PRouterPort: RouterPort {
         isPublicGuest: Bool = false,
         policy: PortForwardingPolicy,
         link: any PeerChannelLink,
+        serviceGate: PeerServiceGate = PeerServiceGate(),
         localPeerID: String,
         localDisplayName: String,
         localZoneName: String,
@@ -288,6 +292,7 @@ public actor P2PRouterPort: RouterPort {
         self.occupiedRangesProvider = occupiedRangesProvider
         self.aliasRegistry = aliasRegistry
         self.onOwnedRangesChanged = onOwnedRangesChanged
+        self.serviceGate = serviceGate
         self.address = AppleTalkAddress(network: localVirtualNetwork, node: 1, socket: 0)
         self.config = RouterPortConfig(
             id: portID,
@@ -379,6 +384,7 @@ public actor P2PRouterPort: RouterPort {
 
     public func sendDDP(_ datagram: DDPDatagram, target: RouterPortDeliveryTarget) async throws {
         guard isOpen else { throw PeerTransportError.closed }
+        serviceGate.willSend(datagram)
         var datagram = datagram
         if datagram.protocolType == DDPConstants.protocolNBP {
             guard let payload = P2PPacketPolicyFilter.hidingServices(inNBP: datagram.payload, policy: policy) else { return }
@@ -547,7 +553,8 @@ public actor P2PRouterPort: RouterPort {
         guard isOpen, let parsed = DDPHelper.parse(raw, lapType: 2) else { return }
         // Ingress filter: only sources on networks this peer advertised (§7.3 Invariant 4).
         guard P2PNetworkOwnership.ownsSource(of: parsed, remapper: remapper) || isFromPeerRouter(parsed) else { return }
-        guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: policy) else { return }
+        guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: policy),
+              serviceGate.accepts(parsed, policy: policy) else { return }
         let rewritten = remapper.rewriteIngress(parsed)
         let incoming = IncomingRouterPacket(
             portID: id,
@@ -610,6 +617,8 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var localAddress: AppleTalkAddress
     private var localZone: String
     private var peers: [String: AttachedPeer] = [:]
+    /// Which services each peer may use, shared with its router port.
+    nonisolated let serviceGates = PeerServiceGates()
     /// Most unread datagrams kept. DDP is best effort, so the oldest is dropped when no
     /// service reads the queue.
     static let maxPendingDatagrams = 1024
@@ -754,6 +763,8 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         let key = peerID.lowercased()
         guard let removed = peers.removeValue(forKey: key) else { return }
         removed.cancelTasks()
+        // A guest does not come back with the same sessions.
+        if removed.isPublicGuest { serviceGates.remove(peerID: key) }
         onPeerRangesChanged?(key, [], nil)
     }
 
@@ -882,6 +893,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             if sourceSocket != P2PManager.afpSocket, Self.isClientContact(datagram) {
                 peers[target.peerID]?.clientSockets.insert(sourceSocket)
             }
+            serviceGates.gate(forPeer: target.peerID).willSend(datagram)
             var datagram = datagram
             if protocolType == DDPConstants.protocolNBP {
                 guard let visible = P2PPacketPolicyFilter.hidingServices(
@@ -981,22 +993,15 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     /// Whether `datagram` belongs to something this node asked of the peer. The permissions say what the peer
     /// may use here, so they do not apply to that.
     ///
-    /// - An NBP `LkUp-Reply` (*Inside AppleTalk, 2nd Ed.*, Ch. 7 Fig. 7-1).
     /// - ATP to a socket from which this node contacted a server of the peer: responses, and the server's own
     ///   requests on the session, such as `Tickle` and `WriteContinue` (Ch. 11 pp. 11-14-11-19).
     /// - ADSP to a socket from which this node opened a connection to the peer, such as a shared StyleWriter's
     ///   (Ch. 12). Only a new connection from the peer is not an answer.
     private func isAnswer(_ datagram: DDPDatagram, from peer: AttachedPeer) -> Bool {
-        switch datagram.protocolType {
-        case DDPConstants.protocolNBP:
-            return datagram.payload.first.map { $0 >> 4 } == NBPConstants.lookupReply
-        case DDPConstants.protocolATP, DDPConstants.protocolADSP:
-            // A server never opens a session or asks for a status, so that is not an answer. The socket may
-            // belong to a server of this node by now.
-            return peer.clientSockets.contains(datagram.destination.socket) && !Self.isClientContact(datagram)
-        default:
-            return false
-        }
+        guard [DDPConstants.protocolATP, DDPConstants.protocolADSP].contains(datagram.protocolType) else { return false }
+        // A server never opens a session or asks for a status, so that is not an answer. The socket may
+        // belong to a server of this node by now.
+        return peer.clientSockets.contains(datagram.destination.socket) && !Self.isClientContact(datagram)
     }
 
     /// Whether `datagram` is a client's first request to a server: ASP `GetStatus` (3) or `OpenSess` (4)
@@ -1022,6 +1027,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         guard P2PNetworkOwnership.ownsSource(of: parsed, remapper: peer.remapper) else { return }
         guard !isClosedToPeer(peerID, socket: parsed.destination.socket) else { return }
         guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: peer.policy)
+                && serviceGates.gate(forPeer: peerID).accepts(parsed, policy: peer.policy)
                 || isAnswer(parsed, from: peer) else { return }
         let rewritten = peer.remapper.rewriteIngress(parsed)
 

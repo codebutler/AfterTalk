@@ -54,16 +54,16 @@ extension WASIMCPBridge {
         return info
     }
 
+    /// A path on a volume, starting with "/", or "" for its root. Spaces stay: a Mac name may begin or end with one.
     static func normalizeAFPPath(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed == "/" || trimmed == ":" {
+        if raw.isEmpty || raw == "/" || raw == ":" {
             return ""
         }
-        if !trimmed.contains("/") && trimmed.contains(":") {
-            let converted = trimmed.split(separator: ":").map(String.init).joined(separator: "/")
+        if !raw.contains("/") && raw.contains(":") {
+            let converted = raw.split(separator: ":").map(String.init).joined(separator: "/")
             return "/" + converted
         }
-        return trimmed.hasPrefix("/") ? trimmed : ("/" + trimmed)
+        return raw.hasPrefix("/") ? raw : ("/" + raw)
     }
 
     static func encodeAFPFileInfo(_ item: AFPFileInfo) -> WASIJSONValue {

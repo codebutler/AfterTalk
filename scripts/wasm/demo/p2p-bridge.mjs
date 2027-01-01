@@ -95,6 +95,8 @@ const MAX_PAIRING_CODE_CHARS = 200_000;
 const MAX_INBOUND_GUESTS = 16;
 const GUEST_CONNECT_TIMEOUT_MS = 60_000;
 const OFFER_LIFETIME_MS = 60_000;
+/** How long an approval or revocation that no relay took waits. */
+const NOTICE_RETRY_MS = 30_000;
 const RECONNECT_MIN_MS = 10_000;
 const RECONNECT_MAX_MS = 300_000;
 const MAX_HANDLED_SIGNALS_PER_PEER = 1024;
@@ -601,7 +603,7 @@ export class BrowserP2PBridge {
       this.publishPresenceIfVisible();
     }
     for (const [peerID, action] of Array.from(this._waitingActions)) {
-      if (this._knownKeys.has(peerID)) this.handleAction(action).catch(() => {});
+      if (this._knownKeys.has(peerID) && !(action.retryAt > Date.now())) this.handleAction(action).catch(() => {});
     }
   }
 
@@ -709,9 +711,14 @@ export class BrowserP2PBridge {
 
   /** Signs and seals a Trust Inbox message to a peer whose keys are known. */
   async _sendInboxMessage(kind, peerID, fields = {}) {
+    const content = await this._makeInboxMessage(kind, peerID, fields);
+    return content ? this.nostrPool.publish(inboxTag(peerID), content, !isStoredKind(kind)).sentCount : 0;
+  }
+
+  async _makeInboxMessage(kind, peerID, fields = {}) {
     const recipient = this._knownKeys.get(peerID);
-    if (!recipient) return 0;
-    const content = await createInboxMessage({
+    if (!recipient) return null;
+    return createInboxMessage({
       kind,
       identity: this.identity,
       recipient,
@@ -720,7 +727,20 @@ export class BrowserP2PBridge {
       powDifficulty: this.powDifficulty,
       ...fields,
     });
-    return this.nostrPool.publish(inboxTag(peerID), content, !isStoredKind(kind)).sentCount;
+  }
+
+  /**
+   * Sends an approval or revocation, and reports to the WASI `P2PManager` when a relay has taken it.
+   * Until then `action` waits, and runs again after a while unless another one for the peer replaced it.
+   */
+  async _sendTrustNotice(kind, peerID, action) {
+    const waiting = { ...action, retryAt: Date.now() + NOTICE_RETRY_MS };
+    this._waitingActions.set(peerID, waiting);
+    const content = await this._makeInboxMessage(kind, peerID);
+    // Another decision about the peer replaces this one, also while it waits.
+    if (!content || this._waitingActions.get(peerID) !== waiting || !(await this.nostrPool.publishConfirmed(inboxTag(peerID), content))) return;
+    if (this._waitingActions.get(peerID) === waiting) this._waitingActions.delete(peerID);
+    this._deliverInboxMessage({ kind: `${kind}_sent`, fromPeerID: peerID });
   }
 
   /**
@@ -790,20 +810,24 @@ export class BrowserP2PBridge {
       case 'approve_request': {
         this._registerPairwisePeer(peerID, displayName, false);
         if (!this._canSendNow(peerID, actionObj)) return;
-        await this._sendInboxMessage('trust_accepted', peerID);
+        await this._sendTrustNotice('trust_accepted', peerID, actionObj);
+        // It may have been revoked while the relay was asked.
+        if (!this._isTrusted(peerID)) return;
         await this.initiateWebRTCConnection(peerID, displayName, false);
         break;
       }
       case 'connect_trusted': {
+        // Trusted again, so a revocation that was not sent yet no longer holds.
+        if (this._waitingActions.get(peerID)?.action === 'revoke_peer') this._waitingActions.delete(peerID);
         this._registerPairwisePeer(peerID, displayName, false);
         await this.initiateWebRTCConnection(peerID, displayName, false);
         break;
       }
       case 'revoke_peer': {
-        this._waitingActions.delete(peerID);
         this.disconnectWebRTCPeer(peerID, true);
-        if (String(actionObj.notify) === 'true') await this._sendInboxMessage('trust_revoked', peerID);
         this._unregisterPairwisePeer(peerID);
+        if (String(actionObj.notify) !== 'true' || !this._canSendNow(peerID, actionObj)) return;
+        await this._sendTrustNotice('trust_revoked', peerID, actionObj);
         break;
       }
       case 'send_version_notice': {
@@ -844,6 +868,10 @@ export class BrowserP2PBridge {
     if (this.running) {
       this.nostrPool.unsubscribe(pairwiseTopicHash(this.identity.peerID, key));
     }
+  }
+
+  _isTrusted(peerID) {
+    return this._pairwisePeers.get(peerID)?.isPublicGuest === false;
   }
 
   _dropGuest(peerID) {

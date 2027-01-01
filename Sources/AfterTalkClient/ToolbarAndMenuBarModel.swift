@@ -17,6 +17,7 @@ public enum ToolbarServiceButton: String, CaseIterable, Codable, Sendable, Hasha
     case router
     case macIP
     case time
+    case chat
     case netBoot
     case dialIn
     case mcp
@@ -42,6 +43,7 @@ public enum ToolbarServiceButton: String, CaseIterable, Codable, Sendable, Hasha
         case .router: return "Router"
         case .macIP: return "MacIP"
         case .time: return "Time"
+        case .chat: return "Chat"
         case .netBoot: return "NetBoot"
         case .dialIn: return "Dial-In"
         case .mcp: return "MCP"
@@ -59,6 +61,7 @@ public enum ToolbarServiceButton: String, CaseIterable, Codable, Sendable, Hasha
         case .router: return "Router"
         case .macIP: return "MacIP"
         case .time: return "Time"
+        case .chat: return "Chat Room"
         case .netBoot: return "NetBoot"
         case .dialIn: return "Dial-In"
         case .mcp: return "MCP"
@@ -75,6 +78,7 @@ public enum ToolbarServiceButton: String, CaseIterable, Codable, Sendable, Hasha
         case .router: return "AppleTalk Router"
         case .macIP: return "MacIP Gateway"
         case .time: return "Network Time"
+        case .chat: return "Chat Room"
         case .netBoot: return "NetBoot Server"
         case .dialIn: return "Dial-In Server"
         case .mcp: return "MCP Server"
@@ -92,6 +96,7 @@ public enum ToolbarServiceButton: String, CaseIterable, Codable, Sendable, Hasha
         if draft.enableRouter { enabled.insert(.router) }
         if draft.enableMacIPGateway { enabled.insert(.macIP) }
         if draft.enableTimeServer { enabled.insert(.time) }
+        if draft.enableChatRoom { enabled.insert(.chat) }
         if draft.enableNetBootServer { enabled.insert(.netBoot) }
         if draft.enableARAPServer { enabled.insert(.dialIn) }
         if draft.enableMCP { enabled.insert(.mcp) }

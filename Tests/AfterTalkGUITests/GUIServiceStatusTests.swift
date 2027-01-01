@@ -2,6 +2,7 @@
 // AfterTalkGUITests
 
 import AFPServer
+import AfterTalkChat
 import AfterTalkDaemon
 import AfterTalkMCP
 import AirPrintBridge
@@ -52,6 +53,7 @@ struct GUIServiceStatusTests {
         case router = "gui:router"
         case macIP = "gui:macip"
         case timeServer = "gui:time_server"
+        case chat = "gui:chat"
         case netBoot = "gui:netboot"
         case retroProxy = "gui:retro_proxy"
         case arap = "gui:arap"
@@ -114,6 +116,14 @@ struct GUIServiceStatusTests {
             service.sntpPortText = "0"
             service.start(availableInterfaces: interfaces, allowEphemeralPort: true)
             try await wait(for: service.isRunning && service.timeLordRunning && service.sntpRunning, or: service.errorMessage)
+        case .chat:
+            let service = app.chatRoomService
+            service.roomName = "Lounge"
+            service.start(availableInterfaces: interfaces)
+            try await wait(for: service.isRunning, or: service.errorMessage)
+            service.nickname = "Ada"
+            service.openOwnRoom()
+            try await wait(for: service.windows.first?.phase == .joined && service.snapshot?.users.count == 1, or: "")
         case .netBoot:
             let service = app.netBootService
             service.imagesDirectory = setup.folder.path
@@ -178,6 +188,8 @@ struct GUIServiceStatusTests {
                 "transport": setup.transport, "enable_sntp": .bool(true),
                 "sntp_host": .string("127.0.0.1"), "sntp_port": .int(0),
             ]
+        case .chat:
+            ["transport": setup.transport, "room": .string("Lounge"), "nickname": .string("Ada")]
         case .netBoot:
             [
                 "images_dir": .string(setup.folder.path), "server_ip": .string("127.0.0.1"),
@@ -228,6 +240,8 @@ struct GUIServiceStatusTests {
         case .airPrint: [("list_printers", nothing), ("list_jobs", nothing)]
         case .router: [("broadcast_rtmp", nothing)]
         case .macIP, .timeServer: []
+        case .chat:
+            [("send_message", ["text": .string("Hello")]), ("list_messages", nothing), ("list_messages", ["after": .int(1)])]
         case .netBoot:
             [("list_images", nothing), ("list_images", ["images_dir": .string(setup.folder.path)]), ("reload_images", nothing)]
         case .retroProxy:
@@ -327,6 +341,27 @@ struct GUIServiceStatusTests {
                 #expect(status?["is_running"] == .bool(false), "\(kind)")
                 #expect(status?["gui_service_id"]?.stringValue == kind.rawValue)
             }
+            await setup.remove()
+        }
+    }
+
+    @Test("A chat message needs the nickname from Settings, but no open window")
+    func chatWithoutWindow() async throws {
+        try await keepingSettings {
+            let setup = try Setup()
+            let service = setup.app.chatRoomService
+            service.nickname = ""
+            service.start(availableInterfaces: [setup.ethernet])
+            try await wait(for: service.isRunning, or: service.errorMessage)
+            let hello: [String: Value] = ["text": .string("Hello")]
+            await #expect(throws: (any Error).self) {
+                try await setup.backend.serviceAction(serviceID: "gui:chat", action: "send_message", params: hello)
+            }
+            service.nickname = "Ada"
+            _ = try await setup.backend.serviceAction(serviceID: "gui:chat", action: "send_message", params: hello)
+            let lines = await service.server?.snapshot().lines.map(\.summary)
+            #expect(lines == ["Ada joined", "Ada: Hello", "Ada left"])
+            service.stop()
             await setup.remove()
         }
     }

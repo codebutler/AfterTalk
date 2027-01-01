@@ -660,6 +660,9 @@ public final class TimbuktuQDPDecoder {
     private var saveStack: [SavedBits] = []
     private var stagedBitmap: StagedBitmap?
     private var stagedRegion: RegionData?
+    /// Points of a polygon too large for one chunk (`0x75`/`0x76`), in local coordinates. The drawing opcode
+    /// that follows names it with the size `0xFFFF`, as for ``stagedRegion``.
+    private var stagedPolygon: [TimbuktuCoordCoder.Point] = []
     /// Pixels and bytes drawn, decoded or copied since `feed(_:)` was called, compared with `workLimit`.
     private var workDone = 0
     /// Screens' worth of work the current `feed(_:)` call may do.
@@ -1010,12 +1013,13 @@ public final class TimbuktuQDPDecoder {
             // Start staged polygon
             _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c)
             _ = try coords.readDeltaRect(payload, cursor: &c)
-            while c < payload.count { _ = try coords.readDeltaPoint(payload, cursor: &c) }
+            stagedPolygon = []
+            try readStagedPoints(payload, cursor: &c)
             return false
 
         case 0x76:
             // Continue staged polygon
-            while c < payload.count { _ = try coords.readDeltaPoint(payload, cursor: &c) }
+            try readStagedPoints(payload, cursor: &c)
             return false
 
         case 0x77:
@@ -1956,9 +1960,20 @@ public final class TimbuktuQDPDecoder {
     /// Reads the points of a polygon, in local coordinates.
     private func readPoly(_ buf: [UInt8], cursor c: inout Int) throws -> [TimbuktuCoordCoder.Point] {
         let polySize = try TimbuktuCoordCoder.readCompactU16(buf, cursor: &c)
-        if polySize == 0xFFFF || polySize < 10 { return [] }
+        if polySize == 0xFFFF { return stagedPolygon }
+        if polySize < 10 { return [] }
         _ = try coords.readDeltaRect(buf, cursor: &c) // polyBBox
         return try (0..<((Int(polySize) - 10) / 4)).map { _ in try coords.readDeltaPoint(buf, cursor: &c) }
+    }
+
+    /// Reads the points in the rest of a `0x75` or `0x76` chunk and adds them to ``stagedPolygon``.
+    private func readStagedPoints(_ buf: [UInt8], cursor c: inout Int) throws {
+        while c < buf.count {
+            guard stagedPolygon.count < Self.maxPolygonPoints else {
+                throw TimbuktuError.qdpDecodeFailed("Oversized 0x76 staged polygon")
+            }
+            stagedPolygon.append(try coords.readDeltaPoint(buf, cursor: &c))
+        }
     }
 
     private func readCachedText(_ buf: [UInt8], cursor c: inout Int) throws -> [UInt8] {
@@ -2049,6 +2064,7 @@ public final class TimbuktuQDPDecoder {
         saveStack.removeAll()
         stagedBitmap = nil
         stagedRegion = nil
+        stagedPolygon = []
     }
 
     /// Converts a local GrafPort rectangle to global screen coordinates by subtracting `port.origin`
@@ -2209,6 +2225,9 @@ public final class TimbuktuQDPDecoder {
     /// Transitions in one staged region (`0x73`/`0x74`). A QuickDraw region is at most 64 KB of 16-bit words
     /// (*Inside Macintosh: Imaging with QuickDraw*, Ch. 2, `rgnSize`), so no real region has more.
     private static let maxRegionTransitions = 32_768
+    /// Points in one staged polygon. `polySize` is a 16-bit byte count that includes 10 bytes of header
+    /// (*Inside Macintosh: Imaging with QuickDraw*, Ch. 3, `Polygon`), and a point has 4 bytes.
+    private static let maxPolygonPoints = (0xFFFF - 10) / 4
     private static let maxPixPatPixels = 4_194_304  // 2048x2048 (16 MiB)
     private static let maxStagedBitmapBytes = 67_108_864 // 64 MiB
 

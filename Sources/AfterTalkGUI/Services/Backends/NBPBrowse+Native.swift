@@ -166,7 +166,8 @@ extension NBPBrowseService {
                         sendCount += 1
                     }
 
-                    if let datagram = try await client.io.readDDP() {
+                    // On a quiet network nothing arrives for minutes, and the next lookup must not wait for that.
+                    if let datagram = try await client.io.nextDatagram(before: .now + .milliseconds(250)) {
                         if datagram.protocolType == DDPConstants.protocolNBP {
                             let tuples = NBPParser.parseLookupReply(datagram.payload)
                             if !tuples.isEmpty {

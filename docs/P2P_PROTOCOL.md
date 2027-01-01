@@ -356,7 +356,7 @@ A signed message with the sender's keys, sealed to the recipient (§3.2), on `in
 
 - **`kind` values (`TrustInboxKind`):**
   - `"trust_request"` — request mutual trust (optionally carrying a single-use `inviteToken` for auto-approval).
-  - `"trust_accepted"` — recipient approved the request; triggers pairwise topic subscription and WebRTC connection.
+  - `"trust_accepted"` — recipient approved the request; triggers pairwise topic subscription and WebRTC connection. Without a relay, or without the peer's keys, it waits like a `trust_request`, and `trust_revoked` does too. The waiting ones are kept in the trust store (`unsentNotices`), so they also go out after a restart, until a relay answers `["OK", <event id>, true, ...]` (NIP-01).
   - `"trust_revoked"` — sender revoked or blocked the peer; triggers immediate session teardown.
   - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen`.
 - **Field bounds:** `displayName` max `48` chars, `zoneName` max `32` chars, `note` max `140` chars.
@@ -828,15 +828,16 @@ Even when `allowLocalLANBridge == true` for a Trusted Peer, P2P LAN bridging is 
 
 *(Note: `.aurp` exterior ports preserve RFC 1504 multi-hop export/forwarding across local non-exterior ports while still unconditionally obeying Invariant 1.)*
 
-#### Invariant 3 — Wire-Level Inbound Policy Filter (`P2PPacketPolicyFilter`)
+#### Invariant 3 — Wire-Level Inbound Policy Filter (`P2PPacketPolicyFilter`, `PeerServiceGate`)
 
 Executed on every inbound DDP datagram in both `P2PRouterPort` and `P2PAppleTalkService` **before** handoff to `AppleTalkRouter` or local services:
 
 | DDP Protocol Type | Policy Check |
 | --- | --- |
 | `1` (RTMP Data), `4` (AEP Echo), `5` (RTMP Req), `6` (ZIP) | Always accepted |
-| `2` (NBP) | If both `allowAppleShare` and `allowPrinting` are `true`, accepted. Otherwise extracts the first NBP tuple's entity type Pascal string (case-insensitive): rejects `"afpserver"` substring when `!allowAppleShare`; rejects Classic Mac printer types (`"lq"`, `"laserwriter"`, `"imagewriter"`, `"deskwriter"`, `"stylewriter"`, `"grayshare"`, `"printer share"`, `"printershare"`) when `!allowPrinting`. A lookup for all types (`=`) passes; `P2PRouterPort` leaves printers out of the `LkUp-Reply` packets it sends to a peer that may not print. |
-| `3` (ATP) carrying a PAP `OpenConn` or `SendStatus` request | Rejected when `!allowPrinting`, so knowing a printer's address does not help. Otherwise as in the next row. |
+| `2` (NBP) | If both `allowAppleShare` and `allowPrinting` are `true`, accepted. Otherwise extracts the first NBP tuple's entity type Pascal string (case-insensitive): rejects `"afpserver"` substring when `!allowAppleShare`; rejects Classic Mac printer types (`"lq"`, `"laserwriter"`, `"imagewriter"`, `"deskwriter"`, `"stylewriter"`, `"grayshare"`, `"printer share"`, `"printershare"`) when `!allowPrinting`. A lookup for all types (`=`) passes; the `LkUp-Reply` packets sent to a peer leave out the services that it may not use. A `LkUp-Reply` from the peer is always accepted: it names what the peer offers, and the permissions cover only what it may use here. |
+| Any type to a socket known to be a printer's or a file server's | Rejected when `!allowPrinting` or `!allowAppleShare`. The node learns this from the packets it sends to the peer: NBP `LkUp-Reply`, and the replies to PAP `OpenConn` and ASP `OpenSess`, which name the socket of the connection. |
+| `3` (ATP) request to a socket that is not known | Rejected when `!allowPrinting` and the second user byte is a PAP `OpenConn` (1) or `SendStatus` (8), and when `!allowAppleShare` and the first is an ASP `GetStatus` (3) or `OpenSess` (4), so knowing an address does not help. Otherwise as in the next row. |
 | All other types (ATP/ASP/PAP `3`, ADSP `7`, MacIP `22`, games) | Accepted iff `allowAppleShare \|\| allowPrinting \|\| allowLocalLANBridge` |
 
 #### Invariant 4 — Fail-Closed Exterior Export & Synchronous AFP Origin Attribution

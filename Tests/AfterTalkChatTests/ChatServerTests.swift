@@ -251,6 +251,92 @@ struct ChatClientTests {
         for visit in visits { visit.node.close() }
     }
 
+    private func visit(
+        _ ether: VirtualEthernet, node number: UInt8, as name: String, room: AppleTalkAddress
+    ) async throws -> (client: ChatClient, lines: AsyncThrowingStream<ChatLine, any Error>, node: AppleTalkNode) {
+        let node = ether.node(number)
+        try await node.start()
+        let socket = try await node.openSocket(nil)
+        let client = ChatClient(io: socket, socket: socket.number, room: room)
+        return (client, try await client.join(as: name), node)
+    }
+
+    /// The Macs have the same address, on networks that are not connected.
+    @Test func oneRoomOnTwoNetworks() async throws {
+        let ethers = [VirtualEthernet(), VirtualEthernet()]
+        let hosts = ethers.map { $0.node(1) }
+        let server = ChatServer(configuration: try ChatServerConfiguration(roomName: "Test"))
+        await #expect(throws: ChatServerError.notRunning) { try await server.addNetwork(node: hosts[0], interface: "a") }
+        await server.open()
+        #expect(await server.snapshot().isRunning)
+        for (host, name) in zip(hosts, ["a", "b"]) {
+            try await host.start()
+            try await server.addNetwork(node: host, interface: name)
+        }
+        let places = await server.snapshot().networks
+        #expect(places.map(\.interface) == ["a", "b"])
+        let ada = try await visit(ethers[0], node: 2, as: "Ada", room: places[0].address)
+        let ben = try await visit(ethers[1], node: 2, as: "Ben", room: places[1].address)
+        try await ada.client.send("Hello")
+        for try await line in ben.lines where line.event == .message {
+            #expect(line.nickname == "Ada" && line.text == "Hello")
+            break
+        }
+        #expect(await server.snapshot().sessionCount == 2)
+
+        await server.removeNetwork(interface: "b")
+        #expect(await server.snapshot().sessions.map(\.login.nickname) == ["Ada"])
+        #expect(await server.interfaces == ["a"])
+        await ada.client.leave()
+        await server.stop()
+        #expect(await !server.snapshot().isRunning)
+        for node in hosts + [ada.node, ben.node] { node.close() }
+    }
+
+    /// Wi-Fi and Ethernet often lead to the same network. A Mac should see one room there, not two.
+    @Test func theSameNetworkTwiceShowsTheRoomOnce() async throws {
+        let ether = VirtualEthernet()
+        let hosts = [ether.node(1), ether.node(2)]
+        let server = ChatServer(configuration: try ChatServerConfiguration(roomName: "Test"))
+        await server.open()
+        for (host, name) in zip(hosts, ["ethernet", "wifi"]) {
+            try await host.start()
+            try await server.addNetwork(node: host, interface: name)
+        }
+        #expect(await eventually { await server.snapshot().networks.map(\.interface) == ["ethernet"] })
+        #expect(await server.interfaces == ["ethernet", "wifi"])
+
+        // The first one is gone, so the other one shows the room after a while.
+        await server.removeNetwork(interface: "ethernet")
+        #expect(await eventually { await server.snapshot().networks.map(\.interface) == ["wifi"] })
+        await server.stop()
+        for host in hosts { host.close() }
+    }
+
+    @Test func theHostComesAndGoes() async throws {
+        let server = ChatServer(
+            io: FakeLink(address: AppleTalkAddress(network: 1, node: 5, socket: 0)), interface: "test",
+            configuration: try ChatServerConfiguration(roomName: "Test")
+        )
+        await #expect(throws: ChatServerError.notRunning) { try await server.enter(as: "Ada") }
+        try await server.start()
+        await #expect(throws: ChatServerError.noNickname) { try await server.post("Hello") }
+        try await server.enter(as: "Ada")
+        try await server.enter(as: "ADA") // The same person
+        try await server.post("Hello")
+        #expect(await server.snapshot().nickname == "ADA")
+        try await server.enter(as: "Grace")
+        #expect(await server.snapshot().sessions.map(\.login.nickname) == ["Grace"])
+        await server.leave()
+        await #expect(throws: ChatServerError.noNickname) { try await server.post("Hello") }
+        await #expect(throws: ChatServerError.emptyMessage) { try await server.post(" ", visitingAs: "Alan") }
+        try await server.post("Hi", visitingAs: "Alan")
+        let snapshot = await server.snapshot()
+        #expect(snapshot.nickname == nil && snapshot.isRunning)
+        #expect(snapshot.lines.map(\.summary) == ["Ada joined", "ADA: Hello", "Grace joined", "ADA left", "Grace left", "Alan joined", "Alan: Hi", "Alan left"])
+        await server.stop()
+    }
+
     @Test func aVisitGoesOnAfterTheRoomStartsAgain() async throws {
         let ether = VirtualEthernet()
         let nodes = (host: ether.node(1), guest: ether.node(2))

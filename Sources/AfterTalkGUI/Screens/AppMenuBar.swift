@@ -407,6 +407,15 @@ struct AppMenuBar {
             MenuBarItem("Time Activity...") {
                 appState.openTimeActivityWindow()
             }
+            MenuBarItem("Chat Room", isEnabled: { appState.chatRoomService.isRunning }) {
+                appState.chatRoomService.openOwnRoom()
+            }
+            MenuBarItem("Chat Activity...") {
+                appState.openChatActivityWindow()
+            }
+            MenuBarItem("Chat Settings...") {
+                appState.openChatSettingsWindow()
+            }
             MenuBarItem("Retro Proxy Settings...") {
                 appState.openRetroProxySettingsWindow()
             }

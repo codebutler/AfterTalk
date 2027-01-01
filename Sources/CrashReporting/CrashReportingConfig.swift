@@ -254,6 +254,7 @@ public struct CrashReportingConfig: Sendable, Equatable {
     /// 3. Compile-time `CrashReportingConfig.defaultDSN` (empty unless baked in at release time)
     public static func forComponent(
         _ component: CrashReportingComponent,
+        appVersion: String? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         infoDictionary: [String: Any]? = Bundle.main.infoDictionary
     ) -> CrashReportingConfig {
@@ -264,7 +265,7 @@ public struct CrashReportingConfig: Sendable, Equatable {
         return CrashReportingConfig(
             dsn: resolvedDSN,
             component: component,
-            appVersion: bundleVersion,
+            appVersion: appVersion ?? bundleVersion,
             buildNumber: bundleBuild,
             cacheDirectoryURL: cacheDir
         )

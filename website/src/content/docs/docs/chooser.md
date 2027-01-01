@@ -1,22 +1,23 @@
 ---
 title: Chooser
-description: Browse AppleShare file servers, AppleTalk printers, remote control hosts, AppleTalk zones, Bonjour and SLP services, Saved Servers, and unified Remote Computer Get Info in AfterTalk’s Classic Mac Chooser.
+description: Browse AppleShare file servers, AppleTalk printers, remote control hosts, chat rooms, AppleTalk zones, Bonjour and SLP services, Saved Servers, and unified Remote Computer Get Info in AfterTalk’s Classic Mac Chooser.
 ---
 
-AfterTalk’s **Chooser** (**⌘2**, or click the **Chooser** icon in the top-right segmented toggle) brings the classic Mac OS two-column Chooser experience into the main window directly beneath the unified 48×42 toolbar. Use it whenever you want a traditional zone-and-list browser for file servers, printers, or remote computers alongside Saved Servers and one-keystroke **Get Info (`⌘I`)**.
+AfterTalk’s **Chooser** (**⌘2**, or click the **Chooser** icon in the top-right segmented toggle) brings the classic Mac OS two-column Chooser experience into the main window directly beneath the unified 48×42 toolbar. Use it whenever you want a traditional zone-and-list browser for file servers, printers, remote computers, or chat rooms alongside Saved Servers and one-keystroke **Get Info (`⌘I`)**.
 
 ![AfterTalk Chooser showing AppleShare servers discovered on the network, AppleTalk zones, and saved servers](/AfterTalk/gui/light/chooser.png)
 ![AfterTalk Chooser showing AppleShare servers discovered on the network, AppleTalk zones, and saved servers](/AfterTalk/gui/dark/chooser.png)
 
 *Classic Mac-inspired Chooser in AfterTalk*
 
-## Three service views
+## Four service views
 
 Select a service icon in the top-left well to filter the right-hand browser:
 
 - **AppleShare:** Lists every file server discovered across **AppleTalk NBP** (`AFPServer`), **Bonjour** (`_afpovertcp._tcp`), **SLPv1/v2** (Mac OS 8.5–9 Network Browser), and connected [Internet Peering](/AfterTalk/docs/peers/) peers under **On Network**, plus your bookmarked **Saved Servers** below. Double-click a server (or press **Enter**) to sign in and open its volumes in AfterTalk, macOS Finder (FSKit), or Linux FUSE 3.
 - **Printers:** Lists discovered AppleTalk printers (`LaserWriter`, `ImageWriter`, `ImageWriter II`, `LQ`, `DeskWriter`, `StyleWriter`) with distinct vintage printer icons. Select a printer to query live PAP status, click **Print File…** to send a document, or right-click a LaserWriter to open [LaserWriter Utility](/AfterTalk/docs/printing/#laserwriter-utility-pap). A StyleWriter that a Mac shares is listed too. That Mac prints the file, so it must stay on.
 - **Remote Control:** Merges all remote administration and scripting hosts across your active interfaces — **Apple Network Assistant / ARD** (`MLS 2.0` over AppleTalk DDP and IPv4 UDP `3283`), **Timbuktu Pro** (`Timbuktu Host` over AppleTalk and TCP/IP), and **Program Linking** (`PPCToolBox` and `eppc://` TCP `3031`) — with quick actions to **Observe**, **Control**, open **Program Linking**, send messages, lock screens, or add a host by IP.
+- **Chat:** Lists the [chat rooms](/AfterTalk/docs/chat/) on your network, and the one of this computer. Double-click a room to join it.
 
 ![AfterTalk Chooser in Remote Control mode showing vintage Macs ready for Observe, Control, Program Linking, and administration](/AfterTalk/gui/light/remote.png)
 ![AfterTalk Chooser in Remote Control mode showing vintage Macs ready for Observe, Control, Program Linking, and administration](/AfterTalk/gui/dark/remote.png)

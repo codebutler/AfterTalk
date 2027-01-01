@@ -56,7 +56,9 @@ private func parseWidgetGalleryArgs(into appState: AppState) {
 MainActor.assumeIsolated {
     // Initialize privacy-preserving crash reporting as early as possible
     // (complete no-op when unconfigured, in DEBUG/CI/screenshot runs, or opted out).
-    CrashReportingService.shared.startIfAllowed(config: .forComponent(.gui))
+    CrashReportingService.shared.startIfAllowed(config: .forComponent(
+        .gui, appVersion: AfterTalkVersionResolver.resolve(probe: .current()).versionString
+    ))
 
     let appState = AppState(isInteractiveMockMode: ScreenshotCapture.isInteractiveMockMode)
     appState.refreshInterfaces()
