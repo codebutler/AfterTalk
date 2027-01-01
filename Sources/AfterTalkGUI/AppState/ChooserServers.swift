@@ -85,7 +85,10 @@ final class ChooserServers {
         // Deduplicate NBP AFPServer rows against live Bonjour and SLP servers, preferring TCP/IP.
         // When both report a ServerSignature, compare signatures directly so two distinct servers
         // sharing a name stay separate (and receive transport suffixes); otherwise match by name.
+        // A server that the user saved over AppleTalk keeps its row, which has its address of today.
+        let savedOverAppleTalk = saved.servers.filter { $0.transportType != "tcp" }
         let survivingNBP = discovered.filter { disc in
+            if savedOverAppleTalk.contains(where: { discoveredServer(disc, matchesSaved: $0) }) { return true }
             let matchedBonjour = bonjour.contains { b in
                 if let bSig = b.serverSignature, !bSig.isEmpty,
                    let dSig = disc.serverSignature, !dSig.isEmpty {
@@ -150,8 +153,8 @@ final class ChooserServers {
 
         let savedOnly = saved.servers.filter { saved in
             switch saved.transportType {
-            case "ethertalk":
-                return !discovered.contains { discoveredServer($0, matchesSaved: saved) }
+            case "ethertalk", "ltoudp", "tashtalk", "aurp":
+                return !survivingNBP.contains { discoveredServer($0, matchesSaved: saved) }
             case "tcp":
                 return !bonjour.contains { bonjourServer($0, matchesSaved: saved) }
                     && !survivingSLP.contains { slpServer($0, matchesSaved: saved) }
@@ -189,11 +192,33 @@ final class ChooserServers {
     }
 
     private func isAddress(of server: DiscoveredServer, savedIn saved: SavedServer) -> Bool {
-        saved.transportType == "ethertalk" && saved.host == "\(server.network).\(server.node).\(server.socket)"
+        saved.transportType != "tcp" && saved.host == "\(server.network).\(server.node).\(server.socket)"
     }
 
+    /// Whether the server was found on the link that `saved` connects over.
     private func isInterface(of server: DiscoveredServer, savedIn saved: SavedServer) -> Bool {
-        saved.interface == server.interface
+        let interface = server.interface.lowercased()
+        switch saved.transportType {
+        case "ltoudp":
+            guard interface.hasPrefix(LToUDPConstants.interfacePrefix) else { return false }
+            let link = LToUDPConstants.parseSpec(server.interface)
+            return (saved.interface ?? LToUDPConstants.defaultMulticastGroup)
+                == (link?.group ?? LToUDPConstants.defaultMulticastGroup)
+                && saved.port == (link?.port ?? LToUDPConstants.defaultPort)
+        case "tashtalk":
+            guard TashTalkConstants.isTashTalkInterface(server.interface),
+                  let device = TashTalkConstants.parseSpec(server.interface) else { return false }
+            return saved.interface.flatMap(TashTalkConstants.parseSpec) == device
+        case "aurp":
+            guard interface.hasPrefix(AURPConstants.interfacePrefix),
+                  let link = AURPConstants.parseSpec(server.interface) else { return false }
+            return saved.interface?.caseInsensitiveCompare(link.peerHost) == .orderedSame
+                && saved.port == link.peerPort
+        default:
+            break
+        }
+        guard !interface.contains("://") || PeerAppleTalkNode.isPeerInterface(server.interface) else { return false }
+        return saved.interface == server.interface
             || !PeerAppleTalkNode.isPeerInterface(server.interface)
             && (saved.interface == nil || server.interface.isEmpty)
     }

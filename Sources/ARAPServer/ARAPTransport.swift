@@ -169,6 +169,9 @@ public actor ARAPServer {
 
     private weak var externalRouter: AppleTalkRouter?
     private var ownedRouter: AppleTalkRouter?
+    private var routerProblem: String?
+    /// Ports that a router of this server's own joins with `routerPort`.
+    private let bridgePorts: [any RouterPort]
     private let onUpdate: (@Sendable (ARAPServerSnapshot) -> Void)?
 
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
@@ -225,11 +228,72 @@ public actor ARAPServer {
             )
         )
         self.externalRouter = router
+        self.bridgePorts = bridgePorts
         self.onUpdate = onUpdate
         if router == nil && configuration.protocolMode != .ppp {
-            let allPorts: [any RouterPort] = [self.routerPort] + bridgePorts
-            let routerConfig = AppleTalkRouterConfig(ports: allPorts.map(\.config))
-            self.ownedRouter = AppleTalkRouter(config: routerConfig, ports: allPorts)
+            self.ownedRouter = Self.makeOwnRouter(ports: [self.routerPort] + bridgePorts)
+        }
+    }
+
+    private static func makeOwnRouter(ports: [any RouterPort]) -> AppleTalkRouter {
+        AppleTalkRouter(config: AppleTalkRouterConfig(ports: ports.map(\.config)), ports: ports)
+    }
+
+    /// Adds the dial-in port to `router`, unless that has its network number already: replies to callers
+    /// would then go to the other network.
+    private func join(_ router: AppleTalkRouter) async throws {
+        do {
+            try await router.attachPort(routerPort, onlyIfFree: true)
+        } catch RouterConfigError.overlappingRanges(_, let other) {
+            throw ARAPServerError.networkInUse(configuration.network, port: other)
+        } catch RouterConfigError.duplicatePortID(let other) {
+            throw ARAPServerError.networkInUse(configuration.network, port: other)
+        }
+    }
+
+    /// Moves the dial-in port of a running server to another router, or to a router of its own when
+    /// `router` is `nil` or has another cable with the same network number. Connected callers stay connected and keep their node numbers.
+    ///
+    /// Call it before a router that is about to stop closes its ports, and not twice at once.
+    public func attachRouter(_ router: AppleTalkRouter?) async {
+        guard isRunning, configuration.protocolMode != .ppp else { return }
+        if let router {
+            guard router !== externalRouter else { return }
+        } else {
+            guard ownedRouter == nil else { return }
+        }
+        let gen = lifecycleGeneration
+
+        let oldOwn = ownedRouter
+        let oldExternal = externalRouter
+        ownedRouter = nil
+        externalRouter = nil
+        routerProblem = nil
+        defer { if lifecycleGeneration == gen { notifyUpdate() } }
+        await oldOwn?.stop()
+        await oldExternal?.detachPort(id: routerPort.id)
+
+        // `stop()` finds the new router in these properties, and either call then gives up if the
+        // server was stopped in the meantime.
+        if let router, lifecycleGeneration == gen {
+            externalRouter = router
+            do {
+                try await join(router)
+                return
+            } catch {
+                guard lifecycleGeneration == gen else { return }
+                externalRouter = nil
+                routerProblem = (error as? ARAPServerError)?.errorDescription
+                serverLogger.warning("Dial-in port could not join the router: \(error)")
+            }
+        }
+        guard lifecycleGeneration == gen else { return }
+        let own = Self.makeOwnRouter(ports: [routerPort] + bridgePorts)
+        ownedRouter = own
+        do {
+            try await own.start()
+        } catch {
+            serverLogger.warning("Dial-in port could not start its own router: \(error)")
         }
     }
 
@@ -252,7 +316,8 @@ public actor ARAPServer {
             pppPrimaryDNS: includePPP ? configuration.pppPrimaryDNS : nil,
             pppSecondaryDNS: includePPP ? configuration.pppSecondaryDNS : nil,
             clients: sortedClients,
-            totalSessionsServed: totalSessionsServed
+            totalSessionsServed: totalSessionsServed,
+            routerProblem: routerProblem
         )
     }
 
@@ -303,10 +368,19 @@ public actor ARAPServer {
         do {
             // Attach ARAPRouterPort when ARAP is enabled (.auto or .arap).
             if configuration.protocolMode != .ppp {
-                if let externalRouter {
-                    try await externalRouter.attachPort(routerPort)
-                    attachedExternal = true
-                } else if let ownedRouter {
+                routerProblem = nil
+                if let router = externalRouter {
+                    do {
+                        try await join(router)
+                        attachedExternal = true
+                    } catch let error as ARAPServerError {
+                        // PPP callers are not affected, and ARAP callers still reach each other.
+                        externalRouter = nil
+                        routerProblem = error.errorDescription
+                        ownedRouter = Self.makeOwnRouter(ports: [routerPort] + bridgePorts)
+                    }
+                }
+                if !attachedExternal, let ownedRouter {
                     try await ownedRouter.start()
                     startedOwned = true
                 }

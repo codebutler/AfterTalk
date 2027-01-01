@@ -182,7 +182,7 @@ extension GUIMCPBackend {
 
             case "gui:arap":
                 let svc = appState.arapService
-                svc.start(attachedRouter: appState.routerService.activeRouter)
+                svc.start()
 
             case "gui:netboot":
                 let svc = appState.netBootService

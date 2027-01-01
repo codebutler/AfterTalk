@@ -37,24 +37,24 @@ struct ANAActionModals: Screen {
 
     @UIBuilder var body: Void {
         renderConnectIPModal()
-        renderPasswordModal()
-        let selectedName = ana.selectedMachine?.endpoint.name ?? "Selected Computer"
+        let machine = ana.dialogMachine
+        let computerName = machine?.endpoint.name ?? "Classic Mac"
         ANAMessageModal(
             name: "Send Message###ana_send_message_modal",
             trigger: ana.$showSendMessageModal,
-            computerName: selectedName,
+            computerName: computerName,
             draft: ana.$messageBodyDraft
         ) { [self] in
-            guard let machine = ana.selectedMachine else { return }
+            guard let machine else { return }
             ana.sendMessage(to: machine, body: ana.messageBodyDraft, useHelper: useHelper(for: machine))
         }
         ANALockModal(
             name: "Lock Screen###ana_lock_modal",
             trigger: ana.$showLockModal,
-            computerName: selectedName,
+            computerName: computerName,
             draft: ana.$lockMessageDraft
         ) { [self] in
-            guard let machine = ana.selectedMachine else { return }
+            guard let machine else { return }
             ana.setScreenLocked(
                 for: machine,
                 locked: true,
@@ -72,13 +72,13 @@ struct ANAActionModals: Screen {
             appState: appState,
             popupID: "Copy Items###ana_copy_items_modal",
             trigger: ana.$showCopyItemsModal,
-            targetMachine: nil
+            targetMachine: machine
         )
         ANAQuitAppsModal(
             appState: appState,
             popupID: "Quit Applications###ana_quit_apps_modal",
             trigger: ana.$showQuitAppsModal,
-            targetMachine: nil
+            targetMachine: machine
         )
         renderPowerConfirmModal()
         ANAShareScreenModal(appState: appState)
@@ -174,69 +174,6 @@ struct ANAActionModals: Screen {
         }
     }
 
-    @UIBuilder private func renderPasswordModal() -> Void {
-        OpenPopupTrigger("Connect to Client###ana_password_modal", trigger: ana.$showPasswordModal)
-        PopupModal(
-            "Connect to Client###ana_password_modal",
-            onDismiss: { ana.cancelPasswordPrompt() }
-        ) { [self] in
-            let startX = UI.cursorPos.x
-            let modalW: Float = 360
-            let fieldColX = startX + 80
-            let pendingMachine = ana.machines.first(where: { $0.id == ana.pendingAuthMachineID })
-            let name = pendingMachine?.endpoint.name ?? "Classic Mac"
-
-            Image(textureID: SystemIconTextures.shared.monitor32, size: ImVec2(32, 32))
-            SameLine(spacing: 12)
-            Group {
-                Text("Enter the Network Assistant credentials for")
-                Text("\"\(name)\":")
-            }
-
-            Spacing()
-            Text("User:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: fieldColX)
-            SetNextItemWidth(modalW - 80)
-            InputText("##ana_user_input", text: ana.$usernameDraft)
-
-            Text("Password:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: fieldColX)
-            if UI.isWindowAppearing {
-                SetKeyboardFocusHere()
-            }
-            SetNextItemWidth(modalW - 80)
-            InputText(
-                "##ana_pwd_input",
-                text: ana.$passwordDraft,
-                flags: ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue)
-            )
-            Caption("Leave User blank for Classic Mac OS (default password: xyzzy).")
-
-            if !ana.passwordPromptError.isEmpty {
-                Spacing()
-                ErrorText(ana.passwordPromptError)
-            }
-
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("Cancel", minWidth: 84) { [self] in
-                        ana.cancelPasswordPrompt()
-                        ana.passwordPromptError = ""
-                        CloseCurrentPopup.now()
-                    },
-                    DialogButton("Connect", minWidth: 84, isDefault: true) { [self] in
-                        CloseCurrentPopup.now()
-                        ana.submitPasswordPrompt { [self] iface in
-                            guard !iface.isEmpty, iface != "udp" else { return false }
-                            return appState.shouldUseHelper(forInterface: iface)
-                        }
-                    },
-                ],
-                width: modalW
-            )
-        }
-    }
-
     @UIBuilder private func renderLaunchAppModal() -> Void {
         OpenPopupTrigger("Open Application###ana_launch_modal", trigger: ana.$showLaunchAppModal)
         PopupModal("Open Application###ana_launch_modal") { [self] in
@@ -252,7 +189,7 @@ struct ANAActionModals: Screen {
                         CloseCurrentPopup.now()
                     },
                     DialogButton("Open", minWidth: 84, isDefault: true) { [self] in
-                        if let m = ana.selectedMachine {
+                        if let m = ana.dialogMachine {
                             ana.openApplication(ana.launchAppDraft, on: m, useHelper: useHelper(for: m))
                         }
                         ana.showLaunchAppModal = false
@@ -266,11 +203,11 @@ struct ANAActionModals: Screen {
 
     @UIBuilder private func renderPowerConfirmModal() -> Void {
         AlertModal(name: "Confirm Power Action###ana_power_modal", trigger: ana.$showPowerConfirmModal) { [self] in
-            let machine = ana.selectedMachine
+            let machine = ana.dialogMachine
             let actionName = ana.pendingPowerAction.description
             return Alert(
                 icon: .caution,
-                message: "\(actionName) \"\(machine?.endpoint.name ?? "Selected Computer")\"?",
+                message: "\(actionName) \"\(machine?.endpoint.name ?? "Classic Mac")\"?",
                 detail: "Unsaved work on the remote Classic Mac may be lost.",
                 action: Alert.Action(title: actionName, isEnabled: machine != nil) { [self] in
                     guard let machine else { return }
@@ -409,15 +346,9 @@ struct ANARemoteScreenView: Screen {
                     }
                     Separator()
                     MenuItem("Copy Items...") { [self] in
-                        if let m = machine {
-                            ana.copyItemsTargetMachineID = m.id
-                        }
                         window.showCopyItemsModal = true
                     }
                     MenuItem("Quit Applications...") { [self] in
-                        if let m = machine {
-                            ana.quitAppsTargetMachineID = m.id
-                        }
                         window.showQuitAppsModal = true
                     }
                     Separator()

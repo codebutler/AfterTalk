@@ -322,11 +322,23 @@ public actor AppleTalkRouter {
 
     /// Dynamically attach and open a `RouterPort` while the router is running
     /// (used for `P2PRouterPort` as Trusted Peers come online without restarting local LAN ports).
-    public func attachPort(_ port: any RouterPort) async throws {
+    ///
+    /// - Parameter onlyIfFree: Throw, and change nothing, if a port with this ID exists or its network
+    ///   range is taken, after waiting for a probe that decides that. Otherwise it replaces that port, and gets no route for a range that another
+    ///   cable has.
+    public func attachPort(_ port: any RouterPort, onlyIfFree: Bool = false) async throws {
         guard isRunning else {
             throw RouterConfigError.invalidPortSpec("Router is not running")
         }
         let gen = lifecycleGeneration
+        if onlyIfFree {
+            let detachGen = portDetachGenerations[port.id] ?? 0
+            await waitForProbes(overlapping: port)
+            guard isRunning, lifecycleGeneration == gen, (portDetachGenerations[port.id] ?? 0) == detachGen else {
+                throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
+            }
+            try checkIsFree(port)
+        }
         if activePorts[port.id] != nil {
             await detachPort(id: port.id)
         }
@@ -362,6 +374,16 @@ public actor AppleTalkRouter {
               (portDetachGenerations[port.id] ?? 0) == portDetachGen else {
             await port.close()
             throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
+        }
+
+        if onlyIfFree {
+            // Checked again, because `open` suspends. Nothing suspends from here until the port has its route.
+            do {
+                try checkIsFree(port)
+            } catch {
+                await port.close()
+                throw error
+            }
         }
 
         // If another attachPort for the same ID completed while we were suspended, replace it cleanly.
@@ -409,6 +431,34 @@ public actor AppleTalkRouter {
         }
         await broadcastRTMPDataAllPorts()
         routerLogger.info("Hot-plugged router port '\(port.id)' (\(port.config.kind.rawValue))")
+    }
+
+    /// Throws if `port` exists already, or if its range overlaps a known route or the range that another
+    /// port will use when its probe finds no router (ranges of two networks must not overlap, Inside
+    /// AppleTalk, 2nd Ed., Ch. 5 p. 5-25).
+    private func checkIsFree(_ port: any RouterPort) throws {
+        guard activePorts[port.id] == nil else { throw RouterConfigError.duplicatePortID(port.id) }
+        guard let range = port.config.networkRange else { return }
+        let routed = routingTable.entries.first {
+            !$0.state.isBad && RoutingTable.rangesOverlap($0.networkRange, range)
+        }?.portID
+        if let other = routed ?? portsPlanning(range).first { throw RouterConfigError.overlappingRanges(port.id, other) }
+    }
+
+    /// The ports that have no network yet and will use one that overlaps `range` if they find no router.
+    private func portsPlanning(_ range: AppleTalkNetworkRange) -> [String] {
+        activePorts.values.filter { other in
+            let config = other.port.config
+            return !config.kind.isExterior && !other.isSeeded && config.seedMode != .nonSeed
+                && config.networkRange.map { RoutingTable.rangesOverlap($0, range) } == true
+        }.map(\.port.id)
+    }
+
+    /// Waits until each port that may want the range of `port` has its network. A router on its cable can
+    /// give it another one, and then the range is free.
+    private func waitForProbes(overlapping port: any RouterPort) async {
+        guard let range = port.config.networkRange else { return }
+        for probe in portsPlanning(range).compactMap({ softSeedTasks[$0] }) { await probe.value }
     }
 
     /// Dynamically detach and close a port, withdrawing its routes/zones and notifying peers.
@@ -1330,8 +1380,9 @@ public actor AppleTalkRouter {
             }
 
             // Non-seed or soft-seed range acquisition from existing seed router
+            let learnedRange = rtmp.header.networkRange
+            var joined: ActivePort?
             if !ingress.isSeeded {
-                let learnedRange = rtmp.header.networkRange
                 guard Self.isAssignableRange(learnedRange) else { return }
                 // Another router is on this cable, so this port must not seed a range of its own.
                 softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
@@ -1347,6 +1398,27 @@ public actor AppleTalkRouter {
                 updated.isSeeded = true
                 updated.joinedExistingRouter = true
                 activePorts[packet.portID] = updated
+                joined = updated
+            }
+
+            // The routes go in before anything suspends, so that a port that is being attached
+            // (`checkIsFree`) never sees the new cable without the networks behind it.
+            let hasTunnels = activePorts.values.contains { $0.port.config.kind == .aurp }
+            let before = hasTunnels ? routingTable.entries : []
+            let delta = routingTable.processRTMPData(
+                tuples: rtmp.tuples,
+                fromPort: packet.portID,
+                sender: rtmp.header.routerAddress
+            )
+            for removed in delta.removed {
+                zit.removeNetwork(removed)
+            }
+            for added in delta.added {
+                zit.ensureNetwork(added)
+            }
+            restoreExteriorRoutes()
+
+            if var updated = joined {
                 if !learnedRange.contains(updated.address.network) {
                     let newNet = learnedRange.start
                     // The node the port holds was probed. LocalTalk ports take what they are given without
@@ -1378,20 +1450,6 @@ public actor AppleTalkRouter {
                 }
             }
 
-            let hasTunnels = activePorts.values.contains { $0.port.config.kind == .aurp }
-            let before = hasTunnels ? routingTable.entries : []
-            let delta = routingTable.processRTMPData(
-                tuples: rtmp.tuples,
-                fromPort: packet.portID,
-                sender: rtmp.header.routerAddress
-            )
-            for removed in delta.removed {
-                zit.removeNetwork(removed)
-            }
-            for added in delta.added {
-                zit.ensureNetwork(added)
-            }
-            restoreExteriorRoutes()
             if !delta.added.isEmpty {
                 let targetAddr = AppleTalkAddress(network: rtmp.header.routerNet, node: rtmp.header.routerNode, socket: ZIPConstants.socket)
                 await sendZIPQuery(for: delta.added.map(\.start), outPort: packet.portID, target: .unicast(targetAddr))

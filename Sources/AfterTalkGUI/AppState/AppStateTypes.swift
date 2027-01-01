@@ -273,6 +273,9 @@ enum FocusedWindowKind {
     case serverAddress
     case login
     case changePassword
+    case anaPassword
+    case timbuktuLogin
+    case timbuktuFlashNote
     case volumeSelect
     case browser(BrowserSession)
     case diskImage(DiskImageSession)
@@ -326,6 +329,9 @@ enum AfterTalkWindowID {
     static let serverAddress = "###server_address"
     static let login = "###login_dialog"
     static let changePassword = "###change_password"
+    static let anaPassword = "###ana_password_modal"
+    static let timbuktuLogin = "###timbuktu_auth_modal"
+    static let timbuktuFlashNote = "###timbuktu_flashnote_modal"
     static let cleartextPassword = "###cleartext_password"
     static let closeDuringTransfer = "###close_during_transfer"
     static let volumeSelect = "###volume_select"

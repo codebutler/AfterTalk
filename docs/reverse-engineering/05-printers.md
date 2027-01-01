@@ -174,6 +174,15 @@ Verified in `CODE_DW31_8157`, `8159`, `8166`, `8168`, `8170`, `8178`, `8188`, `8
   - **MISSING IN AFTERTALK:** `PCL3Decoder.swift:412-439` implements `*b M`, `*b Y`, `*b V`, `*b W` (including lowercase combined continuation), but **has no handler for `case (0x2A, 0x62, 0x58)` (`ESC * b <n> X`)**, silently discarding horizontal X-offsets and left-aligning indented raster bands.
 - **DeskWriter-specific status/quality extensions (safely ignored by `PCL3Decoder`):** `ESC * r 1 Q` (print quality), `ESC * o 3 D` / `ESC * o 0 D` (depletion/shingling), `ESC * o 12i12n13i12N` + `ESC * o S` (status/config query), `ESC * r +3 K` / `+2 K` / `0 K`, `ESC & p 0 A`.
 
+### 3.3 EPSON Stylus (`EPSONLQ2`), from documents only
+
+No EPSON driver was available to open, so this rests on published sources, not on a binary or a real printer.
+
+- **NBP type `EPSONLQ2`, PAP.** Axis' OfficeBasic manual tells Mac users to pick "EPSONLQ2" for EPSON inkjets and "DeskWriter" for HP inkjets, and passes the data on unchanged. Gutenprint's FAQ shows the queue `pap://*/Stylus%20PHOTO%20EX/EPSONLQ2`.
+- **Language: ESC/P 2**, *EPSON ESC/P Reference Manual* (December 1997): `ESC @` (C-50), `ESC ( G` (C-169), `ESC ( U` (C-172), `ESC ( v` (C-39), `ESC .` with run length compression (C-193).
+- **The end of a job may never be confirmed.** netatalk-admins (1997, messages 0801 and 0809) describes a Stylus COLOR 800 that takes the whole job, never ends its side, and stays busy until it is unplugged. netatalk's `pap` has `-E` for such printers. AfterTalk waits 10 seconds after the last data and then sends `CloseConn`.
+- **Left out on purpose:** USB-era models want `ESC 01 @EJL 1284.4` first (Gutenprint manual, chapter 5). Nothing says that a LocalTalk card accepts it.
+
 ---
 
 ## 4. Color StyleWriter & StyleWriter II / `GrayShare` (`Printer Share` v1.1.3)

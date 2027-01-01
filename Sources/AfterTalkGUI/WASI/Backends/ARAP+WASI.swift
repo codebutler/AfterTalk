@@ -70,6 +70,9 @@ extension ARAPSharingService {
         await run.untilStopped()
     }
 
+    /// The browser's server stays with the router it was started with.
+    func moveServer(to router: AppleTalkRouter?) async {}
+
     func disconnectClient(id: String, message: String = "Disconnected by administrator.") async -> Bool {
         await (platformRuntime as? WASIARAPServer)?.disconnectClient(id: id, message: message) ?? false
     }

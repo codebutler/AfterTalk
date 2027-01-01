@@ -646,10 +646,17 @@ extern "C" void CImGui_InjectKeyPress(ImGuiKey key, bool shift, bool superMod)
     if (superMod) io.AddKeyEvent(ImGuiMod_Super, false);
 }
 
-extern "C" void CImGui_ClearKeyEvents(void)
+extern "C" void CImGui_ReleaseHeldKeys(void)
 {
     if (!GImGui) return;
-    ImGui::GetIO().ClearInputKeys();
+    // As events, so that presses still waiting in the queue are released too. AddKeyEvent ignores
+    // keys that are already up.
+    ImGuiIO& io = ImGui::GetIO();
+    for (int key = ImGuiKey_Keyboard_BEGIN; key < ImGuiKey_Keyboard_END; key++)
+        io.AddKeyEvent((ImGuiKey)key, false);
+    const ImGuiKey mods[] = { ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiMod_Alt, ImGuiMod_Super };
+    for (ImGuiKey mod : mods)
+        io.AddKeyEvent(mod, false);
 }
 
 extern "C" float PlatinumPushWorkRectMaxX(float max_x)

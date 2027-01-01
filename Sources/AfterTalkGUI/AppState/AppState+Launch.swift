@@ -36,6 +36,7 @@ extension AppState {
             }
             routerService.onRouterStateChanged = { [weak self] router in
                 self?.p2pService.attachRouter(router)
+                self?.arapService.followRouter()
             }
             fileSharingService.onServerStateChanged = { [weak self] core in
                 self?.p2pService.attachAFPServer(core)
@@ -80,6 +81,7 @@ extension AppState {
     func prepareToQuit(stopStatusBar: () -> Void) {
         if !ScreenshotCapture.isAutomatedCaptureSession && !showWidgetGallery {
             persistMainWindowExpandedSize()
+            netBootService.flushPendingApple2AFPPasswordIfNeeded()
         }
         stopStatusBar()
         stopTelemetryHeartbeat()

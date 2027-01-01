@@ -25,13 +25,6 @@ struct ANAShareScreenModal: Screen {
     private var ana: ANAService { appState.anaService }
     private var share: ANAShareScreenGUIState { ana.shareScreen }
 
-    private func targetMachine() -> ANALabMachine? {
-        if let id = share.targetMachineID, let m = ana.machines.first(where: { $0.id == id }) {
-            return m
-        }
-        return ana.selectedMachine
-    }
-
     private func useHelper(for machine: ANALabMachine?) -> Bool {
         guard let iface = machine?.endpoint.interface, !iface.isEmpty, iface != "udp" else {
             return false
@@ -48,9 +41,8 @@ struct ANAShareScreenModal: Screen {
             let fieldColX = startX + labelColW
             let controlW: Float = modalW - labelColW
             let actionBtnW: Float = 82
-            let machine = targetMachine()
-            let targetName = machine?.endpoint.name
-                ?? (share.targetMachineName.isEmpty ? "Selected Workstation" : share.targetMachineName)
+            let machine = share.targetMachine
+            let targetName = machine?.endpoint.name ?? "Selected Workstation"
 
             let remoteSources = ana.shareableRemoteSourceWindows(excludingMachineID: machine?.id)
             let isSharingToThisMachine = share.isSharing && share.activeTargetMachineID == machine?.id

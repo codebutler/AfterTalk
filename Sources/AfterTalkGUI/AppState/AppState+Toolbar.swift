@@ -289,7 +289,7 @@ extension AppState {
             if arapService.isRunning || arapService.isStarting {
                 arapService.stop()
             } else {
-                arapService.start(attachedRouter: routerService.activeRouter)
+                arapService.start()
             }
 
         case .mcp:
