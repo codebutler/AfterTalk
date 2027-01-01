@@ -1,4 +1,4 @@
-# Temporary: runs only on this branch. Try 4.
+# Temporary: runs only on this branch. Try 5.
 name: Chat app
 permissions:
   contents: read
@@ -12,6 +12,30 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Show in the title what the Notification Manager answers, and play no sound
+        run: |
+          python3 - <<'E'
+          p = 'classic/chat/Support.c'
+          s = open(p).read()
+          a = '    gNoticeIsShown = NMInstall(&gNotice) == noErr;\n'
+          assert s.count(a) == 1
+          s = s.replace(a, '''    gNotice.nmSound = NULL;
+              {
+                  OSErr error = NMInstall(&gNotice);
+                  Str255 text, number;
+                  NumToString(error, text);
+                  AppendString(text, "\\p icon ", 255);
+                  NumToString((long)gNotice.nmIcon, number);
+                  AppendString(text, number, 255);
+                  AppendString(text, "\\p size ", 255);
+                  NumToString(gNotice.nmIcon ? GetHandleSize(gNotice.nmIcon) : -1, number);
+                  AppendString(text, number, 255);
+                  if (FrontWindow() != NULL) SetWTitle(FrontWindow(), text);
+                  gNoticeIsShown = error == noErr;
+              }
+          ''')
+          open(p, 'w').write(s)
+          E
       - name: Build the Mac program
         run: |
           docker run --rm -v "$PWD/classic:/src" -w /src ghcr.io/autc04/retro68@sha256:a7e05b23e227259da6f7eed99d54b39b4595fffe26a29ba91916350ca6d2dba3 bash -c '

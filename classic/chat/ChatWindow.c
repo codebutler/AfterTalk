@@ -453,6 +453,7 @@ static void DrawLines(const Chat *chat) {
     MakeLayout(chat, &layout);
     MoveTo(0, layout.input.top - 1);
     LineTo(chat->window->portRect.right, layout.input.top - 1);
+    FrameRect(&layout.bar);  // Also when the scroll bar is hidden
 }
 
 void DrawChatWindow(WindowPtr window) {
