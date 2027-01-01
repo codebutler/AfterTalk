@@ -375,6 +375,25 @@ struct AirPrintAdvertisementTests {
         try await Task.sleep(for: .milliseconds(100))
     }
 
+    @Test("A printer name from the LAN that starts with a dash is passed to avahi-publish-service after --", arguments: ["-h", "--host=other.local", "-a"])
+    func avahiArgumentsEndOptionsBeforeName(displayName: String) throws {
+        let printer = AirPrintBridgedPrinterConfig(
+            displayName: displayName,
+            appleTalkTarget: "\(displayName):LaserWriter",
+            printerType: .laserWriter,
+            zone: "*",
+            address: "65280.42.251",
+            colorSupported: false,
+            enabled: true
+        )
+        let args = AirPrintAdvertisement.avahiPublishArguments(for: printer, host: "192.168.1.10", port: 8631)
+        let endOfOptions = try #require(args.firstIndex(of: "--"))
+        #expect(args[..<endOfOptions].allSatisfy { $0.hasPrefix("--") })
+        #expect(Array(args[endOfOptions...].prefix(4)) == ["--", displayName, "_ipp._tcp", "8631"])
+        #expect(args.first == "--subtype=_universal._sub._ipp._tcp")
+        #expect(args.contains("ty=\(displayName)"))
+    }
+
     @Test("Builds spec-compliant RFC 6763 AirPrint TXT records with mandatory keys and UUID stability")
     func txtRecordCompliance() {
         let printer = AirPrintBridgedPrinterConfig(
