@@ -99,6 +99,7 @@ def main() -> int:
     parser.add_argument("--interval", type=int, default=5, help="seconds between two messages of each Mac")
     parser.add_argument("--loss", type=int, default=0, help="percentage of packets to lose")
     parser.add_argument("--unplug", type=int, default=0, help="seconds to unplug each Mac's network cable for, half way")
+    parser.add_argument("--without-multifinder", action="store_true", help="on System 6, run the program alone")
     parser.add_argument("people", nargs="*", help=f"default: {' '.join(PEOPLE)}")
     args = parser.parse_args()
     names = args.people or list(PEOPLE)
@@ -112,6 +113,9 @@ def main() -> int:
     with Network("aftp") as network:
         room = Server("chat room", [str(args.aft.resolve()), "--log-level", "debug", "chat", "serve", "--name", ROOM,
                                     "--interface", network.add_host_port("ch")], work / "room.log")
+        packets = work / "packets.txt"
+        sniffer = subprocess.Popen(["tcpdump", "-lennt", "-i", network.bridge, "-c", "20000"],
+                                   stdout=packets.open("w"), stderr=subprocess.DEVNULL)
         try:
             room.wait_for("is open", 30)
             for index, name in enumerate(names):
@@ -129,11 +133,12 @@ def main() -> int:
                     else:
                         disk.add_macbinary(":System Folder:Startup Items:", packed)
                 if isinstance(mac, SnowMac):
-                    mac.start_first(program)
+                    mac.start_program(program, multifinder=not args.without_multifinder)
                 mac.boot()
+            late = time.monotonic() + 240
             for name in names:
                 try:
-                    room.wait_for(f"{name} joined", 240)
+                    room.wait_for(f"{name} joined", max(5, late - time.monotonic()))
                 except Exception as error:  # Look at the others all the same
                     log(f"{name}: {error}")
                     ok = False
@@ -173,10 +178,11 @@ def main() -> int:
             for mac in macs.values():
                 mac.stop()
             room.stop()
+            sniffer.terminate()
             subprocess.run(["nft", "delete", "table", "bridge", f"{network.prefix}loss"], stderr=subprocess.DEVNULL)
     for name, mac in macs.items():
         for path in sorted(mac.dir.glob("*.log")):
-            print(f"--- {name} {path.name}\n" + "\n".join(path.read_text(errors="replace").splitlines()[-15:]))
+            print(f"--- {name} {path.name}\n" + "\n".join([line for line in path.read_text(errors="replace").splitlines() if "Bus error" not in line and "keysym" not in line][-60:]))
         try:
             with HFSDisk(mac.disk) as disk:
                 folder = ":System Folder:" if isinstance(mac, SnowMac) else ":System Folder:Startup Items:"
@@ -185,6 +191,14 @@ def main() -> int:
                 print("\n".join([line for line in text if not line.startswith("M ")][:60]))
         except Exception as error:
             print(f"--- {name}'s own log: {error}")
+    print("--- The first packets of each sender")
+    shown: Dict[str, int] = {}
+    for line in packets.read_text(errors="replace").splitlines():
+        sender = line.split(" ", 1)[0]
+        shown[sender] = shown.get(sender, 0) + 1
+        if shown[sender] <= 25:
+            print(line[:300])
+    print(shown)
     print("--- The last lines of the room\n" + "\n".join(room.text().splitlines()[-25:]))
     print("RESULTS")
     for name in names:

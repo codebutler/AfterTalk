@@ -5,9 +5,7 @@ permissions:
 on:
   push:
     branches: [claude/project-thread-9v6pde]
-concurrency:
-  group: chat-probe
-  cancel-in-progress: true
+    paths: [.github/workflows/chat-probe.yml]  # Other pushes must not start or stop an hour's run
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -59,8 +57,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - run: live_chat_probe.py --minutes 4
-          - run: live_mcp_chat.py
+          - run: live_chat_probe.py --minutes 2 Ada
+          - run: live_chat_probe.py --minutes 2 --without-multifinder Ada
+          - run: live_chat_probe.py --minutes 2 Edsger
+          - run: live_chat_probe.py --minutes 15 --loss 5 Grace Alan
+          - run: live_chat_probe.py --minutes 10 --unplug 40 Grace Alan
+          - run: live_chat_probe.py --minutes 12 --unplug 150 Grace Alan
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -70,7 +72,7 @@ jobs:
           tar -xf probe-bin.tar.zst
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends basilisk2 hfsutils xvfb xdotool imagemagick nftables \
-            libsdl2-2.0-0 xfonts-base libasound2t64 libgl1 libglx-mesa0 libegl1 libegl-mesa0 libgbm1 libxcursor1 libxi6 \
+            libsdl2-2.0-0 xfonts-base tcpdump libasound2t64 libgl1 libglx-mesa0 libegl1 libegl-mesa0 libgbm1 libxcursor1 libxi6 \
             libxrandr2 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libvulkan1 mesa-vulkan-drivers
           sudo cp sheepshaver/SheepShaver snowemu /usr/local/bin/
           sudo sysctl vm.mmap_min_addr=0

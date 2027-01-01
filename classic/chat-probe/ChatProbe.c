@@ -650,5 +650,10 @@ int main(void) {
     Say("Done.");
     if (gLog != 0) FSClose(gLog);
     FlushVol(NULL, 0);
+    // In place of the Finder, the Mac would only start it again. `FinderName` is at 0x2E0.
+    while (EqualString((ConstStringPtr)0x910, (ConstStringPtr)0x2E0, false, true)) {
+        SystemTask();
+        GetNextEvent(everyEvent, &event);
+    }
     return 0;
 }

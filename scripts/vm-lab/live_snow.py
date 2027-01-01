@@ -16,9 +16,9 @@ from pathlib import Path
 
 from live_mac import LiveMacError, Mac, log, run, wait_until
 
-# Boot blocks (Inside Macintosh: Files, "Boot Blocks"): the name of the program that the Mac
-# starts first, a Pascal string in 16 bytes.
-STARTUP_PROGRAM = 90
+# Two names in the boot blocks (Inside Macintosh: Files, "Boot Blocks"), Pascal strings in 16 bytes: the
+# program that runs in place of the Finder, and the one that the Mac starts first, here MultiFinder.
+SHELL, FIRST_PROGRAM = 26, 90
 
 
 def hfs_partition(image: Path) -> int:
@@ -58,8 +58,8 @@ class SnowMac(Mac):
             "init_args": {"audio_disabled": True},
         }))
 
-    def start_first(self, program: str) -> None:
-        """Start this program instead of the Finder. It must be in the folder that the Mac starts from."""
+    def start_program(self, program: str, multifinder: bool = True) -> None:
+        """Start this program in place of the Finder. It must be in the System Folder."""
         name = program.encode("mac_roman")
         if not 0 < len(name) < 16:
             raise LiveMacError(f"{program} does not fit in the boot blocks")
@@ -68,9 +68,10 @@ class SnowMac(Mac):
             file.seek(start)
             if file.read(2) != b"LK":
                 raise LiveMacError("The disk has no boot blocks")
-            file.seek(start + STARTUP_PROGRAM)
-            log(f"{self.id}: starts {file.read(16)!r} first, now {program}")
-            file.seek(start + STARTUP_PROGRAM)
+            place = start + (SHELL if multifinder else FIRST_PROGRAM)
+            file.seek(place)
+            log(f"{self.id}: starts {program} in place of {file.read(16)!r}")
+            file.seek(place)
             file.write(bytes([len(name)]) + name.ljust(15, b"\0"))
 
     def boot(self) -> None:
