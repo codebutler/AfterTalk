@@ -1709,6 +1709,18 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.objectTypeErr, "Cannot open a fork of a directory")
         }
 
+        // Only regular files have forks. A FIFO, device node, or socket placed in a share would
+        // otherwise block the opening thread indefinitely in `open(2)` (a FIFO blocks until a writer
+        // appears), which would stall this session. `stat` follows symlinks, matching the path that
+        // will be opened, and reads inode metadata without opening the object.
+        var statBuf = stat()
+        guard unsafe stat(fullPath.path, &statBuf) == 0 else {
+            throw AFPVolumeError.objectNotFound
+        }
+        guard (statBuf.st_mode & S_IFMT) == S_IFREG else {
+            throw AFPVolumeError(.objectTypeErr, "Not a regular file")
+        }
+
         let readOnly = isReadOnly || (accessMode & 0x0002) == 0  // No write access
         // Inside AppleTalk p. 13-118: enforce WriteInhibit (0x0020) when opening for write
         // with kFPObjectLocked (-5032) (remapped to kFPAccessDenied -5000 on AFP 1.1).
