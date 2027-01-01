@@ -41,13 +41,6 @@ private final class WASISNTPResponder {
 }
 
 extension TimeServerService {
-    /// Used for TimeLord when the list of interfaces is empty.
-    static let fallbackInterface: String? = "wasm0"
-
-    static func problem(withInterface interface: String) -> String? {
-        interface == "wasm0" ? nil : "Network Time Server on \(interface) requires the native desktop app."
-    }
-
     /// Runs the enabled servers until the service is stopped: the AppleTalk ATP `TimeLordServer`
     /// (`<name>:TimeLord@<zone>`) on `WASIVirtualEnvironment.node` (`wasm0`) and the RFC 4330
     /// SNTP/NTP responder on `10.0.2.1:<port>` (*Inside AppleTalk, 2nd Ed.* Ch. 7 & Ch. 9; RFC 4330).
@@ -55,8 +48,7 @@ extension TimeServerService {
     func serve(
         _ run: ServiceRunner.Run,
         configuration: TimeServerServiceConfiguration,
-        interface: String,
-        useXPC: Bool
+        networks _: AppleTalkNetworks
     ) async throws {
         // Runs last, when the names of this server are gone.
         run.onStop { WASIVirtualEnvironment.shared.triggerNBPRefresh() }
@@ -67,13 +59,14 @@ extension TimeServerService {
                 _ = try await WASIVirtualEnvironment.node.start()
                 let server = TimeLordServer(
                     node: WASIVirtualEnvironment.node,
+                    interface: "wasm0",
                     configuration: configuration.buildTimeLordConfiguration()
                 )
                 run.onStop { await server.stop() }
-                let address = try await server.start()
+                try await server.start()
                 try run.checkWanted()
                 timeLord = server
-                showTimeLord(server, address: address, interface: interface)
+                showTimeLord { await server.snapshot() }
                 WASIVirtualEnvironment.shared.triggerNBPRefresh()
             } catch {
                 try run.checkWanted()

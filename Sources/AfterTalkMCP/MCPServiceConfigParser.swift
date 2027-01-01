@@ -20,17 +20,11 @@ public enum MCPServiceConfigParser {
 
     public static func parseAFPServer(
         _ cfg: [String: Value],
-        defaultInterface: String? = nil,
-        defaultEnableAppleTalk: Bool = false,
-        defaultEnableTCP: Bool = true,
         requireVolumes: Bool = true
     ) throws -> ParsedAFPServerConfig {
         try parse(cfg) {
             try DaemonServiceConfigParser.parseAFPServer(
                 $0,
-                defaultInterface: defaultInterface,
-                defaultEnableAppleTalk: defaultEnableAppleTalk,
-                defaultEnableTCP: defaultEnableTCP,
                 requireVolumes: requireVolumes,
                 secrets: $1
             )

@@ -653,8 +653,6 @@ public enum NetBootConfigError: Error, LocalizedError, Equatable, Sendable {
     case invalidApple2AFPUsername(String)
     /// The user name or password for Mac OS 9 contains characters that Mac Roman does not have.
     case afpLoginNotMacRoman
-    /// Single-socket AppleTalk transport could not open a dedicated socket for the Apple II AFP startup volume.
-    case apple2AFPSocketUnavailable(String)
 
     public var errorDescription: String? {
         switch self {
@@ -672,8 +670,6 @@ public enum NetBootConfigError: Error, LocalizedError, Equatable, Sendable {
             return "Apple II NetBoot AFP username '\(name)' contains characters not representable in MacRoman (required by AFP 1.1/2.0)."
         case .afpLoginNotMacRoman:
             return "The NetBoot user name and password can only contain characters that Classic Mac OS has (Mac Roman)."
-        case .apple2AFPSocketUnavailable(let reason):
-            return reason
         }
     }
 }
@@ -1012,7 +1008,6 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         netBoot1LeaseSeconds: UInt32 = Defaults.netBoot1LeaseSeconds,
         enableApple2: Bool = false,
         apple2BootDirectoryPath: String? = nil,
-        apple2Interface: String? = nil,
         apple2ServerName: String? = nil,
         apple2Zone: String? = nil,
         apple2Socket: UInt8? = nil,
@@ -1089,7 +1084,6 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         let a2NameTrimmed = (apple2ServerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let a2ZoneTrimmed = (apple2Zone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let a2VolNameTrimmed = (apple2AFPVolumeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let a2IfaceTrimmed = (apple2Interface ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         func optionalFileURL(_ raw: String?) -> URL? {
             guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
@@ -1102,7 +1096,6 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         let apple2Config = A2BootConfiguration(
             isEnabled: enableApple2,
             bootDirectory: a2BootURL,
-            appleTalkInterface: a2IfaceTrimmed,
             serverName: a2NameTrimmed.isEmpty ? effectiveServerName : a2NameTrimmed,
             zone: a2ZoneTrimmed.isEmpty ? "*" : a2ZoneTrimmed,
             socket: apple2Socket,
@@ -1309,19 +1302,6 @@ public struct NetBootServerSnapshot: Sendable, Equatable {
 /// ``BSDPServer``, AFP-over-TCP) and Apple IIgs / Apple IIe ``A2BootServer`` + paired AppleTalk
 /// AFP 1.1/2.0 server with ProDOS metadata & `HasConfigInfo`.
 public actor NetBootServerCoordinator {
-    /// Creates the connection to the AppleTalk network that an interface setting names, such as `"en0"`
-    /// or `"ltoudp"`. It returns the connection, not open yet, and the name to open it with.
-    public typealias AppleTalkIOFactory = @Sendable (_ interface: String) throws -> (
-        io: any AppleTalkDatagramIO, interfaceSpec: String
-    )
-
-    /// Creates an unopened connection bound to a specific DDP `socket` on the AppleTalk network that
-    /// `interface` names (for example, socket 3 for `a2boot` and socket 250 for the paired Apple II
-    /// AFP startup volume when running over single-socket transports such as macOS `XPCDDPDatagramIO`).
-    public typealias AppleTalkSocketIOFactory = @Sendable (_ interface: String, _ socket: UInt8) throws -> (
-        io: any AppleTalkDatagramIO, interfaceSpec: String
-    )
-
     public let configuration: NetBootServerConfiguration
     public let imageManager: NetBootImageManager
 
@@ -1329,23 +1309,22 @@ public actor NetBootServerCoordinator {
     private var bsdpServer: BSDPServer?
     private var afpServer: AFPServerCore?
     private var afpTask: Task<Void, Never>?
-    private var apple2Host: AppleTalkSocketHost?
-    private var apple2Server: A2BootServer?
+    private var apple2Server: A2BootServers?
     private var apple2AFPServer: AFPServerCore?
     private var apple2AFPTask: Task<Void, Never>?
     private var discoveredImages: [NetBootImageSet] = []
     private var isRunning = false
     private var boundAFPPort: UInt16?
 
-    private let appleTalkSocketIOFactory: AppleTalkSocketIOFactory
+    private let networks: AppleTalkNetworks?
     private let onTFTPEvent: (@Sendable (TFTPServerEvent) async -> Void)?
     private let onBSDPEvent: (@Sendable (BSDPServerEvent) async -> Void)?
     private let onA2BootEvent: (@Sendable (A2BootServerEvent) async -> Void)?
 
+    /// - Parameter networks: The AppleTalk networks for Apple II computers, all of this computer if `nil`.
     public init(
         configuration: NetBootServerConfiguration,
-        appleTalkIOFactory: AppleTalkIOFactory? = nil,
-        appleTalkSocketIOFactory: AppleTalkSocketIOFactory? = nil,
+        networks: AppleTalkNetworks? = nil,
         onTFTPEvent: (@Sendable (TFTPServerEvent) async -> Void)? = nil,
         onBSDPEvent: (@Sendable (BSDPServerEvent) async -> Void)? = nil,
         onA2BootEvent: (@Sendable (A2BootServerEvent) async -> Void)? = nil
@@ -1356,15 +1335,7 @@ public actor NetBootServerCoordinator {
             clientsDirectory: configuration.clientsDirectory,
             defaultShadowSizeBytes: configuration.defaultShadowSizeBytes
         )
-        if let appleTalkSocketIOFactory {
-            self.appleTalkSocketIOFactory = appleTalkSocketIOFactory
-        } else if let appleTalkIOFactory {
-            self.appleTalkSocketIOFactory = { interface, _ in
-                try appleTalkIOFactory(interface)
-            }
-        } else {
-            self.appleTalkSocketIOFactory = AppleTalkDatagramOpener.makeInterfaceSocketIOFactory()
-        }
+        self.networks = networks
         self.onTFTPEvent = onTFTPEvent
         self.onBSDPEvent = onBSDPEvent
         self.onA2BootEvent = onA2BootEvent
@@ -1413,8 +1384,7 @@ public actor NetBootServerCoordinator {
         var startedAFPTask: Task<Void, Never>?
         var startedTFTP: TFTPServer?
         var startedBSDP: BSDPServer?
-        var startedHost: AppleTalkSocketHost?
-        var startedA2: A2BootServer?
+        var startedA2: A2BootServers?
         var startedA2AFP: AFPServerCore?
         var startedA2AFPTask: Task<Void, Never>?
 
@@ -1550,23 +1520,10 @@ public actor NetBootServerCoordinator {
                 if a2Cfg.bootDirectory == nil {
                     a2Cfg.bootDirectory = configuration.imagesDirectory
                 }
-                let a2SocketNum = a2Cfg.socket ?? A2BootConstants.defaultSocket
-                let (rawIO, ifaceSpec) = try appleTalkSocketIOFactory(a2Cfg.appleTalkInterface, a2SocketNum)
-
-                let host = AppleTalkSocketHost(io: rawIO, interface: ifaceSpec)
-                _ = try await host.start()
-                startedHost = host
-
-                let a2Socket = try host.openSocket(a2SocketNum)
-                let a2Server = A2BootServer(
-                    io: a2Socket,
-                    interface: ifaceSpec,
-                    ownsIO: false,
-                    configuration: a2Cfg,
-                    onEvent: onA2BootEvent
-                )
-                _ = try await a2Server.start()
+                let networks = networks ?? .all()
+                let a2Server = A2BootServers(on: networks, configuration: a2Cfg, onEvent: onA2BootEvent)
                 startedA2 = a2Server
+                try await a2Server.start()
 
                 if a2Cfg.enableAppleTalkAFP {
                     let (volumeRoot, isReadOnly) = Self.resolveApple2AFPVolumeDirectory(a2Cfg, fallback: configuration.imagesDirectory)
@@ -1580,26 +1537,6 @@ public actor NetBootServerCoordinator {
                     let a2Credentials = configuration.resolvedApple2AFPCredentials
                     if !a2Cfg.afpAllowGuest && a2Credentials == nil {
                         throw NetBootConfigError.apple2AFPCredentialsRequired
-                    }
-
-                    let afpInterfaceSpec: String
-                    let afpIOFactory: @Sendable () throws -> any AppleTalkDatagramIO
-                    if host.hasSingleSocket {
-                        // Single-socket transports (macOS XPCDDPDatagramIO via AfterTalkHelper) bind one
-                        // DDP socket per handle, so open a dedicated handle on socket 250 for the Apple II
-                        // AFP startup volume instead of silently skipping it.
-                        let (afpRawIO, afpSpec) = try appleTalkSocketIOFactory(a2Cfg.appleTalkInterface, 250)
-                        guard (afpRawIO as AnyObject) !== (rawIO as AnyObject) else {
-                            throw NetBootConfigError.apple2AFPSocketUnavailable(
-                                "Apple II NetBoot AFP startup volume requires a separate AppleTalk socket (250), but the configured single-socket transport returned the same handle already used by a2boot. Disable Apple II AFP (--no-a2-afp) or supply a per-socket transport factory."
-                            )
-                        }
-                        afpInterfaceSpec = afpSpec
-                        afpIOFactory = { afpRawIO }
-                    } else {
-                        let afpSocket = try host.openSocket(250)
-                        afpInterfaceSpec = ifaceSpec
-                        afpIOFactory = { afpSocket }
                     }
 
                     // Unlike PowerPC BSDP NetBoot, Apple II NetBoot never registers the built-in
@@ -1621,7 +1558,6 @@ public actor NetBootServerCoordinator {
 
                     var a2AFPConfig = AFPServerConfig(
                         serverName: a2Cfg.serverName,
-                        interface: afpInterfaceSpec,
                         enableAppleTalk: true,
                         enableTCP: false,
                         enableBonjour: false,
@@ -1642,7 +1578,7 @@ public actor NetBootServerCoordinator {
                     let a2Core = try await AFPServerCore(
                         config: a2AFPConfig,
                         volumes: [a2Vol],
-                        ioFactory: afpIOFactory
+                        networks: networks
                     )
                     let startupBox = AFPStartupErrorBox()
                     let a2RunTask = Task {
@@ -1670,7 +1606,6 @@ public actor NetBootServerCoordinator {
             self.afpTask = startedAFPTask
             self.tftpServer = startedTFTP
             self.bsdpServer = startedBSDP
-            self.apple2Host = startedHost
             self.apple2Server = startedA2
             self.apple2AFPServer = startedA2AFP
             self.apple2AFPTask = startedA2AFPTask
@@ -1683,7 +1618,6 @@ public actor NetBootServerCoordinator {
             }
             startedA2AFPTask?.cancel()
             await startedA2?.stop()
-            await startedHost?.stop()
             await startedBSDP?.stop()
             await startedTFTP?.stop()
             if let core = startedAFP {
@@ -1726,10 +1660,6 @@ public actor NetBootServerCoordinator {
         if let a2 = apple2Server {
             apple2Server = nil
             await a2.stop()
-        }
-        if let host = apple2Host {
-            apple2Host = nil
-            await host.stop()
         }
         if let bsdp = bsdpServer {
             bsdpServer = nil

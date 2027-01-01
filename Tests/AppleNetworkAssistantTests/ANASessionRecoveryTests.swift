@@ -157,7 +157,11 @@ struct ANASessionRecoveryTests {
         _ = try await (firstStop, secondStop)
         #expect(await session.isObserving)
         let commands = await workstation.screenCommands
-        #expect(commands.filter { $0 != ANAScreenShareSubcommand.queryDisplay.rawValue } == [1, 3, 1])
+        // A request whose answer is late is sent again, which happens when the machine stands still.
+        let steps = commands.filter { $0 != ANAScreenShareSubcommand.queryDisplay.rawValue }.reduce(into: [UInt16]()) {
+            if $0.last != $1 { $0.append($1) }
+        }
+        #expect(steps == [1, 3, 1])
 
         let ended = Task { for await _ in frames {} }
         try await session.stopObserving()

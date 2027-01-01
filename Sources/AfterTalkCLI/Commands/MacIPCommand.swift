@@ -29,12 +29,12 @@ struct MacIPCommand: AsyncParsableCommand {
     struct Start: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "start",
-            abstract: "Start the MacIP Gateway on EtherTalk or LocalTalk over UDP"
+            abstract: "Start the MacIP Gateway on all AppleTalk networks of this computer"
         )
 
         @OptionGroup var parent: MacIPCommand
 
-        @Option(name: [.short, .long], help: "Interface name (e.g. en0, vmenet0), 'ltoudp', 'tashtalk:///dev/...', or serial device path")
+        @Option(name: [.short, .long], help: "Serve only this network: an interface name (e.g. en0, vmenet0), 'ltoudp', 'tashtalk:///dev/...', or serial device path (default: all networks of this computer)")
         var interface: String?
 
         @Option(name: .long, help: "IPv4 subnet in CIDR notation (default: 192.168.199.0/24)")
@@ -109,26 +109,10 @@ struct MacIPCommand: AsyncParsableCommand {
                 throw ValidationError(error.localizedDescription)
             }
 
-            let resolved = try AppleTalkDatagramOpener.resolveTransport(
-                interface: interface?.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-            let opened = try await AppleTalkDatagramOpener.open(
-                transport: resolved,
-                mode: parent.root.globalOptions.mode,
-                replySocket: config.socket,
-                receiveInterface: parent.root.globalOptions.receiveInterface,
-                isServerNode: true,
-                promiscuous: true
-            )
-            let io = opened.io
-            let effectiveInterface = opened.interface
-
-            let gateway = MacIPGateway(
-                io: io,
-                interface: effectiveInterface,
-                ownsIO: false,
+            let gateway = MacIPGateways(
+                on: try parent.root.globalOptions.networks(interface: interface),
                 configuration: config,
-                onEvent: { event in
+                onEvent: { interface, event in
                     switch event {
                     case .leaseAssigned(let lease):
                         print("[lease] Assigned \(lease.ipAddress) to \(lease.appleTalkAddressString) (dynamic)")
@@ -143,21 +127,23 @@ struct MacIPCommand: AsyncParsableCommand {
                         let result = ip?.description ?? "not found"
                         printLine("[dns]   \(hostname) -> \(result) (requested by \(client.network).\(client.node))")
                         fflush(nil)
-                    case .started, .stopped:
-                        break
+                    case .started(let address, _):
+                        ServedNetworks.printStarted(at: address, interface: interface)
+                    case .stopped:
+                        ServedNetworks.printStopped(interface: interface)
                     }
                 }
             )
 
             do {
-                let bound = try await gateway.start()
-                print("MacIP Gateway started")
+                print("MacIP Gateway")
                 print("  NBP Entity:   \(config.gatewayIP):\(MacIPConstants.nbpGatewayType)@\(config.zone) (\(config.gatewayName))")
-                print("  AppleTalk:    \(bound.network).\(bound.node).\(bound.socket) on \(effectiveInterface)")
                 print("  Subnet:       \(config.subnet) (gateway \(config.gatewayIP), mask \(config.subnet.mask))")
                 print("  Dynamic Pool: \(config.poolRange.lowerBound)–\(config.poolRange.upperBound)")
                 print("  DNS Server:   \(config.dnsServer)")
                 print("  MTU / MSS:    \(config.mtu) bytes (TCP MSS clamped <= \(MacIPMTU.clampedTCPMSS))")
+                try await gateway.start()
+                ServedNetworks.printProblems(await gateway.snapshot().networks)
                 print("Press Ctrl+C to stop.")
                 fflush(nil)
 
@@ -167,10 +153,8 @@ struct MacIPCommand: AsyncParsableCommand {
                 print("\nShutting down MacIP Gateway...")
                 fflush(nil)
                 await gateway.stop()
-                await io.close()
             } catch {
                 await gateway.stop()
-                await io.close()
                 throw error
             }
         }

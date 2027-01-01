@@ -542,7 +542,10 @@ aft timbuktu clipboard set --interface vmenet0 "Quadra 800" --file ./screenshot.
 Provide IPv4/Internet connectivity to Classic Macs running MacTCP or Open Transport over AppleTalk (`IPGATEWAY`, DDP type 22 + userspace NAT):
 
 ```bash
-# Start MacIP Gateway on EtherTalk or LocalTalk over UDP
+# Start the MacIP Gateway on every Ethernet network and LocalTalk over UDP
+aft macip start --subnet 192.168.199.0/24 --dns 1.1.1.1
+
+# Or on one network only
 aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 aft macip start --interface ltoudp --name "AfterTalk MacIP"
 
@@ -580,10 +583,10 @@ In AfterTalk, configure the Retro HTTP Proxy and TLS Bridge forwards in **Settin
 Synchronize Classic Mac clocks via AppleTalk **TimeLord** (`ATP` socket `204`, NBP `TimeLord`) for System 6–8.1 / Apple IIgs and/or local RFC 4330 **SNTP/NTP** (`UDP 123`) for Mac OS 8.5–9:
 
 ```bash
-# Start both TimeLord (AppleTalk ATP) and SNTP/NTP (UDP 123)
-aft time serve --interface en0
+# Start both TimeLord (AppleTalk ATP, on every network) and SNTP/NTP (UDP 123)
+aft time serve
 
-# Serve TimeLord only over LToUDP (local wall-clock time is default; pass --gmt for UTC)
+# Serve TimeLord only, and only over LToUDP (local wall-clock time is default; pass --gmt for UTC)
 aft time serve --interface ltoudp --no-sntp --name "Studio Time"
 
 # Serve SNTP only on an unprivileged UDP port
@@ -640,7 +643,7 @@ aft print send photo.png --interface en0 --printer "Shared Printer:StyleWriterII
 aft print send photo.png --ltoudp --printer "Stylus COLOR 800" --type epson --color
 
 # Run one or more virtual Classic AppleTalk printers simultaneously (PDF, PNG, Raw, or CUPS)
-aft print serve --interface vmenet0 --name "AfterTalk" \
+aft print serve --name "AfterTalk" \
   --type laserwriter,imagewriter,lq,deskwriter,stylewriter --green-bar \
   --output-dir ~/Desktop/Prints
 aft print serve --ltoudp --type imagewriter --output-format png --green-bar
@@ -650,10 +653,10 @@ aft print serve --ltoudp --name "Virtual LaserWriter" --cups-printer My_Printer
 aft print cups
 
 # AirPrint / IPP 2.0 bridge — share discovered or targeted AppleTalk printers to iOS, iPadOS & macOS
-aft print airprint --interface vmenet0 --all --port 8631
-aft print airprint --ltoudp --printer "LaserWriter IIg" --port 8631
-aft print airprint --ltoudp --printer "Studio ImageWriter:ImageWriter" --color --port 8631
-aft print airprint list --ltoudp --port 8631
+aft print airprint --all --port 8631
+aft print airprint --printer "LaserWriter IIg" --port 8631
+aft print airprint --printer "Studio ImageWriter:ImageWriter" --color --port 8631
+aft print airprint list --port 8631
 
 # LaserWriter Utility over PAP (PostScript printer diagnostics, config, fonts & console)
 aft print utility info --interface vmenet0 --printer "LaserWriter 16/600 PS"
@@ -785,17 +788,17 @@ AFP login greetings, live server broadcast messages, and server shutdown countdo
 
 ### AFP Server (`aft afp serve`)
 
-In the desktop app, choose **Settings → AppleShare → Share on → TCP/IP Only** to serve AFP without opening an Ethernet device. Choose an Ethernet interface for EtherTalk. On macOS, EtherTalk requires access to a BPF device through the helper or suitable local permissions.
+Without a network option, the server is on every AppleTalk network of the computer: each Ethernet network and LocalTalk over UDP, also those you connect later. `--interface`, `--ltoudp`, `--serial-device` or `--transport` picks one. The desktop app always uses every network. On macOS, EtherTalk requires access to a BPF device through the helper or suitable local permissions.
 
 Share local directories (`--volume local_path:VolumeName`), live **read-only classic Mac disk images** (`--image path[:VolumeName]` for `.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, and Disk Copy 6.x NDIF), and **bridged remote AFP-over-TCP (DSI) volumes** (`--proxy-volume afp://[user@]host[:port]/VolumeName[?name=DisplayName&ro=1]`, with the password in `AFTERTALK_PROXY_PASSWORD`, or `AFTERTALK_PROXY_PASSWORD_2` for the second one, and so on) over native EtherTalk, LToUDP, AFP-over-TCP (DSI, port 548), or **AppleTalk + TCP/IP simultaneously**. Bridged remote AFP volumes (`RemoteAFPProxyVolume`) connect directly to upstream TCP-only AFP servers (Mac OS X 10.6+, Netatalk, NAS) with **zero host OS mounting**, preserving both data and resource forks, 32-byte FinderInfo, timestamps, and node IDs, with transparent upstream TCP reconnect recovery. Disk image volumes preserve HFS CNIDs, data & resource forks, 32-byte FinderInfo, creation/modification/backup dates, and blessed System Folder metadata, advertise `kReadOnly`, reject writes with `kFPVolLocked` (`-5031`, or `kFPAccessDenied` `-5000` on AFP 1.1), and support `FPCatSearch` / `FPCatSearchExt`:
 
 ```bash
-# EtherTalk only
-aft afp serve --transport ethertalk --interface vmenet0 \
+# Every AppleTalk network
+aft afp serve \
   --name "AfterTalk" --volume /path/to/share:Share
 
 # Serve classic Mac OS install CDs, floppy images, and BlueSCSI .hda images directly as read-only AFP volumes
-aft afp serve --transport ethertalk --interface vmenet0 --tcp \
+aft afp serve --tcp \
   --name "AfterTalk" \
   --volume /path/to/share:Share \
   --image ~/Images/MacOS922.iso \
@@ -804,13 +807,13 @@ aft afp serve --transport ethertalk --interface vmenet0 --tcp \
 
 # Bridge an AFP-over-TCP-only server (e.g. Mac OS X 10.6 Snow Leopard or Netatalk NAS) to Classic Macs
 # over AppleTalk with zero host OS mounting (supports Guest, Cleartext, Randnum, DHCAST128, and DHX2 upstream)
-AFTERTALK_PROXY_PASSWORD="<password>" aft afp serve --transport ethertalk --interface vmenet0 \
+AFTERTALK_PROXY_PASSWORD="<password>" aft afp serve \
   --name "Snow Leopard Bridge" \
   --proxy-volume "afp://alex@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD" \
   --proxy-volume "afp://192.168.1.20/Archive?name=NAS+Archive&ro=1"
 
-# EtherTalk + TCP/IP (port 548) simultaneously (Classic Macs auto-upgrade to TCP/IP)
-aft afp serve --transport ethertalk --interface vmenet0 --tcp \
+# AppleTalk + TCP/IP (port 548) simultaneously (Classic Macs auto-upgrade to TCP/IP)
+aft afp serve --tcp \
   --name "AfterTalk" --volume /path/to/share:Share
 
 # TCP/IP (DSI) only (zero elevated privileges, advertises _afpovertcp._tcp via Bonjour on macOS)
@@ -833,7 +836,7 @@ aft afp serve --transport tashtalk --serial-device auto \
 # Real-hardware interop quirk guards: System 7 / Mac OS 8–9 2 GB or 4 GB free-space cap,
 # strict per-transport UAM policy (classic UAMs on AppleTalk, DHX2-only on TCP/IP),
 # MacJapanese Shift-JIS script encoding, NFC/NFD normalization, and Fix-a-Fork Type/Creator restoration
-AFTERTALK_SERVER_PASSWORD="<password>" aft afp serve --interface en0 --tcp --name "Retro Studio" \
+AFTERTALK_SERVER_PASSWORD="<password>" aft afp serve --tcp --name "Retro Studio" \
   --auth-user alex \
   --legacy-volume-cap 2gb --uam-policy strict-tcp \
   --mac-encoding shift-jis --unicode-normalization nfc --fix-a-fork \
@@ -892,8 +895,8 @@ aft netboot shadows --clients-dir ~/NetBoot/NetBootClients
 sudo aft netboot serve --images-dir ~/NetBoot
 
 # Start standalone Apple IIgs / Apple IIe diskless NetBoot (a2boot ATP socket 3 + AppleTalk AFP 1.1/2.0)
-# Works over TashTalk USB LocalTalk, zero-privilege LToUDP, or EtherTalk without binding UDP 67/69!
-aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface ltoudp
+# Runs on every AppleTalk network, without binding UDP 67/69. Name a TashTalk adapter to use it.
+aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot
 aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot \
   --interface tashtalk:/dev/cu.usbserial-FT1234 \
   --a2-volume-dir ~/NetBoot/a2boot/A2FILES \
@@ -905,10 +908,10 @@ sudo aft netboot serve --images-dir ~/NetBoot \
   --reservation 00:05:02:8a:14:c2=192.168.1.241 \
   --netboot1-range 192.168.1.240-192.168.1.249 \
   --netboot1-mask 255.255.255.0 \
-  --apple2 --boot-dir ~/NetBoot/a2boot --interface en0
+  --apple2 --boot-dir ~/NetBoot/a2boot
 ```
 
-In AfterTalk, open **Settings → NetBoot** (or **Network → NetBoot Settings...**) to configure **PowerPC Macs** (`.nbi` / `Mac OS ROM` images and optional NetBoot 1.0 BOOTP reservations) and **Apple IIgs / IIe** (`a2boot` Stage 0–2 boot files, AppleTalk interface, and paired AFP 1.1/2.0 ProDOS/GS/OS startup volume), and open **NetBoot Activity** (**Network → NetBoot Activity...** or **Activity...** in the Settings header) to monitor live BSDP, NetBoot 1.0, TFTP, `a2boot`, and AFP boot events.
+In AfterTalk, open **Settings → NetBoot** (or **Network → NetBoot Settings...**) to configure **PowerPC Macs** (`.nbi` / `Mac OS ROM` images and optional NetBoot 1.0 BOOTP reservations) and **Apple IIgs / IIe** (`a2boot` Stage 0–2 boot files and paired AFP 1.1/2.0 ProDOS/GS/OS startup volume), and open **NetBoot Activity** (**Network → NetBoot Activity...** or **Activity...** in the Settings header) to monitor live BSDP, NetBoot 1.0, TFTP, `a2boot`, and AFP boot events.
 
 ### Classic Mac Archives, Disk Images & Resources (`aft mac`)
 

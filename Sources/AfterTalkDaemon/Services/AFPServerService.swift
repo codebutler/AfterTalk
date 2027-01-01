@@ -4,8 +4,6 @@
 #if !os(WASI)
 
 import AFPServer
-import AFPSession
-import AppleTalkCore
 import AppleTalkP2P
 import Foundation
 
@@ -25,7 +23,7 @@ final class AFPServerService: WarningService {
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let parsed = try DaemonServiceConfigParser.parseAFPServer(
-            start.config, defaultInterface: start.defaultInterface, secrets: start.secrets
+            start.config, secrets: start.secrets
         )
         var config = parsed.config
         config.volumeStateDirectory = start.options.volumeStateDirectory
@@ -44,15 +42,9 @@ final class AFPServerService: WarningService {
         }
         let audiences = LiveVolumeMetaRegistry()
         start.peers.link.addResolvers(to: &config, audiences: audiences)
-        let explicitFixedNetwork: UInt16? = (start.config["network"] != nil && start.config["network"]?.isNull != true)
-            ? config.network
-            : nil
-        let ioFactory = try Self.makeIOFactory(
-            for: config,
-            useXPC: start.options.useXPC,
-            explicitFixedNetwork: explicitFixedNetwork
+        let server = try await AFPServerCore(
+            config: config, volumes: volumes, networks: try start.networks(parsed.transportSpec)
         )
-        let server = try await AFPServerCore(config: config, volumes: volumes, ioFactory: ioFactory)
         await Self.update(audiences, from: server)
         let startError = StartErrorBox()
         let task = Task<Void, Never> {
@@ -86,36 +78,6 @@ final class AFPServerService: WarningService {
         )
     }
 
-    /// Resolves the AppleTalk datagram I/O factory for `config` using the shared ``AppleTalkDatagramOpener``.
-    ///
-    /// Returns `nil` when AppleTalk is disabled or when standalone EtherTalk should use `ASPServer`'s
-    /// default NIO ``AppleTalkIOAdapter``. When `useXPC` is true on macOS EtherTalk, returns a factory
-    /// backed by `XPCDDPDatagramIO` (`AfterTalkHelper`), rejecting explicit fixed EtherTalk node/network
-    /// overrides that `AfterTalkHelper` cannot honor.
-    static func makeIOFactory(
-        for config: AFPServerConfig,
-        useXPC: Bool,
-        explicitFixedNetwork: UInt16? = nil
-    ) throws -> (@Sendable () throws -> any AppleTalkDatagramIO)? {
-        guard config.enableAppleTalk else { return nil }
-        let transport = try AppleTalkDatagramOpener.resolveTransport(interface: config.interface)
-        let mode: RuntimeMode = useXPC ? .xpc : .standalone
-        let fixedNode: UInt8? = config.localNode == 0 ? nil : config.localNode
-        let fixedNetwork: UInt16? = explicitFixedNetwork
-            ?? (config.network != AFPServerConfig.Defaults.network ? config.network : nil)
-        try AppleTalkDatagramOpener.validateFixedAddress(
-            transport: transport,
-            mode: mode,
-            fixedNode: fixedNode,
-            fixedNetwork: fixedNetwork
-        )
-        return try AppleTalkDatagramOpener.makeServerIOFactory(
-            transport: transport,
-            mode: mode,
-            preferredNode: fixedNode
-        )
-    }
-
     func stop(grace: Duration, message: String?) async -> Bool {
         await server.stop(grace: grace, message: message)
         guard await server.isStopped else { return false }
@@ -134,6 +96,7 @@ final class AFPServerService: WarningService {
     func status() async -> DaemonValue {
         DaemonServiceSnapshots.encodeAFPServerSnapshot(
             config: startSettings,
+            networks: await server.servedNetworks(),
             volumes: await server.activeVolumes(),
             sessions: await server.sessions(),
             serviceID: id
