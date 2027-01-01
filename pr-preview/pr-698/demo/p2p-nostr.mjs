@@ -79,6 +79,21 @@ function parseNostrOKFrame(text) {
 /**
  * Multi-relay NIP-01 Nostr signaling pool matching `Sources/AppleTalkP2P/TrysteroSignaling.swift`.
  */
+/**
+ * The end of a subscription by the relay: `["CLOSED", <subscription id>, <reason>]` (NIP-01).
+ * @returns {{ subId: string, reason: string } | null}
+ */
+export function parseNostrClosedFrame(text) {
+  if (!text.includes('"CLOSED"')) return null; // Most frames are events, which are parsed elsewhere
+  try {
+    const frame = JSON.parse(text);
+    if (!Array.isArray(frame) || frame[0] !== 'CLOSED' || typeof frame[1] !== 'string') return null;
+    return { subId: frame[1], reason: String(frame[2] ?? '') };
+  } catch {
+    return null;
+  }
+}
+
 export class NostrRelayPool {
   /**
    * @param {object} [opts]
@@ -88,6 +103,8 @@ export class NostrRelayPool {
    * @param {(ev: { id: string, topicTag: string, content: string, createdAt: number, relayUrl: string }) => void} [opts.onEvent]
    * @param {(statuses: Array<object>) => void} [opts.onStatusChange]
    * @param {Uint8Array} [opts.ephemeralNostrSecret]
+   * @param {number} [opts.resubscribePauseMs=30000] Before a subscription that a relay has ended is opened again.
+   *   It doubles each time, up to 16 times as long.
    */
   constructor(opts = {}) {
     const rawRelays = Array.isArray(opts.relays) && opts.relays.length > 0
@@ -107,6 +124,7 @@ export class NostrRelayPool {
     this.onEvent = opts.onEvent ?? null;
     this.onStatusChange = opts.onStatusChange ?? null;
     this._ephemeralSecret = opts.ephemeralNostrSecret ?? randomBytes(32);
+    this._resubscribePauseMs = opts.resubscribePauseMs ?? 30_000;
 
     this.running = false;
     /** @type {Map<string, number|null>} topicTag -> since */
@@ -340,6 +358,7 @@ export class NostrRelayPool {
       slot.lastError = null;
       slot.lastConnectedAt = Date.now();
       slot.reconnectAttempts = 0;
+      slot.closed = new Map();
       for (const [topic, since] of this._subscriptions.entries()) {
         this._sendRaw(slot, makeSubscribeFrame(this._subId(topic), topic, since));
       }
@@ -354,6 +373,11 @@ export class NostrRelayPool {
         const answer = parseNostrOKFrame(text);
         if (answer?.accepted) this._confirmations.get(answer.id)?.settle(true);
         else if (answer) this._refuse(answer.id, slot);
+      }
+      const closed = parseNostrClosedFrame(text);
+      if (closed) {
+        this._subscriptionEnded(slot, ws, closed);
+        return;
       }
       const parsed = parseNostrEventFrame(text);
       if (!parsed) return;
@@ -391,6 +415,27 @@ export class NostrRelayPool {
       this._emitStatus();
       this._scheduleReconnect(slot);
     };
+  }
+
+  /**
+   * A relay may end a subscription when it has too many, or for a while. Without a new one, messages on the topic
+   * would no longer arrive through it although it stays connected.
+   */
+  _subscriptionEnded(slot, ws, { subId, reason }) {
+    const topic = Array.from(this._subscriptions.keys()).find((key) => this._subId(key) === subId);
+    if (topic === undefined) return;
+    const ended = slot.closed.get(topic) ?? { count: 0, isWaiting: false };
+    if (ended.isWaiting) return;
+    console.warn(`Nostr relay ${slot.url} ended a subscription: ${reason.slice(0, 200)}`);
+    slot.closed.set(topic, ended);
+    ended.isWaiting = true;
+    const pause = this._resubscribePauseMs * 2 ** Math.min(ended.count++, 4);
+    setTimeout(() => {
+      ended.isWaiting = false;
+      // A new connection has subscribed to everything.
+      if (!this.running || slot.ws !== ws || !this._subscriptions.has(topic)) return;
+      this._sendRaw(slot, makeSubscribeFrame(subId, topic, this._subscriptions.get(topic)));
+    }, pause).unref?.();
   }
 
   _scheduleReconnect(slot) {
