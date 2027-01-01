@@ -1054,7 +1054,7 @@ Integers are big-endian. Nodes pass on both as they are.
 | Kind | Meaning |
 | --- | --- |
 | `1` line | Part of the conversation. Numbers count up from 1 within a run. |
-| `2` presence | Who is at the author's node now. Its number counts the presences of the run, apart from the lines. Only the one with the highest number counts, whatever its time says, because the author's clock may have been set back. An empty body means nobody. Repeated every 5 minutes and forgotten after 15. |
+| `2` presence | Who is at the author's node now. Its number counts the presences of the run, apart from the lines. Only the one with the highest number counts, whatever its time says, because the author's clock may have been set back. An empty body means nobody. Repeated every 5 minutes and forgotten after 15. Of one author, the two runs with the highest stamps count. |
 
 - **Run:** a random number, new with each start of the program. So no number is used twice, even if a node lost its files or two computers have the same keys.
 - **Time:** milliseconds since 1970, later than every line that the author had received (a hybrid logical clock). The only exception are lines more than 20 minutes ahead, left from before a wrong clock was corrected, which other nodes don't show yet. `time || Lobby ID || run || number` is the line's **stamp**. Sorting by stamp gives the same order everywhere, in which an answer never comes before what it answers.
@@ -1095,7 +1095,7 @@ The body of a record is JSON:
 | line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna waves". |
 | presence | `{"node": "Anna's Mac", "people": [{"name": "Anna"}, {"name": "Ben", "computer": "Macintosh SE/30"}]}` |
 
-`computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked.
+`computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Only the first 32 people of a node count. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked.
 
 Before showing them, a node removes control and format characters and cuts names to 30 characters and texts to 500. It passes on bodies that it doesn't understand and doesn't show them.
 

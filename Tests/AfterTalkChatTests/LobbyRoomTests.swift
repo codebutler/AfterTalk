@@ -230,6 +230,26 @@ struct LobbyRoomTests {
         await network.stop()
     }
 
+    @Test("Computers with many people leave places for the others")
+    func sharedPlaces() {
+        func guests(_ computer: String, _ count: Int) -> [ChatGuest] {
+            (0..<count).map { ChatGuest(computer: .init(id: computer, name: computer), name: "\($0)", nickname: "\(computer)/\($0)") }
+        }
+        var room = ChatRoom(shared: ("Lobby", "Note"))
+        func online(_ computer: String) -> Int {
+            room.users.count { $0.guest?.computer.id == computer && $0.presence == .online }
+        }
+        let crowds = guests("A", 90) + guests("B", 90)
+        room.setGuests(Set(crowds), date: .now)
+        #expect(online("A") > 30 && online("B") > 30)
+        room.setGuests(Set(crowds + guests("Z", 2)), date: .now)
+        #expect(online("Z") == 2)
+        // Nobody comes or goes without a change.
+        let last = room.lines.last?.id
+        room.setGuests(Set(crowds + guests("Z", 2)), date: .now)
+        #expect(room.lines.last?.id == last)
+    }
+
     @Test("Names of guests fit and can't be taken")
     func names() throws {
         func name(_ person: String, _ node: String) -> String {

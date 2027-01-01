@@ -293,12 +293,76 @@ struct LobbyServiceTests {
         #expect(LobbyText.clean("👩‍💻") == "👩‍💻")
     }
 
-    @Test("A node with very many people tells of as many as fit")
+    @Test("A node with very many people tells of as many as count")
     func manyPeople() throws {
         let people = (0..<200).map { LobbyPerson(name: "Person number \($0)", computer: "Macintosh") }
         let data = try LobbyPeopleContent(node: "Node", people: people).encoded()
         #expect(data.count <= LobbyRecord.maxBodyLength)
-        #expect(try JSONDecoder().decode(LobbyPeopleContent.self, from: data).people.count > 50)
+        #expect(try JSONDecoder().decode(LobbyPeopleContent.self, from: data).people.count == 32)
+    }
+
+    @Test("Of a node that tells of more people than count, only the first ones are there")
+    func tooManyPeople() async throws {
+        let service = LobbyService(keys: SimulatedKeys(1), nodeName: "Ours")
+        await service.start()
+        let stranger = try await Stranger(of: service)
+        let names = (0..<200).map { "P\($0)" }
+        await stranger.send([try stranger.presence(SimulatedKeys(2), run: 1, number: 1, node: "Theirs", people: names)])
+        #expect(await service.nodes.map(\.people.count) == [32])
+        // What was read stays until the node says something new.
+        await stranger.send([try stranger.presence(SimulatedKeys(2), run: 1, number: 2, node: "Theirs", people: ["Ada"])])
+        #expect(await service.nodes.map { $0.people.map(\.name) } == [["Ada"]])
+        await stranger.send([try stranger.presence(SimulatedKeys(2), run: 1, number: 3, node: "Theirs", people: nil)])
+        #expect(await service.nodes.isEmpty)
+        await service.stop()
+    }
+
+    @Test("Many runs of one node don't push out the people of others")
+    func manyRuns() async throws {
+        var limits = LobbyMesh<UUID>.Limits()
+        limits.presences = 3
+        let service = LobbyService(keys: SimulatedKeys(1), nodeName: "Ours", limits: limits)
+        await service.start()
+        let stranger = try await Stranger(of: service)
+        await stranger.send([try stranger.presence(SimulatedKeys(3), run: 1, number: 1, node: "Friend", people: ["Anna"])])
+        for run in 1...20 {
+            await stranger.send([try stranger.presence(SimulatedKeys(2), run: UInt64(run), number: 1, node: "Crowd", people: ["\(run)"], ahead: 500_000)])
+        }
+        #expect(await service.nodes.map(\.name) == ["Crowd", "Friend"])
+        // Full of nodes with one or two runs each, the one with two makes room.
+        await stranger.send([try stranger.presence(SimulatedKeys(4), run: 1, number: 1, node: "Newcomer", people: ["Ben"])])
+        #expect(await service.nodes.map(\.name) == ["Crowd", "Friend", "Newcomer"])
+        await service.stop()
+    }
+}
+
+/// A node whose records can say anything.
+private struct Stranger {
+    private let service: LobbyService
+    private let link = UUID()
+
+    init(of service: LobbyService) async throws {
+        self.service = service
+        let (stream, continuation) = AsyncStream.makeStream(of: UInt64.self)
+        await service.connect(link) { if case .hello(_, let session, _, _) = $0 { continuation.yield(session) } }
+        let session = try #require(await stream.first { _ in true })
+        await service.receive(.hello(version: 1, session: 99, answering: session, time: Self.now), from: link)
+    }
+
+    private static var now: Int64 { LobbyMesh<UUID>.milliseconds(Date()) }
+
+    func presence(
+        _ keys: SimulatedKeys, run: UInt64, number: UInt32, node: String, people: [String]?, ahead: Int64 = 0
+    ) throws -> (SimulatedKeys, LobbyRecord) {
+        let stamp = LobbyStamp(time: Self.now + ahead, run: LobbyRun(author: keys.author, number: run), number: number)
+        // Not `encoded()`, which limits the number of people.
+        let body = try people.map { try JSONEncoder().encode(LobbyPeopleContent(node: node, people: $0.map { LobbyPerson(name: $0) })) }
+        let content = LobbyRecord.content(.presence, stamp, body: body ?? Data())
+        return (keys, try #require(LobbyRecord(content: content, signature: keys.sign(content))))
+    }
+
+    func send(_ records: [(SimulatedKeys, LobbyRecord)]) async {
+        await service.receive(.records(keys: records.map(\.0.publicKeys), records: records.map(\.1)), from: link)
     }
 }
 

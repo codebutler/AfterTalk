@@ -33,6 +33,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         public var waitingTime: Duration = .seconds(86_400)
         /// How many authors' presences are kept, how often a node repeats its own, and how long one counts.
         public var presences = 1_000
+        /// How many runs of one author count among them. Two programs can run with the same keys.
+        public var presencesPerAuthor = 2
         public var presenceInterval: Duration = .seconds(300)
         public var presenceAge: Duration = .seconds(900)
         /// How often linked nodes compare what they have.
@@ -436,10 +438,19 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     private mutating func take(presence record: LobbyRecord) {
         let run = record.stamp.run
         presenceByRun[run] = record
-        if presenceByRun.count > limits.presences,
-           let oldest = presenceByRun.values.min(by: { $0.stamp < $1.stamp })?.stamp.run {
-            presenceByRun[oldest] = nil
+        // The same ones go on all nodes, because the stamps decide. So nobody sends them back.
+        let ofAuthor = presenceByRun.values.filter { $0.stamp.run.author == run.author }
+        if ofAuthor.count > limits.presencesPerAuthor, let oldest = ofAuthor.min(by: { $0.stamp < $1.stamp }) {
+            presenceByRun[oldest.stamp.run] = nil
         }
+        if presenceByRun.count > limits.presences {
+            // Authors with several runs make room before the others.
+            let byAuthor = Dictionary(grouping: presenceByRun.values, by: \.stamp.run.author).values
+            let most = byAuthor.map(\.count).max()
+            let oldest = byAuthor.filter { $0.count == most }.joined().min { $0.stamp < $1.stamp }
+            if let oldest { presenceByRun[oldest.stamp.run] = nil }
+        }
+        guard presenceByRun[run] != nil else { return }
         for link in links.keys where links[link]?.presences.contains(run) == false { links[link]?.presences.append(run) }
     }
 

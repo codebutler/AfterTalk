@@ -58,6 +58,11 @@ public actor LobbyService {
     /// The name under which the others see this node.
     public private(set) var nodeName: String
     private var people: [LobbyPerson] = []
+    /// What the presences say, as long as they are there, so that each is read only once. `nil` for one that
+    /// can't be read.
+    private var readPresences: [LobbyRun: (stamp: LobbyStamp, node: LobbyNode?)] = [:]
+    /// The answer of ``nodes``, until something changes.
+    private var knownNodes: [LobbyNode]?
 
     private var links: [UUID: AsyncStream<LobbyMessage>.Continuation] = [:]
     /// Links on which something could not be sent, so that the exchange has to start again.
@@ -256,20 +261,36 @@ public actor LobbyService {
 
     /// The nodes with people in the Lobby, by name.
     public var nodes: [LobbyNode] {
+        if let knownNodes { return knownNodes }
+        let nodes = readNodes()
+        knownNodes = nodes
+        return nodes
+    }
+
+    private func readNodes() -> [LobbyNode] {
         // After a restart the earlier run is still there for a while. Its goodbye doesn't count for the others,
         // also if it looks newer because the clock was set back, or if two programs run with the same keys.
         let present = (mesh?.presences ?? []).filter { !$0.body.isEmpty }
         let newest = Dictionary(grouping: present, by: \.stamp.run.author)
             .compactMapValues { $0.max { $0.stamp < $1.stamp } }
-        return newest.compactMap { author, record -> LobbyNode? in
-            guard let content = try? JSONDecoder().decode(LobbyPeopleContent.self, from: record.body),
-                  let name = LobbyText.clean(content.node) else { return nil }
-            let people = content.people.compactMap { LobbyText.clean($0) }
-            return people.isEmpty ? nil : LobbyNode(id: author, name: name, isSelf: author == keys.author, people: people)
-        }.sorted {
+        var read: [LobbyRun: (stamp: LobbyStamp, node: LobbyNode?)] = [:]
+        for record in newest.values {
+            let old = readPresences[record.stamp.run]
+            read[record.stamp.run] = old?.stamp == record.stamp ? old : (record.stamp, node(of: record))
+        }
+        readPresences = read
+        return read.values.compactMap(\.node).sorted {
             let (a, b) = ($0.name.lowercased(), $1.name.lowercased())
             return a == b ? $0.id.lexicographicallyPrecedes($1.id) : a < b
         }
+    }
+
+    private func node(of record: LobbyRecord) -> LobbyNode? {
+        guard let content = try? JSONDecoder().decode(LobbyPeopleContent.self, from: record.body),
+              let name = LobbyText.clean(content.node) else { return nil }
+        let people = content.people.prefix(LobbyPeopleContent.maxPeople).compactMap { LobbyText.clean($0) }
+        let author = record.stamp.run.author
+        return people.isEmpty ? nil : LobbyNode(id: author, name: name, isSelf: author == keys.author, people: people)
     }
 
     /// Who is in the Lobby at this node, at its own computer and behind it. Empty when nobody is any more.
@@ -350,6 +371,7 @@ public actor LobbyService {
     }
 
     private func tell(_ update: Update) {
+        if update == .people { knownNodes = nil }
         for listener in listeners.values { listener.yield(update) }
     }
 }

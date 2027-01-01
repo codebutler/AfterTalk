@@ -74,12 +74,15 @@ struct LobbyTextContent: Codable {
 
 /// The body of a presence, as JSON.
 struct LobbyPeopleContent: Codable {
+    /// How many people of one node count. More don't sit at one computer and the Macs on its cable.
+    static let maxPeople = 32
+
     let node: String
     let people: [LobbyPerson]
 
-    /// As many people as fit into a record.
+    /// As many people as count and fit into a record.
     func encoded() throws -> Data {
-        var people = people
+        var people = Array(people.prefix(Self.maxPeople))
         while true {
             let data = try JSONEncoder().encode(Self(node: node, people: people))
             if data.count <= LobbyRecord.maxBodyLength || people.isEmpty { return data }

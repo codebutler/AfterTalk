@@ -410,17 +410,36 @@ public struct ChatRoom: Sendable {
 
     /// Sets which guests are there now. The others in the room see who comes and goes.
     public mutating func setGuests(_ guests: Set<ChatGuest>, date: Date) {
-        for user in usersByID.values where user.id != noteAuthor {
-            guard let guest = user.guest, !guests.contains(guest) else { continue }
-            setPresence(.offline, of: user.id, date: date)
-        }
+        let present = Set(usersByID.values.filter { $0.presence == .online }.compactMap(\.guest))
         // The people on this network need some of the room too.
         let limit = limits.users * 3 / 4
-        for guest in guests.sorted(by: { ($0.nickname, $0.place) < ($1.nickname, $1.place) }) {
+        let shown = Self.share(limit, among: guests, present: present)
+        for user in usersByID.values where user.id != noteAuthor {
+            guard let guest = user.guest, !shown.contains(guest) else { continue }
+            setPresence(.offline, of: user.id, date: date)
+        }
+        for guest in shown {
             guard usersByID.values.count(where: { $0.place != nil && $0.presence == .online }) < limit,
                   let id = try? number(of: guest, date: date) else { return }
             setPresence(.online, of: id, date: date)
         }
+    }
+
+    /// Shares the places among the computers, so that one with many people doesn't take those of the others.
+    /// Who is there already comes before who is new.
+    private static func share(_ places: Int, among guests: Set<ChatGuest>, present: Set<ChatGuest>) -> [ChatGuest] {
+        guard guests.count > places else {
+            return guests.sorted { ($0.nickname, $0.place) < ($1.nickname, $1.place) }
+        }
+        func isBefore(_ a: ChatGuest, _ b: ChatGuest) -> Bool {
+            (present.contains(a) ? 0 : 1, a.nickname, a.place) < (present.contains(b) ? 0 : 1, b.nickname, b.place)
+        }
+        let computers = Dictionary(grouping: guests, by: \.computer.id).values.map { $0.sorted(by: isBefore) }
+        // Everyone's first person, then everyone's second, and so on.
+        let inTurn = computers.flatMap { $0.enumerated() }.sorted {
+            $0.offset == $1.offset ? isBefore($0.element, $1.element) : $0.offset < $1.offset
+        }
+        return inTurn.prefix(places).map(\.element)
     }
 
     /// Adds what someone wrote elsewhere.

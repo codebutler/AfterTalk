@@ -235,6 +235,21 @@ struct RoomProtocolTests {
         #expect(refused.result == RoomProtocol.Result.person.rawValue)
     }
 
+    @Test("Whoever is in the room stays known, however many others come")
+    func visitsOfThoseInTheRoom() {
+        var desk = RoomDesk()
+        let start = ContinuousClock.now
+        func client(_ number: UInt32) -> RoomDesk.Client { .init(node: ChatNode(network: 1, node: 2), nonce: number) }
+        for number in 0..<600 as Range<UInt32> {
+            desk.visits[client(number)] = .init(person: number, session: number, lastUsed: start + .milliseconds(Int(number)))
+        }
+        desk.forgetOldVisits(now: start + .seconds(1), open: [0])
+        #expect(desk.visits.count == 501)
+        #expect(desk.visits[client(0)] != nil && desk.visits[client(1)] == nil && desk.visits[client(599)] != nil)
+        desk.forgetOldVisits(now: start + .seconds(700), open: [0])
+        #expect(Array(desk.visits.keys) == [client(0)])
+    }
+
     @Test func thePeopleComeInParts() {
         let people = (1...100).map { RoomPerson(id: UInt32($0), name: "Person number \($0) has a long name") }
         let first = RoomAnswer.people(people, version: 3, from: 0, limit: 2312)
