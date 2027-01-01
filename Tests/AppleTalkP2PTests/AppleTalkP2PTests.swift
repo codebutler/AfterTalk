@@ -17,7 +17,7 @@ import Testing
 import Crypto
 import AppleTalkCore
 import AppleTalkRouter
-import AppleTalkP2P
+@testable import AppleTalkP2P
 import AFPProtocol
 import AFPServer
 import AFPSession

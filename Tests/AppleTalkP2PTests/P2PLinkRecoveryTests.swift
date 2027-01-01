@@ -4,6 +4,7 @@
 #if !os(WASI)
 import AppleTalkRouter
 import Foundation
+import HybridCrypto
 import TestSupport
 import Testing
 @testable import AppleTalkCore
@@ -38,7 +39,7 @@ struct P2PLinkRecoveryTests {
         P2PManager(
             identity: identity, trustStore: trust(peer),
             config: P2PNodeConfig(
-                displayName: "N", zoneName: "N", turnServer: turnServer, visibility: .unlisted, powDifficulty: 4,
+                displayName: "N", zoneName: "N", visibility: .unlisted, turnServer: turnServer, powDifficulty: 4,
                 autoLANBridge: P2PAutoLANBridgeConfig(enabled: false)
             ),
             signaling: InMemorySignalingClient(hub: hub), inMemoryPeerNetwork: network, enableSTUN: false
