@@ -4,6 +4,7 @@
 // Made-up peers, requests and relays for screenshots.
 
 import Foundation
+import AFPServer
 import AppleTalkCore
 import AppleTalkP2P
 

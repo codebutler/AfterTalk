@@ -200,7 +200,7 @@ extension ANAService {
         selectedMachineID = machines.first?.id
     }
 
-    private func renderSyntheticFramebuffer(for machine: ANALabMachine, width: Int, height: Int) -> ANAFramebuffer? {
+    func renderSyntheticFramebuffer(for machine: ANALabMachine, width: Int, height: Int) -> ANAFramebuffer? {
         let state = machine.syntheticState ?? ANASyntheticDesktop.State(
             computerName: machine.endpoint.name,
             isScreenLocked: machine.isScreenLocked,
