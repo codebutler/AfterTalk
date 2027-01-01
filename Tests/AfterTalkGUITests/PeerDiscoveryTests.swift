@@ -70,7 +70,7 @@ struct PeerDiscoveryTests {
         let printer = try await bob.startAppleTalkNode().openSocket()
         try printer.registerNBPName(object: "Bob's Printer", type: "LaserWriter", zone: "*")
         try printer.registerNBPName(object: "Bob's Mac", type: "Workstation", zone: "*")
-        try printer.registerNBPName(object: "Bob's Printer", type: "ColorShare", zone: "*")
+        try printer.registerNBPName(object: "Bob's StyleWriter", type: "ColorStyleWriter2400", zone: "*")
 
         let browser = NBPBrowseService()
         browser.selectedZone = "Far Away"
@@ -85,11 +85,11 @@ struct PeerDiscoveryTests {
         )
         try await poll("the link is up") { await alice.snapshot().connectionStates[bobID.peerID]?.isConnected == true }
         browser.lookUpPeersAgain()
-        try await poll("the server and the printer are listed") { !browser.afpServers.isEmpty && !browser.laserWriters.isEmpty }
+        try await poll("the server and the printers are listed") { !browser.afpServers.isEmpty && browser.laserWriters.count == 2 }
         #expect(browser.afpServers.map(\.object) == ["Bob's Mac"])
-        #expect(browser.laserWriters.map(\.object) == ["Bob's Printer"])
-        // The Chooser cannot print to a ColorShare printer, but the Network Map shows it. Neither uses a Workstation.
-        #expect(browser.allEntries.map(\.type).sorted() == ["AFPServer", "ColorShare", "LaserWriter"])
+        #expect(browser.laserWriters.map(\.object) == ["Bob's Printer", "Bob's StyleWriter"])
+        // Neither the Chooser nor the Network Map uses a Workstation.
+        #expect(browser.allEntries.map(\.type).sorted() == ["AFPServer", "ColorStyleWriter2400", "LaserWriter"])
         #expect(browser.afpServers.first?.interface == PeerAppleTalkNode.interface(ofPeer: bobID.peerID))
         #expect(browser.afpServers.first?.network == bobID.defaultVirtualNetwork)
 

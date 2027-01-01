@@ -586,7 +586,14 @@ def watch():
             time.sleep(1)
             host.screenshot("selected")
             host.key("alt+o")
-            for n in range(12):
+            time.sleep(6)
+            host.click(267, 169)
+            time.sleep(1)
+            host.click(401, 253)  # Set Print Time...
+            time.sleep(3)
+            host.screenshot("time")
+            host.key("Return")
+            for n in range(8):
                 time.sleep(6)
                 host.screenshot(f"w{n:02}")
             spool("t1")
