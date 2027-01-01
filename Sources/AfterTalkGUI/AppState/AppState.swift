@@ -119,6 +119,8 @@ final class AppState {
 
     // MARK: - Services (FSKit, File Sharing, Resolver, Helper Monitor)
 
+    /// The name of this computer in all services.
+    let computerName = ComputerNameSetting()
     let fskitService = FSKitMountService()
     let fileSharingService = FileSharingService()
     let backupService = BackupService()
@@ -248,6 +250,14 @@ final class AppState {
         remoteHost = RemoteHostController(management: management)
         chooserServers = ChooserServers(discovery: discovery, saved: savedServerStore)
         let defaults = UserDefaults.standard
+        let computerName = self.computerName
+        fileSharingService.computerName = { computerName.name }
+        printSharingService.computerName = { computerName.name }
+        macIPGatewayService.computerName = { computerName.name }
+        timeServerService.computerName = { computerName.name }
+        netBootService.computerName = { computerName.name }
+        arapService.computerName = { computerName.name }
+        anaService.computerName = { computerName.name }
         macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         arapService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         timbuktuService.confirmReadablePassword = { [weak self] hostName in

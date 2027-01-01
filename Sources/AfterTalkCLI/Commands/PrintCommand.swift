@@ -340,7 +340,7 @@ struct PrintCommand: AsyncParsableCommand {
 
         @OptionGroup var parent: PrintCommand
 
-        @Option(name: .long, help: "Base printer name for NBP and LPR status (default: 'AfterTalk LaserWriter' or '<Base> <Type>' for multi-printer)")
+        @Option(name: .long, help: "Base printer name for NBP and LPR status (default: '<computer name> LaserWriter' or '<Base> <Type>' for multi-printer)")
         var name: String = PrintServerServiceConfiguration.Defaults.printerName
 
         @Option(name: .long, help: "Virtual printer type(s): laserwriter, imagewriter, lq, deskwriter, stylewriter, or all (repeatable or comma-separated; default: laserwriter)")

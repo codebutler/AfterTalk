@@ -87,6 +87,7 @@ enum ScreenshotCapture {
               !dirPath.isEmpty else {
             return
         }
+        appState.computerName.choose("Eric's Mac", save: false)
         appState.hasAutoStartedDiscovery = true
         // The website shows the Mac app, also in pictures made on Linux.
         if ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_PLATFORM"] == "macos" {

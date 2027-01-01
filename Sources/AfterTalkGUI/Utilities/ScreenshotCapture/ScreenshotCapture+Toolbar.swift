@@ -112,6 +112,7 @@ extension ScreenshotCapture {
         // - Unpinned auto-shown while active: Proxy (running -> full color)
         appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
         appState.fileSharingService.serverName = "AfterTalk Server"
+        appState.computerName.choose("AfterTalk Server", save: false)
         appState.fileSharingService.volumes = [
             SharedVolumeConfig(name: "Public", path: "/Users/Shared/Public"),
         ]

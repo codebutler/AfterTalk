@@ -273,6 +273,7 @@ struct GUIStateTree {
         .object([
             "default_interface": .string(app.links.defaultInterface),
             "nbp_zone": .string("*"),
+            "computer_name": .string(app.computerName.name),
             "enable_ltoudp": .bool(app.links.enableLToUDP),
             "enable_tashtalk": .bool(app.links.enableTashTalk),
             "auto_decode_archives": .bool(app.autoDecodeArchivesOnUpload),

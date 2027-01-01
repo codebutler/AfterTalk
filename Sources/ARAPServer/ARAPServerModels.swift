@@ -142,7 +142,7 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         public static let physicalModemInit = "ATZ\r"
         public static let network: UInt16 = ARAPConstants.defaultNetwork
         public static let zone = ARAPConstants.defaultZone
-        public static let serverName = ARAPConstants.defaultServerName
+        public static var serverName: String { ARAPConstants.defaultServerName }
         public static let banner = ""
         /// Guest access when no user accounts exist. With accounts it is off unless requested;
         /// pass `nil` to `build` for that.

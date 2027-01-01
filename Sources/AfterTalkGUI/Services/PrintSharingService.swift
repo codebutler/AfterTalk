@@ -84,7 +84,6 @@ final class PrintSharingService {
     static let settings = StoredSettings<PrintSharingService>(
         key: "AfterTalkGUI.PrintSharingConfig.v1",
         fields: [
-            .value("printerName", \.printerName),
             .value("destinationKind", get: { $0.destinationKind }, set: {
                 $0.destinationKind = (PrintDestinationKind(rawValue: $1) ?? .savePDF).rawValue
             }),
@@ -119,9 +118,10 @@ final class PrintSharingService {
 
     // MARK: - Virtual Classic AppleTalk Printers & LPR Config
 
-    /// Also used when the user leaves the name empty.
-    static let defaultPrinterName = "AfterTalk"
-    @State var printerName: String = defaultPrinterName
+    /// The name to start with, from Settings > Network.
+    var computerName: () -> String = { ComputerName.system }
+    /// The name that the printers were last started with. Several printers add their own type to it.
+    @State var printerName: String = ""
     @State var enableLaserWriter: Bool = true
     @State var enableImageWriterII: Bool = false
     @State var enableImageWriterLQ: Bool = false
@@ -432,6 +432,7 @@ final class PrintSharingService {
             persistConfig()
         }
         let configuration = serverConfiguration(lprPort: port)
+        printerName = configuration.printerName
         isStarting = true
         statusMessage = "Starting virtual printer(s)..."
         runner.start { [self] run in
@@ -457,9 +458,10 @@ final class PrintSharingService {
 
     /// The settings of the virtual printers as the servers take them.
     func serverConfiguration(lprPort: UInt16) -> PrintServerServiceConfiguration {
-        let name = printerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        // With its type also in the name of a single printer, it keeps its name when another one is turned on.
+        let type = enabledPrinterTypes.first ?? .laserWriter
         return PrintServerServiceConfiguration(
-            printerName: name.isEmpty ? Self.defaultPrinterName : name,
+            printerName: type.derivedPrinterName(fromBaseName: computerName()),
             printerTypes: enabledPrinterTypes,
             zone: zone,
             maxConcurrentJobs: maxConcurrentJobs,

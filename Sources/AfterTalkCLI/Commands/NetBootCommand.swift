@@ -149,7 +149,7 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, help: "TCP/DSI port for integrated AFPServer (default: 548)")
         var afpPort: UInt16 = NetBootServerConfiguration.Defaults.afpPort
 
-        @Option(name: .long, help: "Server name advertised in BOOTP sname, NBP, and AFP (default: 'AfterTalk NetBoot')")
+        @Option(name: .long, help: "Server name advertised in BOOTP sname, NBP, and AFP (default: '<computer name> NetBoot')")
         var name: String = NetBootServerConfiguration.Defaults.serverName
 
         @Option(name: .long, help: "AFP username for NetBoot volumes (default: 'netboot'; required by Classic Mac OS 9 .LANDisk Cleartxt Passwrd)")

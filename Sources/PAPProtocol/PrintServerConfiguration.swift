@@ -10,6 +10,7 @@
 // - Inside AppleTalk, Second Edition (1990), Chapter 14: Print Spooling Architecture (pp. 14-7–14-12)
 // - RFC 1179: Line Printer Daemon Protocol (LPR/LPD, TCP port 515)
 
+import AppleTalkCore
 #if !os(WASI)
 public import Foundation
 #else
@@ -45,7 +46,7 @@ extension PrintServerConfigError: LocalizedError {
 public struct PrintServerServiceConfiguration: Sendable, Equatable {
     /// Canonical single-source-of-truth defaults for virtual print servers.
     public enum Defaults {
-        public static let printerName = "AfterTalk LaserWriter"
+        public static var printerName: String { ClassicPrinterType.laserWriter.derivedPrinterName(fromBaseName: ComputerName.system) }
         public static let printerTypes: [ClassicPrinterType] = [.laserWriter]
         public static let zone = "*"
         public static let maxConcurrentJobs = 1
@@ -179,7 +180,7 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
     ///
     /// When hosting a single printer whose type matches the default LaserWriter name, `printerName`
     /// is used verbatim; when hosting multiple printers (or a non-LaserWriter with the default
-    /// `"AfterTalk LaserWriter"` base name), each printer receives a clean derived NBP name via
+    /// `"<computer name> LaserWriter"` base name), each printer receives a clean derived NBP name via
     /// ``ClassicPrinterType/derivedPrinterName(fromBaseName:)``.
     public func buildPAPConfigurations() -> [PAPServerConfiguration] {
         guard !lprOnly else { return [] }

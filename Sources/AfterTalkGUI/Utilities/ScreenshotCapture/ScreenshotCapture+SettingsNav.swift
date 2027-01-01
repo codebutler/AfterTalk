@@ -28,7 +28,6 @@ extension ScreenshotCapture {
         // Starting (amber): Time
         // Error (red): Dial-In
         // Stopped (muted gray): MacIP, Printing
-        appState.fileSharingService.serverName = "Eric's Mac"
         appState.fileSharingService.enableTCP = true
         appState.fileSharingService.enableBonjour = true
         appState.fileSharingService.enableSLP = true

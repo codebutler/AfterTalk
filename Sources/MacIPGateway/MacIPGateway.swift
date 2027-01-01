@@ -44,7 +44,7 @@ public enum MacIPGatewayConfigError: Error, LocalizedError, Equatable, Sendable 
 public struct MacIPGatewayConfiguration: Sendable, Equatable {
     /// Canonical single-source-of-truth defaults shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
     public enum Defaults {
-        public static let gatewayName = "AfterTalk MacIP"
+        public static var gatewayName: String { ComputerName.system }
         public static let zone = "*"
         public static let subnetCIDR = "192.168.199.0/24"
         public static let socket: UInt8 = MacIPConstants.defaultSocket

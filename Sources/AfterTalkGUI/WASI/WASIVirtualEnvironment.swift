@@ -681,17 +681,8 @@ final class WASIVirtualEnvironment {
             rootPath: Self.sharedVolumePath
         )
         primaryVolume = volume
-        let persistedSharingName = appState.fileSharingService.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaultServerName = Self.isVirtualLANMode ? "AfterTalk" : "Macintosh Quadra 840AV"
-        let serverName: String = {
-            if Self.isVirtualLANMode,
-               !persistedSharingName.isEmpty,
-               persistedSharingName.lowercased() != "localhost",
-               persistedSharingName != AFPServerConfig.Defaults.serverName {
-                return persistedSharingName
-            }
-            return defaultServerName
-        }()
+        if !Self.isVirtualLANMode { appState.computerName.systemName = "Macintosh Quadra 840AV" }
+        let serverName = appState.computerName.name
         hostedServerName = serverName
 
         // Configure browser virtual TCP/IP defaults (`10.0.2.1/24`, Retro Proxy `:8080`,
@@ -926,7 +917,6 @@ final class WASIVirtualEnvironment {
                 //    discover it immediately in Chooser -> LaserWriter 8 without extra setup.
                 if Self.isVirtualLANMode {
                     let printing = appState.printSharingService
-                    printing.printerName = PrintServerServiceConfiguration.Defaults.printerName
                     printing.enableLaserWriter = true
                     printing.enableImageWriterII = false
                     printing.enableImageWriterLQ = false

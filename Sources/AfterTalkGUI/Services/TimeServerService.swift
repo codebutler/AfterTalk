@@ -27,7 +27,6 @@ final class TimeServerService {
         key: "AfterTalkGUI.TimeServerConfig.v1",
         fields: [
             .value("enableTimeLord", \.enableTimeLord),
-            .value("serverName", \.serverName),
             .value("timeZoneModeRaw", get: { $0.timeZoneMode.rawValue }, set: {
                 $0.timeZoneModeIndex = $1 == TimeLordTimeZoneMode.local.rawValue ? 1 : 0
             }),
@@ -39,8 +38,10 @@ final class TimeServerService {
 
     private let runner = ServiceRunner()
 
+    /// The name to start with, from Settings > Network.
+    var computerName: () -> String = { ComputerName.system }
+
     @State var enableTimeLord: Bool = TimeServerServiceConfiguration.Defaults.enableTimeLord
-    @State var serverName: String = TimeLordServerConfiguration.defaultServerName()
     // 0 = GMT / UTC, 1 = Local Time (default matches TimeServerServiceConfiguration.Defaults.timeZoneMode = .local)
     @State var timeZoneModeIndex: Int32 = TimeServerServiceConfiguration.Defaults.timeZoneMode == .local ? 1 : 0
 
@@ -162,7 +163,7 @@ final class TimeServerService {
         return TimeServerServiceConfiguration(
             enableTimeLord: enableTimeLord,
             enableSNTP: enableSNTP,
-            serverName: serverName,
+            serverName: computerName(),
             zone: zone,
             timeZoneMode: timeZoneMode,
             socket: timeLordSocket,
@@ -254,7 +255,6 @@ final class TimeServerService {
     func seedDemo(interfaces: [String]) {
         let now = Date()
         enableTimeLord = true
-        serverName = "AfterTalk"
         timeZoneModeIndex = 0
         enableSNTP = true
         sntpPortText = "123"

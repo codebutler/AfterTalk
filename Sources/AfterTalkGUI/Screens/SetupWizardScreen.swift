@@ -800,7 +800,7 @@ struct SetupWizardScreen: Screen {
                 ? "Zone \"\(d.routerZoneName)\" (\(wizard.routerSeedModeLabel))"
                 : "—"
             let fsDetails = d.enableFileSharing
-                ? "\"\(d.fileSharingServerName)\", sharing \(abbreviateHome(d.sharedFolderPath))"
+                ? "\"\(appState.computerName.name)\", sharing \(abbreviateHome(d.sharedFolderPath))"
                 : "—"
             let prnDetails = d.enablePrinting
                 ? "\(PlatinumForm.plural(d.enabledVirtualPrinterCount, "printer")) (saved as PDF)"

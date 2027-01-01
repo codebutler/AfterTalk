@@ -124,7 +124,7 @@ final class SetupWizardState {
     @State var currentStep: SetupWizardStep = .welcome
     @State var setupMode: SetupWizardMode = .local
     @State var draft: SetupWizardDraft = SetupWizardDefaults.makeRecommendedDraft(
-        hostName: Host.current().localizedName
+        hostName: ComputerName.system
     )
     @State var selectedInterface: String = ""
     @State var enableLToUDP: Bool = true
@@ -165,7 +165,7 @@ final class SetupWizardState {
         sharedFolderOriginNote = sharedRes.originNote
 
         var nextDraft = SetupWizardDefaults.makeRecommendedDraft(
-            hostName: Host.current().localizedName,
+            hostName: appState.computerName.name,
             homeDirectory: homePath,
             platform: platform
         )
@@ -177,15 +177,9 @@ final class SetupWizardState {
             var isDir: ObjCBool = false
             nextDraft.sharedFolderExists = FileManager.default.fileExists(atPath: firstVol.path, isDirectory: &isDir) && isDir.boolValue
         }
-        if !appState.fileSharingService.serverName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            nextDraft.fileSharingServerName = appState.fileSharingService.serverName
-        }
 
         if !appState.printSharingService.outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             nextDraft.printOutputDirectory = appState.printSharingService.outputDirectory
-        }
-        if !appState.printSharingService.printerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            nextDraft.printerBaseName = appState.printSharingService.printerName
         }
 
         if !appState.p2pService.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -443,8 +437,6 @@ final class SetupWizardState {
         // 2. File Sharing (AppleShare)
         let sharing = appState.fileSharingService
         let earlierVolumes = sharing.volumes
-        let cleanServerName = draft.fileSharingServerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        sharing.serverName = cleanServerName.isEmpty ? "AfterTalk" : cleanServerName
         sharing.allowGuest = draft.fileSharingAllowGuest
         sharing.readOnly = draft.fileSharingReadOnly
         sharing.enableTCP = draft.fileSharingEnableTCP
@@ -487,8 +479,6 @@ final class SetupWizardState {
         // 3. Virtual Classic AppleTalk Printers
         let printing = appState.printSharingService
         let earlierPrintDirectory = printing.outputDirectory
-        let cleanPrinterName = draft.printerBaseName.trimmingCharacters(in: .whitespacesAndNewlines)
-        printing.printerName = cleanPrinterName.isEmpty ? "AfterTalk" : cleanPrinterName
         printing.enableLaserWriter = draft.enableLaserWriter
         printing.enableImageWriterII = draft.enableImageWriterII
         printing.enableImageWriterLQ = draft.enableImageWriterLQ

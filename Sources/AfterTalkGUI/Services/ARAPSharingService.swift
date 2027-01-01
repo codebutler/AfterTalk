@@ -88,7 +88,6 @@ final class ARAPSharingService {
             .value("enableTCP", \.enableTCP),
             .value("tcpPortText", \.tcpPortText),
             .value("tcpBindHost", \.tcpBindHost),
-            .value("serverName", \.serverName),
             .value("networkText", \.networkText),
             .value("zoneName", \.zoneName),
             .nonEmpty("pppSubnetCIDR", \.pppSubnetCIDR),
@@ -117,7 +116,8 @@ final class ARAPSharingService {
     @State var autoStart: Bool = false
     @State var tcpPortText: String = "\(ARAPServerConfiguration.Defaults.tcpPort)"
 
-    @State var serverName: String = ARAPServerConfiguration.Defaults.serverName
+    /// The name to start with, from Settings > Network.
+    var computerName: () -> String = { ComputerName.system }
     @State var networkText: String = "\(ARAPServerConfiguration.Defaults.network)"
     @State var zoneName: String = ARAPServerConfiguration.Defaults.zone
 
@@ -377,7 +377,7 @@ final class ARAPSharingService {
             physicalModemInit: physicalModemInit,
             network: parsedNetwork ?? ARAPServerConfiguration.Defaults.network,
             zone: zoneName,
-            serverName: serverName,
+            serverName: computerName(),
             banner: banner,
             allowGuest: allowGuest,
             users: accounts,
@@ -506,7 +506,6 @@ final class ARAPSharingService {
         physicalModemAnswer = false
         enableTCP = true
         tcpPortText = "2323"
-        serverName = "AfterTalk Dial-In"
         networkText = "500"
         zoneName = "Dial-In"
         pppSubnetCIDR = "192.168.200.0/24"

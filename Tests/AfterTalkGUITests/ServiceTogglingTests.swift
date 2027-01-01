@@ -95,11 +95,21 @@ struct ServiceTogglingTests {
         }
     }
 
-    @Test("Printers without a name are called AfterTalk")
-    func blankPrinterName() {
+    @Test("A printer keeps its name when others are turned on")
+    func printerNames() {
         let printing = PrintSharingService()
-        printing.printerName = " "
-        #expect(printing.serverConfiguration(lprPort: 515).printerName == "AfterTalk")
+        printing.computerName = { "Studio" }
+        func names(_ laserWriter: Bool, _ styleWriter: Bool) -> [String] {
+            printing.enableLaserWriter = laserWriter
+            printing.enableStyleWriter = styleWriter
+            return printing.serverConfiguration(lprPort: 515).buildPAPConfigurations().map(\.printerName)
+        }
+        printing.enableImageWriterII = false
+        printing.enableImageWriterLQ = false
+        printing.enableDeskWriter = false
+        #expect(names(true, false) == ["Studio LaserWriter"])
+        #expect(names(false, true) == ["Studio Color StyleWriter"])
+        #expect(names(true, true) == ["Studio LaserWriter", "Studio Color StyleWriter"])
     }
 
     @Test("Refreshing keeps printers with the same name on two networks apart, also while one is off")

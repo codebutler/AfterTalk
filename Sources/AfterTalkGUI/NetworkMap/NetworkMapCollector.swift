@@ -12,6 +12,7 @@ import AppleTalkP2P
 import AppleTalkRouter
 import Foundation
 import MacIPGateway
+import NetBootServer
 import PAPProtocol
 
 /// Collects one `NetworkMapInput`. Use a new collector for each.
@@ -378,7 +379,13 @@ struct NetworkMapCollector {
 
     private func isOwnService(_ object: String) -> Bool {
         var names = ["AfterTalk", "AfterTalk LaserWriter"]
-        if app.printSharingService.isRunning { names.append(app.printSharingService.printerName) }
+        if app.printSharingService.isRunning {
+            let name = app.printSharingService.printerName
+            names += [name] + ClassicPrinterType.allCases.map { $0.derivedPrinterName(fromBaseName: name) }
+        }
+        if app.netBootService.isRunning {
+            names.append(NetBootServerDefaults.serverName(computer: app.computerName.name))
+        }
         if app.fileSharingService.isRunning { names.append(app.fileSharingService.serverName) }
         return names.contains { $0.caseInsensitiveCompare(object) == .orderedSame }
     }

@@ -73,8 +73,24 @@ extension SettingsScreen {
             && PlatformBridge.supportsPrivilegedHelper
             && statuses.contains(where: { $0.state == .needsHelper })
 
-        // Top row: what the list does + Refresh button
         let topOriginX = UI.cursorPos.x
+        Text("Computer Name:").alignTextToFramePadding()
+        SameLine(spacing: 8)
+        SetNextItemWidth(topOriginX + innerWidth - UI.cursorPos.x)
+        InputText(
+            "##computer_name",
+            text: Binding(
+                get: { [self] in appState.computerName.name },
+                set: { [self] in appState.computerName.choose($0) }
+            )
+        )
+        Caption(
+            "Other computers see this name for everything you share. A service that is on takes a new name the next time it starts.",
+            wrapped: true
+        )
+        Spacing()
+
+        // What the list does + Refresh button
         let refreshW: Float = 74
         Text("AfterTalk uses these networks:").alignTextToFramePadding()
         SameLine(spacing: 0)

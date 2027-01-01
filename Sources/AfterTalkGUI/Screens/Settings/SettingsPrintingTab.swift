@@ -114,7 +114,7 @@ extension SettingsScreen {
     @UIBuilder private func renderVirtualPrintersTab(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Base Name:", "Destination:", "Output Folder:", "CUPS Printer:"],
+            labels: ["Destination:", "Output Folder:", "CUPS Printer:"],
             startX: 0,
             gap: 10
         )
@@ -122,17 +122,6 @@ extension SettingsScreen {
 
         PlatinumGroupBox("Virtual Printers", width: width) { [self] in
             BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
-                let nameBinding = Binding<String>(
-                    get: { printing.printerName },
-                    set: { printing.printerName = $0; printing.persistConfig() }
-                )
-                Text("Base Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(fieldWidth)
-                InputText("##pap_printer_name", text: nameBinding)
-
-                Spacing()
-
                 let col2X: Float = boxInnerWidth * 0.50
 
                 let lwBinding = Binding<Bool>(

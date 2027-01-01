@@ -581,7 +581,7 @@ public struct A2BootConfiguration: Sendable, Equatable {
     public init(
         isEnabled: Bool = false,
         bootDirectory: URL? = nil,
-        serverName: String = "AfterTalk NetBoot",
+        serverName: String = NetBootServerDefaults.serverName,
         zone: String = "*",
         socket: UInt8? = nil,
         proDOS16BootBlocksPath: URL? = nil,

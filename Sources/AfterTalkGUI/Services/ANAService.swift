@@ -748,7 +748,7 @@ final class ANAService {
                 computerName: machine.endpoint.name,
                 desktopTheme: machine.desktopTheme
             )
-            state.activeAlert = ANAMessageRequest(senderComputerName: Self.adminComputerName, body: trimmed)
+            state.activeAlert = ANAMessageRequest(senderComputerName: computerName(), body: trimmed)
             machine.syntheticState = state
             machine.statusText = "Message Sent"
             refreshSyntheticVisuals(for: machine)
@@ -760,7 +760,7 @@ final class ANAService {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
-                    _ = try await session.sendMessage(trimmed, from: Self.adminComputerName)
+                    _ = try await session.sendMessage(trimmed, from: computerName())
                     self.statusFeedback = "Sent message to \(machine.endpoint.name)."
                 } catch {
                     self.requestFailed(error, session: session, machine: machine)
@@ -1150,14 +1150,11 @@ final class ANAService {
     }
 
     /// This computer's name, as workstations show it to their users.
-    private static var adminComputerName: String {
-        let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? "AfterTalk" : name
-    }
+    var computerName: () -> String = { ComputerName.system }
 
     private func startLiveTextChat(for machine: ANALabMachine) {
         guard let session = machine.activeSession else { return }
-        let effectiveAdmin = Self.adminComputerName
+        let effectiveAdmin = computerName()
         let win = ANAChatWindow(machine: machine, adminName: effectiveAdmin)
         win.statusText = "Opening Text Chat..."
         chatWindows.append(win)

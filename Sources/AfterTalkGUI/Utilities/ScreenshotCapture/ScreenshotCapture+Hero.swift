@@ -97,7 +97,7 @@ extension ScreenshotCapture {
         await waitFrames(250)
 
         // Direction B: Start GUI Virtual LaserWriter in Settings -> Printing tab
-        appState.printSharingService.printerName = serverName
+        appState.computerName.choose(serverName, save: false)
         appState.printSharingService.destinationKind = PrintDestinationKind.savePDF.rawValue
         appState.printSharingService.outputDirectory = serverOutDir
         appState.printSharingService.clearJobHistory()

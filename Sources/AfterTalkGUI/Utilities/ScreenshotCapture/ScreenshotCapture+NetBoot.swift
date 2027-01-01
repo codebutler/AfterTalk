@@ -24,7 +24,6 @@ extension ScreenshotCapture {
         let savedPPC = nb.enablePowerPCNetBoot
         let savedDir = nb.imagesDirectory
         let savedIP = nb.serverIPText
-        let savedName = nb.serverName
         let savedTFTP = nb.tftpPortText
         let savedBSDP = nb.bsdpPortText
         let savedAFP = nb.afpPortText
@@ -119,7 +118,6 @@ extension ScreenshotCapture {
         nb.enablePowerPCNetBoot = savedPPC
         nb.imagesDirectory = savedDir
         nb.serverIPText = savedIP
-        nb.serverName = savedName
         nb.tftpPortText = savedTFTP
         nb.bsdpPortText = savedBSDP
         nb.afpPortText = savedAFP

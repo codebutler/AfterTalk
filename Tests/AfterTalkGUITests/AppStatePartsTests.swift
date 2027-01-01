@@ -56,6 +56,36 @@ struct AppStatePartsTests {
         }
     }
 
+    // MARK: - Computer name
+
+    @Test("The computer's name follows the system until the user chooses one")
+    func computerName() throws {
+        try withDefaults { defaults in
+            let setting = ComputerNameSetting(systemName: "Studio", defaults: defaults)
+            #expect(setting.name == "Studio")
+            setting.choose("  Den ")
+            #expect(setting.name == "Den")
+            #expect(ComputerNameSetting(systemName: "Studio", defaults: defaults).name == "Den")
+            setting.choose(" ")
+            #expect(setting.name == "Studio")
+            #expect(ComputerNameSetting(systemName: "Renamed", defaults: defaults).name == "Renamed")
+        }
+    }
+
+    @Test("Every service starts with the computer's name")
+    func servicesUseComputerName() {
+        let app = AppState()
+        app.computerName.choose("Den", save: false)
+        #expect(app.resolvedNetworkMapHubName() == "Den")
+        #expect(app.fileSharingService.computerName() == "Den")
+        #expect(app.printSharingService.computerName() == "Den")
+        #expect(app.macIPGatewayService.computerName() == "Den")
+        #expect(app.timeServerService.computerName() == "Den")
+        #expect(app.netBootService.computerName() == "Den")
+        #expect(app.arapService.computerName() == "Den")
+        #expect(app.anaService.computerName() == "Den")
+    }
+
     // MARK: - Server address
 
     @Test("A TCP address uses port 548 when the port is empty")

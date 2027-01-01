@@ -100,28 +100,17 @@ extension SettingsScreen {
         // Group 1: Boot Server configuration (ProxyDHCP BSDP + TFTP + AFP)
         PlatinumGroupBox("Boot Server (ProxyDHCP BSDP + TFTP + AFP)", width: innerWidth) { [self] in
             BeginDisabled(ppcDisabled) { [self] in
-                let nameLabelW = UI.calcTextSize("Name:").x
                 let ipFieldW: Float = 124
-                let nameFieldW = max(100, fieldWidth - ipFieldW - nameLabelW - 18)
 
                 let ipBinding = Binding<String>(
                     get: { netBoot.serverIPText },
                     set: { netBoot.serverIPText = $0; netBoot.persistConfig() }
-                )
-                let nameBinding = Binding<String>(
-                    get: { netBoot.serverName },
-                    set: { netBoot.serverName = $0; netBoot.persistConfig() }
                 )
 
                 Text("Server IP:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(ipFieldW)
                 InputText("##netboot_server_ip", text: ipBinding)
-                SameLine(spacing: 12)
-                Text("Name:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(nameFieldW)
-                InputText("##netboot_server_name", text: nameBinding)
 
                 let bsdpPortBinding = Binding<String>(
                     get: { netBoot.bsdpPortText },
@@ -447,7 +436,7 @@ extension SettingsScreen {
     @UIBuilder private func renderNetBootApple2Tab(innerWidth: Float, locked: Bool) -> Void {
         let boxInnerWidth: Float = innerWidth - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["NBP Name:", "AFP Volume:"],
+            labels: ["Zone:", "AFP Volume:"],
             startX: 0,
             gap: 10
         )
@@ -473,17 +462,11 @@ extension SettingsScreen {
         // Group 1: a2boot AppleTalk Boot Responder & AFP 1.1/2.0 ProDOS Volume
         PlatinumGroupBox("Apple II Boot Server (a2boot NBP/ATP + AFP 1.1/2.0)", width: innerWidth) { [self] in
             BeginDisabled(a2Disabled) { [self] in
-                // NBP Server Name + Zone + Socket
-                let zoneLabelW = UI.calcTextSize("Zone:").x
+                // Zone + Socket
                 let sockLabelW = UI.calcTextSize("Socket:").x
-                let zoneW: Float = 84
                 let sockW: Float = 42
-                let nameW = max(110, fieldWidth - zoneLabelW - sockLabelW - zoneW - sockW - 36)
+                let zoneW = max(84, fieldWidth - sockLabelW - sockW - 16)
 
-                let nameBinding = Binding<String>(
-                    get: { netBoot.serverName },
-                    set: { netBoot.serverName = $0; netBoot.persistConfig() }
-                )
                 let zoneBinding = Binding<String>(
                     get: { netBoot.apple2Zone },
                     set: { netBoot.apple2Zone = $0; netBoot.persistConfig() }
@@ -493,13 +476,8 @@ extension SettingsScreen {
                     set: { netBoot.apple2SocketText = String($0.filter(\.isNumber).prefix(3)); netBoot.persistConfig() }
                 )
 
-                Text("NBP Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(nameW)
-                InputText("##netboot_a2_name", text: nameBinding)
-                SameLine(spacing: 10)
                 Text("Zone:").alignTextToFramePadding()
-                SameLine(spacing: 6)
+                SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(zoneW)
                 InputText("##netboot_a2_zone", text: zoneBinding)
                 SameLine(spacing: 10)

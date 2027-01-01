@@ -8,17 +8,16 @@ AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appe
 ## Save a printout as a PDF
 
 1. In AfterTalk, open **Settings → Printing** and select the **Virtual Printers** tab. If the printers are running, click **Stop** before you change their settings.
-2. Enter a **Base Name** you’ll recognize, such as `AfterTalk`. The printers appear on every network that AfterTalk uses.
-3. Select the printers to offer. Choose **LaserWriter (PostScript)** for Macs with the [LaserWriter 8](https://macintoshgarden.org/apps/laserwriter-driverssofts) driver, and the ImageWriter, DeskWriter or StyleWriter models that match the Mac’s other printer drivers.
-4. Set **Destination** to **Save as PDF**. Click **Choose…** next to **Output Folder**, pick a folder and click **Start**.
+2. Select the printers to offer. Each appears in the Chooser under your [Computer Name](/AfterTalk/docs/transports/#computer-name) and its type, such as `Studio LaserWriter`, on every network that AfterTalk uses. Choose **LaserWriter (PostScript)** for Macs with the [LaserWriter 8](https://macintoshgarden.org/apps/laserwriter-driverssofts) driver, and the ImageWriter, DeskWriter or StyleWriter models that match the Mac’s other printer drivers.
+3. Set **Destination** to **Save as PDF**. Click **Choose…** next to **Output Folder**, pick a folder and click **Start**.
 
 ![Printing settings in AfterTalk showing the Virtual Printers tab with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](/AfterTalk/gui/light/printing.png)
 ![Printing settings in AfterTalk showing the Virtual Printers tab with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](/AfterTalk/gui/dark/printing.png)
 
 *Virtual Printers settings in AfterTalk*
 
-5. On the vintage Mac, open **Apple menu → Chooser**. Select the printer driver, then the AfterTalk printer, and close the Chooser.
-6. Open a document and choose **File → Print**. To follow the job, click **Activity…** in Printing settings.
+4. On the vintage Mac, open **Apple menu → Chooser**. Select the printer driver, then the AfterTalk printer, and close the Chooser.
+5. Open a document and choose **File → Print**. To follow the job, click **Activity…** in Printing settings.
 
 ![Printing Activity window in AfterTalk showing active virtual printers with distinct LaserWriter and ImageWriter icons, AirPrint Bridge status, and recent AirPrint, LPR, and PAP print jobs](/AfterTalk/gui/light/printing-activity.png)
 ![Printing Activity window in AfterTalk showing active virtual printers with distinct LaserWriter and ImageWriter icons, AirPrint Bridge status, and recent AirPrint, LPR, and PAP print jobs](/AfterTalk/gui/dark/printing-activity.png)

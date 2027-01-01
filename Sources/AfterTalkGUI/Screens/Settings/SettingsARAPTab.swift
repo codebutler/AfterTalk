@@ -53,7 +53,7 @@ extension SettingsScreen {
         let arap = appState.arapService
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Protocol:", "Serial Port:", "Device Path:", "Baud Rate:", "TCP Port:", "Server Name:", "Network:", "PPP Subnet:", "Username:"],
+            labels: ["Protocol:", "Serial Port:", "Device Path:", "Baud Rate:", "TCP Port:", "Network:", "PPP Subnet:", "Username:"],
             startX: 0,
             gap: 10
         )
@@ -211,19 +211,6 @@ extension SettingsScreen {
         // Group 2: AppleTalk / PPP Network & Authentication
         PlatinumGroupBox("Network & Authentication", width: width) {
             BeginDisabled(locked) {
-                let nameBinding = Binding<String>(
-                    get: { arap.serverName },
-                    set: { val in
-                        guard arap.serverName != val else { return }
-                        arap.serverName = val
-                        arap.persistConfig()
-                    }
-                )
-                Text("Server Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(fieldWidth)
-                InputText("##arap_server_name", text: nameBinding)
-
                 BeginDisabled(mode == .ppp) {
                     let netBinding = Binding<String>(
                         get: { arap.networkText },

@@ -21,7 +21,6 @@ final class FileSharingService {
     static let settings = StoredSettings<FileSharingService>(
         key: "AfterTalkGUI.FileSharingConfig.v1",
         fields: [
-            .value("serverName", \.serverName),
             .value("allowGuest", \.allowGuest),
             .value("readOnly", \.readOnly),
             .value("authUsername", \.authUsername),
@@ -44,7 +43,10 @@ final class FileSharingService {
 
     let runner = ServiceRunner()
 
-    @State var serverName: String = Host.current().localizedName ?? AFPServerConfig.Defaults.serverName
+    /// The name to start with, from Settings > Network.
+    var computerName: () -> String = { ComputerName.system }
+    /// The name that the server was last started with.
+    @State var serverName: String = ""
     @State var enableTCP: Bool = AFPServerConfig.Defaults.enableTCP
     @State var tcpPort: String = "\(AFPServerConfig.Defaults.tcpPort)"
     @State var enableBonjour: Bool = AFPServerConfig.Defaults.enableBonjour
@@ -881,15 +883,12 @@ final class FileSharingService {
             return
         }
 
-        let name = serverName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? AFPServerConfig.Defaults.serverName
-            : serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-
+        serverName = computerName()
         startServer(
             on: networks,
             parsedTCPPort: parsedTCPPort,
             users: users,
-            name: name,
+            name: serverName,
             allowEphemeralPort: allowEphemeralPort
         )
     }
@@ -948,9 +947,8 @@ final class FileSharingService {
     /// Shows on which networks the running server is.
     func showNetworks(_ networks: [AppleTalkServedNetwork]) {
         self.networks = networks
-        let name = serverName.trimmingCharacters(in: .whitespacesAndNewlines)
         let tcp = boundTCPAddress.isEmpty ? "" : " & TCP/IP (\(boundTCPAddress))"
-        statusMessage = "Sharing \"\(name.isEmpty ? AFPServerConfig.Defaults.serverName : name)\" "
+        statusMessage = "Sharing \"\(serverName)\" "
             + NetworkInterfaceDisplay.summary(of: networks) + tcp
     }
 

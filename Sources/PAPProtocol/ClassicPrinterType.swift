@@ -30,6 +30,7 @@
 //   `Color SW Pro` v1.5.2 `PSEL -8192`): ADSP transport (NOT PAP!) with spaceless NBP types
 //   `"StyleWriter1200"`, `"ColorStyleWriter2400"`, `"ColorStyleWriterPro"`.
 
+import AppleTalkCore
 public import Foundation
 
 /// Wire-level 2-byte binary PAP status bitmask used by Classic Mac OS
@@ -447,6 +448,6 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         if stem.isEmpty {
             return defaultPrinterName
         }
-        return "\(stem) \(displayName)"
+        return ComputerName.adding(displayName, to: stem, maxBytes: NBPConstants.maxNameLength)
     }
 }
