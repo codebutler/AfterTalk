@@ -276,9 +276,10 @@ public actor LobbyRoom {
         // Each name can use what the other one leaves.
         let free = GlobalTalkChat.maxNicknameLength - 1
         var person = whole.isUser(of: node) ? LobbyPerson(name: user) : whole
-        // Someone at a Mac can have that name too, and must not look like the one who uses AfterTalk.
+        // Someone at a Mac can have that name too, and must not look like the one who uses AfterTalk. No other
+        // nickname has a slash.
         if person.computer != nil, AppleTalkNameCodec.equalsCaseInsensitive(person.name, user) {
-            person = LobbyPerson(name: "\(user) 2", computer: person.computer)
+            person = LobbyPerson(name: "\(user)/Mac", computer: person.computer)
         }
         let forNode = max(12, free - length(person.name))
         let computer = ChatGuest.Computer(id: author.base64EncodedString(), name: node)

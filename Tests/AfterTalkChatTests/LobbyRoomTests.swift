@@ -297,7 +297,7 @@ struct LobbyRoomTests {
         #expect(name("Bob", "Eric") == "Eric/Bob")
         #expect(name("Eric", "Eric") == "Eric/AfterTalk")
         let guest = LobbyRoom.guest(LobbyPerson(name: "aftertalk", computer: "Macintosh Plus"), at: "Eric", Data([1]))
-        #expect(guest.nickname == "Eric/AfterTalk 2", "Who uses AfterTalk there is someone else")
+        #expect(guest.nickname == "Eric/AfterTalk/Mac", "Who uses AfterTalk there is someone else")
         #expect(LobbyRoom.shortName("Eric/AfterTalk", here: "Ada") == "Eric")
         #expect(LobbyRoom.shortName("Eric/AfterTalk", here: "eric") == "Eric/AfterTalk")
         #expect(LobbyRoom.shortName("Eric/Bob", here: nil) == "Eric/Bob")

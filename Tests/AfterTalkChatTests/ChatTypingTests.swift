@@ -195,6 +195,14 @@ struct ChatTypingTests {
         #expect(ChatMention.ranges(of: nickname, at: "Den", in: text).count == count)
     }
 
+    @Test("A computer with a long name is called as GlobalTalk Chat shows it")
+    func calledByShortenedName() {
+        let computer = "The computer in the big attic"
+        let shown = LobbyRoom.guest(LobbyPerson(name: computer), at: computer, Data()).nickname
+        #expect(shown.count == GlobalTalkChat.maxNicknameLength)
+        #expect(ChatMention.ranges(of: computer, at: computer, in: "Hello @\(shown)!").count == 1)
+    }
+
     @Test("The room tells a Mac when its person is called")
     func mention() async throws {
         let room = try await ChatServerFixture()
