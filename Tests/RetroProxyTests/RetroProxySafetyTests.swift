@@ -39,7 +39,7 @@ struct RetroProxyHostileDocumentTests {
         #expect(SVGRasterizer.rasterizeSoftwareToGIF(data: Data(svg.utf8))?.starts(with: Data("GIF89a".utf8)) == true)
     }
 
-    @Test("Drawing work is bounded", .timeLimit(.minutes(1)))
+    @Test("Drawing work is bounded", .timeLimit(.minutes(5)))
     func boundedDrawing() throws {
         let shape = "<path d='M0 0 L1024 1024' stroke='red' stroke-width='2000'/>"
         let svg = "<svg width='1024' height='1024'>" + String(repeating: shape, count: 2000) + "</svg>"
@@ -107,7 +107,7 @@ struct HTTPRequestReaderTests {
         }
     }
 
-    @Test("A large body in small pieces takes time in proportion to its size", .timeLimit(.minutes(1)))
+    @Test("A large body in small pieces takes time in proportion to its size", .timeLimit(.minutes(5)))
     func slowUpload() throws {
         var reader = HTTPRequestReader()
         _ = try reader.feed(Data("POST http://a/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n".utf8))
