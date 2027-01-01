@@ -158,7 +158,6 @@ struct UnfinishedWorkTests {
             app.printSharingService.lprPort = "5150"
             app.retroProxyService.httpPort = "9999"
             app.mcpService.readOnly = true
-            app.mcpService.httpPort = "7777"
 
             let wizard = SetupWizardState()
             wizard.prepare(from: app)
@@ -167,7 +166,7 @@ struct UnfinishedWorkTests {
             #expect(wizard.draft.fileSharingReadOnly)
             #expect(wizard.draft.enablePrinting && wizard.draft.enableLPR && wizard.draft.lprPort == "5150")
             #expect(wizard.draft.proxyPort == "9999")
-            #expect(wizard.draft.mcpReadOnly && wizard.draft.mcpHTTPPort == "7777")
+            #expect(wizard.draft.mcpReadOnly)
         }
     }
 

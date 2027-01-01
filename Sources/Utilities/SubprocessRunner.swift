@@ -182,7 +182,7 @@ public enum SubprocessRunner {
                 stopReason = .cancelled
             } else if Date() >= deadline {
                 stopReason = .timedOut
-            } else if out.isOverflowed || [outputPath, scratchPath].compactMap({ $0 }).reduce(0, { $0 + sizeOnDisk($1) }) > limits.maxOutputBytes {
+            } else if out.isOverflowed || outputSize(of: [outputPath, scratchPath].compactMap { $0 }, limit: limits.maxOutputBytes) > limits.maxOutputBytes {
                 stopReason = .outputTooLarge
             } else {
                 status = waitForExit(seconds: 0)
@@ -245,16 +245,38 @@ public enum SubprocessRunner {
     }
     #endif
 
-    /// Size in bytes of the file at `path`, or of the files directly inside it.
-    private static func sizeOnDisk(_ path: String) -> Int {
+    /// Total size in bytes of `paths`, as ``sizeOnDisk(_:limit:)`` counts them. Stops adding once
+    /// the total passes `limit`.
+    ///
+    /// The sizes come from files that the tool writes, which may process an untrusted document
+    /// (Ghostscript running a print job). A sparse file can report a size near `Int.max` while using
+    /// no disk, so the sum saturates at `Int.max` instead of trapping.
+    private static func outputSize(of paths: [String], limit: Int) -> Int {
+        var total = 0
+        for path in paths where total <= limit {
+            total = total.saturatingAdd(sizeOnDisk(path, limit: limit))
+        }
+        return total
+    }
+
+    /// Size in bytes of the file at `path`, or of the files directly inside it. Saturates at
+    /// `Int.max` and stops reading the directory once the total passes `limit`.
+    private static func sizeOnDisk(_ path: String, limit: Int) -> Int {
         let manager = FileManager.default
         func fileSize(_ path: String) -> Int {
-            ((try? manager.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.intValue ?? 0
+            // Reported (logical) size, so a sparse file counts at its full size and cannot slip past
+            // the cap. Sizes that do not fit in `Int` count as `Int.max`.
+            guard let size = (try? manager.attributesOfItem(atPath: path))?[.size] as? NSNumber else { return 0 }
+            return Int(exactly: size.uint64Value) ?? .max
         }
         guard let names = try? manager.contentsOfDirectory(atPath: path) else {
             return fileSize(path)
         }
-        return names.reduce(0) { $0 + fileSize(path + "/" + $1) }
+        var total = 0
+        for name in names where total <= limit {
+            total = total.saturatingAdd(fileSize(path + "/" + name))
+        }
+        return total
     }
 
     /// Resolve an executable name by searching `PATH`, then the standard Unix and Homebrew directories.
