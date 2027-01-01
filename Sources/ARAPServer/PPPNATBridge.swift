@@ -114,6 +114,7 @@ public actor PPPNATBridge: PPPNetworkBridge {
         guard let assigned = pool.allocate(forSessionID: sessionID, requestedIP: requestedIP) else {
             return nil
         }
+        if let old = ipBySessionID[sessionID], old != assigned.clientIP { outboundByIP.removeValue(forKey: old) }
         ipBySessionID[sessionID] = assigned.clientIP
         reassemblers[sessionID] = IPv4Reassembler(maxPending: 8, maxReassembledSize: Int(UInt16.max))
         outboundByIP[assigned.clientIP] = DialInPacketQueue(capacity: 256, deliver: deliverOutboundIPv4)

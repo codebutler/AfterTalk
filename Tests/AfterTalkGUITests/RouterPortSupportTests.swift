@@ -27,6 +27,27 @@ struct RouterPortSupportTests {
         #expect(AppleTalkToolTransportMode.available(on: labels).contains(.ltoUDP) == (platform != .web))
     }
 
+    @Test("The tools reach the network that an interface name stands for", arguments: [
+        "en0", "ltoudp://239.192.76.84:1954", "aurp://router.example:387", "tashtalk:///dev/ttyUSB0",
+        "p2p", "p2p:abc",
+    ])
+    func toolNetwork(interface: String) {
+        let spec = AppleTalkToolTransportSpec(interface: interface, useXPC: false)
+        let kind: AppleTalkToolTransportMode = switch spec {
+        case .etherTalk: .etherTalk
+        case .ltoUDP: .ltoUDP
+        case .aurp: .aurp
+        case .tashTalk: .tashTalk
+        case .peers: .peers
+        }
+        #expect(kind == ["en0": .etherTalk, "ltoudp": .ltoUDP, "aurp": .aurp, "tashtalk": .tashTalk, "p2p": .peers][
+            String(interface.prefix { $0 != ":" })
+        ])
+        // The name leads back to the same network.
+        #expect(AppleTalkToolTransportSpec(interface: spec.interfaceSpec, useXPC: false).networkTransport
+            == spec.networkTransport)
+    }
+
     @Test("A saved port the browser cannot open stops the router with an error")
     func savedPortIsReported() {
         let router = AppleTalkRouterService()
@@ -65,5 +86,22 @@ struct RouterPortSupportTests {
         router.ports = []
         router.ensureDefaultPorts(defaultInterface: "eth0")
         #expect(router.ports.map(\.kind) == (platform == .web ? [.etherTalk] : [.etherTalk, .ltoUDP]))
+    }
+
+    @Test("An edited port is saved to itself when the list changed meanwhile")
+    func editedPort() async throws {
+        try await keepingSettings {
+            let router = AppleTalkRouterService()
+            router.ports = [
+                RouterPortDraft(kind: .etherTalk, interface: "eth0"), RouterPortDraft(kind: .etherTalk, interface: "eth1"),
+            ]
+            router.openEditPortModal(at: 1)
+            router.ports.removeFirst()
+            router.portModalDraft.rangeStart = "700"
+            router.portModalDraft.rangeEnd = "701"
+            #expect(router.savePortModal())
+            #expect(router.ports.map(\.interface) == ["eth1"])
+            #expect(router.ports.first?.rangeStart == "700")
+        }
     }
 }

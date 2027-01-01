@@ -19,6 +19,8 @@ Your vintage Mac can dial in to AfterTalk through its modem or serial port, or f
 3. Enter a **Username** and **Password**, or select **Allow Guest Dial-In Access** to let anyone in. AfterTalk needs one or the other to start.
 4. Click **Start**. Click **Activity…** to see who’s connected.
 
+If AfterTalk can’t open the serial port, for example because the adapter isn’t plugged in, the settings say so. AfterTalk tries again every few seconds, so you can plug it in later.
+
 The **PPP Subnet** has to be different from your local network. The default, `192.168.200.0/24`, is fine for most. After 10 wrong passwords, a caller has to wait for up to 5 minutes.
 
 ![Dial-In settings in AfterTalk configured for Auto ARAP and PPP on a USB serial port and TCP port 2323](/AfterTalk/gui/light/dial-in.png)

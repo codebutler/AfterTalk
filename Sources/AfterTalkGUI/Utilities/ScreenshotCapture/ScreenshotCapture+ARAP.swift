@@ -31,6 +31,15 @@ extension ScreenshotCapture {
         await waitFrames(400)
         await snap("arap-settings-active.png", in: outputDir, focusedOnly: true)
 
+        // The adapter is not plugged in.
+        appState.arapService.seedDemo(
+            active: true,
+            serialProblem: "Failed to open serial port '/dev/cu.usbserial-FT232R' (errno 2: No such file or directory)"
+        )
+        await waitFrames(250)
+        await snap("arap-settings-serial-problem.png", in: outputDir, focusedOnly: true)
+        appState.arapService.seedDemo(active: true)
+
         // 2. Dedicated ARAP Activity monitor window (live connected dial-in clients + session log)
         appState.showSettings = false
         appState.showARAPActivity = true

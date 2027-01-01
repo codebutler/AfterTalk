@@ -380,15 +380,46 @@ struct AppleTalkRouterUnitTests {
         let port = AURPRouterPort(
             config: cfg,
             link: SilentWireLink(),
-            handshakeTimeout: .milliseconds(100)
+            handshakeTimeout: .seconds(3600)
         )
 
+        // Returns at once, so that the router's other ports open.
         _ = try await port.open(
             onPacket: { _ in },
             onExteriorEvent: { _ in },
             exportRoutesAndZones: { ([], [:]) }
         )
         await port.close()
+    }
+
+    @Test("A port that may only take free networks waits for a tunnel's first routes, but not for ever")
+    func freeNetworksAfterTunnel() async throws {
+        final class SilentWireLink: AURPWireLink, @unchecked Sendable {
+            func open(onPacket: @escaping @Sendable (Data) -> Void) async throws -> (localDI: AURPDomainIdentifier, peerDI: AURPDomainIdentifier) {
+                (.ipv4(127, 0, 0, 1), .ipv4(192, 0, 2, 1))
+            }
+            func send(_ data: Data) async throws {}
+            func close() async {}
+        }
+        func port(timeout: Duration) async throws -> AURPRouterPort {
+            let port = AURPRouterPort(
+                config: RouterPortConfig(id: "aurp:silent", kind: .aurp, interface: "192.0.2.1:387", seedMode: .nonSeed),
+                link: SilentWireLink(), handshakeTimeout: timeout
+            )
+            _ = try await port.open(onPacket: { _ in }, onExteriorEvent: { _ in }, exportRoutesAndZones: { ([], [:]) })
+            return port
+        }
+        let quick = try await port(timeout: .milliseconds(50))
+        await quick.waitForFirstRoutes()
+        await quick.waitForFirstRoutes()
+        await quick.close()
+
+        // Closing the port ends the wait too.
+        let slow = try await port(timeout: .seconds(3600))
+        let waiting = Task { await slow.waitForFirstRoutes() }
+        try await Task.sleep(for: .milliseconds(50))
+        await slow.close()
+        await waiting.value
     }
 
     @Test("A passive AURP port sends data under the name that its peer calls it")

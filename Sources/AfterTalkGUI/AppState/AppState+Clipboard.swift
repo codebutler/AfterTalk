@@ -223,6 +223,15 @@ extension AppState {
 
     // MARK: - Focused Window Clipboard Menu Bar Helpers
 
+    /// Whether the focused window is the screen of another computer, which then gets the keys.
+    var controlsOtherComputer: Bool {
+        switch _focusedWindow {
+        case .timbuktuRemoteScreen(let window): window.isControlMode
+        case .anaRemoteScreen(let window): window.isControlMode && !window.isScreenLocked
+        default: false
+        }
+    }
+
     /// Describes which Classic Mac clipboard sync actions apply to the currently focused window.
     func focusedClipboardCapability() -> FocusedClipboardCapability {
         switch _focusedWindow {
