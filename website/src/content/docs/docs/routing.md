@@ -73,6 +73,9 @@ Classic Mac OS was written for networks where everyone could be trusted. AfterTa
 
 There is nothing to set up. **Router Activity → Firewall** shows the reason, sender, receiver, and number of blocked packets, also when the router is off. `aft router start` prints them with its status.
 
+![Router Activity window in AfterTalk with the Firewall tab open, listing the reason, sender, receiver, port and number of blocked packets](/AfterTalk/gui/light/router-firewall.png)
+![Router Activity window in AfterTalk with the Firewall tab open, listing the reason, sender, receiver, port and number of blocked packets](/AfterTalk/gui/dark/router-firewall.png)
+
 Only clear violations are blocked, because some old software bends the rules. A harmful packet that follows the rules and isn’t a known attack still gets through. Macs on the same cable can also reach each other without AfterTalk, so it can’t protect them from one another. MacIP and PPP Macs are behind network address translation, so computers on the internet can’t open connections to them.
 
 ## Start a router from Terminal
