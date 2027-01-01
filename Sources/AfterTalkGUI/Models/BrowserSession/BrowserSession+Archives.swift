@@ -118,7 +118,7 @@ extension BrowserSession {
             }()
 
             let totalExtractBytes = archive.entries.reduce(Int64(0)) {
-                $0 + Int64($1.dataUncompressedLength + $1.resourceUncompressedLength)
+                $0 + Int64($1.dataUncompressedLength) + Int64($1.resourceUncompressedLength)
             }
             var doneExtract: Int64 = 0
 

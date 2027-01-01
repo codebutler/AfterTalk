@@ -13,6 +13,12 @@ public enum P2PProtocol {
     /// Written in every signaling payload. Versions below 4 used other keys, formats and topics, so
     /// their peers are never heard of.
     public static let version = 4
+
+    /// The highest version number of a message that is read. The browser build's `Int` has 32 bits.
+    static let maxVersion = 65535
+
+    /// Whether a message with this version number is read at all, also if it is another version's.
+    static func isReadable(version: Int) -> Bool { (1...maxVersion).contains(version) }
 }
 
 /// Why a peer on another protocol version cannot be reached, in words for the user.

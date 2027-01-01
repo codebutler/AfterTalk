@@ -77,6 +77,14 @@ export function joinPath(base, name) {
   return normBase === '/' ? `/${cleanName}` : `${normBase}/${cleanName}`;
 }
 
+/**
+ * Whether `name` can be one item of a folder. Anything else, which only a faulty or hostile server lists,
+ * would lead a copy out of the folder it goes to.
+ */
+export function isFileName(name) {
+  return typeof name === 'string' && name !== '' && name !== '.' && name !== '..' && !/[/\0]/.test(name);
+}
+
 export function sanitizeMountName(rawName, fallback = 'Volume') {
   const cleaned = String(rawName || '')
     .replace(/[/\\\0]/g, '_')
@@ -381,7 +389,8 @@ export async function createAFPMountBackend({
   function mapEntry(raw) {
     return {
       nodeID: Number(raw?.node_id || 0),
-      name: String(raw?.name || ''),
+      // A Mac name may contain "/", which a path here writes as ":" (`AFPPath.names(inTyped:)` in Swift).
+      name: String(raw?.name || '').replaceAll('/', ':'),
       type: raw?.is_directory ? 'dir' : 'file',
       size: Number(raw?.data_fork_length || 0),
       resourceForkSize: Number(raw?.resource_fork_length || 0),
@@ -447,7 +456,7 @@ export async function createAFPMountBackend({
         }),
         'afp_ls',
       );
-      return (res.entries || []).map(mapEntry).sort((a, b) => a.name.localeCompare(b.name));
+      return (res.entries || []).map(mapEntry).filter((e) => isFileName(e.name)).sort((a, b) => a.name.localeCompare(b.name));
     },
 
     async readFile(subPath) {
@@ -842,7 +851,7 @@ export class YoreFS {
       const entries = await backend.list(subPath, options);
       listed = true;
       for (const entry of entries || []) {
-        if (!entry || !entry.name) continue;
+        if (!isFileName(entry?.name)) continue;
         merged.set(entry.name, {
           ...entry,
           path: joinPath(norm, entry.name),

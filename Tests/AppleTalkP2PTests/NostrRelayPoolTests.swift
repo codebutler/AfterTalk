@@ -4,6 +4,7 @@
 #if !os(WASI)
 
 import Foundation
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOHTTP1
 import NIOPosix
@@ -166,6 +167,101 @@ struct NostrRelayPoolTests {
         #expect(ContinuousClock.now - start < .seconds(4), "A refusal by all is known at once")
         await pool.stop()
         for server in servers { try await server.close().get() }
+    }
+
+    /// Sends a number of text messages as soon as something arrives.
+    private final class FloodingRelay: ChannelInboundHandler {
+        typealias InboundIn = WebSocketFrame
+        typealias OutboundOut = WebSocketFrame
+        private var messages: [String]
+        init(_ messages: [String]) { self.messages = messages }
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            guard unwrapInboundIn(data).opcode == .text else { return }
+            for message in messages {
+                let frame = WebSocketFrame(fin: true, opcode: .text, data: ByteBuffer(string: message))
+                context.write(wrapOutboundOut(frame), promise: nil)
+            }
+            messages = []
+            context.flush()
+        }
+    }
+
+    @Test("Messages that wait to be handled stop the reading, and all arrive in the end")
+    func backPressure() async throws {
+        let (count, size) = (40, 900_000)
+        let text = String(repeating: "x", count: size)
+        let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(MessageToByteHandler(WebSocketFrameEncoderBytes()))
+                    for _ in 0..<count {
+                        channel.write(ByteBuffer(string: text), promise: nil)
+                    }
+                    channel.flush()
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let started = NIOLockedValueBox(0), finished = NIOLockedValueBox(0), isOpen = NIOLockedValueBox(false)
+        let client = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let decoder = ByteToMessageHandler(WebSocketFrameDecoder(maxFrameSize: NostrWSHandler.maxMessageBytes))
+                    try channel.pipeline.syncOperations.addHandlers(decoder, NostrWSHandler(onText: { text in
+                        started.withLockedValue { $0 += text.utf8.count == size ? 1 : 0 }
+                        while !isOpen.withLockedValue({ $0 }) { try? await Task.sleep(for: .milliseconds(10)) }
+                        finished.withLockedValue { $0 += 1 }
+                    }, onClose: {}))
+                }
+            }
+            .connect(to: try #require(server.localAddress)).get()
+        let full = NostrWSHandler.maxWaitingBytes / size + 1
+        let deadline = ContinuousClock.now + .seconds(20)
+        while started.withLockedValue({ $0 }) < full, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(300))
+        // What had been read from the socket before may still come.
+        #expect((full...(full + 2)).contains(started.withLockedValue { $0 }))
+
+        isOpen.withLockedValue { $0 = true }
+        while finished.withLockedValue({ $0 }) < count, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(finished.withLockedValue { $0 } == count)
+        try await client.close().get()
+        try await server.close().get()
+    }
+
+    /// Frames each buffer as an unmasked text message of a server (RFC 6455 §5.2).
+    private final class WebSocketFrameEncoderBytes: MessageToByteEncoder {
+        typealias OutboundIn = ByteBuffer
+        func encode(data: ByteBuffer, out: inout ByteBuffer) {
+            out.writeBytes([0x81, 127])
+            out.writeInteger(UInt64(data.readableBytes))
+            out.writeImmutableBuffer(data)
+        }
+    }
+
+    @Test("Events that nobody has read yet are not lost")
+    func unreadEvents() async throws {
+        let secret = Data(repeating: 7, count: 32)
+        let messages = (0..<100).map { i in
+            NostrEventBuilder.makeSignedEventFrame(secretKey32: secret, kind: 20000, topicTag: "topic", content: "\(i)")!
+                .frame.replacing("[\"EVENT\",", with: "[\"EVENT\",\"s\",", maxReplacements: 1)
+        }
+        let relay = try await QuietRelay.start { FloodingRelay(messages) }
+        let pool = NostrRelayPool(relayURLs: ["ws://127.0.0.1:\(try #require(relay.localAddress?.port))/"])
+        await pool.start()
+        await pool.subscribe(topicTag: "topic", since: nil)
+        // More than the stream holds have been checked by then.
+        for _ in 0..<1000 where await pool.relayStatuses().first?.eventsReceived != 100 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        var received: Set<String> = []
+        for await event in pool.events {
+            received.insert(event.content)
+            if received.count == messages.count { break }
+        }
+        #expect(received.count == messages.count)
+        await pool.stop()
+        try await relay.close().get()
     }
 
     /// A relay's port that accepts the connection and then says nothing.

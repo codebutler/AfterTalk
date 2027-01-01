@@ -172,14 +172,20 @@ public actor InMemorySignalingHub {
 /// is stopped and started again cannot go on with the old one.
 private final class SignalingEventStream: @unchecked Sendable {
     private let lock = NSLock()
-    private var current = AsyncStream.makeStream(of: SignalingEvent.self)
+    private let policy: AsyncStream<SignalingEvent>.Continuation.BufferingPolicy
+    private var current: (stream: AsyncStream<SignalingEvent>, continuation: AsyncStream<SignalingEvent>.Continuation)
+
+    init(policy: AsyncStream<SignalingEvent>.Continuation.BufferingPolicy = .unbounded) {
+        self.policy = policy
+        current = AsyncStream.makeStream(of: SignalingEvent.self, bufferingPolicy: policy)
+    }
 
     var events: AsyncStream<SignalingEvent> { lock.withLock { current.stream } }
     var continuation: AsyncStream<SignalingEvent>.Continuation { lock.withLock { current.continuation } }
 
     func renew() {
         let old = lock.withLock {
-            defer { current = AsyncStream.makeStream(of: SignalingEvent.self) }
+            defer { current = AsyncStream.makeStream(of: SignalingEvent.self, bufferingPolicy: policy) }
             return current.continuation
         }
         old.finish()
@@ -393,15 +399,23 @@ final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unc
     /// (RFC 6455 §5.4). The upgrader applies the same limit to a single frame.
     static let maxMessageBytes = 1 << 20
 
-    private let onText: @Sendable (String) -> Void
+    /// Most bytes of messages that wait to be handled. Then nothing more is read, so that a relay that sends
+    /// faster than its messages can be checked fills its own memory and not ours.
+    static let maxWaitingBytes = 4 << 20
+    /// What a message counts on top of its text.
+    private static let messageOverhead = 1024
+
+    private let onText: @Sendable (String) async -> Void
     private let onClose: @Sendable () -> Void
     private var accumulated = ByteBuffer()
+    private var waitingBytes = 0
+    private var isPaused = false
     /// Idle periods in a row without anything from the relay, not even a pong.
     private var silentPeriods = 0
     /// The connection is closed when this many periods passed in silence, all but the first after a ping.
     private static let maxSilentPeriods = 3
 
-    init(onText: @escaping @Sendable (String) -> Void, onClose: @escaping @Sendable () -> Void) {
+    init(onText: @escaping @Sendable (String) async -> Void, onClose: @escaping @Sendable () -> Void) {
         self.onText = onText
         self.onClose = onClose
     }
@@ -442,7 +456,7 @@ final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unc
             accumulated.writeBuffer(&payload)
             if frame.fin {
                 if let str = accumulated.readString(length: accumulated.readableBytes) {
-                    onText(str)
+                    handle(str, on: context.channel)
                 }
                 accumulated.clear()
             }
@@ -455,6 +469,25 @@ final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unc
             context.close(promise: nil)
         default:
             break
+        }
+    }
+
+    private func handle(_ text: String, on channel: any Channel) {
+        let size = text.utf8.count + Self.messageOverhead
+        waitingBytes += size
+        if waitingBytes > Self.maxWaitingBytes, !isPaused {
+            isPaused = true
+            channel.setOption(.autoRead, value: false).whenFailure { _ in channel.close(promise: nil) }
+        }
+        Task { [onText] in
+            await onText(text)
+            channel.eventLoop.execute {
+                self.waitingBytes -= size
+                guard self.isPaused, self.waitingBytes <= Self.maxWaitingBytes / 2 else { return }
+                self.isPaused = false
+                self.silentPeriods = 0
+                channel.setOption(.autoRead, value: true).whenFailure { _ in channel.close(promise: nil) }
+            }
         }
     }
 
@@ -519,7 +552,8 @@ public actor NostrRelayPool: SignalingTransport {
     private var maintainTask: Task<Void, Never>?
     private var isRunning = false
 
-    private nonisolated let eventStream = SignalingEventStream()
+    /// Holds few events, because ``deliver(_:)`` waits for room.
+    private nonisolated let eventStream = SignalingEventStream(policy: .bufferingOldest(64))
     public nonisolated var events: AsyncStream<SignalingEvent> { eventStream.events }
 
     /// - Parameter pingInterval: Silence after which a relay is pinged. After three times that
@@ -779,9 +813,7 @@ public actor NostrRelayPool: SignalingTransport {
                         automaticErrorHandling: true
                     ) { ch, _ in
                         let handler = NostrWSHandler(
-                            onText: { text in
-                                Task { await pool?.handleRelayText(text, from: urlString) }
-                            },
+                            onText: { text in await pool?.handleRelayText(text, from: urlString) },
                             onClose: {
                                 Task { await pool?.handleRelayClosed(urlString, channel: ch) }
                             }
@@ -889,7 +921,7 @@ public actor NostrRelayPool: SignalingTransport {
         )
     }
 
-    private func handleRelayText(_ text: String, from relayURL: String) {
+    private func handleRelayText(_ text: String, from relayURL: String) async {
         if text.hasPrefix("[\"NOTICE\"") || text.contains(",false,") {
             sigLogger.warning("Nostr relay response: \(text.prefix(240))")
         } else if text.hasPrefix("[\"OK\"") {
@@ -916,7 +948,15 @@ public actor NostrRelayPool: SignalingTransport {
             return
         }
         recordSeen(ev.id)
-        eventStream.continuation.yield(ev)
+        await deliver(ev)
+    }
+
+    /// Hands an event on once the reader has room for it. Until then the relay's message counts as waiting.
+    private func deliver(_ event: SignalingEvent) async {
+        let generation = lifecycleGeneration
+        while isRunning, lifecycleGeneration == generation, case .dropped = eventStream.continuation.yield(event) {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     private func recordSeen(_ id: String) {

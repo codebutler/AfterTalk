@@ -194,6 +194,8 @@ The P2P protocol has **one version number, currently `4`**. Directory cards, inb
 | A manual pairing code with another version, or none (§3.6) | Refuses it with an error and saves no Trust Request. |
 | A version notice for something it sent (§3.4.1) | Tells the user, shows the peer as *Incompatible*, and ends a guest visit. |
 
+A number outside `1...65535` is not a version, and the message is ignored like any other unreadable one.
+
 The lower number is the outdated side, so the user is told either that the peer needs to update or that their own AfterTalk does. Only validly signed messages count.
 
 **Raise the number** with every change that a peer on the previous version could misread: signaling payloads, key agreement, control messages (§5) or DataChannel framing. The test `P2PProtocolVersionTests.formats` fails when a signaling or control format changes and the number does not.
@@ -332,7 +334,7 @@ A signed message (§3.2) to everybody, with the sender's keys and proof of work,
 - **`version`:** the sender's protocol version (§3.0).
 - **Sender:** the signing keys, not a field of the payload.
 - **Field bounds:** `displayName` truncated to `48` chars, `zoneName` to `32` chars, `note` to `96` chars; `accessMode` is `"approval"` (`discoverable`) or `"public"` (`publicOpen`).
-- **Receiver validation:** proof of work, signature, `version >= 1`, `|now - timestamp| <= 300` seconds, not self, not blocked.
+- **Receiver validation:** proof of work, signature, `version` from `1` to `65535`, `|now - timestamp| <= 300` seconds, not self, not blocked.
 - **Presence cadence & cache:**
   - Published immediately on start and every **180 seconds**.
   - Cached cards expire after **540 seconds** (`directoryTTLSeconds`) and are capped at **500 entries** (oldest `seenAt` evicted).
@@ -754,12 +756,12 @@ Two friends running independent AppleTalk LANs frequently pick identical cable r
 - For each advertised `remoteRange` (with `claimed` initialized to `occupiedRanges` from all other router ports or attached peers):
   1. **Sticky preservation:** If an existing alias for `remoteRange` does not overlap `claimed`, keep it.
   2. **Identity preference:** If `remoteRange` itself does not overlap `claimed`, create a 1:1 identity mapping (`localAliasRange == remoteRange`).
-  3. **Collision allocation:** Otherwise scan `40000...64999` for the lowest contiguous range of identical width `width = remoteRange.end - remoteRange.start` that does not overlap any range in `claimed` (jumping past overlapping blockers via `start = max(start + 1, blocker.end + 1)`).
+  3. **Collision allocation:** Otherwise scan `40000...64999` for the lowest contiguous range of identical width `width = remoteRange.end - remoteRange.start` that does not overlap any range in `claimed` (jumping past each blocker to `blocker.end + 1`). A peer may change its routes as often as it likes, so `claimed` is kept sorted and merged, and no step goes through all of it for each range.
   4. Append the chosen `localAliasRange` to `claimed` so subsequent ranges never collide with it.
   5. If no free range is wide enough, the route gets **no** mapping and is not installed. It must not be passed through unchanged, because its numbers already belong to a local cable or another peer.
-- **Per-peer limits:** at most 512 ranges and 8,192 network numbers in total. Ranges containing network 0 are ignored.
+- **Per-peer limits:** at most 512 ranges and 8,192 network numbers in total. Ranges containing network 0 are ignored. Of the zones, at most 255 per range (*Inside AppleTalk, 2nd Ed.*, Ch. 8) and 2,048 per peer are kept; empty names and names of more than 128 bytes are left out. A receiver keeps only what is within these limits.
 - **Standalone nodes** (Section 7.2) do not know the cables around them, so they never use an identity mapping for `1...9999` or `65000...65535`; these ranges always get an alias.
-- **Simultaneous peers:** All `P2PRouterPort`s on one router share a `NetworkAliasRegistry`. It adds every other port's claims to `claimed` and records the new claim under one lock, so two peers that advertise the same range at the same moment never receive the same alias, even before the router has installed either route. A port releases its claim when it closes.
+- **Simultaneous peers:** All `P2PRouterPort`s on one router share a `NetworkAliasRegistry`. It adds every other port's claims to `claimed` and records the new claim under one lock, so two peers that advertise the same range at the same moment never receive the same alias, even before the router has installed either route. When a port closes, its claim stays reserved for the same peer for 10 minutes (§7.3, Invariant 4).
 
 #### Directional Packet Rewriting Rules
 
@@ -851,14 +853,15 @@ Executed on every inbound DDP datagram in both `P2PRouterPort` and `P2PAppleTalk
 | `2` (NBP) | If both `allowAppleShare` and `allowPrinting` are `true`, accepted. Otherwise extracts the first NBP tuple's entity type Pascal string (case-insensitive): rejects `"afpserver"` substring when `!allowAppleShare`; rejects Classic Mac printer types (`"lq"`, `"laserwriter"`, `"imagewriter"`, `"deskwriter"`, `"stylewriter"`, `"grayshare"`, `"printer share"`, `"printershare"`) when `!allowPrinting`. A lookup for all types (`=`) passes; the `LkUp-Reply` packets sent to a peer leave out the services that it may not use. A `LkUp-Reply` from the peer is always accepted: it names what the peer offers, and the permissions cover only what it may use here. |
 | Any type to a socket known to be a printer's or a file server's | Rejected when `!allowPrinting` or `!allowAppleShare`. The node learns this from the packets it sends to the peer: NBP `LkUp-Reply`, and the replies to PAP `OpenConn` and ASP `OpenSess`, which name the socket of the connection. |
 | `3` (ATP) request to a socket that is not known | Rejected when `!allowPrinting` and the second user byte is a PAP `OpenConn` (1) or `SendStatus` (8), and when `!allowAppleShare` and the first is an ASP `GetStatus` (3) or `OpenSess` (4), so knowing an address does not help. Otherwise as in the next row. |
-| All other types (ATP/ASP/PAP `3`, ADSP `7`, MacIP `22`, games) | Accepted iff `allowAppleShare \|\| allowPrinting \|\| allowLocalLANBridge` |
+| `22` (MacIP) | Accepted iff `allowLocalLANBridge`, because a gateway leads to the networks here. `P2PAppleTalkService` never accepts it, nor anything to socket `72`, where a MacIP gateway hands out addresses: only a router port bridges. |
+| All other types (ATP/ASP/PAP `3`, ADSP `7`, games) | Accepted iff `allowAppleShare \|\| allowPrinting \|\| allowLocalLANBridge` |
 
 #### Invariant 4 — Fail-Closed Exterior Export & Synchronous AFP Origin Attribution
 
 - During `P2PRouterPort.open()` (before `activePorts[port.id]` is registered), `AppleTalkRouter.attachPort` passes `fallbackKind` and `fallbackPolicy` into `exportRoutesAndZones` so initial `routesSync` enforces identical isolation rules (and unknown ports fail closed with `([], [:])`).
 - **Source ownership:** An inbound datagram is dropped unless its source is a unicast node on a network that this peer advertised on `"ctrl"`, after remapping (standalone mode also accepts its key-derived virtual network). Source network 0 is dropped as well. Without this rule a guest could write the address of a trusted peer, or of the local LAN, into the source field and get that origin's access. The one addition is a router-bridged peer's own router, which sends NBP and ZIP datagrams, and only those, from its key-derived network although it advertises just the cables behind it.
 - **Reaching a standalone peer's server from a browser node:** The in-page machine answers AARP for the networks of standalone peers itself, although it also has a router. It treats the key-derived network of each connected peer, and only that one, as directly reachable, so the check that ties an AFP session to a verified hardware address asks for the peer's address and not the router's. The entry goes when the peer disconnects. Networks that a peer merely advertises are not included, so an AFP session to a server on one of them is refused in this mode.
-- `P2PManager.PeerOriginTable` maintains a lock-protected synchronous map from each peer's virtual network and remapped alias ranges to `AFPSessionOrigin`. The networks of a departed peer stay attributed to it for 10 minutes, because an ASP session can outlive the link. It powers both `AFPServerConfig.sessionOriginResolver` and `dynamicAccessResolver`.
+- `P2PManager.PeerOriginTable` maintains a lock-protected synchronous map from each peer's virtual network and remapped alias ranges to `AFPSessionOrigin`. The networks of a departed peer stay attributed to it for 10 minutes, because an ASP session can outlive the link. For the same time no other peer can get them: `DepartedNetworks` counts them as occupied, so that what a server still sends on that session does not reach somebody else. Of a guest only the key-derived network is kept, for at most 256 guests. `PeerOriginTable` powers both `AFPServerConfig.sessionOriginResolver` and `dynamicAccessResolver`.
 
 ---
 
