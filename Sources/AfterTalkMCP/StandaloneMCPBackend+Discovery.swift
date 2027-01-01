@@ -99,7 +99,7 @@ extension StandaloneMCPBackend {
 
         // 3. Serverless P2P peers (trusted & public directory peers)
         if lowerType == nil || lowerType == "p2p" {
-            if let mgr = try? ensureP2PManager() {
+            if let mgr = try? await ensureP2PManager() {
                 let snap = await mgr.snapshot()
                 for peer in snap.trustedPeers {
                     let connState = snap.connectionStates[peer.peerID].map { "\($0)" } ?? "offline"
