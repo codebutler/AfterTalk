@@ -769,7 +769,11 @@ public enum PrintOutputBackend {
     static func requirePlainText(_ data: Data, fileExtension ext: String) throws {
         try rejectPageDescription(data, fileExtension: ext)
         if isImage(data, fileExtension: ext) {
-            throw PrintBackendError.unsupportedInputFormat("this image cannot be converted for the chosen printer")
+            #if canImport(ImageIO)
+            throw PrintBackendError.unsupportedInputFormat("this image cannot be read")
+            #else
+            throw PrintBackendError.unsupportedInputFormat("this image cannot be read. On this system, images must be PNG or PPM files")
+            #endif
         }
         if data.contains(0x00) {
             throw PrintBackendError.unsupportedInputFormat("it is binary data, not text, PostScript or a printer stream")

@@ -269,7 +269,7 @@ struct PrintCommand: AsyncParsableCommand {
 
         @OptionGroup var parent: PrintCommand
 
-        @Argument(help: "Path to .ps, .pdf, .txt, image (.png/.jpg/.ppm), or raw printer stream file to print")
+        @Argument(help: "Path to .ps, .pdf, .txt, image (.png/.ppm, on macOS also .jpg/.gif/.tiff/.bmp), or raw printer stream file to print")
         var file: String
 
         @Option(name: [.short, .long], help: "Printer name (NBP object or object:Type) or AppleTalk address (net.node.socket)")

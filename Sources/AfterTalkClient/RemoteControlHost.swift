@@ -443,6 +443,14 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
         return isUDP ? "UDP 3283" : "MLS 2.0"
     }
 
+    /// The protocol that an address starts with, such as `eppc://`, or `nil` if it names none.
+    public static func protocolNamed(in address: String) -> RemoteControlProtocol? {
+        let address = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if address.hasPrefix("eppc://") { return .programLinking }
+        if address.hasPrefix("timbuktu://") { return .timbuktu }
+        return nil
+    }
+
     /// Parse a user-entered host string in the Chooser "Add Computer by IP" modal,
     /// stripping an optional `eppc://` prefix and optional `:port` suffix without regexes.
     public static func parseAddressInput(
@@ -453,12 +461,9 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
         var trimmed = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
         var proto = selectedProtocol
 
-        if trimmed.lowercased().hasPrefix("eppc://") {
-            trimmed = String(trimmed.dropFirst("eppc://".count))
-            proto = .programLinking
-        } else if trimmed.lowercased().hasPrefix("timbuktu://") {
-            trimmed = String(trimmed.dropFirst("timbuktu://".count))
-            proto = .timbuktu
+        if let named = protocolNamed(in: trimmed), let start = trimmed.range(of: "://") {
+            trimmed = String(trimmed[start.upperBound...])
+            proto = named
         }
         if let slashIdx = trimmed.firstIndex(of: "/") {
             trimmed = String(trimmed[..<slashIdx])
@@ -472,8 +477,6 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
             }
         }
         var resolvedPort = UInt16(portText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? defaultPort(proto)
-        // The dialog fills in the port of the selected protocol. It is not meant for the one that the address names.
-        if proto != selectedProtocol, resolvedPort == defaultPort(selectedProtocol) { resolvedPort = defaultPort(proto) }
 
         // Support inline host:port (excluding bracketless IPv6 addresses with multiple colons).
         let colonCount = trimmed.filter { $0 == ":" }.count

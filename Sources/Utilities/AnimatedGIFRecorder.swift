@@ -751,8 +751,9 @@ public final class RemoteGIFRecordingSession: @unchecked Sendable {
             // Shown from the end of the interval, unless this frame comes too soon after that.
             let shownAt = prevTS + limits.minFrameInterval
             if timestamp - shownAt >= limits.minFrameInterval {
-                _ = recordFrame(rgba: throttled.rgba, width: width, height: height, timestamp: shownAt)
-                guard !reachedLimit, let current = encoder else { return nil }
+                let stats = recordFrame(rgba: throttled.rgba, width: width, height: height, timestamp: shownAt)
+                // Nothing more is recorded after the limit, so this is the last chance to say so.
+                guard !reachedLimit, let current = encoder else { return stats }
                 enc = current
             }
         }

@@ -125,13 +125,13 @@ final class RemoteScreenCaptureState {
     }
 
     /// Begins a new live GIF89a recording session if a framebuffer is available.
-    func startRecording() {
+    func startRecording(limits: RemoteGIFRecordingSession.Limits = .init()) {
         guard !isRecording, !hasReachedLimit, !isFinalizingRecording else { return }
         guard let snap = latestSnapshot else {
             statusText = "No screen frame yet"
             return
         }
-        let session = RemoteGIFRecordingSession()
+        let session = RemoteGIFRecordingSession(limits: limits)
         recorder = session
         isRecording = true
         recordingStartTime = Date()

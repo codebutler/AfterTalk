@@ -460,7 +460,8 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
     /// Language Guide*, Ch. 3, "Date").
     private var dateText: String? {
         // The largest date of the classic Mac OS is in the year 29940.
-        guard let seconds = dateSeconds, abs(seconds) < 900_000_000_000, let utc = TimeZone(secondsFromGMT: 0) else { return nil }
+        guard let seconds = dateSeconds, (-900_000_000_000...900_000_000_000).contains(seconds),
+              let utc = TimeZone(secondsFromGMT: 0) else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = utc
         // 2,082,844,800 seconds lie between 1904 and 1970.

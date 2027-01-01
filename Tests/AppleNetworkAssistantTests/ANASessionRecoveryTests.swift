@@ -16,11 +16,21 @@ private actor ScriptedWorkstation: ANADatagramTransport {
     private var isClosed = false
     private let startStatus: Int16
     private let stopDelay: Duration
+    /// What it says about the login (`0x12`): privileges, an error, or nothing.
+    private let login: Login
 
-    init(startStatus: Int16 = 0, stopDelay: Duration = .zero) {
+    enum Login { case known, forgotten, silent }
+
+    init(startStatus: Int16 = 0, stopDelay: Duration = .zero, login: Login = .known) {
         self.startStatus = startStatus
         self.stopDelay = stopDelay
+        self.login = login
     }
+
+    /// Sends something without being asked.
+    func say(_ datagram: ANADatagram) { inbound.append(datagram) }
+
+    func count(of handlerID: UInt16) -> Int { sent.count { $0.datagram.handlerID == handlerID } }
 
     /// The subcommands of the screen control requests so far.
     var screenCommands: [UInt16] {
@@ -55,6 +65,13 @@ private actor ScriptedWorkstation: ANADatagramTransport {
             }
         case ANAOpcodes.textChatAdmin:
             if datagram.payload.first == 1 { acknowledge(datagram) }
+        case ANAOpcodes.getPrivileges:
+            switch login {
+            case .known:
+                inbound.append(ANAWireCodec.makeRPCReplyDatagram(echoedOpcode: datagram.handlerID, body: Data([0xFF, 0xFF, 0xFF, 0xFF])))
+            case .forgotten: acknowledge(datagram, status: ANAStatusCode.unauthenticated.rawValue)
+            case .silent: break
+            }
         default:
             break
         }
@@ -75,6 +92,7 @@ private actor ScriptedWorkstation: ANADatagramTransport {
 
 extension ANASession {
     fileprivate func setCopyWaitLimit(_ limit: Duration) { copyWaitLimit = limit }
+    fileprivate func setUnansweredProbes(_ count: Int) { unansweredProbes = count }
 }
 
 /// A workstation that takes files, but needs `diskTime` to write what it got before its fourth window.
@@ -127,13 +145,133 @@ private actor SlowDiskWorkstation: ANADatagramTransport {
 
 @Suite("Network Assistant sessions with a workstation that misbehaves", .timeLimit(.minutes(1)))
 struct ANASessionRecoveryTests {
-    private func session(_ workstation: ScriptedWorkstation) async -> ANASession {
+    private func session(
+        _ workstation: ScriptedWorkstation, timeout: Duration = .seconds(2), upkeep: ANASession.Upkeep = .init()
+    ) async -> ANASession {
         let session = ANASession(
             endpoint: ANAClientEndpoint(name: "Mac", host: "127.0.0.1"), transport: workstation, authTier: .classicANA4,
-            loginReply: ANALoginReply(), sessionCipher: nil, requestTimeout: .seconds(2)
+            loginReply: ANALoginReply(), sessionCipher: nil, requestTimeout: timeout,
+            upkeep: upkeep
         )
         await session.startReaderLoop()
         return session
+    }
+
+    private func wait(_ condition: () async -> Bool) async throws {
+        while !(await condition()) { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    private static func legacyPacket(_ index: UInt16, of count: UInt16, frame: UInt32) -> ANADatagram {
+        ANADatagram(handlerID: ANAOpcodes.screenData, payload: ANAWireCodec.encodeScreenPacket(.legacyRect(
+            subType: 2, sessionID: 0x32, chunkIndex: 0, isLargeMTU: false, frameSeq: frame, packetIndex: index,
+            lastPacketIndex: count - 1, rect: ANAQuickDrawRect(x: 0, y: Int(index), width: 4, height: 1),
+            rowBytes: 4, endOfFrame: index == count - 1, depthShift: 0, cursor: .hidden, pixelData: Data(count: 4)
+        )))
+    }
+
+    // MARK: Staying logged in
+
+    @Test("A session without commands tells the workstation that it is still there")
+    func keepalive() async throws {
+        let workstation = ScriptedWorkstation()
+        let session = await session(workstation, upkeep: .init(interval: .milliseconds(10), keepaliveInterval: .milliseconds(20)))
+        try await wait { await workstation.count(of: ANAOpcodes.keepalive) >= 3 }
+        await session.disconnect()
+    }
+
+    @Test("A workstation that no longer knows the login closes the session")
+    func forgottenLogin() async throws {
+        let session = await session(ScriptedWorkstation(login: .forgotten))
+        await #expect(throws: ANAClientError.self) { try await session.getPrivileges() }
+        #expect(await session.isClosed)
+        let lost = await self.session(ScriptedWorkstation(login: .silent), timeout: .milliseconds(50))
+        #expect(await !lost.checkLogin())
+        #expect(await lost.isClosed)
+        let known = await self.session(ScriptedWorkstation())
+        #expect(await known.checkLogin())
+        #expect(await !known.isClosed)
+        await known.disconnect()
+    }
+
+    @Test("An observed screen ends when the workstation is gone, but not because nothing changes")
+    func silentScreen() async throws {
+        let upkeep = ANASession.Upkeep(interval: .milliseconds(10), screenSilence: .milliseconds(20))
+        let gone = await session(ScriptedWorkstation(login: .silent), timeout: .milliseconds(300), upkeep: upkeep)
+        for await _ in try await gone.startObserving() {}
+        #expect(await gone.isClosed)
+
+        let workstation = ScriptedWorkstation()
+        let quiet = await session(workstation, upkeep: upkeep)
+        _ = try await quiet.startObserving()
+        try await wait { await workstation.count(of: ANAOpcodes.getPrivileges) >= 4 }
+        #expect(await quiet.isObserving)
+        await quiet.disconnect()
+    }
+
+    @Test("New parts of the screen prove that the workstation is there")
+    func screenProvesLife() async throws {
+        let workstation = ScriptedWorkstation()
+        let session = await session(workstation)
+        _ = try await session.startObserving()
+        await session.setUnansweredProbes(2)
+        await workstation.say(Self.legacyPacket(0, of: 1, frame: 1))
+        try await wait { await session.unansweredProbes == 0 }
+        await session.disconnect()
+    }
+
+    @Test("The stream ends when the workstation says that it stops")
+    func stoppedByWorkstation() async throws {
+        for command in [ANAScreenShareSubcommand.remoteStop, .stopSession] {
+            let workstation = ScriptedWorkstation()
+            let session = await session(workstation)
+            let stream = try await session.startObserving()
+            var stop = ANAScreenShareControl.stop(sessionID: 0x32)
+            stop.subcommandRaw = command.rawValue
+            await workstation.say(ANADatagram(
+                handlerID: ANAOpcodes.screenControl, payload: ANAWireCodec.encodeScreenControl(stop)
+            ))
+            for await _ in stream {}
+            #expect(await !session.isObserving)
+            #expect(await !session.isClosed)
+            await session.disconnect()
+        }
+    }
+
+    @Test("Lost parts of a palette and of a whole batch are asked for again")
+    func lostClassicPackets() async throws {
+        let workstation = ScriptedWorkstation()
+        let session = await session(workstation)
+        _ = try await session.startObserving()
+        func answer(to packet: ANAScreenPacket) async throws -> ANAARQPacket {
+            let before = await workstation.count(of: ANAOpcodes.screenARQ)
+            await workstation.say(ANADatagram(handlerID: ANAOpcodes.screenData, payload: ANAWireCodec.encodeScreenPacket(packet)))
+            try await wait { await workstation.count(of: ANAOpcodes.screenARQ) > before }
+            let last = await workstation.sent.last { $0.datagram.handlerID == ANAOpcodes.screenARQ }
+            return try ANAWireCodec.decodeARQPacket(try #require(last).datagram.payload)
+        }
+        func palette(_ chunk: UInt16) -> ANAScreenPacket {
+            .clutUpdate(
+                sessionID: 0x32, frameSeq: 0, chunkIndex: chunk, lastChunkIndex: 1, depth: 8, isColor: true, ctSeed: 0,
+                rgbBytes: Data(count: chunk == 0 ? 512 : 256)
+            )
+        }
+        // The first half of the palette is missing, and then arrives.
+        #expect(try await answer(to: palette(1)).missingBitmask == 1)
+        let complete = try await answer(to: palette(0))
+        #expect(complete.missingBitmask == 0 && complete.sequence == 0)
+        // Nothing of the next batch arrived but the question whether it did.
+        let lost = try await answer(to: .flush(sessionID: 0x32, frameSeq: 1, lastPacketIndex: 2))
+        #expect(lost.missingBitmask == 0b111 && lost.sequence == 1)
+        // A question about the old batch doesn't bring it back.
+        #expect(try await answer(to: .flush(sessionID: 0x32, frameSeq: 0, lastPacketIndex: 1)).missingBitmask == 0)
+        await session.disconnect()
+    }
+
+    @Test("What a workstation is doing has its right name", arguments: [
+        (22, "Installing"), (23, "Installing"), (25, "Verifying Disk"),
+    ])
+    func activityNames(number: UInt16, name: String) {
+        #expect(ANAMachineActivity(rawValue: number).description.hasPrefix(name))
     }
 
     @Test("A refused screen session is not taken for an open one")

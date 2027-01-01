@@ -106,6 +106,18 @@ struct ANAActionModals: Screen {
                     }
                 }
             )
+            // An address that names a protocol selects it, which also fills in its port.
+            let hostBinding = Binding<String>(
+                get: { ana.connectIPHostDraft },
+                set: { newValue in
+                    ana.connectIPHostDraft = newValue
+                    switch RemoteControlHost.protocolNamed(in: newValue) {
+                    case .programLinking: protocolBinding.value = 1
+                    case .timbuktu: protocolBinding.value = 2
+                    case .anaARD, nil: break
+                    }
+                }
+            )
             let isEPPC = (ana.connectIPProtocol == 1)
             let isTimbuktu = (ana.connectIPProtocol == 2)
 
@@ -129,7 +141,7 @@ struct ANAActionModals: Screen {
             InputTextWithHint(
                 "##ana_ip_host",
                 hint: isEPPC ? "192.168.1.50 or eppc://192.168.1.50" : (isTimbuktu ? "192.168.1.50 or timbuktu://192.168.1.50" : "192.168.1.50"),
-                text: ana.$connectIPHostDraft
+                text: hostBinding
             )
 
             Text(isEPPC ? "TCP Port:" : "UDP Port:").alignTextToFramePadding()

@@ -1080,7 +1080,7 @@ public enum RemoteHostInspectorService {
 
     /// Asks the Finder about the Mac with one event for each fact. Facts that it doesn't tell are left out, but it must
     /// answer at least one.
-    private static func askFinder(
+    static func askFinder(
         _ send: (PPCToolbox.AppleEvent) async throws -> PPCToolbox.AppleEvent?
     ) async throws -> RemoteHostFinderSystemInfo {
         // Specifiers verified in `FinderRegistry.h` / `AppleScriptTermResolver.swift`:

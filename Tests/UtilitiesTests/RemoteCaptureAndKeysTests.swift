@@ -313,6 +313,24 @@ struct RemoteCaptureAndKeysTests {
         #expect(await cancelled.finish(endTimestamp: 10.2) == nil)
     }
 
+    @Test("A recording says that it is full, also when a frame that had to wait fills it")
+    func recordingLimit() async throws {
+        final class Limits: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func add(_ stats: RemoteGIFRecordingStats) { lock.withLock { if stats.reachedLimit { count += 1 } } }
+            var all: Int { lock.withLock { count } }
+        }
+        let limits = Limits()
+        let session = RemoteGIFRecordingSession(limits: .init(minFrameInterval: 0.1, maxFrames: 1))
+        for (shade, time) in [(0, 10.0), (1, 10.05), (2, 12.0), (3, 13.0)] as [(UInt8, TimeInterval)] {
+            let frame = Data(repeating: shade, count: 8 * 8 * 4)
+            session.submitFrame(rgba: frame, width: 8, height: 8, timestamp: time) { limits.add($0) }
+        }
+        #expect(await session.finish(endTimestamp: 14) != nil)
+        #expect(limits.all == 1)
+    }
+
     // MARK: - Minimal GIF89a Structural Inspector Helpers
 
     private struct GIFImageRect: Equatable {

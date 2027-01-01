@@ -48,7 +48,7 @@ public actor ANASession {
     private var loginCheck: Task<Bool, Never>?
     /// When the workstation last sent a part of its screen, or answered while the screen stayed as it was.
     internal var lastSignOfLife = ContinuousClock.now
-    private var unansweredProbes = 0
+    var unansweredProbes = 0
     internal var isClosed: Bool = false
 
     /// Pending RPC reply continuations keyed by echoed opcode (`handlerID == 0x0000`).
@@ -205,6 +205,7 @@ public actor ANASession {
         }
         // An unchanged screen sends nothing, and neither does a Mac that was switched off.
         guard isObserving, ContinuousClock.now - lastSignOfLife >= upkeep.screenSilence else { return }
+        let askedAt = ContinuousClock.now
         switch await probeLogin() {
         case .loggedIn:
             lastSignOfLife = .now
@@ -212,6 +213,8 @@ public actor ANASession {
         case .loggedOut:
             await endLostSession()
         case .silent:
+            // Its screen may have gone on while the question was lost.
+            guard lastSignOfLife < askedAt else { return }
             unansweredProbes += 1
             if unansweredProbes >= 3 { await endLostSession() }
         }

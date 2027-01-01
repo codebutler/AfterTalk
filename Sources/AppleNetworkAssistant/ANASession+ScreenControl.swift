@@ -230,6 +230,7 @@ extension ANASession {
         }
         guard var fb = screenFramebuffer else { return }
         lastSignOfLife = .now
+        unansweredProbes = 0
         // Hold the only reference while drawing, so a packet changes the pixels in place instead of copying them all.
         screenFramebuffer = nil
         defer { screenFramebuffer = fb }
