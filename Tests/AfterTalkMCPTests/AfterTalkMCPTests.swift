@@ -821,10 +821,10 @@ struct AfterTalkMCPTests {
         let client = Client(name: "Calls", version: "1.0.0")
         _ = try await client.connect(transport: clientTransport)
         _ = try await client.callTool(
-            name: "p2p_lobby_send", arguments: ["text": .string("Psst"), "computer": .string("Anna"), "nickname": .string("Ada")]
+            name: "p2p_lobby_send", arguments: ["text": .string("Psst"), "computer": .string("Anna")]
         )
         let entry = try #require(await store.snapshot().recentActivity.first)
-        #expect((entry.operation, entry.detail) == ("p2p_lobby_send", "nickname=Ada"))
+        #expect((entry.operation, entry.detail) == ("p2p_lobby_send", ""))
         eventTask.cancel()
         await client.disconnect()
         await server.stop()

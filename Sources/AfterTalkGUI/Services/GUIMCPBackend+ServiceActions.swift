@@ -97,10 +97,8 @@ extension GUIMCPBackend {
         guard let server = await appState.chatRoomService.server else {
             throw AfterTalkMCPError.invalidArgument("The chat room is not open.")
         }
-        let nickname = await appState.chatRoomService.nickname
         let answer = try await ChatRoomActions.perform(
-            action, params.mapValues(DaemonValue.fromMCPValue), on: server,
-            visitor: ChatRoomService.isUsable(nickname: nickname) ? nickname : nil
+            action, params.mapValues(DaemonValue.fromMCPValue), on: server
         )
         return answer.map { .object($0.merging(["service_id": .string(id)]) { _, new in new }) }
     }

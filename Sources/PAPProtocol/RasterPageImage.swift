@@ -656,7 +656,7 @@ public struct RasterJobBudget: Sendable {
 /// standard PNG images (ISO/IEC 15948 / RFC 2083) and multi-page PDF 1.4 documents (ISO 32000-1).
 public enum RasterPageEncoder {
     /// PNG 8-byte file signature per ISO/IEC 15948 §5.2 (`\x89PNG\r\n\x1A\n`).
-    public static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    public static let pngSignature = PNGWriter.signature
 
     /// Encode a single ``RasterPage`` as an 8-bit RGBA PNG (ISO/IEC 15948 / RFC 2083).
     ///
@@ -667,46 +667,14 @@ public enum RasterPageEncoder {
     /// - `IDAT` chunk: RFC 1950 zlib stream containing filtered scanlines (filter type 0 = None, §9.2)
     /// - `IEND` chunk (§11.2.5)
     public static func encodePNG(_ page: RasterPage) -> Data {
-        var out = Data()
-        out.append(contentsOf: pngSignature)
-
-        // IHDR: 13 bytes (ISO/IEC 15948 §11.2.2)
-        var ihdr = Data(capacity: 13)
-        appendBE32(&ihdr, UInt32(page.width))
-        appendBE32(&ihdr, UInt32(page.height))
-        ihdr.append(8) // Bit depth = 8
-        ihdr.append(6) // Color type = 6 (Truecolor with alpha / RGBA)
-        ihdr.append(0) // Compression method = 0 (deflate/inflate)
-        ihdr.append(0) // Filter method = 0 (adaptive filtering with 5 basic types)
-        ihdr.append(0) // Interlace method = 0 (no interlace)
-        appendPNGChunk(&out, type: [0x49, 0x48, 0x44, 0x52], data: ihdr) // "IHDR"
-
-        // pHYs: 9 bytes (pixels per meter X, Y, unit specifier = 1 meter; ISO/IEC 15948 §11.3.5.3)
-        let ppmX = UInt32(max(1, Int((Double(page.dpiX) / 0.0254).rounded())))
-        let ppmY = UInt32(max(1, Int((Double(page.dpiY) / 0.0254).rounded())))
-        var phys = Data(capacity: 9)
-        appendBE32(&phys, ppmX)
-        appendBE32(&phys, ppmY)
-        phys.append(1) // Unit = meter
-        appendPNGChunk(&out, type: [0x70, 0x48, 0x59, 0x73], data: phys) // "pHYs"
-
-        // Build raw PNG scanlines: 1 filter byte (0 = None) + width * 4 RGBA bytes per row (§9.2).
-        let rowBytes = page.width * 4
-        var scanlines = [UInt8]()
-        scanlines.reserveCapacity(page.height * (1 + rowBytes))
-        for y in 0..<page.height {
-            scanlines.append(0) // Filter type 0 (None)
-            let start = y * rowBytes
-            scanlines.append(contentsOf: page.rgba[start..<(start + rowBytes)])
-        }
-
-        // Compress scanlines into a standard RFC 1950 zlib stream (Fixed Huffman RLE/LZ77).
-        let compressed = zlibCompress(scanlines, pixelStride: 4)
-        appendPNGChunk(&out, type: [0x49, 0x44, 0x41, 0x54], data: compressed) // "IDAT"
-
-        // IEND: 0 bytes (§11.2.5)
-        appendPNGChunk(&out, type: [0x49, 0x45, 0x4E, 0x44], data: Data()) // "IEND"
-        return out
+        let perMeter = { (dpi: Int) in UInt32(max(1, Int((Double(dpi) / 0.0254).rounded()))) }
+        return PNGWriter.png(
+            width: page.width,
+            height: page.height,
+            rgba: page.rgba,
+            pixelsPerMeter: (x: perMeter(page.dpiX), y: perMeter(page.dpiY)),
+            compress: { zlibCompress($0, pixelStride: 4) }
+        )
     }
 
     /// Encode one or more ``RasterPage`` pages into a self-contained multi-page PDF 1.4 document
@@ -1089,13 +1057,6 @@ public enum RasterPageEncoder {
     }
 
     // MARK: - Checksums & Framing Helpers
-
-    private static func appendPNGChunk(_ out: inout Data, type: [UInt8], data: Data) {
-        appendBE32(&out, UInt32(data.count))
-        out.append(contentsOf: type)
-        out.append(data)
-        appendBE32(&out, CRC32.pngChunk(type: type, data: data))
-    }
 
     private static func appendBE32(_ out: inout Data, _ value: UInt32) {
         out.append(UInt8((value >> 24) & 0xFF))

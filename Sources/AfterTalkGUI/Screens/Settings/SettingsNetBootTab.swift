@@ -15,6 +15,11 @@ import CImGui
 extension SettingsScreen {
     // MARK: - Pane 7: NetBoot Server
 
+    /// Vertical space reserved below a tab's bottom `ListTable` inside its `PlatinumGroupBox`
+    /// (`PlatinumGroupBox` bottom padding + margin + spacing + `ClassicSoftwareLinks` row) so
+    /// both NetBoot tabs leave the exact same gap above the bottom links row.
+    private static let netBootBottomLinksReserve: Float = 32
+
     @UIBuilder func renderNetBootHeader(width: Float) -> Void {
         let title: String
         let subtitle: String
@@ -248,7 +253,7 @@ extension SettingsScreen {
         Spacing()
 
         // Group 3: Discovered NetBoot Images (.nbi / Mac OS ROM + .img) — stretches cleanly to fill remaining height
-        let nbEmptyReserve: Float = netBoot.discoveredImages.isEmpty ? 18 : 0
+        let nbEmptyCaption = "No .nbi bundles or 'Mac OS ROM' + '*.img' sets found in the selected folder."
         let nbErrorReserve: Float = netBoot.errorMessage.isEmpty ? 0 : 24
 
         PlatinumGroupBox("NetBoot Images", width: innerWidth) { [self] in
@@ -277,10 +282,12 @@ extension SettingsScreen {
 
             Spacing()
 
-            // Reserve 14pt for PlatinumGroupBox bottom pad (10) + crisp Platinum bottom margin (4)
+            let nbEmptyReserve: Float = netBoot.discoveredImages.isEmpty
+                ? (UI.itemSpacing.y + ceil(UI.calcTextSize(nbEmptyCaption, font: AppFonts.geneva, wrapWidth: boxInnerWidth).y))
+                : 0
             let nbImagesTableH = max(
                 68,
-                (UI.contentRegionAvail.y - 14 - nbEmptyReserve - nbErrorReserve).rounded(.down)
+                (UI.contentRegionAvail.y - Self.netBootBottomLinksReserve - nbEmptyReserve - nbErrorReserve).rounded(.down)
             )
 
             ListTable(
@@ -319,12 +326,26 @@ extension SettingsScreen {
             }
 
             if netBoot.discoveredImages.isEmpty {
-                Caption("No .nbi bundles or 'Mac OS ROM' + '*.img' sets found in the selected folder.")
+                Caption(nbEmptyCaption, wrapped: true)
             }
         }
 
         renderNetBootReservationsModal(locked: ppcDisabled)
         renderPaneError(netBoot.errorMessage)
+
+        renderBottomSoftwareLinks(
+            prefix: "NetBoot images:",
+            links: [
+                ExternalLinkItem(
+                    label: "NetBoot for Mac OS 9",
+                    url: "https://macintoshgarden.org/apps/mac-os-x-netinstall-images-and-software-updates"
+                ),
+                ExternalLinkItem(
+                    label: "Mac OS X Server 1.x (NetBoot 1.0)",
+                    url: "https://macintoshgarden.org/apps/mac-os-x-server-12v3"
+                ),
+            ]
+        )
     }
 
     // MARK: - NetBoot 1.0 Static Reservations Modal
@@ -562,8 +583,8 @@ extension SettingsScreen {
         Spacing()
 
         // Group 2: Discovered Stage 0–2 Apple II Boot Files
+        let a2Caption = "Place 'ProDOS16 Boot Blocks', 'Apple //e Boot Blocks', and 'ProDOS16 Image' in the Boot Folder. Paired AFP startup files are served from an A2FILES subfolder if present."
         let a2ErrorReserve: Float = (netBoot.errorMessage + netBoot.networkWarning).isEmpty ? 0 : 24
-        let a2TableH = max(78, (UI.contentRegionAvail.y - 102 - a2ErrorReserve).rounded(.down))
         let filesByKind = Dictionary(uniqueKeysWithValues: netBoot.apple2BootFiles.map { ($0.kind, $0) })
 
         PlatinumGroupBox("Stage 0–2 Boot Block Files (NBP Types)", width: innerWidth) { [self] in
@@ -591,6 +612,12 @@ extension SettingsScreen {
             }
 
             Spacing()
+
+            let a2CaptionReserve = UI.itemSpacing.y + ceil(UI.calcTextSize(a2Caption, font: AppFonts.geneva, wrapWidth: boxInnerWidth).y)
+            let a2TableH = max(
+                78,
+                (UI.contentRegionAvail.y - Self.netBootBottomLinksReserve - a2CaptionReserve - a2ErrorReserve).rounded(.down)
+            )
 
             ListTable(
                 "##netboot_a2_files_table",
@@ -631,12 +658,27 @@ extension SettingsScreen {
                 }
             }
 
-            Caption(
-                "Place 'ProDOS16 Boot Blocks', 'Apple //e Boot Blocks', and 'ProDOS16 Image' in the Boot Folder. Paired AFP startup files are served from an A2FILES subfolder if present.",
-                wrapped: true
-            )
+            Caption(a2Caption, wrapped: true)
         }
 
         renderPaneError(netBoot.errorMessage.isEmpty ? netBoot.networkWarning : netBoot.errorMessage)
+
+        renderBottomSoftwareLinks(
+            prefix: "Boot files & system software:",
+            links: [
+                ExternalLinkItem(
+                    label: "AppleShare 3.0",
+                    url: "https://macintoshgarden.org/apps/appleshare-30"
+                ),
+                ExternalLinkItem(
+                    label: "GS/OS System 6.0.1",
+                    url: "https://macintoshgarden.org/apps/gsos-v402-system-601"
+                ),
+                ExternalLinkItem(
+                    label: "ProDOS 8",
+                    url: "https://prodos8.com/"
+                ),
+            ]
+        )
     }
 }

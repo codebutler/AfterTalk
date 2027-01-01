@@ -185,9 +185,6 @@ final class SetupWizardState {
             nextDraft.printOutputDirectory = appState.printSharingService.outputDirectory
         }
 
-        if !appState.p2pService.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            nextDraft.p2pDisplayName = appState.p2pService.displayName
-        }
         if !appState.p2pService.zoneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             nextDraft.p2pZoneName = appState.p2pService.zoneName
         }
@@ -314,6 +311,11 @@ final class SetupWizardState {
         }
     }
 
+    /// The name that the computer gets, also when the field is empty.
+    var computerName: String {
+        draft.computerName.allSatisfy(\.isWhitespace) ? ComputerName.system : ComputerName.fitted(draft.computerName)
+    }
+
     var p2pVisibilityDescription: String {
         switch p2pVisibility {
         case .unlisted:
@@ -351,7 +353,8 @@ final class SetupWizardState {
     func applyAndFinish(appState: AppState) {
         statusError = ""
 
-        // 1. System & Network preferences
+        // 1. System & Network preferences. The name comes first, because the services start with it.
+        appState.computerName.choose(draft.computerName)
         if selectedInterface.isEmpty, let first = appState.links.interfaces.first {
             selectedInterface = first
         }
@@ -539,8 +542,6 @@ final class SetupWizardState {
 
         // 5. AfterTalk P2P
         let p2p = appState.p2pService
-        let cleanP2PName = draft.p2pDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        p2p.displayName = cleanP2PName.isEmpty ? "AfterTalk" : cleanP2PName
         let cleanZone = draft.p2pZoneName.trimmingCharacters(in: .whitespacesAndNewlines)
         p2p.zoneName = cleanZone.isEmpty ? "AfterTalk" : cleanZone
         p2p.visibilityIndex = draft.p2pVisibilityIndex

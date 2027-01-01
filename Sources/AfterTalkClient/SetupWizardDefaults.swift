@@ -70,7 +70,8 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
 
     // AfterTalk P2P
     public var enableP2P: Bool
-    public var p2pDisplayName: String
+    /// The name of this computer, for all services. It is asked for here, because strangers can see it too.
+    public var computerName: String
     public var p2pZoneName: String
     /// Raw index matching `PeerVisibility.allCases` (0 = Unlisted, 1 = Discoverable, 2 = Public).
     public var p2pVisibilityIndex: Int32
@@ -118,7 +119,7 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         proxyTranscodeImages: Bool = true,
         enableTLSBridge: Bool = false,
         enableP2P: Bool = true,
-        p2pDisplayName: String = "AfterTalk",
+        computerName: String = "AfterTalk",
         p2pZoneName: String = "AfterTalk",
         p2pVisibilityIndex: Int32 = 1,
         enableMCP: Bool = true,
@@ -160,7 +161,7 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         self.proxyTranscodeImages = proxyTranscodeImages
         self.enableTLSBridge = enableTLSBridge
         self.enableP2P = enableP2P
-        self.p2pDisplayName = p2pDisplayName
+        self.computerName = computerName
         self.p2pZoneName = p2pZoneName
         self.p2pVisibilityIndex = p2pVisibilityIndex
         self.enableMCP = enableMCP
@@ -293,7 +294,7 @@ public enum SetupWizardDefaults {
             proxyTranscodeImages: true,
             enableTLSBridge: false,
             enableP2P: true,
-            p2pDisplayName: ComputerName.fitted(hostName ?? ""),
+            computerName: ComputerName.fitted(hostName ?? ""),
             p2pZoneName: "AfterTalk",
             p2pVisibilityIndex: 1, // Discoverable
             enableMCP: true,

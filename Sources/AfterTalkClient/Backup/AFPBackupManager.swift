@@ -119,13 +119,13 @@ public actor AFPBackupManager {
         _ job: AFPBackupJobConfig,
         credentials: AFPBackupCredentials? = nil
     ) async throws -> AFPBackupJobConfig {
-        guard !job.name.afpTrimmedASCII().isEmpty else {
+        guard !job.name.trimmingASCIIWhitespace().isEmpty else {
             throw AFPBackupError.invalidConfiguration("Backup target name cannot be empty.")
         }
-        guard !job.transport.host.afpTrimmedASCII().isEmpty else {
+        guard !job.transport.host.trimmingASCIIWhitespace().isEmpty else {
             throw AFPBackupError.invalidConfiguration("Server host or AppleTalk address cannot be empty.")
         }
-        guard !job.destinationPath.afpTrimmedASCII().isEmpty else {
+        guard !job.destinationPath.trimmingASCIIWhitespace().isEmpty else {
             throw AFPBackupError.invalidConfiguration("Destination folder path cannot be empty.")
         }
 
@@ -657,7 +657,7 @@ public actor AFPBackupManager {
             try await session.connect()
             do {
                 let method = settings.uam.flatMap(AFPLoginMethod.init(name:))
-                if job.isGuest || job.username.afpTrimmedASCII().isEmpty || method == .guest {
+                if job.isGuest || job.username.trimmingASCIIWhitespace().isEmpty || method == .guest {
                     try await session.loginGuest()
                 } else if let method {
                     try await session.login(method: method, username: job.username, password: password)

@@ -182,7 +182,6 @@ extension StandaloneMCPBackend {
         // Before the start, so that it uses the new settings.
         await mgr.updateConfig(announce: visibility != nil) { cfg in
             if let visibility { cfg.visibility = visibility }
-            if let name = params["display_name"]?.stringValue { cfg.displayName = name }
             if let zone = params["zone"]?.stringValue { cfg.zoneName = zone }
             if let note = params["note"]?.stringValue { cfg.note = note }
             if let relays = params["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty { cfg.relays = relays }
@@ -210,15 +209,15 @@ extension StandaloneMCPBackend {
     }
 
     public func p2pLobby(action: String, params: [String: Value]) async throws -> Value {
-        try await Self.performInLobby(action, params, of: try ensureP2PManager(), nickname: nil)
+        try await Self.performInLobby(action, params, of: try ensureP2PManager())
     }
 
     /// Reads or writes in the Lobby. Shared by both backends.
     public nonisolated static func performInLobby(
-        _ action: String, _ params: [String: Value], of manager: P2PManager, nickname: String?
+        _ action: String, _ params: [String: Value], of manager: P2PManager
     ) async throws -> Value {
         guard let answer = try await ChatRoomActions.perform(
-            action, params.mapValues(DaemonValue.fromMCPValue), inLobbyOf: manager, visitor: nickname
+            action, params.mapValues(DaemonValue.fromMCPValue), inLobbyOf: manager
         ) else { throw AfterTalkMCPError.invalidArgument("Unknown Lobby action '\(action)'.") }
         return DaemonValue.object(answer).toMCPValue()
     }
