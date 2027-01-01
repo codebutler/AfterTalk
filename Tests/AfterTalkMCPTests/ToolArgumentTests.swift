@@ -40,6 +40,21 @@ struct ToolArgumentTests {
         await backend.shutdown()
     }
 
+    @Test("The list of calls shows what a call acted on, and no content or passwords")
+    func callSummary() {
+        let target: Value = .object([
+            "kind": .string("afp"), "volume": .string("Disk"), "path": .string("/Notes"), "password": .string("sesame"),
+        ])
+        let summary = MCPToolRegistrar.summarizeArgs([
+            "content": .string("private words"), "new_password": .string("sesame"), "credentials": .object(["password": .string("sesame")]),
+            "text": .string("private words"), "action": .string("rename"), "path": .string("/a\n\u{1B}b"), "target": target,
+        ])
+        #expect(summary.hasPrefix("action=rename, path=/a "))
+        #expect(summary.contains("target=afp:Disk:/Notes"))
+        #expect(!summary.contains("private") && !summary.contains("sesame") && !summary.contains("\u{1B}"))
+        #expect(MCPToolRegistrar.summarizeArgs(["path": .string(String(repeating: "x", count: 5000))]).count < 100)
+    }
+
     @Test("Numbers reach an Apple event unchanged", arguments: [0, -1, 2_147_483_647, 2_147_483_648, -2_147_483_649, 3_000_000_000])
     func numbers(number: Int) {
         let desc = StandaloneMCPBackend.valueToAEDesc(.int(number))

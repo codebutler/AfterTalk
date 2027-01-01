@@ -433,7 +433,7 @@ public actor PPCResponder {
             }
         }
 
-        guard let firstFrame = try? await readADSPMessage(from: conn),
+        guard let firstFrame = try? await conn.closing(after: .seconds(30), unless: { try await readADSPMessage(from: conn) }),
               let firstMsg = try? PPCControlMessage.decode(firstFrame) else {
             return
         }

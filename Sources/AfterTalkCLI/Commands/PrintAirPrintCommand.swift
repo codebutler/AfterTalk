@@ -78,7 +78,7 @@ extension PrintCommand {
 
                     if all || printer.isEmpty {
                         let typeFilter: Set<ClassicPrinterType>? = parsedTypes.isEmpty ? nil : Set(parsedTypes)
-                        let lookupMs = max(500, Int((timeout * 1000.0).rounded()))
+                        let lookupMs = wholeMilliseconds(seconds: timeout, atLeast: 0.5)
                         print("Discovering AppleTalk printers in zone '\(zone.sanitizedForDisplay())'...")
                         fflush(nil)
                         let discovered = try await AirPrintBridge.discoverAppleTalkPrinters(
@@ -205,7 +205,7 @@ extension PrintCommand {
                     ? nil
                     : Set(try PrintCommand.parsePrinterTypes(type))
 
-                let lookupMs = max(500, Int((timeout * 1000.0).rounded()))
+                let lookupMs = wholeMilliseconds(seconds: timeout, atLeast: 0.5)
                 let networks = try parent.root.globalOptions.networks(parent.link, transport: parent.transport)
                 let printers = try await withAppleTalkClients(on: networks) { clients in
                     try await AirPrintBridge.discoverAppleTalkPrinters(

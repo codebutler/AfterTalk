@@ -37,6 +37,69 @@ public struct ZITEntry: Equatable, Sendable {
     }
 }
 
+/// Zone names with the networks that have them, and the order of `GetZoneList`. Upper and lower case letters are
+/// equal (*Inside AppleTalk, 2nd Ed.*, App. D, Table D-2), so a zone is known by its normalized name.
+private struct ZoneIndex: Sendable {
+    struct Zone {
+        /// Each network, by the start of its range, with its own spelling of the name.
+        var spellings: [UInt16: String]
+        /// The network whose spelling is shown.
+        var first: UInt16
+    }
+
+    private var zones: [[UInt8]: Zone] = [:]
+    /// The keys of `zones`, sorted.
+    private var order: [[UInt8]] = []
+
+    /// The names that `isIncluded` lets through, in order.
+    func sorted(where isIncluded: (Zone) -> Bool) -> [String] {
+        order.compactMap { key in
+            zones[key].flatMap { isIncluded($0) ? $0.spellings[$0.first] : nil }
+        }
+    }
+
+    func networks(in name: String) -> [UInt16] {
+        zones[AppleTalkNameCodec.normalizedBytes(name)].map { Array($0.spellings.keys) } ?? []
+    }
+
+    mutating func add(_ names: [String], of network: UInt16) {
+        for name in names {
+            let key = AppleTalkNameCodec.normalizedBytes(name)
+            guard zones[key] == nil else {
+                zones[key]?.spellings[network] = name
+                if let first = zones[key]?.first, network < first { zones[key]?.first = network }
+                continue
+            }
+            zones[key] = Zone(spellings: [network: name], first: network)
+            order.insert(key, at: position(of: key))
+        }
+    }
+
+    mutating func remove(_ names: [String], of network: UInt16) {
+        for name in names {
+            let key = AppleTalkNameCodec.normalizedBytes(name)
+            zones[key]?.spellings[network] = nil
+            guard let zone = zones[key] else { continue }
+            if zone.spellings.isEmpty {
+                zones[key] = nil
+                order.remove(at: position(of: key))
+            } else if zone.first == network, let next = zone.spellings.keys.min() {
+                zones[key]?.first = next
+            }
+        }
+    }
+
+    /// Where `key` is, or belongs, in `order`.
+    private func position(of key: [UInt8]) -> Int {
+        var (low, high) = (0, order.count)
+        while low < high {
+            let middle = (low + high) / 2
+            if order[middle].lexicographicallyPrecedes(key) { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+}
+
 /// Pure-value Phase 2 Zone Information Table (ZIT) implementing:
 /// - Complete vs incomplete zone list tracking (never answers ZIP/NBP from incomplete entries)
 /// - `ZIP Reply (0x02)` and multi-packet `ZIP Extended Reply (0x08)` reassembly
@@ -45,6 +108,11 @@ public struct ZITEntry: Equatable, Sendable {
 /// - Paginated ATP `GetMyZone`, `GetZoneList`, and `GetLocalZones` responses (<= 578 bytes)
 public struct ZoneInformationTable: Sendable {
     private var entriesByStart: [UInt16: ZITEntry] = [:]
+    /// The zones of the complete entries, kept up to date with each change. A peer can offer thousands of zones,
+    /// so a request must not go through all of them.
+    private var index = ZoneIndex()
+    /// Whether `index` also has networks that this table leaves out. See ``restricted(to:)``.
+    private var isRestricted = false
 
     public init() {}
 
@@ -64,6 +132,7 @@ public struct ZoneInformationTable: Sendable {
     public func restricted(to networkStarts: Set<UInt16>) -> ZoneInformationTable {
         var result = self
         result.entriesByStart = entriesByStart.filter { networkStarts.contains($0.key) }
+        result.isRestricted = true
         return result
     }
 
@@ -93,13 +162,25 @@ public struct ZoneInformationTable: Sendable {
         } else {
             resolvedDefault = deduped.first
         }
-        entriesByStart[range.start] = ZITEntry(
+        store(ZITEntry(
             networkRange: range,
             zones: deduped,
             isComplete: !deduped.isEmpty,
             expectedZoneCount: deduped.count,
             defaultZone: resolvedDefault
-        )
+        ))
+    }
+
+    /// Puts `entry` in the table and in the index, in place of the one for the same network.
+    private mutating func store(_ entry: ZITEntry) {
+        let start = entry.networkRange.start
+        let indexed = entriesByStart[start].flatMap { $0.isComplete ? $0.zones : nil } ?? []
+        let zones = entry.isComplete ? entry.zones : []
+        if indexed != zones {
+            index.remove(indexed, of: start)
+            index.add(zones, of: start)
+        }
+        entriesByStart[start] = entry
     }
 
     /// Update just the default zone for a network (e.g. learned via `GetNetInfoReply` on a non-seed port).
@@ -126,7 +207,8 @@ public struct ZoneInformationTable: Sendable {
 
     /// Remove the ZIT entry for a network deleted from RTMP.
     public mutating func removeNetwork(_ range: AppleTalkNetworkRange) {
-        entriesByStart.removeValue(forKey: range.start)
+        guard let entry = entriesByStart.removeValue(forKey: range.start), entry.isComplete else { return }
+        index.remove(entry.zones, of: range.start)
     }
 
     /// Network start numbers whose zone lists are currently NIL or incomplete and need ZIP Queries.
@@ -164,7 +246,7 @@ public struct ZoneInformationTable: Sendable {
                     entry.defaultZone = entry.zones.first
                 }
             }
-            entriesByStart[targetNet] = entry
+            store(entry)
         } else {
             // Regular ZIP Reply: each network appearing in the packet has its entire zone list included.
             var grouped: [UInt16: [String]] = [:]
@@ -184,17 +266,9 @@ public struct ZoneInformationTable: Sendable {
 
     /// Unique sorted list of all zones across complete ZIT entries (for `GetZoneList`).
     public func allZones() -> [String] {
-        var seen = Set<[UInt8]>()
-        var result: [String] = []
-        for entry in allEntries where entry.isComplete {
-            for zone in entry.zones {
-                let key = AppleTalkNameCodec.normalizedBytes(zone)
-                if seen.insert(key).inserted {
-                    result.append(zone)
-                }
-            }
+        index.sorted { zone in
+            !isRestricted || zone.spellings.keys.contains { entriesByStart[$0] != nil }
         }
-        return result.sorted { $0.lowercased() < $1.lowercased() }
     }
 
     /// Local zones for a specific network range (for `GetLocalZones` / `GetMyZone`).
@@ -205,11 +279,7 @@ public struct ZoneInformationTable: Sendable {
 
     /// All networks whose **complete** ZIT zone list contains `zone` (case-insensitive Table D-2).
     public func networks(inZone zone: String) -> [AppleTalkNetworkRange] {
-        allEntries
-            .filter { entry in
-                entry.isComplete && entry.zones.contains { AppleTalkNameCodec.equalsCaseInsensitive($0, zone) }
-            }
-            .map(\.networkRange)
+        index.networks(in: zone).compactMap { entriesByStart[$0]?.networkRange }.sorted { $0.start < $1.start }
     }
 
     /// Complete `(network, zones)` pairs answering a `ZIP Query` for `requestedNetworks`.
@@ -218,14 +288,24 @@ public struct ZoneInformationTable: Sendable {
     /// When `singleZoneOnly` is `true` (answering a Phase 1 / non-extended port or Phase 1
     /// EtherTalk frame), each network returns at most one zone (its effective default zone)
     /// per Ch. 8 p. 8-4 non-extended single-zone rules.
+    ///
+    /// - Parameter maxBytes: Leaves out the networks whose zones would make the answer, with the cost of its packets, longer.
     public func answerZIPQuery(
         for requestedNetworks: [UInt16],
-        singleZoneOnly: Bool = false
+        singleZoneOnly: Bool = false,
+        maxBytes: Int = .max
     ) -> [(network: UInt16, zones: [String])] {
+        var bytes = 0
         var pairs: [(UInt16, [String])] = []
         var seenNets = Set<UInt16>()
         for net in requestedNetworks where seenNets.insert(net).inserted {
             if let entry = entriesByStart[net], entry.isComplete, !entry.zones.isEmpty {
+                // Network number and length byte before each name (Ch. 8, Fig. 8-2), and what each packet costs
+                // besides: a part of a network's zones would be of no use to the router that asked.
+                let tuples = entry.zones.reduce(0) { $0 + $1.utf8.count + 3 }
+                let leastFilled = ZIPConstants.maxDDPPayload - 2 - (3 + 32)
+                bytes += tuples + (tuples / leastFilled + 1) * (2 + Int(AppleTalkRouter.AnswerAllowance.packetBytes))
+                guard bytes <= maxBytes else { break }
                 if singleZoneOnly {
                     if let single = entry.effectiveDefaultZone {
                         pairs.append((net, [single]))

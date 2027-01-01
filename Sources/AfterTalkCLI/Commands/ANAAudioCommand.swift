@@ -134,7 +134,7 @@ extension ANACommand {
             var bytesSent = 0
             var totalSamples = 0
             var lastLevel: Float = 0
-            let deadline = ContinuousClock.now + Duration.milliseconds(Int(maxDurationSeconds * 1000.0))
+            let deadline = ContinuousClock.now + Duration.option(seconds: maxDurationSeconds)
 
             do {
                 for await chunk in micStream {
@@ -283,7 +283,7 @@ extension ANACommand {
                         let framesPerChunk = max(1, (config.maxPacketBytes / stride))
                         let samplesPerChunk = framesPerChunk * config.compression.samplesPerPacketFrame
                         let start = ContinuousClock.now
-                        let deadline = start + Duration.milliseconds(Int(maxSec * 1000.0))
+                        let deadline = start + Duration.option(seconds: maxSec)
 
                         var idx = 0
                         while idx < resampled.count && ContinuousClock.now < deadline && !Task.isCancelled {
@@ -303,7 +303,7 @@ extension ANACommand {
                             idx = end
                             txSamples += slice.count
                             let targetSec = Double(idx) / config.sampleRateHz
-                            let nextWake = start + Duration.milliseconds(Int(targetSec * 1000.0))
+                            let nextWake = start + Duration.option(seconds: targetSec)
                             if nextWake > ContinuousClock.now {
                                 try await Task.sleep(until: nextWake, clock: .continuous)
                             }
@@ -314,7 +314,7 @@ extension ANACommand {
                         defer { capture.stop() }
                         try await Task.sleep(for: .milliseconds(40))
                         var encState = ANAAudioCodecState()
-                        let deadline = ContinuousClock.now + Duration.milliseconds(Int(maxSec * 1000.0))
+                        let deadline = ContinuousClock.now + Duration.option(seconds: maxSec)
                         for await chunk in micStream {
                             if Task.isCancelled || ContinuousClock.now >= deadline { break }
                             txLevel = ANAAudioCodec.computeRMSLevel(chunk)
