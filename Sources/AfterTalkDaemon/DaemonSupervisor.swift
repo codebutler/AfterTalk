@@ -600,8 +600,9 @@ public actor DaemonSupervisor {
             // It is stopped now. Without this entry it would be gone from the list.
             failedServices[serviceID] = (kind: entry.kind, error: error.localizedDescription)
             stoppedServiceIDs.remove(serviceID)
-            if let stored = config.services.first(where: { $0.id == serviceID }), stored.enabled,
-               stored.kind == entry.kind, stored.config == rawConfig {
+            if let stored = config.services.first(where: { $0.id == serviceID }), stored.enabled, stored.kind == entry.kind,
+               // Not if it was started with other settings than those in the file.
+               stored.config.merging(entry.service.restartSettings, uniquingKeysWith: { $1 }) == rawConfig {
                 startRetries(of: stored, after: error)
             }
             throw error
