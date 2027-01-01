@@ -340,8 +340,6 @@ struct GUIStateTree {
         .object([
             "enabled": .bool(app.mcpService.isEnabled),
             "listening": .bool(app.mcpService.isListening),
-            "http_listening": .bool(app.mcpService.isHTTPListening),
-            "http_port": .int(app.mcpService.boundHTTPPort),
             "read_only": .bool(app.mcpService.readOnly),
             "socket_path": .string(app.mcpService.socketPath),
             "pending_approvals": .int(app.mcpService.pendingApprovals.count),

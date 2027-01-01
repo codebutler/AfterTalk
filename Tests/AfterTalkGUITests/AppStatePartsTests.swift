@@ -328,19 +328,6 @@ struct AppStatePartsTests {
         #expect(chooser.rows.count == 2, "TCP/IP alone is enough for a server that is not saved")
     }
 
-    @Test("A typed port is used although the server could not use the port before")
-    func typedPortAfterFailure() {
-        let mcp = MCPBridgeService()
-        mcp.enableLocalHTTP = true
-        mcp.httpPort = "8749"
-        mcp.boundHTTPPort = 0
-        #expect(mcp.needsTypedHTTPPort)
-        mcp.boundHTTPPort = 8748
-        #expect(mcp.needsTypedHTTPPort)
-        mcp.boundHTTPPort = 8749
-        #expect(!mcp.needsTypedHTTPPort)
-    }
-
     @Test("An IPv6 address gets brackets in a URL")
     func lanAddress() {
         #expect(RemoteHostController.lanAddress(host: "Host.local", port: 9443) == "host.local:9443")
