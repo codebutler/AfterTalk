@@ -17,6 +17,8 @@ public enum DaemonError: Error, LocalizedError, Sendable, Equatable {
     case unsupportedSchemaVersion(found: Int, supported: Int)
     case configAlreadyExists(String)
     case configNotFound(String)
+    /// This user may not open the configuration.
+    case accessDenied(String)
     case serviceNotFound(String)
     case unknownServiceKind(String)
     case invalidArgument(String)
@@ -32,6 +34,9 @@ public enum DaemonError: Error, LocalizedError, Sendable, Equatable {
             return "Configuration file already exists at '\(path)'. Pass --force to overwrite."
         case .configNotFound(let path):
             return "Daemon configuration file not found at '\(path)'. Run 'aft daemon init' to create one."
+        case .accessDenied(let path):
+            return "You don't have permission to open '\(path)'. Run the command as the user that the daemon runs as, "
+                + "for example with 'sudo -u aftertalk aft daemon ...', or choose another file with --config."
         case .serviceNotFound(let id):
             return "Managed service '\(id)' not found."
         case .unknownServiceKind(let kind):
@@ -69,17 +74,17 @@ public enum DaemonServiceKind: String, CaseIterable, Codable, Hashable, Sendable
     /// Human-readable Platinum display title for this service kind.
     public var displayName: String {
         switch self {
-        case .afpServer: return "AppleShare File Sharing"
-        case .printServer: return "Print Server (PAP / LPR)"
+        case .afpServer: return "AppleShare"
+        case .printServer: return "Virtual Printers (PAP / LPR)"
         case .airPrintBridge: return "AirPrint Bridge"
         case .router: return "AppleTalk Router"
-        case .p2p: return "P2P Trusted Peers"
+        case .p2p: return "Peer Sharing"
         case .backup: return "Scheduled Backups"
         case .netboot: return "NetBoot Server"
         case .retroProxy: return "Retro Proxy & TLS Bridge"
         case .macip: return "MacIP Gateway"
-        case .arap: return "ARAP / PPP Dial-In"
-        case .timeServer: return "Network Time Server"
+        case .arap: return "Dial-In Server (ARAP / PPP)"
+        case .timeServer: return "Time Server"
         case .chat: return "Chat Room"
         case .packetMonitor: return "Packet Monitor"
         case .mcp: return "MCP Server"

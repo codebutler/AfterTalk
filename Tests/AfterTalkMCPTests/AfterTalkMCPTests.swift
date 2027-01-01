@@ -183,10 +183,19 @@ struct AfterTalkMCPTests {
             )
             #expect("\(answer.content)".contains("connects to other computers") != isLocal, "\(answer.content)")
         }
+        // Packets that others sent are for administrators, like the daemon's Packet Monitor.
+        for name in ["talk_sniff", "talk_packets"] {
+            let answer = try await client.callTool(name: name, arguments: [:])
+            #expect(answer.isError == true && "\(answer.content)".contains("shows network traffic"), "\(name): \(answer.content)")
+        }
+        for uri in ["aftertalk://packets", "aftertalk://packets/1"] {
+            await #expect(throws: (any Error).self) { _ = try await client.readResource(uri: uri) }
+        }
+        #expect(try await client.listResources().resources.contains { $0.uri == "aftertalk://packets" } == false)
         // The Lobby is off here, which is another error.
         let lobby = try await client.callTool(name: "p2p_lobby_messages", arguments: [:])
         #expect(!"\(lobby.content)".contains("connects to other computers"), "\(lobby.content)")
-        for name in ["service_list", "talk_packets", "talk_list_interfaces"] {
+        for name in ["service_list", "talk_list_interfaces"] {
             #expect(try await client.callTool(name: name, arguments: [:]).isError != true, "\(name)")
         }
 
@@ -645,6 +654,37 @@ struct AfterTalkMCPTests {
         #expect(!(MetadataPreserver.readResourceFork(at: unpackedAppPath)?.isEmpty ?? true))
 
         await backend.shutdown()
+    }
+
+    @Test("A dry run of mac_unpack_archive cannot raise the default limits, writing can")
+    func testUnpackArchiveLimitsAreClamped() {
+        let defaults = ClassicMacUnpackOptions.defaultOptions
+        let huge = StandaloneMCPBackend.clampedUnpackOptions(
+            maxDepth: Int.max, maxTotalBytes: Int64.max, maxFileCount: Int.max, isDryRun: true)
+        #expect(huge.maxDepth == 16)
+        #expect(huge.maxTotalBytes == defaults.maxTotalBytes)
+        #expect(huge.maxSingleFileBytes == defaults.maxSingleFileBytes)
+        #expect(huge.maxFileCount == defaults.maxFileCount)
+
+        let tiny = StandaloneMCPBackend.clampedUnpackOptions(
+            maxDepth: Int.min, maxTotalBytes: Int64.min, maxFileCount: Int.min, isDryRun: false)
+        #expect(tiny.maxDepth == 1)
+        #expect(tiny.maxTotalBytes == 1)
+        #expect(tiny.maxSingleFileBytes == 1)
+        #expect(tiny.maxFileCount == 1)
+
+        let tighter = StandaloneMCPBackend.clampedUnpackOptions(
+            maxDepth: 2, maxTotalBytes: 1024, maxFileCount: 10, isDryRun: true)
+        #expect(tighter.maxDepth == 2)
+        #expect(tighter.maxTotalBytes == 1024)
+        #expect(tighter.maxSingleFileBytes == 1024)
+        #expect(tighter.maxFileCount == 10)
+
+        let writing = StandaloneMCPBackend.clampedUnpackOptions(
+            maxDepth: 4, maxTotalBytes: defaults.maxTotalBytes * 4, maxFileCount: 20_000, isDryRun: false)
+        #expect(writing.maxTotalBytes == defaults.maxTotalBytes * 4)
+        #expect(writing.maxSingleFileBytes == defaults.maxSingleFileBytes)
+        #expect(writing.maxFileCount == 20_000)
     }
 
     // MARK: - 5. Packet Inspector Dissection & Credential Redaction

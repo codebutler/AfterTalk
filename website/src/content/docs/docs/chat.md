@@ -30,6 +30,8 @@ To add an emoji, click the smiley next to the text field. Pick one from the grou
 
 *Picking an emoji*
 
+To make a word stand out, select it and click **B**, **I** or **U** next to the text field, or pick a color from the **A** menu. The **Style** menu has the same choices, with the usual shortcuts such as ⌘B on a Mac or Ctrl+B on Linux. Rooms hosted by GlobalTalk Chat only take plain text.
+
 To get someone’s attention, type `@` and their name, such as `@Grace`, or right-click them in the list and choose **Mention in Message**. They see their name in bold and are alerted if they’re doing something else.
 
 While someone is typing, you see it below the messages. Anyone who hasn’t touched their mouse or keyboard for five minutes is marked “idle” in the list. Neither is saved, and people who use GlobalTalk Chat don’t take part in either.
@@ -59,6 +61,8 @@ If you use an [AI assistant with AfterTalk](/AfterTalk/docs/mcp/), you can also 
 The list on the right shows who’s in the room and which Mac they’re using. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat. The list also shows who is typing and who is idle, and you can mention people with `@` here too.
 
 Emoji work too, even on System 6. Click the smiley next to the text field to pick one, or type a name between colons: `:tada:` turns into 🎉. Letters such as ł, й and λ also show up correctly. Only GlobalTalk Chat shows the name of an emoji instead of its picture.
+
+You can write in bold, italics, underlined or in color with the **Style** menu or the **B**, **I** and **U** buttons. A black-and-white Mac shows colored text in black, and GlobalTalk Chat shows all of it as plain text.
 
 When someone writes while you’re busy in another program, the AfterTalk Chat icon blinks in the menu bar. Newer Macs can do more:
 

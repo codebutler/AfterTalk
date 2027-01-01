@@ -1,3 +1,4 @@
+import AfterTalkChat
 import AfterTalkClient
 import SwiftImGui
 import CImGui
@@ -15,7 +16,7 @@ struct AppMenuBar {
     /// The menus after the application menu, from File to Window.
     static func menus(for appState: AppState) -> [any MenuBarElement] {
         let bar = AppMenuBar(appState: appState)
-        return [bar.fileMenu, bar.editMenu, bar.viewMenu, bar.networkMenu, bar.windowMenu]
+        return [bar.fileMenu, bar.editMenu, bar.styleMenu, bar.viewMenu, bar.networkMenu, bar.windowMenu]
     }
 
     /// The application menu, for hosts where the system does not make one.
@@ -62,6 +63,13 @@ struct AppMenuBar {
             && !appState.isMainWindowCompact
             && appState.networkMapState.selectedNodeID != nil
     }
+
+    /// The message that the user writes, if it can have styles.
+    private var styleInput: StyleInput? {
+        guard case .chatRoom(let window) = appState._focusedWindow, window.isOpen, window.canStyle else { return nil }
+        return window.styleInput
+    }
+    private func canStyle() -> Bool { styleInput != nil }
 
     // MARK: - Menus
 
@@ -141,7 +149,9 @@ struct AppMenuBar {
                 appState.focusedSession?.openEnclosingFolder(appState: appState)
             }
             MenuBarItem("Get Info", shortcut: "i", isEnabled: {
-                hasBrowser() || hasMapSelection() || appState.hasSelectedChooserItemForGetInfo()
+                // There it is the key for italics.
+                if canStyle() { return false }
+                return hasBrowser() || hasMapSelection() || appState.hasSelectedChooserItemForGetInfo()
             }) {
                 if hasMapSelection(),
                    let selID = appState.networkMapState.selectedNodeID {
@@ -289,6 +299,30 @@ struct AppMenuBar {
         }
     }
 
+    private var styleMenu: MenuBarMenu {
+        MenuBarMenu("Style") {
+            MenuBarItem("Plain Text", isEnabled: canStyle, isChecked: { styleInput?.current == .plain }) {
+                styleInput?.makePlain()
+            }
+            MenuBarSeparator()
+            for face in StyleButtons.faces {
+                MenuBarItem(
+                    face.title, shortcut: .key(face.letter.lowercased()), isEnabled: canStyle,
+                    isChecked: { styleInput?.current.contains(face.style) == true }
+                ) { styleInput?.toggle(face.style) }
+            }
+            MenuBarSeparator()
+            MenuBarMenu("Color") {
+                for color in [nil] + ChatColor.allCases.map(Optional.some) {
+                    MenuBarItem(
+                        color?.title ?? "Default", isEnabled: canStyle,
+                        isChecked: { styleInput.map { $0.current.color == color } ?? false }
+                    ) { styleInput?.setColor(color) }
+                }
+            }
+        }
+    }
+
     private var viewMenu: MenuBarMenu {
         MenuBarMenu("View") {
             viewModeItem("as Icons", .icon)
@@ -392,10 +426,10 @@ struct AppMenuBar {
             MenuBarItem("Printing Settings...") {
                 appState.openPrintingSettingsWindow()
             }
-            MenuBarItem("MacIP Gateway Settings...") {
+            MenuBarItem("MacIP Settings...") {
                 appState.openMacIPSettingsWindow()
             }
-            MenuBarItem("Network Time Settings...") {
+            MenuBarItem("Time Settings...") {
                 appState.openTimeSettingsWindow()
             }
             MenuBarItem("Time Activity...") {

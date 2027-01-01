@@ -334,7 +334,7 @@ struct AFPCommand: AsyncParsableCommand {
 
         @OptionGroup var connection: AFPConnectionOptions
 
-        @Option(name: .shortAndLong, help: "Username whose password to change. The passwords come from AFTERTALK_PASSWORD (current) and AFTERTALK_NEW_PASSWORD, or a prompt")
+        @Option(name: .shortAndLong, help: "User name whose password to change. The passwords come from AFTERTALK_PASSWORD (current) and AFTERTALK_NEW_PASSWORD, or a prompt")
         var user: String
 
         @Option(name: .long, help: "Specific UAM to use (cleartext, randnum, 2way, dhcast128)")
@@ -468,7 +468,7 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Optional maximum size cap per volume in megabytes (enforced on writes and reported in FPGetVolParms)")
         var quotaMB: UInt64?
 
-        @Option(name: .long, help: "Optional username for authenticated AFP login (enables password UAMs and FPChangePassword). Set its password in AFTERTALK_SERVER_PASSWORD")
+        @Option(name: .long, help: "Optional user name for authenticated AFP login (enables password UAMs and FPChangePassword). Set its password in AFTERTALK_SERVER_PASSWORD")
         var authUser: String?
 
         private var authPassword: String {

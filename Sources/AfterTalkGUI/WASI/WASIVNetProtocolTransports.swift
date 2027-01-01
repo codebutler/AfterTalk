@@ -371,66 +371,18 @@ actor WASILPRServer {
         )
     }
 
-    /// Wraps a raw plain-text LPR job (non-PostScript, non-PDF) into a minimal single/multi-page
-    /// PostScript Level 1 document so Ghostscript WASM converts plain-text `lpr` jobs to PDF too.
-    nonisolated static func wrapPlainTextAsPostScript(_ data: Data, title: String) -> Data {
+    /// Wraps a plain-text LPR job into PostScript, so that Ghostscript turns it into a PDF too. Text with
+    /// too many pages becomes one page that says so.
+    private nonisolated static func wrapPlainTextAsPostScript(_ data: Data, title: String) -> Data {
         let text = String(data: data, encoding: .utf8)
             ?? MacRomanCodec.decode(data)
             ?? String(decoding: data, as: UTF8.self)
-        let normalized = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-
-        func psEscape(_ s: String) -> String {
-            var out = ""
-            out.reserveCapacity(s.count)
-            for scalar in s.unicodeScalars {
-                switch scalar {
-                case "\\": out += "\\\\"
-                case "(": out += "\\("
-                case ")": out += "\\)"
-                default:
-                    if scalar.value >= 0x20 && scalar.value < 0x7F {
-                        out.unicodeScalars.append(scalar)
-                    } else if scalar == "\t" {
-                        out += "    "
-                    } else {
-                        out.append(" ")
-                    }
-                }
-            }
-            return out
+        do {
+            return try PrintOutputBackend.wrapPlainTextAsPostScript(text, title: title)
+        } catch {
+            let message = "This text could not be printed. \(error.localizedDescription)"
+            return (try? PrintOutputBackend.wrapPlainTextAsPostScript(message, title: title)) ?? Data()
         }
-
-        var ps = "%!PS-Adobe-3.0\n"
-        ps += "%%Title: \(title.replacingOccurrences(of: "\n", with: " "))\n"
-        ps += "%%Creator: AfterTalk LPR Server\n"
-        ps += "%%Pages: (atend)\n"
-        ps += "%%EndComments\n"
-        ps += "/Courier findfont 10 scalefont setfont\n"
-
-        let linesPerPage = 60
-        var pageNum = 0
-        var lineIndex = 0
-        let totalLines = max(1, lines.count)
-
-        while lineIndex < totalLines {
-            pageNum += 1
-            ps += "%%Page: \(pageNum) \(pageNum)\n"
-            var y = 740
-            for _ in 0..<linesPerPage {
-                if lineIndex >= lines.count { break }
-                let escaped = psEscape(lines[lineIndex])
-                ps += "54 \(y) moveto (\(escaped)) show\n"
-                y -= 12
-                lineIndex += 1
-            }
-            ps += "showpage\n"
-            if lines.isEmpty { break }
-        }
-        ps += "%%Trailer\n%%Pages: \(pageNum)\n%%EOF\n"
-        return Data(ps.utf8)
     }
 
     /// Returns `"pdf"` if `data` already begins with `%PDF-`, `"postscript"` if it looks like
@@ -564,9 +516,10 @@ final class WASIAURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     private var rxTask: Task<Void, Never>?
     private var activePeerHost: String
     private var activePeerPort: UInt16
-    /// Whether a `listen` link has been introduced to its peer. AURP has no authentication, so
-    /// only a valid `Open-Req` may do that, and later datagrams must come from the same sender.
-    private var hasLearnedPeer = false
+    /// Which senders' datagrams belong to this link. AURP has no authentication, so a configured
+    /// IPv4 peer is matched by address, and a host name or `listen` peer is the first sender of a
+    /// valid opener, after which only its address and port are accepted (like `AURPUDPEndpoint`).
+    private var sourceFilter: AURPDatagramSourceFilter
     private let isWildcardPassive: Bool
 
     /// Creates an AURP virtual UDP wire link targeting `peerHost:peerPort` from local UDP `localPort`.
@@ -583,6 +536,7 @@ final class WASIAURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         self.localPort = localPort
         self.activePeerHost = self.isWildcardPassive ? "" : trimmed
         self.activePeerPort = peerPort
+        self.sourceFilter = AURPDatagramSourceFilter(peerHost: self.isWildcardPassive ? "" : trimmed)
     }
 
     /// Opens virtual UDP `localPort` (default `387`, falling back to ephemeral port `0` if busy)
@@ -614,32 +568,22 @@ final class WASIAURPUDPWireLink: AURPWireLink, @unchecked Sendable {
             peerDI = .null
         }
 
-        let expectedLiteralIP = isWildcardPassive ? nil : ANANetAddress.parseIPv4(peerHost)
+        sourceFilter.release()
         let passive = isWildcardPassive
         rxTask = Task { [weak self] in
             for await dg in opened.incoming {
                 guard let self else { break }
-                if passive {
-                    if self.hasLearnedPeer {
-                        guard dg.sourceHost == self.activePeerHost,
-                              dg.sourcePort == self.activePeerPort else { continue }
-                    } else {
-                        guard !dg.sourceHost.isEmpty, dg.sourcePort != 0,
-                              let packet = AURPPacket.decode(dg.data),
-                              AURPPeerSession.isValidOpenRequest(packet) else { continue }
-                        self.activePeerHost = dg.sourceHost
-                        self.activePeerPort = dg.sourcePort
-                        self.hasLearnedPeer = true
-                    }
-                    onPacket(dg.data)
-                } else if let expected = expectedLiteralIP,
-                          let src = ANANetAddress.parseIPv4(dg.sourceHost) {
-                    if src == expected {
-                        onPacket(dg.data)
-                    }
-                } else {
-                    onPacket(dg.data)
+                // Drop every datagram not from the peer (see `AURPDatagramSourceFilter`), including
+                // those whose sender is not an IPv4 literal, before the AURP engine sees them.
+                guard self.sourceFilter.admits(sourceHost: dg.sourceHost, sourcePort: dg.sourcePort, data: dg.data) else {
+                    continue
                 }
+                // A `listen` link replies to the sender that introduced itself.
+                if passive, let learned = self.sourceFilter.learnedPeer {
+                    self.activePeerHost = learned.host
+                    self.activePeerPort = learned.port
+                }
+                onPacket(dg.data)
             }
         }
 
@@ -658,7 +602,7 @@ final class WASIAURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     /// Forgets the peer of a `listen` link, so that another router may introduce itself.
     func releaseLearnedPeer() async {
         guard isWildcardPassive else { return }
-        hasLearnedPeer = false
+        sourceFilter.release()
         activePeerHost = ""
     }
 

@@ -269,6 +269,12 @@ extension P2PManager {
         )
     }
 
+    /// Whether this node still wants a link with the peer: with a trusted one until it is revoked, with a
+    /// guest for as long as it is listed in ``publicGuests``.
+    func mayLink(to key: String, isPublicGuest: Bool) -> Bool {
+        !trustStore.isBlocked(key) && (isPublicGuest ? publicGuests[key] != nil : trustStore.isTrusted(key))
+    }
+
     /// Waits until no other session of the peer is being set up.
     private func beginActivation(of key: String) async {
         guard activatingPeers[key] != nil else {
@@ -303,8 +309,7 @@ extension P2PManager {
         await beginActivation(of: key)
         defer { endActivation(of: key) }
         func isStillWanted() -> Bool {
-            isCurrent(generation, for: key) && !trustStore.isBlocked(key)
-                && (isPublicGuest || trustStore.isTrusted(key))
+            isCurrent(generation, for: key) && mayLink(to: key, isPublicGuest: isPublicGuest)
                 // A newer offer, ours or the peer's, has replaced this link.
                 && (inMemoryPeerNetwork != nil || pendingWebRTCTransports[key]?.nonce == sessionNonce)
         }

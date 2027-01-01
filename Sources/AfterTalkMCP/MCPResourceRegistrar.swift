@@ -83,15 +83,18 @@ public enum MCPResourceRegistrar {
             return ReadResource.Result(contents: [.text(json, uri: "aftertalk://services", mimeType: "application/json")])
         }
 
-        await server.addResource(Resource(
-            name: "packets",
-            uri: "aftertalk://packets",
-            title: "Live AppleTalk Packet Monitor",
-            description: "Packet Monitor capture state, filters, selected_packet_id (when GUI-attached), and recent summaries.",
-            mimeType: "application/json"
-        )) { _ in
-            let json = MCPValueCodec.encodePrettyJSON(await backend.packetsResourceSnapshot())
-            return ReadResource.Result(contents: [.text(json, uri: "aftertalk://packets", mimeType: "application/json")])
+        // Captured packets, as `talk_packets` shows them (``MCPConfiguration/allowsConnections``).
+        if standalone.configuration.allowsConnections {
+            await server.addResource(Resource(
+                name: "packets",
+                uri: "aftertalk://packets",
+                title: "Live AppleTalk Packet Monitor",
+                description: "Packet Monitor capture state, filters, selected_packet_id (when GUI-attached), and recent summaries.",
+                mimeType: "application/json"
+            )) { _ in
+                let json = MCPValueCodec.encodePrettyJSON(await backend.packetsResourceSnapshot())
+                return ReadResource.Result(contents: [.text(json, uri: "aftertalk://packets", mimeType: "application/json")])
+            }
         }
 
         await server.addResource(Resource(
@@ -171,27 +174,30 @@ public enum MCPResourceRegistrar {
             return ReadResource.Result(contents: [.text(MCPValueCodec.encodePrettyJSON(val), uri: uri, mimeType: "application/json")])
         }
 
-        _ = try? await server.addResourceTemplate(Resource.Template(
-            uriTemplate: "aftertalk://packets/{packet_id}",
-            name: "packet-detail",
-            title: "Captured Packet Detail",
-            description: "Full protocol dissection and redacted hex/ASCII dump for one captured AppleTalk packet.",
-            mimeType: "application/json"
-        )) { uri, vars, _ in
-            let pid = vars["packet_id"] ?? ""
-            let val = try await backend.queryPackets(
-                packetID: pid,
-                protocols: nil,
-                search: nil,
-                source: nil,
-                destination: nil,
-                sinceID: nil,
-                limit: 1,
-                includeDetails: true,
-                includeHex: true,
-                redactCredentials: true
-            )
-            return ReadResource.Result(contents: [.text(MCPValueCodec.encodePrettyJSON(val), uri: uri, mimeType: "application/json")])
+        // Captured packets, as `talk_packets` shows them (``MCPConfiguration/allowsConnections``).
+        if standalone.configuration.allowsConnections {
+            _ = try? await server.addResourceTemplate(Resource.Template(
+                uriTemplate: "aftertalk://packets/{packet_id}",
+                name: "packet-detail",
+                title: "Captured Packet Detail",
+                description: "Full protocol dissection and redacted hex/ASCII dump for one captured AppleTalk packet.",
+                mimeType: "application/json"
+            )) { uri, vars, _ in
+                let pid = vars["packet_id"] ?? ""
+                let val = try await backend.queryPackets(
+                    packetID: pid,
+                    protocols: nil,
+                    search: nil,
+                    source: nil,
+                    destination: nil,
+                    sinceID: nil,
+                    limit: 1,
+                    includeDetails: true,
+                    includeHex: true,
+                    redactCredentials: true
+                )
+                return ReadResource.Result(contents: [.text(MCPValueCodec.encodePrettyJSON(val), uri: uri, mimeType: "application/json")])
+            }
         }
 
         if profiles.contains(.gui) {

@@ -268,6 +268,7 @@ export function createWasiVfsBackend(wasi) {
  * @param {string} opts.volume - AFP volume name (`AfterTalk Shared`, `Macintosh HD`, etc.)
  * @param {string} [opts.username]
  * @param {string} [opts.password]
+ * @param {string} [opts.volumePassword] the password of the volume itself
  * @param {boolean} [opts.isGuest]
  * @param {boolean} [opts.readOnly=false]
  */
@@ -278,6 +279,7 @@ export async function createAFPMountBackend({
   volume,
   username = '',
   password = '',
+  volumePassword = '',
   isGuest = true,
   readOnly = false,
 }) {
@@ -298,6 +300,8 @@ export async function createAFPMountBackend({
   };
   if (serverName) connectArgs.server_name = serverName;
   if (volume) connectArgs.volume = volume;
+  const volumeArgs = volumePassword ? { volume_password: String(volumePassword) } : {};
+  Object.assign(connectArgs, volumeArgs);
 
   const connected = parseMCPResult(await invoke('afp_connect', connectArgs), 'afp_connect');
   const sessionId = connected.session_id;
@@ -315,7 +319,7 @@ export async function createAFPMountBackend({
   if (!connected.opened_volume) {
     try {
       parseMCPResult(
-        await invoke('afp_volumes', { session_id: sessionId, action: 'open', volume: resolvedVolume }),
+        await invoke('afp_volumes', { session_id: sessionId, action: 'open', volume: resolvedVolume, ...volumeArgs }),
         'afp_volumes(open)',
       );
     } catch (err) {
@@ -496,8 +500,12 @@ export async function createAFPMountBackend({
         encoding: 'base64',
         overwrite: true,
       };
-      if (macMetadata?.finderInfo?.byteLength > 0) args.finder_info = bytesToBase64(macMetadata.finderInfo);
-      if (macMetadata?.resourceFork?.byteLength > 0) args.resource_fork = bytesToBase64(macMetadata.resourceFork);
+      if (macMetadata) {
+        // Without these, a file that is replaced keeps its own. Empty text removes the resource fork.
+        const { finderInfo, resourceFork } = macMetadata;
+        args.finder_info = bytesToBase64(finderInfo?.byteLength > 0 ? finderInfo : new Uint8Array(32));
+        args.resource_fork = resourceFork?.byteLength > 0 ? bytesToBase64(resourceFork) : '';
+      }
       parseMCPResult(await invoke('afp_write_file', args), 'afp_write_file');
     },
 
@@ -576,6 +584,32 @@ export async function createAFPMountBackend({
 }
 
 /**
+ * Copies one file from one backend to another with its Finder information and resource fork. Fails
+ * when the destination can't hold them, so that a move never deletes the only copy of a Classic Mac
+ * application.
+ *
+ * @param {{ backend: object, subPath: string }} from
+ * @param {{ backend: object, subPath: string, mount?: object }} to
+ * @param {{ from: string, to: string }} names - Both paths as the user knows them, for messages
+ * @returns {Promise<number>} Size of the data fork
+ */
+export async function copyMacFile(from, to, names) {
+  if (to.mount?.meta?.readOnly || to.backend.readOnly) {
+    throw makeFsError('EROFS', `Read-only filesystem: ${names.to}`);
+  }
+  const metadata = await from.backend.readMacMetadata?.(from.subPath) ?? null;
+  const hasMetadata = metadata?.resourceFork?.byteLength > 0
+    || Boolean(metadata?.finderInfo?.some((byte) => byte !== 0));
+  if (hasMetadata && typeof to.backend.readMacMetadata !== 'function') {
+    throw makeFsError('ENOTSUP', `'${names.to}' can't hold the resource fork and file type of '${names.from}'.`);
+  }
+  const data = await from.backend.readFile(from.subPath);
+  if (typeof to.backend.writeFile !== 'function') throw makeFsError('EROFS', `Backend is read-only: ${names.to}`);
+  await to.backend.writeFile(to.subPath, data, metadata);
+  return data.byteLength;
+}
+
+/**
  * Lightweight virtual filesystem & mount table unifying AfterTalk's persisted
  * WASI VFS (`/`, `/home/aftertalk`, `/tmp`) with live mounted AFP volumes
  * (`/Volumes/<VolumeName>`).
@@ -639,7 +673,7 @@ export class YoreFS {
 
     const { credentials, ...publicMeta } = meta || {};
     const hasRegisteredCredentials = Boolean(
-      credentials && !credentials.isGuest && credentials.username,
+      credentials && ((!credentials.isGuest && credentials.username) || credentials.volumePassword),
     );
     const record = {
       path: norm,
@@ -663,6 +697,7 @@ export class YoreFS {
       this._mountCredentials.set(norm, {
         username: String(credentials.username || ''),
         password: String(credentials.password || ''),
+        volumePassword: String(credentials.volumePassword || ''),
         isGuest: credentials.isGuest !== false,
       });
     }
@@ -677,7 +712,7 @@ export class YoreFS {
   getMountCredentials(mountPath) {
     const norm = normalizePath(mountPath);
     const creds = this._mountCredentials.get(norm);
-    return creds ? { ...creds } : { username: '', password: '', isGuest: true };
+    return creds ? { ...creds } : { username: '', password: '', volumePassword: '', isGuest: true };
   }
 
   /**
@@ -1004,25 +1039,9 @@ export class YoreFS {
     return dst;
   }
 
-  /**
-   * Copies one file with its Finder information and resource fork. Fails when the destination can't
-   * hold them, so that a move never deletes the only copy of a Classic Mac application.
-   */
+  /** Copies one file with its Finder information and resource fork, see `copyMacFile()`. */
   async _copyFile(src, dst) {
-    const from = this.resolveMount(src);
-    const to = this.resolveMount(dst);
-    if (to.mount?.meta?.readOnly || to.backend.readOnly) {
-      throw makeFsError('EROFS', `Read-only filesystem: ${dst}`);
-    }
-    const metadata = await from.backend.readMacMetadata?.(from.subPath) ?? null;
-    const hasMetadata = metadata?.resourceFork?.byteLength > 0
-      || Boolean(metadata?.finderInfo?.some((byte) => byte !== 0));
-    if (hasMetadata && typeof to.backend.readMacMetadata !== 'function') {
-      throw makeFsError('ENOTSUP', `'${dst}' can't hold the resource fork and file type of '${src}'.`);
-    }
-    const data = await this.readFile(src);
-    if (typeof to.backend.writeFile !== 'function') throw makeFsError('EROFS', `Backend is read-only: ${dst}`);
-    await to.backend.writeFile(to.subPath, data, metadata);
+    await copyMacFile(this.resolveMount(src), this.resolveMount(dst), { from: src, to: dst });
   }
 
   /**
@@ -1216,6 +1235,7 @@ export async function mountAFPVolume(
     mountPath = null,
     username = '',
     password = '',
+    volumePassword = '',
     isGuest = true,
     readOnly = false,
   },
@@ -1227,6 +1247,7 @@ export async function mountAFPVolume(
     volume,
     username,
     password,
+    volumePassword,
     isGuest,
     readOnly,
   });
@@ -1247,6 +1268,7 @@ export async function mountAFPVolume(
       credentials: {
         username: String(username || ''),
         password: String(password || ''),
+        volumePassword: String(volumePassword || ''),
         isGuest: isGuest !== false && !username,
       },
     });

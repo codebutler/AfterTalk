@@ -38,7 +38,7 @@ extension ANACommand {
     struct ShareScreen: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "share-screen",
-            abstract: "Share a host display, window, or PNG/PPM image onto a Classic Mac screen (0x23 sub=4 + 0x03 tile/rect stream)"
+            abstract: "Share a host display, window, or PNG/PPM image onto a vintage Mac screen (0x23 sub=4 + 0x03 tile/rect stream)"
         )
 
         @OptionGroup var parent: ANACommand
@@ -48,7 +48,7 @@ extension ANACommand {
         @Flag(name: .long, help: "List available host displays and visible windows for sharing, then exit")
         var listSources: Bool = false
 
-        @Option(name: .long, help: "Path to a PNG or binary P6 PPM image file to project onto the Classic Mac (works headlessly everywhere)")
+        @Option(name: .long, help: "Path to a PNG or binary P6 PPM image file to project onto the vintage Mac (works headlessly everywhere)")
         var image: String?
 
         @Option(name: .long, help: "Host display to capture: 1-based index (e.g. 1, 2) or output name (e.g. HDMI-A-1)")
@@ -66,7 +66,7 @@ extension ANACommand {
         @Option(name: .long, help: "Wire encoding: auto, tile (16-bit 32x32 tiles), 8bit (Classic CLUT), 16bit, or 32bit (default: auto)")
         var encoding: ShareScreenModeArg = .auto
 
-        @Flag(name: .long, help: "Disable automatic scaling to fit the Classic Mac display bounds")
+        @Flag(name: .long, help: "Disable automatic scaling to fit the vintage Mac display bounds")
         var noScale: Bool = false
 
         @Argument(help: "Workstation IPv4 host, AppleTalk address, or NBP 'MLS 2.0' name (omit with --list-sources)")

@@ -43,6 +43,7 @@ typedef struct {
     Boolean isAction;
     short length;
     unsigned char text[kMaxText];
+    unsigned char styles[kStylesSize];
 } Outgoing;
 
 // `kDraining`: the window is closed, and the last messages are still on their way.
@@ -150,6 +151,15 @@ static const unsigned char *GetText(Reader *reader, short *length) {
     reader->at += size;
     *length = size;
     return text;
+}
+
+// Returns where they begin, with how many there are.
+static const unsigned char *GetStyles(Reader *reader) {
+    const unsigned char *styles = reader->at;
+    short size = 3 * Get(reader, 1);
+    if (!Has(reader, size)) return NULL;
+    reader->at += size;
+    return styles;
 }
 
 // MARK: - Requests
@@ -515,6 +525,7 @@ static void ReadNews(Connection *connection, Reader *answer) {
         event.to = Get(answer, 4);
         GetName(answer, event.name, 63);
         event.text = GetText(answer, &event.length);
+        event.styles = GetStyles(answer);
         if (answer->isBad) return;
         // Never twice, whatever the room sends.
         if (event.number <= connection->lastEvent) continue;
@@ -600,6 +611,8 @@ static void RunQueue(Connection *connection) {
         Put(request, next->length, 2);
         BlockMove((Ptr)next->text, (Ptr)request->end, next->length);
         request->end += next->length;
+        BlockMove((Ptr)next->styles, (Ptr)request->end, 1 + 3 * next->styles[0]);
+        request->end += 1 + 3 * next->styles[0];
         connection->nextSend = Ticks() + kTicksPerSecond / 2;
         if (Start(connection, request, kPost, true) != noErr) {
             connection->nextSend = Ticks() + kTicksPerSecond;
@@ -672,7 +685,8 @@ RoomState GetRoomState(const Connection *connection) {
     return connection->state == kJoined ? kRoomIsOpen : kRoomIsAsked;
 }
 
-Boolean SendText(Connection *connection, long to, Boolean isAction, const unsigned char *text, short length) {
+Boolean SendText(Connection *connection, long to, Boolean isAction, const unsigned char *text, short length,
+                 const unsigned char *styles) {
     Outgoing *last;
     if (connection->isOver || connection->queued >= kQueue) return false;
     last = &connection->queue[connection->queued++];
@@ -681,6 +695,8 @@ Boolean SendText(Connection *connection, long to, Boolean isAction, const unsign
     last->number = connection->nextNumber++;
     last->length = length > kMaxText ? kMaxText : length;
     BlockMove((Ptr)text, (Ptr)last->text, last->length);
+    last->styles[0] = 0;
+    if (styles != NULL) BlockMove((Ptr)styles, (Ptr)last->styles, 1 + 3 * styles[0]);
     // The message itself tells the room that the person has finished.
     connection->isTyping = connection->wantsTyping = false;
     return true;

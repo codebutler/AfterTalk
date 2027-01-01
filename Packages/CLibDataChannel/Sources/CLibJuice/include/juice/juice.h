@@ -109,6 +109,8 @@ typedef struct juice_config {
 	uint16_t local_port_range_begin;
 	uint16_t local_port_range_end;
 
+	bool relay_only; // AfterTalk: reach the peer through TURN servers only
+
 	juice_cb_state_changed_t cb_state_changed;
 	juice_cb_candidate_t cb_candidate;
 	juice_cb_gathering_done_t cb_gathering_done;

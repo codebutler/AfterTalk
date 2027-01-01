@@ -78,7 +78,7 @@ extension BrowserSession {
         case .diskImage:
             if let appState { openDiskImages([item], appState: appState) }
         case .stuffIt:
-            unpackHereOrIntoFolder(title: "Extract StuffIt Archive", prompt: "Extract Here") {
+            unpackHereOrIntoFolder(title: "Unpack StuffIt Archive", prompt: "Unpack Here") {
                 self.extractStuffItItem(item, toLocalDirectory: $0)
             }
         case .macZip:
@@ -86,7 +86,7 @@ extension BrowserSession {
                 self.unpackMacZipItem(item, toLocalDirectory: $0)
             }
         case .macBinary, .binHex:
-            unpackHereOrIntoFolder(title: "Decode Archive Into Folder", prompt: "Decode Here") {
+            unpackHereOrIntoFolder(title: "Unpack Archive Into Folder", prompt: "Unpack Here") {
                 self.decodeArchiveItem(item, toLocalDirectory: $0)
             }
         }
