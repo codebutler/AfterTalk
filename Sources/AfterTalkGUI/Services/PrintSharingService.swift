@@ -279,11 +279,16 @@ final class PrintSharingService {
             // Two networks can have printers with the same name.
             let elsewhere = Set(discovered.lazy.filter { $0.object == item.object && $0.type == item.type }.map(\.interface))
                 .subtracting([item.interface])
-            if let existingIdx = updated.firstIndex(where: {
-                guard !elsewhere.contains($0.interface) else { return false }
-                return $0.appleTalkTarget.caseInsensitiveCompare(target) == .orderedSame
-                    || ($0.displayName.caseInsensitiveCompare(item.object) == .orderedSame && $0.printerType == kind)
-            }) {
+            let namesakes = updated.indices.filter {
+                let known = updated[$0]
+                return known.appleTalkTarget.caseInsensitiveCompare(target) == .orderedSame
+                    || (known.displayName.caseInsensitiveCompare(item.object) == .orderedSame && known.printerType == kind)
+            }
+            // The one known on this network comes first. Without one, the printer has moved here from a network where
+            // it no longer answers.
+            let onNetwork = namesakes.filter { updated[$0].interface == item.interface }
+            if let existingIdx = onNetwork.first(where: { updated[$0].zone == item.zone }) ?? onNetwork.first
+                ?? namesakes.first(where: { !elsewhere.contains(updated[$0].interface) }) {
                 let known = updated[existingIdx]
                 if known.address != addr || known.zone != item.zone || known.interface != item.interface {
                     updated[existingIdx].interface = item.interface

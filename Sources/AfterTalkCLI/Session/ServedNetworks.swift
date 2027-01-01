@@ -18,6 +18,10 @@ extension GlobalOptions {
     ) throws -> AppleTalkNetworks {
         let given = [interface, transport, ltoudpGroup, aurp, serialDevice, receiveInterface]
         guard ltoudp || given.contains(where: { AppleTalkDatagramOpener.given($0) != nil }) else { return .all(mode: mode) }
+        if let name = AppleTalkDatagramOpener.given(transport),
+           !["ethertalk", "appletalk", "ltoudp", "tashtalk", "aurp"].contains(name.lowercased()) {
+            throw ValidationError("Unknown AppleTalk transport '\(name)'. Use 'ethertalk', 'ltoudp', 'tashtalk', or 'aurp'.")
+        }
         do {
             return try .only(
                 AppleTalkDatagramOpener.resolveTransport(

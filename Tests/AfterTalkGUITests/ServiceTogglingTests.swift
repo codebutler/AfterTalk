@@ -102,6 +102,31 @@ struct ServiceTogglingTests {
         #expect(printing.serverConfiguration(lprPort: 515).printerName == "AfterTalk")
     }
 
+    @Test("Refreshing keeps printers with the same name on two networks apart, also while one is off")
+    func printersWithTheSameName() async throws {
+        try await keepingSettings {
+            func found(on interface: String, node: UInt8) -> AfterTalkGUI.DiscoveredServer {
+                AfterTalkGUI.DiscoveredServer(
+                    object: "Office", type: "LaserWriter", zone: "*", network: 1, node: node, socket: 130, interface: interface
+                )
+            }
+            @MainActor func shown(_ printing: PrintSharingService) -> [String] {
+                printing.airPrintPrinters.map { "\($0.interface) \($0.address) \($0.enabled)" }
+            }
+            let printing = PrintSharingService()
+            printing.airPrintPrinters = []
+            printing.mergeDiscoveredPrinters([found(on: "eth0", node: 10), found(on: "eth1", node: 20)])
+            printing.toggleAirPrintPrinter(at: 0, enabled: true)
+            printing.mergeDiscoveredPrinters([found(on: "eth1", node: 21)])
+            #expect(shown(printing) == ["eth0 1.10.130 true", "eth1 1.21.130 false"])
+
+            // A printer that answers only on another network than before has moved.
+            printing.airPrintPrinters.removeLast()
+            printing.mergeDiscoveredPrinters([found(on: "eth2", node: 30)])
+            #expect(shown(printing) == ["eth2 1.30.130 true"])
+        }
+    }
+
     // MARK: - The services
 
     private func withService(_ kind: Kind, _ body: (ToggledService) async throws -> Void) async throws {

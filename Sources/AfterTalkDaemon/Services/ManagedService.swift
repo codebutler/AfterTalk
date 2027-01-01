@@ -133,7 +133,8 @@ struct ServiceStart: Sendable {
     /// when neither names any.
     func networks(_ spec: DaemonTransportSpec?) throws -> AppleTalkNetworks {
         let isNamed = spec.map { $0 != DaemonTransportSpec() } ?? false
-        guard isNamed || defaultInterface != nil || defaultTransportType != nil else {
+        guard isNamed || defaultInterface != nil || defaultTransportType != nil
+            || defaultReceiveInterface != nil else {
             return try daemonNetworks.networks(nil, receiveInterface: nil)
         }
         let transport = try (spec ?? DaemonTransportSpec()).resolveNetworkTransport(
