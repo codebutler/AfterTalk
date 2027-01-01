@@ -4,8 +4,10 @@ from report_main import report
 
 
 class GitHub:
-    def __init__(self, issues=()):
+    def __init__(self, issues=(), newer=()):
         self.issues = list(issues)
+        self.runs = [{"run_number": 20, "conclusion": "failure"}]
+        self.runs += [{"run_number": 21 + index, "conclusion": conclusion} for index, conclusion in enumerate(newer)]
         self.writes = []
 
     def __call__(self, path, method="GET", **fields):
@@ -18,13 +20,15 @@ class GitHub:
                     {"name": "Build & Test (Linux)", "conclusion": "success", "html_url": "https://other"},
                 ]
             }
+        elif "/workflows/5/runs" in path:
+            return {"workflow_runs": self.runs}
         else:
             return self.issues
 
 
 def finished(conclusion, event="push"):
     return {
-        "id": 7, "name": "Swift CI", "event": event, "conclusion": conclusion, "html_url": "https://run",
+        "id": 7, "workflow_id": 5, "run_number": 20, "name": "Swift CI", "event": event, "conclusion": conclusion, "html_url": "https://run",
         "head_sha": "0123456789", "head_commit": {"message": "fix: a thing (#1)\n\nDetails"},
     }
 
@@ -53,6 +57,13 @@ class ReportMain(unittest.TestCase):
         )
         self.assertEqual(report(finished("success"), "a/b", github), "closed")
         self.assertEqual({write[1].split("/")[4] for write in github.writes}, {"3"})
+
+    def test_an_older_run_started_again_changes_nothing(self):
+        issue = {"number": 3, "title": "Main is broken: Swift CI"}
+        github = GitHub([issue], newer=["cancelled", "failure"])
+        self.assertEqual(report(finished("success"), "a/b", github), "nothing to do")
+        self.assertEqual(github.writes, [])
+        self.assertEqual(report(finished("success"), "a/b", GitHub([issue], newer=["cancelled"])), "closed")
 
     def test_a_cancelled_run_changes_nothing(self):
         github = GitHub([{"number": 3, "title": "Main is broken: Swift CI"}])

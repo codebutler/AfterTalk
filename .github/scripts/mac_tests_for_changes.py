@@ -2,7 +2,7 @@
 """Name the test targets that a pull request has to run on macOS.
 
 Linux runs every test for every pull request, and main runs them all on macOS. What is left is code
-that only a Mac compiles: for a changed file with a `#if os(macOS)` part, and for the helper, the tests
+that only a Mac compiles: for a changed file with an `#if os(macOS)` or `#if canImport(AppKit)` part, and for the helper, the tests
 of its module run. A changed test file with such a part runs its own target.
 
 Usage: CHANGED_FILES='["Sources/AppleTalkCore/BPFDevice.swift"]' mac_tests_for_changes.py
@@ -16,7 +16,13 @@ import re
 from pathlib import Path
 from typing import Iterable
 
-MAC_ONLY = re.compile(r"^\s*#(?:if|elseif)\b.*\bos\(macOS\)", re.MULTILINE)
+# Frameworks that Linux does not have count like `os(macOS)`. Darwin doesn't: nearly always it only
+# chooses between the C libraries of the two systems, for the same code.
+MAC_ONLY = re.compile(
+    r"^\s*#(?:if|elseif)\b.*\b(?:os\(macOS\)|canImport\((?:AppKit|CoreGraphics|FSKit|ImageIO|IOKit|Metal|Network|ObjectiveC"
+    r"|OSLog|os|Security|SystemConfiguration|CommonCrypto|Compression|AVFoundation|AudioToolbox|CoreAudio|ScreenCaptureKit|Sentry|SentryWithoutUIKit|Sparkle|dnssd)\))",
+    re.MULTILINE,
+)
 MAC_MODULES = ("AfterTalkHelper",)
 
 

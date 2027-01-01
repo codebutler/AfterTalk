@@ -29,8 +29,14 @@ def gh(path: str, method: str = "GET", **fields: Any) -> Any:
 def report(run: dict[str, Any], repository: str, api: Callable[..., Any] = gh) -> str:
     """What was done."""
     nightly = run["event"] == "schedule"
-    title = f"Main is broken: {run['name']}{' (nightly)' if nightly else ''}"
     path = f"repos/{repository}"
+    # An older run that is started again says nothing about main as it is now.
+    runs = f"{path}/actions/workflows/{run['workflow_id']}/runs?branch=main&event={run['event']}&status=completed&per_page=50"
+    newer = [other for other in api(runs)["workflow_runs"] if other["run_number"] > run["run_number"]]
+    if any(other["conclusion"] in (*FAILED, "success") for other in newer):
+        return "nothing to do"
+
+    title = f"Main is broken: {run['name']}{' (nightly)' if nightly else ''}"
     found = [i for i in api(f"{path}/issues?labels={LABEL}&state=open&per_page=100") if i["title"] == title]
     # As code, so that an `@name` in the message calls nobody.
     message = run["head_commit"]["message"].splitlines()[0].replace("`", "'")
