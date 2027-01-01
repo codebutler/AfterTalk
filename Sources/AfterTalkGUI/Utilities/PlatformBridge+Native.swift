@@ -248,13 +248,15 @@ extension PlatformBridge {
 
     /// The program that starts the app again at the next login.
     ///
-    /// An AppImage is mounted under a new temporary path at each start, so its own file is named. A name
+    /// For an AppImage that is its own file (see `CLIPathResolver.runningAppImage`). A name
     /// without a path was found in `PATH` and stays as it is: a package manager may replace the file.
     /// A relative path would be looked up in the wrong folder, so `executable` is used instead.
     nonisolated static func autostartProgram(
         startedAs argument: String, executable: String, environment: [String: String]
     ) -> String {
-        if let image = InstallChannelProbe.appImagePath(executable: executable, environment: environment) { return image }
+        if let image = CLIPathResolver.runningAppImage(executablePath: executable, environment: environment) {
+            return image.path
+        }
         if !argument.isEmpty, !argument.contains("/") || argument.hasPrefix("/") { return argument }
         return executable.isEmpty ? "AfterTalkGUI" : executable
     }

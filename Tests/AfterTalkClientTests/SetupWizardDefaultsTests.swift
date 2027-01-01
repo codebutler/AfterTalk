@@ -57,7 +57,6 @@ struct SetupWizardDefaultsTests {
         // MCP defaults on
         #expect(draft.enableMCP)
         #expect(!draft.mcpReadOnly)
-        #expect(!draft.mcpEnableLocalHTTP)
 
         // Extras default unchecked
         #expect(!draft.enableTimeServer)
@@ -219,34 +218,15 @@ struct SetupWizardDefaultsTests {
         #expect((entry["args"] as? [String]) == ["mcp"])
     }
 
-    @Test func otherInstructionsWithAndWithoutHTTP() throws {
-        let noHTTP = MCPAgentSetupInstructions.instructions(
+    @Test func otherInstructions() throws {
+        let item = MCPAgentSetupInstructions.instructions(
             for: .other,
-            context: MCPAgentSetupContext(command: Self.appCLI, platform: .macOS, httpURL: nil)
+            context: MCPAgentSetupContext(command: Self.spacedCLI, platform: .linux)
         )
-        #expect(noHTTP.snippets.map(\.format) == [.json, .shell])
-        #expect(noHTTP.snippets[0].text == SetupWizardDefaults.mcpClientConfigJSON(command: Self.appCLI))
-        #expect(noHTTP.snippets[1].text == "\(Self.appCLI) mcp")
-        #expect(noHTTP.note != nil)
-        _ = try parseJSONObject(noHTTP.snippets[0].text)
-
-        let url = MCPAgentSetupInstructions.localHTTPURL(enabled: true, port: "9000")
-        #expect(url == "http://127.0.0.1:9000/mcp")
-        let withHTTP = MCPAgentSetupInstructions.instructions(
-            for: .other,
-            context: MCPAgentSetupContext(command: Self.spacedCLI, platform: .linux, httpURL: url, httpToken: "abc123")
-        )
-        #expect(withHTTP.snippets.map(\.format) == [.json, .shell, .json])
-        #expect(withHTTP.snippets[1].text == "'\(Self.spacedCLI)' mcp")
-        let http = try #require((parseJSONObject(withHTTP.snippets[2].text)["mcpServers"] as? [String: Any])?["aftertalk"] as? [String: Any])
-        #expect((http["type"] as? String) == "http")
-        #expect((http["url"] as? String) == "http://127.0.0.1:9000/mcp")
-        #expect((http["headers"] as? [String: String]) == ["Authorization": "Bearer abc123"])
-        #expect(withHTTP.note == nil)
-
-        #expect(MCPAgentSetupInstructions.localHTTPURL(enabled: false, port: "9000") == nil)
-        #expect(MCPAgentSetupInstructions.localHTTPURL(enabled: true, port: " ") == "http://127.0.0.1:8748/mcp")
-        #expect(MCPAgentSetupInstructions.localHTTPURL(enabled: true, port: "99999") == "http://127.0.0.1:8748/mcp")
+        #expect(item.snippets.map(\.format) == [.json, .shell])
+        #expect(item.snippets[0].text == SetupWizardDefaults.mcpClientConfigJSON(command: Self.spacedCLI))
+        #expect(item.snippets[1].text == "'\(Self.spacedCLI)' mcp")
+        _ = try parseJSONObject(item.snippets[0].text)
     }
 
     @Test func shellQuotingAndJSONEscaping() throws {
@@ -265,40 +245,40 @@ struct SetupWizardDefaultsTests {
 
     @Test func cliPathResolverPriority() {
         // Prefers /usr/local/bin/aft symlink when present
-        let symlinkPath = CLIPathResolver.resolvedMCPCommandPath(
+        let symlinkPath = CLIPathResolver.resolvedMCPCommand(
             bundlePath: "/Applications/AfterTalk.app",
             executablePath: "/Applications/AfterTalk.app/Contents/MacOS/AfterTalk",
             platform: .macOS,
             fileExists: { $0 == "/usr/local/bin/aft" || $0 == "/Applications/AfterTalk.app/Contents/MacOS/aft" }
         )
-        #expect(symlinkPath == "/usr/local/bin/aft")
+        #expect(symlinkPath.path == "/usr/local/bin/aft")
 
         // Falls back to bundled /Applications/AfterTalk.app/Contents/MacOS/aft when symlink is absent
-        let appCLIPath = CLIPathResolver.resolvedMCPCommandPath(
+        let appCLIPath = CLIPathResolver.resolvedMCPCommand(
             bundlePath: "/Applications/AfterTalk.app",
             executablePath: "/Applications/AfterTalk.app/Contents/MacOS/AfterTalk",
             platform: .macOS,
             fileExists: { $0 == "/Applications/AfterTalk.app/Contents/MacOS/aft" }
         )
-        #expect(appCLIPath == "/Applications/AfterTalk.app/Contents/MacOS/aft")
+        #expect(appCLIPath.path == "/Applications/AfterTalk.app/Contents/MacOS/aft")
 
         // Falls back to sibling aft next to SwiftPM debug binary
-        let devCLIPath = CLIPathResolver.resolvedMCPCommandPath(
+        let devCLIPath = CLIPathResolver.resolvedMCPCommand(
             bundlePath: "/Users/alice/AfterTalk/.build/debug",
             executablePath: "/Users/alice/AfterTalk/.build/debug/AfterTalkGUI",
             platform: .macOS,
             fileExists: { $0 == "/Users/alice/AfterTalk/.build/debug/aft" }
         )
-        #expect(devCLIPath == "/Users/alice/AfterTalk/.build/debug/aft")
+        #expect(devCLIPath.path == "/Users/alice/AfterTalk/.build/debug/aft")
 
         // Linux prefers /usr/bin/aft when packaged
-        let linuxPath = CLIPathResolver.resolvedMCPCommandPath(
+        let linuxPath = CLIPathResolver.resolvedMCPCommand(
             bundlePath: "/usr/bin",
             executablePath: "/usr/bin/AfterTalkGUI",
             platform: .linux,
             fileExists: { $0 == "/usr/bin/aft" }
         )
-        #expect(linuxPath == "/usr/bin/aft")
+        #expect(linuxPath.path == "/usr/bin/aft")
 
         // Symlink status inspection
         #expect((CLIPathResolver.inspectSymlinkStatus(
@@ -313,6 +293,56 @@ struct SetupWizardDefaultsTests {
                 platform: .macOS,
                 fileExists: { $0 == "/usr/local/bin/aft" }
             )) == .installed(path: "/usr/local/bin/aft"))
+    }
+
+    @Test("The command of an AppImage names its own file, not the folder that is gone after a restart")
+    func appImageCommand() throws {
+        let gui = "/tmp/.mount_a/usr/bin/AfterTalkGUI"
+        let environment = ["APPIMAGE": "/home/me/After Talk.AppImage", "APPDIR": "/tmp/.mount_a"]
+        let image = CLIPathResolver.runningAppImage(executablePath: gui, environment: environment)
+        #expect(image == RunningAppImage(path: "/home/me/After Talk.AppImage"))
+        #expect(CLIPathResolver.runningAppImage(executablePath: "/usr/bin/AfterTalkGUI", environment: environment) == nil)
+
+        func command(installed: String? = nil) -> MCPLaunchCommand {
+            CLIPathResolver.resolvedMCPCommand(
+                bundlePath: "/tmp/.mount_a/usr/bin", executablePath: gui, appImage: image, platform: .linux,
+                fileExists: { $0 == "/tmp/.mount_a/usr/bin/aft" || $0 == installed }
+            )
+        }
+        #expect(command(installed: "/usr/bin/aft") == MCPLaunchCommand(path: "/usr/bin/aft"))
+        let launch = command()
+        #expect(launch == MCPLaunchCommand(path: "/home/me/After Talk.AppImage", arguments: ["--cli", "mcp"]))
+
+        let all = MCPAgentSetupInstructions.allInstructions(
+            context: MCPAgentSetupContext(command: launch.path, args: launch.arguments, platform: .linux)
+        )
+        for snippet in all.flatMap(\.snippets) {
+            switch snippet.format {
+            case .shell: #expect(snippet.text.hasSuffix("'/home/me/After Talk.AppImage' --cli mcp"))
+            case .json: #expect(snippet.text.contains(#""args": ["--cli", "mcp"]"#))
+            case .toml: Issue.record("no TOML is shown")
+            }
+        }
+    }
+
+    @Test("Without FUSE the command tells the AppImage to unpack itself")
+    func extractedAppImageCommand() {
+        let folder = "/tmp/appimage_extracted_14eb6d54"
+        let gui = folder + "/usr/bin/AfterTalkGUI"
+        let image = CLIPathResolver.runningAppImage(
+            executablePath: gui,
+            environment: [
+                "APPIMAGE": "/home/me/AfterTalk.AppImage", "APPDIR": folder,
+                "HOME": "/home/me", "XDG_CACHE_HOME": "/shared/cache",
+            ]
+        )
+        #expect(image == RunningAppImage(path: "/home/me/AfterTalk.AppImage", unpackFolder: "/home/me/.cache/aftertalk/appimage"))
+        let launch = CLIPathResolver.resolvedMCPCommand(
+            bundlePath: folder, executablePath: gui, appImage: image, platform: .linux, fileExists: { _ in false }
+        )
+        #expect(MCPAgentSetupInstructions.stdioCommand(command: launch.path, args: launch.arguments)
+            == "/usr/bin/env TMPDIR=/home/me/.cache/aftertalk/appimage APPIMAGE_EXTRACT_AND_RUN=1 NO_CLEANUP=1 "
+                + "/home/me/AfterTalk.AppImage --cli mcp")
     }
 
     @Test func applicationsInstallPlanner() {

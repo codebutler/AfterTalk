@@ -3,8 +3,7 @@
 //
 // In-process Model Context Protocol (MCP) server bridge for AfterTalkGUI:
 // - Hosts an owner-only (0600) Unix domain socket listener (`mcp.sock`) for
-//   automatic attachment by `aft mcp`, plus an optional localhost Streamable HTTP
-//   endpoint (`http://127.0.0.1:8748/mcp`).
+//   automatic attachment by `aft mcp`, which assistants start themselves.
 // - Enforces trust-once-approved client admission via `MCPApprovalStore`, posting
 //   native OS notifications and surfacing pending/approved clients + recent tool
 //   activity to `MCPActivityScreen`.
@@ -26,24 +25,16 @@ final class MCPBridgeService {
         key: "AfterTalkGUI.MCPPreferences.v1",
         fields: [
             .value("enabled", \.isEnabled),
-            .value("enableLocalHTTP", \.enableLocalHTTP),
-            .value("httpPort", get: { $0.httpPort }, set: {
-                $0.httpPort = $1.isEmpty ? "\(LocalMCPHTTPServer.defaultPort)" : $1
-            }),
             .value("readOnly", \.readOnly),
         ]
     )
 
     // Persisted configuration
     @State var isEnabled: Bool = true
-    @State var enableLocalHTTP: Bool = false
-    @State var httpPort: String = "\(LocalMCPHTTPServer.defaultPort)"
     @State var readOnly: Bool = false
 
     // Live runtime state mirrored for Platinum UI
     @State var isListening: Bool = false
-    @State var isHTTPListening: Bool = false
-    @State var boundHTTPPort: Int = 0
     @State var socketPath: String = MCPConfiguration.defaultSocketPath()
     @State var statusMessage: String = "MCP Server is off."
     @State var errorMessage: String = ""
@@ -60,14 +51,11 @@ final class MCPBridgeService {
     var selectedPending: PendingMCPApproval? { pendingApprovals.first { $0.id == selectedPendingID } }
     var selectedApproved: ApprovedMCPClient? { approvedClients.first { $0.id == selectedApprovedID } }
     @State var socketPathCopied: Bool = false
-    @State var httpTokenCopied: Bool = false
     private(set) var startInvocationCount: Int = 0
 
     private let approvalStore: MCPApprovalStore
     private let runner = ServiceRunner()
     private var socketPathCopiedTask: Task<Void, Never>?
-    private var httpTokenCopiedTask: Task<Void, Never>?
-    private var httpToken = ""
     private var notifiedPendingIDs: Set<UUID> = []
     var isDemoSeeded = false
     private weak var boundAppState: AppState?
@@ -85,45 +73,6 @@ final class MCPBridgeService {
 
     func persistConfig() {
         Self.settings.save(self)
-    }
-
-    // MARK: - HTTP Token
-
-    /// Bearer token of the local HTTP endpoint, created and stored with the other passwords on first use.
-    func currentHTTPToken() -> String {
-        if httpToken.isEmpty {
-            if isDemoSeeded {
-                httpToken = String(repeating: "0123456789abcdef", count: 4)
-            } else if let stored = GUIKeychain.loadServiceSecret(.mcpHTTP), !stored.isEmpty {
-                httpToken = stored
-            } else {
-                createHTTPToken()
-            }
-        }
-        return httpToken
-    }
-
-    /// Replaces the token. Clients that use the old one are refused from now on.
-    func regenerateHTTPToken() {
-        guard !isDemoSeeded else { return }
-        createHTTPToken()
-        if enableLocalHTTP { restartIfRunning() }
-    }
-
-    private func createHTTPToken() {
-        httpToken = LocalMCPHTTPServer.makeBearerToken()
-        GUIKeychain.saveServiceSecret(httpToken, for: .mcpHTTP)
-    }
-
-    func copyHTTPToken() {
-        PlatformBridge.copyToClipboard(currentHTTPToken())
-        httpTokenCopied = true
-        httpTokenCopiedTask?.cancel()
-        httpTokenCopiedTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            self?.httpTokenCopied = false
-        }
     }
 
     // MARK: - Lifecycle
@@ -148,8 +97,6 @@ final class MCPBridgeService {
         errorMessage = ""
         let path = MCPConfiguration.defaultSocketPath()
         socketPath = path
-        let desiredHTTP = enableLocalHTTP
-        let desiredPort = Int(httpPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? LocalMCPHTTPServer.defaultPort
         let ro = readOnly
 
         showStopped()
@@ -196,33 +143,6 @@ final class MCPBridgeService {
             try run.checkWanted()
             isListening = true
 
-            if desiredHTTP {
-                let http = LocalMCPHTTPServer(
-                    bindHost: "127.0.0.1",
-                    port: max(1, min(65535, desiredPort)),
-                    bearerToken: currentHTTPToken(),
-                    makeServer: { transportDesc in
-                        let (srv, _) = await MCPServerFactory.makeServer(
-                            backend: backend,
-                            approvalStore: store,
-                            transportDescription: transportDesc
-                        )
-                        return srv
-                    }
-                )
-                run.onStop { await http.stop() }
-                do {
-                    try await http.start()
-                    let port = await http.boundPort
-                    try run.checkWanted()
-                    boundHTTPPort = port
-                    isHTTPListening = true
-                } catch {
-                    try run.checkWanted()
-                    errorMessage = "Unix socket active, but HTTP failed on port \(desiredPort): \(error.localizedDescription)"
-                }
-            }
-
             updateStatusLine()
             await refreshApprovalSnapshot()
             await run.untilStopped()
@@ -245,8 +165,6 @@ final class MCPBridgeService {
 
     private func showStopped() {
         isListening = false
-        isHTTPListening = false
-        boundHTTPPort = 0
         statusMessage = "MCP Server is off."
     }
 
@@ -261,9 +179,6 @@ final class MCPBridgeService {
             return
         }
         var parts = ["Unix socket ready"]
-        if isHTTPListening && boundHTTPPort > 0 {
-            parts.append("HTTP 127.0.0.1:\(boundHTTPPort)")
-        }
         if readOnly {
             parts.append("Read-Only")
         }

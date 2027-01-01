@@ -25,15 +25,3 @@ struct SelectableTextTests {
         #expect(measured < 1000)
     }
 }
-
-@MainActor
-@Suite("Agent instructions")
-struct MCPAgentInstructionsStateTests {
-    @Test("Shows the first snippet when the selected one is gone")
-    func missingSnippet() {
-        let state = MCPAgentInstructionsState()
-        state.selectSnippet(2)
-        #expect(state.shownSnippet(of: 3) == 2)
-        #expect(state.shownSnippet(of: 2) == 0)
-    }
-}
