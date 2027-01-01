@@ -356,6 +356,47 @@ struct AppStatePartsTests {
         #expect(chooser.address(of: quadra)?.node == 2)
     }
 
+    @Test("A saved AppleTalk server belongs to one zone, and its list row and saved login go together")
+    func savedServerInZone() throws {
+        func quadra(zone: String?) -> SavedServer {
+            SavedServer(
+                name: "Quadra", transportType: "ethertalk", host: "1.2.128", port: 0, interface: "eth0", zone: zone,
+                isGuest: false, username: zone ?? "nobody", lastVolume: ""
+            )
+        }
+        let (office, lab) = (quadra(zone: "Office"), quadra(zone: "Lab"))
+        #expect(office.key != lab.key)
+        #expect(quadra(zone: "*").key == quadra(zone: nil).key)
+
+        let app = AppState(isInteractiveMockMode: true)
+        func server(zone: String, node: UInt8) -> AfterTalkGUI.DiscoveredServer {
+            .init(object: "Quadra", type: "AFPServer", zone: zone, network: 1, node: node, socket: 128, interface: "eth0")
+        }
+        func savedUser(_ server: AfterTalkGUI.DiscoveredServer) throws -> String? {
+            app.savedLogin(for: try #require(app.serverSelection(for: server)))?.username
+        }
+        func savedRows() -> [String] {
+            app.chooserServers.rows.compactMap { if case .saved(let saved) = $0 { saved.username } else { nil } }
+        }
+        // Both have new addresses.
+        let found = [server(zone: "Office", node: 8), server(zone: "Lab", node: 9)]
+        app.discovery.bonjour.servers = []
+        app.discovery.slp.servers = []
+        app.discovery.nbp.afpServers = found
+        app.savedServerStore.seedDemo([office, lab])
+        #expect(try savedUser(found[0]) == "Office")
+        #expect(try savedUser(found[1]) == "Lab")
+        #expect(savedRows().isEmpty)
+
+        // Without a saved zone it could be either, so its row stays and no password is filled in.
+        app.savedServerStore.seedDemo([quadra(zone: nil)])
+        #expect(try savedUser(found[0]) == nil)
+        #expect(savedRows() == ["nobody"])
+        app.discovery.nbp.afpServers = [found[0]]
+        #expect(try savedUser(found[0]) == "nobody")
+        #expect(savedRows().isEmpty)
+    }
+
     @Test("Printers with one name in two zones stay two, and keep their own settings")
     func printersInTwoZones() {
         let service = PrintSharingService()

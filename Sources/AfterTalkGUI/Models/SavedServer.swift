@@ -21,6 +21,8 @@ struct SavedServer: Codable, Identifiable, Equatable {
     let bonjourName: String?      // Bonjour service instance name (for TCP/IP servers)
     /// UDP port of this computer for an AURP tunnel, if it isn't the usual one.
     var aurpLocalPort: UInt16?
+    /// The AppleTalk zone it was found in, or `nil` when that is not known. Names are only unique in one zone.
+    var zone: String?
 
     var isGuest: Bool
     var username: String
@@ -40,6 +42,7 @@ struct SavedServer: Codable, Identifiable, Equatable {
         interface: String?,
         bonjourName: String? = nil,
         aurpLocalPort: UInt16? = nil,
+        zone: String? = nil,
         isGuest: Bool,
         username: String,
         lastVolume: String,
@@ -56,6 +59,7 @@ struct SavedServer: Codable, Identifiable, Equatable {
         self.interface = interface
         self.bonjourName = bonjourName
         self.aurpLocalPort = aurpLocalPort
+        self.zone = Self.knownZone(zone)
         self.isGuest = isGuest
         self.username = username
         self.lastVolume = lastVolume
@@ -66,12 +70,23 @@ struct SavedServer: Codable, Identifiable, Equatable {
         self.lastConnected = lastConnected
     }
 
-    /// Tells saved servers apart. An AppleTalk server is known by its network and name, since its address can
-    /// be another one after each start.
+    /// `zone`, or `nil` for "*", which only means the zone of the computer that asks.
+    static func knownZone(_ zone: String?) -> String? {
+        zone.flatMap { $0.isEmpty || $0 == "*" ? nil : $0 }
+    }
+
+    /// Whether a server found in `other` can be this one. It can when either zone is not known.
+    func canBe(inZone other: String?) -> Bool {
+        guard let zone, let other = Self.knownZone(other) else { return true }
+        return zone.caseInsensitiveCompare(other) == .orderedSame
+    }
+
+    /// Tells saved servers apart. An AppleTalk server is known by its network, zone and name, since its address
+    /// can be another one after each start.
     var key: String {
         switch transportType {
         case "ethertalk", "ltoudp", "tashtalk", "aurp":
-            "\(transportType)://\(interface ?? ""):\(port)/\(name.lowercased())"
+            "\(transportType)://\(interface ?? ""):\(port)/\(zone.map { "\($0.lowercased()):" } ?? "")\(name.lowercased())"
         default:
             "\(transportType)://\(host):\(port)"
         }

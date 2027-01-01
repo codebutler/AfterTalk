@@ -94,12 +94,15 @@ extension AppState {
         serverSelection(
             name: server.displayName,
             interface: server.interface,
-            address: AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
+            address: AppleTalkAddress(network: server.network, node: server.node, socket: server.socket),
+            zone: server.zone
         )
     }
 
     /// Build a `ServerSelection` for a server found on `interface`: Ethernet, LToUDP, TashTalk or an AURP tunnel.
-    func serverSelection(name: String, interface: String, address: AppleTalkAddress) -> ServerSelection? {
+    func serverSelection(
+        name: String, interface: String, address: AppleTalkAddress, zone: String? = nil
+    ) -> ServerSelection? {
         let lower = interface.lowercased()
         let transport: ServerSelection.Transport
         if TashTalkConstants.isTashTalkInterface(interface), let device = TashTalkConstants.parseSpec(interface) {
@@ -123,7 +126,7 @@ extension AppState {
             guard !ethernet.isEmpty else { return nil }
             transport = .etherTalk(interface: ethernet, address: address)
         }
-        return ServerSelection(name: name, transport: transport)
+        return ServerSelection(name: name, transport: transport, zone: zone)
     }
 
     /// Restart discovery after its settings changed, if the user can see the results.

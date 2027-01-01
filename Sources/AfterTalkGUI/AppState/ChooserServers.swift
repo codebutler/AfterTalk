@@ -178,29 +178,33 @@ final class ChooserServers {
         return rows
     }
 
-    /// The saved entry of `server` itself. A server that only has the same name may be another one.
+    /// The saved entry of `server`, if there is one.
     func savedServer(for server: DiscoveredServer) -> SavedServer? {
-        saved.servers.first {
-            isName(of: server, savedIn: $0) && isAddress(of: server, savedIn: $0) && isInterface(of: server, savedIn: $0)
-        }
+        saved.servers.first { discoveredServer(server, matchesSaved: $0) }
     }
 
     /// The address at which the server `saved` was found by its name (*Inside AppleTalk, 2nd Ed.*, Ch. 7), or
-    /// `nil` when it was not found, or when two zones have a server with this name and neither has the saved
-    /// address.
+    /// `nil` when it was not found, or when several servers have this name and none has the saved address.
     func address(of saved: SavedServer) -> AppleTalkAddress? {
-        let found = discovery.nbp.afpServers.filter {
-            isName(of: $0, savedIn: saved) && isInterface(of: $0, savedIn: saved)
-        }
+        let found = discovery.nbp.afpServers.filter { canBe($0, saved) }
         let same = found.first { isAddress(of: $0, savedIn: saved) }
         guard let server = same ?? (found.count == 1 ? found[0] : nil) else { return nil }
         return AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
     }
 
-    /// Whether `saved` needs no row of its own while `server` is listed. An equal name is enough, since a
-    /// Mac can have another node number after each start.
+    /// Whether `server` is the one in `saved`, which then needs no row of its own. It may have another
+    /// address than the saved one, since a Mac can get another node number after each start.
     private func discoveredServer(_ server: DiscoveredServer, matchesSaved saved: SavedServer) -> Bool {
-        isInterface(of: server, savedIn: saved) && isName(of: server, savedIn: saved)
+        canBe(server, saved) && (
+            isAddress(of: server, savedIn: saved)
+                || address(of: saved)
+                == AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
+        )
+    }
+
+    /// Whether `server` has the name of `saved`, and was found on its network and in its zone.
+    private func canBe(_ server: DiscoveredServer, _ saved: SavedServer) -> Bool {
+        isName(of: server, savedIn: saved) && isInterface(of: server, savedIn: saved) && saved.canBe(inZone: server.zone)
     }
 
     private func isName(of server: DiscoveredServer, savedIn saved: SavedServer) -> Bool {
@@ -215,6 +219,8 @@ final class ChooserServers {
     private func isInterface(of server: DiscoveredServer, savedIn saved: SavedServer) -> Bool {
         let interface = server.interface.lowercased()
         switch saved.transportType {
+        case "tcp":
+            return false
         case "ltoudp":
             guard interface.hasPrefix(LToUDPConstants.interfacePrefix) else { return false }
             let link = LToUDPConstants.parseSpec(server.interface)

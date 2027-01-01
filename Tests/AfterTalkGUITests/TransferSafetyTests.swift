@@ -532,6 +532,20 @@ struct TransferSafetyTests {
         #expect(!service.targetModalError.isEmpty)
     }
 
+    @Test("The backup dialog accepts a saved server without a port", arguments: ["ethertalk", "tashtalk"])
+    func backupOfSavedServer(transport: String) {
+        let service = BackupService()
+        service.showTargetModal = true
+        service.applySavedServerToTargetModal(SavedServer(
+            name: "Quadra", transportType: transport, host: "1.2.128", port: 0, interface: "eth0",
+            isGuest: true, username: "", lastVolume: "Data"
+        ))
+        // The next check refuses the dialog, so that no target is saved on this computer.
+        service.draftKeepCount = "0"
+        #expect(!service.saveTargetModal())
+        #expect(service.targetModalError.contains("snapshots"))
+    }
+
     @Test("A Timbuktu host stays listed while its window is open, also when a scan misses it")
     func openTimbuktuHostIsKept() {
         let service = TimbuktuService()

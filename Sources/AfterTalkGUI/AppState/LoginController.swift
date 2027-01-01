@@ -100,6 +100,8 @@ final class LoginController {
     private var connectTask: Task<Void, Never>?
     private var changePasswordTask: Task<Void, Never>?
     private var connectGeneration: UInt64 = 0
+    /// The name of the saved AppleTalk server whose password the login window was filled in with.
+    private var filledInServerName: String?
     /// Client kept open when the login returns -5041, -5042 or -5045, which allow only a password change.
     private var restrictedClient: AFPClient?
 
@@ -116,7 +118,9 @@ final class LoginController {
         stopProbeAndPasswordChange()
         cancelConnecting()
         server = selection
-        fillForm(from: host?.savedLogin(for: selection))
+        let saved = host?.savedLogin(for: selection)
+        fillForm(from: saved)
+        if saved?.password?.isEmpty == false, selection.transport.address != nil { filledInServerName = selection.name }
         SetWindowFocus.now(AfterTalkWindowID.login)
         probeCapabilities(of: selection)
     }
@@ -168,6 +172,7 @@ final class LoginController {
     }
 
     private func fillForm(from saved: SavedLogin?) {
+        filledInServerName = nil
         mode = saved?.isGuest == true ? 0 : 1
         username = saved?.username ?? ""
         password = saved?.password ?? ""
@@ -256,6 +261,7 @@ final class LoginController {
         let password = password
         let volumePassword = volumePassword
         let savePassword = savePassword
+        let savedName = savedName ?? filledInServerName
 
         connectGeneration &+= 1
         let generation = connectGeneration

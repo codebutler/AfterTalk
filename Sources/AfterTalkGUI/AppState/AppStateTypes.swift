@@ -147,16 +147,19 @@ struct ServerSelection {
     let name: String
     let transport: Transport
     let bonjourName: String?
+    /// The AppleTalk zone it was found in, if known.
+    let zone: String?
 
-    init(name: String, transport: Transport, bonjourName: String? = nil) {
+    init(name: String, transport: Transport, bonjourName: String? = nil, zone: String? = nil) {
         self.name = name
         self.transport = transport
         self.bonjourName = bonjourName
+        self.zone = zone
     }
 
     /// The same server under the name that it gives itself.
     func named(_ name: String) -> ServerSelection {
-        ServerSelection(name: name, transport: transport, bonjourName: bonjourName)
+        ServerSelection(name: name, transport: transport, bonjourName: bonjourName, zone: zone)
     }
 
     var subtitle: String {

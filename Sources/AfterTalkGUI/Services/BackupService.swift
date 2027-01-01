@@ -360,7 +360,8 @@ final class BackupService {
         let txKey = Self.transportKeys[txIdx]
         let portTrim = draftPort.trimmingASCIIWhitespace()
         let parsedPort = portTrim.isEmpty ? 548 : UInt16(portTrim) ?? 0
-        guard parsedPort > 0 else {
+        // Only a TCP/IP address has a port that can be typed; a saved AppleTalk server has port 0.
+        guard parsedPort > 0 || txKey != "tcp" else {
             targetModalError = "The port must be a number from 1 to 65535."
             return false
         }
