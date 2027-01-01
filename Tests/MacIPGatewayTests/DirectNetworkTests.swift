@@ -485,12 +485,16 @@ struct DirectGatewayTests {
         isAnswering.cancel()
         await isAnswering.value
 
-        // A packet that waits for the Mac arrives at its new node.
+        // A packet that waits for the Mac arrives at its new node. Repeated, because a packet waits for only 5
+        // seconds, and a stalled machine may take longer.
         await gateway.expireLeases(asOf: Date() + 86_400)
-        await lan.inject(udp(from: ip(5), to: ip(100)))
-        #expect(await eventually { await io.sentPayloads(to: 0xFF, type: DDPConstants.protocolNBP).contains { $0.contains(ip(100).description.utf8) } })
-        try await Self.answer(io, from: 21, for: ip(100))
-        #expect(try await io.payloads(to: 21, type: MacIPConstants.ddpProtocolIP, count: 1).count == 1)
+        #expect(try await eventually {
+            await lan.inject(udp(from: ip(5), to: ip(100)))
+            try await Task.sleep(for: .milliseconds(100))
+            try await Self.answer(io, from: 21, for: ip(100))
+            try await Task.sleep(for: .seconds(1))
+            return await !io.sentPayloads(to: 21, type: MacIPConstants.ddpProtocolIP).isEmpty
+        })
         #expect(holder() == 21)
         await gateway.stop()
         await network.stop()

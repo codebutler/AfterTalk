@@ -7,6 +7,7 @@ import AppleTalkCore
 import Foundation
 import NIOHTTP1
 import PAPProtocol
+import TestSupport
 import Testing
 import Utilities
 @testable import AirPrintBridge
@@ -367,17 +368,19 @@ struct AirPrintLimitsTests {
     }
 
     @Test("Tall pictures fit on one page", arguments: [ClassicPrinterType.imageWriterII, .imageWriterLQ, .deskWriter])
-    func tallPicture(printer: ClassicPrinterType) throws {
-        var picture = RasterPage(width: 300, height: 1_500, dpiX: 72, dpiY: 72)
-        for y in 0..<picture.height { picture.setPixel(x: 5, y: y, color: .black) }
-        let job = try AirPrintJobRenderer.render(
-            documentData: RasterPageEncoder.encodePNG(picture), declaredMimeType: "image/png", title: "T",
-            targetPrinterType: printer, colorMode: false
-        )
-        #expect(job.pageCount == 1)
-        if printer != .deskWriter {
-            let model: ImageWriterModel = printer == .imageWriterLQ ? .imageWriterLQ : .imageWriterII
-            #expect(ImageWriterDecoder(options: ImageWriterDecoderOptions(model: model)).decode(job.wireData).pages.count == 1)
+    func tallPicture(printer: ClassicPrinterType) async throws {
+        try await onOwnThreads {
+            var picture = RasterPage(width: 300, height: 1_500, dpiX: 72, dpiY: 72)
+            for y in 0..<picture.height { picture.setPixel(x: 5, y: y, color: .black) }
+            let job = try AirPrintJobRenderer.render(
+                documentData: RasterPageEncoder.encodePNG(picture), declaredMimeType: "image/png", title: "T",
+                targetPrinterType: printer, colorMode: false
+            )
+            #expect(job.pageCount == 1)
+            if printer != .deskWriter {
+                let model: ImageWriterModel = printer == .imageWriterLQ ? .imageWriterLQ : .imageWriterII
+                #expect(ImageWriterDecoder(options: ImageWriterDecoderOptions(model: model)).decode(job.wireData).pages.count == 1)
+            }
         }
     }
 
@@ -432,21 +435,23 @@ struct AirPrintLimitsTests {
     #endif
 
     @Test("A StyleWriter gets one picture per page, in grays or colors")
-    func styleWriterPages() throws {
-        var picture = RasterPage(width: 300, height: 1_500, dpiX: 72, dpiY: 72)
-        for y in 0..<picture.height { picture.setPixel(x: 5, y: y, color: .black) }
-        for color in [false, true] {
-            let job = try AirPrintJobRenderer.render(
-                documentData: RasterPageEncoder.encodePNG(picture), declaredMimeType: "image/png", title: "Tall",
-                targetPrinterType: .styleWriter, colorMode: color
+    func styleWriterPages() async throws {
+        try await onOwnThreads {
+            var picture = RasterPage(width: 300, height: 1_500, dpiX: 72, dpiY: 72)
+            for y in 0..<picture.height { picture.setPixel(x: 5, y: y, color: .black) }
+            for color in [false, true] {
+                let job = try AirPrintJobRenderer.render(
+                    documentData: RasterPageEncoder.encodePNG(picture), declaredMimeType: "image/png", title: "Tall",
+                    targetPrinterType: .styleWriter, colorMode: color
+                )
+                #expect(job.pageCount == 1)
+                #expect(StyleWriterPrintFile(dataFork: job.wireData)?.pages.count == 1)
+            }
+            let text = try AirPrintJobRenderer.render(
+                documentData: Data("One\u{0C}Two".utf8), declaredMimeType: "text/plain", title: "Notes",
+                targetPrinterType: .styleWriter, colorMode: false
             )
-            #expect(job.pageCount == 1)
-            #expect(StyleWriterPrintFile(dataFork: job.wireData)?.pages.count == 1)
+            #expect(text.pageCount == 2)
         }
-        let text = try AirPrintJobRenderer.render(
-            documentData: Data("One\u{0C}Two".utf8), declaredMimeType: "text/plain", title: "Notes",
-            targetPrinterType: .styleWriter, colorMode: false
-        )
-        #expect(text.pageCount == 2)
     }
 }

@@ -97,15 +97,17 @@ struct AFPServerHardeningTests {
 
     @Test("A folder with more than 65,535 items reports 65,535")
     func hugeFolder() async throws {
-        let root = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let big = root.appendingPathComponent("big")
-        try FileManager.default.createDirectory(at: big, withIntermediateDirectories: false)
-        for index in 0..<65_537 {
-            #expect(FileManager.default.createFile(atPath: big.path + "/\(index)", contents: nil))
+        try await onOwnThreads {
+            let root = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let big = root.appendingPathComponent("big")
+            try FileManager.default.createDirectory(at: big, withIntermediateDirectories: false)
+            for index in 0..<65_537 {
+                #expect(FileManager.default.createFile(atPath: big.path + "/\(index)", contents: nil))
+            }
+            let volume = LocalFilesystemVolume(name: "V", volumeID: 1, rootPath: root)
+            #expect(try await volume.getFileDirParams(directoryID: 2, path: "big").offspringCount == UInt16.max)
         }
-        let volume = LocalFilesystemVolume(name: "V", volumeID: 1, rootPath: root)
-        #expect(try await volume.getFileDirParams(directoryID: 2, path: "big").offspringCount == UInt16.max)
     }
 
     @Test("A folder named like the volume is itself, not the root")
