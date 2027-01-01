@@ -1113,6 +1113,13 @@ public actor ARAPSession {
 
     private func sendARAPPacket(_ packet: ARAPPacket) async {
         let framedARAP = packet.encodeFramed()
+        // Datagrams that do not fit are dropped before. Control messages can't be, and only pile up when the caller
+        // keeps sending but accepts nothing.
+        guard mnpLink.canQueue(framedARAP.count, isControl: true) else {
+            sessionLogger.info("ARAP session \(id) caller accepts no data; disconnecting")
+            await finishSession(sendDisconnect: false)
+            return
+        }
         await sendFrames(mnpLink.enqueueUserData(framedARAP))
     }
 

@@ -92,10 +92,7 @@ struct AFPMountCommand: AsyncParsableCommand {
             if effectiveGuest {
                 try await client.loginGuest()
             } else if let username = login.user {
-                guard let password = try await login.password() else {
-                    await client.disconnect()
-                    return
-                }
+                let password = try await login.password()
                 authUsername = username
                 authPassword = password
                 try await explainingCleartextRefusal(repeatWith: "--allow-cleartext-password") {

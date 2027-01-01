@@ -65,6 +65,8 @@ public actor ADSPListener {
     private let ownsIO: Bool
     private let maxConnections: Int
     private let maxPendingAccepts: Int
+    /// Connections from one node, so that it cannot keep the others out. A Mac needs one, or one for each program.
+    private let maxConnectionsPerNode: Int
     private let openFilter: OpenFilter?
 
     private var isClosed = false
@@ -107,6 +109,7 @@ public actor ADSPListener {
         configuration: ADSPConfiguration = .standard,
         maxConnections: Int = 64,
         maxPendingAccepts: Int? = nil,
+        maxConnectionsPerNode: Int? = nil,
         openFilter: OpenFilter? = nil
     ) async throws -> ADSPListener {
         let boundSocket = try await node.openSocket(socket)
@@ -130,6 +133,7 @@ public actor ADSPListener {
             configuration: configuration,
             maxConnections: maxConns,
             maxPendingAccepts: max(1, min(maxConns, maxPendingAccepts ?? maxConns)),
+            maxConnectionsPerNode: max(1, maxConnectionsPerNode ?? max(4, maxConns / 4)),
             openFilter: openFilter
         )
         await listener.start()
@@ -142,6 +146,7 @@ public actor ADSPListener {
         configuration: ADSPConfiguration = .standard,
         maxConnections: Int = 64,
         maxPendingAccepts: Int? = nil,
+        maxConnectionsPerNode: Int? = nil,
         ownsIO: Bool = false,
         openFilter: OpenFilter? = nil
     ) async -> ADSPListener {
@@ -153,6 +158,7 @@ public actor ADSPListener {
             configuration: configuration,
             maxConnections: maxConns,
             maxPendingAccepts: max(1, min(maxConns, maxPendingAccepts ?? maxConns)),
+            maxConnectionsPerNode: max(1, maxConnectionsPerNode ?? max(4, maxConns / 4)),
             openFilter: openFilter
         )
         await listener.start()
@@ -166,6 +172,7 @@ public actor ADSPListener {
         configuration: ADSPConfiguration = .standard,
         maxConnections: Int = 64,
         maxPendingAccepts: Int? = nil,
+        maxConnectionsPerNode: Int? = nil,
         ownsIO: Bool = false,
         openFilter: OpenFilter? = nil
     ) async -> ADSPListener {
@@ -177,6 +184,7 @@ public actor ADSPListener {
             configuration: configuration,
             maxConnections: maxConns,
             maxPendingAccepts: max(1, min(maxConns, maxPendingAccepts ?? maxConns)),
+            maxConnectionsPerNode: max(1, maxConnectionsPerNode ?? max(4, maxConns / 4)),
             openFilter: openFilter
         )
         await listener.start()
@@ -190,6 +198,7 @@ public actor ADSPListener {
         configuration: ADSPConfiguration,
         maxConnections: Int,
         maxPendingAccepts: Int,
+        maxConnectionsPerNode: Int,
         openFilter: OpenFilter?
     ) {
         self.io = io
@@ -198,6 +207,7 @@ public actor ADSPListener {
         self.configuration = configuration
         self.maxConnections = maxConnections
         self.maxPendingAccepts = maxPendingAccepts
+        self.maxConnectionsPerNode = maxConnectionsPerNode
         self.openFilter = openFilter
     }
 
@@ -382,7 +392,8 @@ public actor ADSPListener {
         // counting both handshaking connections and queued unaccepted connections), denying
         // excess Open Requests with OpenDenial (0x84) (Fig. 12-10 p. 12-27; p. 12-6).
         let pendingCount = openingLocalIDs.count + acceptedQueue.count
-        guard connectionsByLocalID.count < maxConnections,
+        let fromSameNode = connectionsByRemoteAddress.keys.count { $0.network == source.network && $0.node == source.node }
+        guard connectionsByLocalID.count < maxConnections, fromSameNode < maxConnectionsPerNode,
               pendingCount < maxPendingAccepts,
               let localConnID = connIDAllocator.allocate(avoiding: Set(connectionsByLocalID.keys)) else {
             sendDenial(to: source, destinationConnID: remoteConnID)

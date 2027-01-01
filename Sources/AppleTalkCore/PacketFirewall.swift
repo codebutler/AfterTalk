@@ -83,16 +83,17 @@ public final class PacketFirewall: @unchecked Sendable {
     /// New TCP connections to one Mac in a second. Browsing with several connections at once stays far
     /// below it, and a port scan, which crashes MacTCP, goes far above it.
     static let maxNewConnectionsPerSecond = 100
-    /// Receivers that are counted at once, so that a flood to many addresses cannot fill the memory.
-    private static let maxCounted = 256
-
-    private struct Count {
-        var start: ContinuousClock.Instant
-        var connections: Int
-    }
+    /// One sender may use only a part of them, so that it does not keep the others out.
+    static let maxNewConnectionsPerSender = 50
+    /// Receivers, and pairs of sender and receiver, that are counted at once, so that a flood to many addresses
+    /// cannot fill the memory. Further receivers share one count until the second is over.
+    static let maxCounted = 4096
 
     private let lock = PlatformLock()
-    private var counts: [[UInt8]: Count] = [:]
+    /// New connections since `countStart` to each receiver, and from each sender to each receiver.
+    private var receiverCounts: [[UInt8]: Int] = [:]
+    private var senderCounts: [[UInt8]: Int] = [:]
+    private var countStart = ContinuousClock.now
 
     public init() {}
 
@@ -279,17 +280,21 @@ public final class PacketFirewall: @unchecked Sendable {
         let headerLength = Int(bytes[0] & 0x0F) * 4
         let isFirstFragment = bytes[6] & 0x1F == 0 && bytes[7] == 0
         guard bytes[9] == 6, isFirstFragment, bytes[headerLength + 13] & 0x12 == 0x02 else { return false }
-        let receiver = Array(bytes[16..<20])
+        let receiver = Array(bytes[16..<20]), pair = Array(bytes[12..<20])
         return lock.withLock {
-            var count = counts[receiver] ?? Count(start: now, connections: 0)
-            if now - count.start >= .seconds(1) { count = Count(start: now, connections: 0) }
-            count.connections += 1
-            if counts[receiver] == nil, counts.count >= Self.maxCounted,
-               let oldest = counts.min(by: { $0.value.start < $1.value.start })?.key {
-                counts[oldest] = nil
+            if now - countStart >= .seconds(1) {
+                receiverCounts.removeAll(keepingCapacity: true)
+                senderCounts.removeAll(keepingCapacity: true)
+                countStart = now
             }
-            counts[receiver] = count
-            return count.connections > Self.maxNewConnectionsPerSecond
+            // What one sender sends above its part does not count against the others.
+            if senderCounts[pair] != nil || senderCounts.count < Self.maxCounted {
+                senderCounts[pair, default: 0] += 1
+                if senderCounts[pair, default: 0] > Self.maxNewConnectionsPerSender { return true }
+            }
+            let key = receiverCounts[receiver] != nil || receiverCounts.count < Self.maxCounted ? receiver : []
+            receiverCounts[key, default: 0] += 1
+            return receiverCounts[key, default: 0] > Self.maxNewConnectionsPerSecond
         }
     }
 }

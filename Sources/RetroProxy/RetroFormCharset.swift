@@ -6,6 +6,7 @@
 #if !os(WASI)
 import Foundation
 import SwiftSoup
+import Utilities
 
 /// Keeps the letters of forms right in pages whose character set the proxy changes.
 ///
@@ -56,7 +57,30 @@ enum RetroFormCharset {
     ///   `accept-charset` (WHATWG HTML section 4.10.15.3).
     /// - Parameter source: The character set in which the browser gets the page.
     static func markForms(in root: Element, pageCharset: String, sentAs source: SentCharset = .latin1) throws {
-        for form in try root.select("form").array() {
+        var forms: [Element] = []
+        /// The first hidden `_charset_` field of each form.
+        var charsetFields: [ObjectIdentifier: Element] = [:]
+        // One walk for all forms, because a page can have thousands of them inside each other.
+        try HTMLRewriter.walk(root, context: (form: nil as Element?, isDisabled: false)) { element, context in
+            switch element.tagName().lowercased() {
+            case "form":
+                forms.append(element)
+                context.form = element
+            case "fieldset":
+                if element.hasAttr("disabled") { context.isDisabled = true }
+            case "input":
+                // A disabled field is not sent. Browsers of the time do not know the `form` attribute, so a field
+                // belongs to the form around it.
+                guard let form = context.form, !context.isDisabled, charsetFields[ObjectIdentifier(form)] == nil,
+                      try element.attr("name") == charsetFieldName, try element.attr("type").lowercased() == "hidden",
+                      !element.hasAttr("disabled") else { break }
+                charsetFields[ObjectIdentifier(form)] = element
+            default:
+                break
+            }
+        }
+        for form in forms {
+            try WorkLimit.check()
             let accepted = try form.attr("accept-charset")
                 .split { $0 == " " || $0 == "," || $0 == "\t" || $0 == "\n" || $0 == "\r" }
                 .map { $0.lowercased() }.first { HTMLTextDecoder.Charset(name: $0) != nil }
@@ -72,14 +96,7 @@ enum RetroFormCharset {
             try field.attr("type", "hidden").attr("name", fieldName)
             var value = encodingName(of: charset) ?? name
             if source == .utf8 { value += " \(fromUTF8)" }
-            // A disabled field is not sent. Browsers of the time do not know the `form` attribute, so a field
-            // belongs to the form around it.
-            let charsetField = try form.select("input[name]").array().first { input in
-                try input.attr("name") == charsetFieldName && input.attr("type").lowercased() == "hidden"
-                    && !input.hasAttr("disabled")
-                    && !input.parents().array().contains { $0.tagName().lowercased() == "fieldset" && $0.hasAttr("disabled") }
-            }
-            if let charsetField {
+            if let charsetField = charsetFields[ObjectIdentifier(form)] {
                 // In its place, because the order of the fields can matter to the site (RFC 7578 section 5.2).
                 value += " \(charsetFieldName)"
                 try charsetField.replaceWith(field)

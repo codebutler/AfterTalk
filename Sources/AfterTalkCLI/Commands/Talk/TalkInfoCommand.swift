@@ -55,7 +55,7 @@ extension TalkCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            let timeoutMs = max(500, Int((timeout * 1000.0).rounded()))
+            let timeoutMs = wholeMilliseconds(seconds: timeout, atLeast: 0.5)
             let probeTimeout = Duration.milliseconds(timeoutMs)
 
             let isTCP = Self.shouldUseTCP(
@@ -174,10 +174,10 @@ extension TalkCommand {
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 let data = try encoder.encode(info)
                 if let text = String(data: data, encoding: .utf8) {
-                    print(text)
+                    printText(text)
                 }
             } else {
-                print(info.formattedPlainTextSummary())
+                printText(info.formattedPlainTextSummary())
             }
         }
 

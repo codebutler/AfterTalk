@@ -132,21 +132,15 @@ extension WASIMCPBridge {
     }
 
     static func summarizeArgs(_ args: [String: WASIJSONValue]) -> String {
-        guard !args.isEmpty else { return "" }
-        let safeKeys = args.keys.sorted().filter { !$0.lowercased().contains("password") }
-        let parts = safeKeys.prefix(4).compactMap { key -> String? in
-            guard let v = args[key] else { return nil }
-            switch v {
-            case .string(let s):
-                let clipped = s.count > 40 ? String(s.prefix(37)) + "..." : s
-                return "\(key)=\(clipped)"
-            case .int(let i): return "\(key)=\(i)"
-            case .double(let d): return "\(key)=\(d)"
-            case .bool(let b): return "\(key)=\(b)"
-            default: return nil
+        ToolCallSummary.text(ToolCallSummary.shownNames(args.keys).compactMap { name in
+            switch args[name] {
+            case .string(let text): (name, text)
+            case .int(let number): (name, String(number))
+            case .double(let number): (name, String(number))
+            case .bool(let flag): (name, String(flag))
+            default: nil
             }
-        }
-        return parts.joined(separator: ", ")
+        })
     }
 }
 

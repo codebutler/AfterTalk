@@ -49,6 +49,8 @@ public enum RetroProxyServerError: Error, LocalizedError, Equatable, Sendable {
     case destinationNotAllowed(String)
     /// The destination is the proxy's own listener.
     case destinationIsProxy
+    /// Converting the response took longer than any real page needs.
+    case conversionTooLong
 
     public var errorDescription: String? {
         switch self {
@@ -60,6 +62,8 @@ public enum RetroProxyServerError: Error, LocalizedError, Equatable, Sendable {
             return "Could not bind to address \(addr)."
         case .upstreamConnectionFailed(let detail):
             return "Upstream connection failed: \(detail)"
+        case .conversionTooLong:
+            return "The page takes too long to convert."
         case .upstreamClosed:
             return "The server closed the connection before completing its response."
         case .upstreamTimeout:
@@ -150,6 +154,8 @@ public actor RetroHTTPProxyServer {
         var lingeringClose: TimeAmount = .seconds(2)
         var httpPort: UInt16 = 80
         var httpsPort: UInt16 = 443
+        /// How long the conversion of one response may take. Large real pages take a few seconds.
+        var conversion: Duration = .seconds(30)
         /// How many places that take forms over HTTPS are remembered.
         var rememberedForms = 65_536
     }
@@ -661,7 +667,8 @@ public actor RetroHTTPProxyServer {
                 originalEndpoint: originalEndpoint,
                 clientHTTPVersion: request.version,
                 isHeadRequest: request.method == "HEAD",
-                configuration: cfg
+                configuration: cfg,
+                limit: limits.conversion
             )
             for authority in discoveredHTTPSAuthorities { rememberHTTPSLink(to: authority) }
             // The relative addresses of a page that came over HTTPS mean HTTPS too. That matters for an error page with
@@ -809,23 +816,37 @@ public actor RetroHTTPProxyServer {
         originalEndpoint: HTTPTargetEndpoint,
         clientHTTPVersion: String,
         isHeadRequest: Bool,
-        configuration: RetroHTTPProxyConfiguration
+        configuration: RetroHTTPProxyConfiguration,
+        limit: Duration
     ) async throws -> (HTTPResponse, [HTTPSAuthorityKey]) {
-        try await withCheckedThrowingContinuation { continuation in
-            transformQueue.addOperation {
-                continuation.resume(with: Result {
-                    var authorities: [HTTPSAuthorityKey] = []
-                    let response = try transformResponse(
-                        upstream,
-                        originalEndpoint: originalEndpoint,
-                        clientHTTPVersion: clientHTTPVersion,
-                        isHeadRequest: isHeadRequest,
-                        configuration: configuration,
-                        onDowngradedAuthority: { authorities.append($0) }
-                    )
-                    return (response, authorities)
-                })
+        // All clients share the few threads, so no response may keep one for long, and none at all when its
+        // browser has gone.
+        let work = WorkLimit(limit)
+        do {
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    transformQueue.addOperation {
+                        continuation.resume(with: Result {
+                            try work.run {
+                                var authorities: [HTTPSAuthorityKey] = []
+                                let response = try transformResponse(
+                                    upstream,
+                                    originalEndpoint: originalEndpoint,
+                                    clientHTTPVersion: clientHTTPVersion,
+                                    isHeadRequest: isHeadRequest,
+                                    configuration: configuration,
+                                    onDowngradedAuthority: { authorities.append($0) }
+                                )
+                                return (response, authorities)
+                            }
+                        })
+                    }
+                }
+            } onCancel: {
+                work.cancel()
             }
+        } catch is WorkLimit.Stopped {
+            throw RetroProxyServerError.conversionTooLong
         }
     }
 

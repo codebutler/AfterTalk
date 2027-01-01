@@ -814,7 +814,7 @@ final class P2PService {
 
     private static func requestFeedback(_ request: PendingTrustRequest, peer: String) -> String {
         request.isWaitingToBeSent
-            ? "The Trust Request to \(peer) is sent once its keys are found on the relays."
+            ? "The Trust Request to \(peer) is sent once its keys and a relay are found."
             : "Sent Trust Request to \(peer)."
     }
 

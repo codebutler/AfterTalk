@@ -383,6 +383,126 @@ struct RouterTrustTests {
         await router.stop()
     }
 
+    /// A router at 100.1 with a cable and two tunnels.
+    private func makeTunnels() async throws -> (router: AppleTalkRouter, first: ExteriorPort, second: ExteriorPort) {
+        let (router, _, _) = try await makeRouter()
+        let first = ExteriorPort(id: "first"), second = ExteriorPort(id: "second")
+        try await router.attachPort(first)
+        try await router.attachPort(second)
+        return (router, first, second)
+    }
+
+    private func toRouter(socket: UInt8) -> AppleTalkAddress { AppleTalkAddress(network: 100, node: 1, socket: socket) }
+
+    private func echo(from source: AppleTalkAddress) -> DDPDatagram {
+        DDPDatagram(source: source, destination: toRouter(socket: 4), protocolType: 4, payload: Data([1, 2]))
+    }
+
+    @Test("What one tunnel's peer asks the router is never answered into another tunnel")
+    func tunnelsStaySeparate() async throws {
+        let (router, first, second) = try await makeTunnels()
+        await first.advertise([300: ["A"], 500: ["Both"]], distance: 2)
+        await second.advertise([400: ["B"], 500: ["Both"]])
+
+        let other = AppleTalkAddress(network: 400, node: 9, socket: 0x81)
+        await first.receive(echo(from: other))
+        await first.receive(DDPDatagram(
+            source: other, destination: toRouter(socket: 6), protocolType: 6, payload: ZIPBuilder.queryPacket(networks: [100, 300])
+        ))
+        // A lookup whose answers would go to the other peer
+        await first.receive(DDPDatagram(
+            source: AppleTalkAddress(network: 300, node: 9, socket: 2), destination: toRouter(socket: 2), protocolType: 2,
+            payload: NBPBuilder.broadcastRequestPacket(object: "=", type: "=", zone: "Home", id: 1, address: other)
+        ))
+        // Both lead to this network, and the other one is nearer. The answer goes back where the question came from.
+        await first.receive(echo(from: AppleTalkAddress(network: 500, node: 9, socket: 0x81)))
+
+        #expect(try await eventually { await first.sent.count == 1 })
+        #expect(await first.sent.first?.destination.network == 500)
+        #expect(await second.sent.isEmpty)
+        #expect(await router.snapshot().stats.firewallDrops == 3)
+        await router.stop()
+    }
+
+    @Test("A peer's requests get only so much traffic in answer, and others are still served")
+    func limitedAnswers() async throws {
+        let (router, first, second) = try await makeTunnels()
+        let names = (0..<60).map { "\($0) " + String(repeating: "x", count: 28) }
+        await first.advertise(Dictionary(uniqueKeysWithValues: (1000..<1128).map { ($0, names) }))
+        await second.advertise([400: ["B"]])
+
+        let source = AppleTalkAddress(network: 1000, node: 9, socket: 0x81)
+        let query = DDPDatagram(
+            source: source, destination: toRouter(socket: 6), protocolType: 6,
+            payload: ZIPBuilder.queryPacket(networks: Array(1000..<1128))
+        )
+        for _ in 0..<6 { await first.receive(query) }
+        await second.receive(echo(from: AppleTalkAddress(network: 400, node: 9, socket: 0x81)))
+        #expect(try await eventually { await second.sent.count == 1 })
+        // Each of the six would be about 250 KB.
+        #expect(try await eventually { await first.sent.count > 100 })
+        #expect(await first.sent.reduce(0) { $0 + $1.payload.count } < 900_000)
+        await router.stop()
+    }
+
+    @Test("A zone with very many networks gets a limited number of lookups, and the cable is always among them")
+    func lookupInLargeZone() async throws {
+        let (router, first, second) = try await makeTunnels()
+        await first.advertise(Dictionary(uniqueKeysWithValues: (1000..<2000).map { ($0, ["Home"]) }))
+        await first.receive(DDPDatagram(
+            source: AppleTalkAddress(network: 1000, node: 9, socket: 2), destination: toRouter(socket: 2), protocolType: 2,
+            payload: NBPBuilder.broadcastRequestPacket(
+                object: "=", type: "=", zone: "home", id: 1, address: AppleTalkAddress(network: 1000, node: 9, socket: 2)
+            )
+        ))
+        await first.receive(echo(from: AppleTalkAddress(network: 1000, node: 9, socket: 0x81)))
+        #expect(try await eventually { await first.sent.last?.protocolType == 4 })
+        #expect(await first.sent.count == AppleTalkRouter.maxForwardedLookups + 1)
+        #expect(await second.sent.isEmpty)
+        await router.stop()
+    }
+
+    @Test("The zone table finds the same zones as a search through all networks, after any changes")
+    func zoneIndex() {
+        var table = ZoneInformationTable()
+        var generator = SystemRandomNumberGenerator()
+        let names = ["Alpha", "ALPHA", "beta", "Beta", "gamma", "Delta", "delta ", "Émile", "émile"]
+        for step in 0..<2000 {
+            let network = UInt16.random(in: 1...12, using: &generator)
+            let range = AppleTalkNetworkRange(start: network, end: network)
+            switch step % 4 {
+            case 0: table.removeNetwork(range)
+            case 1: table.ensureNetwork(range)
+            default: table.setCompleteZones(for: range, zones: Array(names.shuffled(using: &generator).prefix(3)))
+            }
+            let visible = Set((1...12).filter { _ in Bool.random(using: &generator) }.map { UInt16($0) })
+            for table in [table, table.restricted(to: visible)] {
+                var expected: [[UInt8]: [UInt16]] = [:]
+                for entry in table.allEntries where entry.isComplete {
+                    for zone in entry.zones { expected[AppleTalkNameCodec.normalizedBytes(zone), default: []].append(entry.networkRange.start) }
+                }
+                let zones = table.allZones().map { AppleTalkNameCodec.normalizedBytes($0) }
+                #expect(zones.count == expected.count && Set(zones) == Set(expected.keys))
+                #expect(zones.sorted { $0.lexicographicallyPrecedes($1) } == zones)
+                for zone in names {
+                    #expect(table.networks(inZone: zone).map(\.start) == expected[AppleTalkNameCodec.normalizedBytes(zone)] ?? [])
+                }
+            }
+        }
+    }
+
+    @Test("A network's zones are only sent when all packets for them fit in what is left")
+    func wholeZoneLists() {
+        var table = ZoneInformationTable()
+        let zones = (100..<341).map { "\($0)" + String(repeating: "z", count: 29) }
+        table.setCompleteZones(for: AppleTalkNetworkRange(start: 5, end: 5), zones: zones, defaultZone: zones[0])
+        let packets = ZIPBuilder.replyPackets(networkZones: table.answerZIPQuery(for: [5]))
+        let cost = packets.reduce(0) { $0 + $1.count + Int(AppleTalkRouter.AnswerAllowance.packetBytes) }
+        #expect(packets.count > 10)
+        #expect(table.answerZIPQuery(for: [5], maxBytes: cost - 1).isEmpty)
+        #expect(table.answerZIPQuery(for: [5], maxBytes: cost + 200).count == 1)
+    }
+
     @Test("A cable whose port comes after a tunnel is announced to the tunnel's peer")
     func tunnelBeforeCable() async throws {
         func cable(_ id: String, _ network: UInt16, _ zone: String, mac: UInt8) -> (RouterPortConfig, EtherTalkRouterPort) {

@@ -413,7 +413,7 @@ extension GUIMCPBackend {
             answer["ok"] = true
         case "remove_job":
             let jobID = try jobID()
-            await service.removeJob(id: jobID)
+            guard await service.removeJob(id: jobID) else { throw AFPBackupError.jobNotFound(jobID) }
             answer["job_id"] = .string(jobID)
             answer["removed"] = true
             answer["ok"] = true
@@ -425,7 +425,7 @@ extension GUIMCPBackend {
             answer["ok"] = .bool(manifest.status != .failed)
         case "cancel":
             let jobID = try jobID()
-            await manager.cancelBackup(jobID: jobID)
+            try await manager.cancelRunningBackup(jobID: jobID)
             answer["job_id"] = .string(jobID)
             answer["cancelled"] = true
             answer["ok"] = true

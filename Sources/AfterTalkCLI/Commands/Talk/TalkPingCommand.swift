@@ -97,8 +97,8 @@ extension TalkCommand {
 
                 let config = AEPPingConfiguration(
                     count: count == 0 ? nil : count,
-                    interval: Self.duration(fromSeconds: interval),
-                    timeout: Self.duration(fromSeconds: timeout),
+                    interval: .option(seconds: interval),
+                    timeout: .option(seconds: timeout),
                     payloadSize: size,
                     sourceSocket: client.socket
                 )
@@ -166,10 +166,6 @@ extension TalkCommand {
                let maxMs = stats.maxRTTMilliseconds {
                 print("round-trip min/avg/max = \(String(format: "%.2f", minMs))/\(String(format: "%.2f", avgMs))/\(String(format: "%.2f", maxMs)) ms")
             }
-        }
-
-        private static func duration(fromSeconds seconds: Double) -> Duration {
-            .nanoseconds(Int64((seconds * 1_000_000_000.0).rounded()))
         }
     }
 }

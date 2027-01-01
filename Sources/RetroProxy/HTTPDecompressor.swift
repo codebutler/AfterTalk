@@ -24,6 +24,8 @@ public enum HTTPDecompressionError: Error, LocalizedError, Equatable, Sendable {
     case corruptedStream
     /// Inflated byte count exceeded the configured decompression bomb guard (`maxOutputBytes`).
     case outputLimitExceeded
+    /// More encodings on top of each other, or more gzip members one after the other, than any real server sends.
+    case tooManyLayers
 
     public var errorDescription: String? {
         switch self {
@@ -31,6 +33,7 @@ public enum HTTPDecompressionError: Error, LocalizedError, Equatable, Sendable {
         case .unsupportedEncoding(let enc): return "Unsupported Content-Encoding: \(enc)"
         case .corruptedStream: return "Corrupted DEFLATE compressed data"
         case .outputLimitExceeded: return "Decompressed body exceeds safety limit"
+        case .tooManyLayers: return "The body is compressed too many times"
         }
     }
 }
@@ -41,6 +44,10 @@ public enum HTTPDecompressionError: Error, LocalizedError, Equatable, Sendable {
 public enum HTTPDecompressor {
     /// Default safety ceiling (64 MiB) preventing zip-bomb memory exhaustion.
     public static let defaultMaxOutputBytes = 64 * 1024 * 1024
+    /// Encodings on top of each other. Two can happen by mistake, when a file that is already compressed is served.
+    static let maxEncodings = 2
+    /// Members of one gzip stream. Tools that write many put about 64 KB in each.
+    static let maxMembers = 16_384
 
     /// Decompresses `data` according to an HTTP `Content-Encoding` header value
     /// (RFC 9110 §8.4). When multiple comma-separated encodings are listed, they are
@@ -61,6 +68,7 @@ public enum HTTPDecompressor {
             .filter { !$0.isEmpty && $0 != "identity" }
 
         guard !encodings.isEmpty else { return data }
+        guard encodings.count <= maxEncodings else { throw HTTPDecompressionError.tooManyLayers }
 
         // RFC 9110 §8.4: unwind stacked content-codings from last-applied to first-applied.
         var current = data
@@ -92,9 +100,12 @@ public enum HTTPDecompressor {
 
         var offset = 0
         var combined: [UInt8] = []
+        var members = 0
 
         while offset < bytes.count {
             if offset > 0, !bytes[offset...].starts(with: [0x1F, 0x8B]) { break }
+            members += 1
+            guard members <= maxMembers else { throw HTTPDecompressionError.tooManyLayers }
             // Minimum valid gzip member: 10-byte header + 8-byte CRC32/ISIZE trailer.
             guard bytes.count - offset >= 18 else { throw HTTPDecompressionError.invalidHeader }
             // RFC 1952 §2.3.1: ID1 = 0x1F, ID2 = 0x8B, CM = 8 (DEFLATE).
@@ -205,6 +216,8 @@ public enum HTTPDecompressor {
             return try Inflate.raw(bytes, startOffset: startOffset, maxOutputBytes: maxOutputBytes)
         } catch Inflate.Failure.outputLimitExceeded {
             throw HTTPDecompressionError.outputLimitExceeded
+        } catch let error as WorkLimit.Stopped {
+            throw error
         } catch {
             throw HTTPDecompressionError.corruptedStream
         }

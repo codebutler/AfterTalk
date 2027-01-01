@@ -248,6 +248,10 @@ public struct ClassicMacUnpackResult: Equatable, Sendable {
     /// Non-fatal diagnostic warnings (e.g., an encrypted or `.sitx` inner archive kept as a leaf).
     public let warnings: [String]
 
+    /// Number of damaged or unreadable entries that were left out, each with one of the ``warnings``.
+    /// The rest of a StuffIt archive that was cut off counts as one.
+    public let skippedEntryCount: Int
+
     /// Total number of leaf files emitted across the entire tree.
     public let fileCount: Int
 
@@ -406,6 +410,7 @@ public enum ClassicMacUnpacker {
         var folderDepth: Int = 0
         var layers: [ClassicMacUnpackLayer] = []
         var warnings: [String] = []
+        var skippedEntries = 0
 
         /// Effective cap on any single decoded/extracted file or container.
         var singleFileLimit: Int64 {
@@ -608,6 +613,7 @@ public enum ClassicMacUnpacker {
             nodes: nodes,
             layers: budget.layers,
             warnings: budget.warnings,
+            skippedEntryCount: budget.skippedEntries,
             fileCount: budget.fileCount,
             directoryCount: budget.directoryCount,
             totalDataForkBytes: budget.totalDataForkBytes,
@@ -795,6 +801,7 @@ public enum ClassicMacUnpacker {
             guard isOutermost else { throw error }
             if case .archiveLimitExceeded = error { throw error }
             firstError = firstError ?? error
+            budget.skippedEntries += 1
             budget.warnings.append("Skipped '\(path)': \(error.errorDescription ?? String(describing: error))")
         }
 
@@ -989,6 +996,7 @@ public enum ClassicMacUnpacker {
         }
 
         for path in archive.skippedEntries {
+            budget.skippedEntries += 1
             budget.warnings.append("Skipped '\(path)' in '\(sourceName)': unsupported compression method")
         }
 

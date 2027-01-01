@@ -121,7 +121,6 @@ struct SelectableText: Screen {
         let text: String
         let font: UnsafeMutablePointer<ImFont>
         let fontSize: Float
-        let baseSize: Float
         let x: Float
         let width: Float
         /// `nil` for plain text, which has the color of the app's own text.
@@ -149,7 +148,6 @@ struct SelectableText: Screen {
         let text: String
         let font: UnsafeMutablePointer<ImFont>
         let fontSize: Float
-        let baseSize: Float
         let lineHeight: Float
         let style: MacStyleRecord?
     }
@@ -354,11 +352,15 @@ struct SelectableText: Screen {
     }
 
     private static func width(of characters: ArraySlice<Character>, in piece: Piece) -> Float {
-        measure(expandTabs(String(characters)), font: piece.font) * (piece.fontSize / piece.baseSize)
+        measure(expandTabs(String(characters)), font: piece.font, size: piece.fontSize)
     }
 
-    private static func measure(_ text: String, font: UnsafeMutablePointer<ImFont>) -> Float {
-        UI.calcTextSize(text, font: font).x
+    /// At the size at which it is drawn, because emoji grow in steps and not evenly with the font.
+    private static func measure(_ text: String, font: UnsafeMutablePointer<ImFont>, size: Float) -> Float {
+        // Only a font that was pushed knows how dense the dots of this screen are.
+        ImGui.PushFont(font)
+        defer { ImGui.PopFont() }
+        return font.pointee.CalcTextSizeA(size, .greatestFiniteMagnitude, 0, text, nil, nil).x
     }
 
     private static func expandTabs(_ text: String) -> String {
@@ -370,43 +372,42 @@ struct SelectableText: Screen {
         case .plain(let text):
             guard let font = AppFonts.monospace ?? AppFonts.geneva else { return [] }
             return [Run(
-                text: text, font: font, fontSize: 12, baseSize: 12,
+                text: text, font: font, fontSize: 12,
                 lineHeight: UI.calcTextSize("Ag", font: font).y, style: nil
             )]
         case .styled(let document):
             return document.runs.compactMap { run in
-                let (font, baseSize) = resolveFont(for: run.style)
-                guard let font else { return nil }
+                guard let font = resolveFont(for: run.style) else { return nil }
                 let fontSize = scaledPointSize(for: run.style)
                 return Run(
-                    text: run.text, font: font, fontSize: fontSize, baseSize: baseSize,
+                    text: run.text, font: font, fontSize: fontSize,
                     lineHeight: max(fontSize * 1.25, 16), style: run.style
                 )
             }
         }
     }
 
-    private func resolveFont(for style: MacStyleRecord) -> (font: UnsafeMutablePointer<ImFont>?, baseSize: Float) {
+    private func resolveFont(for style: MacStyleRecord) -> UnsafeMutablePointer<ImFont>? {
         if style.face.contains(.italic) {
             if style.fontCategory == .serif, let serifItalic = AppFonts.serifItalic {
-                return (serifItalic, 16.0)
+                return serifItalic
             }
             if let italic = AppFonts.italic {
-                return (italic, 16.0)
+                return italic
             }
         }
         switch style.fontCategory {
         case .system:
-            return (AppFonts.charcoal ?? AppFonts.genevaMedium ?? UI.currentFont, 16.0)
+            return AppFonts.charcoal ?? AppFonts.genevaMedium ?? UI.currentFont
         case .monospace:
-            return (AppFonts.monospace ?? AppFonts.geneva ?? UI.currentFont, 12.0)
+            return AppFonts.monospace ?? AppFonts.geneva ?? UI.currentFont
         case .serif:
-            return (AppFonts.serif ?? AppFonts.genevaMedium ?? AppFonts.geneva ?? UI.currentFont, 16.0)
+            return AppFonts.serif ?? AppFonts.genevaMedium ?? AppFonts.geneva ?? UI.currentFont
         case .sansSerif, .symbol:
             if style.face.contains(.bold), let charcoal = AppFonts.charcoal {
-                return (charcoal, 16.0)
+                return charcoal
             }
-            return (AppFonts.genevaMedium ?? AppFonts.geneva ?? UI.currentFont, 15.0)
+            return AppFonts.genevaMedium ?? AppFonts.geneva ?? UI.currentFont
         }
     }
 
@@ -435,7 +436,7 @@ struct SelectableText: Screen {
             func add(_ source: ArraySlice<Character>, width: Float) {
                 line.pieces.append(Piece(
                     start: characters.count, source: Array(source), text: Self.expandTabs(String(source)),
-                    font: run.font, fontSize: run.fontSize, baseSize: run.baseSize,
+                    font: run.font, fontSize: run.fontSize,
                     x: penX, width: width, style: run.style
                 ))
                 line.height = max(line.height, run.lineHeight)
@@ -443,7 +444,7 @@ struct SelectableText: Screen {
                 penX += width
             }
             func measured(_ source: ArraySlice<Character>) -> Float {
-                Self.measure(Self.expandTabs(String(source)), font: run.font) * (run.fontSize / run.baseSize)
+                Self.measure(Self.expandTabs(String(source)), font: run.font, size: run.fontSize)
             }
 
             let runCharacters = Array(run.text)
