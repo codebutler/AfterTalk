@@ -402,11 +402,20 @@ struct MacCommand: AsyncParsableCommand {
 
             // Lossless macOS ZIP (.zip)
             if MacZipArchive.isZip(data) {
+                let limit = sizeLimit.givenBytes.map { Int($0) } ?? 0
                 let archive = try MacZipArchive.parse(
                     data,
-                    maxEntryBytes: sizeLimit.givenBytes.map { Int($0) } ?? MacZipArchive.defaultMaxEntryBytes,
-                    maxTotalBytes: sizeLimit.givenBytes.map { Int($0) } ?? MacZipArchive.defaultMaxTotalBytes
+                    maxEntryBytes: max(MacZipArchive.defaultMaxEntryBytes, limit),
+                    maxTotalBytes: max(MacZipArchive.defaultMaxTotalBytes, limit)
                 )
+                // The parser also counts the AppleDouble files that hold Finder information and resource
+                // forks, so the limit the user gave is checked against the forks that would be written.
+                if let given = sizeLimit.givenBytes {
+                    let total = archive.entries.reduce(0) { $0 + $1.dataFork.count + $1.resourceFork.count }
+                    guard total <= given else {
+                        throw CLIError.commandFailed("The files are larger than --max-size-mb allows.")
+                    }
+                }
                 var destination = try ExtractionFolder(destDir)
                 var extractedFiles = 0
                 for entry in archive.entries {
@@ -441,8 +450,10 @@ struct MacCommand: AsyncParsableCommand {
             let decoded: ClassicMacFile
             let formatLabel: String
             if BinHex4.isBinHex(data) {
+                // The decoder also counts the header (at most 83 bytes, with a 63-byte name) and three
+                // 2-byte checksums (RFC 1741 Section 3). The size of the forks is checked below.
                 decoded = try BinHex4.decode(
-                    data, maxDecodedBytes: sizeLimit.givenBytes.map { Int($0) } ?? BinHex4.defaultMaxDecodedBytes
+                    data, maxDecodedBytes: sizeLimit.givenBytes.map { Int($0) + 128 } ?? BinHex4.defaultMaxDecodedBytes
                 )
                 formatLabel = "BinHex 4.0"
             } else if let version = MacBinary.detectVersion(data) {

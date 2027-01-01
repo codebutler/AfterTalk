@@ -820,7 +820,10 @@ public enum ClassicMacUnpacker {
         budget: inout Budget
     ) throws -> [ClassicMacUnpackedNode] {
         // Clamp RLE90 output budget directly inside BinHex4.decode so RLE bombs fail before allocation.
-        let rleCap = budget.clampedSingleLimitInt()
+        // The margin is for the header and the checksums (at most 89 bytes, RFC 1741 Section 3), which are
+        // not part of the file. The forks are checked against the limit when the file is added.
+        let (withMargin, overflow) = budget.clampedSingleLimitInt().addingReportingOverflow(128)
+        let rleCap = overflow ? Int.max : withMargin
         let decoded: ClassicMacFile
         var expandedBytes = 0
         do {
