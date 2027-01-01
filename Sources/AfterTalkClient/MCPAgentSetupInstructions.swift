@@ -6,9 +6,8 @@
 //
 // Every generator takes the resolved full path to the `aft` executable (GUI MCP hosts
 // such as Claude Desktop, Cursor, and VS Code do not inherit a login shell `PATH`), the
-// host platform (config file locations differ between macOS and Linux), and an optional
-// local Streamable HTTP endpoint URL with its bearer token. Output is deterministic so it can be unit-tested
-// and shared verbatim by the desktop app, CLI, and MCP frontends.
+// and the host platform (config file locations differ between macOS and Linux). Output is
+// deterministic so it can be unit-tested and shared verbatim by the desktop app, CLI, and MCP frontends.
 //
 // Formats produced (and the authoritative grammar each one follows):
 // - JSON snippets: RFC 8259 §7 string escaping, `mcpServers` (Claude Desktop / Cursor /
@@ -102,45 +101,37 @@ public struct MCPAgentInstructions: Sendable, Codable, Equatable {
     public let configFilePath: String?
     /// Ordered copyable code blocks.
     public let snippets: [MCPAgentSnippet]
-    /// Optional trailing one-line note (e.g. how to enable the local HTTP endpoint).
-    public let note: String?
 
     public init(
         agent: MCPAgentKind,
         summary: String,
         configFilePath: String?,
-        snippets: [MCPAgentSnippet],
-        note: String? = nil
+        snippets: [MCPAgentSnippet]
     ) {
         self.agent = agent
         self.summary = summary
         self.configFilePath = configFilePath
         self.snippets = snippets
-        self.note = note
     }
 }
 
 /// Inputs shared by every agent's instruction generator.
 public struct MCPAgentSetupContext: Sendable, Equatable {
-    /// Resolved full path to the `aft` executable.
+    /// Resolved full path to the `aft` executable, or to the AppImage that contains it.
     public var command: String
+    /// Its arguments.
+    public var args: [String]
     /// Host platform (selects macOS vs Linux config file locations).
     public var platform: MountPlatformKind
-    /// Local Streamable HTTP MCP endpoint, or `nil` when the HTTP endpoint is disabled.
-    public var httpURL: String?
-    /// Bearer token that the HTTP endpoint requires.
-    public var httpToken: String
 
     public init(
         command: String,
-        platform: MountPlatformKind = .current,
-        httpURL: String? = nil,
-        httpToken: String = ""
+        args: [String] = MCPAgentSetupInstructions.stdioArgs,
+        platform: MountPlatformKind = .current
     ) {
         self.command = command
+        self.args = args
         self.platform = platform
-        self.httpURL = httpURL
-        self.httpToken = httpToken
     }
 }
 
@@ -151,9 +142,6 @@ public enum MCPAgentSetupInstructions {
 
     /// `aft` subcommand that speaks MCP over stdio.
     public static let stdioArgs = ["mcp"]
-
-    /// Default local Streamable HTTP MCP port (mirrors `LocalMCPHTTPServer.defaultPort`).
-    public static let defaultLocalHTTPPort = 8748
 
     /// Cursor global MCP configuration file.
     public static let cursorGlobalConfigPath = "~/.cursor/mcp.json"
@@ -169,6 +157,7 @@ public enum MCPAgentSetupInstructions {
     /// Full instructions (summary, config path, and copyable snippets) for one agent tab.
     public static func instructions(for agent: MCPAgentKind, context: MCPAgentSetupContext) -> MCPAgentInstructions {
         let cmd = context.command
+        let args = context.args
         switch agent {
         case .claudeCode:
             return MCPAgentInstructions(
@@ -181,7 +170,7 @@ public enum MCPAgentSetupInstructions {
                         id: "claude_code.command",
                         title: "Run in Terminal:",
                         format: .shell,
-                        text: claudeCodeCommand(command: cmd)
+                        text: claudeCodeCommand(command: cmd, args: args)
                     ),
                 ]
             )
@@ -198,7 +187,7 @@ public enum MCPAgentSetupInstructions {
                         id: "claude_desktop.json",
                         title: "Add to claude_desktop_config.json:",
                         format: .json,
-                        text: standardConfigJSON(command: cmd)
+                        text: standardConfigJSON(command: cmd, args: args)
                     ),
                 ]
             )
@@ -214,7 +203,7 @@ public enum MCPAgentSetupInstructions {
                         id: "codex.command",
                         title: "Run in Terminal:",
                         format: .shell,
-                        text: codexCommand(command: cmd)
+                        text: codexCommand(command: cmd, args: args)
                     ),
                 ]
             )
@@ -230,7 +219,7 @@ public enum MCPAgentSetupInstructions {
                         id: "cursor.json",
                         title: "Add to mcp.json:",
                         format: .json,
-                        text: standardConfigJSON(command: cmd)
+                        text: standardConfigJSON(command: cmd, args: args)
                     ),
                 ]
             )
@@ -246,49 +235,33 @@ public enum MCPAgentSetupInstructions {
                         id: "vscode.json",
                         title: "Add to mcp.json:",
                         format: .json,
-                        text: vsCodeConfigJSON(command: cmd)
+                        text: vsCodeConfigJSON(command: cmd, args: args)
                     ),
                 ]
             )
 
         case .other:
-            var snippets = [
-                MCPAgentSnippet(
-                    id: "other.json",
-                    title: "Standard MCP config:",
-                    choiceTitle: "Standard",
-                    format: .json,
-                    text: standardConfigJSON(command: cmd)
-                ),
-                MCPAgentSnippet(
-                    id: "other.command",
-                    title: "Command (stdio):",
-                    choiceTitle: "Command",
-                    format: .shell,
-                    text: stdioCommand(command: cmd)
-                ),
-            ]
-            var note: String?
-            if let url = context.httpURL, !url.isEmpty {
-                snippets.append(
-                    MCPAgentSnippet(
-                        id: "other.http",
-                        title: "Local HTTP config:",
-                        choiceTitle: "HTTP",
-                        format: .json,
-                        text: httpConfigJSON(url: url, token: context.httpToken)
-                    )
-                )
-            } else {
-                note = "To connect over HTTP, turn on the Local HTTP Endpoint in Settings > MCP."
-            }
             return MCPAgentInstructions(
                 agent: agent,
                 summary: "Most MCP apps accept this standard config. Apps that ask for a command can run it "
                     + "directly. Approve each new app in Settings > MCP.",
                 configFilePath: nil,
-                snippets: snippets,
-                note: note
+                snippets: [
+                    MCPAgentSnippet(
+                        id: "other.json",
+                        title: "Standard MCP config:",
+                        choiceTitle: "Standard",
+                        format: .json,
+                        text: standardConfigJSON(command: cmd, args: args)
+                    ),
+                    MCPAgentSnippet(
+                        id: "other.command",
+                        title: "Command (stdio):",
+                        choiceTitle: "Command",
+                        format: .shell,
+                        text: stdioCommand(command: cmd, args: args)
+                    ),
+                ]
             )
         }
     }
@@ -303,18 +276,18 @@ public enum MCPAgentSetupInstructions {
     /// `claude mcp add --scope user aftertalk -- <command> mcp` (Claude Code CLI; the `--` separates the
     /// server's own argv from `claude` options). Without `--scope user`, Claude Code would use the server
     /// only in the folder that the command was run in.
-    public static func claudeCodeCommand(command: String) -> String {
-        "claude mcp add --scope user \(serverName) -- \(stdioCommand(command: command))"
+    public static func claudeCodeCommand(command: String, args: [String] = stdioArgs) -> String {
+        "claude mcp add --scope user \(serverName) -- \(stdioCommand(command: command, args: args))"
     }
 
     /// `codex mcp add aftertalk -- <command> mcp` (OpenAI Codex CLI).
-    public static func codexCommand(command: String) -> String {
-        "codex mcp add \(serverName) -- \(stdioCommand(command: command))"
+    public static func codexCommand(command: String, args: [String] = stdioArgs) -> String {
+        "codex mcp add \(serverName) -- \(stdioCommand(command: command, args: args))"
     }
 
     /// Shell-quoted stdio launch command (`<command> mcp`).
-    public static func stdioCommand(command: String) -> String {
-        ([command] + stdioArgs).map(shellQuoted).joined(separator: " ")
+    public static func stdioCommand(command: String, args: [String] = stdioArgs) -> String {
+        ([command] + args).map(shellQuoted).joined(separator: " ")
     }
 
     /// Claude Desktop config file location for the given platform.
@@ -341,27 +314,9 @@ public enum MCPAgentSetupInstructions {
         """
     }
 
-    /// `mcpServers` JSON for clients that connect over Streamable HTTP. The endpoint refuses requests
-    /// without the token (RFC 6750 §2.1).
-    public static func httpConfigJSON(url: String, token: String) -> String {
-        """
-        {
-          "mcpServers": {
-            "\(serverName)": {
-              "type": "http",
-              "url": \(jsonStringLiteral(url)),
-              "headers": {
-                "Authorization": \(jsonStringLiteral("Bearer \(token)"))
-              }
-            }
-          }
-        }
-        """
-    }
-
     /// VS Code `mcp.json` document (top-level `servers` with an explicit `"type": "stdio"`).
-    public static func vsCodeConfigJSON(command: String) -> String {
-        let argsJSON = stdioArgs.map(jsonStringLiteral).joined(separator: ", ")
+    public static func vsCodeConfigJSON(command: String, args: [String] = stdioArgs) -> String {
+        let argsJSON = args.map(jsonStringLiteral).joined(separator: ", ")
         return """
         {
           "servers": {
@@ -376,27 +331,13 @@ public enum MCPAgentSetupInstructions {
     }
 
     /// Codex `~/.codex/config.toml` table.
-    public static func codexConfigTOML(command: String) -> String {
-        let argsTOML = stdioArgs.map(tomlBasicString).joined(separator: ", ")
+    public static func codexConfigTOML(command: String, args: [String] = stdioArgs) -> String {
+        let argsTOML = args.map(tomlBasicString).joined(separator: ", ")
         return """
         [mcp_servers.\(serverName)]
         command = \(tomlBasicString(command))
         args = [\(argsTOML)]
         """
-    }
-
-    /// Local Streamable HTTP MCP endpoint URL, or `nil` when the endpoint is disabled.
-    /// Empty or out-of-range ports fall back to `defaultLocalHTTPPort`.
-    public static func localHTTPURL(enabled: Bool, port: String) -> String? {
-        guard enabled else { return nil }
-        let trimmed = port.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolved: Int
-        if let value = Int(trimmed), (1...65535).contains(value) {
-            resolved = value
-        } else {
-            resolved = defaultLocalHTTPPort
-        }
-        return "http://127.0.0.1:\(resolved)/mcp"
     }
 
     // MARK: - Quoting & Escaping
