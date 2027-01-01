@@ -3,6 +3,8 @@
 //
 // The address of a daemon's remote management, as a person types it.
 
+#if !os(WASI)
+
 public import AppleTalkP2P
 import Foundation
 
@@ -87,3 +89,5 @@ public enum RemoteAdminEndpoint: Sendable, Equatable {
         }
     }
 }
+
+#endif
