@@ -116,12 +116,12 @@ struct ChatPersonRow: Equatable {
             let others = [writer.user, writer.person == writer.user ? nil : writer.person].compactMap(\.self)
                 .filter { !$0.isUser(of: writer.name) }
             let heading = ChatPersonRow(
-                kind: .computer, name: "\(shown(writer.name)), away",
+                kind: .computer, title: shown(writer.name), presence: .away,
                 detail: "\(shown((others.last ?? writer.person).name)) wrote here and has left.", computer: computer, correspondent: user
             )
             return [heading] + others.map { person in
                 ChatPersonRow(
-                    kind: .member, name: [person.name, person.computer].compactMap { $0.map(shown) }.joined(separator: ", "),
+                    kind: .member, title: shown(person.name), device: person.computer.map(shown), presence: .away,
                     detail: "\(shown(person.name)) wrote here and has left.", computer: computer,
                     correspondent: person == writer.user ? user : nil
                 )
