@@ -13,7 +13,7 @@ let package = Package(
         .library(name: "CLibDataChannel", targets: ["CLibDataChannel"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-nio-ssl", from: "2.29.0"),
+        .package(url: "https://github.com/apple/swift-nio-ssl", from: "2.39.1"),
     ],
     targets: [
         .target(
