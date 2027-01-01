@@ -801,6 +801,17 @@ struct RemoteAFPProxyVolumeTests {
         // Inside AppleTalk p. 13-19: 'p', the type and the auxiliary type, high byte first.
         #expect(Data(game.finderInfo.prefix(8)) == Data([0x70, 0x06, 0xDB, 0x03]) + Data("pdos".utf8))
         #expect(AFPSessionHandler.proDOSInfo6(for: game) == params.proDOSInfo)
+        // Applications and files of no known type keep their auxiliary type too.
+        for type: UInt8 in [0xB3, 0xFF, 0x00] {
+            for aux: [UInt8] in [[0x03, 0xDB], [0, 0]] {
+                var info = SettableFileDirParams()
+                info.bitmap = SettableFileDirParams.proDOSInfoBit
+                info.proDOSInfo = Data([type, 0] + aux + [0, 0])
+                try await proxy.setFileDirParams(directoryID: 2, path: "Game", params: info)
+                let read = try await proxy.getFileDirParams(directoryID: 2, path: "Game")
+                #expect(AFPSessionHandler.proDOSInfo6(for: read) == info.proDOSInfo)
+            }
+        }
 
         await #expect(throws: AFPVolumeError.self) { try await proxy.setFileDirParams(directoryID: 2, path: "Folder", params: params) }
         params.proDOSInfo = Data([0x0F, 0, 0, 2, 0, 0])

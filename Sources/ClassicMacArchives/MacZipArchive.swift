@@ -99,6 +99,19 @@ public struct MacZipEntry: Equatable, Sendable {
         return ["", ".", ".."].contains(component) ? "Untitled" : component
     }
 
+    /// A name for a folder that no folder beside it has, with a number if `component` is taken.
+    ///
+    /// ``MacZipWriter`` knows folders only by their path, so two Mac folders that end up with one name here, such as
+    /// "A\\B" and "A-B", would become one folder. Files don't need this, the writer numbers them itself.
+    public static func folderComponent(_ component: String, taken: inout Set<String>) -> String {
+        var name = component, number = 2
+        while !taken.insert(name).inserted {
+            name = "\(component) \(number)"
+            number += 1
+        }
+        return name
+    }
+
     /// Convert a file entry into a ``ClassicMacFile`` ready for AFP upload or MacBinary/local export.
     public func toClassicMacFile() -> ClassicMacFile {
         let fi = finderInfo ?? FinderInfo(isDirectory: false)

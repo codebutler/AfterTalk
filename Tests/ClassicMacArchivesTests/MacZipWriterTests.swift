@@ -55,6 +55,13 @@ struct MacZipWriterTests {
         #expect(parsed.map(\.pathComponents) == [[stored]])
     }
 
+    @Test("Two folders whose names become the same stay two folders")
+    func folderNames() {
+        var taken: Set<String> = []
+        let names = ["A\\B", "A-B", "A-B 2", "C"].map { MacZipEntry.folderComponent(MacZipEntry.component(named: $0), taken: &taken) }
+        #expect(names == ["A-B", "A-B 2", "A-B 2 2", "C"])
+    }
+
     @Test("Each entry reaches the sink before the next one is read")
     func writesIncrementally() throws {
         var received = 0

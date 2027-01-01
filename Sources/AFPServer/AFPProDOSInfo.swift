@@ -380,7 +380,11 @@ public struct AFPProDOSInfo: Sendable, Equatable {
     /// Derive a 32-byte Macintosh `FinderInfo` block from this `AFPProDOSInfo` per the
     /// ProDOS-to-Finder mapping table in *Inside AppleTalk, Second Edition* Ch. 13 p. 13-19,
     /// preserving bytes `8..<32` (Finder flags, coordinates, FXInfo) from `existingFinderInfo`.
-    public func applyingToFinderInfo(_ existingFinderInfo: Data) -> Data {
+    ///
+    /// - Parameter keepingAuxType: The Finder type is all that gets stored. The table's names for applications and for
+    ///   the unknown type have no room for an auxiliary type, so one that isn't zero then goes into the general form
+    ///   `'p' X YY`, which ``derivedFromFinderInfo(_:existingAuxType:)`` reads for every type.
+    public func applyingToFinderInfo(_ existingFinderInfo: Data, keepingAuxType: Bool = false) -> Data {
         var out = Data(existingFinderInfo.prefix(32))
         if out.count < 32 {
             out.append(Data(count: 32 - out.count))
@@ -388,6 +392,8 @@ public struct AFPProDOSInfo: Sendable, Equatable {
 
         let fdType: [UInt8]
         switch (fileType, auxType) {
+        case (_, 1...) where keepingAuxType:
+            fdType = [0x70, fileType, UInt8(auxType >> 8), UInt8(auxType & 0xFF)]
         case (0x04, 0x0000):
             // ProDOS text -> 'TEXT'
             fdType = [0x54, 0x45, 0x58, 0x54]

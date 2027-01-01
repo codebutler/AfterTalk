@@ -140,8 +140,9 @@ public actor AFPFuseFileSystem {
     private var openDirs: [UInt64: OpenDirHandle] = [:]
     /// Dates set on files while they were open for writing, by FUSE node (``restoreDate(of:)``).
     private var datesToRestore: [UInt64: Date] = [:]
-    /// Files whose length was changed through a fork that is still open, by FUSE node (``withOwnLength(_:)``).
-    private var resizedWhileOpen: Set<UInt64> = []
+    /// How many changes of its length each open file has had that the server's catalog may not show yet, by FUSE node
+    /// (``withOwnLength(_:)``).
+    private var resizedWhileOpen: [UInt64: Int] = [:]
 
     /// Creates a FUSE dispatcher bound to an already-connected `AFPClient` and open AFP volume.
     ///
@@ -379,6 +380,8 @@ public actor AFPFuseFileSystem {
         let clearedForks = openForks.count
         currentVolumeID = outcome.value
         reconnectGeneration = outcome.generation
+        // The old session's forks are closed, so the server's catalog has their lengths.
+        resizedWhileOpen.removeAll()
         needsReconnect = false
         // Invalidate all session-scoped AFP OForkRefNums from the previous session;
         // ensureValidFork() will lazily reopen them via FPOpenFork on the next I/O.
@@ -586,7 +589,7 @@ public actor AFPFuseFileSystem {
     /// flushed or closed (*Inside Macintosh: Files*, PBFlushFile). The kernel takes the length as the end of the file,
     /// so with the older one a program that appends would overwrite what it has just written.
     private func withOwnLength(_ item: AFPFuseItem) -> AFPFuseItem {
-        guard resizedWhileOpen.contains(item.fuseNodeID), let own = cache.get(fuseNodeID: item.fuseNodeID) else { return item }
+        guard resizedWhileOpen[item.fuseNodeID] != nil, let own = cache.get(fuseNodeID: item.fuseNodeID) else { return item }
         var item = item
         item.dataForkLength = own.dataForkLength
         return item
@@ -640,7 +643,7 @@ public actor AFPFuseFileSystem {
                         let forkRef = try await ensureValidFork(for: req.fh, requireWrite: true)
                         try await client.setForkParams(forkRef, length: newSize, resourceFork: false)
                     }
-                    resizedWhileOpen.insert(header.nodeid)
+                    resizedWhileOpen[header.nodeid, default: 0] += 1
                 } else {
                     try await performWithReconnect(.mustNotRepeat) {
                         let ref = try await client.openFork(
@@ -914,7 +917,7 @@ public actor AFPFuseFileSystem {
             }
 
             if wantsTrunc {
-                resizedWhileOpen.insert(header.nodeid)
+                resizedWhileOpen[header.nodeid, default: 0] += 1
                 if var fresh = cache.get(fuseNodeID: header.nodeid) {
                     fresh.dataForkLength = 0
                     cache.upsert(fresh)
@@ -1059,7 +1062,7 @@ public actor AFPFuseFileSystem {
                     item.modificationDate = Date()
                     cache.upsert(item)
                 }
-                resizedWhileOpen.insert(descriptor.fuseNodeID)
+                resizedWhileOpen[descriptor.fuseNodeID, default: 0] += 1
             }
 
             let out = FuseWriteOut(size: UInt32(written))
@@ -1089,6 +1092,7 @@ public actor AFPFuseFileSystem {
               binding.generation == reconnectGeneration else {
             return FuseOutHeader.encodeSuccess(unique: header.unique)
         }
+        let resizes = resizedWhileOpen[descriptor.fuseNodeID]
         do {
             try await performWithReconnect(.mustNotRepeat) {
                 try await client.flushFork(binding.forkRefNum)
@@ -1096,6 +1100,9 @@ public actor AFPFuseFileSystem {
         } catch {
             return encodeAFPError(error, unique: header.unique)
         }
+        // The server's catalog is right again, and it also has what others added to the file. Only a write that came
+        // in during the flush still needs our own length.
+        if resizedWhileOpen[descriptor.fuseNodeID] == resizes { resizedWhileOpen[descriptor.fuseNodeID] = nil }
         await restoreDate(of: descriptor.fuseNodeID)
         return FuseOutHeader.encodeSuccess(unique: header.unique)
     }
@@ -1112,7 +1119,7 @@ public actor AFPFuseFileSystem {
         }
         if let nodeID = descriptor?.fuseNodeID, !openFileDescriptors.values.contains(where: { $0.writable && $0.fuseNodeID == nodeID }) {
             datesToRestore[nodeID] = nil
-            resizedWhileOpen.remove(nodeID)
+            resizedWhileOpen[nodeID] = nil
         }
         return FuseOutHeader.encodeSuccess(unique: header.unique)
     }

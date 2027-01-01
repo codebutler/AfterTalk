@@ -1053,6 +1053,11 @@ struct AFP3ServerTests {
         try await chmod("run.sh", 0o100775)
         #expect(try mode("run.sh") == 0o775)
 
+        // Clients don't see the sticky bit, so they can't mean to remove it.
+        try FileManager.default.setAttributes([.posixPermissions: 0o1770], ofItemAtPath: folder.path)
+        try await chmod("Folder", 0o040750)
+        #expect(try mode("Folder") == 0o1750)
+
         // FPUnixPrivs: UID, GID, permissions, user access rights. Nobody can write to a read-only volume.
         let sent = AFPSessionHandler.unixPrivs16(isDirectory: false, permissions: 0o775, uid: 2, isReadOnlyVolume: false)
         #expect(readBE32(sent, at: 8) == 0o100775)

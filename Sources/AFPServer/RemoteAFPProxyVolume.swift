@@ -1113,7 +1113,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
                 }
             } else if newFinderInfo == nil {
                 let current = target.finderInfo?.data ?? Data(count: 32)
-                newFinderInfo = FinderInfo(data: proDOS.applyingToFinderInfo(current), isDirectory: false)
+                newFinderInfo = FinderInfo(data: proDOS.applyingToFinderInfo(current, keepingAuxType: true), isDirectory: false)
             }
         }
         let finderInfo = newFinderInfo

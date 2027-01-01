@@ -1051,6 +1051,17 @@ struct MountedVolumeTests {
         // fuse_entry_out: 40 bytes before the attributes.
         #expect(try await rig.request(.lookup, cStringPayload("Log")).body.readLE64(at: 48) == 5)
 
+        // A flush brings the catalog up to date, so from then on it also has what others add.
+        var flush = Data()
+        flush.appendLE64(file.handle)
+        flush.append(Data(count: 16))
+        #expect(try await rig.request(.flush, node: file.node, flush).error == 0)
+        try setLengthOnServer(9)
+        #expect(try await length() == 9)
+        #expect(try await rig.write(file, at: 9, Data("!".utf8)) == 0)
+        try setLengthOnServer(0)
+        #expect(try await length() == 10)
+
         var release = Data()
         release.appendLE64(file.handle)
         release.append(Data(count: 16))

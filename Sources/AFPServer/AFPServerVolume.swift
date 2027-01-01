@@ -1611,6 +1611,13 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             parsedProDOS = decoded
         }
 
+        // Bit 15 (0x8000): AFP 3.0+ UNIX privileges, of which the permission bits are kept. The server always acts as
+        // the user who runs it, so the owner and group stay. This is the one change that the host can refuse, so it
+        // comes first: a request that fails has changed nothing.
+        if params.bitmap & SettableFileDirParams.unixPrivsBit != 0 {
+            try setUnixMode(params.unixPermissions, isDirectory: isDir.boolValue, resolvedURL: resolvedURL)
+        }
+
         // Bit 0 (0x0001): File/Directory Attributes (bit 15 = Set/Clear flag; Inside AppleTalk pp. 13-17, 13-20–13-21).
         if params.bitmap & SettableFileDirParams.attributesBit != 0 {
             let mask = params.attributes & 0x7FFF
@@ -1678,11 +1685,6 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
         if !fsAttrs.isEmpty {
             try? FileManager.default.setAttributes(fsAttrs, ofItemAtPath: resolvedURL.path)
-        }
-        // Bit 15 (0x8000): AFP 3.0+ UNIX privileges, of which the permission bits are kept. The server always acts as
-        // the user who runs it, so the owner and group stay.
-        if params.bitmap & SettableFileDirParams.unixPrivsBit != 0 {
-            try setUnixMode(params.unixPermissions, isDirectory: isDir.boolValue, resolvedURL: resolvedURL)
         }
         catalogMutationCount &+= 1
         // Attributes, dates and ProDOS info are saved with the object's ID, so it needs one.
@@ -1846,19 +1848,26 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     /// The permission bits of a file or folder, without the special ones (setuid, setgid, sticky).
     private static func unixMode(of url: URL) -> UInt16? {
+        allModeBits(of: url).map { $0 & 0o777 }
+    }
+
+    /// The permission bits of a file or folder with the special ones.
+    private static func allModeBits(of url: URL) -> UInt16? {
         var info = stat()
         guard unsafe stat(url.path, &info) == 0 else { return nil }
-        return UInt16(truncatingIfNeeded: info.st_mode) & 0o777
+        return UInt16(truncatingIfNeeded: info.st_mode) & 0o7777
     }
 
     /// Changes the permission bits of a file or folder as `chmod` on a client asks for.
     ///
     /// The server's own user keeps the access it needs to go on serving the object, and write permission for the group
-    /// or others is never added: it would let other users of this computer change what is shared.
+    /// or others is never added: it would let other users of this computer change what is shared. The special bits stay as
+    /// they are, because clients don't see them: without its sticky bit, a folder would let its group delete the files
+    /// of others.
     private func setUnixMode(_ permissions: UInt32, isDirectory: Bool, resolvedURL: URL) throws {
-        guard let current = Self.unixMode(of: resolvedURL) else { throw AFPVolumeError.accessDenied }
+        guard let current = Self.allModeBits(of: resolvedURL) else { throw AFPVolumeError.accessDenied }
         let wanted = UInt16(truncatingIfNeeded: permissions) & 0o777
-        let mode = wanted & ~(0o022 & ~current) | (isDirectory ? 0o700 : 0o600)
+        let mode = wanted & ~(0o022 & ~current) | (isDirectory ? 0o700 : 0o600) | (current & 0o7000)
         guard mode != current else { return }
         do {
             try FileManager.default.setAttributes([.posixPermissions: Int(mode)], ofItemAtPath: resolvedURL.path)
