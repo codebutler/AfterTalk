@@ -67,19 +67,24 @@ public actor MCPBinaryTunnelTransport: Transport {
             if let newline = rest.firstIndex(of: 0x0A) {
                 line.append(rest[..<newline])
                 rest = rest[rest.index(after: newline)...]
+                try checkLineLength()
                 if !line.isEmpty { return takeLine() }
                 continue
             }
             line.append(rest)
             rest = Data()[...]
-            guard line.count <= Self.maxLineBytes else {
-                throw AfterTalkMCPError.operationFailed("MCP message exceeds \(Self.maxLineBytes) bytes.")
-            }
+            try checkLineLength()
             // A cancelled read ends the input as well.
             guard let chunk = try? await channel.nextChunk() else {
                 return line.isEmpty ? nil : takeLine()
             }
             rest = chunk[...]
+        }
+    }
+
+    private func checkLineLength() throws {
+        guard line.count <= Self.maxLineBytes else {
+            throw AfterTalkMCPError.operationFailed("MCP message exceeds \(Self.maxLineBytes) bytes.")
         }
     }
 

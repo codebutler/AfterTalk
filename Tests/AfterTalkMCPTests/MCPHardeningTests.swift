@@ -934,6 +934,49 @@ struct MCPHardeningTests {
         await daemon.closeAll()
     }
 
+    @Test("Without a named network, a capture checks the default one", arguments: [
+        ("aurp", "aurp://127.0.0.1:9", false), ("tashtalk", "/dev/null", false), ("ltoudp", "en0", true), ("ethertalk", "en0", true),
+    ])
+    func defaultCaptureNetwork(type: String, interface: String, isAllowed: Bool) {
+        var config = MCPConfiguration(mode: .standalone)
+        config.defaultTransportType = type
+        config.defaultInterface = interface
+        #expect(StandaloneMCPBackend(configuration: config).listensHere(nil, isGiven: false) == isAllowed)
+    }
+
+    @Test("A tunnel message may be as long as the limit and not a byte longer", arguments: [0, 1])
+    func tunnelLineLimit(extra: Int) async throws {
+        let (toDaemon, daemonIn) = AsyncStream.makeStream(of: Data.self)
+        let (toClient, clientIn) = AsyncStream.makeStream(of: Data.self)
+        let (opened, openedIn) = AsyncStream.makeStream(of: BinaryTunnelChannel.self)
+        let client = BinaryTunnelMultiplexer(isClient: true, sendRawFrame: { daemonIn.yield($0) })
+        let daemon = BinaryTunnelMultiplexer(
+            isClient: false, sendRawFrame: { clientIn.yield($0) }, onOpenChannel: { channel, _ in
+                openedIn.yield(channel)
+                return BinaryTunnelOpenAck(ok: true)
+            }
+        )
+        let pumps = [
+            Task { for await frame in toDaemon { await daemon.handleIncomingFrame(frame) } },
+            Task { for await frame in toClient { await client.handleIncomingFrame(frame) } },
+        ]
+        defer { pumps.forEach { $0.cancel() } }
+        let channel = try await client.openChannel(kind: .mcp).0
+        let served = try #require(await opened.first { _ in true })
+        let count = MCPBinaryTunnelTransport.maxLineBytes + extra
+        // The line's last bytes and its end come in one chunk.
+        let sender = Task { try? await channel.send(Data(repeating: 0x20, count: count) + [0x0A]) }
+        defer { sender.cancel() }
+        var lines = await MCPBinaryTunnelTransport(channel: served).receive().makeAsyncIterator()
+        if extra == 0 {
+            #expect(try await lines.next()?.count == count)
+        } else {
+            await #expect(throws: AfterTalkMCPError.self) { _ = try await lines.next() }
+        }
+        await daemon.closeAll()
+        await client.closeAll()
+    }
+
     @Test("The stdio proxy delivers replies that arrive after the client closes its input")
     func proxyDrainsReplies() async throws {
         let path = "/tmp/aft-mcp-\(UUID().uuidString.prefix(8)).sock"

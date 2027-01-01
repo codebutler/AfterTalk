@@ -18,15 +18,16 @@ extension StandaloneMCPBackend {
 
     /// Whether a capture on `spec` only listens to a network that this computer is on. A tunnel would send to a
     /// host of the client's choice, and a serial port would open a file of its choice.
+    /// Without a named network the default one is checked, because it can be a tunnel too.
     /// - Parameter isGiven: Whether the client named a network, also one that could not be read.
     nonisolated func listensHere(_ spec: TransportSpec?, isGiven: Bool) -> Bool {
-        guard isGiven else { return true }
-        guard let spec, let (transport, _) = try? spec.resolveNetworkTransport(
+        // A default that does not work gets its own error when the capture starts.
+        guard let spec = isGiven ? spec : TransportSpec(), let (transport, _) = try? spec.resolveNetworkTransport(
             defaultInterface: configuration.defaultInterface, defaultTransportType: configuration.defaultTransportType
-        ) else { return false }
+        ) else { return !isGiven }
         switch transport {
         case .etherTalk(let interface):
-            return PlatformFactory.interfaceIndex(interface) != 0
+            return !isGiven || PlatformFactory.interfaceIndex(interface) != 0
         case .ltoUDP(let group, _):
             return LToUDPConstants.isMulticastGroup(group)
         default:

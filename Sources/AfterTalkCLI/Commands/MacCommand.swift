@@ -402,14 +402,13 @@ struct MacCommand: AsyncParsableCommand {
 
             // Lossless macOS ZIP (.zip)
             if MacZipArchive.isZip(data) {
-                let limit = sizeLimit.givenBytes.map { Int($0) } ?? 0
                 let archive = try MacZipArchive.parse(
                     data,
-                    maxEntryBytes: max(MacZipArchive.defaultMaxEntryBytes, limit),
-                    maxTotalBytes: max(MacZipArchive.defaultMaxTotalBytes, limit)
+                    maxEntryBytes: sizeLimit.givenBytes.map { Int($0) } ?? MacZipArchive.defaultMaxEntryBytes,
+                    maxTotalBytes: sizeLimit.givenBytes.map { Int($0) } ?? MacZipArchive.defaultMaxTotalBytes
                 )
-                // The parser also counts the AppleDouble files that hold Finder information and resource
-                // forks, so the limit the user gave is checked against the forks that would be written.
+                // The parser lets each AppleDouble file be a little larger, for what is not part of a fork, so the
+                // exact limit is checked here.
                 if let given = sizeLimit.givenBytes {
                     let total = archive.entries.reduce(0) { $0 + $1.dataFork.count + $1.resourceFork.count }
                     guard total <= given else {
@@ -529,7 +528,7 @@ struct MacCommand: AsyncParsableCommand {
             @Argument(help: "Inner path to the file inside the HFS volume (e.g. 'System Folder/Finder' or '/Read Me')")
             var innerPath: String
 
-            @Option(name: [.short, .long], help: "Output local file path (default: ./<filename>)")
+            @Option(name: [.short, .long], help: "Output local file path (default: ./<filename>, with a number when that is already there)")
             var output: String?
 
             func run() async throws {
@@ -547,9 +546,11 @@ struct MacCommand: AsyncParsableCommand {
                 if let output, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     destURL = MacCommandHelpers.expandURL(output)
                 } else {
-                    let safeName = MacCommandHelpers.sanitizePathComponent(file.filename)
-                    destURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-                        .appendingPathComponent(safeName)
+                    // The disk image chose this name, so it must not replace anything.
+                    var destination = try ExtractionFolder(
+                        URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+                    )
+                    destURL = try destination.url(for: [file.filename], isDirectory: false)
                 }
 
                 try FileManager.default.createDirectory(
