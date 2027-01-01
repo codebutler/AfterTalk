@@ -23,7 +23,7 @@ import Glibc
 import Testing
 import TestSupport
 import MCP
-import AfterTalkMCP
+@testable import AfterTalkMCP
 import AFPProtocol
 import AFPServer
 import AppleTalkCore
