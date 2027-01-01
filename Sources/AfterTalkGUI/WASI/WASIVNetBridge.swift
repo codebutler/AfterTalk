@@ -13,6 +13,7 @@ import AppleTalkCore
 import AppleTalkP2P
 import AppleTalkRouter
 import HostPolledExecutor
+import Utilities
 
 // MARK: - Host Imports ("aftertalk_gui")
 
@@ -854,7 +855,8 @@ enum WASIP2PBridge {
               let mgr = P2PManager.activeInstance else {
             return
         }
-        let mappedPeers = (decoded.peers?.elements ?? []).map { p in
+        let peers: [IncomingP2PState.Peer] = decoded.peers?.elements ?? []
+        let mappedPeers = peers.map { p in
             WASIBrowserPeerInfo(
                 peerID: p.peerId,
                 displayName: p.displayName,
@@ -866,7 +868,8 @@ enum WASIP2PBridge {
                 rxFrames: p.rxFrames ?? 0
             )
         }
-        let mappedDir = (decoded.directoryPeers?.elements ?? []).map { d in
+        let directoryPeers: [IncomingP2PState.DirPeer] = decoded.directoryPeers?.elements ?? []
+        let mappedDir = directoryPeers.map { d in
             DirectoryPeerCard(
                 peerID: d.peerID,
                 displayName: d.displayName,
@@ -878,7 +881,8 @@ enum WASIP2PBridge {
                 seenAt: d.seenAtMs.map { Date(timeIntervalSince1970: $0 / 1000.0) } ?? Date()
             )
         }
-        let mappedRelays: [SignalingRelayStatus] = (decoded.relayStatuses?.elements ?? []).map { r in
+        let relayStatuses: [IncomingP2PState.RelayStatus] = decoded.relayStatuses?.elements ?? []
+        let mappedRelays: [SignalingRelayStatus] = relayStatuses.map { r in
             let st: SignalingRelayStatus.State = SignalingRelayStatus.State(rawValue: r.state) ?? .disconnected
             let lastConn = r.lastConnectedAt.map { Date(timeIntervalSince1970: $0 / 1000.0) }
             return SignalingRelayStatus(
