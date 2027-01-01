@@ -612,7 +612,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AirPrintBridgeTests",
         dependencies: [
-            "AirPrintBridge", "PAPProtocol", "AppleTalkCore", "Utilities",
+            "TestSupport", "AirPrintBridge", "PAPProtocol", "AppleTalkCore", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -727,7 +727,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "RetroProxyTests",
         dependencies: [
-            "RetroProxy",
+            "TestSupport", "RetroProxy",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),

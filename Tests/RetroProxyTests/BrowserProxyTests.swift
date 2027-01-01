@@ -4,6 +4,7 @@
 // The parts of the web demo's Retro Proxy that need no browser.
 
 import Foundation
+import TestSupport
 import Testing
 @testable import RetroProxy
 
@@ -71,9 +72,11 @@ struct RetroPageSimplifierTests {
     }
 
     @Test("Pages made of unfinished tags take linear time", .timeLimit(.minutes(1)))
-    func hostilePages() {
-        for part in ["<svg>", "<script/>", "<!--", "<a x=\"", "<a x='\">", "<", "</script", "<template><script>"] {
-            _ = clean(String(repeating: part, count: 200_000))
+    func hostilePages() async {
+        await onOwnThreads {
+            for part in ["<svg>", "<script/>", "<!--", "<a x=\"", "<a x='\">", "<", "</script", "<template><script>"] {
+                _ = clean(String(repeating: part, count: 200_000))
+            }
         }
     }
 }

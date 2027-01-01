@@ -70,6 +70,8 @@ docker compose -f deploy/docker/docker-compose.yml up -d --build
 docker exec aftertalk-daemon aft daemon status
 ```
 
+The configuration is in the volume `aftertalk_config`. Trusted peers, the identity for peers and the file IDs of shared folders are in `aftertalk_state`. Both stay when the container is built again. With `docker run`, mount a volume at `/etc/aftertalk` and at `/var/lib/aftertalk`.
+
 ## Turnkey Raspberry Pi Appliance
 
 Run the turnkey installer on Raspberry Pi OS (Debian 12/13 arm64/armhf):
@@ -80,8 +82,9 @@ sudo ./deploy/raspberry-pi/install-pi-daemon.sh --host-name "Studio Pi" --interf
 
 Pass `--lan-port 8749` for direct LAN HTTPS/WSS connections (`wss://<pi-ip>:8749/ws` with an auto-generated persistent self-signed X.509 P-256 certificate and SHA-256 fingerprint pinning).
 
-To package a self-contained Debian `.deb` appliance from a release build:
+To package a self-contained Debian `.deb` appliance, build `aft` with the Swift libraries inside. Without `--static-swift-stdlib` it only starts on a computer that has Swift, so the script refuses it.
 
 ```bash
+swift build -c release --product aft --static-swift-stdlib
 ./deploy/raspberry-pi/build-deb.sh .build/release/aft 1.0.0 arm64 dist/
 ```
