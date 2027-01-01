@@ -76,7 +76,6 @@ export const OP = {
   SPAWN: 9,
   SPAWN_PIPELINE: 10,
   SPAWN_REDIRECT: 11,
-  SPAWN_CAPTURE: 12,
   POLL_STDIN: 13,
   GET_WINSIZE: 14,
   FORK_RUN: 15,
@@ -97,6 +96,7 @@ export const OP = {
   POLL_TTY: 30,
   SYNC: 31,
   CLOSE: 32,
+  FORK_CAPTURED: 33,
 };
 
 export const POLL_READABLE = 1;
@@ -177,8 +177,23 @@ export function decodeResponse(v) {
   };
 }
 
-// ── OP.SPAWN / PIPELINE / REDIRECT / CAPTURE / FORK Codecs ──────────────────
-// Exact wire format produced by Yore's `yore_spawn.c` & `ash-forkshell.patch`.
+// ── OP.SPAWN / PIPELINE / REDIRECT / FORK Codecs ──────────────────
+// Exact wire format produced by Yore's `yore_spawn.c` & `ash-forkshell.patch`, with the changes in
+// `vendor/busybox/aftertalk.patch`: each request ends with the shell's exported variables.
+
+/** Reads NUL-terminated `NAME=value` strings up to the end of a request. */
+function decodeEnvironment(raw, start) {
+  const env = {};
+  for (let off = start; off < raw.length;) {
+    const end = raw.indexOf(0, off);
+    if (end < 0) break;
+    const entry = dec.decode(raw.slice(off, end));
+    const eq = entry.indexOf('=');
+    if (eq > 0) env[entry.slice(0, eq)] = entry.slice(eq + 1);
+    off = end + 1;
+  }
+  return env;
+}
 
 export function encodeSpawn(v, argbufBytes, argc) {
   if (argbufBytes.length > v.capacity) throw new VfsError('EMSGSIZE', '<spawn>');
@@ -205,7 +220,7 @@ export function decodeSpawn(v) {
       if (argv.length >= argc) break;
     }
   }
-  return { argv, cwd };
+  return { argv, cwd, env: decodeEnvironment(raw, start) };
 }
 
 export function encodeSpawnResult(v, exitCode) {
@@ -255,7 +270,7 @@ export function decodeSpawnPipeline(v) {
     }
     stages.push(argv);
   }
-  return { stages, cwd };
+  return { stages, cwd, env: decodeEnvironment(raw, off) };
 }
 
 export function encodeSpawnRedirect(v, buf, argc, nredirs) {
@@ -299,72 +314,53 @@ export function decodeSpawnRedirect(v) {
     redirs.push({ fd, op, path });
   }
 
-  return { argv, redirs, cwd };
+  return { argv, redirs, cwd, env: decodeEnvironment(raw, off) };
 }
 
-export function encodeSpawnCapture(v, argbufBytes, argc) {
-  if (argbufBytes.length > v.capacity) throw new VfsError('EMSGSIZE', '<spawn_capture>');
-  v.data.set(argbufBytes, 0);
-  v.ctrl[I_OP] = OP.SPAWN_CAPTURE;
-  v.ctrl[I_REQ_LEN] = argbufBytes.length;
-  v.ctrl[I_ARG_LEN] = argc;
-  return v;
-}
-
-export function decodeSpawnCapture(v) {
-  return decodeSpawn(v);
-}
-
-export function encodeSpawnCaptureResult(v, captured) {
-  if (!captured) {
-    v.ctrl[I_STATUS] = 1;
-    v.ctrl[I_WROTE] = 0;
-    v.ctrl[I_RES_LEN] = 0;
-    return v;
-  }
-  const toWrite = captured.length > v.capacity ? v.capacity : captured.length;
-  v.data.set(captured.subarray(0, toWrite), 0);
-  v.ctrl[I_STATUS] = 0;
-  v.ctrl[I_WROTE] = toWrite;
-  v.ctrl[I_RES_LEN] = toWrite;
-  return v;
-}
-
+/**
+ * Returns the block when it is too long for `v`, as it is when a variable holds a lot of text. It then
+ * travels with the message that wakes the main thread.
+ */
 export function encodeFork(v, op, blockBytes, bg = 0) {
-  if (blockBytes.length > v.capacity) throw new VfsError('EMSGSIZE', '<fork>');
-  v.data.set(blockBytes, 0);
+  const fits = blockBytes.length <= v.capacity;
+  if (fits) v.data.set(blockBytes, 0);
   v.ctrl[I_OP] = op;
   v.ctrl[I_REQ_LEN] = blockBytes.length;
   v.ctrl[I_ARG_OFF] = bg | 0;
   v.ctrl[I_ARG_LEN] = 0;
-  return v;
+  return fits ? undefined : blockBytes;
 }
 
-export function decodeFork(v) {
+export function decodeFork(v, longBlock) {
   return {
-    block: v.data.slice(0, v.ctrl[I_REQ_LEN]),
+    block: longBlock ?? v.data.slice(0, v.ctrl[I_REQ_LEN]),
     bg: v.ctrl[I_ARG_OFF],
   };
 }
 
-export function encodeForkCaptureResult(v, result) {
+/**
+ * The output of `$(...)` from `offset` on, as much as fits. `I_ARG_OFF` holds its whole length, so that
+ * the worker can ask for the rest with `OP.FORK_CAPTURED`.
+ */
+export function encodeForkCaptureResult(v, result, offset = 0) {
   if (!result) {
     v.ctrl[I_STATUS] = 1;
     v.ctrl[I_WROTE] = 0;
     v.ctrl[I_RES_LEN] = 0;
     return v;
   }
-  const toWrite = result.captured.length > v.capacity ? v.capacity : result.captured.length;
-  v.data.set(result.captured.subarray(0, toWrite), 0);
+  const part = result.captured.subarray(offset, offset + v.capacity);
+  v.data.set(part, 0);
   v.ctrl[I_STATUS] = 0;
-  v.ctrl[I_WROTE] = toWrite;
-  v.ctrl[I_RES_LEN] = toWrite;
+  v.ctrl[I_WROTE] = part.length;
+  v.ctrl[I_RES_LEN] = part.length;
+  v.ctrl[I_ARG_OFF] = result.captured.length;
   v.ctrl[I_ARG_LEN] = result.status & 0xff;
   return v;
 }
 
-export function decodeForkPipeline(v) {
-  const raw = v.data.slice(0, v.ctrl[I_REQ_LEN]);
+export function decodeForkPipeline(v, longBlock) {
+  const raw = longBlock ?? v.data.slice(0, v.ctrl[I_REQ_LEN]);
   let off = 0;
   const readI32 = () => {
     const val = raw[off] | (raw[off + 1] << 8) | (raw[off + 2] << 16) | (raw[off + 3] << 24);
@@ -547,21 +543,10 @@ export class SyncVfsClient {
     return decodeSpawnResult(this._v);
   }
 
-  spawnCapture(argbufBytes, argc) {
-    encodeSpawnCapture(this._v, argbufBytes, argc);
-    Atomics.store(this._v.ctrl, I_TURN, TURN_SERVICER);
-    this._onGo();
-    Atomics.wait(this._v.ctrl, I_TURN, TURN_SERVICER);
-    if (this._v.ctrl[I_STATUS] !== 0) return { error: true };
-    const capturedBytes = this._v.ctrl[I_WROTE];
-    const dataView = this._v.data.slice(0, capturedBytes);
-    return { capturedBytes, dataView };
-  }
-
   forkRun(blockBytes, bg) {
-    encodeFork(this._v, OP.FORK_RUN, blockBytes, bg);
+    const longBlock = encodeFork(this._v, OP.FORK_RUN, blockBytes, bg);
     Atomics.store(this._v.ctrl, I_TURN, TURN_SERVICER);
-    this._onGo();
+    this._onGo(longBlock);
     Atomics.wait(this._v.ctrl, I_TURN, TURN_SERVICER);
     const res = decodeResponse(this._v);
     if (res.status !== 0) return -1;
@@ -569,23 +554,33 @@ export class SyncVfsClient {
   }
 
   forkCapture(blockBytes) {
-    encodeFork(this._v, OP.FORK_CAPTURE, blockBytes, 0);
+    const longBlock = encodeFork(this._v, OP.FORK_CAPTURE, blockBytes, 0);
     Atomics.store(this._v.ctrl, I_TURN, TURN_SERVICER);
-    this._onGo();
+    this._onGo(longBlock);
     Atomics.wait(this._v.ctrl, I_TURN, TURN_SERVICER);
     if (this._v.ctrl[I_STATUS] !== 0) return { error: true };
-    const capturedBytes = this._v.ctrl[I_WROTE];
-    return {
-      capturedBytes,
-      dataView: this._v.data.slice(0, capturedBytes),
-      status: this._v.ctrl[I_ARG_LEN],
-    };
+    const status = this._v.ctrl[I_ARG_LEN];
+    const captured = new Uint8Array(this._v.ctrl[I_ARG_OFF]);
+    let length = this._v.ctrl[I_WROTE];
+    captured.set(this._v.data.subarray(0, length), 0);
+    while (length < captured.length) {
+      let wrote;
+      try {
+        ({ wrote } = this._round(OP.FORK_CAPTURED, { offset: length }, ''));
+      } catch {
+        return { error: true };
+      }
+      if (wrote === 0) return { error: true };
+      captured.set(this._v.data.subarray(0, wrote), length);
+      length += wrote;
+    }
+    return { captured, status };
   }
 
   forkPipeline(buf, bg) {
-    encodeFork(this._v, OP.FORK_PIPELINE, buf, bg);
+    const longBlock = encodeFork(this._v, OP.FORK_PIPELINE, buf, bg);
     Atomics.store(this._v.ctrl, I_TURN, TURN_SERVICER);
-    this._onGo();
+    this._onGo(longBlock);
     Atomics.wait(this._v.ctrl, I_TURN, TURN_SERVICER);
     const res = decodeResponse(this._v);
     if (res.status !== 0) return -1;
@@ -602,9 +597,10 @@ export function createServicer(sab, vfs, opts = {}) {
   const doSpawn = opts.spawn;
   const doSpawnPipeline = opts.spawnPipeline;
   const doSpawnRedirect = opts.spawnRedirect;
-  const doSpawnCapture = opts.spawnCapture;
   const doForkRun = opts.forkRun;
   const doForkCapture = opts.forkCapture;
+  /** Output of a `$(...)` that the worker has not got all of yet. */
+  let forkCaptured = null;
   const doForkPipeline = opts.forkPipeline;
   const doStdoutWrite = opts.stdoutWrite;
   const doStdinReadable = opts.stdinReadable;
@@ -619,7 +615,7 @@ export function createServicer(sab, vfs, opts = {}) {
     Atomics.notify(v.ctrl, I_TURN);
   };
 
-  async function service() {
+  async function service(longBlock) {
     // Acquire barrier pairing with worker's Atomics.store(TURN, TURN_SERVICER).
     Atomics.load(v.ctrl, I_TURN);
     let result = {};
@@ -740,11 +736,11 @@ export function createServicer(sab, vfs, opts = {}) {
           break;
         }
         case OP.SPAWN: {
-          const { argv, cwd } = decodeSpawn(v);
+          const { argv, cwd, env } = decodeSpawn(v);
           let exitCode = 127;
           if (doSpawn) {
             try {
-              exitCode = await doSpawn(argv, cwd);
+              exitCode = await doSpawn(argv, cwd, env);
             } catch {
               exitCode = 1;
             }
@@ -754,11 +750,11 @@ export function createServicer(sab, vfs, opts = {}) {
           return;
         }
         case OP.SPAWN_PIPELINE: {
-          const { stages, cwd } = decodeSpawnPipeline(v);
+          const { stages, cwd, env } = decodeSpawnPipeline(v);
           let pipeExitCode = 127;
           if (doSpawnPipeline) {
             try {
-              pipeExitCode = await doSpawnPipeline(stages, cwd);
+              pipeExitCode = await doSpawnPipeline(stages, cwd, env);
             } catch {
               pipeExitCode = 1;
             }
@@ -768,11 +764,11 @@ export function createServicer(sab, vfs, opts = {}) {
           return;
         }
         case OP.SPAWN_REDIRECT: {
-          const { argv: rdArgv, redirs, cwd } = decodeSpawnRedirect(v);
+          const { argv: rdArgv, redirs, cwd, env } = decodeSpawnRedirect(v);
           let rdExitCode = 127;
           if (doSpawnRedirect) {
             try {
-              rdExitCode = await doSpawnRedirect(rdArgv, redirs, cwd);
+              rdExitCode = await doSpawnRedirect(rdArgv, redirs, cwd, env);
             } catch {
               rdExitCode = 1;
             }
@@ -781,22 +777,8 @@ export function createServicer(sab, vfs, opts = {}) {
           wake();
           return;
         }
-        case OP.SPAWN_CAPTURE: {
-          const { argv: capArgv, cwd } = decodeSpawnCapture(v);
-          let captured = null;
-          if (doSpawnCapture) {
-            try {
-              captured = await doSpawnCapture(capArgv, cwd);
-            } catch {
-              captured = null;
-            }
-          }
-          encodeSpawnCaptureResult(v, captured);
-          wake();
-          return;
-        }
         case OP.FORK_RUN: {
-          const { block, bg } = decodeFork(v);
+          const { block, bg } = decodeFork(v, longBlock);
           let forkExitCode = -1;
           if (doForkRun) {
             try {
@@ -810,24 +792,29 @@ export function createServicer(sab, vfs, opts = {}) {
           return;
         }
         case OP.FORK_CAPTURE: {
-          const { block: capBlock } = decodeFork(v);
-          let forkCaptured = null;
+          const { block: capBlock } = decodeFork(v, longBlock);
+          forkCaptured = null;
           if (doForkCapture) {
             try {
               forkCaptured = await doForkCapture(capBlock);
             } catch {
-              forkCaptured = null;
+              // Reported to the shell below.
             }
           }
-          encodeForkCaptureResult(
-            v,
-            forkCaptured ? { captured: forkCaptured.captured, status: forkCaptured.status } : null,
-          );
+          encodeForkCaptureResult(v, forkCaptured);
+          if (!forkCaptured || forkCaptured.captured.length <= v.capacity) forkCaptured = null;
+          wake();
+          return;
+        }
+        case OP.FORK_CAPTURED: {
+          const end = req.offset + v.capacity;
+          encodeForkCaptureResult(v, forkCaptured, req.offset);
+          if (forkCaptured && end >= forkCaptured.captured.length) forkCaptured = null;
           wake();
           return;
         }
         case OP.FORK_PIPELINE: {
-          const { blocks, bg: plBg } = decodeForkPipeline(v);
+          const { blocks, bg: plBg } = decodeForkPipeline(v, longBlock);
           let plExitCode = -1;
           if (doForkPipeline) {
             try {
