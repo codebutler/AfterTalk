@@ -129,6 +129,7 @@ struct LobbyMeshTests {
     func slowedDown() throws {
         var limits = Mesh.Limits()
         (limits.burst, limits.rate, limits.window) = (50, 10, 2_000)
+        limits.comparisonCost = 1
         var nodes = TwoNodes(limits: limits)
         nodes.link()
         for number in 0..<300 { try nodes.post("\(number)", at: 0) }
@@ -136,6 +137,84 @@ struct LobbyMeshTests {
         #expect(nodes.texts(1).count < 80)
         for _ in 0..<40 { nodes.wait(1) }
         #expect(nodes.texts(1) == (0..<300).map(String.init))
+    }
+
+    @Test("A peer that starts again and again has to wait for the answer, and then gets it")
+    func repeatedSessions() throws {
+        var nodes = TwoNodes()
+        try nodes.post("line", at: 0)
+        nodes.link()
+        var answers = 0
+        for session in 1...30 {
+            let time = LobbyMesh<Int>.milliseconds(nodes.now)
+            _ = nodes.meshes[0].receive(.hello(version: 1, session: 1_000 + UInt64(session), answering: nil, time: time), from: 0, now: nodes.now)
+            answers += nodes.meshes[0].messages(for: 0, now: nodes.now).count
+        }
+        #expect((1...20).contains(answers))
+        // The real peer comes back.
+        nodes.meshes[1].close(0)
+        nodes.meshes[1].open(0, now: nodes.now)
+        nodes.exchange()
+        for _ in 0..<300 { nodes.wait(1) }
+        try nodes.post("later", at: 0)
+        nodes.exchange()
+        #expect(nodes.texts(1) == ["line", "later"])
+    }
+
+    @Test("Comparing again and again gets no more lines after a while")
+    func repeatedComparisons() throws {
+        var nodes = TwoNodes()
+        try nodes.post("line", at: 0)
+        nodes.link()
+        var lines = 0
+        for _ in 0..<30 {
+            _ = nodes.meshes[0].receive(.have(LobbyHoldings(floor: .zero, stamps: [])), from: 0, now: nodes.now)
+            for case .records(_, let records) in nodes.meshes[0].messages(for: 0, now: nodes.now) { lines += records.count }
+            _ = nodes.meshes[0].receive(.received(UInt64(lines + 1)), from: 0, now: nodes.now)
+        }
+        #expect((1...20).contains(lines))
+    }
+
+    @Test("A peer that replaces the conversation has to slow down, and nothing is lost")
+    func replacing() throws {
+        var limits = Mesh.Limits()
+        (limits.lines, limits.burst, limits.window) = (50, 300, 2_000)
+        limits.comparisonCost = 1
+        var nodes = TwoNodes(limits: limits)
+        for number in 0..<50 { try nodes.post("old \(number)", at: 1) }
+        nodes.now += 10
+        for number in 0..<50 { try nodes.post("new \(number)", at: 0) }
+        nodes.link()
+        for _ in 0..<60 { nodes.wait(1) }
+        #expect(nodes.texts(1) == (0..<50).map { "new \($0)" })
+        for round in 0..<10 { for number in 0..<20 { try nodes.post("\(round) \(number)", at: 0) }; nodes.exchange() }
+        #expect(nodes.texts(1).last != "9 19")
+        for _ in 0..<120 { nodes.wait(1) }
+        #expect(nodes.texts(1) == nodes.texts(0))
+        #expect(nodes.texts(1).last == "9 19")
+    }
+
+    @Test("One peer alone corrects the clock by less than a day, and only while it is there")
+    func onePeersClock() throws {
+        func correction(_ hours: Double, peers: Int, thenAlone: Bool = false) -> Duration? {
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            var mesh = Mesh(keys: SimulatedKeys(1), run: 1, now: now)
+            for peer in 0..<peers {
+                mesh.open(peer, now: now)
+                let time = Mesh.milliseconds(now + hours * 3_600)
+                _ = mesh.receive(.hello(version: 1, session: 9, answering: nil, time: time), from: peer, now: now)
+            }
+            if thenAlone {
+                for peer in 0..<peers { mesh.close(peer) }
+                mesh = Mesh(keys: SimulatedKeys(1), run: 2, saved: mesh.saved, now: now)
+            }
+            return mesh.clockProblem
+        }
+        #expect(correction(3, peers: 1) == .seconds(3 * 3_600))
+        #expect(correction(30, peers: 1) == nil)
+        #expect(correction(3, peers: 1, thenAlone: true) == nil)
+        #expect(correction(30, peers: 2) == .seconds(30 * 3_600))
+        #expect(correction(30, peers: 2, thenAlone: true) == .seconds(30 * 3_600))
     }
 
     @Test("A line from a clock that is ahead waits, and an answer to it too")
