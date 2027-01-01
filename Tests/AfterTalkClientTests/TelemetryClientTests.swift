@@ -6,6 +6,7 @@
 
 import Foundation
 import Testing
+import Utilities
 @testable import AfterTalkClient
 #if !os(WASI)
 import NIOCore
@@ -82,6 +83,25 @@ struct TelemetryClientTests {
 
         let postResetEvent = await client.makeAppOpenedEvent(isTestMode: false)
         #expect(postResetEvent.clientUser != firstEvent.clientUser)
+    }
+
+    @Test("Turning it off in one program turns it off in the others of the same user")
+    func optOutReachesOtherPrograms() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func store(_ name: String) -> UserDefaultsTelemetryPreferencesStore {
+            UserDefaultsTelemetryPreferencesStore(
+                defaults: UserDefaults(suiteName: "\(name).\(folder.lastPathComponent)")!,
+                optOut: OptOutMarker(name: OptOutMarker.telemetryName, directory: folder)
+            )
+        }
+        var app = store("app")
+        let command = store("aft")
+        #expect(app.isTelemetryEnabled && command.isTelemetryEnabled)
+        app.isTelemetryEnabled = false
+        #expect(!app.isTelemetryEnabled && !command.isTelemetryEnabled)
+        app.isTelemetryEnabled = true
+        #expect(app.isTelemetryEnabled && command.isTelemetryEnabled)
     }
 
     @Test("UserDefaults store defaults to enabled and persists toggle + install UUID")

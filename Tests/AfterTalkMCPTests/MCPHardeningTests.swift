@@ -477,7 +477,7 @@ struct MCPHardeningTests {
         var config = DaemonConfig(hostName: "Test")
         if hasRoots { config.remoteManagement.allowedBrowseRoots = [folder.path] }
         let backend = StandaloneMCPBackend(configuration: DaemonMCPTunnelFactory.configuration(
-            for: role, config: config, configURL: configURL, identityURL: identityURL
+            for: role, config: config, configURL: configURL, keyFiles: [identityURL]
         ))
         for name in own + ["link.txt"] {
             let path = folder.appendingPathComponent(name).path
@@ -498,13 +498,13 @@ struct MCPHardeningTests {
         }
         _ = try await backend.readFile(target: notes, fork: "data", encoding: "utf8", offset: nil, length: nil)
         let listing = try RemoteHostPathBrowser.browse(
-            path: folder.path, config: config, configURL: configURL, identityURL: identityURL
+            path: folder.path, config: config, configURL: configURL, keyFiles: [identityURL]
         )
         #expect(listing.entries.map(\.name) == ["notes.txt"])
 
         // A folder chooser opens the first folder that it may show.
         config.remoteManagement.allowedBrowseRoots = [configURL.path, folder.path]
-        let first = try RemoteHostPathBrowser.browse(path: nil, config: config, configURL: configURL, identityURL: identityURL)
+        let first = try RemoteHostPathBrowser.browse(path: nil, config: config, configURL: configURL, keyFiles: [identityURL])
         #expect(first.entries.map(\.name) == ["notes.txt"])
     }
 
