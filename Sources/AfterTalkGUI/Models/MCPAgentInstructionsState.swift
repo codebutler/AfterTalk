@@ -148,8 +148,14 @@ extension MCPBridgeService {
         boundHTTPPort > 0 ? "\(boundHTTPPort)" : httpPort
     }
 
+    /// Whether a running server must start again to listen on the typed port. That includes one that
+    /// could not use the port before, and so has none.
+    var needsTypedHTTPPort: Bool {
+        enableLocalHTTP && (boundHTTPPort == 0 || reachableHTTPPort != httpPort)
+    }
+
     /// Moves a running server to the port that was typed.
     func applyTypedHTTPPort() {
-        if enableLocalHTTP, reachableHTTPPort != httpPort { restartIfRunning() }
+        if needsTypedHTTPPort { restartIfRunning() }
     }
 }

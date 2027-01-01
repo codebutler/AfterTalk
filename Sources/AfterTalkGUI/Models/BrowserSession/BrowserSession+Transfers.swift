@@ -724,13 +724,23 @@ extension BrowserSession {
             .flatMap { $0.count == 32 ? FinderInfo(data: $0, isDirectory: isDirectory) : nil }
         let attributes = try? FileManager.default.attributesOfItem(atPath: localURL.path)
         let modified = attributes?[.modificationDate] as? Date
-        // Where a disk keeps no creation date, some systems report when the copy on it was made.
-        let created = [attributes?[.creationDate] as? Date, modified].compactMap { $0 }.min()
+        let created = localCreationDate(attributes?[.creationDate] as? Date, modified: modified)
         guard finderInfo != nil || modified != nil || created != nil else { return }
         try? await client.setFileDirParams(
             volumeID: volumeID, directoryID: directoryID, path: name, finderInfo: finderInfo,
             creationDate: created, modificationDate: modified
         )
+    }
+
+    /// The creation date to give the copy of a local item.
+    nonisolated static func localCreationDate(_ created: Date?, modified: Date?) -> Date? {
+        #if canImport(Darwin)
+        return created ?? modified
+        #else
+        // Linux cannot set a creation date: it is when this copy of the file was made, which for an
+        // unpacked or downloaded file is long after the last change.
+        return [created, modified].compactMap { $0 }.min()
+        #endif
     }
 
     nonisolated static let maxRecursionDepth = 64

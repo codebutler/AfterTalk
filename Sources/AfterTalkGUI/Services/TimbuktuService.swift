@@ -234,6 +234,15 @@ final class TimbuktuService {
         hosts = byID.values.sorted { $0.endpoint.name.localizedCaseInsensitiveCompare($1.endpoint.name) == .orderedAscending }
     }
 
+    /// The entry of this host in the list, where its window looks it up. A scan during the login can
+    /// have taken it off, or found it again as a new entry.
+    private func listedHost(_ entry: TimbuktuHostEntry) -> TimbuktuHostEntry {
+        if let listed = hosts.first(where: { $0.id == entry.id }) { return listed }
+        hosts.append(entry)
+        hosts.sort { $0.endpoint.name.localizedCaseInsensitiveCompare($1.endpoint.name) == .orderedAscending }
+        return entry
+    }
+
     @discardableResult
     func addManualIPHost(host: String, port: UInt16 = TimbuktuConstants.defaultUDPPort) -> TimbuktuHostEntry {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -340,6 +349,7 @@ final class TimbuktuService {
             return
         }
 
+        let entry = listedHost(entry)
         let win = TimbuktuRemoteScreenWindow(entry: entry, controlMode: controlMode)
         remoteWindows.append(win)
         entry.statusText = controlMode ? "Controlling" : "Observing"

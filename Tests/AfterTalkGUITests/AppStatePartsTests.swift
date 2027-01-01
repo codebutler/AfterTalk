@@ -267,6 +267,28 @@ struct AppStatePartsTests {
         #expect(chooser.rows.count == 2)
         #expect(chooser.rows.last?.liveDisplayName == "Quadra")
         #expect(chooser.savedServer(for: discovery.nbp.afpServers[0]) != nil)
+
+        // Found over TCP/IP too, only that row stays, and the saved AppleTalk connection is offered again.
+        discovery.slp.servers = [SLPAFPServer(
+            id: "slp", serviceName: "Quadra", host: "10.0.0.2", port: 548, url: "afp://10.0.0.2", slpVersion: .v2,
+            supportedUAMs: [], supportedAFPVersions: [], hasCompatibleUAM: true
+        )]
+        #expect(chooser.rows.count == 4)
+        guard case .saved(let server)? = chooser.rows.last else { Issue.record("no saved row"); return }
+        #expect(server.transportType == transport)
+    }
+
+    @Test("A typed port is used although the server could not use the port before")
+    func typedPortAfterFailure() {
+        let mcp = MCPBridgeService()
+        mcp.enableLocalHTTP = true
+        mcp.httpPort = "8749"
+        mcp.boundHTTPPort = 0
+        #expect(mcp.needsTypedHTTPPort)
+        mcp.boundHTTPPort = 8748
+        #expect(mcp.needsTypedHTTPPort)
+        mcp.boundHTTPPort = 8749
+        #expect(!mcp.needsTypedHTTPPort)
     }
 
     @Test("An IPv6 address gets brackets in a URL")

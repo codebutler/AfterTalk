@@ -361,7 +361,7 @@ extension SettingsScreen {
             }
         }
 
-        renderPaneError(arap.errorMessage)
+        renderPaneError(arap.errorMessage.isEmpty ? arap.snapshot.routerProblem ?? "" : arap.errorMessage)
 
         renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",

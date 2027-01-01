@@ -168,6 +168,7 @@ public actor ARAPServer {
 
     private weak var externalRouter: AppleTalkRouter?
     private var ownedRouter: AppleTalkRouter?
+    private var routerProblem: String?
     /// Ports that a router of this server's own joins with `routerPort`.
     private let bridgePorts: [any RouterPort]
     private let onUpdate: (@Sendable (ARAPServerSnapshot) -> Void)?
@@ -235,8 +236,23 @@ public actor ARAPServer {
         AppleTalkRouter(config: AppleTalkRouterConfig(ports: ports.map(\.config)), ports: ports)
     }
 
+    /// Adds the dial-in port to `router`. A router gives a port no route when another of its cables has
+    /// the same network number (network ranges of two cables must not overlap, Inside
+    /// AppleTalk, 2nd Ed., Ch. 5 p. 5-25), and replies to callers would go to that cable, so that is an error here.
+    private func join(_ router: AppleTalkRouter) async throws {
+        try await router.attachPort(routerPort)
+        let ports = await router.snapshot().ports
+        guard let own = ports.first(where: { $0.id == routerPort.id }), !own.isSeeded else { return }
+        await router.detachPort(id: routerPort.id)
+        let network = configuration.network
+        let other = ports.first { port in
+            port.id != routerPort.id && port.networkRange.map { $0.start <= network && network <= $0.end } == true
+        }
+        throw ARAPServerError.networkInUse(network, port: other?.id ?? "?")
+    }
+
     /// Moves the dial-in port of a running server to another router, or to a router of its own when
-    /// `router` is `nil`. Connected callers stay connected and keep their node numbers.
+    /// `router` is `nil` or has another cable with the same network number. Connected callers stay connected and keep their node numbers.
     ///
     /// Call it before a router that is about to stop closes its ports, and not twice at once.
     public func attachRouter(_ router: AppleTalkRouter?) async {
@@ -252,6 +268,8 @@ public actor ARAPServer {
         let oldExternal = externalRouter
         ownedRouter = nil
         externalRouter = nil
+        routerProblem = nil
+        defer { if lifecycleGeneration == gen { notifyUpdate() } }
         await oldOwn?.stop()
         await oldExternal?.detachPort(id: routerPort.id)
 
@@ -260,11 +278,12 @@ public actor ARAPServer {
         if let router, lifecycleGeneration == gen {
             externalRouter = router
             do {
-                try await router.attachPort(routerPort)
+                try await join(router)
                 return
             } catch {
                 guard lifecycleGeneration == gen else { return }
                 externalRouter = nil
+                routerProblem = (error as? ARAPServerError)?.errorDescription
                 serverLogger.warning("Dial-in port could not join the router: \(error)")
             }
         }
@@ -297,7 +316,8 @@ public actor ARAPServer {
             pppPrimaryDNS: includePPP ? configuration.pppPrimaryDNS : nil,
             pppSecondaryDNS: includePPP ? configuration.pppSecondaryDNS : nil,
             clients: sortedClients,
-            totalSessionsServed: totalSessionsServed
+            totalSessionsServed: totalSessionsServed,
+            routerProblem: routerProblem
         )
     }
 
@@ -348,10 +368,19 @@ public actor ARAPServer {
         do {
             // Attach ARAPRouterPort when ARAP is enabled (.auto or .arap).
             if configuration.protocolMode != .ppp {
-                if let externalRouter {
-                    try await externalRouter.attachPort(routerPort)
-                    attachedExternal = true
-                } else if let ownedRouter {
+                routerProblem = nil
+                if let router = externalRouter {
+                    do {
+                        try await join(router)
+                        attachedExternal = true
+                    } catch let error as ARAPServerError {
+                        // PPP callers are not affected, and ARAP callers still reach each other.
+                        externalRouter = nil
+                        routerProblem = error.errorDescription
+                        ownedRouter = Self.makeOwnRouter(ports: [routerPort] + bridgePorts)
+                    }
+                }
+                if !attachedExternal, let ownedRouter {
                     try await ownedRouter.start()
                     startedOwned = true
                 }

@@ -501,6 +501,30 @@ struct TransferSafetyTests {
         #expect(service.flashNoteHost === open)
     }
 
+    @Test("A Timbuktu host that a scan missed during the login is listed again with its window")
+    func loggedInTimbuktuHostIsListed() {
+        let service = TimbuktuService()
+        let host = service.addManualIPHost(host: "127.0.0.1", port: 9)
+        service.promptAndOpenRemoteScreen(for: host, controlMode: false)
+        service.hosts = []
+        service.submitAuthModal()
+        #expect(service.remoteWindows.map(\.hostID) == [host.id])
+        #expect(service.hosts.first === host)
+        service.stopAll()
+    }
+
+    @Test("An upload keeps the creation date, except where it is only the date of the local copy")
+    func uploadedCreationDate() {
+        let early = Date(timeIntervalSince1970: 1_000), late = Date(timeIntervalSince1970: 2_000)
+        #expect(BrowserSession.localCreationDate(early, modified: late) == early)
+        #expect(BrowserSession.localCreationDate(nil, modified: late) == late)
+        #if canImport(Darwin)
+        #expect(BrowserSession.localCreationDate(late, modified: early) == late)
+        #else
+        #expect(BrowserSession.localCreationDate(late, modified: early) == early)
+        #endif
+    }
+
     @Test("A Network Assistant dialog keeps its computer when the selection changes or a scan misses it")
     func assistantDialogKeepsItsComputer() {
         let service = ANAService()

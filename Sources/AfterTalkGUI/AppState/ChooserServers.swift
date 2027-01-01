@@ -151,7 +151,8 @@ final class ChooserServers {
         let savedOnly = saved.servers.filter { saved in
             switch saved.transportType {
             case "ethertalk", "ltoudp", "tashtalk", "aurp":
-                return !discovered.contains { discoveredServer($0, matchesSaved: saved) }
+                // A server that is listed over TCP/IP does not stand in for the saved AppleTalk connection.
+                return !survivingNBP.contains { discoveredServer($0, matchesSaved: saved) }
             case "tcp":
                 return !bonjour.contains { bonjourServer($0, matchesSaved: saved) }
                     && !survivingSLP.contains { slpServer($0, matchesSaved: saved) }
