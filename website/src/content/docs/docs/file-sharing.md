@@ -26,7 +26,7 @@ On the vintage Mac, open **Apple menu → Chooser → AppleShare**, select your 
 
 *Mac OS 9.2.2 mounted to a folder shared by AfterTalk*
 
-Files on your computer whose names start with a period, such as `.git`, stay hidden from Macs. A file that a Mac gives such a name is saved with `:2e` in place of the period, so `.Notes` becomes `:2eNotes` on your computer, and the Mac still sees `.Notes`.
+Files on your computer whose names start with a period, such as `.git`, stay hidden from Macs. A file that a Mac gives such a name is saved with `:2e` in place of the period, so `.Notes` becomes `:2eNotes` on your computer, and the Mac still sees `.Notes`. In a folder that you share from a browser, `%2e` takes the place of `:2e`, and other characters that browsers refuse in names get a code too: `Notes 1/2` becomes `Notes 1%2f2`.
 
 ### Monitor connected clients
 

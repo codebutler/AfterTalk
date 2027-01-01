@@ -225,6 +225,9 @@ actor WASIVFSVolume: AFPServerVolume {
         var results: [ServerFileInfo] = []
         results.reserveCapacity(entries.count)
         for entry in entries where !AFPHostName.isHidden(entry) {
+            // Of two host names for one Mac name, such as `:2fNotes` and `:2f2fNotes`, the one that is opened.
+            let canonical = AFPHostName.hostName(AFPHostName.macName(entry))
+            if entry != canonical, entries.contains(canonical) { continue }
             let childRel = Self.join(dirRel, entry)
             if let info = try? buildFileInfo(relativePath: childRel, parentID: parentID) {
                 results.append(info)

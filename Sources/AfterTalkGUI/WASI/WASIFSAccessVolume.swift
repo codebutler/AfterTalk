@@ -639,7 +639,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
         // Mac OS 7 occasionally queries root by passing the volume name as the path
         // (ASIP 6.2.0 `s1[0x2904c]`).
         let isRoot = relativePath.isEmpty
-            || MacRomanFastRelString.equal(relativePath, AFPHostName.hostName(name))
+            || MacRomanFastRelString.equal(relativePath, AFPBrowserFolderName.hostName(name))
             || MacRomanFastRelString.equal(path, name)
 
         if isRoot {
@@ -670,7 +670,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
     /// Creates a new empty file (`FPCreateFile`, *Inside AppleTalk* pp. 13-68–13-69).
     func createFile(directoryID: UInt32, name: String) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        let hostLeaf = try AFPHostName.element(name)
+        let hostLeaf = try AFPBrowserFolderName.element(name)
         guard let dirPath = nodeIDToPath[directoryID] else { throw AFPVolumeError.dirNotFound }
         if try await findMatchingChild(in: dirPath, macName: name) != nil {
             throw AFPVolumeError.objectExists
@@ -683,7 +683,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
     /// Creates a new empty directory and returns its assigned CNID (`FPCreateDir`, *Inside AppleTalk* p. 13-67).
     func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        let hostLeaf = try AFPHostName.element(name)
+        let hostLeaf = try AFPBrowserFolderName.element(name)
         guard let dirPath = nodeIDToPath[directoryID] else { throw AFPVolumeError.dirNotFound }
         if try await findMatchingChild(in: dirPath, macName: name) != nil {
             throw AFPVolumeError.objectExists
@@ -719,13 +719,13 @@ actor WASIFSAccessVolume: AFPServerVolume {
     /// Renames a file or directory within its parent (`FPRename`, *Inside AppleTalk* p. 13-130).
     func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        let newHostLeaf = try AFPHostName.element(newName)
+        let newHostLeaf = try AFPBrowserFolderName.element(newName)
         let relativePath = try await resolveExistingPath(directoryID: directoryID, path: oldPath)
         guard !relativePath.isEmpty else { throw AFPVolumeError(.cantRename) }
 
         let parentPath = parentDirectoryPath(of: relativePath)
         let oldLeaf = leafName(of: relativePath)
-        let isSameEntry = MacRomanFastRelString.equal(AFPHostName.macName(oldLeaf), newName)
+        let isSameEntry = MacRomanFastRelString.equal(AFPBrowserFolderName.macName(oldLeaf), newName)
         if !isSameEntry {
             if try await findMatchingChild(in: parentPath, macName: newName) != nil {
                 throw AFPVolumeError.objectExists
@@ -756,7 +756,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
         guard !relativePath.isEmpty else { throw AFPVolumeError.objectNotFound }
         guard let destinationDir = nodeIDToPath[destinationID] else { throw AFPVolumeError.dirNotFound }
 
-        let sourceMacName = AFPHostName.macName(leafName(of: relativePath))
+        let sourceMacName = AFPBrowserFolderName.macName(leafName(of: relativePath))
         // A Finder that drags an item with a mangled name sends that name along. It is not a new name.
         let keepsName = AFPLongNameMangler.isMangledMoveWithoutRename(
             sourceHostMacName: sourceMacName,
@@ -765,7 +765,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
             clientNewName: newName
         )
         let targetMacName = keepsName ? sourceMacName : newName ?? sourceMacName
-        let leaf = keepsName ? leafName(of: relativePath) : try AFPHostName.element(targetMacName)
+        let leaf = keepsName ? leafName(of: relativePath) : try AFPBrowserFolderName.element(targetMacName)
         let newPath = joinPath(destinationDir, leaf)
         // Prevent moving a directory into itself or any of its descendants.
         if destinationDir == relativePath || destinationDir.hasPrefix(relativePath + "/") {
@@ -922,7 +922,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
         let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false)
         for (idx, part) in parts.enumerated() {
             if idx > 0 { key.append(0x00) }
-            key.append(contentsOf: MacRomanFastRelString.foldKey(AFPHostName.macName(String(part))))
+            key.append(contentsOf: MacRomanFastRelString.foldKey(AFPBrowserFolderName.macName(String(part))))
         }
         return key
     }
@@ -930,7 +930,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
     private func findMatchingChild(in dirPath: String, macName: String) async throws -> String? {
         let entries = try await bridge.listDir(handleID: handleID, relPath: dirPath)
         for entry in entries where !AFPHostName.isHidden(entry.name) {
-            if MacRomanFastRelString.equal(AFPHostName.macName(entry.name), macName) {
+            if MacRomanFastRelString.equal(AFPBrowserFolderName.macName(entry.name), macName) {
                 return entry.name
             }
         }
@@ -944,7 +944,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
         if path.isEmpty {
             return basePath
         }
-        let hostLeaf = try AFPHostName.element(path)
+        let hostLeaf = try AFPBrowserFolderName.element(path)
         let direct = joinPath(basePath, hostLeaf)
         // Fast path: exact match on host filesystem.
         if (try? await bridge.stat(handleID: handleID, relPath: direct)) != nil {
@@ -958,7 +958,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
         let mangled = AFPLongNameMangler.nodeID(forMangledName: path) { nodeID in
             guard let candidate = nodeIDToPath[nodeID], !candidate.isEmpty,
                   parentDirectoryPath(of: candidate) == basePath else { return nil }
-            return AFPHostName.macName(leafName(of: candidate))
+            return AFPBrowserFolderName.macName(leafName(of: candidate))
         }
         return mangled.flatMap { nodeIDToPath[$0] } ?? direct
     }
@@ -1038,7 +1038,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
         var info = ServerFileInfo()
         info.nodeID = nodeID
         info.parentDirectoryID = parentID
-        info.name = AFPHostName.macName(entry.name)
+        info.name = AFPBrowserFolderName.macName(entry.name)
         info.isDirectory = entry.isDirectory
         info.creationDate = ts
         info.modificationDate = ts

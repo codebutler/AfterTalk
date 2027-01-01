@@ -1279,11 +1279,14 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if isDirectory {
             let contents = Set((try? FileManager.default.contentsOfDirectory(atPath: fullPath.path)) ?? [])
             for entry in contents {
+                let url = fullPath.appendingPathComponent(entry)
+                var isFolder: ObjCBool = false
                 guard entry == ".DS_Store" || (entry.utf8.starts(with: "._".utf8)
-                    && !contents.contains(String(Substring(entry.utf8.dropFirst(2))))) else {
-                    throw AFPVolumeError.dirNotEmpty
-                }
-                leftovers.append(fullPath.appendingPathComponent(entry))
+                    && !contents.contains(String(Substring(entry.utf8.dropFirst(2))))),
+                    // A folder with such a name may hold anything.
+                    unsafe !FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) || !isFolder.boolValue
+                else { throw AFPVolumeError.dirNotEmpty }
+                leftovers.append(url)
             }
         }
 

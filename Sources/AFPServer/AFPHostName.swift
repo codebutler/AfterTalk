@@ -4,8 +4,8 @@
 import Utilities
 import AFPProtocol
 
-/// How a Mac file name is written on the host, and back. All volumes that keep files of Macs on a host disk
-/// or in a browser folder use it, so that they agree.
+/// How a Mac file name is written on the host's disk, or on the browser's own, and back. A folder that is
+/// picked in a browser takes fewer names, see ``AFPBrowserFolderName``.
 ///
 /// A Mac name may contain `/` but not `:` (*Inside AppleTalk, 2nd Ed.*, Ch. 13, "Pathnames"), a host name the
 /// reverse, so the two are swapped at this boundary, as Mac file systems on POSIX conventionally do (a Mac
@@ -24,10 +24,14 @@ public enum AFPHostName {
     public static func element(
         _ macName: String, normalize: (String) -> String = { $0 }
     ) throws(AFPVolumeError) -> String {
+        try check(macName)
+        return hostName(normalize(macName))
+    }
+
+    static func check(_ macName: String) throws(AFPVolumeError) {
         guard !macName.isEmpty, macName != ".", macName != "..", !macName.containsASCII(anyOf: ":\0") else {
             throw AFPVolumeError(.paramErr, "bad name")
         }
-        return hostName(normalize(macName))
     }
 
     /// Mac name → host file name (`/` → `:`, and a period at the start → `:2e`).
