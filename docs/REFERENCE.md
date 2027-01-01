@@ -308,13 +308,13 @@ In AfterTalk, configure protocol mode (`Auto (ARAP & PPP)` / `ARAP Only` / `PPP 
 Connect AfterTalk instances (native macOS/Linux desktop, `aft`, and the browser `/demo/`) and bridged Classic Macs over the Internet without port forwarding or a central server. Uses persistent hybrid post-quantum identities and encryption (ML-DSA-65 + Ed25519, ML-KEM-768 + X25519; [`P2P_PROTOCOL.md`](P2P_PROTOCOL.md), Sections 2.1 and 4.4), Trystero/Nostr signaling, standard WebRTC DataChannels (`libdatachannel` native ↔ browser `RTCPeerConnection` with STUN/TURN), automatic network-range collision remapping, and strict exterior isolation (never transit-bridges Peer A ↔ Peer B, P2P ↔ AURP, or AURP ↔ AURP; `--bridge` only bridges a trusted peer to your own directly connected local segments and never leaks remote networks learned from external routers such as Apple Internet Router or GlobalTalk):
 
 ```bash
-# Show your persistent Peer Code (aft1...), URI, and short fingerprint
+# Show your persistent peer code (aft1...), its link, and short fingerprint
 aft p2p id
 
 # Create a single-use 7-day auto-approve invite link with preset permissions
 aft p2p invite --apple-share --printing --bridge
 
-# Send a signed Trust Request to a friend's Peer Code or Invite URI
+# Send a signed trust request to a friend's peer code or invite link
 aft p2p trust aft1... --note "Hey from 68kMLA!"
 
 # Review status, approve pending requests, revoke, or block peers
@@ -338,8 +338,8 @@ aft p2p run --visibility public --name "Eric's Mac" --share "Public=~/Public"
 aft p2p run --interface en0 --interface ltoudp   # bridge specific local AppleTalk interfaces (soft-seed)
 aft p2p run --no-auto-lan-bridge                 # opt out of automatic soft-seed local LAN bridging
 AFTERTALK_TURN_PASSWORD=... aft p2p run --turn-server turn.example.com:3478 --turn-username alice   # TURN relay; add --relay-only to never connect directly
-aft p2p run --trust aft1...                      # send a Trust Request on startup (repeatable)
-aft p2p run --auto-approve-peer aft1... --bridge-lan   # approve Trust Requests from these peers only (repeatable); `--auto-approve` alone approves everyone and works only with loopback --relay test relays
+aft p2p run --trust aft1...                      # send a trust request on startup (repeatable)
+aft p2p run --auto-approve-peer aft1... --bridge-lan   # trust requests are granted to these peers only (repeatable); `--auto-approve` alone approves everyone and works only with loopback --relay test relays
 aft p2p run --join-lobby                         # chat in the Lobby with everyone linked through peers ("/trust Studio" makes Studio one once the person there agrees,
                                                  # "/msg Studio Hello" writes to its user alone, "/block Studio" hides what comes from there)
 aft p2p run --join-lobby --no-lobby-messages-from-anyone   # only peers may write to you alone

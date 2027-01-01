@@ -486,7 +486,7 @@ extension SettingsScreen {
             case .p2p:
                 Text("Peer:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
-                Text("Managed automatically by Trusted Peers.").alignTextToFramePadding()
+                Text("Managed automatically by Peer Sharing.").alignTextToFramePadding()
 
             case .arap:
                 Text("Dial-In:").alignTextToFramePadding()

@@ -638,6 +638,8 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         let virtualNetwork: UInt16
         /// The peer's latest `"ctrl"` route advertisements, without the zones, which nothing here uses.
         var adverts: [P2PRouteAdvertisement] = []
+        /// Whether the peer has sent its networks over this link. An offer to a peer that is offline never gets so far.
+        var hasSentNetworks = false
         /// This node's sockets that contacted a server of the peer (``isClientContact(_:)``).
         var clientSockets: Set<UInt8> = []
         var rxTask: Task<Void, Never>?
@@ -783,7 +785,6 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     ) {
         let key = peerID.lowercased()
         peers.removeValue(forKey: key)?.cancelTasks()
-        departed.release(peerID: key)
 
         var entry = AttachedPeer(
             peerID: key,
@@ -794,6 +795,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             policy: policy,
             virtualNetwork: remoteVirtualNetwork
         )
+        entry.remapper.remember(departed.aliases(ofPeer: key))
         let attachID = entry.attachID
         let stream = link.incomingDDP
         entry.rxTask = Task { [weak self] in
@@ -827,9 +829,11 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     /// Keeps the networks of a peer that is gone for it. Strangers can come and go as often as they like, so
     /// of a guest only its own network is kept, not those that it advertised.
     private func reserveNetworks(of peer: AttachedPeer) {
+        // The peer never came back, so what is reserved since it left still counts.
+        if !peer.hasSentNetworks, !departed.aliases(ofPeer: peer.peerID).isEmpty { return }
         let own = AppleTalkNetworkRange(start: peer.virtualNetwork, end: peer.virtualNetwork)
         let aliases = peer.remapper.activeAliases.filter { !peer.isPublicGuest || $0.remoteRange == own }
-        departed.reserve(aliases.map(\.localAliasRange), ofPeer: peer.peerID, isGuest: peer.isPublicGuest)
+        departed.reserve(aliases, ofPeer: peer.peerID, isGuest: peer.isPublicGuest)
     }
 
     /// Recomputes a peer's network mappings, for example after a router port for the peer (and
@@ -872,6 +876,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             // public key and is already mapped.
             return
         }
+        peer.hasSentNetworks = true
         peer.adverts = P2PNetworkOwnership.usableAdvertisements(peer.adverts.map {
             P2PRouteAdvertisement(networkStart: $0.networkStart, networkEnd: $0.networkEnd, distance: $0.distance, zones: [])
         })

@@ -98,7 +98,7 @@ struct RemoteHostSession: Equatable, Sendable {
         switch connectionState {
         case .connected:
             if role == .readOnly {
-                return "Connected to \(hostName) (Read-Only)"
+                return "Connected to \(hostName) (Read-only)"
             }
             return "Connected to \(hostName)"
         case .connecting:

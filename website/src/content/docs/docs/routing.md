@@ -59,7 +59,7 @@ If the other router can’t be reached, your own networks still work, and AfterT
 
 *AURP tunnel configuration in Settings → Router → AURP Tunnels*
 
-If the other person also uses AfterTalk, [Internet Peering](/AfterTalk/docs/peers/) is easier. It needs no open ports, fixed address or router settings, and it works whether or not your router is on.
+If the other person also uses AfterTalk, [Peer Sharing](/AfterTalk/docs/peers/) is easier. It needs no open ports, fixed address or router settings, and it works whether or not your router is on.
 
 ## Monitor ports, routes & zones
 

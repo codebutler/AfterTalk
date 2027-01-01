@@ -211,29 +211,49 @@ static unsigned long ReadName(const unsigned char *text, long length, short *siz
     return FindName(text + 1, i - 1);
 }
 
+// A name that touches one of these stays, as in `10:100:20` and `00:0a:cd:12`. The same rule is in EmojiNames.swift.
+// From 0xC0 on letters follow each other up to the punctuation at 0x2000, and then those of Japanese to Korean.
+static Boolean IsLetterOrDigit(unsigned long character) {
+    return (character >= '0' && character <= '9') || ((character | 0x20) >= 'a' && (character | 0x20) <= 'z')
+        || (character >= 0xC0 && character < 0x2000 && character != 0xD7 && character != 0xF7)
+        || (character >= 0x3040 && character < 0xD7A4);
+}
+
 // If `text` begins with the name of an emoji or a flag, writes it and returns the length of the name. Or else 0.
-static short WriteNamed(Output *output, const unsigned char *text, long length) {
+// The caller looks at the character before it.
+static short WriteNamed(Output *output, const unsigned char *text, long length, Boolean isRoman) {
     short size;
     unsigned long emoji;
-    if (length >= 9 && text[0] == ':' && text[1] == 'f' && text[2] == 'l' && text[3] == 'a' && text[4] == 'g' && text[5] == '_'
-        && text[6] >= 'a' && text[6] <= 'z' && text[7] >= 'a' && text[7] <= 'z' && text[8] == ':') {
+    const unsigned char *after;
+    Boolean isFlag = length >= 9 && text[0] == ':' && text[1] == 'f' && text[2] == 'l' && text[3] == 'a' && text[4] == 'g' && text[5] == '_'
+        && text[6] >= 'a' && text[6] <= 'z' && text[7] >= 'a' && text[7] <= 'z' && text[8] == ':';
+    emoji = isFlag ? 0 : ReadName(text, length, &size);
+    if (emoji == kUnknown) return 0;
+    if (isFlag) size = 9;
+    after = text + size;
+    if (size < length && IsLetterOrDigit(isRoman ? CharacterOf(kGeneva, *after) : Next(&after, text + length))) return 0;
+    if (isFlag) {
         WriteCharacter(output, 0x1F1E6 + text[6] - 'a');
         WriteCharacter(output, 0x1F1E6 + text[7] - 'a');
-        return 9;
+    } else {
+        WriteCharacter(output, emoji);
     }
-    emoji = ReadName(text, length, &size);
-    if (emoji == kUnknown) return 0;
-    WriteCharacter(output, emoji);
     return size;
 }
 
 long ReadNames(const unsigned char *text, short length, unsigned char *to, long limit) {
     Output output = {to, 0, limit, false};
-    short i = 0;
-    while (i < length) {
-        short size = WriteNamed(&output, text + i, length - i);
-        if (size == 0) Write(&output, text + i++, 1);
-        else i += size;
+    const unsigned char *at = text, *end = text + length;
+    Boolean isTouched = false;
+    while (at < end) {
+        const unsigned char *start = at;
+        short size = isTouched ? 0 : WriteNamed(&output, at, end - at, false);
+        if (size == 0) {
+            isTouched = IsLetterOrDigit(Next(&at, end));
+            Write(&output, start, at - start);
+        } else {
+            at += size;
+        }
     }
     return output.isFull ? -1 : output.length;
 }
@@ -332,10 +352,16 @@ void NameToRoman(ConstStringPtr name, Str255 to) { to[0] = TextToRoman(name + 1,
 long RomanToText(const unsigned char *roman, long length, unsigned char *to, long limit) {
     Output output = {to, 0, limit, false};
     long i = 0;
+    Boolean isTouched = false;
     while (i < length) {
-        short size = WriteNamed(&output, roman + i, length - i);
-        if (size == 0) WriteCharacter(&output, CharacterOf(kGeneva, roman[i++]));
-        else i += size;
+        short size = isTouched ? 0 : WriteNamed(&output, roman + i, length - i, true);
+        if (size == 0) {
+            unsigned long character = CharacterOf(kGeneva, roman[i++]);
+            isTouched = IsLetterOrDigit(character);
+            WriteCharacter(&output, character);
+        } else {
+            i += size;
+        }
     }
     return output.isFull ? -1 : output.length;
 }
@@ -601,6 +627,13 @@ void TypeGlyph(TEHandle field, unsigned char key, Look look) {
         if (start < 0 || end - start >= 64 || FieldToText(field, start, end, name, sizeof name) != end - start) return;
         character = ReadName(name, end - start, &size);
         if (character == kUnknown || size != end - start) return;
+        if (start > 0) {
+            // What comes after it is not known yet. After a colon, as in `fe80::a:`, it can still be a part of something.
+            const unsigned char *at = name;
+            long length = FieldToText(field, start - 1, start, name, sizeof name);
+            unsigned long before = length > 0 ? Next(&at, name + length) : kUnknown;
+            if (before == ':' || IsLetterOrDigit(before)) return;
+        }
         WriteCharacter(&output, character);
         TESetSelect(start, end, field);
         InsertText(field, emoji, output.length, look);
