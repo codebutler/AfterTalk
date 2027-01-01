@@ -738,7 +738,7 @@ struct NATAndGatewayRobustnessTests {
             #expect(await io.sentPayloads(to: 31, type: type).isEmpty)
             #expect(await io.sentPayloads(to: 32, type: type).isEmpty)
         }
-        #expect(await gateway.snapshot().leases.count == 2)
+        #expect(Set(await gateway.snapshot().leases.map(\.appleTalkAddress.node)) == [20, 21])
         await gateway.stop()
     }
 
