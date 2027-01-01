@@ -22,7 +22,7 @@ struct ChangingNetworkTests {
     /// cables, forwards name lookups.
     private final class Cable: Sendable {
         private let sent = Mutex<[Data]>([])
-        private let routerZone = Mutex<String?>(nil)
+        private let router = Mutex<(zone: String, range: AppleTalkNetworkRange)?>(nil)
         private let device = Mutex<QueuedFrameDevice?>(nil)
         static let mac = MacAddress(bytes: [2, 0, 0, 0, 0, 9])
 
@@ -43,18 +43,18 @@ struct ChangingNetworkTests {
         }
 
         private func answerGetNetInfo(_ frame: Data) {
-            guard let zone = routerZone.withLock({ $0 }), let request = Self.ddp(frame),
+            guard let router = router.withLock({ $0 }), let request = Self.ddp(frame),
                   request.protocolType == ZIPConstants.ddpProtocolType, request.payload.first == 5 else { return }
             deliver(type: ZIPConstants.ddpProtocolType, to: request.source, ZIPBuilder.getNetInfoReply(
                 flags: ZIPConstants.flagZoneInvalid | ZIPConstants.flagOnlyOneZone,
-                networkRange: AppleTalkNetworkRange(start: 100, end: 110), requestedZoneName: "",
-                multicastAddress: [9, 0, 7, 0, 0, 1], defaultZoneName: zone
+                networkRange: router.range, requestedZoneName: "",
+                multicastAddress: [9, 0, 7, 0, 0, 1], defaultZoneName: router.zone
             ))
         }
 
         func deliver(type: UInt8, to destination: AppleTalkAddress, _ payload: Data) {
             let datagram = DDPHelper.buildLongHeader(
-                destination: destination, source: AppleTalkAddress(network: 100, node: 1, socket: 6),
+                destination: destination, source: AppleTalkAddress(network: routerNetwork, node: 1, socket: 6),
                 protocolType: type, payload: payload
             )
             device.withLock { $0 }?.deliver(EtherTalkFramer.buildAppleTalkFrame(
@@ -62,13 +62,18 @@ struct ChangingNetworkTests {
             ))
         }
 
-        func plugInRouter(zone: String) { routerZone.withLock { $0 = zone } }
+        /// Takes the place of an earlier one.
+        func plugInRouter(zone: String, networks: ClosedRange<UInt16> = 100...110) {
+            router.withLock { $0 = (zone, AppleTalkNetworkRange(start: networks.lowerBound, end: networks.upperBound)) }
+        }
+        private var routerNetwork: UInt16 { router.withLock { $0?.range.start ?? 100 } }
 
         /// What the router sends every ten seconds.
         func routerSendsRTMP() {
+            guard let range = router.withLock({ $0?.range }) else { return }
             deliver(
                 type: RTMPConstants.dataProtocolType, to: AppleTalkAddress(network: 0, node: 0xFF, socket: 1),
-                RTMPBuilder.extendedResponsePacket(routerNet: 100, routerNode: 1, rangeStart: 100, rangeEnd: 110)
+                RTMPBuilder.extendedResponsePacket(routerNet: range.start, routerNode: 1, rangeStart: range.start, rangeEnd: range.end)
             )
         }
 
@@ -76,7 +81,7 @@ struct ChangingNetworkTests {
         func lookUp(zone: String) async throws -> [AppleTalkAddress] {
             let before = sent.withLock { $0.count }
             deliver(type: DDPConstants.protocolNBP, to: AppleTalkAddress(network: 0, node: 0xFF, socket: 2), NBPBuilder.lookupPacket(
-                object: "=", type: "AFPServer", zone: zone, id: 7, address: AppleTalkAddress(network: 100, node: 1, socket: 130)
+                object: "=", type: "AFPServer", zone: zone, id: 7, address: AppleTalkAddress(network: routerNetwork, node: 1, socket: 130)
             ))
             try await Task.sleep(for: .milliseconds(50))
             return sent.withLock { $0.dropFirst(before) }.compactMap { Self.ddp($0) }
@@ -146,6 +151,53 @@ struct ChangingNetworkTests {
             cable.routerSendsRTMP()
             return (100...110).contains(host.address?.network ?? 0)
         })
+        await host.stop()
+    }
+
+    @Test("A server follows a router that takes the place of another one", arguments: [200...210, 100...110] as [ClosedRange<UInt16>])
+    func replacedRouter(networks: ClosedRange<UInt16>) async throws {
+        let cable = Cable()
+        cable.plugInRouter(zone: "Old")
+        let host = cable.makeHost()
+        host.moveProbeInterval = 0.001
+        host.quietTimeBeforeMove = .zero
+        host.routerLifetime = .milliseconds(200)
+        try await host.start()
+        let socket = try host.openSocket(200)
+        try socket.registerNBPName(object: "Files", type: "AFPServer", zone: "*")
+        #expect((100...110).contains(host.address?.network ?? 0))
+        #expect(await eventually { (try? await cable.lookUp(zone: "Old"))?.isEmpty == false })
+
+        // The old one has to be silent for a while.
+        try await Task.sleep(for: .milliseconds(400))
+        cable.plugInRouter(zone: "New", networks: networks)
+        #expect(await eventually(within: .seconds(40)) {
+            cable.routerSendsRTMP()
+            let answers = try? await cable.lookUp(zone: "New")
+            return networks.contains(host.address?.network ?? 0) && answers?.isEmpty == false
+        })
+        #expect(socket.boundAddress.network == host.address?.network)
+        #expect(try await cable.lookUp(zone: "Old").isEmpty)
+        await host.stop()
+    }
+
+    @Test("A router that disagrees with the one on the cable is ignored")
+    func disagreeingRouter() async throws {
+        let cable = Cable()
+        cable.plugInRouter(zone: "Ether")
+        let host = cable.makeHost()
+        host.moveProbeInterval = 0.001
+        host.quietTimeBeforeMove = .zero
+        try await host.start()
+        try host.openSocket(200).registerNBPName(object: "Files", type: "AFPServer", zone: "*")
+        let address = host.address
+        cable.plugInRouter(zone: "Wrong", networks: 200...210)
+        for _ in 0..<10 {
+            cable.routerSendsRTMP()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(host.address == address)
+        #expect(try await cable.lookUp(zone: "Wrong").isEmpty)
         await host.stop()
     }
 

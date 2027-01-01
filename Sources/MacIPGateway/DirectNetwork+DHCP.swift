@@ -69,7 +69,7 @@ extension DirectNetwork {
     ///
     /// - Parameters:
     ///   - server: Only this one may answer (RFC 2131 section 4.3.2, a request after an offer).
-    ///   - address: The only address that a DHCPACK may give.
+    ///   - address: The only address that an answer may give.
     private func exchange(
         _ request: BOOTPPacket, from source: IPv4Address = .zero, to destination: IPv4Address = .broadcast,
         expecting types: Set<DHCPMessageType>, of server: NetBootIPv4? = nil, for address: IPv4Address? = nil,
@@ -84,7 +84,7 @@ extension DirectNetwork {
                 guard let type = reply.dhcpMessageType, types.contains(type),
                       reply.chaddr.prefix(6) == request.chaddr.prefix(6),
                       server == nil || reply.serverIdentifier == server,
-                      type != .ack || address == nil || reply.yiaddr.rawValue == address?.rawValue else { continue }
+                      type == .nak || address == nil || reply.yiaddr.rawValue == address?.rawValue else { continue }
                 return reply
             }
         }
@@ -139,14 +139,22 @@ extension DirectNetwork {
     }
 
     /// A new lease (RFC 2131 section 3.1).
-    func obtainLease(for identity: DHCPIdentity) async -> (address: IPv4Address, lease: DirectHolding.Lease)? {
+    ///
+    /// - Parameter wanted: The only address that will do, because a Mac uses it already. The server is told which
+    ///   (section 4.4.1).
+    func obtainLease(
+        for identity: DHCPIdentity, wanting wanted: IPv4Address? = nil
+    ) async -> (address: IPv4Address, lease: DirectHolding.Lease)? {
         let transaction = UInt32.random(in: 1...UInt32.max)
         // Some servers check that an address is free before they offer it, which takes a second or more.
         guard let offer = await exchange(
-            message(.discover, for: identity, transaction: transaction), expecting: [.offer],
-            waits: [.seconds(2), .seconds(3), .seconds(4)]
+            message(
+                .discover, for: identity, transaction: transaction,
+                options: wanted.map { [Self.option(.requestedIPAddress, $0)] } ?? []
+            ), expecting: [.offer], for: wanted,
+            waits: wanted == nil ? [.seconds(2), .seconds(3), .seconds(4)] : [.seconds(2), .seconds(3)]
         ), let server = offer.serverIdentifier else {
-            directLogger.warning("No DHCP server answers, so a Mac gets no address")
+            directLogger.warning("No DHCP server offers \(wanted.map { "\($0) again" } ?? "a Mac an address")")
             return nil
         }
         let address = IPv4Address(rawValue: offer.yiaddr.rawValue)

@@ -66,7 +66,7 @@ final class DirectUplink: MacIPUplink, MacIPAddressSource, @unchecked Sendable {
 
     // MARK: MacIPAddressSource
 
-    func begin(isInUse: @escaping @Sendable (IPv4Address) async -> Bool) async {
+    func begin(isInUse: @escaping MacIPAddressCheck) async {
         let new = await network.attach(interface: interface, isInUse: isInUse, send: toMac)
         lock.withLock { attachment = new }
     }

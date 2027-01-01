@@ -397,6 +397,7 @@ public struct ARAPServerSnapshot: Equatable, Sendable {
     public let startedAt: Date?
     public let protocolMode: DialInProtocolMode
     public let serialDevice: String?
+    /// Whether the serial port is open, so that callers can dial in on it.
     public let serialActive: Bool
     public let tcpBoundAddress: String?
     public let tcpBoundPort: UInt16?
@@ -410,6 +411,8 @@ public struct ARAPServerSnapshot: Equatable, Sendable {
     public let totalSessionsServed: UInt64
     /// Why ARAP callers reach only each other although AfterTalk's router runs, for the user.
     public let routerProblem: String?
+    /// Why the serial port is not open. It is tried again.
+    public let serialProblem: String?
 
     public static let stopped = ARAPServerSnapshot(
         isRunning: false,
@@ -445,7 +448,8 @@ public struct ARAPServerSnapshot: Equatable, Sendable {
         pppSecondaryDNS: IPv4Address? = nil,
         clients: [ARAPClientSnapshot],
         totalSessionsServed: UInt64,
-        routerProblem: String? = nil
+        routerProblem: String? = nil,
+        serialProblem: String? = nil
     ) {
         self.isRunning = isRunning
         self.startedAt = startedAt
@@ -463,6 +467,7 @@ public struct ARAPServerSnapshot: Equatable, Sendable {
         self.clients = clients
         self.totalSessionsServed = totalSessionsServed
         self.routerProblem = routerProblem
+        self.serialProblem = serialProblem
     }
 }
 

@@ -171,7 +171,8 @@ public actor TimeLordServer {
     private let interfaceName: String
     private let socketNumber: UInt8?
     private let clock: @Sendable () -> Date
-    private let timeZone: TimeZone
+    /// `nil` for the computer's own, which can change while the server runs.
+    private let timeZone: TimeZone?
     private let onEvent: (@Sendable (TimeLordServerEvent) async -> Void)?
 
     private var socket: (any AppleTalkServerSocket)?
@@ -194,7 +195,7 @@ public actor TimeLordServer {
         configuration: TimeLordServerConfiguration = TimeLordServerConfiguration(),
         firstSyncID: UInt64 = 1,
         clock: (@Sendable () -> Date)? = nil,
-        timeZone: TimeZone = .current,
+        timeZone: TimeZone? = nil,
         onEvent: (@Sendable (TimeLordServerEvent) async -> Void)? = nil
     ) {
         self.nextSyncID = firstSyncID
@@ -215,7 +216,7 @@ public actor TimeLordServer {
         ownsIO: Bool = true,
         configuration: TimeLordServerConfiguration = TimeLordServerConfiguration(),
         clock: (@Sendable () -> Date)? = nil,
-        timeZone: TimeZone = .current,
+        timeZone: TimeZone? = nil,
         onEvent: (@Sendable (TimeLordServerEvent) async -> Void)? = nil
     ) {
         self.link = AppleTalkServerLink(io: io, interface: interface, address: localAddress, ownsIO: ownsIO)
@@ -230,6 +231,12 @@ public actor TimeLordServer {
     /// Bound AppleTalk internet socket address while running, or `nil` when stopped. It changes when
     /// the transport learns its network number from a router.
     public var listeningAddress: AppleTalkAddress? { socket?.boundAddress }
+
+    /// The time zone that the computer is set to now. Foundation reads it once and keeps it.
+    private static var computersTimeZone: TimeZone {
+        NSTimeZone.resetSystemTimeZone()
+        return .current
+    }
 
     private var isStarting = false
     private var lifecycleGeneration: UInt64 = 0
@@ -345,7 +352,7 @@ public actor TimeLordServer {
             let macTime = TimeLordEpoch.macSeconds(
                 from: now,
                 mode: configuration.timeZoneMode,
-                timeZone: timeZone
+                timeZone: timeZone ?? Self.computersTimeZone
             )
             response = .ok(macTimestamp: macTime)
             requestsServed += 1

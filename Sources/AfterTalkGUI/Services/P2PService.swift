@@ -359,6 +359,8 @@ final class P2PService {
     /// Peer Sharing started or stopped, or a peer connected or left: the Chooser's peers are out of date.
     var onReachablePeersChanged: (() -> Void)?
 
+    private var runsAppleTalkNode = false
+
     /// Starts this computer's own node on the links to peers. The Chooser and AFP connections open sockets
     /// on it, and the file server listens there. It needs no network interface and no LAN bridge.
     private func startAppleTalkNode(of mgr: P2PManager) async {
@@ -366,6 +368,7 @@ final class P2PService {
         do {
             PeerAppleTalkNode.owner = { mgr.peerID(at: $0) }
             PeerAppleTalkNode.host = try await mgr.startAppleTalkNode()
+            runsAppleTalkNode = true
         } catch {
             appendLog(category: "Service", target: displayName, message: "Shares of peers cannot be reached: \(error)")
         }
@@ -374,7 +377,9 @@ final class P2PService {
 
     private func appleTalkNodeWillStop() {
         #if !os(WASI)
-        PeerAppleTalkNode.host = nil
+        // There is one for the whole program, which another service can have started.
+        if runsAppleTalkNode { PeerAppleTalkNode.host = nil }
+        runsAppleTalkNode = false
         #endif
         onReachablePeersChanged?()
     }

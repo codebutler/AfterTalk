@@ -361,6 +361,7 @@ public enum DaemonServiceSnapshots {
             var dict: [String: DaemonValue] = ["interface": .string(network.interface)]
             dict["address"] = network.addressText.map { .string($0) }
             dict["problem"] = network.problem.map { .string($0) }
+            dict["warning"] = network.warning.map { .string($0) }
             dict["same_network_as"] = network.sameNetworkAs.map { .string($0) }
             return .object(dict)
         })
@@ -622,6 +623,7 @@ public enum DaemonServiceSnapshots {
         dict["ppp_secondary_dns"] = s.pppSecondaryDNS.map { .string($0.description) } ?? .null
         dict["serial_device"] = s.serialDevice.map { .string($0) } ?? .null
         dict["serial_active"] = .bool(s.serialActive)
+        dict["serial_problem"] = s.serialProblem.map { .string($0) }
         dict["tcp_bound_address"] = s.tcpBoundAddress.map { .string($0) } ?? .null
         dict["tcp_bound_port"] = s.tcpBoundPort.map { .int(Int($0)) } ?? .null
         dict["active_clients"] = .int(s.clients.count)
