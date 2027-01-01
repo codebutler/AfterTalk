@@ -357,46 +357,101 @@ struct SetupWizardScreen: Screen {
                         }
                     }
                 } else {
-                    // Helper row
-                    Text("AfterTalk Helper: \(helperStatus.label)").alignTextToFramePadding()
-                    if helperStatus == .requiresApproval {
-                        let btnW: Float = 158
-                        SameLine(offsetFromStartX: innerW - btnW)
+                    // Helper row: keep the inline status concise and guarantee the button never overlaps text
+                    let helperShortStatus: String = {
+                        switch helperStatus {
+                        case .error: return "Unavailable"
+                        default: return helperStatus.label
+                        }
+                    }()
+                    let helperLine = "AfterTalk Helper: \(helperShortStatus)"
+                    let helperAction: (label: String, minWidth: Float, run: () -> Void)? = {
+                        switch helperStatus {
+                        case .requiresApproval:
+                            return ("Open System Settings...", 172, { fskit.openSystemExtensionSettings() })
+                        case .notRegistered, .checking, .error:
+                            return ("Install Helper", 124, { fskit.registerHelperDaemon() })
+                        case .enabled, .notFound:
+                            return nil
+                        }
+                    }()
+                    if let action = helperAction {
+                        let btnW = max(action.minWidth, ceil(UI.calcTextSize(action.label).x + 24))
+                        let textW = UI.calcTextSize(helperLine).x
+                        if textW + 12 <= innerW - btnW {
+                            Text(helperLine).alignTextToFramePadding()
+                            SameLine(offsetFromStartX: innerW - btnW)
+                        } else {
+                            Text(helperLine).wrapped()
+                            Dummy(size: ImVec2(0, 0))
+                            SameLine(offsetFromStartX: innerW - btnW)
+                        }
                         BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) {
-                            Button("Open System Settings...", size: ImVec2(btnW, 0)) {
-                                fskit.openSystemExtensionSettings()
+                            Button(action.label, size: ImVec2(btnW, 0)) {
+                                action.run()
                             }
                         }
-                    } else if helperStatus != .enabled {
-                        let btnW: Float = 124
-                        SameLine(offsetFromStartX: innerW - btnW)
-                        BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) {
-                            Button("Install Helper", size: ImVec2(btnW, 0)) {
-                                fskit.registerHelperDaemon()
-                            }
-                        }
+                    } else {
+                        Text(helperLine).wrapped()
                     }
-                    Caption("Ethernet access and Finder mounts.")
+                    let helperCaption: String = {
+                        switch helperStatus {
+                        case .requiresApproval:
+                            return "Approve AfterTalk Helper in System Settings > Login Items & Extensions."
+                        case .notFound:
+                            return "The helper service is missing from this build."
+                        default:
+                            return "Ethernet access and Finder mounts."
+                        }
+                    }()
+                    Caption(helperCaption, wrapped: true)
 
                     Spacing()
 
                     // Finder Driver row
-                    Text("Finder Driver: \(extStatus.label)").alignTextToFramePadding()
+                    let extShortStatus: String = {
+                        switch extStatus {
+                        case .error: return "Unavailable"
+                        default: return extStatus.label
+                        }
+                    }()
+                    let extLine = "Finder Driver: \(extShortStatus)"
                     if extStatus != .enabled && extStatus != .unavailable {
-                        let btnW: Float = 124
-                        SameLine(offsetFromStartX: innerW - btnW)
+                        let btnLabel = "Enable Driver..."
+                        let btnW = max(124, ceil(UI.calcTextSize(btnLabel).x + 24))
+                        let textW = UI.calcTextSize(extLine).x
+                        if textW + 12 <= innerW - btnW {
+                            Text(extLine).alignTextToFramePadding()
+                            SameLine(offsetFromStartX: innerW - btnW)
+                        } else {
+                            Text(extLine).wrapped()
+                            Dummy(size: ImVec2(0, 0))
+                            SameLine(offsetFromStartX: innerW - btnW)
+                        }
                         BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) {
-                            Button("Enable Driver...", size: ImVec2(btnW, 0)) {
+                            Button(btnLabel, size: ImVec2(btnW, 0)) {
                                 fskit.openSystemExtensionSettings()
                             }
                         }
+                    } else {
+                        Text(extLine).wrapped()
                     }
-                    Caption(extStatus == .unavailable ? "Requires macOS 15.4 or later." : "Mount Classic Mac disks in Finder.")
+                    let extCaption: String = {
+                        switch extStatus {
+                        case .unavailable:
+                            return "Requires macOS 15.4 or later."
+                        case .error(let msg):
+                            return PlatinumForm.friendlyError(msg)
+                        default:
+                            return "Mount Classic Mac disks in Finder."
+                        }
+                    }()
+                    Caption(extCaption, wrapped: true)
                 }
 
-                if !fskit.errorMessage.isEmpty {
+                if let helperError = fskit.helperErrorMessage, !helperError.isEmpty {
                     Spacing()
-                    ErrorText(fskit.errorMessage)
+                    ErrorText(helperError)
                 }
             }
         }
@@ -726,6 +781,16 @@ struct SetupWizardScreen: Screen {
             )
 
             renderExtraServiceRow(
+                id: "chat",
+                name: "Chat Room",
+                configSummary: "For Macs with GlobalTalk Chat",
+                checked: Binding<Bool>(
+                    get: { wizard.draft.enableChatRoom },
+                    set: { wizard.draft.enableChatRoom = $0 }
+                )
+            )
+
+            renderExtraServiceRow(
                 id: "macip",
                 name: "MacIP Internet Gateway",
                 configSummary: "Internet access over AppleTalk",
@@ -818,6 +883,7 @@ struct SetupWizardScreen: Screen {
             }()
             var enabledExtras: [String] = []
             if d.enableTimeServer { enabledExtras.append("Time Server") }
+            if d.enableChatRoom { enabledExtras.append("Chat Room") }
             if d.enableMacIPGateway { enabledExtras.append("MacIP") }
             if d.enableARAPServer { enabledExtras.append("Dial-In") }
             if d.enableNetBootServer { enabledExtras.append("NetBoot") }

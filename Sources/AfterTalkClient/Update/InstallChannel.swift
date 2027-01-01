@@ -435,6 +435,9 @@ public struct ResolvedAppVersion: Sendable, Equatable, Codable {
         self.source = source
     }
 
+    /// The version, or nil for a development build.
+    public var versionString: String? { version == nil ? nil : displayString }
+
     /// Placeholder used when no version metadata is available (local `swift build`).
     public static let unknown = ResolvedAppVersion(version: nil, displayString: "Development build", source: "none")
 }

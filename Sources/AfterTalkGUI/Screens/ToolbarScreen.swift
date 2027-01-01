@@ -380,6 +380,18 @@ struct MainToolbarStrip: Screen {
                 appState.openTimeSettingsWindow()
             }
 
+        case .chat:
+            MenuItem("Open Chat Room", enabled: state.isRunning) {
+                appState.chatRoomService.openOwnRoom()
+            }
+            MenuItem("Chat Activity...") {
+                appState.openChatActivityWindow()
+            }
+            Separator()
+            MenuItem("Chat Settings...") {
+                appState.openChatSettingsWindow()
+            }
+
         case .netBoot:
             MenuItem("NetBoot Activity...") {
                 appState.openNetBootActivityWindow()

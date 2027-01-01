@@ -27,6 +27,35 @@ public import Foundation
 /// AppleTalk printers (`ImageWriter`, `LQ`, `DeskWriter`, and `StyleWriter` text/PCL3).
 public enum VintagePrinterEncoder {
 
+    /// Appends `text` with CR+LF line ends and a form feed that ejects the last page.
+    ///
+    /// A form feed that already ends the text is that one: a second would eject an empty sheet. Blank lines
+    /// after it are left out, because they would only move the next job down the page. So are blank lines
+    /// at the end of a text without one: after a full page they would begin an empty sheet.
+    private static func appendTextAndFormFeed(_ text: String, to out: inout Data) {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var scalars = normalized.unicodeScalars[...]
+        if let lastFormFeed = scalars.lastIndex(of: "\u{0C}"),
+           scalars[lastFormFeed...].allSatisfy(\.properties.isWhitespace) {
+            scalars = scalars[..<lastFormFeed]
+        } else if let lastVisible = scalars.lastIndex(where: { !$0.properties.isWhitespace }),
+                  let lineEnd = scalars[lastVisible...].firstIndex(of: "\n") {
+            scalars = scalars[...lineEnd]
+        }
+        for scalar in scalars {
+            switch scalar {
+            case "\n": out.append(contentsOf: [0x0D, 0x0A])
+            case "\t": out.append(0x09)
+            case "\u{0C}": out.append(0x0C)
+            case " "..."~": out.append(UInt8(scalar.value))
+            default: out.append(0x3F) // '?'
+            }
+        }
+        out.append(0x0C)
+    }
+
     // MARK: - Apple ImageWriter II (8-Pin Dot Matrix)
 
     /// Encode plain UTF-8/ASCII text as an Apple ImageWriter II print stream
@@ -46,23 +75,7 @@ public enum VintagePrinterEncoder {
         out.append(contentsOf: [0x1B, 0x41])
         out.append(contentsOf: [0x1B, 0x4B, 0x30 + color.rawValue])
 
-        let normalized = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        for scalar in normalized.unicodeScalars {
-            if scalar == "\n" {
-                out.append(contentsOf: [0x0D, 0x0A])
-            } else if scalar == "\t" {
-                out.append(0x09)
-            } else if scalar == "\u{0C}" {
-                out.append(0x0C)
-            } else if scalar.value >= 0x20 && scalar.value <= 0x7E {
-                out.append(UInt8(scalar.value))
-            } else {
-                out.append(0x3F) // '?'
-            }
-        }
-        out.append(0x0C) // FF
+        appendTextAndFormFeed(text, to: &out)
         return out
     }
 
@@ -159,23 +172,7 @@ public enum VintagePrinterEncoder {
         out.append(contentsOf: [0x1B, 0x41])
         out.append(contentsOf: [0x1B, 0x4B, 0x30 + color.rawValue])
 
-        let normalized = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        for scalar in normalized.unicodeScalars {
-            if scalar == "\n" {
-                out.append(contentsOf: [0x0D, 0x0A])
-            } else if scalar == "\t" {
-                out.append(0x09)
-            } else if scalar == "\u{0C}" {
-                out.append(0x0C)
-            } else if scalar.value >= 0x20 && scalar.value <= 0x7E {
-                out.append(UInt8(scalar.value))
-            } else {
-                out.append(0x3F)
-            }
-        }
-        out.append(0x0C)
+        appendTextAndFormFeed(text, to: &out)
         return out
     }
 
@@ -258,23 +255,7 @@ public enum VintagePrinterEncoder {
     public static func encodeTextForDeskWriter(_ text: String) -> Data {
         var out = Data()
         out.append(contentsOf: Array("\u{1B}E\u{1B}&l6D".utf8)) // Reset + 6 lpi
-        let normalized = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        for scalar in normalized.unicodeScalars {
-            if scalar == "\n" {
-                out.append(contentsOf: [0x0D, 0x0A])
-            } else if scalar == "\t" {
-                out.append(0x09)
-            } else if scalar == "\u{0C}" {
-                out.append(0x0C)
-            } else if scalar.value >= 0x20 && scalar.value <= 0x7E {
-                out.append(UInt8(scalar.value))
-            } else {
-                out.append(0x3F)
-            }
-        }
-        out.append(0x0C) // FF
+        appendTextAndFormFeed(text, to: &out)
         out.append(contentsOf: Array("\u{1B}E".utf8))
         return out
     }

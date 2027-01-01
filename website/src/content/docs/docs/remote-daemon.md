@@ -15,7 +15,7 @@ AfterTalk’s remote control plane rides directly over the same encrypted, NAT-t
 - **Two binary wire planes (zero base64 overhead):**
   - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed RPCs (`DaemonRequest` / `DaemonResponse` / `DaemonEvent`) for status, service start/stop/reload, remote folder browsing, and configuration edits.
   - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 channelID][u8 opcode][payload]`) carrying MCP JSON-RPC, streaming file uploads/downloads with incremental SHA-256 verification, AFP, AppleTalk DDP, Timbuktu Pro, Program Linking (`eppc://`), Apple Network Assistant UDP, and batched live Packet Monitor frames.
-- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only browsing. A `read_only` key can browse AFP volumes and call read-only MCP tools; it cannot open raw AFP (`mount-proxy`), AppleTalk DDP, Timbuktu, Program Linking or Network Assistant tunnels, and it can download files only from folders listed in `allowed_browse_roots`. Revoking a key also ends its open sessions, within about five seconds.
+- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only access to the folders in `allowed_browse_roots`. A `read_only` key cannot connect to other computers through the daemon: it opens no AFP, AppleTalk DDP, Timbuktu, Program Linking or Network Assistant tunnels, and its MCP tools are limited to the daemon itself. It can list and download files only from folders listed in `allowed_browse_roots`. Revoking a key also ends its open sessions, within about five seconds.
 - **Direct LAN HTTPS/WSS connections:** On local networks without P2P signaling, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) with an auto-generated persistent self-signed X.509 P-384 certificate and SHA-256 fingerprint pinning.
 
 ---
@@ -107,8 +107,8 @@ The AfterTalk desktop app cannot control a remote host yet. **Switch Host…** a
 
 *Add Admin Key modal*
 
-![AfterTalk connected to a remote headless daemon showing the sunken Connected to Studio Pi header bar and remote Network Map](/AfterTalk/gui/light/remote-client-main.png)
-![AfterTalk connected to a remote headless daemon showing the sunken Connected to Studio Pi header bar and remote Network Map](/AfterTalk/gui/dark/remote-client-main.png)
+![AfterTalk connected to a remote headless daemon showing its services with Start, Stop, and Restart](/AfterTalk/gui/light/remote-client-main.png)
+![AfterTalk connected to a remote headless daemon showing its services with Start, Stop, and Restart](/AfterTalk/gui/dark/remote-client-main.png)
 
 *Connected to a remote host in AfterTalk*
 
@@ -139,9 +139,10 @@ The AfterTalk desktop app cannot control a remote host yet. **Switch Host…** a
 Manage your headless daemon from any modern browser — including Chromebooks, tablets, or locked-down workstations — using the **real WebAssembly Classic Mac OS 9 Platinum app** at `/AfterTalk/admin/` (sharing the exact same compiled WebAssembly module as `/AfterTalk/demo/`, booted directly onto a full-viewport WebGL2 canvas in standalone remote-admin mode with zero custom HTML forms, zero fake browser menu bar, and zero local virtual Macs).
 
 - Launches straight into the pure-P2P 3-line wrapping **Connect to Remote Host** Platinum window (**Admin Key** + **Connect**, accepting `aftadmin1…`, `aftertalk://admin/…`, and `#key=…` hash-only deep links — P2P WebRTC automatically picks direct LAN ICE candidates when on the same network).
-- Once paired, transitions seamlessly on the exact same WebGL2 canvas into `AfterTalk — <Host>` with the sunken `Connected to <Host>` bar above the toolbar.
+- Once paired, transitions seamlessly on the exact same WebGL2 canvas into `AfterTalk — <Host>`: a list of the services in the host's `daemon.json`, with their state and last error. **Start**, **Stop** and **Restart** act on the daemon itself and last until it restarts. A read-only key can only look.
+- Service settings are changed on the host, in `daemon.json` or with `aft daemon config`.
+- When the connection is lost the page says so and offers **Reconnect**.
 - Generates a persistent browser identity stored locally in **IndexedDB** (reconnecting automatically on reload with no repeated pairing).
-- Dynamically adapts capability gates (NetBoot, MCP, FUSE, FSKit, AirPrint) to the remote host’s reported platform capabilities rather than the browser’s sandbox.
 
 ![AfterTalk Browser Admin GUI pairing screen in Classic Platinum](/AfterTalk/gui/light/browser-admin-pair.png)
 ![AfterTalk Browser Admin GUI pairing screen in Classic Platinum](/AfterTalk/gui/dark/browser-admin-pair.png)
@@ -169,7 +170,7 @@ aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749
 
 `--remote` takes the daemon's Peer ID, which proves its identity, and `--remote-endpoint` its address. Put an IPv6 address in brackets, as in `[fe80::1]:8749`.
 
-Standard MCP JSON-RPC 2.0 frames stream directly through an encrypted remote tunnel; the daemon enforces `allow_mcp_tunneling` and automatically locks `read_only` keys to read-only MCP tools.
+Standard MCP JSON-RPC 2.0 frames stream directly through an encrypted remote tunnel; the daemon enforces `allow_mcp_tunneling` and automatically locks `read_only` keys to read-only MCP tools that do not connect to other computers.
 
 ---
 

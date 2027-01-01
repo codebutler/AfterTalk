@@ -70,6 +70,7 @@ extension P2PManager {
         if subscribedTopics.remove(topicTag) != nil { await signaling.unsubscribe(topicTag: topicTag) }
         trustStore.rememberKeys(keys)
         await sendWaitingRequests()
+        await sendWaitingNotices()
         if let peer = trustStore.trustedPeer(for: peerID), activeSessions[peerID] == nil {
             await openTrustedLink(to: peer)
         }
@@ -214,8 +215,12 @@ extension P2PManager {
     }
 
     func signalApproval(of peer: TrustedPeerRecord, link: PeerLinkStart) async {
+        // Getting the bridge ready takes a while, and so does asking the relay. The peer may have been
+        // revoked meanwhile.
+        guard trustStore.isTrusted(peer.peerID) else { return }
         await subscribePairwise(with: peer.peerID)
-        try? await sendInboxMessage(kind: .trustAccepted, to: peer.peerID)
+        await notify(peerID: peer.peerID, of: .trustAccepted)
+        guard trustStore.isTrusted(peer.peerID) else { return }
         switch link {
         case .none:
             break
@@ -273,7 +278,51 @@ extension P2PManager {
     func cutOff(peerID key: String, revoked: TrustedPeerRecord?) async {
         await endSession(peerID: key)
         if revoked != nil {
-            try? await sendInboxMessage(kind: .trustRevoked, to: key)
+            await notify(peerID: key, of: .trustRevoked)
+        }
+    }
+
+    /// Tells a peer that it is trusted, or no longer. Waits for a relay and the peer's keys if it has to,
+    /// also over a restart (``TrustStore/unsentNotices``).
+    private func notify(peerID: String, of kind: TrustInboxKind) async {
+        guard trustStore.addUnsentNotice(kind, peerID: peerID) else { return }
+        noticeRetries[peerID] = nil
+        if publicKeys(of: peerID) == nil { await requestKeys(of: peerID) }
+        await sendWaitingNotices()
+    }
+
+    /// Sends the approvals and revocations that waited for a relay or for the peer's keys. Each is kept until
+    /// a relay has taken it.
+    func sendWaitingNotices() async {
+        let notices = trustStore.unsentNotices
+        noticeRetries = noticeRetries.filter { notices[$0.key] != nil }
+        guard !notices.isEmpty, await signaling.connectedRelayCount() > 0 else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for (peerID, kind) in notices {
+                guard let keys = publicKeys(of: peerID), noticeRetries[peerID].map({ $0 <= .now }) ?? true else { continue }
+                // Also keeps the next round from sending it again meanwhile.
+                noticeRetries[peerID] = .now + noticeRetryDelay
+                group.addTask { await self.sendNotice(kind, to: keys) }
+            }
+        }
+    }
+
+    private func sendNotice(_ kind: TrustInboxKind, to keys: NodePublicKeys) async {
+        do {
+            let message = InboxMessage(kind: kind.rawValue, displayName: config.displayName, zoneName: config.zoneName)
+            // Another decision may have replaced it since the round started.
+            guard trustStore.unsentNotices[keys.peerID] == kind else { return }
+            let isTaken = try await signaling.publishConfirmed(
+                topicTag: TrysteroTopics.inboxTag(for: keys.peerID),
+                content: message.content(from: identity, to: keys, powDifficulty: config.powDifficulty)
+            )
+            if isTaken {
+                trustStore.removeUnsentNotice(kind, peerID: keys.peerID)
+            } else {
+                p2pLogger.debug("No relay took \(kind.rawValue) for \(keys.peerID.prefix(12)) yet")
+            }
+        } catch {
+            p2pLogger.debug("\(kind.rawValue) for \(keys.peerID.prefix(12)) waits: \(error.localizedDescription)")
         }
     }
 
@@ -305,6 +354,9 @@ extension P2PManager {
     /// - Returns: false if it was handled before.
     func markSignalHandled(_ identifier: Data, from peerID: String) -> Bool {
         let now = ContinuousClock.now
+        // New identities cost nothing, so strangers share a limit. Peers this node deals with do not.
+        guard handledSignals[peerID] != nil || handledSignals.count < Self.maxSignalSenders
+                || trustStore.isTrusted(peerID) || publicGuests[peerID] != nil else { return false }
         var handled = (handledSignals[peerID] ?? [:]).filter { $0.value > now }
         let digest = Data(SHA256.hash(data: identifier))
         guard handled[digest] == nil, handled.count < Self.maxHandledSignalsPerPeer else { return false }
@@ -616,6 +668,7 @@ extension P2PManager {
         handledSignals = handledSignals.filter { _, signals in signals.values.contains { $0 > instant } }
         await publishKeyCardIfNeeded()
         await sendWaitingRequests()
+        await sendWaitingNotices()
         await recoverLinks()
         if publishPresence {
             await publishPresenceIfVisible()

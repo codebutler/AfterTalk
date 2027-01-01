@@ -1,0 +1,71 @@
+// ScreenshotCapture+Chat.swift
+// AfterTalkGUI
+//
+// The chat room, its settings and activity, and the chat rooms in the Chooser, light and dark.
+
+import AfterTalkClient
+import AppleTalkCore
+import AfterTalkChat
+import Foundation
+import SwiftImGui
+
+extension ScreenshotCapture {
+    static func runChatCaptureSequence(appState: AppState, outputDir: URL) async {
+        let chat = appState.chatRoomService
+        appState.showMainWindow = false
+        appState.appearance.selectScheme(10, persist: false)
+        chat.seedDemo(interface: "en0")
+        let rooms = [("Test Room", 21), ("Mac Room", 42)].map { name, node in
+            DiscoveredServer(
+                object: name, type: GlobalTalkChat.nbpType, zone: "*",
+                network: 65280, node: UInt8(node), socket: 130, interface: "en0"
+            )
+        }
+
+        for (name, mode) in [("light", AppearanceMode.light), ("dark", .dark)] {
+            let folder = outputDir.appendingPathComponent(name, isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            appState.appearance.selectMode(mode, persist: false)
+            appState.appearance.selectScheme(10, persist: false)
+            await waitFrames(250)
+
+            chat.openDemoWindow()
+            await waitFrames(350)
+            await snap("chat-room.png", in: folder, focusedOnly: true)
+
+            chat.openDemoWindow(asksNickname: true)
+            await waitFrames(350)
+            await snap("chat-nickname.png", in: folder)
+            NativeWindowManager.shared.dismissAllModals()
+            chat.windows = []
+            await waitFrames(150)
+
+            appState.showChatActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.chatActivity)
+            await waitFrames(350)
+            await snap("chat-activity.png", in: folder, focusedOnly: true)
+            appState.showChatActivity = false
+
+            appState.selectedSettingsTab = SettingsPane.chat.rawValue
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(350)
+            await snap("settings-chat.png", in: folder, focusedOnly: true)
+            appState.showSettings = false
+
+            appState.setMainWindowCompact(false, persist: false)
+            appState.setMainWindowViewMode(.chooser, persist: false)
+            appState.selectChooserService(.chat)
+            appState.discovery.nbp.seedDemo(entries: rooms, statuses: [])
+            appState.selectedChatRoomID = rooms[0].id
+            appState.showMainWindow = true
+            SetWindowFocus.now(AfterTalkWindowID.main)
+            await waitFrames(350)
+            await snap("chooser-chat.png", in: folder, focusedOnly: true)
+            appState.showMainWindow = false
+            await waitFrames(150)
+        }
+        chat.clearDemo()
+        Application.quit()
+    }
+}

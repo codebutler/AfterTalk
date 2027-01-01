@@ -2,9 +2,9 @@
 #
 # package-linux.sh — Build and package AfterTalk for Linux (x86_64 & aarch64):
 #   1. Desktop tarball:      AfterTalk-<version>-linux-<arch>.tar.gz (matches packaging/arch/PKGBUILD-bin)
-#   2. Desktop Debian pkg:   aftertalk_<deb_version>_<amd64|arm64>.deb (via dpkg-deb)
+#   2. Desktop Debian pkg:   aftertalk_<version>_<amd64|arm64>.deb (via dpkg-deb)
 #   3. Headless CLI tarball: AfterTalk-CLI-<version>-linux-<arch>.tar.gz
-#   4. Headless CLI .deb:    aftertalk-cli_<deb_version>_<amd64|arm64>.deb (zero GUI deps)
+#   4. Headless CLI .deb:    aftertalk-cli_<version>_<amd64|arm64>.deb (zero GUI deps)
 #   5. Optional AppImage:    AfterTalk-<version>-linux-<arch>.AppImage (if appimagetool is available)
 #
 # Release binaries are built with `--static-swift-stdlib` by default so they run on
@@ -156,6 +156,8 @@ DEB_VERSION="${VERSION//-/\~}"
 if [[ ! "$DEB_VERSION" =~ ^[0-9] ]]; then
   DEB_VERSION="0.0.0~${DEB_VERSION}"
 fi
+# GitHub renames release files that have a '~' in their name, and links and checksums keep the old one.
+DEB_FILE_VERSION="${DEB_VERSION//\~/-}"
 
 DESKTOP_SRC="${ROOT_DIR}/packaging/arch/aftertalk.desktop"
 ICONS_SRC="${ROOT_DIR}/packaging/arch/icons/hicolor"
@@ -489,11 +491,11 @@ if [[ "$BUILD_TAR" == "1" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 4. Desktop Debian .deb (`aftertalk_<deb_version>_<amd64|arm64>.deb`)
+# 4. Desktop Debian .deb (`aftertalk_<version>_<amd64|arm64>.deb`)
 # ---------------------------------------------------------------------------
 if [[ "$CLI_ONLY" == "0" && "$BUILD_DEB" == "1" ]]; then
   DEB_STAGE="${WORK_DIR}/deb"
-  DEB_NAME="aftertalk_${DEB_VERSION}_${DEB_ARCH}.deb"
+  DEB_NAME="aftertalk_${DEB_FILE_VERSION}_${DEB_ARCH}.deb"
   DEB_PATH="${OUT_DIR}/${DEB_NAME}"
 
   echo "==> Staging Debian package ${DEB_NAME}..."
@@ -581,12 +583,12 @@ EOF
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Headless CLI Debian .deb (`aftertalk-cli_<deb_version>_<amd64|arm64>.deb`)
+# 5. Headless CLI Debian .deb (`aftertalk-cli_<version>_<amd64|arm64>.deb`)
 #    Zero GUI dependencies (no SDL3, OpenGL, or libpng).
 # ---------------------------------------------------------------------------
 if [[ "$BUILD_DEB" == "1" ]]; then
   CLI_DEB_STAGE="${WORK_DIR}/deb-cli"
-  CLI_DEB_NAME="aftertalk-cli_${DEB_VERSION}_${DEB_ARCH}.deb"
+  CLI_DEB_NAME="aftertalk-cli_${DEB_FILE_VERSION}_${DEB_ARCH}.deb"
   CLI_DEB_PATH="${OUT_DIR}/${CLI_DEB_NAME}"
 
   echo "==> Staging headless CLI Debian package ${CLI_DEB_NAME}..."

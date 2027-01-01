@@ -106,6 +106,8 @@ enum ScreenshotCapture {
                 await runSettingsNavCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_SETUP_WIZARD_CAPTURE"] == "1" {
                 await runSetupWizardCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_HELPER_UI_CAPTURE"] == "1" {
+                await runHelperUICaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ABOUT_CAPTURE"] == "1" {
                 await runAboutCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_UPDATE_CAPTURE"] == "1" {
@@ -164,6 +166,8 @@ enum ScreenshotCapture {
                 await runTashTalkCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
                 await runMacIPCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_CHAT_CAPTURE"] == "1" {
+                await runChatCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_TIME_CAPTURE"] == "1" {
                 await runTimeCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_NETBOOT_CAPTURE"] == "1" {

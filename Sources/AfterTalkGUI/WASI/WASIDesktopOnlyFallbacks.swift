@@ -323,6 +323,7 @@ final class FSKitMountService {
     }
     @State var statusMessage: String = FSKitMountService.idleStatusMessage
     @State var errorMessage: String = ""
+    @State var helperErrorMessage: String? = nil
 
     private var nextReqID: UInt32 = 1
     private var activeReqID: UInt32? = nil
@@ -417,7 +418,6 @@ final class FSKitMountService {
     func unmountVolume(_ entry: MountedVolumeEntry) {
         errorMessage = ""
         statusMessage = "Unmounting \"\(entry.name)\"..."
-        guiMountCredentials.removeValue(forKey: "\(entry.serverHost.lowercased())|\(entry.name.lowercased())")
         WASIAssetRegistry.requestYoreFSUnmount(mountPath: entry.mountPoint.path)
     }
 
@@ -479,6 +479,11 @@ final class FSKitMountService {
         guard let decoded = try? JSONDecoder().decode([YoreFSMountSnapshot].self, from: jsonData) else {
             return
         }
+        // The passwords of volumes that are gone. An eject that failed keeps its volume, and so its password.
+        let paths = Set(decoded.map(\.path))
+        for entry in mountedVolumes where !paths.contains(entry.id) {
+            guiMountCredentials["\(entry.serverHost.lowercased())|\(entry.name.lowercased())"] = nil
+        }
         var nextAddresses: [String: String] = [:]
         var nextNeedsCreds: Set<String> = []
         mountedVolumes = decoded.map { item in
@@ -513,6 +518,7 @@ final class FSKitMountService {
         }
     }
 
+    /// Takes the result of a mount, or with `reqID` 0, which no mount has, of an eject that failed.
     func handleMountComplete(reqID: UInt32, succeeded: Bool, message: String) {
         if activeReqID == nil || activeReqID == reqID {
             isMounting = false

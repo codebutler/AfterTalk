@@ -75,6 +75,9 @@ public struct MCPConfiguration: Sendable, Equatable {
     /// Host folders that tools may read or write, or `nil` for no limit. Set for clients that reach
     /// this server through a daemon's remote tunnel.
     public var allowedLocalRoots: [String]?
+    /// Whether tools may connect to other computers. False for a read-only client of a daemon's remote
+    /// tunnel: it could otherwise look around in the daemon's network.
+    public var allowsConnections = true
     /// Where folders shared by `afp_server` keep file IDs, comments and attributes between runs
     /// (`AFPServerConfig.volumeStateDirectory`); nil keeps them in memory.
     public var volumeStateDirectory: URL?

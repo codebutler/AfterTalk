@@ -32,6 +32,11 @@ final class RemoteHostController {
     @State var showTrustDetails: Bool = false
     private var onTrustedHostConnected: (() -> Void)? = nil
     let folderBrowser = RemoteFolderBrowserState()
+    /// The service picked in the list of the remote host.
+    var selectedServiceID: String? = nil
+    /// The service whose start, stop or restart the host has not answered yet.
+    private(set) var pendingServiceID: String? = nil
+    private(set) var serviceError = ""
     #if !os(WASI)
     var adminClient: RemoteAdminClient? = nil
     #endif
@@ -92,6 +97,8 @@ final class RemoteHostController {
         #endif
         sessionMode = .local
         folderBrowser.isOpen = false
+        selectedServiceID = nil
+        endServiceAction()
         #if os(WASI)
         WASIAssetRegistry.notifyAdminDisconnect()
         if WASIAssetRegistry.isRemoteAdminMode {
@@ -400,6 +407,7 @@ final class RemoteHostController {
         capabilities: DaemonHostCapabilities,
         remoteServices: [DaemonServiceSummary] = []
     ) {
+        endServiceAction()
         sessionMode = .remote(
             RemoteHostSession(
                 savedHostID: savedHost.id,
@@ -414,6 +422,80 @@ final class RemoteHostController {
                 remoteServices: remoteServices
             )
         )
+    }
+
+    // MARK: - Services of the Remote Host
+
+    /// Asks the remote daemon to start, stop or restart one of its services. `updateServices` shows the
+    /// result.
+    func perform(_ action: RemoteServiceAction, onService id: String) {
+        guard case .remote(let session) = sessionMode, session.connectionState == .connected,
+              pendingServiceID == nil else { return }
+        serviceError = ""
+        #if os(WASI)
+        if WASIAssetRegistry.requestAdminServiceAction(serviceID: id, action: action.rawValue) {
+            pendingServiceID = id
+            return
+        }
+        #endif
+        serviceError = Self.remoteControlUnavailableMessage
+    }
+
+    /// Takes the services as the remote daemon reports them now.
+    /// - Parameter endsAction: The report answers the action that `perform` asked for.
+    /// - Parameter error: Why that action failed.
+    func updateServices(_ services: [DaemonServiceSummary], endsAction: Bool, error: String = "") {
+        guard case .remote(var session) = sessionMode else { return }
+        session.remoteServices = services
+        sessionMode = .remote(session)
+        if endsAction {
+            pendingServiceID = nil
+            serviceError = error
+        }
+    }
+
+    /// Shows that the connection to the remote daemon ended by itself.
+    func connectionLost() {
+        guard case .remote(var session) = sessionMode else { return }
+        session.connectionState = .disconnected("")
+        sessionMode = .remote(session)
+        endServiceAction()
+        if folderBrowser.isLoading {
+            folderBrowser.isLoading = false
+            folderBrowser.errorMessage = "The connection to \(session.hostName) is lost."
+        }
+    }
+
+    /// Shows why the remote host could not be reached: next to its services after a lost connection, or
+    /// in the list of hosts.
+    func connectionFailed(_ message: String) {
+        if case .remote(var session) = sessionMode {
+            session.connectionState = .disconnected("")
+            sessionMode = .remote(session)
+            serviceError = message
+            return
+        }
+        errorMessage = message
+        showSwitcher = true
+        SetWindowFocus.now(AfterTalkWindowID.hostSwitcher)
+    }
+
+    /// Connects again to the host whose connection was lost.
+    func reconnect() {
+        guard case .remote(var session) = sessionMode,
+              let host = savedHosts.first(where: { $0.id == session.savedHostID }) else { return }
+        connectSavedHost(host)
+        guard errorMessage.isEmpty else {
+            serviceError = errorMessage
+            return
+        }
+        session.connectionState = .reconnecting
+        sessionMode = .remote(session)
+    }
+
+    private func endServiceAction() {
+        pendingServiceID = nil
+        serviceError = ""
     }
 
     /// Opens the Platinum `Choose Folder on <Host>` modal to browse folders on the remote daemon host.

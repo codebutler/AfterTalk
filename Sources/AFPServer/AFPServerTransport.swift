@@ -118,7 +118,7 @@ public protocol AFPServerSession: Sendable {
     /// The workstation's session socket, when the transport has one.
     var workstationAddress: AppleTalkAddress? { get }
 
-    /// Stable per-client endpoint key used for server-wide login throttling (`AFPLoginThrottle`).
+    /// Stable per-client endpoint key used for server-wide login throttling (`LoginThrottle`).
     /// For AppleTalk/ASP sessions this identifies `(network, node)`; for TCP/DSI sessions this
     /// identifies the client's IP address (without ephemeral source port) so distinct TCP clients
     /// never collide in a shared bucket.

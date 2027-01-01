@@ -136,6 +136,16 @@ struct Phase1ControlPlaneTests {
             Issue.record("Expected hostDirectory, got \(browseOK)")
         }
 
+        // ...but nothing when no folders are configured...
+        let open = RemoteAdminDispatcher(
+            supervisor: supervisor, daemonIdentity: daemonID, config: DaemonConfig(hostName: "Open Pi")
+        )
+        if case .error(let code, _) = await open.handle(request: .browseHostPath(path: nil), role: .readOnly) {
+            #expect(code == "unauthorized")
+        } else {
+            Issue.record("A read-only client could browse without configured folders")
+        }
+
         // ...cannot escape allowed root...
         let browseEscape = await dispatcher.handle(request: .browseHostPath(path: "/etc"), role: .admin)
         if case .error = browseEscape {

@@ -333,6 +333,7 @@ public enum MCPPathNormalizer {
 public enum AfterTalkMCPError: Error, LocalizedError, Sendable {
     case invalidArgument(String)
     case readOnlyMode(String)
+    case connectionsNotAllowed(String)
     case sessionNotFound(String)
     case serviceNotFound(String)
     case notSupported(String)
@@ -344,6 +345,7 @@ public enum AfterTalkMCPError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .invalidArgument(let msg): return "Invalid argument: \(msg)"
+        case .connectionsNotAllowed(let op): return "Operation '\(op)' connects to other computers, which requires the 'admin' role."
         case .readOnlyMode(let op): return "Operation '\(op)' is disabled because AfterTalkMCP is running in read-only mode."
         case .sessionNotFound(let id): return "AFP session '\(id)' not found. Call afp_connect or inspect aftertalk://sessions."
         case .serviceNotFound(let id): return "Managed service '\(id)' not found. Call service_list or inspect aftertalk://services."

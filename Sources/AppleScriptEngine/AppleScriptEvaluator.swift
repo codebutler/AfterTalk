@@ -1205,7 +1205,7 @@ private final class ExecutionContext {
                 return .list(AppleScriptList(Array(arr[lo...hi])))
             case .string(let str):
                 let c = cls.lowercased()
-                if c == "character" || c == "characters" || c == "text" {
+                if c == "text" {
                     let chars = Array(str)
                     let sIdx = try resolveAppleScriptIndex(startRaw, count: chars.count, at: loc)
                     let eIdx = try resolveAppleScriptIndex(endRaw, count: chars.count, at: loc)
@@ -1213,10 +1213,19 @@ private final class ExecutionContext {
                     let hi = max(sIdx, eIdx)
                     return .string(String(chars[lo...hi]))
                 }
+                let parts: [String]
+                switch c {
+                case "item", "items", "character", "characters": parts = str.map { String($0) }
+                case "word", "words": parts = str.split(whereSeparator: \.isWhitespace).map(String.init)
+                case "paragraph", "paragraphs", "line", "lines": parts = Self.paragraphs(of: str).map(String.init)
+                default: return nil
+                }
+                let first = try resolveAppleScriptIndex(startRaw, count: parts.count, at: loc)
+                let last = try resolveAppleScriptIndex(endRaw, count: parts.count, at: loc)
+                return .list(AppleScriptList(parts[min(first, last)...max(first, last)].map { .string($0) }))
             default:
                 return nil
             }
-            return nil
 
         default:
             return nil
@@ -1424,10 +1433,19 @@ private final class ExecutionContext {
         case .filtered(let base, let predicate):
             let baseSpec = try await buildObjectSpecifier(base, resolver: resolver, baseContainer: baseContainer, at: loc)
             let testDesc = try await buildWhoseDescriptor(predicate, resolver: resolver, at: loc)
-            return resolver.makeTestSpecifier(
+            let matches = resolver.makeTestSpecifier(
                 desiredClass: baseSpec.desiredClass,
                 container: baseSpec.container,
                 testDescriptor: testDesc
+            )
+            if case .elementOrdinal(_, .every, _) = base { return matches }
+            // `first file whose ...` is the first of the files that match, not all of them: select from the
+            // filter with the key of the base (*Inside Macintosh: IAC*, Ch. 6, "Specifying a Test").
+            return AEObjectSpecifier(
+                desiredClass: baseSpec.desiredClass,
+                container: .objectSpecifier(matches),
+                keyForm: baseSpec.keyForm,
+                keyData: baseSpec.keyData
             )
         }
     }
@@ -1605,8 +1623,12 @@ private final class ExecutionContext {
     }
 
     /// The lines of `text`, which end with a return, a linefeed, or both (Swift reads the pair as one character).
+    ///
+    /// An empty line is a paragraph too, also the one after a return at the end (*AppleScript Language Guide*,
+    /// "Paragraph").
     private static func paragraphs(of text: String) -> [Substring] {
-        text.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
+        if text.isEmpty { return [] }
+        return text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
     }
 
     /// How many elements of a class a local value has, or `nil` if values of its kind have no such elements.
@@ -1673,6 +1695,18 @@ private final class ExecutionContext {
             )
         }
 
+        // Check the whole command first, because evaluating an argument can already send events.
+        let keywords = try parameters.map { param in
+            guard let keyword = target.resolver.resolveParameterKeyword(label: param.label, on: resolved) else {
+                throw AppleScriptError.runtimeError(
+                    message: "Unknown parameter '\(param.label)' for command '\(verb)'.",
+                    number: -1701,
+                    location: loc
+                )
+            }
+            return keyword
+        }
+
         var aeParams: [AERecordField] = []
         if let directExpr {
             // Keep object specifiers unresolved when passed as a command's direct object
@@ -1684,13 +1718,16 @@ private final class ExecutionContext {
             ))
         }
 
-        for param in parameters {
-            guard let kw = target.resolver.resolveParameterKeyword(label: param.label, on: resolved) else {
-                throw AppleScriptError.runtimeError(
-                    message: "Unknown parameter '\(param.label)' for command '\(verb)'.",
-                    number: -1701,
-                    location: loc
-                )
+        for (param, kw) in zip(parameters, keywords) {
+            if param.label == "new", case .identifier(let className, let classLocation) = param.value {
+                // The name after `make new` is always a class, even if a variable or property has the same name.
+                guard let classCode = target.resolver.resolveClassCode(named: className) else {
+                    throw AppleScriptError.runtimeError(
+                        message: "Unknown scripting class '\(className)'.", number: -1728, location: classLocation
+                    )
+                }
+                aeParams.append(AERecordField(keyword: kw, value: .type(classCode)))
+                continue
             }
             let pVal = try await evalExpression(param.value, resolveRemoteObjects: false)
             aeParams.append(AERecordField(keyword: kw, value: pVal.toAEDesc(termResolver: target.resolver)))

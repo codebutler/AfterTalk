@@ -9,12 +9,6 @@ extension AppState {
     /// - Browser WASI `/demo/`: browser P2P display name (falling back to File Sharing server name / `"AfterTalk"`).
     /// - macOS & Linux: File Sharing server name / `Host.current().localizedName` (falling back to `"AfterTalk"` only if empty).
     func resolvedNetworkMapHubName() -> String {
-        if case .remote(let session) = remoteHost.sessionMode {
-            let remoteName = session.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !remoteName.isEmpty {
-                return remoteName
-            }
-        }
         if PlatformBridge.isBrowserHosted {
             let p2pName = p2pService.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
             if !p2pName.isEmpty && p2pName.caseInsensitiveCompare("AfterTalk") != .orderedSame {

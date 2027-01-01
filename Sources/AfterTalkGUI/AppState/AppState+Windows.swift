@@ -111,6 +111,7 @@ extension AppState {
             (showRouterActivity, "Router Activity", AfterTalkWindowID.routerActivity),
             (showRetroProxyLog, "Proxy Activity", AfterTalkWindowID.retroProxyLog),
             (showTimeActivity, "Time Activity", AfterTalkWindowID.timeActivity),
+            (showChatActivity, "Chat Activity", AfterTalkWindowID.chatActivity),
             (showNetBootActivity, "NetBoot Activity", AfterTalkWindowID.netBootActivity),
             (showARAPActivity, "Dial-In Activity", AfterTalkWindowID.arapActivity),
             (showMCPActivity, "MCP Activity", AfterTalkWindowID.mcpActivity),
@@ -122,6 +123,7 @@ extension AppState {
         var windows = utilities.filter(\.isOpen).map { (title: $0.title, id: $0.id) }
         windows += anaService.remoteWindows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
         windows += anaService.chatWindows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
+        windows += chatRoomService.windows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
         windows += timbuktuService.remoteWindows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
         for session in browserSessions where session.isOpen {
             windows.append(("\(session.windowTitle) — \(session.serverName)", "###browser_\(session.id)"))
@@ -166,6 +168,8 @@ extension AppState {
         case .routerActivity: AfterTalkWindowID.routerActivity
         case .retroProxyLog: AfterTalkWindowID.retroProxyLog
         case .timeActivity: AfterTalkWindowID.timeActivity
+        case .chatActivity: AfterTalkWindowID.chatActivity
+        case .chatRoom(let window): window.windowID
         case .netBootActivity: AfterTalkWindowID.netBootActivity
         case .arapActivity: AfterTalkWindowID.arapActivity
         case .mcpActivity: AfterTalkWindowID.mcpActivity
@@ -356,6 +360,12 @@ extension AppState {
         case .timeActivity:
             showTimeActivity = false
             _focusedWindow = nil
+        case .chatActivity:
+            showChatActivity = false
+            _focusedWindow = nil
+        case .chatRoom(let window):
+            window.isOpen = false
+            _focusedWindow = nil
         case .netBootActivity:
             showNetBootActivity = false
             _focusedWindow = nil
@@ -403,10 +413,11 @@ extension AppState {
         showWidgetGallery || showSetupWizard || showAbout || showUpdateDialog || showCustomizeToolbar || showSettings || showAppleShareActivity || showBackupActivity || showPrinters || showLaserWriterUtility
             || networkMapState.isInspectorOpen
             || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
-            || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog || showTimeActivity
+            || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog || showTimeActivity || showChatActivity
             || showNetBootActivity || showARAPActivity || showMCPActivity || showMCPAgentInstructions
             || anaService.remoteWindows.contains(where: \.isOpen)
             || anaService.chatWindows.contains(where: \.isOpen)
+            || chatRoomService.windows.contains(where: \.isOpen)
             || timbuktuService.remoteWindows.contains(where: \.isOpen)
     }
 
