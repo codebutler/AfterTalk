@@ -577,10 +577,10 @@ struct ANAWireAndFramebufferTests {
     @Test func udpClientBindPortPrefersStatic3283ForRemoteClassicWorkstations() throws {
         // Classic Mac PROC 600 FUN_10004a6c always replies to static UDP 3283 -> non-loopback
         // remote targets on port 3283 must prefer binding local port 3283.
-        let remoteIP = try #require(ANANetAddress.parseIPv4("192.168.105.2"))
+        let remoteIP = try #require(IPv4Text.parse("192.168.105.2"))
         #expect(ANAUDPSocket.preferredClientBindPort(remoteIPv4: remoteIP, remotePort: 3283) == 3283)
         // Loopback targets keep ephemeral port 0 so local mock tests never collide.
-        let loopbackIP = try #require(ANANetAddress.parseIPv4("127.0.0.1"))
+        let loopbackIP = try #require(IPv4Text.parse("127.0.0.1"))
         #expect(ANAUDPSocket.preferredClientBindPort(remoteIPv4: loopbackIP, remotePort: 3283) == 0)
         // Non-standard remote ports keep ephemeral port 0 unless an explicit bindPort is given.
         #expect(ANAUDPSocket.preferredClientBindPort(remoteIPv4: remoteIP, remotePort: 13283) == 0)
@@ -590,7 +590,7 @@ struct ANAWireAndFramebufferTests {
     @Test func udpLocalIPv4ForRoutingResolvesNonZeroInterfaceAddress() throws {
         // Classic Mac PROC 501 sends screen-sharing UDP packets to the observerAddress carried in
         // 0x23 sub=1, so routing to loopback must resolve 127.0.0.1 rather than 0.0.0.0.
-        let loopback = try #require(ANANetAddress.parseIPv4("127.0.0.1"))
+        let loopback = try #require(IPv4Text.parse("127.0.0.1"))
         let routed = ANAUDPSocket.localIPv4ForRouting(to: loopback, port: ANAConstants.udpPort)
         #expect(routed == loopback)
     }

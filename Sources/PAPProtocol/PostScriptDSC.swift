@@ -115,7 +115,7 @@ public struct PostScriptMetadata: Equatable, Sendable {
             guard let colonIdx = line.firstIndex(of: ":") else { return true }
 
             let key = String(line[..<colonIdx])
-            let rawValue = trimDSCWhitespace(String(line[line.index(after: colonIdx)...]))
+            let rawValue = line[line.index(after: colonIdx)...].trimmingSpacesAndTabs()
             let cleanedValue = commentText(rawValue)
 
             // Ch. 14 p. 14-21: `(atend)` defers the value until the `%%Trailer` section.
@@ -383,7 +383,7 @@ public struct PostScriptQueryResponder: Sendable {
         var isFinished = false
         PostScriptLines.forEach(in: queryData) { line in
             if let start = pending, line.hasPrefix("%%+") {
-                let tail = trimDSCWhitespace(String(line.text.dropFirst(3)))
+                let tail = line.text.dropFirst(3).trimmingSpacesAndTabs()
                 if !tail.isEmpty, start.utf8.count + tail.utf8.count < PostScriptLines.maxTextBytes {
                     pending = start + " " + tail
                 }
@@ -560,13 +560,13 @@ public struct PostScriptQueryResponder: Sendable {
     /// `"%%?EndPassThroughQuery false"` into `(keyword, args)`.
     private func parseDirective(_ line: String) -> (keyword: String, args: String) {
         if let colonIdx = line.firstIndex(of: ":") {
-            let keyword = trimDSCWhitespace(String(line[..<colonIdx]))
-            let args = trimDSCWhitespace(String(line[line.index(after: colonIdx)...]))
+            let keyword = line[..<colonIdx].trimmingSpacesAndTabs()
+            let args = line[line.index(after: colonIdx)...].trimmingSpacesAndTabs()
             return (keyword, args)
         }
         if let spaceIdx = line.firstIndex(where: { $0 == " " || $0 == "\t" }) {
             let keyword = String(line[..<spaceIdx])
-            let args = trimDSCWhitespace(String(line[line.index(after: spaceIdx)...]))
+            let args = line[line.index(after: spaceIdx)...].trimmingSpacesAndTabs()
             return (keyword, args)
         }
         return (line, "")
@@ -575,18 +575,6 @@ public struct PostScriptQueryResponder: Sendable {
 }
 
 // MARK: - Text Helpers
-
-/// Trim leading and trailing ASCII space/tab characters (WASI-safe without `CharacterSet`).
-private func trimDSCWhitespace(_ text: String) -> String {
-    var slice = text[...]
-    while let first = slice.first, first == " " || first == "\t" {
-        slice = slice.dropFirst()
-    }
-    while let last = slice.last, last == " " || last == "\t" {
-        slice = slice.dropLast()
-    }
-    return String(slice)
-}
 
 /// Walks over the lines of a job, which end in CR, LF or CRLF (Ch. 14 p. 14-19).
 ///
@@ -613,9 +601,7 @@ private enum PostScriptLines {
         /// The line without spaces and tabs around it. Each line is UTF-8 or else MacRoman, as Classic Mac OS sends it.
         var text: String {
             let bytes = Data(data[range].prefix(PostScriptLines.maxTextBytes))
-            return trimDSCWhitespace(
-                String(data: bytes, encoding: .utf8) ?? MacRomanCodec.decode(bytes) ?? String(decoding: bytes, as: UTF8.self)
-            )
+            return (String(data: bytes, encoding: .utf8) ?? MacRomanCodec.decode(bytes) ?? String(decoding: bytes, as: UTF8.self)).trimmingSpacesAndTabs()
         }
     }
 
@@ -652,7 +638,7 @@ private enum PostScriptLines {
 private func commentText(_ value: String) -> String {
     let text = LaserWriterPostScriptBuilder.unquotePostScriptValue(value)
     // An escape can stand for a line break or another control character, which a name in a list must not have.
-    return trimDSCWhitespace(String(String.UnicodeScalarView(text.unicodeScalars.map { scalar in
+    return String(String.UnicodeScalarView(text.unicodeScalars.map { scalar in
         scalar.value < 0x20 || scalar.value == 0x7F ? " " : scalar
-    })))
+    })).trimmingSpacesAndTabs()
 }

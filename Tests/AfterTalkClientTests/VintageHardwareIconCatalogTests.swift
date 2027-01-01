@@ -316,6 +316,7 @@ struct VintageHardwareIconCatalogTests {
 
         for icon in VintageHardwareIcon.allCases {
             #expect(!icon.resourceName32.isEmpty)
+            #expect(icon.resourceName16.hasSuffix("_16"))
             #expect(!icon.displayName.isEmpty)
             #expect(!icon.exampleModels.isEmpty)
             #expect(icon.networkMapIconKind.vintageHardwareIcon == icon)

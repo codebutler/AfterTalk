@@ -135,6 +135,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     private var _rootItem: AFPItem?
     private var _openForks: [UInt32: OpenForkEntry] = [:]
     private var _directoryVerifiers: [UInt32: UInt64] = [:]
+    private var _listings = DirectoryListingCache<AFPItem>()
     /// By node ID, the oldest write that no flush has confirmed.
     private var _unflushedWrites: [UInt32: UnflushedWrite] = [:]
     /// By node ID, the open files with writes that may be lost, and whether a sync of the volume has
@@ -357,6 +358,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
                 self._reconnectGeneration &+= 1
                 self._needsReconnect = false
                 self._openForks.removeAll()
+                self._listings.removeAll()
                 self._rootItem = nil
                 if let volParams, volParams.totalBytes > 0 {
                     self._totalBytes = volParams.totalBytes
@@ -1291,12 +1293,23 @@ extension AFPVolume: FSVolume.Operations {
             }
             let currentVerifier = self.directoryVerifier(for: dirNodeID)
             do {
-                let items = try await self.withReconnect(.safeToRepeat) {
-                    try await self.client.enumerate(
-                        volumeID: self.currentVolumeID,
-                        directoryID: dirNodeID,
-                        startIndex: startIndex
-                    )
+                // A program that starts reading gets the folder as it is now, and the rest of that on later pages.
+                let isStart = cookieValue == 0
+                let items: [AFPItem]
+                if !isStart, let kept = self.withStateLock({ self._listings.items(from: Int(startIndex), of: dirNodeID) }) {
+                    items = kept
+                } else {
+                    let infos = try await self.withReconnect(.safeToRepeat) {
+                        try await self.client.enumerate(
+                            volumeID: self.currentVolumeID,
+                            directoryID: dirNodeID,
+                            startIndex: startIndex
+                        )
+                    }
+                    // Made into items now, so that a later page can't bring back a size or date that has changed since.
+                    let volumeID = self.currentVolumeID
+                    items = infos.map { self.item(for: $0, volumeID: volumeID) }
+                    self.withStateLock { self._listings.store(items, from: Int(startIndex), of: dirNodeID) }
                 }
 
                 // Emit "." and ".." with monotonic non-zero cookies when attributes aren't requested
@@ -1329,26 +1342,25 @@ extension AFPVolume: FSVolume.Operations {
                     }
                 }
 
-                let volID = self.currentVolumeID
-                for (offset, info) in items.enumerated() {
-                    let item = self.item(for: info, volumeID: volID)
-
+                for (offset, item) in items.enumerated() {
                     // Next cookie advances monotonically past "." (1) and ".." (2)
                     let nextCookie = FSDirectoryCookie(rawValue: UInt64(startIndex) + UInt64(offset) + 2)
                     let itemAttrs = wantsAttributes ? item.buildAttributes() : nil
 
                     let shouldContinue = unsafePacker.packEntry(
-                        name: Self.localName(info.name),
+                        name: Self.localName(item.name),
                         itemType: item.itemType,
                         itemID: item.itemIdentifier,
                         nextCookie: nextCookie,
                         attributes: itemAttrs
                     )
                     if !shouldContinue {
-                        break
+                        sendableReply(currentVerifier, nil)
+                        return
                     }
                 }
 
+                self.withStateLock { self._listings.remove(dirNodeID) }
                 sendableReply(currentVerifier, nil)
             } catch let afpError as AFPError where afpError.isNotFound {
                 // End of directory reached during pagination — not an error
@@ -1854,6 +1866,18 @@ extension AFPVolume: FSVolume.XattrOperations {
         }
     }
 
+    /// Whether an extended attribute is about the file's history on one Mac, and may be dropped.
+    ///
+    /// AFP has no place for it. After `ENOTSUP` macOS puts an attribute in a `._` file instead (`vn_setxattr` in
+    /// `bsd/vfs/vfs_xattr.c` of xnu), which ``createItem`` refuses, so `cp` of a downloaded file would report
+    /// "Permission denied". Attributes that a person sets, such as tags, still give that error.
+    private static func isOfThisMacOnly(_ xattrName: String) -> Bool {
+        [
+            "com.apple.quarantine", "com.apple.provenance", "com.apple.macl", "com.apple.lastuseddate#PS",
+            "com.apple.metadata:kMDItemWhereFroms", "com.apple.metadata:kMDItemDownloadedDate",
+        ].contains(xattrName)
+    }
+
     func setXattr(named name: FSFileName, to data: Data?, on item: FSItem, policy: FSVolume.SetXattrPolicy) async throws {
         guard let afpItem = item as? AFPItem else {
             throw POSIXError(.EINVAL)
@@ -1862,6 +1886,10 @@ extension AFPVolume: FSVolume.XattrOperations {
             throw POSIXError(.EACCES)
         }
         let xattrName = name.string ?? ""
+        if Self.isOfThisMacOnly(xattrName) {
+            guard policy != .mustReplace, policy != .delete else { throw POSIXError(.ENOATTR) }
+            return
+        }
         guard !afpItem.isSyntheticDSStore,
               xattrName == "com.apple.FinderInfo" || xattrName == "com.apple.ResourceFork" else {
             throw POSIXError(.ENOTSUP)

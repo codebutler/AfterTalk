@@ -170,7 +170,7 @@ struct ProxyCommand: AsyncParsableCommand {
                 fflush(nil)
 
                 await CLIServerTelemetry.withHeartbeat {
-                    await ProxyCommand.waitForShutdownSignal()
+                    await ShutdownSignal(endsOnSecondSignal: false).wait()
                 }
                 print("\nShutting down Retro Proxy...")
                 fflush(nil)
@@ -220,7 +220,7 @@ struct ProxyCommand: AsyncParsableCommand {
                 fflush(nil)
 
                 await CLIServerTelemetry.withHeartbeat {
-                    await ProxyCommand.waitForShutdownSignal()
+                    await ShutdownSignal(endsOnSecondSignal: false).wait()
                 }
                 print("\nShutting down Retro HTTP Proxy...")
                 fflush(nil)
@@ -282,7 +282,7 @@ struct ProxyCommand: AsyncParsableCommand {
                 fflush(nil)
 
                 await CLIServerTelemetry.withHeartbeat {
-                    await ProxyCommand.waitForShutdownSignal()
+                    await ShutdownSignal(endsOnSecondSignal: false).wait()
                 }
                 print("\nShutting down Retro TLS Bridge...")
                 fflush(nil)
@@ -301,45 +301,5 @@ struct ProxyCommand: AsyncParsableCommand {
         let bytesPart = entry.bytesTransferred > 0 ? " (\(entry.bytesTransferred) B)" : ""
         printLine("[\(tag)] \(entry.clientAddress) \(entry.summary) -> \(entry.status)\(bytesPart)")
         fflush(nil)
-    }
-
-    private static func waitForShutdownSignal() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let sigIntSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-            let sigTermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-            signal(SIGINT, SIG_IGN)
-            signal(SIGTERM, SIG_IGN)
-
-            let state = ProxyShutdownOnce(continuation: continuation, sources: [sigIntSource, sigTermSource])
-            sigIntSource.setEventHandler { state.resume() }
-            sigTermSource.setEventHandler { state.resume() }
-            sigIntSource.resume()
-            sigTermSource.resume()
-        }
-    }
-}
-
-private final class ProxyShutdownOnce: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Void, Never>?
-    private var sources: [any DispatchSourceSignal]
-
-    init(continuation: CheckedContinuation<Void, Never>, sources: [any DispatchSourceSignal]) {
-        self.continuation = continuation
-        self.sources = sources
-    }
-
-    func resume() {
-        let cont: CheckedContinuation<Void, Never>?
-        let srcs: [any DispatchSourceSignal]
-        lock.lock()
-        cont = continuation
-        continuation = nil
-        srcs = sources
-        sources = []
-        lock.unlock()
-
-        for src in srcs { src.cancel() }
-        cont?.resume()
     }
 }

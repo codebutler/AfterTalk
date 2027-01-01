@@ -2505,7 +2505,7 @@
     "chat-lobby-link": {
       "slug": "chat-lobby-link",
       "category": "Service Activity Monitors",
-      "title": "Chat Lobby (Ask to Link)",
+      "title": "Chat Lobby (Trust)",
       "sources": [
         "Sources/AfterTalkGUI/Screens/ChatRoomScreen.swift"
       ]

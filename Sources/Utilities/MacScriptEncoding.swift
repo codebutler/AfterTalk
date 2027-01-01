@@ -41,7 +41,7 @@ public enum AFPUnicodeNormalization: String, Codable, CaseIterable, Equatable, H
 
     /// Parse a case-insensitive CLI/MCP normalization token (`"nfc"`, `"nfd"`, `"preserve"`, `"none"`).
     public static func parse(_ raw: String) -> AFPUnicodeNormalization? {
-        switch trimASCIIWhitespace(raw).lowercased() {
+        switch raw.trimmingWhitespace().lowercased() {
         case "nfc", "precomposed":
             return .nfc
         case "nfd", "decomposed":
@@ -267,7 +267,7 @@ public enum MacScriptEncoding: String, Codable, CaseIterable, Equatable, Hashabl
 
     /// Parse a CLI/MCP script encoding token (`"macroman"`, `"shift-jis"`, `"shiftjis"`, `"sjis"`, `"macjapanese"`).
     public static func parse(_ raw: String) -> MacScriptEncoding? {
-        switch trimASCIIWhitespace(raw).lowercased() {
+        switch raw.trimmingWhitespace().lowercased() {
         case "macroman", "mac_roman", "mac-roman", "roman", "smroman":
             return .macRoman
         case "shift-jis", "shift_jis", "shiftjis", "sjis", "macjapanese", "mac_japanese", "japanese", "kanji", "smjapanese", "smkanji":
@@ -516,11 +516,4 @@ public enum ShiftJISCodec {
         }
         return Data([replacement])
     }
-}
-
-private func trimASCIIWhitespace(_ s: String) -> String {
-    var slice = s[...]
-    while let f = slice.first, f.isWhitespace { slice = slice.dropFirst() }
-    while let l = slice.last, l.isWhitespace { slice = slice.dropLast() }
-    return String(slice)
 }
