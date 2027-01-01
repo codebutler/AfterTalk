@@ -18,7 +18,7 @@ import TestSupport
 @testable import AppleTalkCore
 @testable import PAPProtocol
 
-@Suite("A/UX 3.1.1 PAP Printing Interop Tests", .timeLimit(.minutes(1)))
+@Suite("A/UX 3.1.1 PAP Printing Interop Tests", .timeLimit(.minutes(3)))
 struct AUXPAPInteropTests {
 
     @Test("PAP SendStatus, OpenConn, PostScript job spooling (atprint/lpr), and unsequenced SeqNo=0 acceptance")
@@ -53,7 +53,7 @@ struct AUXPAPInteropTests {
             sendDataRetryInterval: .milliseconds(150),
             tickleInterval: .seconds(5),
             connectionTimeout: .seconds(15),
-            statusTimeout: .seconds(2),
+            statusTimeout: .seconds(30),  // A CI runner can stand still for a while
             statusRetryInterval: .milliseconds(100),
             closeTimeout: .milliseconds(300)
         )

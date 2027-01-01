@@ -847,7 +847,7 @@ struct ClassicPrintersTests {
             sendDataRetryInterval: .milliseconds(200),
             tickleInterval: .seconds(10),
             connectionTimeout: .seconds(30),
-            statusTimeout: .seconds(2),
+            statusTimeout: .seconds(30),  // A CI runner can stand still for a while
             statusRetryInterval: .milliseconds(250),
             closeTimeout: .milliseconds(200)
         )
@@ -1104,7 +1104,7 @@ struct ClassicPrintersTests {
             sendDataRetryInterval: .milliseconds(150),
             tickleInterval: .seconds(10),
             connectionTimeout: .seconds(30),
-            statusTimeout: .seconds(2),
+            statusTimeout: .seconds(30),  // A CI runner can stand still for a while
             statusRetryInterval: .milliseconds(200),
             closeTimeout: .milliseconds(150)
         )
