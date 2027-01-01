@@ -33,7 +33,7 @@ import Glibc
 import zlib
 #endif
 #endif
-import Utilities
+public import Utilities
 
 // MARK: - RGBA Color & Subtractive Blending
 
@@ -150,6 +150,20 @@ public struct RasterPage: Equatable, Sendable {
         self.rgba = buffer
     }
 
+    /// A decoded PNG on white paper. The hidden color of transparent areas is usually black.
+    public init(onPaper image: DecodedPNGImage, dpi: Int) {
+        self.init(width: image.width, height: image.height, dpiX: dpi, dpiY: dpi)
+        rgba = image.rgba
+        for i in stride(from: 0, to: rgba.count - 3, by: 4) where rgba[i + 3] != 255 {
+            let alpha = Int(rgba[i + 3])
+            for channel in i..<(i + 3) {
+                rgba[channel] = UInt8((Int(rgba[channel]) * alpha + 255 * (255 - alpha) + 127) / 255)
+            }
+            rgba[i + 3] = 255
+        }
+        hasInk = true
+    }
+
     /// Physical page width in PostScript/PDF points (1/72 inch, ISO 32000-1 §7.7.3.3).
     public var widthPoints: Double {
         Double(width) * 72.0 / Double(dpiX)
@@ -184,7 +198,17 @@ public struct RasterPage: Equatable, Sendable {
     /// This page at `dpi`, reduced to fit within the limits by averaging pixels. Smaller pages stay as they are.
     public func reduced(maxWidth: Int, maxHeight: Int = .max, dpi: Int) -> RasterPage {
         let factor = min(Double(maxWidth) / Double(width), Double(maxHeight) / Double(height))
-        guard factor < 1 else { return self }
+        return factor < 1 ? resampled(by: factor, maxWidth: maxWidth, maxHeight: maxHeight, dpi: dpi) : self
+    }
+
+    /// This page at `dpi`, as large on paper as it was before, or smaller where it would not fit within the limits.
+    public func sized(maxWidth: Int, maxHeight: Int = .max, dpi: Int) -> RasterPage {
+        let fit = min(Double(maxWidth) / Double(width), Double(maxHeight) / Double(height))
+        let factor = min(fit, Double(dpi) / Double(dpiX))
+        return factor == 1 ? self : resampled(by: factor, maxWidth: maxWidth, maxHeight: maxHeight, dpi: dpi)
+    }
+
+    private func resampled(by factor: Double, maxWidth: Int, maxHeight: Int, dpi: Int) -> RasterPage {
         let dstW = max(1, min(maxWidth, Int((Double(width) * factor).rounded())))
         let dstH = max(1, min(maxHeight, Int((Double(height) * factor).rounded())))
         var out = RasterPage(width: dstW, height: dstH, dpiX: dpi, dpiY: dpi)
