@@ -41,19 +41,19 @@ struct RouterCommand: AsyncParsableCommand {
 
         @Option(
             name: .long,
-            help: "AURP tunnel peer host[:port] (default port: 387)"
+            help: "Remote router for the AURP tunnel, host[:port] (default port: 387)"
         )
         var aurpPeer: [String] = []
 
         @Option(
             name: .long,
-            help: "Local UDP port for AURP peering (default: 387)"
+            help: "Local UDP port for AURP (default: 387)"
         )
         var aurpLocalPort: UInt16 = AppleTalkRouterConfig.Defaults.aurpLocalPort
 
         @Flag(
             name: .long,
-            help: "Run AURP peers in passive-only listener mode (DHCP-friendly LAN AURP)"
+            help: "Run AURP in passive-only listener mode (DHCP-friendly LAN AURP)"
         )
         var aurpPassive: Bool = false
 

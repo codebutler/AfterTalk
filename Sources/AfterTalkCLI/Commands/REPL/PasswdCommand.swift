@@ -17,7 +17,7 @@ struct Passwd: AsyncParsableCommand {
         abstract: "Change the current user's AFP password (FPChangePassword)"
     )
 
-    @Option(name: .shortAndLong, help: "Username (defaults to currently logged-in user)")
+    @Option(name: .shortAndLong, help: "User name (defaults to currently logged-in user)")
     var user: String?
 
     @Option(name: .long, help: "Specific UAM to use (cleartext, randnum, 2way, dhcast128)")
