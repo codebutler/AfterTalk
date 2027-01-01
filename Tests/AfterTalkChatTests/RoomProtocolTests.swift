@@ -20,8 +20,8 @@ private struct Mac {
         )
     }
 
-    func join(_ name: String, nonce: UInt32 = 7) async throws -> (session: UInt32, run: UInt32, last: UInt32) {
-        let (result, data) = try await room.roomAnswer(ask(2, long(nonce), RoomAnswer.string(name)))
+    func join(_ name: String, nonce: UInt32 = 7, machine: String = "") async throws -> (session: UInt32, run: UInt32, last: UInt32) {
+        let (result, data) = try await room.roomAnswer(ask(2, long(nonce), RoomAnswer.string(name), RoomAnswer.string(machine)))
         #expect(result == 0)
         return (data.readUInt32(at: 0), data.readUInt32(at: 8), data.readUInt32(at: 16))
     }
@@ -30,9 +30,9 @@ private struct Mac {
         ask(3, long(session), long(0), long(after), long(people), Data([wait]))
     }
 
-    func post(_ text: String, _ number: UInt32, _ session: UInt32) async throws -> (result: UInt8, event: UInt32?) {
+    func post(_ text: String, _ number: UInt32, _ session: UInt32, to: UInt32 = 0) async throws -> (result: UInt8, event: UInt32?) {
         let (result, data) = try await room.roomAnswer(
-            ask(4, long(session), long(number), long(0), Data([0]), RoomAnswer.text(text))
+            ask(4, long(session), long(number), long(to), Data([0]), RoomAnswer.text(text))
         )
         return (result, data.count >= 4 ? data.readUInt32(at: 0) : nil)
     }
@@ -52,12 +52,12 @@ struct RoomProtocolTests {
         let a = try await ada.join("Ada"), b = try await ben.join("Ben")
         let sent = try await ada.post("Hello \u{201C}Ben\u{201D}", 1, a.session)
         let news = try await room.roomAnswer(ben.poll(b.session, after: b.last))
-        // Ben's own coming is before `last`. The room's clock stands at 1970, an hour ahead of UTC. Curly quotes are one byte each in MacRoman.
+        // Ada came in with the message, and Ben with this request. The room's clock stands at 1970, an hour ahead of UTC. Curly quotes are one byte each in MacRoman.
         let hello = RoomEvent(
             number: try #require(sent.event), time: 2_082_844_800 + 3_600, kind: .message,
             isMine: false, from: 1, nickname: "Ada", text: "Hello \u{201C}Ben\u{201D}"
         )
-        #expect(news.data[9] == 1 && news.data.suffix(hello.encoded.count) == hello.encoded)
+        #expect(news.data[9] == 3 && news.data.range(of: hello.encoded) != nil)
     }
 
     @Test func aWaitingMacGetsNewsAtOnce() async throws {
@@ -69,7 +69,9 @@ struct RoomProtocolTests {
         let waiting = ada.poll(a.session, after: 1, people: people, wait: 10)
         try await Task.sleep(for: .milliseconds(50))
         #expect(await room.answer(waiting) == nil)
-        _ = try await Mac(room: room, node: 11).join("Ben")
+        let ben = Mac(room: room, node: 11), b = try await ben.join("Ben")
+        // Ben comes in with the first request.
+        _ = ben.poll(b.session, after: 0)
         let news = try await room.roomAnswer(waiting)
         #expect(news.result == 0 && news.data[9] == 1 && news.data.readUInt32(at: 4) != people)
     }
@@ -137,7 +139,50 @@ struct RoomProtocolTests {
         #expect(try await room.roomAnswer(ada.ask(2, long(1), Data([200, 65]))).result == RoomProtocol.Result.request.rawValue)
         #expect(try await room.roomAnswer(ada.ask(9)).result == RoomProtocol.Result.request.rawValue)
         #expect(try await room.roomAnswer(ada.ask(1, version: 2)).result == RoomProtocol.Result.version.rawValue)
-        #expect(try await room.roomAnswer(ada.ask(2, long(1), Data([0]))).result == RoomProtocol.Result.nickname.rawValue)
+        #expect(try await room.roomAnswer(ada.ask(2, long(1), Data([0, 0]))).result == RoomProtocol.Result.nickname.rawValue)
+    }
+
+    @Test("A message to one person reaches only that person's Mac and the sender's")
+    func directMessages() async throws {
+        let room = try await ChatServerFixture()
+        let ada = Mac(room: room, node: 10), ben = Mac(room: room, node: 11), eve = Mac(room: room, node: 12)
+        let a = try await ada.join("Ada"), b = try await ben.join("Ben"), e = try await eve.join("Eve")
+        for (mac, session) in [(ada, a.session), (ben, b.session), (eve, e.session)] {
+            _ = try await room.roomAnswer(mac.poll(session, after: 0))
+        }
+        let sent = try await ada.post("Only you", 1, a.session, to: 2)
+        #expect(try await ada.post("Only you", 1, a.session, to: 2).event == sent.event)
+        let number = try #require(sent.event)
+        func event(isMine: Bool) -> Data {
+            RoomEvent(
+                number: number, time: 2_082_844_800 + 3_600, kind: .message, isMine: isMine, from: 1, to: 2,
+                nickname: "Ada", text: "Only you"
+            ).encoded
+        }
+        #expect(try await room.roomAnswer(ben.poll(b.session, after: number - 1)).data.dropFirst(10) == event(isMine: false))
+        #expect(try await room.roomAnswer(ada.poll(a.session, after: number - 1)).data.dropFirst(10) == event(isMine: true))
+        #expect(try await room.roomAnswer(eve.poll(e.session, after: number - 1)).data[9] == 0)
+        #expect(await room.server.snapshot().lines.allSatisfy { $0.text != "Only you" })
+
+        // Someone else who takes the name does not get what was written to Ben.
+        _ = try await room.roomAnswer(ben.ask(6, long(b.session)))
+        let other = try await eve.join("Ben", nonce: 9)
+        let news = try await room.roomAnswer(eve.poll(other.session, after: 0))
+        #expect(news.data.range(of: Data("Only you".utf8)) == nil)
+        // To nobody, and to oneself
+        for person: UInt32 in [1, 99] {
+            #expect(try await ada.post("Hello?", 2, a.session, to: person).result == RoomProtocol.Result.person.rawValue)
+        }
+    }
+
+    @Test func thePeopleAreBehindTheirComputer() async throws {
+        let room = try await ChatServerFixture()
+        let ada = Mac(room: room, node: 10)
+        let a = try await ada.join("Ada", machine: "Macintosh SE/30")
+        let list = try await room.roomAnswer(ada.ask(5, long(a.session), long(0), Data([0, 0]))).data
+        #expect(list.dropFirst(8) == RoomPerson(id: 0, name: ComputerName.system).encoded + RoomPerson(
+            id: 1, level: 1, isMe: true, takesDirectMessages: true, name: "Ada", machine: "Macintosh SE/30"
+        ).encoded)
     }
 
     @Test func thePeopleComeInParts() {

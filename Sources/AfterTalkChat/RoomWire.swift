@@ -41,7 +41,7 @@ enum RoomProtocol {
 /// A request (docs/CLASSIC_CHAT_PROTOCOL.md section 2).
 enum RoomRequest: Equatable {
     case info
-    case join(nonce: UInt32, nickname: String)
+    case join(nonce: UInt32, nickname: String, machine: String)
     case poll(session: UInt32, run: UInt32, after: UInt32, people: UInt32, wait: UInt8)
     case post(session: UInt32, number: UInt32, to: UInt32, isAction: Bool, text: String)
     case people(session: UInt32, from: Int)
@@ -56,7 +56,7 @@ enum RoomRequest: Equatable {
         var reader = Reader(data)
         switch userBytes >> 24 {
         case 1: self = .info
-        case 2: self = .join(nonce: try reader.long(), nickname: try reader.string())
+        case 2: self = .join(nonce: try reader.long(), nickname: try reader.string(), machine: try reader.string())
         case 3:
             self = .poll(
                 session: try reader.long(), run: try reader.long(), after: try reader.long(),
@@ -131,7 +131,8 @@ struct RoomEvent: Equatable {
     }
 }
 
-/// An entry of the list of people, as sent: person (4), level (1), flags (1), name (length byte first).
+/// An entry of the list of people, as sent: person (4), level (1), flags (1), name and
+/// Mac model (each with its length byte first).
 struct RoomPerson: Equatable {
     /// 0 for a computer.
     var id: UInt32
@@ -140,6 +141,8 @@ struct RoomPerson: Equatable {
     var isMe = false
     var takesDirectMessages = false
     var name: String
+    /// The model of the Mac. Empty for a computer, and for someone at it.
+    var machine = ""
 
     var encoded: Data {
         var data = Data()
@@ -147,6 +150,7 @@ struct RoomPerson: Equatable {
         data.append(level)
         data.append((isMe ? 1 : 0) | (takesDirectMessages ? 2 : 0))
         data.append(RoomAnswer.string(name))
+        data.append(RoomAnswer.string(machine))
         return data
     }
 }

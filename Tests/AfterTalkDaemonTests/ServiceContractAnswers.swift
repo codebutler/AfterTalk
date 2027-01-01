@@ -608,11 +608,12 @@ let serviceContractAnswers: [String: String] = [
         """#,
     "chat": #"""
         # start
-        bound_address = *
         is_running = true
         kind = "chat"
         last_message_id = 1
         message_count = 0
+        networks[0].address = *
+        networks[0].interface = "ETHERNET"
         nickname = "Host"
         room = "Lounge"
         service_id = "it"
@@ -639,11 +640,12 @@ let serviceContractAnswers: [String: String] = [
         # dance
         error: Unsupported action 'dance' for service kind 'chat'.
         # status
-        bound_address = *
         is_running = true
         kind = "chat"
         last_message_id = 2
         message_count = 1
+        networks[0].address = *
+        networks[0].interface = "ETHERNET"
         nickname = "Host"
         room = "Lounge"
         service_id = "it"

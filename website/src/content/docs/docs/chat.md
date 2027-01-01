@@ -8,11 +8,11 @@ AfterTalk can open a chat room for the vintage Macs on your network. People join
 ## Open a room
 
 1. Open **Settings** and select **Chat**.
-2. Give the room a name, choose the interface that your Macs are connected to, and enter your nickname.
-3. Click **Start**. AfterTalk opens the room again the next time you start it, until you click **Stop**.
+2. Give the room a name and enter your nickname.
+3. Click **Start**. AfterTalk opens the room again the next time you start it, until you click **Stop**. Macs on every network that AfterTalk uses find the same room, also on networks you connect later.
 
-![Chat settings in AfterTalk with the room name, the interface and the nickname](/AfterTalk/gui/light/settings-chat.png)
-![Chat settings in AfterTalk with the room name, the interface and the nickname](/AfterTalk/gui/dark/settings-chat.png)
+![Chat settings in AfterTalk with the room name and the nickname](/AfterTalk/gui/light/settings-chat.png)
+![Chat settings in AfterTalk with the room name and the nickname](/AfterTalk/gui/dark/settings-chat.png)
 
 *Chat settings in AfterTalk*
 
@@ -64,18 +64,18 @@ People who join later see the last 500 lines of the conversation.
 
 ## Open a room from Terminal
 
-Use the interface that your Macs are connected to:
-
 ```bash
-aft chat serve --interface en0 --name "Lounge" --nickname Ada
+aft chat serve --name "Lounge" --nickname Ada
 ```
 
 Type a message and press Return to send it. A message such as `/me waves` tells what you do. The room closes when you press Control-C.
 
+The room is open on every Ethernet network and on LocalTalk over UDP. Add `--interface en0` to open it on one network only.
+
 Leave out `--nickname` if this computer should only host the room. To keep a room open in the background, add it to the [AfterTalk service](/AfterTalk/docs/remote-daemon/):
 
 ```bash
-aft daemon config add-service chat --config-json '{"room":"Lounge","transport":{"type":"ethertalk","interface":"en0"}}'
+aft daemon config add-service chat --config-json '{"room":"Lounge"}'
 ```
 
 ## Join from Terminal

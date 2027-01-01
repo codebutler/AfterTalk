@@ -45,13 +45,16 @@ extension GlobalOptions {
 
 /// Tells on which networks a server runs. They can change while it does.
 enum ServedNetworks {
-    static func printStarted(at address: AppleTalkAddress, interface: String) {
-        printLine("[network] On \(interface) at \(address.network).\(address.node)" + (address.socket == 0 ? "" : ".\(address.socket)"))
-        fflush(nil)
+    static func printStarted(at address: AppleTalkAddress, interface: String, show: (String) -> Void = printAndFlush) {
+        show("[network] On \(interface) at \(address.network).\(address.node)" + (address.socket == 0 ? "" : ".\(address.socket)"))
     }
 
-    static func printStopped(interface: String) {
-        printLine("[network] No longer on \(interface)")
+    static func printStopped(interface: String, show: (String) -> Void = printAndFlush) {
+        show("[network] No longer on \(interface)")
+    }
+
+    private static func printAndFlush(_ line: String) {
+        printLine(line)
         fflush(nil)
     }
 
@@ -70,7 +73,12 @@ enum ServedNetworks {
     }
 
     /// Prints the networks of a server, and each change, until the task is cancelled.
-    static func follow(_ networks: () async -> [AppleTalkServedNetwork]) async {
+    ///
+    /// - Parameter show: Prints a line. A command that also reads typed text needs its own, because `fflush(nil)`
+    ///   waits for the thread that reads.
+    static func follow(
+        _ networks: () async -> [AppleTalkServedNetwork], show: (String) -> Void = printAndFlush
+    ) async {
         var shown: [String: AppleTalkAddress] = [:]
         var isFirst = true
         while !Task.isCancelled {
@@ -78,9 +86,9 @@ enum ServedNetworks {
             guard !Task.isCancelled else { return }
             var served: [String: AppleTalkAddress] = [:]
             for network in current where network.sameNetworkAs == nil { served[network.interface] = network.address }
-            for (interface, _) in shown where served[interface] == nil { printStopped(interface: interface) }
+            for (interface, _) in shown where served[interface] == nil { printStopped(interface: interface, show: show) }
             for (interface, address) in served.sorted(by: { $0.key < $1.key }) where shown[interface] != address {
-                printStarted(at: address, interface: interface)
+                printStarted(at: address, interface: interface, show: show)
             }
             if isFirst { printProblems(current) }
             isFirst = false

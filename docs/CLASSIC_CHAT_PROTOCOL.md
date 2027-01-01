@@ -21,7 +21,7 @@ GlobalTalk Chat, which speak another protocol and find a room by another type of
 | # | Name | ATP | Request | Answer |
 |---|------|-----|---------|--------|
 | 1 | Info | ALO | nothing | kind (1: 1 Lobby, 2 room), people (2), name (`pstr`), note (`text`) |
-| 2 | Join | XO | nonce (4), nickname (`pstr`) | session (4), me (4), run (4), oldest (4), last (4), note (`text`) |
+| 2 | Join | XO | nonce (4), nickname (`pstr`), Mac model (`pstr`, may be empty) | session (4), me (4), run (4), oldest (4), last (4), note (`text`) |
 | 3 | Poll | ALO | session (4), run (4), after (4), people version (4), wait (1, seconds, at most 20) | run (4), people version (4), more (1), count (1), events |
 | 4 | Post | XO | session (4), number (4), to (4, 0 = the room), flags (1, bit 0 = action), text (`text`) | event (4) |
 | 5 | People | ALO | session (4), version (4), from (2) | version (4), total (2), count (2), entries |
@@ -32,7 +32,9 @@ An event: number (4), time (4, seconds since 1904, local), kind (1: 1 message, 2
 text (`text`).
 
 An entry of the people list: person (4), 0 for a computer; level (1); flags (1, bit 0 = me, bit 1 = can
-get direct messages); name (`pstr`). The people after a computer with a higher level are behind it.
+get direct messages); name (`pstr`); Mac model (`pstr`), empty for a computer and for someone who uses the room at
+it. The people after a computer with a higher level are behind it. Every computer has its entry, also with one
+person. The one that hosts the room comes first.
 
 Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast, 5 full, 6 empty text,
 7 no such person, 8 bad request.
@@ -52,16 +54,23 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   on without a gap.
 - `run` is random at each start of the room. If it differs, the Mac clears its list of event numbers.
 
-## 4. Limits and safety
+## 4. Messages to one person
+
+- `to` in a Post is the number of a person from the list. Only people with AfterTalk Chat have the flag for it.
+- The message takes the next event number, so that one `after` is enough for everything. Nobody else sees more
+  of it than the gap in the numbers.
+- It goes to the programs under which that person is in the room at that moment, and back to the one that sent
+  it. Someone who comes later under the same nickname doesn't get it.
+- If that person is not in the room any more, the answer is result 7 and nothing is kept.
+
+## 5. Limits and safety
 
 - A session belongs to the node and network that opened it. It ends after 90 seconds without a request.
 - The room removes control characters, and limits messages, joins and sessions for each Mac.
 - Both sides check every length against the packet. A Mac drops an answer that doesn't add up.
 - Everything is sent in the clear on the local network, direct messages too. The app says so.
 
-## 5. Not done yet
+## 6. Not done yet
 
-- The room answers a message to one person (`to` is not 0) with result 7, and nobody has the flag for direct
-  messages.
-- The list of people is flat: every `level` is 0, and it has no computers.
+- There is only the computer that hosts the room, and no others: those come with the Lobby.
 - The notes of Info and Join are empty.
