@@ -4,6 +4,7 @@
 // The file servers and printers in the Chooser, also those of connected peers (docs/P2P_PROTOCOL.md §7.2).
 
 import AFPSession
+import AfterTalkChat
 import AppleTalkCore
 import Foundation
 import PAPProtocol
@@ -50,7 +51,7 @@ struct PeerDiscoveryTests {
         #expect(browser.allEntries.count == 6, "The Network Map shows them all")
     }
 
-    @Test("A connected peer's server and printer are listed, whatever zone is selected, and go away with the peer")
+    @Test("A connected peer's server, printer and chat room are listed, whatever zone is selected, and go away with the peer")
     func listsServerOfPeer() async throws {
         let hub = InMemorySignalingHub()
         let net = InMemoryPeerNetwork()
@@ -69,6 +70,7 @@ struct PeerDiscoveryTests {
         try server.registerNBPName(object: "Bob's Mac", type: "AFPServer", zone: "*")
         let printer = try await bob.startAppleTalkNode().openSocket()
         try printer.registerNBPName(object: "Bob's Printer", type: "LaserWriter", zone: "*")
+        try printer.registerNBPName(object: "Bob's Room", type: GlobalTalkChat.nbpType, zone: "*")
         try printer.registerNBPName(object: "Bob's Mac", type: "Workstation", zone: "*")
         try printer.registerNBPName(object: "Bob's Printer", type: "ColorStyleWriter2400", zone: "*")
 
@@ -85,11 +87,12 @@ struct PeerDiscoveryTests {
         )
         try await poll("the link is up") { await alice.snapshot().connectionStates[bobID.peerID]?.isConnected == true }
         browser.lookUpPeersAgain()
-        try await poll("the server and the printer are listed") { !browser.afpServers.isEmpty && !browser.laserWriters.isEmpty }
+        try await poll("the server and the printer are listed") { !browser.afpServers.isEmpty && !browser.laserWriters.isEmpty && !browser.chatRooms.isEmpty }
         #expect(browser.afpServers.map(\.object) == ["Bob's Mac"])
         #expect(browser.laserWriters.map(\.object) == ["Bob's Printer"])
+        #expect(browser.chatRooms.map(\.object) == ["Bob's Room"])
         // The Chooser cannot print to a StyleWriter, but the Network Map shows it. Neither uses a Workstation.
-        #expect(browser.allEntries.map(\.type).sorted() == ["AFPServer", "ColorStyleWriter2400", "LaserWriter"])
+        #expect(browser.allEntries.map(\.type).sorted() == ["AFPServer", "ColorStyleWriter2400", GlobalTalkChat.nbpType, "LaserWriter"])
         #expect(browser.afpServers.first?.interface == PeerAppleTalkNode.interface(ofPeer: bobID.peerID))
         #expect(browser.afpServers.first?.network == bobID.defaultVirtualNetwork)
 
@@ -121,6 +124,7 @@ struct PeerDiscoveryTests {
         try await Task.sleep(for: .milliseconds(400))
         #expect(browser.afpServers.isEmpty)
         #expect(browser.laserWriters.isEmpty)
+        #expect(browser.chatRooms.isEmpty)
         browser.stop()
         await alice.stop()
     }

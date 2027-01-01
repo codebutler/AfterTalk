@@ -72,7 +72,7 @@ struct ChatRoomScreen: Screen {
             BeginDisabled(window.phase != .joined) { field(width: width) }
             SameLine(spacing: 8)
             BeginDisabled(!window.canSend) { [self] in
-                Button("Send", size: ImVec2(Self.buttonWidth, 0)) { [self] in service.send(from: window) }
+                Button("Send", size: ImVec2(Self.buttonWidth, 0)) { [self] in send() }
                     .isDefault(window.canSend)
             }
         }
@@ -87,14 +87,15 @@ struct ChatRoomScreen: Screen {
         InputText(
             "##chat_message\(window.fieldVersion)",
             text: window.$draft,
-            bufferSize: GlobalTalkChat.maxTextLength * 4,
-            flags: ImGuiInputTextFlags(ImGuiInputTextFlags_EnterReturnsTrue.rawValue)
+            bufferSize: GlobalTalkChat.maxTextLength * 4
         )
-        .onSubmit { [self] in
-            service.send(from: window)
-            // Return takes the focus away, but the next message goes in the same field.
-            window.focusesField = true
-        }
+        .onSubmit { [self] in send() }
+    }
+
+    private func send() {
+        service.send(from: window)
+        // Return or a click takes the focus away, but the next message goes in the same field.
+        window.focusesField = true
     }
 
     @UIBuilder private var nicknameModal: Void {
@@ -113,8 +114,7 @@ struct ChatRoomScreen: Screen {
             TextWrapped("Your name in \"\(window.title)\" and other chat rooms:")
             if UI.isWindowAppearing { SetKeyboardFocusHere() }
             SetNextItemWidth(-1)
-            InputText("##chat_nickname", text: window.$nicknameDraft,
-                      flags: ImGuiInputTextFlags(ImGuiInputTextFlags_EnterReturnsTrue.rawValue))
+            InputText("##chat_nickname", text: window.$nicknameDraft)
                 .onSubmit { join() }
             Caption("Up to \(GlobalTalkChat.maxNicknameLength) characters that a classic Mac can show.")
             DialogButtonBar(trailing: [
