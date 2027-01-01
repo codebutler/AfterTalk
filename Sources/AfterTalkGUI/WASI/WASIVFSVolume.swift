@@ -44,36 +44,36 @@ private final class WASIVFSVolumeMetadata: @unchecked Sendable {
 /// (*Inside AppleTalk, 2nd Ed.* Ch. 13, pp. 13-118–13-128).
 private final class WASIVFSForkHandle: ForkHandle, @unchecked Sendable {
     private let volume: WASIVFSVolume
-    private let nodeID: UInt32
+    private let openID: UInt32
     private let isResourceFork: Bool
     private let writable: Bool
 
-    init(volume: WASIVFSVolume, nodeID: UInt32, isResourceFork: Bool, writable: Bool) {
+    init(volume: WASIVFSVolume, openID: UInt32, isResourceFork: Bool, writable: Bool) {
         self.volume = volume
-        self.nodeID = nodeID
+        self.openID = openID
         self.isResourceFork = isResourceFork
         self.writable = writable
     }
 
     func read(offset: Int64, length: Int32) async throws -> Data {
-        try await volume.readFork(nodeID: nodeID, resourceFork: isResourceFork, offset: offset, length: length)
+        try await volume.readFork(openID: openID, resourceFork: isResourceFork, offset: offset, length: length)
     }
 
     func write(offset: Int64, data: Data) async throws -> Int64 {
         guard writable else { throw AFPVolumeError.accessDenied }
-        return try await volume.writeFork(nodeID: nodeID, resourceFork: isResourceFork, offset: offset, data: data)
+        return try await volume.writeFork(openID: openID, resourceFork: isResourceFork, offset: offset, data: data)
     }
 
     func getLength() async throws -> Int64 {
-        try await volume.forkLength(nodeID: nodeID, resourceFork: isResourceFork)
+        try await volume.forkLength(openID: openID, resourceFork: isResourceFork)
     }
 
     func setLength(_ length: Int64) async throws {
         guard writable else { throw AFPVolumeError.accessDenied }
-        try await volume.setForkLength(nodeID: nodeID, resourceFork: isResourceFork, length: length)
+        try await volume.setForkLength(openID: openID, resourceFork: isResourceFork, length: length)
     }
 
-    func close() async throws {}
+    func close() async throws { await volume.didCloseFork(openID) }
 }
 
 // MARK: - WASIVFSVolume
@@ -98,6 +98,15 @@ actor WASIVFSVolume: AFPServerVolume {
     private var pathToNodeID: [[UInt8]: UInt32] = [:]
     private var nodeIDToPath: [UInt32: String] = [:]
     private var nextNodeID: UInt32 = 16
+
+    /// The path of each open fork. Not looked up by CNID: the Terminal can make names that differ only in
+    /// case, and those have one CNID here.
+    private var openForkPaths: [UInt32: String] = [:]
+    private var nextOpenID: UInt32 = 1
+
+    /// The bytes in use, as last counted. Counting reads the whole folder, so writes in quick succession
+    /// add to the last count.
+    private var usedBytes: (count: Int64, at: ContinuousClock.Instant)?
 
     init(
         name: String,
@@ -159,33 +168,44 @@ actor WASIVFSVolume: AFPServerVolume {
         name: String,
         fileType: String = "TEXT",
         creator: String = "ttxt",
-        finderFlags: UInt16 = 0,
         dataFork: Data = Data(),
         resourceFork: Data = Data()
     ) -> UInt32 {
+        var info = FinderInfo(isDirectory: false)
+        info.fileType = Utilities.FourCharCode(fileType)
+        info.creator = Utilities.FourCharCode(creator)
+        do {
+            return try storeFile(
+                parentID: parentID, name: name, finderInfo: info.data, dataFork: dataFork, resourceFork: resourceFork
+            )
+        } catch {
+            WASIAssetRegistry.log(3, "Could not store '\(name)': \(error)")
+            return 0
+        }
+    }
+
+    /// Stores a whole file with its 32 bytes of Finder information (*Inside AppleTalk, 2nd Ed.*, Ch. 13,
+    /// pp. 13-16 to 13-18): type, creator, flags, position and script. Leaves nothing behind when it fails.
+    @discardableResult
+    func storeFile(
+        parentID: UInt32, name: String, finderInfo: Data, dataFork: Data, resourceFork: Data
+    ) throws -> UInt32 {
+        try requireFreeSpace(Int64(dataFork.count) + Int64(resourceFork.count))
         let baseRel = nodeIDToPath[parentID] ?? ""
-        let hostLeaf = (try? AFPHostName.element(name)) ?? name
-        let rel = Self.join(baseRel, hostLeaf)
+        let rel = Self.join(baseRel, try AFPHostName.element(name))
         let full = fullPath(for: rel)
         let parentFull = fullPath(for: baseRel)
         try? FileManager.default.createDirectory(atPath: parentFull, withIntermediateDirectories: true)
 
-        _ = FileManager.default.createFile(atPath: full, contents: dataFork)
-
-        var fi = Data(count: 32)
-        let typeBytes = Array(fileType.utf8.prefix(4))
-        let creatorBytes = Array(creator.utf8.prefix(4))
-        for i in 0..<min(4, typeBytes.count) { fi[i] = typeBytes[i] }
-        for i in 0..<min(4, creatorBytes.count) { fi[4 + i] = creatorBytes[i] }
-        fi[8] = UInt8((finderFlags >> 8) & 0xFF)
-        fi[9] = UInt8(finderFlags & 0xFF)
-        if fi.contains(where: { $0 != 0 }) {
-            WASIVFSXattr.set(path: full, name: WASIVFSXattr.finderInfo, value: fi)
+        guard FileManager.default.createFile(atPath: full, contents: dataFork) else {
+            throw AFPVolumeError(.miscErr, "the file could not be written")
         }
-        if !resourceFork.isEmpty {
-            WASIVFSXattr.set(path: full, name: WASIVFSXattr.resourceFork, value: resourceFork)
-        } else {
-            WASIVFSXattr.remove(path: full, name: WASIVFSXattr.resourceFork)
+        WASIVFSXattr.remove(path: full, name: WASIVFSXattr.resourceFork)
+        writeFinderInfoXattr(finderInfo, at: full)
+        if !resourceFork.isEmpty,
+           !WASIVFSXattr.set(path: full, name: WASIVFSXattr.resourceFork, value: resourceFork) {
+            try? FileManager.default.removeItem(atPath: full)
+            throw AFPVolumeError(.miscErr, "the resource fork could not be written")
         }
         return getOrCreateNodeID(for: rel)
     }
@@ -238,15 +258,12 @@ actor WASIVFSVolume: AFPServerVolume {
     func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
         let rel = try resolveExistingPath(directoryID: directoryID, path: path)
 
-        let isRoot = rel.isEmpty
-            || MacRomanFastRelString.equal(rel, AFPHostName.hostName(name))
-            || MacRomanFastRelString.equal(path, name)
-        if isRoot {
-            return buildRootInfo()
-        }
+        if rel.isEmpty { return buildRootInfo() }
 
         let full = fullPath(for: rel)
         guard FileManager.default.fileExists(atPath: full) else {
+            // Some clients ask for the volume by its name. An item with that name goes first.
+            if directoryID == 2, MacRomanFastRelString.equal(path, name) { return buildRootInfo() }
             throw AFPVolumeError.objectNotFound
         }
         let parentRel = Self.parentRelativePath(of: rel)
@@ -327,6 +344,7 @@ actor WASIVFSVolume: AFPServerVolume {
         if let id = pathToNodeID.removeValue(forKey: folded) {
             nodeIDToPath.removeValue(forKey: id)
         }
+        openForkPaths = openForkPaths.filter { $0.value != rel }
     }
 
     func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {
@@ -553,8 +571,10 @@ actor WASIVFSVolume: AFPServerVolume {
             throw AFPVolumeError(.objectLocked, "WriteInhibit set")
         }
 
-        let nodeID = getOrCreateNodeID(for: rel)
-        return WASIVFSForkHandle(volume: self, nodeID: nodeID, isResourceFork: resourceFork, writable: wantsWrite)
+        let openID = nextOpenID
+        nextOpenID &+= 1
+        openForkPaths[openID] = rel
+        return WASIVFSForkHandle(volume: self, openID: openID, isResourceFork: resourceFork, writable: wantsWrite)
     }
 
     /// Size of the volume that Macs see.
@@ -562,17 +582,33 @@ actor WASIVFSVolume: AFPServerVolume {
 
     /// Checks where a write or a new fork length ends. `FPWriteExt` and `FPSetForkParms` (*AFP 3.x*)
     /// carry 64-bit values, which do not fit into WebAssembly's 32-bit `Int`, and a file as large as
-    /// its largest valid offset would use up the page's memory.
-    private static func forkEnd(offset: Int64, adding count: Int = 0) throws -> Int {
+    /// its largest valid offset would use up the page's memory. All files together may not become larger than
+    /// the volume, as on a real disk (`kFPDiskFull`, *Inside AppleTalk, 2nd Ed.*, Ch. 13, FPWrite).
+    private func forkEnd(offset: Int64, adding count: Int = 0, currentLength: Int) throws -> Int {
         let (end, overflow) = max(0, offset).addingReportingOverflow(Int64(count))
-        guard !overflow, end <= Int64(capacity) else { throw AFPVolumeError.diskFull }
+        guard !overflow, end <= Int64(Self.capacity) else { throw AFPVolumeError.diskFull }
+        try requireFreeSpace(end - Int64(currentLength))
         return Int(end)
+    }
+
+    /// Checks that the volume has room for `growth` more bytes, and counts them as used.
+    private func requireFreeSpace(_ growth: Int64) throws {
+        guard growth > 0 else { return }
+        let now = ContinuousClock.now
+        var used = usedBytes ?? (0, now)
+        // Counted again also when it seems full, because something may have been deleted since.
+        if usedBytes == nil || now - used.at > .seconds(2) || growth > Int64(Self.capacity) - used.count {
+            used = (Int64(clamping: computeUsedBytes(at: rootPath)), now)
+        }
+        guard growth <= Int64(Self.capacity) - used.count else { throw AFPVolumeError.diskFull }
+        used.count += growth
+        usedBytes = used
     }
 
     // MARK: - Live Fork I/O (Data Fork = VFS File, Resource Fork = `com.apple.ResourceFork` xattr)
 
-    func readFork(nodeID: UInt32, resourceFork: Bool, offset: Int64, length: Int32) throws -> Data {
-        let full = try existingFilePath(for: nodeID)
+    func readFork(openID: UInt32, resourceFork: Bool, offset: Int64, length: Int32) throws -> Data {
+        let full = try path(ofOpenFork: openID)
         // No fork is longer than `Int.max`, 2 GB in WebAssembly.
         guard let start = Int(exactly: max(0, offset)) else { throw AFPVolumeError(.eofErr) }
         let count = Int(max(0, length))
@@ -606,9 +642,10 @@ actor WASIVFSVolume: AFPServerVolume {
         return buffer
     }
 
-    func writeFork(nodeID: UInt32, resourceFork: Bool, offset: Int64, data: Data) throws -> Int64 {
-        let full = try existingFilePath(for: nodeID)
-        let end = try Self.forkEnd(offset: offset, adding: data.count)
+    func writeFork(openID: UInt32, resourceFork: Bool, offset: Int64, data: Data) throws -> Int64 {
+        let full = try path(ofOpenFork: openID)
+        let currentLength = try length(ofFork: resourceFork, at: full)
+        let end = try forkEnd(offset: offset, adding: data.count, currentLength: currentLength)
         let start = end - data.count
 
         if resourceFork {
@@ -622,7 +659,9 @@ actor WASIVFSVolume: AFPServerVolume {
             if fork.isEmpty {
                 WASIVFSXattr.remove(path: full, name: WASIVFSXattr.resourceFork)
             } else {
-                WASIVFSXattr.set(path: full, name: WASIVFSXattr.resourceFork, value: fork)
+                guard WASIVFSXattr.set(path: full, name: WASIVFSXattr.resourceFork, value: fork) else {
+                    throw AFPVolumeError(.miscErr, "the resource fork could not be written")
+                }
             }
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: full)
             return Int64(end)
@@ -649,17 +688,20 @@ actor WASIVFSVolume: AFPServerVolume {
         return Int64(end)
     }
 
-    func forkLength(nodeID: UInt32, resourceFork: Bool) throws -> Int64 {
-        let full = try existingFilePath(for: nodeID)
-        if resourceFork {
-            return Int64(WASIVFSXattr.size(path: full, name: WASIVFSXattr.resourceFork) ?? 0)
-        }
-        return Int64(try dataForkSize(at: full))
+    func forkLength(openID: UInt32, resourceFork: Bool) throws -> Int64 {
+        let full = try path(ofOpenFork: openID)
+        return Int64(try length(ofFork: resourceFork, at: full))
     }
 
-    func setForkLength(nodeID: UInt32, resourceFork: Bool, length: Int64) throws {
-        let full = try existingFilePath(for: nodeID)
-        let newLen = try Self.forkEnd(offset: length)
+    private func length(ofFork resourceFork: Bool, at fullPath: String) throws -> Int {
+        resourceFork
+            ? WASIVFSXattr.size(path: fullPath, name: WASIVFSXattr.resourceFork) ?? 0
+            : try dataForkSize(at: fullPath)
+    }
+
+    func setForkLength(openID: UInt32, resourceFork: Bool, length: Int64) throws {
+        let full = try path(ofOpenFork: openID)
+        let newLen = try forkEnd(offset: length, currentLength: self.length(ofFork: resourceFork, at: full))
 
         if resourceFork {
             if newLen == 0 {
@@ -671,7 +713,9 @@ actor WASIVFSVolume: AFPServerVolume {
                 } else if newLen > fork.count {
                     fork.append(Data(count: newLen - fork.count))
                 }
-                WASIVFSXattr.set(path: full, name: WASIVFSXattr.resourceFork, value: fork)
+                guard WASIVFSXattr.set(path: full, name: WASIVFSXattr.resourceFork, value: fork) else {
+                    throw AFPVolumeError(.miscErr, "the resource fork could not be written")
+                }
             }
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: full)
             return
@@ -689,10 +733,13 @@ actor WASIVFSVolume: AFPServerVolume {
 
     // MARK: - Internal Helpers
 
-    private func existingFilePath(for nodeID: UInt32) throws -> String {
-        guard let rel = nodeIDToPath[nodeID], !rel.isEmpty else {
-            throw AFPVolumeError.objectNotFound
-        }
+    fileprivate func didCloseFork(_ openID: UInt32) {
+        openForkPaths[openID] = nil
+    }
+
+    /// Where an open file is now.
+    private func path(ofOpenFork openID: UInt32) throws -> String {
+        guard let rel = openForkPaths[openID] else { throw AFPVolumeError.objectNotFound }
         let full = fullPath(for: rel)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: full, isDirectory: &isDir), !isDir.boolValue else {
@@ -911,6 +958,9 @@ actor WASIVFSVolume: AFPServerVolume {
     }
 
     private func remapMovedNodeIDs(from oldRel: String, to newRel: String) {
+        for (openID, path) in openForkPaths where path == oldRel || path.hasPrefix(oldRel + "/") {
+            openForkPaths[openID] = newRel + path.dropFirst(oldRel.count)
+        }
         let snapshot = nodeIDToPath
         for (nodeID, oldPath) in snapshot where oldPath == oldRel || oldPath.hasPrefix(oldRel + "/") {
             let moved = newRel + oldPath.dropFirst(oldRel.count)

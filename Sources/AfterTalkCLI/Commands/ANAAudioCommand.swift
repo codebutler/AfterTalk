@@ -19,7 +19,7 @@ extension ANACommand {
     struct Announce: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "announce",
-            abstract: "Broadcast one-way audio (WAV file, tone/chime, or live mic) to a Classic Mac's speaker (0x32/0x33)"
+            abstract: "Broadcast one-way audio (WAV file, tone/chime, or live mic) to a vintage Mac's speaker (0x32/0x33)"
         )
 
         @OptionGroup var parent: ANACommand
@@ -182,7 +182,7 @@ extension ANACommand {
     struct Talk: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "talk",
-            abstract: "Open a two-way voice Talk intercom session with a Classic Mac (0x32 cmd=2 / 0x33)"
+            abstract: "Open a two-way voice Talk intercom session with a vintage Mac (0x32 cmd=2 / 0x33)"
         )
 
         @OptionGroup var parent: ANACommand
@@ -204,7 +204,7 @@ extension ANACommand {
         @Option(name: .long, help: "Optional WAV file to transmit instead of live microphone (headless testing)")
         var file: String?
 
-        @Option(name: .long, help: "Optional output .wav path to save audio received from the Classic Mac")
+        @Option(name: .long, help: "Optional output .wav path to save audio received from the vintage Mac")
         var recordOut: String?
 
         @Flag(name: .long, help: "Do not open host speaker playback (useful for headless testing)")

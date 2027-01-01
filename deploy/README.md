@@ -39,6 +39,17 @@ sudo systemctl enable --now aftertalk-daemon
 sudo systemctl status aftertalk-daemon
 ```
 
+The daemon runs as the user `aftertalk` with the settings in `/etc/aftertalk`. Run `aft` as that user to change them. It finds these settings by itself, unless you have a `daemon.json` of your own:
+
+```bash
+sudo -u aftertalk aft daemon config show
+# The first key turns on remote management, which needs a restart.
+sudo -u aftertalk aft daemon invite --role admin --label "MacBook Pro"
+sudo systemctl restart aftertalk-daemon
+# Friends and their permissions are the daemon's own too.
+sudo -u aftertalk aft p2p permissions <peer> --printing
+```
+
 Reload `daemon.json` without dropping unaffected services:
 
 ```bash

@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Version tag to package (e.g. v1.0.0); defaults to v0.0.0-dryrun"
+        description: "Version tag to package (e.g. v1.0.0); defaults to v0.0.0-alpha"
         required: false
         default: ""
         type: string
@@ -41,6 +41,9 @@ jobs:
       prerelease: ${{ steps.meta.outputs.prerelease }}
       newest: ${{ steps.meta.outputs.newest }}
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
       - name: Resolve version and release mode
         id: meta
         env:
@@ -54,7 +57,7 @@ jobs:
             tag="$REF_NAME"
             dry_run="false"
           else
-            tag="${INPUT_TAG:-v0.0.0-dryrun}"
+            tag="${INPUT_TAG:-v0.0.0-alpha}"
             case "$tag" in
               v*) ;;
               *) tag="v${tag}" ;;
@@ -86,6 +89,8 @@ jobs:
             echo "::error::'${tag}' is not a version such as v1.2.0 or v1.2.0-beta.1."
             exit 1
           fi
+          # Now, and not after everything is built.
+          ./scripts/build-number.sh "$version"
           prerelease="false"
           case "$version" in
             *-*) prerelease="true" ;;
@@ -293,7 +298,6 @@ jobs:
         run: |
           args=(
             --version "$VERSION"
-            --build-number "$GITHUB_RUN_NUMBER"
             --arch universal
             --team-id "$APPLE_TEAM_ID"
             --derived-data-dir .build-release-macos/DerivedData
@@ -696,14 +700,14 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
           REPO: ${{ github.repository }}
-          BUILD_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
+          build_number="$(./scripts/build-number.sh "$VERSION")"
           args=(
             --tag "$TAG"
             --version "$VERSION"
             --repo "$REPO"
-            --build-number "$BUILD_NUMBER"
+            --build-number "$build_number"
             --assets-dir release-assets
             --output-manifest release-assets/latest.json
             --output-appcast release-assets/appcast.xml

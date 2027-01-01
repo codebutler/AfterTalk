@@ -5,6 +5,7 @@
 
 import { createWasiShim } from './wasi-shim.js';
 import { createKeyboardForwarder } from './keyboard.js';
+import { describeSkippedFiles, readDroppedFiles } from './file-drop.js';
 import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
 
 const encoder = new TextEncoder();
@@ -756,9 +757,10 @@ async function boot() {
     }
     const files = e.dataTransfer?.files;
     if (!files || files.length === 0) return;
-    for (const file of files) {
-      const buf = new Uint8Array(await file.arrayBuffer());
-      deliverDroppedFile(file.name, buf, pt);
+    const skipped = await readDroppedFiles([...files], (name, bytes) => deliverDroppedFile(name, bytes, pt));
+    if (skipped.length > 0) {
+      const { title, body } = describeSkippedFiles(skipped);
+      window.alert(`${title}\n\n${body}`);
     }
   });
 
@@ -897,7 +899,7 @@ async function boot() {
     dropFile(name, bytes) {
       deliverDroppedFile(name, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
     },
-    openMountedVolume({ host = '', volume = '', user = '', password = '', mountPoint = '' } = {}) {
+    openMountedVolume({ host = '', volume = '', user = '', password = '', volumePassword = '', mountPoint = '' } = {}) {
       if (typeof exports?.wasi_gui_open_mounted_volume !== 'function') return false;
       const effectiveVolume = String(
         volume || (mountPoint ? String(mountPoint).split('/').filter(Boolean).pop() : '') || '',
@@ -906,20 +908,25 @@ async function boot() {
       const volBytes = encoder.encode(effectiveVolume);
       const userBytes = encoder.encode(String(user || ''));
       const passBytes = encoder.encode(String(password || ''));
+      const volumePassBytes = encoder.encode(String(volumePassword || ''));
       return withWasmBytes(hostBytes, (hPtr, hLen) =>
         withWasmBytes(volBytes, (vPtr, vLen) =>
           withWasmBytes(userBytes, (uPtr, uLen) =>
             withWasmBytes(passBytes, (pPtr, pLen) =>
-              exports.wasi_gui_open_mounted_volume(
-                hPtr,
-                hLen,
-                vPtr,
-                vLen,
-                uPtr,
-                uLen,
-                pPtr,
-                pLen,
-              ) !== 0,
+              withWasmBytes(volumePassBytes, (vpPtr, vpLen) =>
+                exports.wasi_gui_open_mounted_volume(
+                  hPtr,
+                  hLen,
+                  vPtr,
+                  vLen,
+                  uPtr,
+                  uLen,
+                  pPtr,
+                  pLen,
+                  vpPtr,
+                  vpLen,
+                ) !== 0,
+              ),
             ),
           ),
         ),

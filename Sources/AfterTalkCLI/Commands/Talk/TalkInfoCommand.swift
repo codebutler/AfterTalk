@@ -17,7 +17,7 @@ extension TalkCommand {
     struct Info: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "info",
-            abstract: "Inspect a remote Classic Mac, AFP server, or printer across all protocols (NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, PPC, PAP)"
+            abstract: "Inspect a remote vintage Mac, AFP server, or printer across all protocols (NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, PPC, PAP)"
         )
 
         @OptionGroup var parent: TalkCommand
@@ -43,7 +43,7 @@ extension TalkCommand {
         @Flag(name: .long, help: "Run authenticated deep probe (ANA 0x16 inventory and Program Linking Finder Apple Events)")
         var deep: Bool = false
 
-        @Option(name: [.short, .long], help: "Username for authenticated deep probe (ANA / Program Linking)")
+        @Option(name: [.short, .long], help: "User name for authenticated deep probe (ANA / Program Linking)")
         var user: String?
 
         @Flag(name: .long, help: "Read password for deep probe from stdin (or set AFTERTALK_PASSWORD)")

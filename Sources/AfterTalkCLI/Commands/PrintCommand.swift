@@ -455,7 +455,7 @@ struct PrintCommand: AsyncParsableCommand {
                                 let result = try await PrintOutputBackend.processAsync(job: job, mode: outputMode)
                                 print("Received LPR job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes, queue: \(queue.sanitizedForDisplay())) from \(from.sanitizedForDisplay()) -> \(result.detail)")
                             } catch {
-                                print("Failed to save LPR job '\(title.sanitizedForDisplay())' from \(from.sanitizedForDisplay()): \(error)")
+                                print("Could not save LPR job '\(title.sanitizedForDisplay())' from \(from.sanitizedForDisplay()): \(error)")
                             }
                             fflush(nil)
                         }
@@ -487,7 +487,7 @@ struct PrintCommand: AsyncParsableCommand {
                                 )
                                 print("Received \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes) from \(from) -> \(result.detail)")
                             } catch {
-                                print("Failed to save \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' from \(from): \(error)")
+                                print("Could not save \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' from \(from): \(error)")
                             }
                             fflush(nil)
                         },

@@ -566,6 +566,8 @@ Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.codebu
 
 Run a single supervised multi-service headless daemon (`daemon.json` + `0600` encrypted credential vault) and control it remotely over encrypted P2P WebRTC `"admin"` channels or direct LAN HTTPS/WSS.
 
+Without `--config`, the commands use your own `daemon.json`. If you have none and the daemon was installed with the Raspberry Pi script or the Debian package, they use its settings in `/etc/aftertalk`, which needs `sudo -u aftertalk`.
+
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
 | `aft daemon init` | Initialize versioned `daemon.json` and `0600` ChaCha20-Poly1305 credential vault | `--config <path>`, `--host-name <name>`, `--interface <iface>`, `--force` |

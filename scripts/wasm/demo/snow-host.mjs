@@ -12,7 +12,7 @@ import {
 } from './basilisk-protocol.mjs';
 import { ETHER_RING_BYTES, createEtherRingWriter } from './basilisk-ether-ring.mjs';
 import { toMacKeyCode } from './basilisk-keymap.mjs';
-import { createGuestKeys } from './guest-keys.mjs';
+import { createGuestKeys, isPageControlFocused } from './guest-keys.mjs';
 
 /**
  * Readdresses an EtherTalk Phase 2 zone multicast to the cable-wide AppleTalk broadcast
@@ -378,7 +378,7 @@ export async function startSnowMachine({
   const releaseHeldKeys = () => keys.releaseAll();
 
   const onKeyDown = (e) => {
-    if (paused || !isFocused()) return;
+    if (paused || !isFocused() || isPageControlFocused(canvas)) return;
     if (keys.keydown(e)) e.preventDefault();
   };
 

@@ -168,7 +168,7 @@ static pascal OSErr SendMessage(const AppleEvent *event, AppleEvent *reply, long
         if (to == 0 && isMe) return Fail(reply, kFailed, "\pThat person is you.");
         if (to == 0) return Fail(reply, kFailed, "\pThat person does not take direct messages.");
     }
-    if (!SendText(connection, to, false, text, length)) {
+    if (!SendText(connection, to, false, text, length, NULL)) {
         return Fail(reply, kFailed, "\pThe last messages are still on their way. Try again later.");
     }
     return noErr;

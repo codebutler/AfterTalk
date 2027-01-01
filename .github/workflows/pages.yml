@@ -318,7 +318,7 @@ jobs:
         run: |
           mkdir -p /tmp/standalone-dist
           cp -R website/dist/demo/AfterTalkGUI.wasm website/dist/demo/assets /tmp/standalone-dist/
-          cp scripts/wasm/gui/{index.html,main.js,webgl-imgui.js,wasi-shim.js,keyboard.js} /tmp/standalone-dist/
+          cp scripts/wasm/gui/{index.html,main.js,webgl-imgui.js,wasi-shim.js,keyboard.js,file-drop.js} /tmp/standalone-dist/
           CHROME_PATH="$(node -p "require('playwright').chromium.executablePath()")" \
             node scripts/wasm/gui/verify-browser.mjs /tmp/standalone-dist /tmp/web-demo-smoke/standalone
 

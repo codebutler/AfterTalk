@@ -359,6 +359,102 @@ static void ReadField(TEHandle field, short start, short end, GlyphProc put, voi
     }
 }
 
+// The colors by their numbers. All are dark enough to become black on a screen without colors. The last is for links.
+static const RGBColor kShades[8] = {
+    {0, 0, 0}, {0xDDDD, 0, 0}, {0xCCCC, 0x5555, 0}, {0, 0x7777, 0}, {0, 0x3333, 0xDDDD}, {0x8888, 0, 0xAAAA},
+    {0x7777, 0x7777, 0x7777}, {0, 0, 0xCCCC},
+};
+
+static Look LookOf(const STElement *style) {
+    Look look = style->stFace & kFaces;
+    short i;
+    for (i = 1; i < 8; i++) {
+        const RGBColor *shade = &kShades[i];
+        if (style->stColor.red == shade->red && style->stColor.green == shade->green && style->stColor.blue == shade->blue) {
+            return look | i * kColorStep;
+        }
+    }
+    return look;
+}
+
+// A stretch of a field in one style, by its number. Returns false if there are not so many.
+static Boolean GetRun(TEHandle field, short run, short *from, short *until, STElement *style) {
+    TEStyleHandle styles = TEGetStyleHandle(field);
+    if (run >= (*styles)->nRuns) return false;
+    *from = (*styles)->runs[run].startChar;
+    *until = (*styles)->runs[run + 1].startChar;
+    *style = ((STElement *)*(*styles)->styleTab)[(*styles)->runs[run].styleIndex];
+    return true;
+}
+
+Look FieldLook(TEHandle field, short start, short end) {
+    Look look = 0;
+    Boolean isPlace = start == end && start > 0, isFirst = true;
+    short run, from, until;
+    STElement style;
+    if ((*field)->teLength == 0) return 0;
+    if (start == 0 && end == 0) end = 1;
+    for (run = 0; GetRun(field, run, &from, &until, &style) && from < end; run++) {
+        Look other;
+        if ((!isPlace && until <= start) || IsEmojiFont(style.stFont)) continue;
+        other = LookOf(&style);
+        if (isPlace || isFirst) look = other;
+        else look = (look & other & kFaces) | ((look & kColors) == (other & kColors) ? look & kColors : 0);
+        isFirst = false;
+    }
+    return look;
+}
+
+short EndOfStretch(TEHandle field, short start, Look *look) {
+    Boolean isFirst = true;
+    short run, from, until, end = (*field)->teLength;
+    STElement style;
+    *look = 0;
+    for (run = 0; GetRun(field, run, &from, &until, &style) && from < end; run++) {
+        Look other;
+        if (until <= start || IsEmojiFont(style.stFont)) continue;
+        other = LookOf(&style);
+        if (isFirst && from <= start) *look = other;
+        else if (other != *look) return from;
+        isFirst = false;
+    }
+    return end;
+}
+
+static void SetLook(TextStyle *style, Look look) {
+    style->tsFace = look & kFaces;
+    style->filler = 0;
+    style->tsColor = kShades[(look & kColors) / kColorStep];
+}
+
+void ChangeLook(TEHandle field, Look remove, Look add) {
+    short start = (*field)->selStart, end = (*field)->selEnd, at = start;
+    Boolean isActive = (*field)->active != 0;
+    Rect view;
+    TEDeactivate(field);
+    while (at < end) {
+        short run = 0, from, until;
+        STElement style;
+        // From the beginning each time, as the change divides and joins stretches.
+        while (GetRun(field, run, &from, &until, &style) && until <= at) run++;
+        if (until <= at) break;
+        if (until > end) until = end;
+        if (!IsEmojiFont(style.stFont)) {
+            TextStyle change;
+            SetLook(&change, (LookOf(&style) & ~remove) | add);
+            TESetSelect(at, until, field);
+            TESetStyle(doFace | doColor, &change, false, field);
+        }
+        at = until;
+    }
+    TESetSelect(start, end, field);
+    TECalText(field);
+    view = (*field)->viewRect;
+    EraseRect(&view);
+    TEUpdate(&view, field);
+    if (isActive) TEActivate(field);
+}
+
 static void WriteGlyphs(void *to, short font, const unsigned char *glyphs, short count) {
     while (count-- > 0) WriteCharacter(to, CharacterOf(font, *glyphs++));
 }
@@ -432,16 +528,14 @@ void EndGlyphs(GlyphLine *line) {
     (*styles)->scrpNStyles = line->runs;
     for (i = 0; i < line->runs; i++) {
         ScrpSTElement *style = &(*styles)->scrpStyleTab[i];
-        unsigned short shade = line->run[i].isGray && gHasColor ? 0x7777 : 0;
         style->scrpStartChar = line->run[i].start;
         style->scrpHeight = font.ascent + font.descent + font.leading;
         style->scrpAscent = font.ascent;
         style->scrpFont = line->run[i].font;
-        style->scrpFace = line->run[i].face;
+        style->scrpFace = line->run[i].look & kFaces;
         style->filler = 0;
         style->scrpSize = kGlyphSize;
-        style->scrpColor.red = style->scrpColor.green = style->scrpColor.blue = shade;
-        if ((line->run[i].face & underline) != 0 && gHasColor) style->scrpColor.blue = 0xCCCC;
+        style->scrpColor = kShades[(line->run[i].look & kColors) / kColorStep];
     }
     TEStyleInsert((Ptr)line->glyph, line->length, styles, line->field);
     DisposeHandle((Handle)styles);
@@ -450,21 +544,19 @@ void EndGlyphs(GlyphLine *line) {
 
 static void AddRun(void *to, short font, const unsigned char *glyphs, short count) {
     GlyphLine *line = to;
-    Style face = IsEmojiFont(font) ? normal : line->face;
-    Boolean isGray = line->isGray && !IsEmojiFont(font);
+    Look look = IsEmojiFont(font) ? 0 : line->look;
     while (count > 0) {
         short last = line->runs - 1, fits;
         if (line->length == sizeof line->glyph) {
             EndGlyphs(line);
             last = -1;
         }
-        if (last < 0 || line->run[last].font != font || line->run[last].face != face || line->run[last].isGray != isGray) {
+        if (last < 0 || line->run[last].font != font || line->run[last].look != look) {
             if (line->runs == kMaxRuns) EndGlyphs(line);
             last = line->runs++;
             line->run[last].start = line->length;
             line->run[last].font = font;
-            line->run[last].face = face;
-            line->run[last].isGray = isGray;
+            line->run[last].look = look;
         }
         fits = sizeof line->glyph - line->length;
         if (fits > count) fits = count;
@@ -475,27 +567,27 @@ static void AddRun(void *to, short font, const unsigned char *glyphs, short coun
     }
 }
 
-void AddText(GlyphLine *line, const unsigned char *text, short length, Style face, Boolean isGray) {
-    line->face = face;
-    line->isGray = isGray;
+void AddText(GlyphLine *line, const unsigned char *text, short length, Look look) {
+    line->look = look;
     ToGlyphs(text, length, AddRun, line, &line->names);
 }
 
-void InsertText(TEHandle field, const unsigned char *text, short length) {
+void InsertText(TEHandle field, const unsigned char *text, short length, Look look) {
     GlyphLine line;
     TEDelete(field);
     BeginGlyphs(&line, field);
-    AddText(&line, text, length, normal, false);
+    AddText(&line, text, length, look);
     EndGlyphs(&line);
 }
 
 // TextEdit gives a typed letter the font of the one before it, which can be an emoji.
-void TypeGlyph(TEHandle field, unsigned char key) {
+void TypeGlyph(TEHandle field, unsigned char key, Look look) {
     if (key >= ' ') {
         TextStyle style;
         TEDelete(field);
         style.tsFont = kGeneva;
-        TESetStyle(doFont, &style, false, field);
+        SetLook(&style, look);
+        TESetStyle(doFont | doFace | doColor, &style, false, field);
     }
     TEKey(key, field);
     if (key == ':') {
@@ -511,7 +603,7 @@ void TypeGlyph(TEHandle field, unsigned char key) {
         if (character == kUnknown || size != end - start) return;
         WriteCharacter(&output, character);
         TESetSelect(start, end, field);
-        InsertText(field, emoji, output.length);
+        InsertText(field, emoji, output.length, look);
     }
 }
 

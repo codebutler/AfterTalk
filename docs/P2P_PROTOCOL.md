@@ -102,7 +102,7 @@ Verified identically in `Tests/AppleTalkP2PTests/` and `scripts/wasm/demo/p2p-cr
 
 ### 2.3 Passphrase-Protected Identity Backup (`.aftkey`)
 
-Exported via `NodeIdentity.exportEncryptedBackup(passphrase:)` (GUI default filename `AfterTalk-Identity.aftkey`; CLI `aft p2p export --out <file> --passphrase <pw>` / `aft p2p import <file> --passphrase <pw>`):
+Exported via `NodeIdentity.exportEncryptedBackup(passphrase:)` (GUI default filename `AfterTalk-Identity.aftkey`; CLI `aft p2p export --out <file> --passphrase-stdin` / `aft p2p import <file> --passphrase-stdin`):
 
 ```json
 {
@@ -1122,6 +1122,8 @@ The body of a record is JSON:
 | line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna waves". |
 | presence | `{"node": "Anna's Mac", "people": [{"name": "Anna"}, {"name": "Ben", "computer": "Macintosh SE/30"}], "idle": [1]}` |
 
+A line can have `styles`, for example `[6, 0, 4, 17]`: six characters (Unicode scalars) plain, then four in bold red. They are pairs of a length and a look, which is the same number as for classic Macs ([CLASSIC_CHAT_PROTOCOL.md](CLASSIC_CHAT_PROTOCOL.md) section 2). What follows the last pair is plain, pairs after the 20th don't count, and a list that makes no sense counts as plain. The text itself has no marks in it.
+
 `computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Only the first 32 people of a node count. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked. `idle` has the places in `people`, counted from 0, of those who have not touched their mouse or keyboard for five minutes. It is left out when there are none.
 
 Before showing them, a node removes control and format characters and cuts names to 30 characters and texts to 500. It passes on bodies that it doesn't understand and doesn't show them.
@@ -1162,7 +1164,7 @@ A message to one person is a sealed line too (§11.7), with the type `2`. Its pa
 {"kind": "say", "node": "Anna", "from": {"name": "Anna"}, "to": {"name": "Cleo"}, "text": "Hello"}
 ```
 
-- `kind` is `say` or `do`, as in a line (§11.5). `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room.
+- `kind` is `say` or `do`, as in a line (§11.5). `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room, and a message can have the same `styles`.
 - It is encrypted to the recipient's **node**, so that node's user can read it, also where `to` names a person at a Mac behind it. AfterTalk only writes to its own users so far, because GlobalTalk Chat has no messages to one person.
 - Whether somebody is writing is never part of a line, as all nodes would see and keep it. Two nodes with a link of their own tell each other with the control message `lobbyTyping` (§5), only between Trusted Peers, and say it again every 4 seconds. It ends after 8 seconds without a word and when the message arrives, and is ignored from a blocked node. Nobody is told who writes to the room as a whole.
 - All can see who wrote to someone, when, and how long the message is, but not to whom or what.

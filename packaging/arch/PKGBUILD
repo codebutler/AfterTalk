@@ -8,7 +8,10 @@
 # or installed via `swiftly` / official Swift 6.4+ Linux toolchain).
 
 pkgname=aftertalk
-pkgver=1.0.0
+# The newest release that this clone of the repository knows. Without its tags, the one named here.
+_release="$(git tag --list 'v*' 2>/dev/null | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)"
+_release="${_release:-v1.1.0}"
+pkgver="${_release#v}"
 pkgrel=1
 pkgdesc="Classic Mac OS AppleTalk, AFP, and PAP toolkit with Platinum GUI and CLI"
 arch=('x86_64' 'aarch64')

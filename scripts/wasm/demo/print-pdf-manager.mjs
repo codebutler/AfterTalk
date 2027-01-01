@@ -11,6 +11,15 @@ const DEFAULT_R2_GS_BASE = 'https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/
 // may never end.
 const CONVERSION_TIMEOUT_MS = 2 * 60 * 1000;
 
+// Older jobs make room for new ones, so that printing for days does not use up the page's memory. The app's own list
+// has 50 jobs too.
+const MAX_JOBS = 50;
+const MAX_KEPT_PDF_BYTES = 256 * 1024 * 1024;
+
+// Jobs arrive faster than Ghostscript converts them.
+const MAX_WAITING_JOBS = 20;
+const MAX_WAITING_BYTES = 128 * 1024 * 1024;
+
 function ensurePDFFilename(name) {
   const cleaned = String(name || 'AfterTalk_Print_Job')
     .replace(/[\x00-\x1f\x7f/\\:*?"<>|]+/g, '_')
@@ -122,7 +131,7 @@ export class PrintPDFManager {
       fromAddress,
       payloadKind,
       sourceByteCount: rawBytes?.byteLength || 0,
-      pdfBytes: null,
+      pdfBlob: null,
       pdfByteCount: 0,
       blobUrl: null,
       status: 'converting',
@@ -136,6 +145,7 @@ export class PrintPDFManager {
 
     this.jobs.set(jobID, record);
     this.jobOrder.unshift(jobID);
+    this._dropOldJobs();
     this._renderBanner(record);
 
     try {
@@ -151,11 +161,10 @@ export class PrintPDFManager {
       }
 
       const blob = new Blob([pdfBytes], { type: 'application/pdf' });
-      const blobUrl = URL.createObjectURL(blob);
 
-      record.pdfBytes = pdfBytes;
+      record.pdfBlob = blob;
       record.pdfByteCount = pdfBytes.byteLength;
-      record.blobUrl = blobUrl;
+      record.blobUrl = URL.createObjectURL(blob);
       record.status = 'ready';
       record.detail = `PDF ready (${filename}, ${formatByteSize(pdfBytes.byteLength)})`;
       record.error = null;
@@ -163,6 +172,7 @@ export class PrintPDFManager {
       this.onJobStatus?.(jobID, 1, pdfBytes.byteLength, record.detail, filename);
       this._triggerDownload(record);
       this._renderBanner(record);
+      this._dropOldJobs();
     } catch (err) {
       const message = String(err?.message || err || 'PostScript to PDF conversion failed.');
       console.error(`[AfterTalk Print] Job ${jobID} (${title}) failed:`, err);
@@ -174,7 +184,30 @@ export class PrintPDFManager {
     }
   }
 
+  /** Forgets the oldest finished jobs until the limits hold. The newest stays, however large its PDF is. */
+  _dropOldJobs() {
+    let pdfBytes = 0;
+    for (const id of this.jobOrder) pdfBytes += this.jobs.get(id).pdfByteCount;
+    for (let i = this.jobOrder.length - 1; i > 0; i -= 1) {
+      if (this.jobOrder.length <= MAX_JOBS && pdfBytes <= MAX_KEPT_PDF_BYTES) return;
+      const record = this.jobs.get(this.jobOrder[i]);
+      if (record.status === 'converting') continue;
+      this.jobOrder.splice(i, 1);
+      this.jobs.delete(record.jobID);
+      pdfBytes -= record.pdfByteCount;
+      if (!record.blobUrl) continue;
+      URL.revokeObjectURL(record.blobUrl);
+      if (this.activeBannerJobID === record.jobID) this.dismissBanner();
+      this.onJobStatus?.(record.jobID, -1, 0, 'Newer print jobs have replaced this PDF.', record.filename);
+    }
+  }
+
   _convertViaWorker(jobID, psBytes) {
+    const waitingBytes = this.waitingConversions.reduce((sum, job) => sum + job.psBytes.byteLength, 0);
+    if (this.waitingConversions.length >= MAX_WAITING_JOBS
+      || (waitingBytes > 0 && waitingBytes + psBytes.byteLength > MAX_WAITING_BYTES)) {
+      return Promise.reject(new Error('Too many print jobs are waiting. Print it again later.'));
+    }
     const copy = new Uint8Array(psBytes.byteLength);
     copy.set(psBytes);
     return new Promise((resolve, reject) => {
@@ -352,11 +385,11 @@ export class PrintPDFManager {
     });
   }
 
-  getJobPDFBase64(jobID) {
+  async getJobPDFBase64(jobID) {
     const r = jobID ? this.jobs.get(jobID) : this.jobs.get(this.jobOrder[0]);
-    if (!r || !r.pdfBytes) return null;
+    if (!r || !r.pdfBlob) return null;
     let bin = '';
-    const bytes = r.pdfBytes;
+    const bytes = new Uint8Array(await r.pdfBlob.arrayBuffer());
     const chunk = 0x8000;
     for (let i = 0; i < bytes.length; i += chunk) {
       bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
