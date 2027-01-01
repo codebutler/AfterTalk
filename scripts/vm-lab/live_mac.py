@@ -333,7 +333,14 @@ class Mac:
             f'ip link set "$1" master {self.network.bridge} up\n'
         )
         hook.chmod(0o755)
-        self.dir.joinpath(".basilisk_ii_xpram").write_bytes(appletalk_pram())
+        if self.emulator == "SheepShaver":
+            # Its file is a New World Mac's 8 KB of NVRAM, with the classic parameter RAM at 0x1300.
+            nvram = bytearray(0x2000)
+            nvram[0x1300:0x1400] = appletalk_pram()
+            nvram[0x138A] = 0x25  # Its own default: the modern memory manager
+            self.dir.joinpath(".sheepshaver_nvram").write_bytes(nvram)
+        else:
+            self.dir.joinpath(".basilisk_ii_xpram").write_bytes(appletalk_pram())
 
         prefs = [
             f"rom {rom}",
