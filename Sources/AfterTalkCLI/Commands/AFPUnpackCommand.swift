@@ -206,7 +206,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
                 password: try await AFPVolumePassword.resolve(ifNeeded: needsVolumePassword)
             )
             guard let volumeID = await session.currentVolumeID else {
-                throw ValidationError("Failed to open AFP volume '\(selectedVolume)'.")
+                throw ValidationError("Could not open AFP volume '\(selectedVolume)'.")
             }
 
             // Navigate to or create destination remote directory path segments.

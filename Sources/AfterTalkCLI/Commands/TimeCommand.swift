@@ -21,7 +21,7 @@ import Glibc
 struct TimeCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "time",
-        abstract: "Network time server for Classic Macs (TimeLord ATP + local SNTP/NTP)",
+        abstract: "Time server for vintage Macs (TimeLord ATP + local SNTP/NTP)",
         subcommands: [Serve.self, Query.self]
     )
 

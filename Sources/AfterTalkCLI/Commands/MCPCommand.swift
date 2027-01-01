@@ -69,10 +69,10 @@ struct MCPCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Optional per-machine command pacing in milliseconds for vintage 68k Macs (default: 0)")
     var pacingMs: Int = 0
 
-    @Option(name: .long, help: "Tunnel MCP stdio to a paired remote daemon by its peer code (aft1...)")
+    @Option(name: .long, help: "Tunnel MCP stdio to a connected remote daemon by its peer code (aft1...)")
     var remote: String?
 
-    @Option(name: .long, help: "Pair using a single-use aftadmin1... key and tunnel MCP stdio to the remote daemon. With '-', the key is read from AFTERTALK_ADMIN_KEY, where other users of this computer cannot see it")
+    @Option(name: .long, help: "Connect using a single-use aftadmin1... key and tunnel MCP stdio to the remote daemon. With '-', the key is read from AFTERTALK_ADMIN_KEY, where other users of this computer cannot see it")
     var pair: String?
 
     @Option(name: .long, help: "Direct address for --remote / --pair: wss://host:port/ws for a daemon that runs with --listen, or host:port for its --admin-port (omit to connect over P2P WebRTC)")
@@ -96,7 +96,7 @@ struct MCPCommand: AsyncParsableCommand {
     func validate() throws {
         if restrictsTools {
             if requireGui {
-                throw ValidationError("--read-only and --profile cannot be used with --require-gui. Set them in the AfterTalk desktop app (Settings, MCP) instead.")
+                throw ValidationError("--read-only and --profile cannot be used with --require-gui. Set them in the AfterTalk desktop app (Settings > MCP) instead.")
             }
             if remote != nil || pair != nil {
                 throw ValidationError("--read-only and --profile have no effect on a remote daemon. Pair with a read-only admin key instead.")
@@ -159,7 +159,7 @@ struct MCPCommand: AsyncParsableCommand {
             }
             if requireGui {
                 throw ValidationError(
-                    "AfterTalk MCP bridge is not running at '\(socketPath)'. Launch AfterTalk (and enable MCP Server in Settings -> MCP) or omit --require-gui."
+                    "AfterTalk MCP bridge is not running at '\(socketPath)'. Launch AfterTalk (and enable MCP Server in Settings > MCP) or omit --require-gui."
                 )
             }
         }
@@ -204,7 +204,7 @@ struct MCPCommand: AsyncParsableCommand {
 
         if let remote, (try? NodeIdentity.parsePeerReference(remote)) == nil {
             throw ValidationError(
-                "--remote takes the daemon's Peer ID, which proves its identity. Give the address with --remote-endpoint."
+                "--remote takes the daemon's peer code (aft1...), which proves its identity. Give the address with --remote-endpoint."
             )
         }
         var endpoint: RemoteAdminEndpoint?
