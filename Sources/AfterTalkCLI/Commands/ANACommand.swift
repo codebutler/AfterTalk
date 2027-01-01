@@ -343,7 +343,7 @@ struct ANACommand: AsyncParsableCommand {
                         guard let match = try await AppleTalkZoneDiscovery.findHost(
                             named: host, types: ANAConstants.knownNBPTypes,
                             io: client.io, localAddress: client.address, replySocket: client.socket,
-                            router: client.router, zones: client.discovery.zones,
+                            router: client.router, zones: client.discovery.zones, ownZone: client.discovery.myZone,
                             targetZone: transport.zone == "*" ? nil : transport.zone,
                             interface: client.interface, timeout: timeoutDur
                         ) else {

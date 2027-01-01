@@ -83,7 +83,7 @@ public struct TimbuktuAppleTalkConnector: Sendable {
                 localAddress: client.address,
                 replySocket: client.socket,
                 router: client.router,
-                zones: client.discovery.zones,
+                zones: client.discovery.zones, ownZone: client.discovery.myZone,
                 targetZone: searchesAllZones ? nil : zone,
                 timeout: timeout
             )?.address

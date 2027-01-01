@@ -34,7 +34,7 @@ extension StandaloneMCPBackend {
             localAddress: client.address,
             replySocket: client.socket,
             router: client.router,
-            zones: client.discovery.zones,
+            zones: client.discovery.zones, ownZone: client.discovery.myZone,
             // A name without a zone can belong to a Mac in any zone. Even one cable can have several (Inside
             // AppleTalk, 2nd Ed., Ch. 8).
             targetZone: parsed.zone == "*" ? nil : parsed.zone,

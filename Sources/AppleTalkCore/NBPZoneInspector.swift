@@ -610,20 +610,23 @@ extension AppleTalkZoneDiscovery {
     /// The one to use of several that have the same name: names are only unique within a zone (*Inside AppleTalk*,
     /// 2nd Ed., Ch. 7), so one in this computer's own zone goes first.
     public static func nearest<Match>(
-        of matches: [Match], router: AppleTalkRouterInfo?, zone: (Match) -> String
+        of matches: [Match], router: AppleTalkRouterInfo?, ownZone: String? = nil, zone: (Match) -> String
     ) -> Match? {
-        let ownZone = AppleTalkNameCodec.normalizedBytes(router?.effectiveNBPZone(for: "*") ?? "*")
+        let ownZone = AppleTalkNameCodec.normalizedBytes(ownZone ?? router?.effectiveNBPZone(for: "*") ?? "*")
         return matches.first { AppleTalkNameCodec.normalizedBytes(zone($0)) == ownZone } ?? matches.first
     }
 
     /// Looks up the one host named `name`, and ends as soon as it is found.
     ///
-    /// A host in this computer's own zone ends the search at once. One in another zone is used when the own
-    /// zone doesn't answer within another half second, see ``nearest(of:router:zone:)``.
+    /// A host in this computer's own zone ends the search at once. One in another zone, or one whose name differs
+    /// in the case of an accented letter, is used when no better one answers within another half second, see
+    /// ``nearest(of:router:ownZone:zone:)``.
     ///
     /// - Parameters:
     ///   - types: The types that the host may have.
     ///   - zones: The zones to search without a `targetZone`; the own zone without any.
+    ///   - ownZone: The name of this computer's own zone, as ZIP gives it. A nonextended network doesn't name it
+    ///     otherwise.
     /// - Returns: `nil` when nothing with that name answers within `timeout`.
     public static func findHost(
         named name: String,
@@ -633,6 +636,7 @@ extension AppleTalkZoneDiscovery {
         replySocket: UInt8,
         router: AppleTalkRouterInfo?,
         zones: [String] = [],
+        ownZone: String? = nil,
         targetZone: String? = nil,
         interface: String = "",
         timeout: Duration
@@ -640,11 +644,12 @@ extension AppleTalkZoneDiscovery {
         // No host has a longer name (Ch. 7 p. 7-15), and the lookup would cut it off and find another one.
         guard AppleTalkNameCodec.fitsNameField(name) else { return nil }
 
-        let ownZone = router?.effectiveNBPZone(for: "*") ?? "*"
+        let ownZone = ownZone ?? router?.effectiveNBPZone(for: "*") ?? "*"
+        func isExact(_ entity: NBPZoneEntity) -> Bool { AppleTalkNameCodec.equalsCaseInsensitive(entity.object, name) }
         func isMatch(_ entity: NBPZoneEntity) -> Bool {
             // Appendix D, Table D-2 keeps some accented letters apart that differ only in case, such as "È" and
             // "è". People who type a name don't expect that.
-            (AppleTalkNameCodec.equalsCaseInsensitive(entity.object, name) || entity.object.lowercased() == name.lowercased())
+            (isExact(entity) || entity.object.lowercased() == name.lowercased())
                 && types.contains { AppleTalkNameCodec.equalsCaseInsensitive(entity.type, $0) }
         }
         func isOwn(_ zone: String) -> Bool { AppleTalkNameCodec.equalsCaseInsensitive(zone, ownZone) }
@@ -669,10 +674,12 @@ extension AppleTalkZoneDiscovery {
             timeout: timeout,
             remainingTime: { entity in
                 guard isMatch(entity) else { return nil }
-                return targetZone != nil || zones.count < 2 || isOwn(entity.zone) ? .zero : .milliseconds(500)
+                let isInBestZone = targetZone != nil || zones.count < 2 || isOwn(entity.zone)
+                return isExact(entity) && isInBestZone ? .zero : .milliseconds(500)
             }
         )
-        return nearest(of: found.filter(isMatch), router: router, zone: \.zone)
+        let matches = found.filter(isMatch), exact = matches.filter(isExact)
+        return nearest(of: exact.isEmpty ? matches : exact, router: router, ownZone: ownZone, zone: \.zone)
     }
 
     /// Maximum number of zones queried concurrently in a single NBP batch.

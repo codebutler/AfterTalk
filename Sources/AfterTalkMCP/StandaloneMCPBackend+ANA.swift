@@ -410,7 +410,7 @@ extension StandaloneMCPBackend {
                         localAddress: client.address,
                         replySocket: client.socket,
                         router: client.router,
-                        zones: client.discovery.zones,
+                        zones: client.discovery.zones, ownZone: client.discovery.myZone,
                         interface: client.interface,
                         // The rest of a long timeout is for the work itself.
                         timeout: min(timeoutDur, .seconds(10))
