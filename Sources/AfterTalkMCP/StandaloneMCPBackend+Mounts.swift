@@ -175,6 +175,10 @@ extension StandaloneMCPBackend {
         }
         let volumePassword = credentials?.resolveVolumePassword(serverKey: saved?.key, volumeName: volume)
             ?? saved.flatMap { $0.volumePassword.isEmpty ? nil : $0.volumePassword }
+        if volumePassword != nil, volume?.isEmpty ?? true {
+            // The extension takes the first volume then, and looks for the password under its name.
+            throw AfterTalkMCPError.invalidArgument("Provide 'volume' together with a volume password.")
+        }
         let (network, address) = try spec.resolveNetworkTransport(
             defaultInterface: configuration.defaultInterface,
             defaultTransportType: configuration.defaultTransportType

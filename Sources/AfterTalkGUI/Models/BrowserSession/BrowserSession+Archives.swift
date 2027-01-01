@@ -702,7 +702,7 @@ extension BrowserSession {
     func openDiskImageItem(_ item: AFPFileInfo, appState: AppState) {
         guard !item.isDirectory, !isTransferring else { return }
         let maxBytes: Int64 = 128 * 1024 * 1024
-        guard item.dataForkLength > 0, item.dataForkLength <= maxBytes else {
+        guard item.dataForkLength > 0, item.dataForkLength <= maxBytes, item.resourceForkLength <= maxBytes else {
             onError?("Disk image is empty or exceeds the 128 MB in-memory browsing limit.")
             return
         }

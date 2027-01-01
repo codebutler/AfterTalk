@@ -329,7 +329,9 @@ extension WASIMCPBridge {
         let encoding = (args["encoding"]?.stringValue ?? "macroman").lowercased()
         let fileType = args["file_type"]?.stringValue
         let creator = args["creator"]?.stringValue
-        let resourceFork = try Self.optionalBase64(args, "resource_fork")
+        // An empty text removes the resource fork.
+        let resourceFork = args["resource_fork"]?.stringValue == ""
+            ? Data() : try Self.optionalBase64(args, "resource_fork")
         let finderInfo = try Self.optionalFinderInfo(args)
         let overwrite = args["overwrite"]?.boolValue ?? false
         let createParents = args["create_parents"]?.boolValue ?? false

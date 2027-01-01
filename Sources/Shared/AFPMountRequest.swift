@@ -73,9 +73,12 @@ public struct AFPMountRequest: Sendable, Equatable {
 #if os(macOS)
 /// Passwords that are in the Keychain only while a volume is mounted, because the extension reads them there.
 public struct AFPTemporaryMountLogin: Sendable {
+    /// Shared by all mounts of this program, because two can use one login at the same time.
+    private static let values = TemporaryValues()
+
     private let serverKey: String
-    private let login: (username: String, previous: String?)?
-    private let volume: (name: String, previous: String?)?
+    private let login: (username: String, password: String)?
+    private let volume: (name: String, password: String)?
 
     /// Saves the passwords that are given, over those saved before.
     public init(
@@ -83,36 +86,57 @@ public struct AFPTemporaryMountLogin: Sendable {
     ) {
         self.serverKey = serverKey
         if let username, !username.isEmpty, let password, !password.isEmpty {
-            login = (username, AFPKeychainStore.loadPassword(serverKey: serverKey, username: username))
-            AFPKeychainStore.savePassword(password, serverKey: serverKey, username: username)
+            login = (username, password)
+            Self.values.begin(Self.loginKey(serverKey, username)) {
+                AFPKeychainStore.loadPassword(serverKey: serverKey, username: username)
+            } store: {
+                AFPKeychainStore.savePassword(password, serverKey: serverKey, username: username)
+            }
         } else {
             login = nil
         }
         if let volumePassword, !volumePassword.isEmpty {
-            volume = (volumeName, AFPKeychainStore.loadVolumePassword(serverKey: serverKey, volumeName: volumeName))
-            AFPKeychainStore.saveVolumePassword(volumePassword, serverKey: serverKey, volumeName: volumeName)
+            volume = (volumeName, volumePassword)
+            Self.values.begin(Self.volumeKey(serverKey, volumeName)) {
+                AFPKeychainStore.loadVolumePassword(serverKey: serverKey, volumeName: volumeName)
+            } store: {
+                AFPKeychainStore.saveVolumePassword(volumePassword, serverKey: serverKey, volumeName: volumeName)
+            }
         } else {
             volume = nil
         }
     }
 
-    /// Puts back what was in the Keychain before.
+    /// Puts back what was in the Keychain before, once no other mount uses the same login.
     public func restore() {
         if let login {
-            if let previous = login.previous {
-                AFPKeychainStore.savePassword(previous, serverKey: serverKey, username: login.username)
-            } else {
-                AFPKeychainStore.deletePassword(serverKey: serverKey, username: login.username)
+            Self.values.end(Self.loginKey(serverKey, login.username)) { previous in
+                if let previous {
+                    AFPKeychainStore.savePassword(previous, serverKey: serverKey, username: login.username)
+                } else {
+                    AFPKeychainStore.deletePassword(serverKey: serverKey, username: login.username)
+                }
             }
         }
         if let volume {
-            if let previous = volume.previous {
-                AFPKeychainStore.saveVolumePassword(previous, serverKey: serverKey, volumeName: volume.name)
-            } else {
-                AFPKeychainStore.deleteVolumePassword(serverKey: serverKey, volumeName: volume.name)
+            Self.values.end(Self.volumeKey(serverKey, volume.name)) { previous in
+                if let previous {
+                    AFPKeychainStore.saveVolumePassword(previous, serverKey: serverKey, volumeName: volume.name)
+                } else {
+                    AFPKeychainStore.deleteVolumePassword(serverKey: serverKey, volumeName: volume.name)
+                }
             }
         }
     }
+
+    /// Leaves the passwords in the Keychain.
+    public func keep() {
+        if let login { Self.values.keep(Self.loginKey(serverKey, login.username), value: login.password) }
+        if let volume { Self.values.keep(Self.volumeKey(serverKey, volume.name), value: volume.password) }
+    }
+
+    private static func loginKey(_ serverKey: String, _ username: String) -> String { "login \(username)@\(serverKey)" }
+    private static func volumeKey(_ serverKey: String, _ name: String) -> String { "volume \(name)@\(serverKey)" }
 }
 #endif
 #endif

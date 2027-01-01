@@ -279,7 +279,7 @@ struct ReplyDrainingTests {
 
     @Test("Without a protocol, a host is asked with SNTP and a Mac with TimeLord", arguments: [
         ("pool.ntp.org", "sntp"), ("127.0.0.1", "sntp"), ("localhost", "sntp"), ("fe80::1", "sntp"),
-        ("Clock Server", "timelord"), ("Clock:TimeLord@Zone 1.5", "timelord"), (nil, "timelord"),
+        ("Clock Server", "timelord"), ("Clock:TimeLord@Zone 1.5", "timelord"), ("Clock:TimeLord:Office", "timelord"), (nil, "timelord"),
     ])
     func timeProtocol(target: String?, expected: String) {
         #expect(StandaloneMCPBackend.defaultTimeProtocol(target: target, transport: nil) == expected)
@@ -302,6 +302,13 @@ struct ReplyDrainingTests {
         )
         #expect(tcp.request.url.absoluteString == "aft://ann@10.0.0.7:5480/My%20Disk?readonly=1")
         #expect(tcp.login.password == "secret" && tcp.login.volumePassword == "sesame")
+        // The extension looks for the password under the name of the volume.
+        await #expect(throws: AfterTalkMCPError.self) {
+            _ = try await backend.finderMount(
+                savedServer: nil, transport: TransportSpec(type: "tcp", host: "10.0.0.7"),
+                credentials: CredentialRef(mode: "guest", volumePassword: "sesame"), volume: nil, readOnly: false
+            )
+        }
         // This was tried over TCP.
         await #expect(throws: AfterTalkMCPError.self) {
             _ = try await backend.finderMount(

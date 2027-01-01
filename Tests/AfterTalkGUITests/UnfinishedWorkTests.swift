@@ -106,7 +106,9 @@ struct UnfinishedWorkTests {
         sharing.addVolume(url: URL(fileURLWithPath: "/tmp/a/Files"))
         sharing.addVolume(url: URL(fileURLWithPath: "/tmp/b/files"))
         sharing.addVolume(name: "Files", path: "/tmp/c")
-        #expect(sharing.volumes.map(\.name) == ["Files", "files 2", "Files 3"])
+        sharing.addVolume(name: "My Files", path: "/tmp/d")
+        sharing.addVolume(name: "My\u{A0}Files", path: "/tmp/e") // The same name to a Mac.
+        #expect(sharing.volumes.map(\.name) == ["Files", "files 2", "Files 3", "My Files", "My\u{A0}Files 2"])
     }
 
     @Test("A renamed share keeps the access set for single peers, and never takes a used name")

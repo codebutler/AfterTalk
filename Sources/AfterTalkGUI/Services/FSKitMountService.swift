@@ -508,7 +508,7 @@ final class FSKitMountService {
             volumePassword: volumePassword
         )
         func restoreKeychain() {
-            if !keepPasswordInKeychain { temporaryLogin.restore() }
+            if keepPasswordInKeychain { temporaryLogin.keep() } else { temporaryLogin.restore() }
         }
 
         Task { @MainActor [weak self] in

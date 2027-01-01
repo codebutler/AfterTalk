@@ -9,6 +9,7 @@
 import Foundation
 import AFPProtocol
 import AFPServer
+import Utilities
 import AppleTalkCore
 import AppleTalkP2P
 import SwiftImGui
@@ -677,10 +678,10 @@ final class FileSharingService {
     ///
     /// - Parameter index: The share that gets the name, if it is one of ``volumes``.
     private func freeShareName(_ wanted: String, besides index: Int? = nil) -> String {
-        let taken = Set(volumes.indices.filter { $0 != index }.map { volumes[$0].name.lowercased() })
+        let taken = volumes.indices.filter { $0 != index }.map { volumes[$0].name }
         var name = wanted
         var number = 2
-        while taken.contains(name.lowercased()) {
+        while taken.contains(where: { MacRomanFastRelString.equal($0, name) }) {
             name = "\(wanted.prefix(24)) \(number)"
             number += 1
         }

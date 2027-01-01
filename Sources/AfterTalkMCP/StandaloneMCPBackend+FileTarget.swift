@@ -678,7 +678,7 @@ extension StandaloneMCPBackend {
             )
 
         case .local(let rawPath):
-            let expanded = try resolveLocalPath(rawPath)
+            let expanded = try resolveLocalMacFile(rawPath)
             let url = URL(fileURLWithPath: expanded)
             let data = try Self.readLocalFile(expanded)
             let rsrc = MetadataPreserver.readResourceFork(at: expanded) ?? Data()

@@ -367,6 +367,15 @@ extension StandaloneMCPBackend {
         try MCPLocalPathGuard.resolve(rawPath, allowedRoots: configuration.allowedLocalRoots)
     }
 
+    /// Like ``resolveLocalPath(_:)``, for a file that is read with its resource fork. On Linux that comes from
+    /// the `._` file beside it, which could be a link to somewhere else.
+    nonisolated func resolveLocalMacFile(_ rawPath: String) throws -> String {
+        let path = try resolveLocalPath(rawPath)
+        let url = URL(fileURLWithPath: path)
+        _ = try resolveLocalPath(url.deletingLastPathComponent().appendingPathComponent("._" + url.lastPathComponent).path)
+        return path
+    }
+
     private func requireSession(_ sessionID: String, ensuringVolume volume: String?) async throws -> ManagedAFPSession {
         guard var managed = sessions[sessionID] else {
             throw AfterTalkMCPError.sessionNotFound(sessionID)

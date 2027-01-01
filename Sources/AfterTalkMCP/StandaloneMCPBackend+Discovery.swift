@@ -441,10 +441,11 @@ extension StandaloneMCPBackend {
         }
         guard NetworkInterfaces.detectTransport(from: target) == "tcp" else { return "timelord" }
         // Only a name with a dot can be told from that of a TimeLord server, which may have spaces, and
-        // is followed by a type and zone (`object:type@zone`) in full. An IPv6 address has several colons.
+        // is followed by a type and zone (`object:type@zone` or `object:type:zone`) in full.
         let colons = target.count { $0 == ":" }
         let isHost = target.contains(".") && colons == 0 && !target.contains { $0 == " " || $0 == "@" }
-        return isHost || target.lowercased() == "localhost" || colons > 1 ? "sntp" : "timelord"
+        let isIPv6 = colons > 1 && target.prefix { $0 != "%" }.allSatisfy { $0.isHexDigit || ":.[]".contains($0) }
+        return isHost || isIPv6 || target.lowercased() == "localhost" ? "sntp" : "timelord"
     }
 
     // MARK: - Network Time Client (`time_query`: TimeLord ATP + SNTP UDP 123)

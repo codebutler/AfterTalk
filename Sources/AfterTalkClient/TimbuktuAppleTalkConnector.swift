@@ -41,6 +41,12 @@ public struct TimbuktuAppleTalkConnector: Sendable {
     ///
     /// - Parameter zone: One zone, or `"*"` for all zones that the router lists (Ch. 8, `GetZoneList`).
     public func discoverHosts(zone: String, timeout: Duration) async throws -> [TimbuktuEndpoint] {
+        try await lookUpHosts(zone: zone, timeout: timeout).hosts
+    }
+
+    private func lookUpHosts(
+        zone: String, timeout: Duration
+    ) async throws -> (hosts: [TimbuktuEndpoint], router: AppleTalkRouterInfo?) {
         let searchesAllZones = zone.isEmpty || zone == "*"
         return try await withAppleTalkClient(
             transport: transport,
@@ -49,7 +55,7 @@ public struct TimbuktuAppleTalkConnector: Sendable {
             receiveInterface: receiveInterface,
             setup: AppleTalkClientSetup(zones: searchesAllZones ? .all : .own)
         ) { client in
-            try await TimbuktuClient.discoverHosts(
+            let hosts = try await TimbuktuClient.discoverHosts(
                 io: client.io,
                 localAddress: client.address,
                 replySocket: client.socket,
@@ -59,17 +65,18 @@ public struct TimbuktuAppleTalkConnector: Sendable {
                 interface: interfaceName ?? transport.appleTalkInterface ?? client.interface,
                 timeout: timeout
             )
+            return (hosts, client.router)
         }
     }
 
     /// The address of `host`, which is an address (`net.node.socket`) or a name to look up.
     ///
-    /// - Returns: `nil` when no host has that name.
+    /// - Returns: `nil` when no host has that name. Of several, the one in this computer's own zone.
     public func address(of host: String, zone: String = "*", timeout: Duration) async throws -> AppleTalkAddress? {
         if let address = try? AddressParser.parseAddress(host) { return address }
-        let match = try await discoverHosts(zone: zone, timeout: timeout).first {
-            $0.name.caseInsensitiveCompare(host) == .orderedSame
-        }
+        let found = try await lookUpHosts(zone: zone, timeout: timeout)
+        let named = found.hosts.filter { $0.name.caseInsensitiveCompare(host) == .orderedSame }
+        let match = AppleTalkZoneDiscovery.nearest(of: named, router: found.router, zone: \.zone)
         guard case .appleTalk(let address)? = match?.address else { return nil }
         return address
     }

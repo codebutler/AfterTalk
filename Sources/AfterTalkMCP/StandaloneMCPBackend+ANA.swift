@@ -413,7 +413,8 @@ extension StandaloneMCPBackend {
                         interface: client.interface,
                         timeout: timeoutDur
                     )
-                    guard let match = found.first(where: { $0.name.caseInsensitiveCompare(host) == .orderedSame }) else {
+                    let named = found.filter { $0.name.caseInsensitiveCompare(host) == .orderedSame }
+                    guard let match = AppleTalkZoneDiscovery.nearest(of: named, router: client.router, zone: \.zone) else {
                         throw AfterTalkMCPError.operationFailed("ANA workstation '\(host)' not found via NBP 'MLS 2.0'.")
                     }
                     endpoint = match

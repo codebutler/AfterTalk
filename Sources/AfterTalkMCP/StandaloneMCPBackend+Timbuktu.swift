@@ -219,7 +219,7 @@ extension StandaloneMCPBackend {
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let creds = resolveTimbuktuCredentials(credentials)
         let files = try (attachments ?? []).map {
-            try TimbuktuFileAttachment(contentsOf: URL(fileURLWithPath: try resolveLocalPath($0)))
+            try TimbuktuFileAttachment(contentsOf: URL(fileURLWithPath: try resolveLocalMacFile($0)))
         }
         return try await withTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur) { provider in
             try await Self.explainingReadablePassword {
