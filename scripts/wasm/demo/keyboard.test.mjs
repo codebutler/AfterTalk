@@ -7,7 +7,7 @@ const KEY_A = 546;
 const KEY_V = 567;
 const META = 530;
 
-function createKeyboard(clipboard) {
+function createKeyboard(clipboard, isMac = false) {
   const log = [];
   const exports = {
     wasi_gui_key: (key, down) => log.push(`${{ [KEY_A]: 'A', [KEY_V]: 'V', [META]: 'Cmd' }[key] ?? key}${down ? '+' : '-'}`),
@@ -15,7 +15,7 @@ function createKeyboard(clipboard) {
     wasi_gui_text: () => log.push('text'),
     wasi_gui_set_clipboard_cache: () => log.push('clipboard'),
   };
-  const keyboard = createKeyboardForwarder(exports, (_bytes, fn) => fn(0, 0), clipboard);
+  const keyboard = createKeyboardForwarder(exports, (_bytes, fn) => fn(0, 0), clipboard, isMac);
   const event = (code, options = {}) => ({
     code, key: 'x', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, repeat: false,
     preventDefault() {}, ...options,
@@ -61,4 +61,19 @@ test('keys stay in order while the clipboard is read', async () => {
   reads[1]('two');
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(log, ['clipboard', 'V+', 'V-', 'clipboard', 'V+', 'V-', 'A+', 'text']);
+});
+
+test('characters that need AltGr or Option are typed, shortcuts are not', () => {
+  const altGraph = { ctrlKey: true, altKey: true, getModifierState: (name) => name === 'AltGraph' };
+  const typed = (options, isMac) => {
+    const { log, down } = createKeyboard(null, isMac);
+    down('KeyQ', options);
+    return log.includes('text');
+  };
+  assert.ok(typed({ key: '@', ...altGraph }));
+  assert.ok(typed({ key: '@', altKey: true }, true));
+  assert.ok(!typed({ key: 'q', ctrlKey: true, altKey: true }));
+  assert.ok(!typed({ key: 'q', ctrlKey: true }));
+  assert.ok(!typed({ key: 'q', altKey: true }));
+  assert.ok(!typed({ key: 'q', metaKey: true }, true));
 });

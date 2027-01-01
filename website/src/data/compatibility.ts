@@ -161,7 +161,7 @@ export const hostRows: HostRow[] = [
   },
   {
     name: 'macOS 15+ (source)',
-    subtitle: 'Swift 6.2+',
+    subtitle: 'Swift 6.4+',
     desktop: { status: 'full', detail: 'SwiftPM desktop app built from source (no Finder FSKit)' },
     cli: { status: 'full', detail: 'Built from source with swift build' },
     mounts: { status: 'none', detail: 'Finder FSKit mounting requires macOS 26+' },

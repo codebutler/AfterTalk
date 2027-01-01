@@ -45,8 +45,11 @@ struct BrowserDownload: Equatable {
         }
     }
 
+    /// Everything but the AppleDouble files. A folder may have such a name too.
     private static func visibleNames(in folder: URL) throws -> [String] {
-        try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix("._") }.sorted()
+        try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .filter { !$0.hasPrefix("._") || isFolder(folder.appendingPathComponent($0)) }
+            .sorted()
     }
 
     private static func isFolder(_ item: URL) -> Bool {

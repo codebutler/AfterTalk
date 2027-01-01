@@ -188,6 +188,10 @@ download_file() {
 
 detect_arch() {
   raw_arch="$(uname -m)"
+  # 32-bit Raspberry Pi OS often runs on a 64-bit kernel, and apt installs for the system, not the kernel.
+  if is_debian_like && command -v dpkg >/dev/null 2>&1; then
+    raw_arch="$(dpkg --print-architecture)"
+  fi
   case "$raw_arch" in
     x86_64|amd64)
       ARCH="x86_64"
@@ -481,8 +485,8 @@ main() {
       ;;
   esac
 
-  detect_arch
   read_os_release
+  detect_arch
 
   if is_debian_like && command -v apt-get >/dev/null 2>&1; then
     detect_privilege

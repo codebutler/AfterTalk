@@ -50,10 +50,11 @@ struct BrowserDownloadTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         _ = try write("Games/Read Me", "one")
         _ = try write("Games/Sub/Read Me", "two", resourceFork: Data([1, 2, 3]))
+        _ = try write("Games/._Assets/Logo", "three")
         let download = try #require(try BrowserDownload.contents(of: folder))
         #expect(download.name == "Games.zip")
         let files = try MacZipArchive.parse(download.data).filter { !$0.isDirectory }
-        #expect(Set(files.map(\.relativePath)) == ["Games/Read Me", "Games/Sub/Read Me"])
+        #expect(Set(files.map(\.relativePath)) == ["Games/Read Me", "Games/Sub/Read Me", "Games/._Assets/Logo"])
         #expect(files.first { $0.relativePath == "Games/Sub/Read Me" }?.resourceFork == Data([1, 2, 3]))
     }
 

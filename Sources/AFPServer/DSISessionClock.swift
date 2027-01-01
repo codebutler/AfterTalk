@@ -49,9 +49,9 @@ public struct DSISessionClock: Sendable {
     public mutating func nextAction(timing: ASPServerTiming, now: ContinuousClock.Instant = .now) -> Action {
         if let end = sleepsUntil {
             if now < end { return .wait }
-            // The sleep is over, and the silence counts from here.
+            // The sleep is over, and the silence counts from here, or from what came after it.
             sleepsUntil = nil
-            lastActivity = end
+            lastActivity = max(lastActivity, end)
         }
         if !isLoggedIn, now - openedAt > Self.loginLimit { return .closeNeverLoggedIn }
         return now - lastActivity >= timing.maintenanceTimeout ? .closeSilent : .sendTickle

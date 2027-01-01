@@ -43,7 +43,9 @@ const OSC_PREFIX = '\x1b]1337;AT';
 const PS1_ENV = '\x1b]1337;AT=$?:$PWD\x07';
 const PS2_ENV = '\x1b]1337;AT_PS2\x07';
 
-const FULLSCREEN_APPLETS = new Set(['vi', 'less', 'more', 'hexedit', 'ed', 'bc', 'dc']);
+const FULLSCREEN_APPLETS = new Set(['vi', 'less', 'more', 'hexedit']);
+/** They read text from a pipe, and keys from the terminal all the same. */
+const PAGERS = new Set(['less', 'more']);
 
 const ASH_BUILTINS = [
   'alias', 'bg', 'break', 'cd', 'command', 'continue', 'echo', 'eval', 'exec',
@@ -122,6 +124,8 @@ async function spawnRuntimeWorker() {
 
 function makeSinkQueue() {
   const chunks = [];
+  /** What came after the end of file. Only `drain()` returns it. */
+  const late = [];
   let isEof = false;
   let waiter = null;
   const peekWaiters = [];
@@ -132,8 +136,11 @@ function makeSinkQueue() {
 
   return {
     push(bytes) {
-      if (isEof) return;
       const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      if (isEof) {
+        late.push(u8);
+        return;
+      }
       notifyPeek();
       if (waiter) {
         const r = waiter;
@@ -152,6 +159,10 @@ function makeSinkQueue() {
         waiter = null;
         r(null);
       }
+    },
+    /** Takes out everything that nobody has read. */
+    drain() {
+      return [...chunks.splice(0), ...late.splice(0)];
     },
     read() {
       if (chunks.length > 0) return Promise.resolve(chunks.shift());
@@ -185,6 +196,11 @@ class LineDiscipline {
     this.canonical = true;
     this.echo = true;
     this.isig = true;
+  }
+
+  /** Takes out the line that has not been finished with Enter. */
+  takeUnfinishedLine() {
+    return Uint8Array.from(this._line.splice(0));
   }
 
   setMode(mode) {
@@ -236,18 +252,23 @@ class LineDiscipline {
         }
       } else if (b === 0x7f || b === 0x08) {
         if (this._line.length > 0) {
-          this._line.pop();
-          if (this.echo) this._onEcho(enc.encode('\b \b'));
+          // A character has up to four bytes (RFC 3629): a first one and then 0x80 to 0xBF.
+          let start = this._line.length - 1;
+          while (start > 0 && (this._line[start] & 0xc0) === 0x80) start--;
+          this._eraseEcho(this._line.splice(start));
         }
       } else if (b === 0x15) {
-        const n = this._line.length;
-        this._line = [];
-        if (this.echo && n > 0) this._onEcho(enc.encode('\b \b'.repeat(n)));
+        this._eraseEcho(this._line.splice(0));
       } else {
         this._line.push(b);
         if (this.echo) this._onEcho(Uint8Array.of(b));
       }
     }
+  }
+
+  _eraseEcho(bytes) {
+    const width = textWidth(dec.decode(Uint8Array.from(bytes)));
+    if (this.echo && width > 0) this._onEcho(enc.encode('\b \b'.repeat(width)));
   }
 }
 
@@ -341,6 +362,36 @@ const SHELL_EXITED = {
 };
 
 // ── Helper Utilities ────────────────────────────────────────────────────────
+
+const ZERO_WIDTH = /[\p{Mn}\p{Me}\u200b-\u200d\ufe00-\ufe0f]/u;
+const DOUBLE_WIDTH = /[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\p{Emoji_Presentation}]/u;
+
+/** How many columns of the terminal `ch` takes (*Unicode Standard Annex #11*, East Asian Width). */
+function charWidth(ch) {
+  if (ZERO_WIDTH.test(ch)) return 0;
+  return DOUBLE_WIDTH.test(ch) ? 2 : 1;
+}
+
+function textWidth(text) {
+  let width = 0;
+  for (const ch of text) width += charWidth(ch);
+  return width;
+}
+
+/** Where the cursor is after `text`, printed from the left edge of a terminal with `cols` columns. */
+function endOfText(text, cols) {
+  let row = 0;
+  let col = 0;
+  for (const ch of text) {
+    const width = charWidth(ch);
+    if (col + width > cols) {
+      row++;
+      col = 0;
+    }
+    col += width;
+  }
+  return { row, col };
+}
 
 function commonPrefix(list) {
   if (!list.length) return '';
@@ -471,6 +522,8 @@ export class BusyBoxShell {
     this._promptMode = 'ps1'; // 'ps1' | 'ps2'
     this._atPrompt = false;
     this._promptPainted = false;
+    /** How many rows the cursor is below the start of the prompt. */
+    this._cursorRow = 0;
     /** What was typed or pasted while a command started. It is taken as input at the next prompt. */
     this._typeAhead = '';
 
@@ -577,12 +630,39 @@ export class BusyBoxShell {
   _paintPrompt() {
     this._promptPainted = true;
     this._emitStr(this.formatPrompt());
+    this._cursorRow = this._placeOf(0).row;
   }
 
+  /** Where character `index` of the line is, from the start of the prompt. */
+  _placeOf(index) {
+    const prompt = this.formatPrompt().replace(/\x1b\[[0-9;]*m/g, '');
+    const place = endOfText(prompt + this.line.slice(0, index), this._winCols);
+    // After the last column comes the next row.
+    return place.col === this._winCols ? { row: place.row + 1, col: 0 } : place;
+  }
+
+  /** Prints the prompt and the line again, over all rows that they took, and places the cursor. */
   _redrawLine() {
-    this._emitStr(`\r\x1b[2K${this.formatPrompt()}${this.line}`);
-    const back = this.line.length - this.cursor;
-    if (back > 0) this._emitStr(`\x1b[${back}D`);
+    const end = this._placeOf(this.line.length);
+    const cursor = this._placeOf(this.cursor);
+    let out = this._cursorRow > 0 ? `\x1b[${this._cursorRow}A` : '';
+    out += `\r\x1b[J${this.formatPrompt()}${this.line}`;
+    // A terminal goes to the next row only when there is something to print on it.
+    if (end.col === 0 && end.row > 0) out += '\r\n';
+    if (end.row > cursor.row) out += `\x1b[${end.row - cursor.row}A`;
+    if (end.row !== cursor.row || end.col !== cursor.col) {
+      out += cursor.col > 0 ? `\r\x1b[${cursor.col}C` : '\r';
+    }
+    this._cursorRow = cursor.row;
+    this._promptPainted = true;
+    this._emitStr(out);
+  }
+
+  /** Goes on below the line, also when the cursor is in an earlier row of it. */
+  _leaveLine() {
+    const down = this._placeOf(this.line.length).row - this._cursorRow;
+    this._emitStr(`${down > 0 ? `\x1b[${down}B` : ''}\r\n`);
+    this._cursorRow = 0;
   }
 
   _updateCwd(nextCwd) {
@@ -597,6 +677,7 @@ export class BusyBoxShell {
   resize(cols, rows) {
     if (cols > 0) this._winCols = cols;
     if (rows > 0) this._winRows = rows;
+    if (this._atPrompt) this._cursorRow = this._placeOf(this.cursor).row;
     if (this._fullscreenUsers > 0) {
       // Wake a blocked TUI (vi) so it re-queries TIOCGWINSZ and reflows immediately.
       this._currentSink.push(Uint8Array.of(0));
@@ -776,6 +857,12 @@ export class BusyBoxShell {
     } finally {
       q.eof();
       this._currentSink = prev;
+      // Whatever the program left is for the next one: for the shell, its next command.
+      const unread = concatBytes([...q.drain(), this._ld.takeUnfinishedLine()]);
+      if (unread.length > 0) {
+        if (prev === this._ashQueue) this._typeAhead = dec.decode(unread) + this._typeAhead;
+        else prev.push(unread);
+      }
     }
   }
 
@@ -787,6 +874,7 @@ export class BusyBoxShell {
       }
     }
     if (this._currentSink !== this._ashQueue) {
+      this._currentSink.drain();
       this._currentSink.eof();
     }
     if (this._rootSab) {
@@ -895,7 +983,9 @@ export class BusyBoxShell {
 
     // 6. Real BusyBox applet (`vendor/busybox/busybox.wasm`)
     if (this._assets?.appletSet.has(cmd)) {
-      const isFullscreen = Boolean(ctx.stdinIsTty && FULLSCREEN_APPLETS.has(cmd));
+      const isFullscreen = Boolean(
+        (ctx.stdinIsTty && FULLSCREEN_APPLETS.has(cmd)) || (ctx.tty && PAGERS.has(cmd)),
+      );
       if (isFullscreen) {
         this._fullscreenUsers++;
         this._ld.setMode('raw');
@@ -906,6 +996,7 @@ export class BusyBoxShell {
         if (isFullscreen) {
           this._fullscreenUsers--;
           if (this._fullscreenUsers === 0) this._ld.setMode('canonical');
+          this._currentSink.drain(); // Keys for a program that is gone are not commands.
         }
       }
     }
@@ -944,6 +1035,8 @@ export class BusyBoxShell {
 
     return new Promise((resolve) => {
       let settled = false;
+      /** What `cp` copied: `{ src, dst, isFolder }`. */
+      const copies = [];
       const finish = (code) => {
         if (settled) return;
         settled = true;
@@ -965,7 +1058,8 @@ export class BusyBoxShell {
         if (m.t === 'go') void servicer.service();
         else if (m.t === 'out') ctx.stdout.write(m.b);
         else if (m.t === 'err') ctx.stderr.write(m.b);
-        else if (m.t === 'exit') finish(m.code ?? 0);
+        else if (m.t === 'copied') copies.push(m);
+        else if (m.t === 'exit') void this._copyMacMetadata(copies, ctx).then((kept) => finish(m.code || (kept ? 0 : 1)));
       });
       worker.onError((err) => {
         const msg = err?.message || err?.error?.message || 'worker error';
@@ -986,6 +1080,26 @@ export class BusyBoxShell {
         hasTerminal: Boolean(ctx.terminal),
       });
     });
+  }
+
+  /**
+   * Gives what `cp` copied its resource forks and Finder information, which a program here can't see.
+   * Without them a Classic Mac application is useless.
+   * @returns whether all copies have them
+   */
+  async _copyMacMetadata(copies, ctx) {
+    if (copies.length === 0) return true;
+    await this.saveFiles();
+    let kept = true;
+    for (const { src, dst, isFolder } of copies) {
+      try {
+        await this.yorefs.copyMacMetadata(src, dst, { isFolder });
+      } catch (err) {
+        ctx.stderr.write(enc.encode(`cp: '${dst}' has no resource fork or Finder information: ${err.message}\n`));
+        kept = false;
+      }
+    }
+    return kept;
   }
 
   _makeSpawnEnv(emit, stdinRead, tty = true) {
@@ -1382,11 +1496,14 @@ export class BusyBoxShell {
           this._interruptForeground();
         } else {
           const wasPs2 = this._promptMode === 'ps2';
+          this.cursor = this.line.length;
+          this._redrawLine();
+          this._emitStr('^C\r\n');
+          this._cursorRow = 0;
           this.line = '';
           this.cursor = 0;
           this.historyIdx = -1;
           this._promptMode = 'ps1';
-          this._emitStr('^C\r\n');
           if (wasPs2 && this._rootSab) {
             // Cancel an in-progress PS2 multi-line continuation inside ash
             raiseSignal(this._rootSab, 2);
@@ -1403,6 +1520,7 @@ export class BusyBoxShell {
       // Ctrl-L (clear screen)
       if (code === 0x0c) {
         this._emitStr('\x1b[2J\x1b[H');
+        this._cursorRow = 0;
         if (this._atPrompt) this._redrawLine();
         continue;
       }
@@ -1422,11 +1540,11 @@ export class BusyBoxShell {
       // Enter
       if (ch === '\r' || ch === '\n') {
         const submitted = this.line;
+        this._leaveLine();
         this.line = '';
         this.cursor = 0;
         this.historyIdx = -1;
         this.historyDraft = '';
-        this._emitStr('\r\n');
         this._remember(submitted);
         this._atPrompt = false;
         this._promptPainted = false;
@@ -1603,7 +1721,8 @@ export class BusyBoxShell {
     if (common.length > partial.length) {
       complete(quoteTyped(common));
     } else {
-      this._emitStr('\r\n' + candidates.map((c) => c.display || c.value).join('  ') + '\r\n');
+      this._leaveLine();
+      this._emitStr(candidates.map((c) => c.display || c.value).join('  ') + '\r\n');
       this._redrawLine();
     }
   }

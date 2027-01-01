@@ -34,6 +34,11 @@ struct DSISessionClockTests {
         #expect(clock.nextAction(timing: timing, now: start + .seconds(3600)) == .sendTickle)
         #expect(clock.nextAction(timing: timing, now: start + .seconds(3720)) == .closeSilent)
 
+        // It was heard from after its time was over.
+        clock.setSleep(.seconds(3600), now: start)
+        clock.noteActivity(now: start + .seconds(3900))
+        #expect(clock.nextAction(timing: timing, now: start + .seconds(3900)) == .sendTickle)
+
         clock.setSleep(.seconds(3600), now: start)
         clock.noteActivity(isCommand: true, now: start + .seconds(60))
         #expect(clock.nextAction(timing: timing, now: start + .seconds(180)) == .closeSilent)

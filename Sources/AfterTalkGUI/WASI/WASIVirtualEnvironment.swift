@@ -879,7 +879,6 @@ final class WASIVirtualEnvironment {
                     let clientTransport = WASINodeAFPTransport(node: Self.node, serverSLS: serverSLS)
                     await self.openInitialBrowserSession(
                         serverName: serverName,
-                        volumeName: builtinConfig.name,
                         transport: clientTransport,
                         appState: appState
                     )
@@ -1269,7 +1268,6 @@ final class WASIVirtualEnvironment {
 
     private func openInitialBrowserSession(
         serverName: String,
-        volumeName: String,
         transport: any AFPTransport,
         appState: AppState
     ) async {
@@ -1277,14 +1275,17 @@ final class WASIVirtualEnvironment {
         do {
             try await client.connect()
             try await client.loginGuest()
+            // The name as AFP 2.x gives it, in MacRoman and at most 27 bytes.
+            guard let volumeName = try await client.getVolumes().first?.name else { return }
             let openedVolID = try await client.openVolume(name: volumeName)
+            let volumeInfo = await client.getVolumeInfo(openedVolID)
             let session = BrowserSession(
                 client: client,
                 volumeID: openedVolID,
                 volumeName: volumeName,
                 serverName: serverName,
                 ownsVolume: true,
-                isReadOnly: false
+                isReadOnly: volumeInfo?.attributes.contains(.readOnly) ?? false
             )
             session.onError = { [weak appState] msg in
                 appState?.showError(title: "Error", message: msg)
