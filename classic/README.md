@@ -65,5 +65,7 @@ AfterTalk's own implementation, written from the message layouts that were publi
 One file of `libretro`, `atomic.c`, is under the GPL without the exception. The linker only takes it if our
 code uses C atomics, so it must not.
 
+`NOTICES.txt` has these notices and goes into the download with the program.
+
 Apple's own "Universal Interfaces" headers may not be passed on and are not used. Retro68 uses its free
 headers unless someone installs Apple's.
