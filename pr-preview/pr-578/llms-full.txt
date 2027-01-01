@@ -13,7 +13,7 @@
 ## Features
 
 - [Network Map](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/network-map/): Explore your live AppleTalk topology, watch real-time TX/RX LEDs and peer-to-peer packet pulses, drag files onto vintage Macs and printers, and monitor active LAN game lobbies.
-- [Chooser](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/chooser/): Browse AppleShare file servers, AppleTalk printers, remote control hosts, AppleTalk zones, Bonjour and SLP services, Saved Servers, and unified Remote Computer Get Info in AfterTalk’s Classic Mac Chooser.
+- [Chooser](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/chooser/): Browse AppleShare file servers, AppleTalk printers, remote control hosts, chat rooms, AppleTalk zones, Bonjour and SLP services, Saved Servers, and unified Remote Computer Get Info in AfterTalk’s Classic Mac Chooser.
 - [File sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/file-sharing/): Use AfterTalk as an AppleShare file server or AFP client, serve classic disk images or bridged remote AFP servers, mount vintage Mac disks in Finder or Linux FUSE, preview files with Spacebar Quick Look (including MacPaint and HyperCard), and recursively unpack StuffIt, MacBinary, BinHex, and lossless Mac .zip archives.
 - [Printing](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/printing/): Print in both directions between vintage Macs and modern printers, save printouts as PDF files, or share vintage AppleTalk printers over AirPrint.
 - [Remote control](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/remote/): View and control a vintage Mac’s screen, project your screen onto it, chat, send audio, push files, and run remote admin actions over Apple Network Assistant, ARD 1.x, or Timbuktu Pro.
@@ -377,6 +377,7 @@ AfterTalk is tested against real vintage Mac operating systems in automated QEMU
 - **Remote control & clipboard sync:** **Apple Network Assistant 3.6–4.0** and **Apple Remote Desktop 1.0–1.2** (`NetCommander` over AppleTalk DDP & UDP `3283`, including Observe/Control, Share Screen, Text Chat, two-way Audio, Copy Items, power commands, Wake-on-LAN, and clipboard typing/sync) and **Timbuktu Pro 3–5** (over AppleTalk ATP/ADSP & TCP/UDP `407`/`1417`–`1419`, including Observe/Control, DES auth, FlashNotes, and Service 4 bidirectional Scrap Manager clipboard sync).
 - **Program Linking & AppleScript:** Classic PPC Toolbox over ADSP (System 7–Mac OS 9), Mac OS 9 `eppc://` over TCP `3031` (COBS-ZPE, PBKDF2/DES, chained HMAC), `AEDesc` binary codec, live `'aete'` scripting dictionary decoding, bidirectional clipboard sync (`'Jons'/'gClp'` & `'pClp'`), and a pure-Swift AppleScript engine.
 - **Web & TLS downgrade:** Retro HTTP Proxy (port `1984`) with Pass-through TLS Downgrade, Retro / Readability HTML 4.01 simplification, WebP/AVIF/PNG/SVG image transcoding, and Wayback Machine mode; plus Retro TLS Bridge for implicit TLS and SMTP/IMAP/POP3 `STARTTLS` (IRC, IMAPS, POP3S, SMTPS, NNTPS).
+- **Chat:** [Chat rooms](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/chat/) for [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases) 1.2 (AppleTalk ATP, protocol versions 1 to 5), tested with emulated Macs that run System 7.5.5 and Mac OS 8.1.
 - **MacIP:** IPv4 over AppleTalk (DDP type `22`, socket `72`, KIP / MacIPGP, `IPGATEWAY` / `IPADDRESS` NBP) with zero-root userspace IPv4 NAT.
 - **Dial-In:** ARAP 1.0 & 2.0 (MNP4/AR2 framing, DES mutual auth, Long DDP routing) and PPP (RFC 1661/1332/1877 LCP, PAP, CHAP-MD5, IPCP + DNS) with auto-detection and Hayes AT modem responder over POSIX serial ports or TCP (`2323`).
 - **Time sync:** TimeLord over AppleTalk ATP (System 6–Mac OS 9 & Apple IIgs) and SNTP / NTP (RFC 4330, UDP `123`).
@@ -528,20 +529,21 @@ When a Classic Mac on your local network or behind a connected P2P peer advertis
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/chooser/
 
-AfterTalk’s **Chooser** (**⌘2**, or click the **Chooser** icon in the top-right segmented toggle) brings the classic Mac OS two-column Chooser experience into the main window directly beneath the unified 48×42 toolbar. Use it whenever you want a traditional zone-and-list browser for file servers, printers, or remote computers alongside Saved Servers and one-keystroke **Get Info (`⌘I`)**.
+AfterTalk’s **Chooser** (**⌘2**, or click the **Chooser** icon in the top-right segmented toggle) brings the classic Mac OS two-column Chooser experience into the main window directly beneath the unified 48×42 toolbar. Use it whenever you want a traditional zone-and-list browser for file servers, printers, remote computers, or chat rooms alongside Saved Servers and one-keystroke **Get Info (`⌘I`)**.
 
 ![AfterTalk Chooser showing AppleShare servers discovered on the network, AppleTalk zones, and saved servers](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/gui/light/chooser.png)
 ![AfterTalk Chooser showing AppleShare servers discovered on the network, AppleTalk zones, and saved servers](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/gui/dark/chooser.png)
 
 *Classic Mac-inspired Chooser in AfterTalk*
 
-## Three service views
+## Four service views
 
 Select a service icon in the top-left well to filter the right-hand browser:
 
 - **AppleShare:** Lists every file server discovered across **AppleTalk NBP** (`AFPServer`), **Bonjour** (`_afpovertcp._tcp`), **SLPv1/v2** (Mac OS 8.5–9 Network Browser), and connected [Internet Peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/peers/) peers under **On Network**, plus your bookmarked **Saved Servers** below. Double-click a server (or press **Enter**) to sign in and open its volumes in AfterTalk, macOS Finder (FSKit), or Linux FUSE 3.
 - **Printers:** Lists discovered AppleTalk printers (`LaserWriter`, `ImageWriter`, `ImageWriter II`, `LQ`, `DeskWriter`) with distinct vintage printer icons. Select a printer to query live PAP status, click **Print File…** to send a document, or right-click a LaserWriter to open [LaserWriter Utility](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/printing/#laserwriter-utility-pap). Color StyleWriters that a Mac shares are not listed, because only Macs with the printer’s own driver can print to them.
 - **Remote Control:** Merges all remote administration and scripting hosts across your active interfaces — **Apple Network Assistant / ARD** (`MLS 2.0` over AppleTalk DDP and IPv4 UDP `3283`), **Timbuktu Pro** (`Timbuktu Host` over AppleTalk and TCP/IP), and **Program Linking** (`PPCToolBox` and `eppc://` TCP `3031`) — with quick actions to **Observe**, **Control**, open **Program Linking**, send messages, lock screens, or add a host by IP.
+- **Chat:** Lists the [chat rooms](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/chat/) on your network, and the one of this computer. Double-click a room to join it.
 
 ![AfterTalk Chooser in Remote Control mode showing vintage Macs ready for Observe, Control, Program Linking, and administration](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/gui/light/remote.png)
 ![AfterTalk Chooser in Remote Control mode showing vintage Macs ready for Observe, Control, Program Linking, and administration](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/gui/dark/remote.png)
@@ -1870,11 +1872,48 @@ See [`aft time`](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/c
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/chat/
 
-AfterTalk can open a chat room for the vintage Macs on your network. People join it with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases), a free program by Karl Baron for System 7 through Mac OS 9, and you can take part from Terminal.
+AfterTalk can open a chat room for the vintage Macs on your network. People join it with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases), a free program by Karl Baron for System 7 through Mac OS 9, and you can take part from the AfterTalk app or from Terminal.
 
 ## Open a room
 
-Run this on the computer with AfterTalk, with the interface that your Macs are connected to:
+1. Open **Settings** and select **Chat**.
+2. Give the room a name, choose the interface that your Macs are connected to, and enter your nickname.
+3. Click **Start**. AfterTalk opens the room again the next time you start it, until you click **Stop**.
+
+![Chat settings in AfterTalk with the room name, the interface and the nickname](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/gui/light/settings-chat.png)
+![Chat settings in AfterTalk with the room name, the interface and the nickname](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/gui/dark/settings-chat.png)
+
+*Chat settings in AfterTalk*
+
+Choose **Open Chat Window** in **Activity…** or from the Chat button in the toolbar to take part. The room stays open when you close its window, but you leave it.
+
+![A chat room in AfterTalk with messages from two vintage Macs and the list of people](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/gui/light/chat-room.png)
+![A chat room in AfterTalk with messages from two vintage Macs and the list of people](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/gui/dark/chat-room.png)
+
+*A chat room with two vintage Macs*
+
+**Activity…** also shows who is in the room, from which Mac and with which system version.
+
+## Join a room
+
+Select **Chat** in the Chooser to see the rooms on your network, whether AfterTalk or a Mac hosts them. Double-click one to join it.
+
+![The Chooser in AfterTalk with the chat rooms on the network](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/gui/light/chooser-chat.png)
+![The Chooser in AfterTalk with the chat rooms on the network](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/gui/dark/chooser-chat.png)
+
+*Chat rooms in the Chooser*
+
+## Join from a vintage Mac
+
+1. Download GlobalTalk Chat, copy it to the Mac and open it.
+2. Choose **Join…** from the **File** menu.
+3. Select the room, enter a nickname and click **Join**.
+
+People who join later see the last 500 lines of the conversation.
+
+## Open a room from Terminal
+
+Use the interface that your Macs are connected to:
 
 ```bash
 aft chat serve --interface en0 --name "Lounge" --nickname Ada
@@ -1888,17 +1927,9 @@ Leave out `--nickname` if this computer should only host the room. To keep a roo
 aft daemon config add-service chat --config-json '{"room":"Lounge","transport":{"type":"ethertalk","interface":"en0"}}'
 ```
 
-## Join from a vintage Mac
-
-1. Download GlobalTalk Chat, copy it to the Mac and open it.
-2. Choose **Join…** from the **File** menu.
-3. Select the room, enter a nickname and click **Join**.
-
-People who join later see the last 500 lines of the conversation.
-
 ## Join from Terminal
 
-You can also join rooms from another computer with AfterTalk, whether AfterTalk or a Mac hosts them:
+List the rooms on the network and join one:
 
 ```bash
 aft chat rooms --interface en0
@@ -2575,11 +2606,11 @@ See [Chat Rooms](https://codebutler.github.io/AfterTalk/pr-preview/pr-578/docs/c
 
 ## `aft netboot` — Classic Mac & Apple II NetBoot server
 
-| Subcommand            | Description                                                                                                                           | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft netboot serve`   | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <AfterTalk NetBoot>`, `--afp-user <netboot>`, `--afp-password-stdin` (or `AFTERTALK_PASSWORD`), `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <A2BOOT>`, `--a2-guest` / `--no-a2-guest`, `--a2-afp-user <user>` (password via `--afp-password-stdin`, `AFTERTALK_APPLE2_PASSWORD`, or `AFTERTALK_PASSWORD`) |
-| `aft netboot list`    | Scan and list discovered PowerPC `.nbi` boot sets and Apple II `a2boot` files                                                         | `--images-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `aft netboot shadows` | Inspect per-client writable PowerPC shadow `.img` files                                                                               | `--clients-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Subcommand            | Description                                                                                                                           | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `aft netboot serve`   | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <AfterTalk NetBoot>`, `--afp-user <netboot>`, `--afp-password-stdin` (or `AFTERTALK_PASSWORD`), `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <A2BOOT>`, `--a2-guest` / `--no-a2-guest`, `--a2-afp-user <user>`, `--a2-afp-password-stdin` (or `AFTERTALK_APPLE2_PASSWORD`) |
+| `aft netboot list`    | Scan and list discovered PowerPC `.nbi` boot sets and Apple II `a2boot` files                                                         | `--images-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `aft netboot shadows` | Inspect per-client writable PowerPC shadow `.img` files                                                                               | `--clients-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 ***
 
