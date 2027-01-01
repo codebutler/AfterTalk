@@ -149,8 +149,8 @@ enum MCPLocalPathGuard {
     /// Returns the path to use for `rawPath`, or throws when it is outside `allowedRoots` or one of
     /// `privatePaths`.
     ///
-    /// Without roots and private paths there is no limit. Otherwise symbolic links are followed first and the resolved path
-    /// is returned, so a link inside an allowed folder cannot lead out of it.
+    /// Without roots and private paths there is no limit. Otherwise symbolic links are followed first and
+    /// the resolved path is returned, so a link inside an allowed folder cannot lead out of it.
     static func resolve(_ rawPath: String, allowedRoots: [String]?, privatePaths: [String] = []) throws -> String {
         let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
         guard allowedRoots != nil || !privatePaths.isEmpty else { return expanded }
@@ -165,7 +165,7 @@ enum MCPLocalPathGuard {
         guard let allowedRoots else { return resolved }
         let isAllowed = allowedRoots.contains { root in
             DaemonPrivateFiles.isPath(
-                resolved, in: URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath(root)).resolvingExistingSymlinks.path
+                resolved, inAllowedFolder: URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath(root)).resolvingExistingSymlinks.path
             )
         }
         guard isAllowed else {

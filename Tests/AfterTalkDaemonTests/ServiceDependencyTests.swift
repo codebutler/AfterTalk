@@ -130,6 +130,39 @@ struct ServiceDependencyTests {
         await supervisor.shutdown()
     }
 
+    @Test("An explicit start or restart that fails is repeated too")
+    func startsLaterAfterRequest() async throws {
+        let port = try await UsedPort()
+        let supervisor = Self.supervisor(tcpPort: port.number)
+        await #expect(throws: (any Error).self) { _ = try await supervisor.startConfiguredService(serviceID: "calls") }
+        await port.free()
+        #expect(await eventually { await Self.state(of: "calls", in: supervisor) == .running })
+
+        _ = try await supervisor.stopService(serviceID: "calls")
+        await #expect(throws: DaemonError.self) { _ = try await supervisor.restartService(serviceID: "calls") }
+        #expect(await Self.state(of: "calls", in: supervisor) == .stopped)
+        await supervisor.shutdown()
+    }
+
+    @Test("New settings take effect while a start with the old ones is being repeated")
+    func reloadDuringRetry() async throws {
+        let port = try await UsedPort()
+        for _ in 0..<20 {
+            // So short that the reload often meets a start that is under way.
+            let supervisor = Self.supervisor(tcpPort: port.number, retryDelay: .microseconds(100))
+            #expect(await supervisor.startConfiguredServices().map(\.started) == [false])
+            try await Task.sleep(for: .microseconds(Int.random(in: 0...3000)))
+            var config = DaemonConfig(hostName: "Test")
+            config.services = [DaemonServiceConfig(id: "calls", kind: .arap, config: [
+                "tcp_bind_host": .string("127.0.0.1"), "tcp_port": .int(0), "allow_guest": .bool(true), "network": .int(900),
+            ])]
+            #expect(await supervisor.reloadConfig(config).startedIDs == ["calls"])
+            #expect(await Self.state(of: "calls", in: supervisor) == .running)
+            await supervisor.shutdown()
+        }
+        await port.free()
+    }
+
     @Test("A service is not started later with auto_restart off, or after someone stopped it", arguments: [true, false])
     func staysOff(isStopped: Bool) async throws {
         let port = try await UsedPort()

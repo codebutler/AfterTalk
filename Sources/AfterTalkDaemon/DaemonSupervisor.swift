@@ -205,6 +205,7 @@ public actor DaemonSupervisor {
             // A second start of a service that runs is refused too, and that one has not failed.
             if services[serviceID] == nil, !startingServiceIDs.contains(serviceID) {
                 failedServices[serviceID] = (kind: stored.kind, error: error.localizedDescription)
+                if stored.enabled { startRetries(of: stored, after: error) }
             }
             throw error
         }
@@ -226,6 +227,14 @@ public actor DaemonSupervisor {
         var startedIDs: [String] = []
         var failed: [String: String] = [:]
 
+        // 0. End the retries of changed services. One may be starting its service with the old settings at
+        // this moment, and keeps the ID until it has cleaned up.
+        for id in Array(retries.keys) where !unchangedIDs.contains(id) {
+            let retry = retries.removeValue(forKey: id)
+            retry?.cancel()
+            await retry?.value
+        }
+
         // 1. Stop services that were removed, disabled, or whose config changed.
         for id in Array(services.keys) where !unchangedIDs.contains(id) {
             if let next = newEnabledByID[id] {
@@ -246,7 +255,6 @@ public actor DaemonSupervisor {
         // The stops above are part of this reload, so these services start again below.
         stoppedServiceIDs.formIntersection(unchangedIDs)
 
-        for id in retries.keys where !unchangedIDs.contains(id) { retries.removeValue(forKey: id)?.cancel() }
         // A service that never started has no entry in `services`.
         failedServices = failedServices.filter { newEnabledByID[$0.key] != nil || oldConfigByID[$0.key] == nil }
 
@@ -592,6 +600,10 @@ public actor DaemonSupervisor {
             // It is stopped now. Without this entry it would be gone from the list.
             failedServices[serviceID] = (kind: entry.kind, error: error.localizedDescription)
             stoppedServiceIDs.remove(serviceID)
+            if let stored = config.services.first(where: { $0.id == serviceID }), stored.enabled,
+               stored.kind == entry.kind, stored.config == rawConfig {
+                startRetries(of: stored, after: error)
+            }
             throw error
         }
         if var restarted = services[serviceID] {

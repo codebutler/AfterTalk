@@ -129,7 +129,7 @@ public enum RemoteHostPathBrowser {
 
         // Enforce allowed browse roots strictly when configured.
         let resolvedRoots = allowedRoots.map { URL(fileURLWithPath: $0).resolvingExistingSymlinks.path }
-        guard resolvedRoots.contains(where: { DaemonPrivateFiles.isPath(resolvedPath, in: $0) }) else {
+        guard resolvedRoots.contains(where: { DaemonPrivateFiles.isPath(resolvedPath, inAllowedFolder: $0) }) else {
             throw DaemonError.unauthorized("Path '\(resolvedPath)' is outside the daemon's allowed browse roots.")
         }
         let privatePaths = DaemonPrivateFiles.paths(config: config, configURL: configURL, identityURL: identityURL)
@@ -176,7 +176,7 @@ public enum RemoteHostPathBrowser {
 
         let parentCandidate = resolvedURL.deletingLastPathComponent().path
         let parentAllowed = parentCandidate != resolvedPath
-            && resolvedRoots.contains { DaemonPrivateFiles.isPath(parentCandidate, in: $0) }
+            && resolvedRoots.contains { DaemonPrivateFiles.isPath(parentCandidate, inAllowedFolder: $0) }
 
         return RemoteHostDirectoryListing(
             path: resolvedPath,

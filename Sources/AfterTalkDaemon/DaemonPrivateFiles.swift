@@ -50,12 +50,34 @@ public enum DaemonPrivateFiles {
         return urls.map { $0.resolvingExistingSymlinks.path }
     }
 
-    /// Whether `path` is `root` or lies below it. Both have their symbolic links resolved.
+    /// Whether `path` is the private file or folder `root`, or lies below it. Both have their symbolic
+    /// links resolved.
     public static func isPath(_ path: String, in root: String) -> Bool {
         #if os(macOS)
         // The default macOS file system ignores case, so "DAEMON.JSON" is the same file.
-        let root = root.lowercased(), path = path.lowercased()
+        isPath(path, in: root, ignoringCase: true)
+        #else
+        isPath(path, in: root, ignoringCase: false)
         #endif
+    }
+
+    /// Whether `path` is the folder `root`, which clients may use, or lies below it. Both have their
+    /// symbolic links resolved.
+    ///
+    /// Upper and lower case are the same only where the file system says so: on other volumes "Shared"
+    /// and "shared" are two folders.
+    public static func isPath(_ path: String, inAllowedFolder root: String) -> Bool {
+        if isPath(path, in: root, ignoringCase: false) { return true }
+        #if os(macOS)
+        let volume = try? URL(fileURLWithPath: root).resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        return volume?.volumeSupportsCaseSensitiveNames == false && isPath(path, in: root, ignoringCase: true)
+        #else
+        return false
+        #endif
+    }
+
+    private static func isPath(_ path: String, in root: String, ignoringCase: Bool) -> Bool {
+        let root = ignoringCase ? root.lowercased() : root, path = ignoringCase ? path.lowercased() : path
         return path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
     }
 }

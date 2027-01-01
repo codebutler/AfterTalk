@@ -68,7 +68,9 @@ public enum ChunkedFileTransfer {
         }
 
         let isAllowed = RemoteHostPathBrowser.effectiveAllowedRoots(for: config).contains { root in
-            DaemonPrivateFiles.isPath(resolved.path, in: URL(fileURLWithPath: root).resolvingExistingSymlinks.path)
+            DaemonPrivateFiles.isPath(
+                resolved.path, inAllowedFolder: URL(fileURLWithPath: root).resolvingExistingSymlinks.path
+            )
         }
         guard isAllowed else {
             throw DaemonError.unauthorized("Transfer path '\(resolved.path)' is outside the daemon's allowed browse roots.")
