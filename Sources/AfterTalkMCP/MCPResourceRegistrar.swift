@@ -206,20 +206,7 @@ public enum MCPResourceRegistrar {
             let sid = vars["session_id"] ?? ""
             let vol = vars["volume"]?.removingPercentEncoding ?? vars["volume"]
             let path = vars["path"]?.removingPercentEncoding ?? "/"
-            let val = try await standalone.readFile(
-                target: .afp(sessionID: sid, volume: vol, path: path),
-                fork: "data",
-                encoding: "auto",
-                offset: nil,
-                length: nil
-            )
-            if let text = val.objectValue?["text"]?.stringValue {
-                return ReadResource.Result(contents: [.text(text, uri: uri, mimeType: "text/plain")])
-            }
-            if let b64 = val.objectValue?["base64"]?.stringValue, let data = Data(base64Encoded: b64) {
-                return ReadResource.Result(contents: [.binary(data, uri: uri, mimeType: "application/octet-stream")])
-            }
-            return ReadResource.Result(contents: [.text(MCPValueCodec.encodePrettyJSON(val), uri: uri, mimeType: "application/json")])
+            return Self.fileContents(try await standalone.readWholeFile(.afp(sessionID: sid, volume: vol, path: path)), uri: uri)
         }
 
         _ = try? await server.addResourceTemplate(Resource.Template(
@@ -231,21 +218,15 @@ public enum MCPResourceRegistrar {
         )) { uri, vars, _ in
             let imagePath = vars["encoded_path"]?.removingPercentEncoding ?? ""
             let innerPath = vars["inner_path"]?.removingPercentEncoding ?? "/"
-            let val = try await standalone.readFile(
-                target: .diskImage(source: .local(path: imagePath), path: innerPath),
-                fork: "data",
-                encoding: "auto",
-                offset: nil,
-                length: nil
-            )
-            if let text = val.objectValue?["text"]?.stringValue {
-                return ReadResource.Result(contents: [.text(text, uri: uri, mimeType: "text/plain")])
-            }
-            if let b64 = val.objectValue?["base64"]?.stringValue, let data = Data(base64Encoded: b64) {
-                return ReadResource.Result(contents: [.binary(data, uri: uri, mimeType: "application/octet-stream")])
-            }
-            return ReadResource.Result(contents: [.text(MCPValueCodec.encodePrettyJSON(val), uri: uri, mimeType: "application/json")])
+            return Self.fileContents(try await standalone.readWholeFile(.diskImage(source: .local(path: imagePath), path: innerPath)), uri: uri)
         }
+    }
+
+    private static func fileContents(_ file: (data: Data, text: String?), uri: String) -> ReadResource.Result {
+        if let text = file.text {
+            return ReadResource.Result(contents: [.text(text, uri: uri, mimeType: "text/plain")])
+        }
+        return ReadResource.Result(contents: [.binary(file.data, uri: uri, mimeType: "application/octet-stream")])
     }
 }
 #endif

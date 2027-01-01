@@ -55,10 +55,12 @@ struct Get: AsyncParsableCommand {
 
         // Convert Mac filename to local filesystem name
         var localName = afpPath.localName
-        if afpPath.isEmpty, localPath == nil {
+        if afpPath.isEmpty, zip || localPath == nil {
             // The whole volume. The server chose this name, so it must not lead to another folder.
             guard let name = await sanitizeLocalComponent(state.session.currentVolumeName ?? "") else {
-                throw ValidationError("The volume's name cannot be used on this computer. Add a local path.")
+                throw ValidationError(
+                    "The volume's name cannot be used on this computer." + (zip ? "" : " Add a local path.")
+                )
             }
             localName = name
         }
@@ -68,7 +70,7 @@ struct Get: AsyncParsableCommand {
         let info = try await state.getFileInfo(afpPath)
 
         if zip {
-            try await exportAsMacZip(state: state, remotePath: afpPath, info: info, localPath: targetPath)
+            try await exportAsMacZip(state: state, remotePath: afpPath, rootName: localName, info: info, localPath: targetPath)
             return
         }
 
@@ -85,10 +87,11 @@ struct Get: AsyncParsableCommand {
     private func exportAsMacZip(
         state: CLIState,
         remotePath: AFPPath,
+        rootName: String,
         info: AFPFileInfo,
         localPath: String
     ) async throws {
-        guard let safeRootName = sanitizeLocalComponent(remotePath.localName) else {
+        guard let safeRootName = sanitizeLocalComponent(rootName) else {
             throw ValidationError("Invalid remote name '\(remotePath.string)'")
         }
 

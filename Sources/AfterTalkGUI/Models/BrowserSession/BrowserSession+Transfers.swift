@@ -382,7 +382,7 @@ extension BrowserSession {
             volumeID: volumeID,
             directoryID: directoryID,
             path: remoteName,
-            finderInfo: file.finderInfo,
+            finderInfo: file.finderInfo.forNewItem,
             creationDate: file.creationDate,
             modificationDate: file.modificationDate
         )

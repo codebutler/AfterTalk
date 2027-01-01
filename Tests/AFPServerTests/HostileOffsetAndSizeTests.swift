@@ -70,14 +70,20 @@ private struct Guest {
 
     /// FPReadExt (0x3C).
     func read(_ fork: UInt16, at offset: Int64, count: Int64) async throws -> AFPServerResponse {
-        try await send(Data([0x3C, 0]) + Data(fork.bigEndianBytes) + Data(offset.bigEndianBytes) + Data(count.bigEndianBytes))
+        try await send(request(0x3C, fork, offset, count))
     }
 
     /// FPWriteExt (0x3D).
     func write(_ fork: UInt16, at offset: Int64, _ data: Data) async throws -> AFPServerResponse {
-        try await send(
-            Data([0x3D, 0]) + Data(fork.bigEndianBytes) + Data(offset.bigEndianBytes) + Data(Int64(data.count).bigEndianBytes), data
-        )
+        try await send(request(0x3D, fork, offset, Int64(data.count)), data)
+    }
+
+    private func request(_ command: UInt8, _ fork: UInt16, _ offset: Int64, _ count: Int64) -> Data {
+        var request: [UInt8] = [command, 0, UInt8(fork >> 8), UInt8(fork & 0xFF)]
+        for number in [offset, count] {
+            for shift in stride(from: 56, through: 0, by: -8) { request.append(UInt8(truncatingIfNeeded: number >> shift)) }
+        }
+        return Data(request)
     }
 }
 
@@ -164,7 +170,8 @@ struct HostileOffsetAndSizeTests {
             let guest = try await Guest(volume: volume, guestReadOnly: true)
             let fork = try await guest.openFork("File", resource: false, mode: 1)
             #expect(try await guest.read(fork, at: 0, count: 5).payload == Data("hello".utf8))
-            for offset in [Int64.max, .max - 1, .max - 5] {
+            let offsets: [Int64] = [Int64.max, Int64.max - 1, Int64.max - 5]
+            for offset in offsets {
                 #expect(try await guest.read(fork, at: offset, count: 5).errorCode == AFPResultCode.eofErr.rawValue)
                 #expect(try await guest.read(fork, at: offset, count: .max).errorCode == AFPResultCode.eofErr.rawValue)
             }
@@ -185,7 +192,8 @@ struct HostileOffsetAndSizeTests {
         let guest = try await Guest(volume: LocalFilesystemVolume(name: "Share", volumeID: 1, rootPath: root), guestReadOnly: false)
         let fork = try await guest.openFork("File", resource: resource, mode: 3)
         #expect(try await guest.write(fork, at: 0, Data([1])).errorCode == 0)
-        for offset in [Int64.max, .max - 1, .max - 10] {
+        let offsets: [Int64] = [Int64.max, Int64.max - 1, Int64.max - 10]
+        for offset in offsets {
             #expect(try await guest.write(fork, at: offset, Data([1])).errorCode != 0)
         }
         #expect(try await guest.write(fork, at: .max - 1, Data([1, 2, 3])).errorCode == AFPResultCode.paramErr.rawValue)
@@ -201,7 +209,8 @@ struct HostileOffsetAndSizeTests {
         try await volume.createFile(directoryID: 2, name: "File")
         let fork = try await volume.openFork(directoryID: 2, path: "File", resourceFork: true, accessMode: 3)
         _ = try await fork.write(offset: 0, data: Data([1, 2, 3]))
-        for offset in [Int64(UInt32.max), 4 << 30, (4 << 30) + (1 << 20)] {
+        let offsets: [Int64] = [0xFFFF_FFFF, 0x1_0000_0000, 0x1_0010_0000]
+        for offset in offsets {
             let error = await #expect(throws: AFPVolumeError.self) {
                 _ = try await fork.write(offset: offset, data: Data(count: 1 << 16))
             }
@@ -233,7 +242,10 @@ struct HostileOffsetAndSizeTests {
         try await bridging(
             EndlessVolume(), versions: ["AFP3.2", "AFP3.1", "AFPX03"], directoryLimit: AFPTreeLimit(items: 120)
         ) { proxy in
-            for _ in 0..<2 { #expect(try await proxy.enumerate(directoryID: 2, path: "").count == 50) }
+            for _ in 0..<2 {
+                let count = try await proxy.enumerate(directoryID: 2, path: "").count
+                #expect(count == 50)
+            }
             for _ in 0..<2 {
                 await #expect(throws: AFPTreeLimit.Exceeded.self) { _ = try await proxy.enumerate(directoryID: 2, path: "") }
             }
@@ -249,7 +261,10 @@ struct HostileOffsetAndSizeTests {
         }
         let volume = LocalFilesystemVolume(name: "Share", volumeID: 1, rootPath: root)
         try await bridging(volume, versions: ["AFP3.2"], directoryLimit: AFPTreeLimit(items: 3)) { proxy in
-            for _ in 0..<5 { #expect(try await proxy.enumerate(directoryID: 2, path: "").count == 3) }
+            for _ in 0..<5 {
+                let count = try await proxy.enumerate(directoryID: 2, path: "").count
+                #expect(count == 3)
+            }
         }
     }
 }

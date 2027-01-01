@@ -840,13 +840,15 @@ private func buildClipboardInput(
         if MacPNGDecoder.looksLikePNG(data) {
             return MacClipboardContent(pngImage: data)
         }
-        return MacClipboardContent(rawFlavors: [MacScrapFlavor(type: MacScrapFlavor.typePICT, data: data)])
+        return MacClipboardContent(rawFlavors: [
+            MacScrapFlavor(type: MacScrapFlavor.typePICT, data: MacPICTDecoder.pictureData(in: data) ?? data)
+        ])
     case .auto:
         if MacPNGDecoder.looksLikePNG(data) {
             return MacClipboardContent(pngImage: data)
         }
-        if MacPICTDecoder.looksLikePICT(data) {
-            return MacClipboardContent(rawFlavors: [MacScrapFlavor(type: MacScrapFlavor.typePICT, data: data)])
+        if let picture = MacPICTDecoder.pictureData(in: data) {
+            return MacClipboardContent(rawFlavors: [MacScrapFlavor(type: MacScrapFlavor.typePICT, data: picture)])
         }
         guard let str = String(data: data, encoding: .utf8) else {
             throw ValidationError("File is neither PNG, QuickDraw PICT, nor UTF-8 text.")

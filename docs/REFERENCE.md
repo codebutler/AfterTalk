@@ -649,7 +649,8 @@ aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
 ```
 
 - A room name has at most 26 characters and a nickname at most 30, all of the Mac's character set (MacRoman). A message has at most 500, of any language.
-- AfterTalk Chat on a classic Mac shows emoji and the letters of most European languages, and picks emoji from a palette or by name (`:tada:`). Macs with GlobalTalk Chat and the chat windows of the desktop app get the names.
+- AfterTalk Chat on a classic Mac shows emoji and the letters of most European languages, and picks emoji from a palette or by name (`:tada:`). Macs with GlobalTalk Chat get the names.
+- The desktop app shows emoji as pictures wherever it shows text, and takes them in text fields. Chat windows have the same palette, with a search field, and turn a typed `:tada:` into the emoji. One picture stands for all skin colors, a flag shows as its two letters, and the 20 newest emoji show their name.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
 - Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
 - In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**. With Peer Sharing on, the same list has the **Lobby**, one room shared with your peers and their peers; **Settings → Chat** turns it off.
@@ -822,7 +823,7 @@ AFTERTALK_PASSWORD="<password>" aft afp unpack ~/Downloads/Marathon.img.sit.hqx 
   --host 192.168.1.100 --user <username> --volume "Macintosh HD"
 
 # Configurable guards: --max-depth (default 4), --max-size-mb (default 256), --max-files (default 4096),
-# --no-disk-images, --no-zip, --strict-depth, --no-wrap, --clear-has-been-inited
+# --no-disk-images, --no-zip, --strict-depth, --no-wrap
 ```
 
 AFP login greetings, live server broadcast messages, and server shutdown countdown warnings (`FPGetSrvrMsg` and ASP/DSI Attention) are emitted cleanly to `stderr` so `stdout` stays script-safe when piping or running `--command`.
@@ -1373,7 +1374,7 @@ node scripts/wasm/demo/verify-vnet-p2p.mjs .build-wasm-demo/dist /tmp/aftertalk-
 
 Release builds of the AfterTalk desktop app and long-running headless `aft` server/daemon commands (`afp serve`, `router start`, `print serve`, `proxy`, `talk arap`/`dialin`, `macip start`, `p2p run`, `time serve`, `netboot serve`, standalone `mcp`, and Linux FUSE `afp mount`) send one anonymous launch ping (`TelemetryDeck.Session.started`) and one periodic heartbeat (`app.heartbeat`) every 24 hours while running to [TelemetryDeck](https://telemetrydeck.com/) (`https://nom.telemetrydeck.com/v3/com.codebutler/`) using a locally SHA-256-hashed random install UUID. Only coarse app version, OS/version, CPU architecture, and runtime surface (`gui` vs. `cli-server`) are sent — no IP addresses, hardware serials, usernames, hostnames, AppleTalk zones, CLI arguments, or file data are ever collected or stored. Short-lived one-shot `aft` commands never send telemetry.
 
-Policy is re-evaluated fresh on launch and before every 24-hour heartbeat tick. Telemetry is automatically disabled in `DEBUG` builds, CI environments, and automated capture/demo/idle-purity runs (`CI`, `AFTERTALK_CAPTURE_DIR`, `AFTERTALK_SCREENSHOT_MODE`, `AFTERTALK_WAYLAND_DEMO`, `AFTERTALK_IDLE_PURITY_CHECK`), and can be opted out anytime in **Settings → Application → General** (**Send anonymous telemetry**) or via `DO_NOT_TRACK=1` / `AFTERTALK_NO_TELEMETRY=1`.
+Policy is re-evaluated fresh on launch and before every 24-hour heartbeat tick. Telemetry is automatically disabled in `DEBUG` builds, CI environments, and automated capture/demo/idle-purity runs (`CI`, `AFTERTALK_CAPTURE_DIR`, `AFTERTALK_SCREENSHOT_MODE`, `AFTERTALK_WAYLAND_DEMO`, `AFTERTALK_IDLE_PURITY_CHECK`), and can be opted out anytime in **Settings → Application → General** (**Send anonymous telemetry**), which also covers the `aft` commands that the same user runs on that computer (it leaves the file `~/.config/aftertalk/no-telemetry`), or via `DO_NOT_TRACK=1` / `AFTERTALK_NO_TELEMETRY=1`.
 
 ### Anonymous Crash Reporting (macOS & Linux)
 
@@ -1383,7 +1384,7 @@ Release builds ship with AfterTalk's public Sentry ingest DSN (`codebutler/after
 - **Linux:** Installs an async-signal-safe POSIX fatal signal handler (`SIGSEGV`, `SIGABRT`, `SIGILL`, `SIGTRAP`, `SIGBUS`, `SIGFPE`) that writes a crash record under `$XDG_CACHE_HOME/aftertalk/crashes/` (or `~/.cache/aftertalk/crashes/`), preserves default exit/core behavior, and uploads it as a standard Sentry Envelope on the next launch off the main thread.
 - **What is collected:** OS version, app version/build, CPU architecture, crash signal/exception type, and anonymized stack trace frames (library, symbol, offset, filename without user path).
 - **What is stripped / never collected (`sendDefaultPii = false`):** All reports pass through the shared `CrashReportSanitizer` before leaving the machine, removing user home directory prefixes (`/Users/<name>/` and `/home/<name>/` → `~/`), IPv4/IPv6 addresses, AppleTalk `net.node.socket` addresses and NBP `Object:Type@Zone` names, AFP/AFT/EPPC/PAP URLs and credentials, Tailscale (`*.ts.net`) and mDNS (`*.local`) hostnames, peer IDs, device hostnames, environment variables, local stack variables, breadcrumbs, and command-line arguments.
-- **No-op by default & opt-out controls:** Crash reporting is a complete no-op (zero network calls) when no DSN is configured (`AfterTalkSentryDSN` Info.plist key or `AFTERTALK_SENTRY_DSN` environment variable), in `DEBUG` builds, in CI or screenshot capture runs (`CI`, `AFTERTALK_CAPTURE_DIR`, `AFTERTALK_SCREENSHOT_MODE`), when unchecked in **Settings → Application → General** (**Send anonymous crash reports**), or when `DO_NOT_TRACK=1`, `AFTERTALK_NO_TELEMETRY=1`, or `AFTERTALK_NO_CRASH_REPORTS=1` is set.
+- **No-op by default & opt-out controls:** Crash reporting is a complete no-op (zero network calls) when no DSN is configured (`AfterTalkSentryDSN` Info.plist key or `AFTERTALK_SENTRY_DSN` environment variable), in `DEBUG` builds, in CI or screenshot capture runs (`CI`, `AFTERTALK_CAPTURE_DIR`, `AFTERTALK_SCREENSHOT_MODE`), when unchecked in **Settings → Application → General** (**Send anonymous crash reports**; this also covers `aft` for the same user, through the file `~/.config/aftertalk/no-crash-reports`), or when `DO_NOT_TRACK=1`, `AFTERTALK_NO_TELEMETRY=1`, or `AFTERTALK_NO_CRASH_REPORTS=1` is set.
 - **Release symbolication:** Tagged releases optionally upload macOS `.dSYM` bundles and Linux split DWARF `.debug` files when `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, and `SENTRY_PROJECT` (and optional `SENTRY_URL`) secrets are configured in GitHub Actions.
 
 ## Contributing

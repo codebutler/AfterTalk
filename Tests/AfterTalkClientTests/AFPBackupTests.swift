@@ -98,7 +98,10 @@ struct AFPBackupTests {
         defer { Task { await session.disconnect() } }
         try await session.openVolume(volumeName)
         let ref = try await session.openFork(fileName, resourceFork: true, accessMode: .readWrite)
-        _ = try await session.writeFork(ref, offset: 0, data: resourceFork)
+        for offset in stride(from: 0, to: resourceFork.count, by: 32_768) {
+            _ = try await session.writeFork(
+                ref, offset: Int32(offset), data: resourceFork.dropFirst(offset).prefix(32_768))
+        }
         try await session.closeFork(ref)
     }
 
@@ -1196,6 +1199,134 @@ extension AFPBackupTests {
         await server.stop()
         task.cancel()
     }
+
+    @Test("A target's own password goes when its server or user changes, and stays otherwise")
+    func passwordOfChangedTarget() async throws {
+        let destination = try makeTempDir("dst")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let store = MemoryCredentials()
+        let manager = AFPBackupManager(credentialsStore: store)
+        var config = job(port: 548, destination: destination)
+        config.isGuest = false
+        config.username = "ann"
+        _ = try await manager.upsertJob(config, credentials: AFPBackupCredentials(password: "first"))
+        let key = config.credentialKey
+        #expect(store.get(serverKey: key, kind: .loginPassword) == "first")
+
+        config.name = "Renamed"
+        _ = try await manager.upsertJob(config)
+        #expect(store.get(serverKey: key, kind: .loginPassword) == "first")
+
+        config.transport.host = "192.0.2.7"
+        _ = try await manager.upsertJob(config)
+        #expect(store.get(serverKey: key, kind: .loginPassword) == "")
+
+        config.username = "bob"
+        _ = try await manager.upsertJob(config, credentials: AFPBackupCredentials(password: "second"))
+        #expect(store.get(serverKey: key, kind: .loginPassword) == "second")
+    }
+
+    @Test("A destination that changes during a backup does not count as backed up", .timeLimit(.minutes(1)))
+    func destinationChangedDuringBackup() async throws {
+        let root = try makeTempDir("src"), first = try makeTempDir("dst1"), second = try makeTempDir("dst2")
+        defer { for folder in [root, first, second] { try? FileManager.default.removeItem(at: folder) } }
+        try Data("a".utf8).write(to: root.appendingPathComponent("A"))
+        let (server, task, port) = try await startLoopbackAFPServer(volumeRoot: root)
+        let (opening, opened) = AsyncStream.makeStream(of: Void.self)
+        let (changes, changed) = AsyncStream.makeStream(of: Void.self)
+        let session: @Sendable () async throws -> AFPSession = { try await openGuestSession(port: port) }
+        let manager = AFPBackupManager(sessionOpener: { _, _ in
+            opened.yield()
+            for await _ in changes { break }
+            return try await session()
+        })
+        var config = job(port: port, destination: first)
+        _ = try await manager.upsertJob(config)
+        let run = Task { try await manager.runBackupNow(jobID: "job") }
+        for await _ in opening { break }
+        config.destinationPath = second.path
+        _ = try await manager.upsertJob(config)
+        changed.yield()
+        #expect(try await run.value.snapshotPath.hasPrefix(first.path))
+        #expect(await manager.snapshot().jobs.first?.health == .neverBackedUp)
+        await server.stop()
+        task.cancel()
+    }
+
+    @Test("A backup has logged out when it returns", .timeLimit(.minutes(1)), arguments: [false, true])
+    func logsOut(adHoc: Bool) async throws {
+        let root = try makeTempDir("src"), destination = try makeTempDir("dst")
+        defer { for folder in [root, destination] { try? FileManager.default.removeItem(at: folder) } }
+        try Data("a".utf8).write(to: root.appendingPathComponent("A"))
+        let (server, task, port) = try await startLoopbackAFPServer(volumeRoot: root)
+        let transport = CountingTransport(port: port)
+        let manager = AFPBackupManager(sessionOpener: { _, _ in
+            let session = AFPSession(
+                config: AFPSessionConfig(transport: .tcp(host: "127.0.0.1", port: port), readOnly: true), transport: transport)
+            try await session.connect()
+            try await session.loginGuest()
+            return session
+        })
+        let config = job(port: port, destination: destination)
+        if adHoc {
+            _ = try await manager.runAdHocBackup(config: config)
+        } else {
+            _ = try await manager.upsertJob(config)
+            _ = try await manager.runBackupNow(jobID: "job")
+        }
+        #expect(await transport.disconnects > 0)
+        await server.stop()
+        task.cancel()
+    }
+
+    @Test("A resource of more than 4 MB is read whole from a server", .timeLimit(.minutes(1)))
+    func largeRemoteResource() async throws {
+        let root = try makeTempDir("src")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data().write(to: root.appendingPathComponent("Sounds"))
+        let (server, task, port) = try await startLoopbackAFPServer(volumeRoot: root)
+        let sound = Data((0..<(5 * 1024 * 1024)).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        func be32(_ value: Int) -> Data { Data(UInt32(value).bigEndianBytes) }
+        // Inside Macintosh: More Macintosh Toolbox, p. 1-121: header, data, and a map with one type and one resource.
+        let data = be32(sound.count) + sound
+        var map = Data(count: 24) + Data([0, 28, 0, 50, 0, 0]) + Data("snd ".utf8)
+        map += Data([0, 0, 0, 10, 0, 128, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0])
+        var fork = be32(256) + be32(256 + data.count) + be32(data.count) + be32(map.count)
+        fork += Data(count: 240) + data + map
+        try await writeResourceForkOverAFP(port: port, fileName: "Sounds", resourceFork: fork)
+
+        let session = try await openGuestSession(port: port)
+        try await session.openVolume("Macintosh HD")
+        let read = try await ResourceForkInspector.readRemote(session: session, path: "Sounds", type: "snd ", id: 128).data
+        #expect(read == sound)
+        await session.disconnect()
+        await server.stop()
+        task.cancel()
+    }
+
+    @Test("A backup that fails removes its partial copy", .timeLimit(.minutes(1)))
+    func failedRunIsRemoved() async throws {
+        let root = try makeTempDir("src"), destination = try makeTempDir("dst")
+        defer { for folder in [root, destination] { try? FileManager.default.removeItem(at: folder) } }
+        try Data("a".utf8).write(to: root.appendingPathComponent("A"))
+        let (server, task, port) = try await startLoopbackAFPServer(volumeRoot: root)
+        let session = try await openGuestSession(port: port)
+        await #expect(throws: (any Error).self) {
+            try await AFPBackupEngine.runBackup(session: session, config: job(port: port, destination: destination)) { update in
+                // A folder in the place of the manifest makes the last step fail.
+                guard update.phase == .backingUp, let staging = try? FileManager.default.contentsOfDirectory(
+                    at: destination, includingPropertiesForKeys: nil
+                ).first else { return }
+                let manifest = staging.appendingPathComponent(AFPBackupSnapshotManifest.manifestFilename)
+                try? FileManager.default.createDirectory(
+                    at: manifest.appendingPathComponent("x"), withIntermediateDirectories: true)
+            }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+        await session.disconnect()
+        await server.stop()
+        task.cancel()
+    }
 }
 
 /// A TCP transport on which each FPRead takes a while.
@@ -1379,6 +1510,41 @@ private final class ProgressLog: @unchecked Sendable {
     private var updates: [AFPBackupProgress] = []
     var all: [AFPBackupProgress] { lock.withLock { updates } }
     func add(_ update: AFPBackupProgress) { lock.withLock { updates.append(update) } }
+}
+
+private final class MemoryCredentials: CredentialStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var passwords: [String: String] = [:]
+    func set(_ password: String, serverKey: String, kind: CredentialKind) throws {
+        lock.withLock { passwords["\(serverKey) \(kind.rawValue)"] = password }
+    }
+    func get(serverKey: String, kind: CredentialKind) -> String {
+        lock.withLock { passwords["\(serverKey) \(kind.rawValue)"] ?? "" }
+    }
+    func removeAll(serverKey: String) throws {
+        lock.withLock { passwords = passwords.filter { !$0.key.hasPrefix("\(serverKey) ") } }
+    }
+}
+
+/// A TCP transport that takes a moment to disconnect, and counts it.
+private actor CountingTransport: AFPTransport {
+    private let inner: DSITransport
+    private(set) var disconnects = 0
+
+    init(port: UInt16) { inner = DSITransport(host: "127.0.0.1", port: port) }
+
+    func connect() async throws { try await inner.connect() }
+    func disconnect() async {
+        try? await Task.sleep(for: .milliseconds(200))
+        await inner.disconnect()
+        disconnects += 1
+    }
+    func getServerStatus() async throws -> Data { try await inner.getServerStatus() }
+    func openSession() async throws { try await inner.openSession() }
+    func sendAFPCommand(_ commandData: Data) async throws -> Data { try await inner.sendAFPCommand(commandData) }
+    func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
+        try await inner.sendAFPWrite(commandData, writeData: writeData)
+    }
 }
 
 /// A TCP transport to a server that does not let some files be opened.

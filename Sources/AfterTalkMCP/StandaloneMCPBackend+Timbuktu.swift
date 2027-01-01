@@ -12,6 +12,7 @@ public import AfterTalkDaemon
 public import Foundation
 public import MCP
 import AppleTalkCore
+import MacIPGateway
 public import TimbuktuProtocol
 import Shared
 import Utilities
@@ -436,6 +437,14 @@ extension StandaloneMCPBackend {
         }
     }
 
+    /// Whether `target` is an IPv4 address, with or without a port. An AppleTalk address has three
+    /// numbers (`net.node.socket`), so the two can't be mixed up.
+    static func isIPv4Target(_ target: String) -> Bool {
+        let parts = target.split(separator: ":", omittingEmptySubsequences: false)
+        guard let host = parts.first, parts.count == 1 || (parts.count == 2 && UInt16(parts[1]) != nil) else { return false }
+        return IPv4Address(String(host)) != nil
+    }
+
     private func openTimbuktuProvider(
         target: String,
         transport: TransportSpec?,
@@ -443,7 +452,9 @@ extension StandaloneMCPBackend {
     ) async throws -> (any TimbuktuTransportProvider, @Sendable () async -> Void) {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerType = transport?.type?.lowercased()
-        let isTCP = (lowerType == "tcp" || lowerType == "udp" || lowerType == "ip" || trimmed.lowercased().hasPrefix("timbuktu://"))
+        let isTCP = lowerType == "tcp" || lowerType == "udp" || lowerType == "ip"
+            || trimmed.lowercased().hasPrefix("timbuktu://")
+            || (lowerType == nil && Self.isIPv4Target(trimmed))
         if isTCP {
             var host = trimmed
             if host.lowercased().hasPrefix("timbuktu://") {

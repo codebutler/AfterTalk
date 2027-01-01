@@ -48,7 +48,7 @@ Click **Activity…** in **Settings → MCP** (or open it from the toolbar’s *
 Run in Terminal, then start Claude Code and approve it in **Settings → MCP**:
 
 ```bash
-claude mcp add aftertalk -- aft mcp
+claude mcp add --scope user aftertalk -- aft mcp
 ```
 
 ### Claude Desktop
@@ -269,7 +269,9 @@ When managing services and transports through MCP tools (`talk_list_interfaces`,
 - **Passwords from the environment (`password_env` and the other `…_env` arguments):** The variable's name must begin with `AFTERTALK_`, so an assistant cannot send any other secret of this computer to a server. `credentials.mode: "env"` without `password_env` uses `AFTERTALK_PASSWORD`; nothing is taken from the environment unless a call asks for it. For AFP servers that accept passwords only unencrypted, pass `uam: "cleartext"` where the tool has it, or `allow_cleartext_password: true` in `credentials`. Timbuktu Pro 1.x–2.x hosts need the same argument, because their passwords can be read by others on the network.
 - **Settings of a service (`config`):** When an assistant passes `config`, the service runs with those settings, beside the services set up in the app, until it is stopped or AfterTalk quits. The settings you saved in AfterTalk stay as they are. Without `config`, `service_start` starts the service you set up in the app.
 - **Saved servers:** With `saved_server`, the server signs in with the user name and password that the AfterTalk desktop app saved for that entry, on macOS and on Linux. If you give another `username`, it uses the password saved for that user. On macOS, the Keychain may ask you to allow access.
-- **Passwords in service configurations:** The `netboot` service takes `afp_password_env`, and a bridged volume takes `password_env` and `volume_password_env`, in place of the password itself. The settings are the same as in [`daemon.json`](/AfterTalk/docs/remote-daemon/), and a number outside its range is an error. Here too, a variable's name must begin with `AFTERTALK_`; only `daemon.json` itself may name any variable.
+- **Passwords in service configurations:** The `netboot` service takes `afp_password_env`, and a bridged volume takes `password_env` and `volume_password_env`, in place of the password itself. The settings are the same as in [`daemon.json`](/AfterTalk/docs/remote-daemon/), and a number outside its range is an error. Here too, a variable's name must begin with `AFTERTALK_`; only `daemon.json` itself may name any variable. A client that reaches the daemon from another computer (`aft mcp --remote`) sends the password itself, because it cannot name a variable or an entry of the credential vault there.
+- **Files with special characters:** `afp_write_file` writes the text in MacRoman, the character set of Western classic Macs. Text with a character that MacRoman lacks, such as an emoji, is refused. Pass `encoding: "utf8"` if the program on the Mac reads UTF-8.
+- **Large files:** `afp_read_file` returns up to 2 MB at once, and `total_bytes` tells how large the file is. Read the rest with `offset`. The `afp/…` and `diskimage/…` resources return whole files of up to 8 MB.
 - **Read-only clients and captured passwords:** `talk_sniff` and `talk_packets` always hide passwords from read-only clients. `redact_credentials: false` has no effect for them.
 - **Read-only clients and stored passwords:** A read-only client chooses which server it signs in to, so it cannot use passwords that this computer holds: `password_env` and the other `…_env` arguments, `credentials.mode` `env`, `saved` or `keychain`, and saved servers with a password. The call fails with "Read-only clients cannot use passwords stored on this computer". Such a client can sign in as guest or with a `password` it was given. This also applies to every client of a server started with `--read-only`.
 - **Saved servers:** Pass either `saved_server` or `transport`. A saved password is only sent to the saved address.

@@ -694,7 +694,7 @@ public enum PrintOutputBackend {
     ) throws -> Data {
         guard printerType.transport == .pap else { throw PrintBackendError.printerNotSupported(printerType) }
         if printerType == .laserWriter {
-            return try preparePostScript(from: fileURL)
+            return try preparePostScript(from: fileURL, colorMode: colorMode)
         }
         let rawData: Data
         do {
@@ -767,6 +767,35 @@ public enum PrintOutputBackend {
     /// Rejects images and PDF by extension or signature, and any data with a NUL byte, which no
     /// text encoding supported here (UTF-8, MacRoman, ASCII) uses.
     static func requirePlainText(_ data: Data, fileExtension ext: String) throws {
+        try rejectPageDescription(data, fileExtension: ext)
+        if isImage(data, fileExtension: ext) {
+            #if canImport(ImageIO)
+            throw PrintBackendError.unsupportedInputFormat("this image cannot be read")
+            #else
+            throw PrintBackendError.unsupportedInputFormat("this image cannot be read. On this system, images must be PNG or PPM files")
+            #endif
+        }
+        if data.contains(0x00) {
+            throw PrintBackendError.unsupportedInputFormat("it is binary data, not text, PostScript or a printer stream")
+        }
+    }
+
+    /// Whether the extension or the first bytes say that this is an image.
+    private static func isImage(_ data: Data, fileExtension ext: String) -> Bool {
+        let signatures: [Data] = [
+            Data(RasterPageEncoder.pngSignature),
+            Data([0xFF, 0xD8, 0xFF]),
+            Data("GIF87a".utf8),
+            Data("GIF89a".utf8),
+        ]
+        return imageExts.contains(ext) || signatures.contains { data.starts(with: $0) }
+    }
+
+    /// Throw ``PrintBackendError/unsupportedInputFormat(_:)`` for PDF and PostScript, by extension or signature.
+    ///
+    /// Call it before ``loadRasterImage(from:maxWidth:)`` for a printer without PostScript: on macOS, ImageIO opens a
+    /// PDF file as a picture of its first page.
+    static func rejectPageDescription(_ data: Data, fileExtension ext: String) throws {
         if ext == "pdf" || data.starts(with: Data("%PDF-".utf8)) {
             throw PrintBackendError.unsupportedInputFormat("PDF files can only be sent to a PostScript printer")
         }
@@ -774,25 +803,16 @@ public enum PrintOutputBackend {
         if ext == "ps" || ext == "eps" || data.starts(with: Data("%!".utf8)) || data.starts(with: Data("\u{04}%!".utf8)) {
             throw PrintBackendError.unsupportedInputFormat("PostScript files can only be sent to a PostScript printer")
         }
-        let signatures: [Data] = [
-            Data(RasterPageEncoder.pngSignature),
-            Data([0xFF, 0xD8, 0xFF]),
-            Data("GIF87a".utf8),
-            Data("GIF89a".utf8),
-        ]
-        if imageExts.contains(ext) || signatures.contains(where: { data.starts(with: $0) }) {
-            throw PrintBackendError.unsupportedInputFormat("this image cannot be converted for the chosen printer")
-        }
-        if data.contains(0x00) {
-            throw PrintBackendError.unsupportedInputFormat("it is binary data, not text, PostScript or a printer stream")
-        }
     }
 
     /// Prepare a local file for transmission to a PostScript LaserWriter over PAP or LPR:
     /// - `.ps` / `.eps` (or `%!` / `\x04%!` PostScript magic) -> passed through verbatim
     /// - `.pdf` (or `%PDF-` magic) -> converted to PostScript Level 2 via `gs` or `pdftops`
+    /// - Images -> drawn by ``PostScriptPageEncoder``
     /// - Plain text -> wrapped in a DSC 2.0 PostScript document (*Inside AppleTalk*, Ch. 14)
-    public static func preparePostScript(from fileURL: URL) throws -> Data {
+    ///
+    /// - Parameter colorMode: Whether images keep their colors, which needs a printer with PostScript Level 2.
+    public static func preparePostScript(from fileURL: URL, colorMode: Bool = false) throws -> Data {
         let rawData: Data
         do {
             rawData = try Data(contentsOf: fileURL)
@@ -819,6 +839,15 @@ public enum PrintOutputBackend {
             throw PrintBackendError.pdfConversionUnavailable
         }
 
+        #if !os(WASI)
+        let area = ClassicPrinterType.laserWriter.printableArea
+        if isImage(rawData, fileExtension: ext), let image = loadRasterImage(from: rawData, maxWidth: area.width) {
+            // One pixel per point, as for the other printers, or smaller where the page can't hold that.
+            let page = image.sized(maxWidth: area.width, maxHeight: area.height, dpi: area.dpi)
+            return PostScriptPageEncoder.encode([page], title: fileURL.lastPathComponent, color: colorMode)
+        }
+        #endif
+
         // Plain text -> minimal DSC 2.0 PostScript document.
         try requirePlainText(rawData, fileExtension: ext)
         let text = String(data: rawData, encoding: .utf8)
@@ -835,8 +864,7 @@ public enum PrintOutputBackend {
     /// that ends with one stays on one sheet, with the lines closer together.
     public static func wrapPlainTextAsPostScript(_ text: String, title: String = "Untitled") -> Data {
         let escapedTitle = escapePostScriptString(title)
-        // A byte order mark is not part of the text.
-        let normalized = (text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text)
+        let normalized = withoutByteOrderMark(text)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
 
@@ -914,11 +942,17 @@ public enum PrintOutputBackend {
         return Data(ps.utf8)
     }
 
+    /// The text without the byte order mark that some editors, such as Windows Notepad, put before it. It is not part
+    /// of the text, and no printer has a character for it.
+    static func withoutByteOrderMark(_ text: String) -> String {
+        text.unicodeScalars.first == "\u{FEFF}" ? String(text.unicodeScalars.dropFirst()) : text
+    }
+
     // MARK: - Private Helpers
 
     /// Escape a string for inclusion inside a PostScript literal `(...)` per the PostScript
     /// Language Reference Manual §3.2.2 (`\\`, `\(`, `\)`), replacing non-printable ASCII with `?`.
-    private static func escapePostScriptString(_ string: String) -> String {
+    static func escapePostScriptString(_ string: String) -> String {
         var out = ""
         out.reserveCapacity(string.count)
         for scalar in string.unicodeScalars {

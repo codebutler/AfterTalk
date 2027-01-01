@@ -13,7 +13,7 @@ final class AFPServerService: WarningService {
     static let otherNames = ["file_sharing"]
 
     let id: String
-    private let server: AFPServerCore
+    let server: AFPServerCore
     /// Runs until the server stops.
     private let task: Task<Void, Never>
     /// The settings that the server started with.
@@ -21,6 +21,8 @@ final class AFPServerService: WarningService {
     /// Which peers may open which volume.
     private let audiences: LiveVolumeMetaRegistry
     private let peers: DaemonPeers
+    /// The daemon's own files, which no volume shows.
+    private let privatePaths: @Sendable () async -> [String]
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let parsed = try DaemonServiceConfigParser.parseAFPServer(
@@ -29,6 +31,7 @@ final class AFPServerService: WarningService {
         var config = parsed.config
         config.volumeStateDirectory = start.options.volumeStateDirectory
         var volumes: [any AFPServerVolume] = []
+        let privatePaths = await start.privatePaths()
         for (volumeID, settings) in zip(UInt16(1)..., parsed.volumes) {
             let share = try AFPVolumeFactory.makeShare(
                 from: settings,
@@ -36,7 +39,8 @@ final class AFPServerService: WarningService {
                 allowGuest: config.allowGuest,
                 requiresFolder: false,
                 macEncoding: config.macEncoding,
-                unicodeNormalization: config.unicodeNormalization
+                unicodeNormalization: config.unicodeNormalization,
+                privatePaths: privatePaths
             )
             volumes.append(share.volume)
             config.volumeAccess[volumeID] = share.access
@@ -44,7 +48,7 @@ final class AFPServerService: WarningService {
         let audiences = LiveVolumeMetaRegistry()
         start.peers.link.addResolvers(to: &config, audiences: audiences)
         let server = try await AFPServerCore(
-            config: config, volumes: volumes, networks: try start.networks(parsed.transportSpec)
+            config: config, volumes: volumes, networks: config.enableAppleTalk ? try start.networks(parsed.transportSpec) : nil
         )
         await Self.update(audiences, from: server)
         let startError = StartErrorBox()
@@ -68,11 +72,13 @@ final class AFPServerService: WarningService {
         }
         // Volumes are for local clients only, unless their `p2p_audience` says otherwise.
         let peers = start.peers
-        parts.add { await peers.withdraw(server) }
-        await peers.offer(server)
+        let serviceID = start.id
+        parts.add { await peers.withdraw(server, of: serviceID) }
+        await peers.offer(server, of: serviceID)
         id = start.id
         self.peers = peers
         self.audiences = audiences
+        self.privatePaths = start.privatePaths
         self.server = server
         self.task = task
         startSettings = DaemonServiceSnapshots.encodeAFPServerConfig(
@@ -166,7 +172,8 @@ final class AFPServerService: WarningService {
                 volumeID: await server.allocateVolumeID(),
                 allowGuest: config.allowGuest,
                 macEncoding: config.macEncoding,
-                unicodeNormalization: config.unicodeNormalization
+                unicodeNormalization: config.unicodeNormalization,
+                privatePaths: await privatePaths()
             )
         } catch where settings.isDiskImage {
             throw DaemonError.invalidArgument("Failed to open classic disk image '\(settings.path)': \(error)")

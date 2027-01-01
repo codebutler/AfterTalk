@@ -83,5 +83,10 @@ enum AppFonts {
             "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
             "/usr/share/fonts/TTF/DejaVuSerif-Italic.ttf",
         ], pixelSize: 16.0 * dpiScale)
+
+        EmojiPictures.add(to: [
+            charcoal, charcoalToolbar, charcoalSmall, geneva, genevaList, genevaMedium,
+            monospace, serif, italic, serifItalic,
+        ])
     }
 }

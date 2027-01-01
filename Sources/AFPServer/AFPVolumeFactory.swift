@@ -74,6 +74,7 @@ public enum AFPVolumeFactory {
     ///   - serverReadOnly: Whether the server allows no changes on any volume.
     ///   - requiresFolder: Whether a folder that is missing now is an error. Without it the volume
     ///     works once the folder is there, for example when its disk is mounted.
+    ///   - privatePaths: Files and folders of this computer that a shared folder leaves out.
     public static func makeShare(
         from config: AFPSharedVolumeConfig,
         volumeID: UInt16,
@@ -82,7 +83,8 @@ public enum AFPVolumeFactory {
         requiresFolder: Bool = true,
         remotePassword: String? = nil,
         macEncoding: MacScriptEncoding = .macRoman,
-        unicodeNormalization: AFPUnicodeNormalization = .nfc
+        unicodeNormalization: AFPUnicodeNormalization = .nfc,
+        privatePaths: [String] = []
     ) throws -> (volume: any AFPServerVolume, access: AFPVolumeAccess) {
         let volume = try makeVolume(
             from: config,
@@ -91,7 +93,8 @@ public enum AFPVolumeFactory {
             requiresFolder: requiresFolder,
             remotePassword: remotePassword,
             macEncoding: macEncoding,
-            unicodeNormalization: unicodeNormalization
+            unicodeNormalization: unicodeNormalization,
+            privatePaths: privatePaths
         )
         return (volume, config.access(allowGuest: allowGuest, serverReadOnly: serverReadOnly || volume.isReadOnly))
     }
@@ -107,7 +110,8 @@ public enum AFPVolumeFactory {
         remotePassword: String? = nil,
         remoteVolumePassword: String? = nil,
         macEncoding: MacScriptEncoding = .macRoman,
-        unicodeNormalization: AFPUnicodeNormalization = .nfc
+        unicodeNormalization: AFPUnicodeNormalization = .nfc,
+        privatePaths: [String] = []
     ) throws -> any AFPServerVolume {
         if config.isRemoteAFP {
             var proxyCfg: RemoteAFPProxyConfig
@@ -159,7 +163,8 @@ public enum AFPVolumeFactory {
             legacyVolumeSizeCap: config.legacyVolumeSizeCap,
             macEncoding: macEncoding,
             unicodeNormalization: unicodeNormalization,
-            autoRestoreTypeCreator: config.autoRestoreTypeCreator
+            autoRestoreTypeCreator: config.autoRestoreTypeCreator,
+            privatePaths: privatePaths
         )
     }
 

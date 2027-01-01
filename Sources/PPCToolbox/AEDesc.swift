@@ -143,6 +143,18 @@ public enum AEConstants {
     public static let typeIEEE64: AEFourCC = "doub"
     /// Classic Mac OS MacRoman text (`typeChar = 'TEXT'`, no length prefix or NUL terminator).
     public static let typeChar: AEFourCC = "TEXT"
+    /// Text with its script and language (`typeIntlText = 'itxt'`): a 2-byte `ScriptCode`, a 2-byte `LangCode` and the
+    /// characters in that script (*Inside Macintosh: Interapplication Communication*, Ch. 3, "Descriptor Types").
+    public static let typeIntlText: AEFourCC = "itxt"
+    /// Styled text (`'STXT'`): a record with the text and its styles.
+    public static let typeStyledTextRecord: AEFourCC = "STXT"
+    /// The text of `typeStyledTextRecord` (`keyAEText = 'ktxt'`).
+    public static let keyAEText: AEFourCC = "ktxt"
+    /// Stands for the container of a range in the descriptions of its two ends (`typeCurrentContainer = 'ccnt'`,
+    /// *Inside Macintosh: Interapplication Communication*, Ch. 6, "Key Data for a Range").
+    public static let typeCurrentContainer: AEFourCC = "ccnt"
+    /// Date and time: signed 64-bit seconds since 1904-01-01 in local time (`typeLongDateTime = 'ldt '`).
+    public static let typeLongDateTime: AEFourCC = "ldt "
     /// Classic Mac OS QuickDraw Picture (`typePict = 'PICT'`, Scrap Manager / clipboard image).
     public static let typePICT: AEFourCC = "PICT"
     /// Classic Mac OS TextEdit styled text run array (`typeScrapStyles = 'styl'`).
@@ -550,10 +562,7 @@ public struct AppleEvent: Equatable, Sendable {
 
     /// Reply error message string (`keyErrorString = 'errs'`), if present (`AppleEvents.h`).
     public var errorString: String? {
-        switch parameter(for: AEConstants.keyErrorString) {
-        case .text(let s), .unicodeText(let s), .utf8Text(let s): return s
-        default: return nil
-        }
+        parameter(for: AEConstants.keyErrorString)?.textValue
     }
 
     /// Target address attribute (`keyAddressAttr = 'addr'`), if present.
@@ -906,6 +915,26 @@ public indirect enum AEDesc: Equatable, Sendable {
         case .objectSpecifier: return AEConstants.typeObjectSpecifier
         case .appleEvent: return AEConstants.typeAppleEvent
         case .raw(let t, _): return t
+        }
+    }
+
+    /// The characters of a text descriptor of any kind, without styles, or `nil` for anything else.
+    public var textValue: String? {
+        switch self {
+        case .text(let text), .unicodeText(let text), .utf8Text(let text):
+            return text
+        case .raw(type: AEConstants.typeIntlText, let data):
+            guard data.count >= 4 else { return nil }
+            let scriptCode = data.prefix(2).reduce(0) { $0 << 8 | UInt16($1) }
+            let script = MacScriptEncoding.allCases.first { UInt16($0.scriptCode) == scriptCode } ?? .macRoman
+            return script.decodeLossy(data.dropFirst(4))
+        case .raw(type: AEConstants.typeStyledTextRecord, let data):
+            let text = try? AEDescCodec.decodeCoercedRecordFields(data).first { $0.keyword == AEConstants.keyAEText }?.value
+            // Styled text inside styled text means nothing, and following it could use up the stack.
+            if case .raw(type: AEConstants.typeStyledTextRecord, _)? = text { return nil }
+            return text?.textValue
+        default:
+            return nil
         }
     }
 

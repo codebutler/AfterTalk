@@ -80,7 +80,7 @@ struct ANAActionModals: Screen {
             trigger: ana.$showQuitAppsModal,
             targetMachine: machine
         )
-        renderPowerConfirmModal()
+        renderConfirmModal()
         ANAShareScreenModal(appState: appState)
     }
 
@@ -103,6 +103,18 @@ struct ANAActionModals: Screen {
                         case 2: ana.connectIPPortDraft = "407"
                         default: ana.connectIPPortDraft = "3283"
                         }
+                    }
+                }
+            )
+            // An address that names a protocol selects it, which also fills in its port.
+            let hostBinding = Binding<String>(
+                get: { ana.connectIPHostDraft },
+                set: { newValue in
+                    ana.connectIPHostDraft = newValue
+                    switch RemoteControlHost.protocolNamed(in: newValue) {
+                    case .programLinking: protocolBinding.value = 1
+                    case .timbuktu: protocolBinding.value = 2
+                    case .anaARD, nil: break
                     }
                 }
             )
@@ -129,7 +141,7 @@ struct ANAActionModals: Screen {
             InputTextWithHint(
                 "##ana_ip_host",
                 hint: isEPPC ? "192.168.1.50 or eppc://192.168.1.50" : (isTimbuktu ? "192.168.1.50 or timbuktu://192.168.1.50" : "192.168.1.50"),
-                text: ana.$connectIPHostDraft
+                text: hostBinding
             )
 
             Text(isEPPC ? "TCP Port:" : "UDP Port:").alignTextToFramePadding()
@@ -201,17 +213,17 @@ struct ANAActionModals: Screen {
         }
     }
 
-    @UIBuilder private func renderPowerConfirmModal() -> Void {
-        AlertModal(name: "Confirm Power Action###ana_power_modal", trigger: ana.$showPowerConfirmModal) { [self] in
+    @UIBuilder private func renderConfirmModal() -> Void {
+        AlertModal(name: "Confirm Action###ana_confirm_modal", trigger: ana.$showConfirmModal) { [self] in
             let machine = ana.dialogMachine
-            let actionName = ana.pendingPowerAction.description
+            let action = ana.actionToConfirm
             return Alert(
                 icon: .caution,
-                message: "\(actionName) \"\(machine?.endpoint.name ?? "Classic Mac")\"?",
-                detail: "Unsaved work on the remote Classic Mac may be lost.",
-                action: Alert.Action(title: actionName, isEnabled: machine != nil) { [self] in
+                message: action.question(computerName: machine?.endpoint.name ?? "Classic Mac"),
+                detail: action.consequence,
+                action: Alert.Action(title: action.title, isEnabled: machine != nil) { [self] in
                     guard let machine else { return }
-                    ana.performPowerAction(ana.pendingPowerAction, on: machine, useHelper: useHelper(for: machine))
+                    ana.perform(action, on: machine, useHelper: useHelper(for: machine))
                 },
                 dismiss: {}
             )
@@ -466,9 +478,13 @@ struct ANARemoteScreenView: Screen {
                     trigger: window.$showInventoryModal,
                     report: ana.inventoryModalReport
                 )
-                if !appState.mainWindowShowsANADialogs {
+                // All remote windows share one trigger, so only the window of this computer may use it.
+                if !appState.mainWindowShowsANADialogs, ana.shareScreen.targetMachine?.id == window.machineID {
                     ANAShareScreenModal(appState: appState)
                 }
+                RemoteRecordingLimitAlert(
+                    windowKey: "ana_\(window.id.uuidString)", computerName: window.computerName, capture: window.capture
+                )
             }
             .styleVar(
                 ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue),

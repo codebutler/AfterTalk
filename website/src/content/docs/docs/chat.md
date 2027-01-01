@@ -23,6 +23,13 @@ To start chatting, click **Activity…**, then **Open Chat Window**. Closing the
 
 *Chatting with two vintage Macs*
 
+To add an emoji, click the smiley next to the text field. Pick one from the groups, or type a word such as “pizza” to find it. You can also type its name between colons, so `:tada:` turns into 🎉.
+
+![The palette of emoji in AfterTalk](/AfterTalk/gui/light/chat-emoji.png)
+![The palette of emoji in AfterTalk](/AfterTalk/gui/dark/chat-emoji.png)
+
+*Picking an emoji*
+
 The **Chat Activity** window lists everyone in the room, along with their Mac and its system version.
 
 ## Join a room from AfterTalk
@@ -45,7 +52,7 @@ Open the [Chooser](/AfterTalk/docs/chooser/) and select **Chat** to see the room
 
 The list on the right shows who’s in the room and which Mac they’re using. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat.
 
-Emoji work too, even on System 6. Click the smiley next to the text field to pick one, or type a name between colons: `:tada:` turns into 🎉. Letters such as ł, й and λ also show up correctly. AfterTalk’s own window and GlobalTalk Chat show the name of an emoji instead of its picture.
+Emoji work too, even on System 6. Click the smiley next to the text field to pick one, or type a name between colons: `:tada:` turns into 🎉. Letters such as ł, й and λ also show up correctly. Only GlobalTalk Chat shows the name of an emoji instead of its picture.
 
 When someone writes while you’re busy in another program, the AfterTalk Chat icon blinks in the menu bar. Newer Macs can do more:
 

@@ -396,6 +396,21 @@ struct AFPWriteFileTests {
         }
     }
 
+    @Test("Text that MacRoman does not have is refused, and a file can be made empty")
+    func macRomanText() async throws {
+        try await withApplication { backend, session, file in
+            _ = try await write("caf\u{E9}\n", to: "/App", backend, session, encoding: "macroman")
+            #expect(try Data(contentsOf: file) == Data([0x63, 0x61, 0x66, 0x8E, 0x0D]))
+            let error = await #expect(throws: AfterTalkMCPError.self) {
+                _ = try await write("price \u{65E5}", to: "/App", backend, session, encoding: "macroman")
+            }
+            #expect(error?.localizedDescription.contains("'\u{65E5}'") == true)
+            #expect(try Data(contentsOf: file).count == 5)
+            _ = try await write("", to: "/App", backend, session, encoding: "macroman")
+            #expect(try Data(contentsOf: file).isEmpty)
+        }
+    }
+
     @Test("The checks of an open session go to its own server")
     func probeSession() async throws {
         try await withApplication { backend, session, _ in

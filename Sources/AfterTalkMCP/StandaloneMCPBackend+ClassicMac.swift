@@ -523,7 +523,6 @@ extension StandaloneMCPBackend {
         strictDepth: Bool = false,
         dryRun: Bool = false,
         wrapMultipleRoots: Bool = true,
-        clearHasBeenInited: Bool = false,
         createParents: Bool = true
     ) async throws -> Value {
         let classicSource = try await extractClassicMacFile(target: source)
@@ -646,8 +645,7 @@ extension StandaloneMCPBackend {
                     client: client,
                     volumeID: volumeID,
                     directoryID: dirID,
-                    wrapMultipleRoots: wrapMultipleRoots,
-                    clearHasBeenInitedOnAPPL: clearHasBeenInited
+                    wrapMultipleRoots: wrapMultipleRoots
                 )
                 try? await session.changeDirectory("/")
                 return (normPath, written)
