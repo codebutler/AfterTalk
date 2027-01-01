@@ -598,13 +598,13 @@ public struct ANACopyItem: Sendable, Equatable {
         let mayReadSidecar = mayRead(sidecarURL.path)
         #if os(macOS)
         // The file itself holds both.
-        let mayReadMetadata = true
+        var resourceFork = MetadataPreserver.readResourceFork(at: url.path) ?? Data()
+        var finderInfo = MetadataPreserver.getFinderInfo(at: url.path)
         #else
         // ``MetadataPreserver`` reads the sidecar.
-        let mayReadMetadata = mayReadSidecar
+        var resourceFork = mayReadSidecar ? MetadataPreserver.readResourceFork(at: url.path) ?? Data() : Data()
+        var finderInfo = mayReadSidecar ? MetadataPreserver.getFinderInfo(at: url.path) : nil
         #endif
-        var resourceFork = mayReadMetadata ? MetadataPreserver.readResourceFork(at: url.path) ?? Data() : Data()
-        var finderInfo = mayReadMetadata ? MetadataPreserver.getFinderInfo(at: url.path) : nil
 
         if mayReadSidecar, resourceFork.isEmpty || finderInfo == nil {
             if let adRaw = try? Data(contentsOf: sidecarURL),
