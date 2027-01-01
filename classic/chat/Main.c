@@ -256,7 +256,7 @@ static Boolean StartUp(void) {
 }
 
 static void ShutDown(void) {
-    long limit = Ticks() + 8 * kTicksPerSecond;
+    long limit = Ticks() + 20 * kTicksPerSecond;  // 5 for the last messages, and 6 to leave
     EndNotice();
     HideRoomList();
     EndRoomList();

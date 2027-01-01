@@ -23,6 +23,7 @@ enum {
     kQueue = 4,                 // Messages that can wait to be sent
     kMaxPeople = 250,
     kStuckTicks = 90 * kTicksPerSecond,
+    kDrainTicks = 5 * kTicksPerSecond,
 };
 
 typedef struct {
@@ -43,11 +44,13 @@ typedef struct {
     unsigned char text[kMaxText];
 } Outgoing;
 
-typedef enum { kFinding, kJoining, kJoined, kLeaving, kGone } State;
+// `kDraining`: the window is closed, and the last messages are still on their way.
+typedef enum { kFinding, kJoining, kJoined, kDraining, kLeaving, kGone } State;
 
 struct Connection {
     Connection *next;
     Str32 room;
+    Str31 nickname;             // The settings may have another by the time of a new session
     ATAddress address;
     State state;
     Boolean isOver;             // The room does not want us. No more tries
@@ -64,7 +67,7 @@ struct Connection {
     unsigned long peopleVersion;   // Of the list that is shown or loading
     unsigned long newestPeople;    // The last one that the room told about
     Boolean wantsPeople;
-    short peopleCount, peopleLoading;
+    short peopleCount, peopleLoading, loadingTotal;
     Handle people, loading;     // `Person` records: shown, and not yet complete
 
     Request poll, post, list, door;
@@ -216,6 +219,7 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     connection->next = gFirst;
     gFirst = connection;
     CopyString(connection->room, room, 32);
+    CopyString(connection->nickname, gSettings.nickname, 31);
     connection->address = address;
     connection->state = kJoining;
     connection->nextNumber = 1;
@@ -232,13 +236,27 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     return connection;
 }
 
-void LeaveRoom(Connection *connection) {
+static void Leave(Connection *connection) {
     connection->state = kLeaving;
+    if (connection->queued > 0) Tell("\pYour last message may not have been sent. The room did not answer.", "\p");
     if (connection->isLookingUp && connection->lookup.ioResult == kCallRunning) ATLookupKill(&connection->lookup);
     Kill(&connection->poll);
     Kill(&connection->post);
     Kill(&connection->list);
     Kill(&connection->door);
+}
+
+void LeaveRoom(Connection *connection) {
+    if (connection->state != kJoined || connection->queued == 0) {
+        Leave(connection);
+        return;
+    }
+    connection->state = kDraining;
+    connection->nextTry = Ticks() + kDrainTicks;
+}
+
+static void RunDraining(Connection *connection) {
+    if (connection->queued == 0 || Ticks() > connection->nextTry) Leave(connection);
 }
 
 static void RunLeaving(Connection *connection) {
@@ -358,7 +376,7 @@ static void RunJoining(Connection *connection) {
     connection->peopleLoading = 0;
     Begin(&connection->door);
     Put(&connection->door, connection->nonce, 4);
-    PutString(&connection->door, gSettings.nickname);
+    PutString(&connection->door, connection->nickname);
     connection->nextTry = Ticks() + 2 * kTicksPerSecond;
     Start(connection, &connection->door, kJoin, true);
 }
@@ -411,12 +429,14 @@ static void ReadPeople(Connection *connection, Reader *answer) {
     short total = Get(answer, 2), count = Get(answer, 2);
     if (answer->isBad || total < 0 || count < 0) return;
     if (total > kMaxPeople) total = kMaxPeople;
-    if (connection->peopleLoading > 0 && version != connection->peopleVersion) {
-        // It changed between two parts.
+    if (connection->peopleLoading > 0
+        && (version != connection->peopleVersion || total != connection->loadingTotal)) {
+        // It changed between two parts. The handle has room for the total of the first one only.
         connection->peopleLoading = 0;
         return;
     }
     connection->peopleVersion = version;
+    connection->loadingTotal = total;
     SetHandleSize(connection->loading, (long)total * sizeof(Person));
     if (MemError() != noErr) {
         connection->wantsPeople = false;
@@ -464,7 +484,7 @@ static void RunQueue(Connection *connection) {
         connection->queued--;
         for (i = 0; i < connection->queued; i++) connection->queue[i] = connection->queue[i + 1];
     }
-    if (connection->state == kJoined && connection->queued > 0 && !connection->post.isRunning
+    if ((connection->state == kJoined || connection->state == kDraining) && connection->queued > 0 && !connection->post.isRunning
         && Ticks() >= connection->nextSend) {
         Request *request = &connection->post;
         const Outgoing *next = &connection->queue[0];
@@ -543,7 +563,9 @@ void RunConnections(void) {
         case kFinding: if (!connection->isOver) RunFinding(connection); break;
         case kJoining: if (!connection->isOver) RunJoining(connection); break;
         case kJoined: RunJoined(connection); break;
+        case kDraining: break;
         }
         RunQueue(connection);
+        if (connection->state == kDraining) RunDraining(connection);
     }
 }

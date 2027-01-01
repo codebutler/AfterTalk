@@ -167,6 +167,8 @@ extension ChatServer {
     // MARK: - News
 
     private func poll(_ session: UInt32, after: UInt32, people: UInt32, wait: UInt8, _ question: Question) async {
+        // The Mac's driver repeats a request every few seconds. That must not start the wait again.
+        if desk.polls[session]?.question.request.id == question.request.id { return }
         // The Mac has given up on its last request.
         if let old = takeRoomPoll(session) { abandon(old.question) }
         desk.update(self.people(for: nil))

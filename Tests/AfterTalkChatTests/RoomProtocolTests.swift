@@ -4,6 +4,7 @@
 import AppleTalkCore
 import Foundation
 import Testing
+import TestSupport
 @testable import AfterTalkChat
 import Utilities
 
@@ -71,6 +72,24 @@ struct RoomProtocolTests {
         _ = try await Mac(room: room, node: 11).join("Ben")
         let news = try await room.roomAnswer(waiting)
         #expect(news.result == 0 && news.data[9] == 1 && news.data.readUInt32(at: 4) != people)
+    }
+
+    @Test("The Mac's driver repeats a request every few seconds, which must not start the wait again")
+    func aRepeatedRequestForNewsKeepsItsWait() async throws {
+        let room = try await ChatServerFixture()
+        let ada = Mac(room: room, node: 10)
+        let a = try await ada.join("Ada")
+        let people = try await room.roomAnswer(ada.poll(a.session, after: 0)).data.readUInt32(at: 4)
+        let data = long(a.session) + long(0) + long(1) + long(people) + Data([10])
+        for _ in 1...3 {
+            room.ask(data, node: 10, userBytes: 0x0301_0000, id: 900)
+            #expect(await eventually { room.sleeps.pending.contains(.seconds(10)) })
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(room.sleeps.pending.count { $0 == .seconds(10) } == 1)
+        #expect(await room.sleeps.finish(.seconds(10)))
+        let news = try await room.roomAnswer(900)
+        #expect(news.result == 0 && news.data[9] == 0)
     }
 
     @Test("A message that is sent again is posted once, also after the session was lost")

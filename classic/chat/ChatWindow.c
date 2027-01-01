@@ -234,16 +234,18 @@ void CloseAllChatWindows(void) {
 
 // MARK: - Adding lines
 
+enum { kMaxRuns = 6 };  // A line break, the time, the name, a colon and the text need five
+
 typedef struct {
     unsigned char text[kMaxText + 120];
     short length;
     short runs;
-    struct { short start; Style face; Boolean isGray; } run[4];
+    struct { short start; Style face; Boolean isGray; } run[kMaxRuns];
 } ChatLine;
 
 static void AddRun(ChatLine *line, const unsigned char *text, short length, Style face, Boolean isGray) {
     if (length > (short)sizeof line->text - line->length) length = sizeof line->text - line->length;
-    if (length <= 0) return;
+    if (length <= 0 || line->runs == kMaxRuns) return;
     line->run[line->runs].start = line->length;
     line->run[line->runs].face = face;
     line->run[line->runs++].isGray = isGray;

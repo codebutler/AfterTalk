@@ -12,6 +12,7 @@ enum {
     kMaxRooms = 32,
     kLookEvery = 8 * kTicksPerSecond,
     kMissesUntilGone = 3,
+    kSpareMemory = 16 * 1024L,   // The window must leave this much
 };
 
 typedef struct {
@@ -141,10 +142,15 @@ void ShowRoomList(void) {
         SelectWindow(gWindow);
         return;
     }
+    gList = NULL;
+    gName = NULL;
     SetRect(&bounds, 0, 0, kWidth, kHeight);
     OffsetRect(&bounds, (qd.screenBits.bounds.right - kWidth) / 2, 60);
     gWindow = NewWindow(NULL, &bounds, "\pChat Rooms", false, noGrowDocProc, (WindowPtr)-1, true, 0);
-    if (gWindow == NULL) return;
+    if (gWindow == NULL) {
+        SysBeep(5);
+        return;
+    }
     SetPort(gWindow);
     TextFont(0);  // The system font, as in dialogs
     inner = kListFrame;
@@ -153,13 +159,18 @@ void ShowRoomList(void) {
     cell.h = inner.right - inner.left;
     cell.v = 16;
     gList = LNew(&inner, &rows, cell, 0, gWindow, true, false, false, true);
-    (*gList)->selFlags = lOnlyOne;
     inner = kNameFrame;
     InsetRect(&inner, 3, 2);
     gName = TENew(&inner, &inner);
+    gJoin = NewControl(gWindow, &kJoinFrame, "\pJoin", true, 255, 0, 1, pushButProc, 0);
+    if (gList == NULL || gName == NULL || gJoin == NULL || FreeMem() < kSpareMemory) {
+        HideRoomList();
+        Tell("\pThere is not enough memory for the list of rooms.", "\p Close a window and try again.");
+        return;
+    }
+    (*gList)->selFlags = lOnlyOne;
     TESetText((Ptr)gSettings.nickname + 1, gSettings.nickname[0], gName);
     TESetSelect(0, 32767, gName);
-    gJoin = NewControl(gWindow, &kJoinFrame, "\pJoin", true, 255, 0, 1, pushButProc, 0);
     HiliteControl(gJoin, 255);
     gHasLooked = false;
     gCount = 0;
@@ -170,8 +181,8 @@ void ShowRoomList(void) {
 void HideRoomList(void) {
     if (gWindow == NULL) return;
     SetPort(gWindow);
-    LDispose(gList);
-    TEDispose(gName);
+    if (gList != NULL) LDispose(gList);
+    if (gName != NULL) TEDispose(gName);
     DisposeWindow(gWindow);
     gWindow = NULL;
 }
