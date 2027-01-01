@@ -164,7 +164,7 @@ def follow_guide(mcp: MCP, room: Server, lab: Lab, program: Path, wire: Dict[str
 
     # From a shared disk, which a person opens in the Chooser
     disk = {"image_path": str(program.with_suffix(".dsk"))}
-    on_disk = {"kind": "disk_image", "source": {"kind": "local", "path": disk["image_path"]}, "path": f"/{FILE}"}
+    on_disk = {"kind": "disk_image", "source": {"kind": "local", "path": disk["image_path"]}, "path": f"/{FILE}/{FILE}"}
     if json.loads(mcp.call("afp_stat", target=on_disk))["creator"] != original["creator"]:
         raise LiveMacError("The disk image does not have the program")
     mcp.call("service_start", kind="afp_server", config={

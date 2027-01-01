@@ -72,7 +72,8 @@ enum ClassicChatInstallGuide {
         `target: {"kind": "archive", "source": {"kind": "local", "path": "<path>/AfterTalkChat.bin"}}`: the type is \
         `APPL`, the creator is `ATch`, and the resource fork isn't empty. With only the disk image, check the \
         program on it with `target: {"kind": "disk_image", "source": {"kind": "local", "path": \
-        "<path>/AfterTalkChat.dsk"}, "path": "/AfterTalkChat"}`. This target also works as the source in B.
+        "<path>/AfterTalkChat.dsk"}, "path": "/AfterTalkChat/AfterTalkChat"}` (the disk has the same name as the \
+        program). This target also works as the source in B.
 
         ## 3. Copy it to the Mac and open it
 
@@ -94,7 +95,8 @@ enum ClassicChatInstallGuide {
         as `65280.42.251` (a name doesn't work here), and `credentials` with the user's name and password on the Mac. \
         A guest usually can't write.
         2. `afp_volumes` with `action: "list"`, and choose the hard disk.
-        3. Copy the program. The source must be an `archive` target, or the Mac gets a file that it can't open:
+        3. Copy the program. The source must be the `archive` target, or the `disk_image` target from step 2. \
+        With the `.bin` as a `local` target, the Mac gets a file that it can't open:
 
         ```json
         afp_transfer {"source": {"kind": "archive", "source": {"kind": "local", "path": "<path>/AfterTalkChat.bin"}},
