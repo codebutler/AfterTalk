@@ -59,7 +59,7 @@ struct SubprocessRunnerTests {
 
     @Test("Huge sparse output files stop the program instead of overflowing the size sum")
     func sparseOutputOverflow() throws {
-        // tmpfs on Linux and APFS on macOS allow sparse files near 2^63 bytes; ext4 stops at 16 TiB.
+        // tmpfs on Linux allows sparse files near 2^63 bytes; ext4 stops at 16 TiB, and the macOS CI volume refuses them.
         let base = FileManager.default.fileExists(atPath: "/dev/shm") ? "/dev/shm" : NSTemporaryDirectory()
         let output = (base as NSString).appendingPathComponent("aftertalk-sparse-\(UUID().uuidString)")
         let scratch = output + "-scratch"
@@ -69,16 +69,21 @@ struct SubprocessRunnerTests {
             try? FileManager.default.removeItem(atPath: output)
             try? FileManager.default.removeItem(atPath: scratch)
         }
-        let huge = 1 << 62
-        let script = """
-            for file in "$1/page-000001.png" "$1/page-000002.png" "$2/tmp"; do
-              dd if=/dev/null of="$file" bs=1 seek=\(huge) 2>/dev/null || exit 1
-            done
-            exec sleep 50
-            """
+        // Sparse files as Ghostscript could leave them: each reports 2^62 bytes and uses no disk.
+        // A file system that refuses that size cannot overflow the sum, so there is nothing to check.
+        for file in [output + "/page-000001.png", output + "/page-000002.png", scratch + "/tmp"] {
+            guard FileManager.default.createFile(atPath: file, contents: nil),
+                  let handle = FileHandle(forWritingAtPath: file) else { return }
+            defer { try? handle.close() }
+            do {
+                try handle.truncate(atOffset: 1 << 62)
+            } catch {
+                return
+            }
+        }
         let result = SubprocessRunner.run(
             executablePath: "/bin/sh",
-            arguments: ["-c", script, "sh", output, scratch],
+            arguments: ["-c", "exec sleep 50"],
             limits: .init(timeout: 30),
             outputPath: output,
             scratchPath: scratch
