@@ -632,11 +632,13 @@ struct P2PLinkAndGuestTests {
 
     private func manager(
         _ identity: NodeIdentity, store: TrustStore = TrustStore(storageURL: nil), signaling: any SignalingTransport,
-        visibility: PeerVisibility = .unlisted
+        visibility: PeerVisibility = .unlisted, privacyPolicy: RequestPrivacyPolicy = .directoryAndCodes
     ) -> P2PManager {
         P2PManager(
             identity: identity, trustStore: store,
-            config: P2PNodeConfig(displayName: "T", zoneName: "Z", visibility: visibility, powDifficulty: 0),
+            config: P2PNodeConfig(
+                displayName: "T", zoneName: "Z", visibility: visibility, privacyPolicy: privacyPolicy, powDifficulty: 0
+            ),
             signaling: signaling, enableSTUN: false
         )
     }
@@ -670,6 +672,41 @@ struct P2PLinkAndGuestTests {
             $0.visibility = .discoverable
         }
         #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 2)
+        await node.stop()
+    }
+
+    @Test("Codes and invites only keeps the node out of the Directory, whose card shows the peer ID")
+    func codesAndInvitesOnlyIsUnlisted() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(
+            try NodeIdentity(), signaling: signaling, visibility: .discoverable, privacyPolicy: .codesAndInvitesOnly
+        )
+        await node.start()
+        await node.periodicMaintenance(publishPresence: true)
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).isEmpty)
+
+        await node.updateConfig { $0.privacyPolicy = .directoryAndCodes }
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 1)
+
+        await node.updateConfig(announce: true) { $0.privacyPolicy = .codesAndInvitesOnly }
+        await node.setVisibility(.publicOpen)
+        await node.periodicMaintenance(publishPresence: true)
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 1)
+        await node.stop()
+    }
+
+    @Test("Codes and invites only ends guest access in Public mode")
+    func codesAndInvitesOnlyEndsGuests() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(try NodeIdentity(), signaling: signaling, visibility: .publicOpen)
+        await node.start()
+        await node.admitTestGuest(try NodeIdentity())
+        #expect(await node.publicGuests.count == 1)
+        #expect(node.peerOriginTable.acceptsGuests)
+
+        await node.updateConfig { $0.privacyPolicy = .codesAndInvitesOnly }
+        #expect(await node.publicGuests.isEmpty)
+        #expect(!node.peerOriginTable.acceptsGuests)
         await node.stop()
     }
 

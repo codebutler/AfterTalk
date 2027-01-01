@@ -131,7 +131,7 @@ Persisted atomically at `~/.config/aftertalk/p2p_trust.json` (`version: 2`) with
 | `PeerVisibility.discoverable` | `"discoverable"` | Publishes signed Directory card with `accessMode = "approval"`. Strangers must request approval. |
 | `PeerVisibility.publicOpen` | `"public"` | Publishes signed Directory card with `accessMode = "public"`. Strangers may connect immediately as restricted Public Guests. |
 | `RequestPrivacyPolicy.directoryAndCodes` | `"directory_and_codes"` | Accepts incoming Trust Requests from Directory and Peer Codes. |
-| `RequestPrivacyPolicy.codesAndInvitesOnly` | `"codes_only"` | Ignores Trust Requests that say they come from the Directory (`viaDirectory`, Section 3.4), and accepts those made with a Peer Code or Invite Link. The sender makes that statement, so this keeps ordinary Directory visitors away but not a modified client. |
+| `RequestPrivacyPolicy.codesAndInvitesOnly` | `"codes_only"` | Accepts Trust Requests made with a Peer Code or Invite Link. A Peer Code holds only the peer ID, which a Directory card also shows, so the node acts as `unlisted` whatever its visibility (`P2PNodeConfig.effectiveVisibility`): it publishes no Directory card and admits no Public Guests. It also ignores Trust Requests that say they come from the Directory (`viaDirectory`, Section 3.4), which only an old card can cause. Someone who learned the peer ID elsewhere can still ask. |
 | `RequestPrivacyPolicy.paused` | `"paused"` | Silently ignores new non-invite, non-mutual incoming Trust Requests. |
 
 #### Roles & Permissions (`PeerPermissions` → `PortForwardingPolicy`)
@@ -159,6 +159,7 @@ AfterTalk defines two distinct P2P peer roles:
 4. **Valid One-Time Invite Token:** purge expired tokens; if `inviteToken` matches an active `OneTimeInviteToken`, consume token, promote peer to `trustedPeers` with `presetPermissions` & `presetShareOverrides`, and return `.autoApprovedByInvite`.
 5. **Mutual Request Shortcut:** if an `.outgoing` request already exists for `peerID`, remove it, promote peer with `outgoing.draftPermissions`, and return `.autoApprovedByInvite`.
 6. **Paused Policy (`privacyPolicy == .paused`):** return `.ignored`.
+   **Codes Only (`privacyPolicy == .codesAndInvitesOnly`) with `viaDirectory`:** return `.ignored`.
 7. **Deduplicated Queue:** at most one `.incoming` request per `peerID` (refreshes metadata if already queued) and at most **100** in total (the oldest is dropped); return `.queued`.
 
 #### Effective AFP Share Access Resolution (`TrustStore.effectiveShareAccess`)
@@ -318,7 +319,7 @@ A node also learns keys from Directory cards and inbox messages, which carry the
 
 ### 3.3 Public Directory Presence (`DirectoryCard`)
 
-A signed message (§3.2) to everybody, with the sender's keys and proof of work, not sealed, inside NIP-01 **kind `20000`** on `directoryTopicHash`. **NEVER contains IP addresses, ports, or SDP.** **NEVER published when `visibility == .unlisted`.** Its payload:
+A signed message (§3.2) to everybody, with the sender's keys and proof of work, not sealed, inside NIP-01 **kind `20000`** on `directoryTopicHash`. **NEVER contains IP addresses, ports, or SDP.** **NEVER published when `visibility == .unlisted` or `privacyPolicy == .codesAndInvitesOnly`.** Its payload:
 
 ```json
 {
@@ -362,7 +363,7 @@ A signed message with the sender's keys, sealed to the recipient (§3.2), on `in
   - `"trust_request"` — request mutual trust (optionally carrying a single-use `inviteToken` for auto-approval).
   - `"trust_accepted"` — recipient approved the request; triggers pairwise topic subscription and WebRTC connection. Without a relay, or without the peer's keys, it waits like a `trust_request`, and `trust_revoked` does too. The waiting ones are kept in the trust store (`unsentNotices`), so they also go out after a restart, until a relay answers `["OK", <event id>, true, ...]` (NIP-01). It undoes a Disconnect (§3.5) only if this node had asked for it, with a waiting request or an invite.
   - `"trust_revoked"` — sender revoked or blocked the peer; triggers immediate session teardown.
-  - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen`.
+  - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen` (and not `privacyPolicy == .codesAndInvitesOnly`).
 - **Field bounds:** `displayName` max `48` chars, `zoneName` max `32` chars, `note` max `140` chars.
 - **`viaDirectory`** (optional, `false` if absent): the sender picked the recipient from the public Directory instead of using a Peer Code or Invite Link.
 - **Receiver validation:** the seal opens; proof of work and signature are valid for the receiver's own ID; `version` is the receiver's own (§3.0); the timestamp is at most **7 days** old (the inbox retention; **300 seconds** for the ephemeral kinds) and at most **300 seconds** in the future.

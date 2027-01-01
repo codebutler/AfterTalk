@@ -177,7 +177,7 @@ extension P2PManager {
             config.displayName,
             config.zoneName,
             config.note,
-            config.visibility.rawValue,
+            config.effectiveVisibility.rawValue,
             config.advertisedServices,
             config.relays
         )
@@ -216,7 +216,7 @@ extension P2PManager {
             config.displayName,
             config.zoneName,
             config.note,
-            config.visibility.rawValue,
+            config.effectiveVisibility.rawValue,
             config.advertisedServices,
             config.relays,
             trusted
