@@ -19,6 +19,7 @@ import Shared
 import TestSupport
 import Testing
 import Utilities
+import AfterTalkClient
 import AfterTalkDaemon
 @testable import AfterTalkMCP
 
@@ -334,7 +335,8 @@ struct AFPWriteFileTests {
         var info = FinderInfo()
         info.fileType = Utilities.FourCharCode("APPL")
         info.creator = Utilities.FourCharCode("TeSt")
-        try MetadataPreserver.writeResourceFork(Data("resources".utf8), at: file.path, finderInfo: info)
+        try MetadataWriter.writeFinderInfo(info.data, to: file)
+        try MetadataWriter.writeResourceFork(Data("resources".utf8), to: file)
         let server = try await AFPServerCore(
             config: AFPServerConfig.build(
                 serverName: "Write", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
