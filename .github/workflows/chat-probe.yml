@@ -59,7 +59,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - args: --minutes 4
+          - run: live_chat_probe.py --minutes 4
+          - run: live_mcp_chat.py
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -73,4 +74,4 @@ jobs:
             libxrandr2 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libvulkan1 mesa-vulkan-drivers
           sudo cp sheepshaver/SheepShaver snowemu /usr/local/bin/
           sudo sysctl vm.mmap_min_addr=0
-      - run: sudo python3 -u scripts/vm-lab/live_chat_probe.py --aft aft-bin/aft --probe classic/build/ChatProbe.bin ${{ matrix.args }}
+      - run: sudo python3 -u scripts/vm-lab/${{ matrix.run }} --aft aft-bin/aft --probe classic/build/ChatProbe.bin

@@ -88,6 +88,9 @@ static Peer gPeers[kMaxPeers];
 // `TickCount` as a signed number, so that times can be compared and subtracted.
 static long Ticks(void) { return TickCount(); }
 
+// Where the application's heap must end and its stack begins: `ApplLimit` (Inside Macintosh, Volume II, p. 29).
+static long ApplicationLimit(void) { return *(volatile long *)0x130; }
+
 // MARK: - Text
 
 typedef struct {
@@ -345,7 +348,7 @@ static void Report(void) {
     AddField(&text, " slowestloop=", gStats.slowestLoop);
     AddField(&text, " free=", gStats.leastFree);
     AddField(&text, " stack=", gStats.leastStack);
-    AddField(&text, " zone=", (long)GetApplLimit() - (long)ApplicationZone());
+    AddField(&text, " zone=", ApplicationLimit() - (long)ApplicationZone());
     AddField(&text, " wne=", gHasWaitNextEvent);
     AddField(&text, " back=", gInBackground);
     StartMessage(&text);
@@ -557,7 +560,7 @@ int main(void) {
     MenuHandle menu;
     EventRecord event;
 
-    SetApplLimit((Ptr)((long)GetApplLimit() - 8 * 1024));  // More stack than the 8 KB of a small Mac
+    SetApplLimit((Ptr)(ApplicationLimit() - 8 * 1024));  // More stack than the 8 KB of a small Mac
     MaxApplZone();
     MoreMasters();
     InitGraf(&qd.thePort);
