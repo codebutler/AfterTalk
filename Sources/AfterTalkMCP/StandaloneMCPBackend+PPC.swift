@@ -157,7 +157,7 @@ extension StandaloneMCPBackend {
             guard let keyword = AEFourCC(macRoman: key) else {
                 throw AfterTalkMCPError.invalidArgument("Parameter keyword '\(key)' must be a 4-character code (e.g. '----').")
             }
-            aeParams.append(AERecordField(keyword: keyword, value: Self.valueToAEDesc(value)))
+            aeParams.append(AERecordField(keyword: keyword, value: try Self.valueToAEDesc(value)))
         }
         let event = AppleEvent(
             eventClass: eventClassCode,
@@ -262,7 +262,9 @@ extension StandaloneMCPBackend {
     /// Converts an `MCP.Value` into an Apple Event descriptor, supporting both native JSON
     /// primitives and explicit typed descriptors (`{"type": "type"|"enum"|"raw", "value": "..."}`,
     /// or `{"reco": {...}}` for `AERecord`).
-    static func valueToAEDesc(_ val: Value) -> PPCToolbox.AEDesc {
+    /// - Throws: When a typed descriptor can't be converted. Sent as something else, it would be a parameter
+    ///   that the caller did not mean.
+    static func valueToAEDesc(_ val: Value) throws -> PPCToolbox.AEDesc {
         switch val {
         case .string(let s): return .text(s)
         // `typeSInt32` ('long'), or `typeSInt64` ('comp') for a number that does not fit
@@ -270,25 +272,34 @@ extension StandaloneMCPBackend {
         case .int(let i): return Int32(exactly: i).map { .int32($0) } ?? .int64(Int64(i))
         case .double(let d): return .float64(d)
         case .bool(let b): return .boolean(b)
-        case .array(let arr): return .list(arr.map { valueToAEDesc($0) })
+        case .array(let arr): return .list(try arr.map { try valueToAEDesc($0) })
         case .object(let dict):
-            if let typeTag = dict["type"]?.stringValue,
-               let rawVal = dict["value"]?.stringValue {
+            // No record has the field "value", which is longer than a keyword.
+            if let typeTag = dict["type"]?.stringValue, let value = dict["value"] {
+                let rawVal = value.stringValue
                 switch typeTag.lowercased() {
-                case "type":
-                    if rawVal.utf8.count == 4 { return .type(AEFourCC(stringLiteral: rawVal)) }
-                case "enum":
-                    if rawVal.utf8.count == 4 { return .enumerated(AEFourCC(stringLiteral: rawVal)) }
-                default:
-                    if typeTag.utf8.count == 4, let decoded = Data(base64Encoded: rawVal) {
-                        return .raw(type: AEFourCC(stringLiteral: typeTag), data: decoded)
+                case "type", "enum":
+                    guard let rawVal, let code = AEFourCC(macRoman: rawVal) else {
+                        throw AfterTalkMCPError.invalidArgument(
+                            "The value of a '\(typeTag)' must be a 4-character code, with its spaces (e.g. 'snd ')."
+                        )
                     }
+                    return typeTag.lowercased() == "type" ? .type(code) : .enumerated(code)
+                default:
+                    guard let type = AEFourCC(macRoman: typeTag), let rawVal, let decoded = Data(base64Encoded: rawVal) else {
+                        throw AfterTalkMCPError.invalidArgument(
+                            "A typed value needs a 4-character 'type' and its bytes as base64 in 'value'."
+                        )
+                    }
+                    return .raw(type: type, data: decoded)
                 }
             }
-            let fields = dict.sorted(by: { $0.key < $1.key })
-                .filter { $0.key.utf8.count == 4 }
-                .map { AERecordField(keyword: AEFourCC(stringLiteral: $0.key), value: valueToAEDesc($0.value)) }
-            return .record(fields)
+            return .record(try dict.sorted(by: { $0.key < $1.key }).map { key, value in
+                guard let keyword = AEFourCC(macRoman: key) else {
+                    throw AfterTalkMCPError.invalidArgument("The record field '\(key)' must be a 4-character code.")
+                }
+                return AERecordField(keyword: keyword, value: try valueToAEDesc(value))
+            })
         default:
             return .text("\(val)")
         }

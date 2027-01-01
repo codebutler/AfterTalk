@@ -11,6 +11,7 @@ import AFPServer
 import AFPSession
 import AppleNetworkAssistant
 import AppleTalkP2P
+import ClassicMacArchives
 import Foundation
 import Logging
 import MCP
@@ -471,4 +472,66 @@ struct AFPWriteFileTests {
         }
     }
 }
+
+@Suite("MCP tools: files of this computer")
+struct MCPLocalFileTests {
+    private func folder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-local-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// The header of a file or folder in a classic StuffIt archive (`StuffItArchive`), for stored data.
+    private func header(_ kind: UInt8, _ name: String, _ data: Data = Data()) -> Data {
+        var header = Data(count: 112)
+        header[0] = kind
+        header[1] = kind
+        header[2] = UInt8(name.utf8.count)
+        header.replaceSubrange(3..<(3 + name.utf8.count), with: Data(name.utf8))
+        header.replaceSubrange(66..<74, with: Data("TEXTttxt".utf8))
+        for offset in [88, 96] { header.replaceSubrange(offset..<(offset + 4), with: bytes(UInt32(data.count))) }
+        header.replaceSubrange(102..<104, with: bytes(UInt32(ClassicMacCRC.ibm(data))).suffix(2))
+        header.replaceSubrange(110..<112, with: bytes(UInt32(ClassicMacCRC.ibm(header.prefix(110)))).suffix(2))
+        return header + data
+    }
+
+    private func bytes(_ value: UInt32) -> Data { withUnsafeBytes(of: value.bigEndian) { Data($0) } }
+
+    @Test("A path in an archive names one file, and a name that fits several is an error")
+    func archivePaths() async throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let body = header(32, "One") + header(0, "ReadMe", Data("in One".utf8)) + header(0, "Notes", Data("1".utf8)) + header(33, "")
+            + header(32, "Two") + header(0, "Notes", Data("2".utf8)) + header(0, "Single", Data("single".utf8)) + header(33, "")
+            + header(0, "ReadMe", Data("at the top".utf8))
+        let archive = Data("SIT!".utf8) + [0, 3] + bytes(UInt32(22 + body.count)) + Data("rLau".utf8) + [2] + Data(count: 7) + body
+        let file = folder.appendingPathComponent("test.sit")
+        try archive.write(to: file)
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration())
+        func text(_ path: String) async throws -> String {
+            let found = try await backend.extractClassicMacFile(target: .archive(source: .local(path: file.path), path: path))
+            return String(decoding: found.dataFork, as: UTF8.self)
+        }
+        #expect(try await text("ReadMe") == "at the top")
+        #expect(try await text("/ReadMe") == "at the top")
+        #expect(try await text("One/ReadMe") == "in One")
+        #expect(try await text("Single") == "single")
+        await #expect(throws: AfterTalkMCPError.self) { _ = try await text("Notes") }
+    }
+
+    @Test("afp_stat adds up the files below a folder")
+    func recursiveSize() async throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let inner = folder.appendingPathComponent("inner")
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        try Data(count: 70_000).write(to: folder.appendingPathComponent("a"))
+        try Data(count: 30_000).write(to: inner.appendingPathComponent("b"))
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration())
+        let stat = try await backend.statFile(target: .local(path: folder.path), includeRecursiveSize: true).objectValue
+        #expect(stat?["recursive_total_bytes"] == .int(100_000))
+        #expect(stat?["data_fork_bytes"] == .int(0))
+    }
+}
+
 #endif

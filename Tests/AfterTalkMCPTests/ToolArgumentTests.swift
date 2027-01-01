@@ -56,14 +56,28 @@ struct ToolArgumentTests {
     }
 
     @Test("Numbers reach an Apple event unchanged", arguments: [0, -1, 2_147_483_647, 2_147_483_648, -2_147_483_649, 3_000_000_000])
-    func numbers(number: Int) {
-        let desc = StandaloneMCPBackend.valueToAEDesc(.int(number))
+    func numbers(number: Int) throws {
+        let desc = try StandaloneMCPBackend.valueToAEDesc(.int(number))
         switch desc {
         case .int32(let value): #expect(Int(value) == number)
         case .int64(let value): #expect(Int(value) == number && Int32(exactly: number) == nil)
         default: Issue.record("\(desc)")
         }
-        #expect(StandaloneMCPBackend.valueToAEDesc(.double(0.5)) == .float64(0.5))
+        #expect(try StandaloneMCPBackend.valueToAEDesc(.double(0.5)) == .float64(0.5))
+    }
+
+    @Test("A code for an Apple event that has the wrong length is an error, not another value")
+    func appleEventCodes() throws {
+        #expect(try StandaloneMCPBackend.valueToAEDesc(["type": "type", "value": "snd "]) == .type("snd "))
+        // Four characters, which are four bytes only in MacRoman.
+        #expect(try StandaloneMCPBackend.valueToAEDesc(["type": "enum", "value": "caf\u{E9}"]) == .enumerated("caf\u{E9}"))
+        #expect(try StandaloneMCPBackend.valueToAEDesc(["type": "data", "value": "AQI="]) == .raw(type: "data", data: Data([1, 2])))
+        for wrong: Value in [
+            ["type": "type", "value": "snd"], ["type": "type", "value": 5], ["type": "data", "value": "no base64"],
+            ["name": "Pat", "lastname": "Lee"],
+        ] {
+            #expect(throws: AfterTalkMCPError.self, "\(wrong)") { try StandaloneMCPBackend.valueToAEDesc(wrong) }
+        }
     }
 
     @Test("The clipboard gets a picture without the header of its file", arguments: [0, 512])

@@ -577,6 +577,11 @@ case "$1" in
     if command -v update-desktop-database >/dev/null 2>&1; then
       update-desktop-database -q /usr/share/applications 2>/dev/null || true
     fi
+    # An installed daemon (deploy/raspberry-pi/install-pi-daemon.sh) goes on running the old program until
+    # it is restarted. One that is stopped stays stopped.
+    if [ -d /run/systemd/system ]; then
+      systemctl try-restart aftertalk-daemon.service || true
+    fi
     ;;
 esac
 
@@ -664,6 +669,11 @@ case "$1" in
         echo "AfterTalk: to use EtherTalk and ports below 1024 without sudo, add yourself to the"
         echo "aftertalk group and log in again: sudo usermod -aG aftertalk <your user name>"
       fi
+    fi
+    # An installed daemon (deploy/raspberry-pi/install-pi-daemon.sh) goes on running the old program until
+    # it is restarted. One that is stopped stays stopped.
+    if [ -d /run/systemd/system ]; then
+      systemctl try-restart aftertalk-daemon.service || true
     fi
     ;;
 esac

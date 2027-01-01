@@ -38,6 +38,14 @@ private final class FirstError: @unchecked Sendable {
     func record(_ error: any Error) { lock.withLock { stored = stored ?? error } }
 }
 
+extension TrustStore {
+    /// Throws when the last change is only in memory. It is gone when this command ends, so the command must
+    /// not say that it worked.
+    func requireSaved() throws {
+        if let problem = lastStorageError { throw CLIError.commandFailed("Nothing was changed. \(problem)") }
+    }
+}
+
 /// The one peer that `query` names: by ID, the start of an ID, fingerprint or display name.
 ///
 /// Peers choose their own display names, so a name or prefix that fits several peers is an error, never
@@ -239,6 +247,7 @@ struct P2PCommand: AsyncParsableCommand {
                 allowRouterBridge: bridge
             )
             let token = store.createOneTimeInvite(permissions: perms, expiresIn: expiresHours * 3600)
+            try store.requireSaved()
             let uri = identity.inviteURI(token: token.token, displayName: name ?? ComputerName.system)
             printLine("One-Time Invite URI (single-use, expires in \(expiresHours.formatted())h):")
             print(uri)
@@ -275,6 +284,7 @@ struct P2PCommand: AsyncParsableCommand {
             await manager.start(linksToPeers: false)
             try? await Task.sleep(for: .seconds(1))
             let req = try await manager.sendTrustRequest(peerReference: reference, note: note)
+            try store.requireSaved()
             // The relays may take a moment to return the peer's keys, without which nothing can be sent.
             for _ in 0..<50 where store.outgoingRequests.first(where: { $0.peerID == req.peerID })?.isWaitingToBeSent == true {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -324,11 +334,11 @@ struct P2PCommand: AsyncParsableCommand {
             await manager.start(linksToPeers: false)
             try? await Task.sleep(for: .seconds(1))
             let perms = PeerPermissions(allowAppleShare: true, allowPrinting: printing, allowRouterBridge: bridge)
-            if let peer = try await manager.approveRequest(peerID: match.peerID, permissions: perms) {
-                printLine("Approved \(peer.displayName) (\(peer.fingerprint)).")
-            }
+            let peer = try await manager.approveRequest(peerID: match.peerID, permissions: perms)
             try? await Task.sleep(for: .seconds(1))
             await manager.stop()
+            try store.requireSaved()
+            if let peer { printLine("Approved \(peer.displayName) (\(peer.fingerprint)).") }
         }
     }
 
@@ -352,9 +362,10 @@ struct P2PCommand: AsyncParsableCommand {
             let manager = P2PManager(identity: identity, trustStore: store)
             await manager.start(linksToPeers: false)
             await manager.revokePeer(peerID: match.peerID)
-            printLine("Revoked trust for \(match.displayName) (\(match.fingerprint)).")
             try? await Task.sleep(for: .milliseconds(500))
             await manager.stop()
+            try store.requireSaved()
+            printLine("Revoked trust for \(match.displayName) (\(match.fingerprint)).")
         }
     }
 
@@ -382,6 +393,7 @@ struct P2PCommand: AsyncParsableCommand {
                 targetID = try resolvePeer(peerQuery, in: known, called: "known peer") { $0 }.peerID
             }
             store.blockPeer(peerID: targetID)
+            try store.requireSaved()
             printLine("Blocked peer \(NodeIdentity.fingerprint(forPeerID: targetID)) (\(targetID.prefix(16))...).")
         }
     }
@@ -404,6 +416,7 @@ struct P2PCommand: AsyncParsableCommand {
             let store = TrustStore()
             let match = try resolvePeer(peerQuery, in: store.blockedPeers, called: "blocked peer")
             store.unblockPeer(peerID: match.peerID)
+            try store.requireSaved()
             let label = match.displayName.isEmpty ? match.fingerprint : "\(match.displayName) (\(match.fingerprint))"
             printLine("Unblocked peer \(label).")
         }
@@ -427,6 +440,7 @@ struct P2PCommand: AsyncParsableCommand {
             let store = TrustStore()
             let req = try resolvePeer(peerQuery, in: store.incomingRequests, called: "incoming trust request")
             store.ignoreIncoming(peerID: req.peerID)
+            try store.requireSaved()
             printLine("Ignored incoming request from \(req.displayName) (\(req.fingerprint)).")
         }
     }
@@ -447,6 +461,7 @@ struct P2PCommand: AsyncParsableCommand {
             let store = TrustStore()
             let req = try resolvePeer(peerQuery, in: store.outgoingRequests, called: "outgoing trust request")
             store.cancelOutgoingRequest(peerID: req.peerID)
+            try store.requireSaved()
             printLine("Cancelled outgoing request to \(req.displayName) (\(req.fingerprint)).")
         }
     }
@@ -480,6 +495,7 @@ struct P2PCommand: AsyncParsableCommand {
                 if let v = printing { perms.allowPrinting = v }
                 if let v = bridge { perms.allowRouterBridge = v }
             }
+            try store.requireSaved()
             if let updated = store.trustedPeer(for: peer.peerID) {
                 printLine("Updated permissions for \(updated.displayName) (\(updated.fingerprint)): AppleShare=\(updated.permissions.allowAppleShare) Printing=\(updated.permissions.allowPrinting) Bridge=\(updated.permissions.allowRouterBridge)")
             }
@@ -517,6 +533,7 @@ struct P2PCommand: AsyncParsableCommand {
                 throw ValidationError("Invalid access level '\(accessLevel)'. Expected default, hidden, read_only, or read_write.")
             }
             store.setShareOverride(peerID: peer.peerID, shareName: shareName, level: level)
+            try store.requireSaved()
             printLine("Set share ACL for \(peer.displayName) (\(peer.fingerprint)) on '\(shareName)' -> \(level?.rawValue ?? "default").")
         }
     }

@@ -29,6 +29,14 @@ struct DaemonTransportSpecTests {
         #expect(try settings.resolveNetworkTransport(defaultInterface: "eth9").transport == expected)
     }
 
+    @Test("The type of a transport can stand alone, and other values are refused")
+    func typeAlone() throws {
+        #expect(try DaemonTransportSpec.decodeChecked(from: .string("ltoudp")) == DaemonTransportSpec(type: "ltoudp"))
+        #expect(try DaemonTransportSpec.decodeChecked(from: nil) == nil)
+        #expect(try DaemonTransportSpec.decodeChecked(from: .null) == nil)
+        #expect(throws: DaemonError.self) { try DaemonTransportSpec.decodeChecked(from: .int(5)) }
+    }
+
     @Test("The default type applies only when no setting names a network")
     func defaultType() throws {
         #expect(try DaemonTransportSpec().resolveNetworkTransport(defaultTransportType: "ltoudp").transport == .ltoUDP())
