@@ -464,13 +464,16 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
             trimmed = String(trimmed[..<slashIdx])
         }
 
-        let defaultPort: UInt16
-        switch proto {
-        case .anaARD: defaultPort = 3283
-        case .timbuktu: defaultPort = 407
-        case .programLinking: defaultPort = 3031
+        func defaultPort(_ proto: RemoteControlProtocol) -> UInt16 {
+            switch proto {
+            case .anaARD: 3283
+            case .timbuktu: 407
+            case .programLinking: 3031
+            }
         }
-        var resolvedPort = UInt16(portText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? defaultPort
+        var resolvedPort = UInt16(portText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? defaultPort(proto)
+        // The dialog fills in the port of the selected protocol. It is not meant for the one that the address names.
+        if proto != selectedProtocol, resolvedPort == defaultPort(selectedProtocol) { resolvedPort = defaultPort(proto) }
 
         // Support inline host:port (excluding bracketless IPv6 addresses with multiple colons).
         let colonCount = trimmed.filter { $0 == ":" }.count

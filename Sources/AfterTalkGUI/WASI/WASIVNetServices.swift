@@ -707,7 +707,7 @@ actor WASIRetroHTTPProxy {
         do {
             let upstream = try await fetchUpstream(request, endpoint: endpoint)
             return try BrowserProxyExchange.clientResponse(
-                upstream, mode: config.transformMode, isHead: request.method == "HEAD"
+                upstream, mode: config.transformMode, method: request.method
             )
         } catch let error as UpstreamError {
             return Self.htmlPage(

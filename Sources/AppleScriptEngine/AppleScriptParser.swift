@@ -43,6 +43,10 @@ public struct AppleScriptParser: Sendable {
         var commands: AppleScriptProgramCommands?
         /// The parameter names of the program's command being parsed.
         var parameterNames: [AppleScriptProgramCommands.Parameter] = []
+        /// A command that was parsed already and is the first operand of the expression to parse.
+        var firstOperand: AppleScriptExpr?
+        /// Whether the parser is in a `tell application` block.
+        var isInProgram = false
         /// The `tell application` blocks parsed so far.
         var tells: [AppleScriptTellBlock] = []
     }
@@ -368,9 +372,38 @@ public struct AppleScriptParser: Sendable {
 
         // Expression or command invocation statement
         let expr = try parseStatementExpression()
+        try checkLoneWord(expr)
         try expectStatementEnd()
         return .expression(expr, location: loc)
     }
+
+    /// Refuses a statement of one word that means nothing, such as the misspelled command `disconect`.
+    ///
+    /// It would be read as a variable and fail only when the script gets there, after the commands before it. Without
+    /// the program's dictionary the word may be one of its commands, and the error makes the block wait for that.
+    private func checkLoneWord(_ expr: AppleScriptExpr) throws {
+        guard case .identifier(let word, let location) = expr, names.value.isInProgram else { return }
+        let name = word.lowercased()
+        let builtin = Self.builtinTerms
+        guard !Self.languageConstants.contains(name), !variableNames.contains(name), programCommands?.hasTerm(name) != true,
+              builtin.resolvePropertyCode(named: name) == nil, builtin.resolveClassCode(named: name) == nil,
+              builtin.resolveEnumeratorCode(named: name) == nil, builtin.resolveVerb(named: name) == nil else { return }
+        // A variable can also come from a declaration, a list, a handler or an `on error`. So any use that is not a
+        // statement of its own counts.
+        func endsLine(_ index: Int) -> Bool {
+            !tokens.indices.contains(index) || tokens[index].kind == .newline || tokens[index].kind == .eof
+        }
+        let isUsed = tokens.indices.contains { index in
+            tokens[index].lowercasedWord == name && !(endsLine(index - 1) && endsLine(index + 1)) && index != cursor - 1
+        }
+        guard !isUsed else { return }
+        throw AppleScriptError.parseError(message: "'\(word)' is not a command or a variable", location: location)
+    }
+
+    private static let builtinTerms = AppleScriptTermResolver()
+
+    /// Words that ``AppleScriptInterpreter`` knows without a program.
+    private static let languageConstants: Set<String> = ["linefeed", "tab", "space", "quote", "result", "it", "return"]
 
     /// Parses the comma-separated variable names of a `global` or `local` declaration.
     private mutating func parseDeclaredNames() throws -> [String] {
@@ -436,7 +469,11 @@ public struct AppleScriptParser: Sendable {
     ) throws -> [AppleScriptStatement] {
         let start = AppleScriptParserState(self)
         programCommands = nil
-        defer { programCommands = start.parser.programCommands }
+        names.value.isInProgram = true
+        defer {
+            programCommands = start.parser.programCommands
+            names.value.isInProgram = start.parser.names.value.isInProgram
+        }
         do {
             let body = try parseTellBody(isSingleLine: isSingleLine)
             addTell(target, at: loc, isSingleLine: isSingleLine, start: start, failure: nil)
@@ -470,6 +507,7 @@ public struct AppleScriptParser: Sendable {
         variableNames = start.parser.variableNames
         parameterNames = start.parser.parameterNames
         inNamesParameter = start.parser.inNamesParameter
+        names.value.firstOperand = nil
         guard try skipTellBody(isSingleLine: isSingleLine) else { throw error }
         addTell(target, at: location, isSingleLine: isSingleLine, start: start, failure: error)
     }
@@ -547,6 +585,7 @@ public struct AppleScriptParser: Sendable {
         isSingleLine: Bool, commands: AppleScriptProgramCommands
     ) throws -> (body: [AppleScriptStatement], tells: [AppleScriptTellBlock]) {
         programCommands = commands
+        names.value.isInProgram = true
         tells = []
         return (try parseTellBody(isSingleLine: isSingleLine), tells)
     }
@@ -865,7 +904,12 @@ public struct AppleScriptParser: Sendable {
             return .command(verb: "display dialog", directObject: msg, parameters: params, location: loc)
         }
 
-        if let command = try parseProgramCommand(allowsSingleWord: true) { return command }
+        if let command = try parseProgramCommand(allowsSingleWord: true) {
+            guard isBehindCommand() else { return command }
+            // `set x to list people as string`, `list people & "!"`
+            names.value.firstOperand = command
+            return try parseExpression()
+        }
 
         // A raw event, `«event fndrfupd» file 1 given «class insh»:desktop`
         if case .rawChevron(let code) = current.kind, case .event? = AppleScriptRawCode(code) {
@@ -938,9 +982,8 @@ public struct AppleScriptParser: Sendable {
         }
         var parameters: [CommandParameter] = []
         while !isStatementTerminator() {
-            if let name = parameterNames.first(where: { isAt($0.words) }) {
-                for _ in name.words { advance() }
-                parameters.append(CommandParameter(label: name.label, value: try parseExpression(stopAtPrepositions: true)))
+            if let label = matchParameterName() {
+                parameters.append(CommandParameter(label: label, value: try parseExpression(stopAtPrepositions: true)))
             } else if matchWord("given") {
                 parameters += try parseGivenParameters()
             } else if checkWord("with") || checkWord("without") {
@@ -983,6 +1026,16 @@ public struct AppleScriptParser: Sendable {
         parameterNames.contains { isAt($0.words) }
     }
 
+    /// Moves behind the name of a parameter of the program's command and returns it. A parameter comes only once, so
+    /// behind its value the same word means something else: in `save x in file "A" in folder "B"` a container.
+    private mutating func matchParameterName() -> String? {
+        guard let index = parameterNames.firstIndex(where: { isAt($0.words) }) else { return nil }
+        let name = parameterNames.remove(at: index)
+        for _ in name.words { advance() }
+        if name.label == "in" { inNamesParameter = false }
+        return name.label
+    }
+
     /// Whether `of` or `in` follows and leads to a container. `in` can also start a parameter of the command.
     private mutating func matchContainerWord() -> Bool {
         if isAtParameterName() { return false }
@@ -1013,15 +1066,17 @@ public struct AppleScriptParser: Sendable {
         verb: String,
         location: AppleScriptSourceLocation
     ) throws -> AppleScriptExpr {
-        let enclosing = inNamesParameter
+        let enclosing = (parameterNames, inNamesParameter)
         inNamesParameter = Self.verbsWithInParameter.contains(verb)
-        defer { inNamesParameter = enclosing }
+        // Programs add parameters to the standard commands: the Finder's `move … positioned at {10, 20}`.
+        parameterNames = programCommands?.commands(startingWith: verb).first { $0.words.count == 1 }?.parameters ?? []
+        defer { (parameterNames, inNamesParameter) = enclosing }
 
         if verb == "make" {
             return try parseMakeArguments(location: location)
         }
         var directObj: AppleScriptExpr?
-        if !isStatementTerminator() && !isCommandPrepositionStart() {
+        if !isStatementTerminator(), !isCommandPrepositionStart(), !isAtParameterName() {
             directObj = try parseExpression(stopAtPrepositions: true)
         }
         let params = try parseCommandParameters()
@@ -1056,7 +1111,8 @@ public struct AppleScriptParser: Sendable {
     /// Reads the words up to the next parameter label and returns them with single spaces, or `nil` if there are none.
     private mutating func matchWordsBeforeParameter() -> String? {
         var words: [String] = []
-        while let word = current.lowercasedWord, !Self.commandPrepositions.contains(word) {
+        while let word = current.lowercasedWord, !Self.commandPrepositions.contains(word),
+              words.isEmpty || !isAtParameterName() {
             words.append(word)
             advance()
         }
@@ -1076,7 +1132,8 @@ public struct AppleScriptParser: Sendable {
             }
             advance() // Also a word such as `replacing`, which starts a parameter elsewhere.
             var name = first
-            while let next = current.lowercasedWord, next != "and", !Self.commandPrepositions.contains(next) {
+            while let next = current.lowercasedWord, next != "and", !Self.commandPrepositions.contains(next),
+                  !isAtParameterName() {
                 name += " " + next
                 advance()
             }
@@ -1134,6 +1191,10 @@ public struct AppleScriptParser: Sendable {
         while !isStatementTerminator() {
             if matchWord("given") {
                 params += try parseGivenParameters()
+                continue
+            }
+            if let label = matchParameterName() {
+                params.append(CommandParameter(label: label, value: try parseExpression(stopAtPrepositions: true)))
                 continue
             }
             // Parameter labels of several words, like `with properties`, `default button`, `giving up after`
@@ -1445,10 +1506,17 @@ public struct AppleScriptParser: Sendable {
         return try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
     }
 
+    private mutating func takeFirstOperand() -> AppleScriptExpr? {
+        guard let first = names.value.firstOperand else { return nil }
+        names.value.firstOperand = nil
+        return first
+    }
+
     /// - Parameter isContainer: See ``parseObjectSpecifierChain(stopAtTo:stopAtPrepositions:isContainer:)``.
     private mutating func parseCoercion(
         stopAtTo: Bool, stopAtPrepositions: Bool, isContainer: Bool = false
     ) throws -> AppleScriptExpr {
+        if let first = takeFirstOperand() { return first }
         let loc = current.location
 
         // `get <expr>` inside expressions
@@ -1471,8 +1539,8 @@ public struct AppleScriptParser: Sendable {
             }
             // Check `count disks` / `count files of folder "X"`
             // (`count file 1` and `count words 1 thru 3 of x` have a selector and count one reference.)
-            if let cls = current.lowercasedWord, Self.knownElementClasses.contains(cls), !isSelectorStart(offset: 1) {
-                advance()
+            if let (cls, words, _) = elementClass(offset: 0), !isSelectorStart(offset: words) {
+                for _ in 0..<words { advance() }
                 var container = AppleScriptExpr.objectRef(.root, location: loc)
                 if matchWord("of") || matchWord("in") {
                     container = try nested {
@@ -1626,16 +1694,16 @@ public struct AppleScriptParser: Sendable {
         // 2. Ordinal + class (`first disk`, `last window`, `middle file`, `some item`, `every disk`, `all folders`, `front window`)
         if let word = current.lowercasedWord, let ordinal = Self.knownOrdinals[word] {
             if case .word(let nextClass) = peek().kind, !Self.nonClassFollowingOrdinal.contains(nextClass.lowercased()) {
-                advance() // ordinal
-                advance() // class name
-                return .elementOrdinal(className: nextClass.lowercased(), ordinal: ordinal, of: .root)
+                let found = elementClass(offset: 1)
+                for _ in 0...(found?.words ?? 1) { advance() } // ordinal and class name
+                return .elementOrdinal(className: found?.name ?? nextClass.lowercased(), ordinal: ordinal, of: .root)
             }
         }
 
         // 3. Class + selector: `disk 1`, `file "ReadMe"`, `file named "ReadMe"`, `window id 5`, `items 1 thru 3`, `disks` (plural)
-        if let cls = current.lowercasedWord, Self.knownElementClasses.contains(cls) {
+        if let (cls, words, isPlural) = elementClass(offset: 0) {
             let saved = cursor
-            advance()
+            for _ in 0..<words { advance() }
 
             // `file named "ReadMe"`
             if matchWord("named") {
@@ -1662,7 +1730,7 @@ public struct AppleScriptParser: Sendable {
             }
             // `item idx of myList` or `file fileName of folder "Docs"`
             if case .word(let selWord) = current.kind,
-               !Self.clauseStopWords.contains(selWord.lowercased()) {
+               !Self.clauseStopWords.contains(selWord.lowercased()), !isAtParameterName() {
                 let selExpr = try parsePrimary()
                 if matchWord("thru") || matchWord("through") {
                     let endExpr = try parseRangeBound()
@@ -1673,7 +1741,7 @@ public struct AppleScriptParser: Sendable {
                 return .elementIndex(className: cls, index: selExpr, of: .root)
             }
             // Plural class (`disks`, `files of startup disk`, `windows`) -> `.elementOrdinal(..., .every)`
-            if Self.pluralElementClasses.contains(cls) {
+            if isPlural {
                 return .elementOrdinal(className: cls, ordinal: .every, of: .root)
             }
             cursor = saved
@@ -1697,6 +1765,29 @@ public struct AppleScriptParser: Sendable {
 
         return nil
     }
+
+    /// The class of elements whose name is at `offset`, and the number of its words. The longest name wins.
+    private func elementClass(offset: Int) -> (name: String, words: Int, isPlural: Bool)? {
+        guard let first = peek(offset: offset).lowercasedWord else { return nil }
+        func isHere(_ words: [String]) -> Bool { words.indices.allSatisfy { checkWord(words[$0], offset: offset + $0) } }
+        if let programCommands, !variableNames.contains(first),
+           // `list people` is a command, also if there is a class `list`.
+           !programCommands.commands(startingWith: first).contains(where: { $0.words.count > 1 && isHere($0.words) }),
+           let found = programCommands.classes(startingWith: first).first(where: { isHere($0.words) }),
+           found.words.count > 1 || !Self.fileKinds.contains(first) || !isFileWord(offset + 1) {
+            return (found.name, found.words.count, found.isPlural)
+        }
+        if Self.fileKinds.contains(first), isFileWord(offset + 1), let second = peek(offset: offset + 1).lowercasedWord {
+            return ("\(first) \(second)", 2, second == "files")
+        }
+        guard Self.knownElementClasses.contains(first) else { return nil }
+        return (first, 1, Self.pluralElementClasses.contains(first))
+    }
+
+    private func isFileWord(_ offset: Int) -> Bool { checkWord("file", offset: offset) || checkWord("files", offset: offset) }
+
+    /// The Finder's classes `document file`, `application file` and `alias file`.
+    private static let fileKinds: Set<String> = ["document", "application", "alias"]
 
     private mutating func parsePropertyNamePhrase() throws -> String {
         for phrase in Self.multiWordProperties {

@@ -33,6 +33,12 @@ final class RemoteScreenCaptureState {
     /// True while finalizing the GIF89a stream off-thread before saving.
     @State var isFinalizingRecording: Bool = false
 
+    /// True when a recording has stopped at its limit, until the user has read the alert and it is saved.
+    private(set) var hasReachedLimit = false
+
+    /// Opens ``RemoteRecordingLimitAlert``.
+    @State var showLimitAlert: Bool = false
+
     /// Wall-clock start time of the current recording (for the `m:ss` elapsed timer).
     var recordingStartTime: Date?
 
@@ -65,9 +71,13 @@ final class RemoteScreenCaptureState {
         if isRecording, let activeRecorder = recorder {
             activeRecorder.submitFrame(rgba: snap.rgba, width: snap.width, height: snap.height) { [weak self] stats in
                 Task { @MainActor [weak self] in
-                    guard let self, self.isRecording else { return }
+                    guard let self, self.isRecording, self.recorder === activeRecorder else { return }
                     self.recordedFrameCount = stats.submittedFrames
                     if stats.reachedLimit {
+                        self.isRecording = false
+                        self.recordingStartTime = nil
+                        self.hasReachedLimit = true
+                        self.showLimitAlert = true
                         self.statusText = "Recording limit reached"
                     }
                 }
@@ -107,7 +117,7 @@ final class RemoteScreenCaptureState {
     /// Starts or stops live animated GIF89a screen recording.
     func toggleRecording(computerName: String) {
         if isFinalizingRecording { return }
-        if isRecording {
+        if isRecording || hasReachedLimit {
             stopRecordingAndExport(computerName: computerName)
         } else {
             startRecording()
@@ -116,7 +126,7 @@ final class RemoteScreenCaptureState {
 
     /// Begins a new live GIF89a recording session if a framebuffer is available.
     func startRecording() {
-        guard !isRecording, !isFinalizingRecording else { return }
+        guard !isRecording, !hasReachedLimit, !isFinalizingRecording else { return }
         guard let snap = latestSnapshot else {
             statusText = "No screen frame yet"
             return
@@ -139,8 +149,9 @@ final class RemoteScreenCaptureState {
 
     /// Finalizes the active GIF89a recording asynchronously and exports it via `PlatformBridge`.
     func stopRecordingAndExport(computerName: String) {
-        guard isRecording else { return }
+        guard isRecording || hasReachedLimit else { return }
         isRecording = false
+        hasReachedLimit = false
         demoFixedElapsedSeconds = nil
         recordingStartTime = nil
 
@@ -180,6 +191,7 @@ final class RemoteScreenCaptureState {
         recorder?.cancel()
         recorder = nil
         isRecording = false
+        hasReachedLimit = false
         isFinalizingRecording = false
         recordingStartTime = nil
         demoFixedElapsedSeconds = nil
@@ -210,6 +222,25 @@ final class RemoteScreenCaptureState {
         recordingStartTime = Date().addingTimeInterval(-elapsedSeconds)
         demoFixedElapsedSeconds = elapsedSeconds
         recordedFrameCount = frameCount
+    }
+}
+
+/// Says that a recording has stopped at its limit, and then saves it.
+@MainActor
+struct RemoteRecordingLimitAlert: Screen {
+    let windowKey: String
+    let computerName: String
+    let capture: RemoteScreenCaptureState
+
+    @UIBuilder var body: Void {
+        AlertModal(name: "Screen Recording###rc_limit_\(windowKey)", trigger: capture.$showLimitAlert) {
+            Alert(
+                icon: .caution,
+                message: "The recording has stopped because it reached its limit.",
+                detail: "A recording can have 600 pictures or 16 MB. You can save it now.",
+                dismiss: { capture.stopRecordingAndExport(computerName: computerName) }
+            )
+        }
     }
 }
 

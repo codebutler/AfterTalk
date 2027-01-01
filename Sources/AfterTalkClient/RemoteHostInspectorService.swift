@@ -1027,25 +1027,6 @@ public enum RemoteHostInspectorService {
         timeout: Duration,
         ioFactory: RemoteHostDatagramIOFactory?
     ) async throws -> RemoteHostFinderSystemInfo {
-        // Specifiers verified in `FinderRegistry.h` / `AppleScriptTermResolver.swift`:
-        let versionSpec = AEObjectSpecifier.property("vers")
-        let startupSpec = AEObjectSpecifier.property("pnam", of: .objectSpecifier(.property("sdsk")))
-        let everyDisk = PPCToolbox.AEDesc.objectSpecifier(FinderSystemInfoParser.everyElementSpecifier(desiredClass: "cdis"))
-        let diskNamesSpec = AEObjectSpecifier.property("pnam", of: everyDisk)
-        let diskCapsSpec = AEObjectSpecifier.property("capa", of: everyDisk)
-        let diskFreeSpec = AEObjectSpecifier.property("frsp", of: everyDisk)
-        let diskLocalSpec = AEObjectSpecifier.property("isrv", of: everyDisk)
-        let everyProc = PPCToolbox.AEDesc.objectSpecifier(FinderSystemInfoParser.everyElementSpecifier(desiredClass: "prcs"))
-        let procNamesSpec = AEObjectSpecifier.property("pnam", of: everyProc)
-
-        func makeGetDataEvent(_ spec: AEObjectSpecifier) -> PPCToolbox.AppleEvent {
-            PPCToolbox.AppleEvent(
-                eventClass: AEConstants.classCore,
-                eventID: AEConstants.eventGetData,
-                parameters: [AERecordField(keyword: AEConstants.keyDirectObject, value: .objectSpecifier(spec))]
-            )
-        }
-
         #if !os(WASI)
         if let tcpHost, !tcpHost.isEmpty {
             // Per `nlib -20987`, resolve exact Finder port on a dedicated short-lived connection
@@ -1054,23 +1035,9 @@ public enum RemoteHostInspectorService {
             let client = try await EPPCClient.connect(host: tcpHost, port: eppcPort)
             do {
                 try await client.startSession(targetPort: finderPort, auth: credentials.ppcAuth)
-                let verDesc = (try? await client.sendAppleEvent(makeGetDataEvent(versionSpec), replyTimeout: timeout))?.directObject
-                let sdskDesc = (try? await client.sendAppleEvent(makeGetDataEvent(startupSpec), replyTimeout: timeout))?.directObject
-                let dNames = (try? await client.sendAppleEvent(makeGetDataEvent(diskNamesSpec), replyTimeout: timeout))?.directObject
-                let dCaps = (try? await client.sendAppleEvent(makeGetDataEvent(diskCapsSpec), replyTimeout: timeout))?.directObject
-                let dFree = (try? await client.sendAppleEvent(makeGetDataEvent(diskFreeSpec), replyTimeout: timeout))?.directObject
-                let dLocal = (try? await client.sendAppleEvent(makeGetDataEvent(diskLocalSpec), replyTimeout: timeout))?.directObject
-                let pNames = (try? await client.sendAppleEvent(makeGetDataEvent(procNamesSpec), replyTimeout: timeout))?.directObject
+                let info = try await askFinder { try await client.sendAppleEvent($0, replyTimeout: timeout) }
                 await client.close()
-                return FinderSystemInfoParser.build(
-                    versionDesc: verDesc,
-                    startupDiskDesc: sdskDesc,
-                    diskNamesDesc: dNames,
-                    diskCapacitiesDesc: dCaps,
-                    diskFreeSpacesDesc: dFree,
-                    diskLocalFlagsDesc: dLocal,
-                    processNamesDesc: pNames
-                )
+                return info
             } catch {
                 await client.close()
                 throw error
@@ -1105,24 +1072,64 @@ public enum RemoteHostInspectorService {
                 over: client.io,
                 localSocket: client.socket
             )
-            return await withCleanup({ await session.end() }) {
-                let verDesc = (try? await session.sendAppleEvent(makeGetDataEvent(versionSpec), replyTimeout: timeout))?.directObject
-                let sdskDesc = (try? await session.sendAppleEvent(makeGetDataEvent(startupSpec), replyTimeout: timeout))?.directObject
-                let dNames = (try? await session.sendAppleEvent(makeGetDataEvent(diskNamesSpec), replyTimeout: timeout))?.directObject
-                let dCaps = (try? await session.sendAppleEvent(makeGetDataEvent(diskCapsSpec), replyTimeout: timeout))?.directObject
-                let dFree = (try? await session.sendAppleEvent(makeGetDataEvent(diskFreeSpec), replyTimeout: timeout))?.directObject
-                let dLocal = (try? await session.sendAppleEvent(makeGetDataEvent(diskLocalSpec), replyTimeout: timeout))?.directObject
-                let pNames = (try? await session.sendAppleEvent(makeGetDataEvent(procNamesSpec), replyTimeout: timeout))?.directObject
-                return FinderSystemInfoParser.build(
-                    versionDesc: verDesc,
-                    startupDiskDesc: sdskDesc,
-                    diskNamesDesc: dNames,
-                    diskCapacitiesDesc: dCaps,
-                    diskFreeSpacesDesc: dFree,
-                    diskLocalFlagsDesc: dLocal,
-                    processNamesDesc: pNames
-                )
+            return try await withCleanup({ await session.end() }) {
+                try await askFinder { try await session.sendAppleEvent($0, replyTimeout: timeout) }
             }
         }
+    }
+
+    /// Asks the Finder about the Mac with one event for each fact. Facts that it doesn't tell are left out, but it must
+    /// answer at least one.
+    private static func askFinder(
+        _ send: (PPCToolbox.AppleEvent) async throws -> PPCToolbox.AppleEvent?
+    ) async throws -> RemoteHostFinderSystemInfo {
+        // Specifiers verified in `FinderRegistry.h` / `AppleScriptTermResolver.swift`:
+        let versionSpec = AEObjectSpecifier.property("vers")
+        let startupSpec = AEObjectSpecifier.property("pnam", of: .objectSpecifier(.property("sdsk")))
+        let everyDisk = PPCToolbox.AEDesc.objectSpecifier(FinderSystemInfoParser.everyElementSpecifier(desiredClass: "cdis"))
+        let diskNamesSpec = AEObjectSpecifier.property("pnam", of: everyDisk)
+        let diskCapsSpec = AEObjectSpecifier.property("capa", of: everyDisk)
+        let diskFreeSpec = AEObjectSpecifier.property("frsp", of: everyDisk)
+        let diskLocalSpec = AEObjectSpecifier.property("isrv", of: everyDisk)
+        let everyProc = PPCToolbox.AEDesc.objectSpecifier(FinderSystemInfoParser.everyElementSpecifier(desiredClass: "prcs"))
+        let procNamesSpec = AEObjectSpecifier.property("pnam", of: everyProc)
+
+        func makeGetDataEvent(_ spec: AEObjectSpecifier) -> PPCToolbox.AppleEvent {
+            PPCToolbox.AppleEvent(
+                eventClass: AEConstants.classCore,
+                eventID: AEConstants.eventGetData,
+                parameters: [AERecordField(keyword: AEConstants.keyDirectObject, value: .objectSpecifier(spec))]
+            )
+        }
+
+        var lastError: (any Error)?
+        func ask(_ spec: AEObjectSpecifier) async -> PPCToolbox.AEDesc? {
+            do {
+                return try await send(makeGetDataEvent(spec))?.directObject
+            } catch {
+                lastError = error
+                return nil
+            }
+        }
+        let version = await ask(versionSpec)
+        let startupDisk = await ask(startupSpec)
+        let diskNames = await ask(diskNamesSpec)
+        let diskCapacities = await ask(diskCapsSpec)
+        let diskFreeSpaces = await ask(diskFreeSpec)
+        let diskLocalFlags = await ask(diskLocalSpec)
+        let processNames = await ask(procNamesSpec)
+        let answers = [version, startupDisk, diskNames, diskCapacities, diskFreeSpaces, diskLocalFlags, processNames]
+        guard answers.contains(where: { $0 != nil }) else {
+            throw lastError ?? PPCError.protocolError("The Finder did not tell anything about the Mac")
+        }
+        return FinderSystemInfoParser.build(
+            versionDesc: version,
+            startupDiskDesc: startupDisk,
+            diskNamesDesc: diskNames,
+            diskCapacitiesDesc: diskCapacities,
+            diskFreeSpacesDesc: diskFreeSpaces,
+            diskLocalFlagsDesc: diskLocalFlags,
+            processNamesDesc: processNames
+        )
     }
 }

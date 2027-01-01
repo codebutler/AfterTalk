@@ -80,7 +80,7 @@ struct ANAActionModals: Screen {
             trigger: ana.$showQuitAppsModal,
             targetMachine: machine
         )
-        renderPowerConfirmModal()
+        renderConfirmModal()
         ANAShareScreenModal(appState: appState)
     }
 
@@ -201,17 +201,17 @@ struct ANAActionModals: Screen {
         }
     }
 
-    @UIBuilder private func renderPowerConfirmModal() -> Void {
-        AlertModal(name: "Confirm Power Action###ana_power_modal", trigger: ana.$showPowerConfirmModal) { [self] in
+    @UIBuilder private func renderConfirmModal() -> Void {
+        AlertModal(name: "Confirm Action###ana_confirm_modal", trigger: ana.$showConfirmModal) { [self] in
             let machine = ana.dialogMachine
-            let actionName = ana.pendingPowerAction.description
+            let action = ana.actionToConfirm
             return Alert(
                 icon: .caution,
-                message: "\(actionName) \"\(machine?.endpoint.name ?? "Classic Mac")\"?",
-                detail: "Unsaved work on the remote Classic Mac may be lost.",
-                action: Alert.Action(title: actionName, isEnabled: machine != nil) { [self] in
+                message: action.question(computerName: machine?.endpoint.name ?? "Classic Mac"),
+                detail: action.consequence,
+                action: Alert.Action(title: action.title, isEnabled: machine != nil) { [self] in
                     guard let machine else { return }
-                    ana.performPowerAction(ana.pendingPowerAction, on: machine, useHelper: useHelper(for: machine))
+                    ana.perform(action, on: machine, useHelper: useHelper(for: machine))
                 },
                 dismiss: {}
             )
@@ -466,9 +466,13 @@ struct ANARemoteScreenView: Screen {
                     trigger: window.$showInventoryModal,
                     report: ana.inventoryModalReport
                 )
-                if !appState.mainWindowShowsANADialogs {
+                // All remote windows share one trigger, so only the window of this computer may use it.
+                if !appState.mainWindowShowsANADialogs, ana.shareScreen.targetMachine?.id == window.machineID {
                     ANAShareScreenModal(appState: appState)
                 }
+                RemoteRecordingLimitAlert(
+                    windowKey: "ana_\(window.id.uuidString)", computerName: window.computerName, capture: window.capture
+                )
             }
             .styleVar(
                 ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue),

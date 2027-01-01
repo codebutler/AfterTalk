@@ -93,7 +93,7 @@ struct AirPrintLimitsTests {
     func paperSizes() {
         func encode(_ sizes: [(Int, Int)]) -> String {
             let pages = sizes.map { RasterPage(width: $0.0, height: $0.1, dpiX: 72, dpiY: 72) }
-            return String(decoding: AirPrintJobRenderer.encodePagesAsPostScript(pages, title: "T"), as: UTF8.self)
+            return String(decoding: PostScriptPageEncoder.encode(pages, title: "T"), as: UTF8.self)
         }
         #expect(!encode([(612, 792)]).contains("setpagedevice"))
         let a4 = encode([(595, 842), (595, 842)])

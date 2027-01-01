@@ -197,6 +197,7 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         case .alias(let data):
             return "alias (\(data.count) bytes)"
         case .raw(let type, let data):
+            if let date = dateText { return "date \"\(date)\"" }
             return "«data \(type.description) (\(data.count) bytes)»"
         }
     }
@@ -332,6 +333,7 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
             }
             return "alias (\(data.count) bytes)"
         case .raw(let type, let data):
+            if let date = dateText { return "date \"\(date)\"" }
             if data.isEmpty {
                 return "«data \(type.description) (0 bytes)»"
             }
@@ -444,8 +446,36 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         case .record: return appleScriptDescription
         case .objectSpecifier: return appleScriptDescription
         case .typeCode(let c), .enumerated(let c): return c.description
-        case .alias, .raw: return appleScriptDescription
+        case .alias, .raw: return dateText ?? appleScriptDescription
         }
+    }
+
+    /// The seconds since 1904-01-01 if this is a date (`'ldt '`). The data is kept as it came, to send it back.
+    private var dateSeconds: Int64? {
+        guard case .raw(type: AEConstants.typeLongDateTime, let data) = self, data.count == 8 else { return nil }
+        return Int64(bitPattern: data.reduce(0) { $0 << 8 | UInt64($1) })
+    }
+
+    /// A date in the long form of the U.S. system software: `Friday, January 1, 1904 12:00:00 AM` (*AppleScript
+    /// Language Guide*, Ch. 3, "Date").
+    private var dateText: String? {
+        // The largest date of the classic Mac OS is in the year 29940.
+        guard let seconds = dateSeconds, abs(seconds) < 900_000_000_000, let utc = TimeZone(secondsFromGMT: 0) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = utc
+        // 2,082,844,800 seconds lie between 1904 and 1970.
+        let date = Date(timeIntervalSince1970: Double(seconds - 2_082_844_800))
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second, .weekday], from: date)
+        guard let year = parts.year, let month = parts.month, let day = parts.day, let weekday = parts.weekday,
+              let hour = parts.hour, let minute = parts.minute, let second = parts.second else { return nil }
+        let days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+        let months = [
+            "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
+            "December",
+        ]
+        func twoDigits(_ number: Int) -> String { number < 10 ? "0\(number)" : "\(number)" }
+        let time = "\(hour % 12 == 0 ? 12 : hour % 12):\(twoDigits(minute)):\(twoDigits(second)) \(hour < 12 ? "AM" : "PM")"
+        return "\(days[weekday - 1]), \(months[month - 1]) \(day), \(year) \(time)"
     }
 
     /// Convert to numeric `Double` when numeric (or numeric string), otherwise `nil`.
@@ -671,11 +701,7 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         case .raw(let type, let data):
             if type == AEConstants.typeTrue { return .boolean(true) }
             if type == AEConstants.typeFalse { return .boolean(false) }
-            // Classic Mac OS 'vers' / 'itxt' / 'styl' text-like payloads
-            if type == "itxt" || type == "STXT" {
-                let s = String(decoding: data, as: UTF8.self)
-                return .string(s)
-            }
+            if let text = desc.textValue { return .string(text) }
             return .raw(type: type, data: data)
         }
     }
@@ -744,6 +770,7 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
             let lb = b.lowercased()
             return la < lb ? -1 : (la > lb ? 1 : 0)
         default:
+            if let a = lhs.dateSeconds, let b = rhs.dateSeconds { return a < b ? -1 : (a > b ? 1 : 0) }
             throw AppleScriptError.runtimeError(
                 message: "Can't compare \(lhs.appleScriptDescription) and \(rhs.appleScriptDescription).",
                 number: -1700,

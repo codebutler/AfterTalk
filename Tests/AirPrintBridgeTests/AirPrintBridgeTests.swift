@@ -347,12 +347,12 @@ struct AirPrintJobRendererTests {
             // 300-DPI US Letter page: 2550x3300 px = 8.5 x 11.0 in = 612 x 792 PostScript points.
             let letter300 = RasterPage(width: 2550, height: 3300, dpiX: 300, dpiY: 300)
 
-            let monoPS = String(decoding: AirPrintJobRenderer.encodePagesAsPostScript([letter300], title: "Letter Mono", colorMode: false), as: UTF8.self)
+            let monoPS = String(decoding: PostScriptPageEncoder.encode([letter300], title: "Letter Mono", color: false), as: UTF8.self)
             #expect(monoPS.contains("0.00 0.00 translate"))
             #expect(monoPS.contains("612.00 792.00 scale"))
             #expect(monoPS.contains("1200 1553 1 [1200 0 0 -1553 0 1553]"))
 
-            let colorPS = String(decoding: AirPrintJobRenderer.encodePagesAsPostScript([letter300], title: "Letter Color", colorMode: true), as: UTF8.self)
+            let colorPS = String(decoding: PostScriptPageEncoder.encode([letter300], title: "Letter Color", color: true), as: UTF8.self)
             #expect(colorPS.contains("0.00 0.00 translate"))
             #expect(colorPS.contains("612.00 792.00 scale"))
             #expect(colorPS.contains("600 776 8 [600 0 0 -776 0 776]"))

@@ -338,11 +338,7 @@ public struct RemoteHostPAPInfo: Codable, Equatable, Sendable {
         let hasColorRibbon = (b0 & ImageWriterStatusBitmask.colorRibbonBit) != 0
         let hasSheetFeeder = (b0 & ImageWriterStatusBitmask.sheetFeederBit) != 0
 
-        var faults: [String] = []
-        if (b0 & ImageWriterStatusBitmask.outOfPaperBit) != 0 { faults.append("Out of Paper") }
-        if (b0 & ImageWriterStatusBitmask.coverOpenBit) != 0 { faults.append("Cover Open") }
-        if (b0 & ImageWriterStatusBitmask.offlineBit) != 0 { faults.append("Offline") }
-        if (b0 & ImageWriterStatusBitmask.paperJamBit) != 0 { faults.append("Paper Jam") }
+        let faults = ImageWriterStatusBitmask.faults(in: b0)
 
         var parts: [String] = []
         if !faults.isEmpty {

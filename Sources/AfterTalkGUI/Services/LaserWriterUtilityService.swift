@@ -67,6 +67,8 @@ final class LaserWriterUtilityService {
     // MARK: - Diagnostics & Fonts State
 
     var diagnostics: LaserWriterDiagnostics?
+    /// The printer that ``diagnostics`` and ``fonts`` are from.
+    private var queriedPrinterID: String?
     var fonts: [String] = []
     @State var fontSearchFilter: String = ""
     @State var selectedFontIndex: Int32 = -1
@@ -293,6 +295,15 @@ final class LaserWriterUtilityService {
             errorMessage = "No active network interface is available."
             statusMessage = "Select an AppleTalk interface in Settings."
             return
+        }
+
+        // The printer chosen now may not answer, and must not be shown with the details of another.
+        if queriedPrinterID != target.id {
+            queriedPrinterID = target.id
+            diagnostics = nil
+            fonts = []
+            selectedFontIndex = -1
+            doStartPageToggle = false
         }
 
         let useXPC = appState.shouldUseHelper(forInterface: target.interface)
