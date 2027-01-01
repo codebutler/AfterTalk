@@ -71,6 +71,8 @@ Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for
 
 The main window shows the [Network Map](https://codebutler.github.io/AfterTalk/pr-preview/pr-624/docs/network-map/): your computer, the networks it’s connected to, and the vintage Macs and printers on them. If you prefer a list, press **⌘2** for the [Chooser](https://codebutler.github.io/AfterTalk/pr-preview/pr-624/docs/chooser/). **⌘1** brings the map back.
 
+On Linux, hold **Ctrl** wherever this guide says **⌘**. If a shortcut also needs **⇧** or **⌥**, use the **Super** (Windows) key instead. While you control another computer, all keys go to that computer.
+
 The toolbar above it has buttons for connecting to a server, for mounted disks and utilities, and for each service you run, such as file sharing.
 
 ![AfterTalk main window showing the unified icon-only top toolbar and live 3-level orthogonal Network Map across EtherTalk, LocalTalk, and Internet Peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-624/gui/light/network-map.png)
@@ -1104,7 +1106,7 @@ The buttons above the screen do the following:
 
 - **Observe | Control** switches between watching and controlling without reconnecting. **⌘⇧O** goes back to watching. If a Timbuktu Mac only lets you watch, you can’t switch to **Control**.
 - **Screenshot** (**⌘⇧S**) saves the screen as a PNG picture at its original size.
-- **GIF Recording** (**⌘⇧R**) records the screen as an animated GIF. Click the button again to stop and save it.
+- **GIF Recording** (**⌘⇧R**) records the screen as an animated GIF. Click the button again to stop and save it. A recording can have 600 pictures, which is about 50 seconds of a screen that changes all the time. It then stops by itself and AfterTalk asks where to save it.
 - **Keys ▾** sends key combinations that your own computer would otherwise catch, such as **⌘⌥Esc** to force an application to quit or **⌘⇧3** to take a screenshot on the Mac. It also has keys that modern keyboards lack, such as **Help** and **F13**.
 - **Clipboard ▾** copies your clipboard to the Mac or the Mac’s clipboard to you. See [Clipboard sync](https://codebutler.github.io/AfterTalk/pr-preview/pr-624/docs/remote/#clipboard-sync).
 
@@ -2219,7 +2221,7 @@ When something on your network doesn’t work, these tools help you find out why
 
 ## Open AppleTalk Tools
 
-Click **Utilities** in the toolbar and choose **Network Inspector…** or **Packet Monitor…**. On a Mac, they’re also in the **Network** menu. Both open the same window. At the top, choose the network to look at. The Web Demo leaves out **LocalTalk over UDP**, which browsers can’t open.
+Click **Utilities** in the toolbar and choose **Network Inspector…** or **Packet Monitor…**. On a Mac, they’re also in the **Network** menu. Both open the same window. At the top, choose the network to look at: Ethernet, LocalTalk over UDP, a TashTalk adapter, an AURP tunnel, or your connected peers. Packet Monitor can’t watch peers. The Web Demo only offers Ethernet and AURP.
 
 ## Network Inspector
 
@@ -2522,7 +2524,7 @@ Recursively peel nested Classic Mac archives (`.hqx` → `.bin` → `.sit` → `
 
 - **Arguments:** `<archive>` (local path, required), `[<remote-dir>]` (AFP destination directory; omit with `--dry-run` or `--output-dir`)
 - **Local modes:** `--dry-run`, `-o, --output-dir <dir>`
-- **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>`, `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`, `--clear-has-been-inited`
+- **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>`, `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`
 - **AFP connection & auth:** Same host, transport, authentication, and volume flags as [`aft afp connect`](https://codebutler.github.io/AfterTalk/pr-preview/pr-624/docs/cli/#aft-afp-connect) (`-H/--host`, `-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `-u/--user`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`)
 
 ```bash
@@ -2584,7 +2586,7 @@ Discover classic AppleTalk printers, send files to vintage printers, host virtua
 | ------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `aft print list` *(alias: `discover`)*      | Discover AppleTalk printers via NBP and query live PAP status                                            | `--zone <zone>`, `--timeout <sec>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|epson\|csw6500\|stylewriter\|lw300>`                                                                                                                                                                                                                                                    |
 | `aft print status <printer>`                | Query PAP status string from a printer                                                                   | `--type <kind>`, `--zone <zone>`                                                                                                                                                                                                                                                                                                                                               |
-| `aft print send <file>`                     | Send `.txt`, image, or raw stream to a vintage printer, or `.ps` and `.pdf` to a LaserWriter             | `-p, --printer <name\|addr>` (required), `--type <kind>`, `--color`, `--zone <zone>`                                                                                                                                                                                                                                                                                           |
+| `aft print send <file>`                     | Send `.txt`, an image, or a raw stream to a printer, or `.ps` and `.pdf` to a LaserWriter                | `-p, --printer <name\|addr>` (required), `--type <kind>`, `--color`, `--zone <zone>`                                                                                                                                                                                                                                                                                           |
 | `aft print serve`                           | Host virtual AppleTalk printers and/or RFC 1179 LPR spooler                                              | `--name <name>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|all>`, `--green-bar`, `--output-dir <dir>`, `--output-format <pdf\|png\|raw>`, `--cups-printer <queue>`, `--pdf` / `--no-pdf`, `--zone <zone>`, `--max-jobs <n>`, `--lpr`, `--lpr-only`, `--lpr-host <ip>`, `--lpr-port <515>`                                                                |
 | `aft print airprint` *(default: `start`)*   | Bridge AppleTalk printers to AirPrint / IPP 2.0 & IPP Everywhere over HTTP & Bonjour (`_ipp._tcp`)       | `--bind <0.0.0.0>`, `--port <8631>`, `-p, --printer <name\|object:Type\|net.node.socket>` (repeatable; skips auto-discovery unless `--all` is passed), `--all`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|epson\|csw6500\|lw300>` (repeatable), `--name <name>`, `--color` / `--no-color`, `--bonjour` / `--no-bonjour`, `--zone <*>`, `--timeout <3.0>` |
 | `aft print airprint list`                   | Discover AppleTalk printers and preview their AirPrint URIs and Bonjour TXT keys                         | `--zone <*>`, `--timeout <3.0>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|epson\|csw6500\|lw300>`, `--port <8631>`                                                                                                                                                                                                                                      |

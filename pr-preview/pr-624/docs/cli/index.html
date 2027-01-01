@@ -373,7 +373,7 @@
 <ul>
 <li><strong>Arguments:</strong> <code dir="auto">&#x3C;archive></code> (local path, required), <code dir="auto">[&#x3C;remote-dir>]</code> (AFP destination directory; omit with <code dir="auto">--dry-run</code> or <code dir="auto">--output-dir</code>)</li>
 <li><strong>Local modes:</strong> <code dir="auto">--dry-run</code>, <code dir="auto">-o, --output-dir &#x3C;dir></code></li>
-<li><strong>Unpacker guards &#x26; options:</strong> <code dir="auto">--max-depth &#x3C;4></code>, <code dir="auto">--max-size-mb &#x3C;256></code>, <code dir="auto">--max-files &#x3C;4096></code>, <code dir="auto">--no-disk-images</code>, <code dir="auto">--no-zip</code>, <code dir="auto">--strict-depth</code>, <code dir="auto">--no-wrap</code>, <code dir="auto">--clear-has-been-inited</code></li>
+<li><strong>Unpacker guards &#x26; options:</strong> <code dir="auto">--max-depth &#x3C;4></code>, <code dir="auto">--max-size-mb &#x3C;256></code>, <code dir="auto">--max-files &#x3C;4096></code>, <code dir="auto">--no-disk-images</code>, <code dir="auto">--no-zip</code>, <code dir="auto">--strict-depth</code>, <code dir="auto">--no-wrap</code></li>
 <li><strong>AFP connection &#x26; auth:</strong> Same host, transport, authentication, and volume flags as <a href="#aft-afp-connect"><code dir="auto">aft afp connect</code></a> (<code dir="auto">-H/--host</code>, <code dir="auto">-p/--port</code>, <code dir="auto">--transport</code>, <code dir="auto">-i/--interface</code>, <code dir="auto">--ltoudp</code>, <code dir="auto">--serial-device</code>, <code dir="auto">--aurp</code>, <code dir="auto">-u/--user</code>, <code dir="auto">--password-stdin</code>, <code dir="auto">-g/--guest</code>, <code dir="auto">--uam</code>, <code dir="auto">-v/--volume</code>)</li>
 </ul>
 <div class="expressive-code"><figure class="frame is-terminal not-content"><figcaption class="header"><span class="title"></span><span class="sr-only">Terminal window</span></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#919F9F;--1:#5F636F"># Inspect all nested layers and file tree locally without connecting or writing</span></div></div><div class="ec-line"><div class="code"><span style="--0:#82AAFF;--1:#3B61B0">aft</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">afp</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">unpack</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">~/Downloads/Marathon.img.sit.hqx</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--dry-run</span></div></div><div class="ec-line"><div class="code">
@@ -421,7 +421,7 @@
 </tr>
 <tr>
 <td><code dir="auto">aft print send &#x3C;file></code></td>
-<td>Send <code dir="auto">.txt</code>, image, or raw stream to a vintage printer, or <code dir="auto">.ps</code> and <code dir="auto">.pdf</code> to a LaserWriter</td>
+<td>Send <code dir="auto">.txt</code>, an image, or a raw stream to a printer, or <code dir="auto">.ps</code> and <code dir="auto">.pdf</code> to a LaserWriter</td>
 <td><code dir="auto">-p, --printer &#x3C;name|addr></code> (required), <code dir="auto">--type &#x3C;kind></code>, <code dir="auto">--color</code>, <code dir="auto">--zone &#x3C;zone></code></td>
 </tr>
 <tr>
