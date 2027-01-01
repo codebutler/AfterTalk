@@ -403,21 +403,21 @@ extension StandaloneMCPBackend {
                         interface: client.interface
                     )
                 } else {
-                    let found = try await ANAClient.discoverClients(
+                    guard let match = try await AppleTalkZoneDiscovery.findHost(
+                        named: host,
+                        types: ANAConstants.knownNBPTypes,
                         io: client.io,
                         localAddress: client.address,
                         replySocket: client.socket,
                         router: client.router,
                         zones: client.discovery.zones,
-                        targetZone: nil,
                         interface: client.interface,
-                        timeout: timeoutDur
-                    )
-                    let named = found.filter { $0.name.caseInsensitiveCompare(host) == .orderedSame }
-                    guard let match = AppleTalkZoneDiscovery.nearest(of: named, router: client.router, zone: \.zone) else {
+                        // The rest of a long timeout is for the work itself.
+                        timeout: min(timeoutDur, .seconds(10))
+                    ) else {
                         throw AfterTalkMCPError.operationFailed("ANA workstation '\(host)' not found via NBP 'MLS 2.0'.")
                     }
-                    endpoint = match
+                    endpoint = ANAClientEndpoint(entity: match)
                 }
                 session = try await ANAClient.connect(
                     to: endpoint,

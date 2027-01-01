@@ -340,17 +340,16 @@ struct ANACommand: AsyncParsableCommand {
                             socket: parsed.socket != 0 ? parsed.socket : ANAConstants.ddpSocket
                         )
                     } else {
-                        let found = try await ANAClient.discoverClients(
+                        guard let match = try await AppleTalkZoneDiscovery.findHost(
+                            named: host, types: ANAConstants.knownNBPTypes,
                             io: client.io, localAddress: client.address, replySocket: client.socket,
                             router: client.router, zones: client.discovery.zones,
                             targetZone: transport.zone == "*" ? nil : transport.zone,
                             interface: client.interface, timeout: timeoutDur
-                        )
-                        guard let match = found.first(where: { AppleTalkNameCodec.equalsCaseInsensitive($0.name, host) }),
-                              let at = match.appleTalkAddress else {
+                        ) else {
                             throw ValidationError("Could not find 'MLS 2.0' client '\(host)' on \(client.interface).")
                         }
-                        targetAddr = at
+                        targetAddr = match.address
                     }
                     let wire = try ANAWireCodec.encodeDatagram(
                         ANADatagram(handlerID: ANAOpcodes.statusPoll, payload: ANAWireCodec.encodeStatusPoll(priority: 3)),

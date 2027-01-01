@@ -41,21 +41,9 @@ public struct TimbuktuAppleTalkConnector: Sendable {
     ///
     /// - Parameter zone: One zone, or `"*"` for all zones that the router lists (Ch. 8, `GetZoneList`).
     public func discoverHosts(zone: String, timeout: Duration) async throws -> [TimbuktuEndpoint] {
-        try await lookUpHosts(zone: zone, timeout: timeout).hosts
-    }
-
-    private func lookUpHosts(
-        zone: String, timeout: Duration
-    ) async throws -> (hosts: [TimbuktuEndpoint], router: AppleTalkRouterInfo?) {
         let searchesAllZones = zone.isEmpty || zone == "*"
-        return try await withAppleTalkClient(
-            transport: transport,
-            mode: mode,
-            replySocket: Self.randomSocket(),
-            receiveInterface: receiveInterface,
-            setup: AppleTalkClientSetup(zones: searchesAllZones ? .all : .own)
-        ) { client in
-            let hosts = try await TimbuktuClient.discoverHosts(
+        return try await withLookupClient(allZones: searchesAllZones) { client in
+            try await TimbuktuClient.discoverHosts(
                 io: client.io,
                 localAddress: client.address,
                 replySocket: client.socket,
@@ -65,8 +53,20 @@ public struct TimbuktuAppleTalkConnector: Sendable {
                 interface: interfaceName ?? transport.appleTalkInterface ?? client.interface,
                 timeout: timeout
             )
-            return (hosts, client.router)
         }
+    }
+
+    private func withLookupClient<T: Sendable>(
+        allZones: Bool, _ body: (AppleTalkClient) async throws -> T
+    ) async throws -> T {
+        try await withAppleTalkClient(
+            transport: transport,
+            mode: mode,
+            replySocket: Self.randomSocket(),
+            receiveInterface: receiveInterface,
+            setup: AppleTalkClientSetup(zones: allZones ? .all : .own),
+            body
+        )
     }
 
     /// The address of `host`, which is an address (`net.node.socket`) or a name to look up.
@@ -74,11 +74,20 @@ public struct TimbuktuAppleTalkConnector: Sendable {
     /// - Returns: `nil` when no host has that name. Of several, the one in this computer's own zone.
     public func address(of host: String, zone: String = "*", timeout: Duration) async throws -> AppleTalkAddress? {
         if let address = try? AddressParser.parseAddress(host) { return address }
-        let found = try await lookUpHosts(zone: zone, timeout: timeout)
-        let named = found.hosts.filter { $0.name.caseInsensitiveCompare(host) == .orderedSame }
-        let match = AppleTalkZoneDiscovery.nearest(of: named, router: found.router, zone: \.zone)
-        guard case .appleTalk(let address)? = match?.address else { return nil }
-        return address
+        let searchesAllZones = zone.isEmpty || zone == "*"
+        return try await withLookupClient(allZones: searchesAllZones) { client in
+            try await AppleTalkZoneDiscovery.findHost(
+                named: host,
+                types: TimbuktuConstants.discoveryNBPTypes,
+                io: client.io,
+                localAddress: client.address,
+                replySocket: client.socket,
+                router: client.router,
+                zones: client.discovery.zones,
+                targetZone: searchesAllZones ? nil : zone,
+                timeout: timeout
+            )?.address
+        }
     }
 
     /// Opens the network for a connection to the host at `address`.

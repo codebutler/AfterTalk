@@ -27,14 +27,16 @@ extension StandaloneMCPBackend {
         if let address = try? AddressParser.parseAddress(parsed.object) {
             return address
         }
-        let hosts = try await PPCClient.discoverHosts(
+        if let match = try await AppleTalkZoneDiscovery.findHost(
+            named: parsed.object,
+            types: [PPCConstants.nbpType],
             io: client.io,
             localAddress: client.address,
             replySocket: client.socket,
-            zone: parsed.zone,
+            router: client.router,
+            targetZone: parsed.zone,
             timeout: .seconds(3)
-        )
-        if let match = hosts.first(where: { $0.name.caseInsensitiveCompare(parsed.object) == .orderedSame }) {
+        ) {
             return match.address
         }
         throw AfterTalkMCPError.invalidArgument("Could not find PPCToolBox host '\(parsed.object)' in zone '\(parsed.zone)'.")
