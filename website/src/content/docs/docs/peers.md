@@ -13,7 +13,7 @@ Connections are end-to-end encrypted, and you decide what each friend can use. F
 2. Click **Create Invite Link…** and send the link to your friend privately. It works once. You can also send your permanent code, with **Copy My Peer Code**.
 3. Have your friend click **Add Peer…**, paste the invite link or peer code, and click **Send Request**.
 4. In **Requests**, double-click the incoming request. Compare the public key fingerprint with your friend over the phone or another separate channel before approving it.
-5. Choose what to share: **AppleShare** for shared folders, **Printing** for virtual printers, or **Bridge Local Macs** so your friend’s Macs and your local Macs appear in each other’s Chooser. Click **Approve**.
+5. Choose what to share: **AppleShare** for shared folders, **Printing** for virtual printers, or **Bridge Local Macs** so your friend’s Macs and your local Macs appear in each other’s Chooser. Click **Trust**.
 
 ### Visit a public peer
 

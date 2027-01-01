@@ -211,7 +211,7 @@ public struct UpdateManifest: Codable, Sendable, Equatable {
     ///   `packageName == "aftertalk-cli"`).
     /// - ``InstallChannel/linuxAppImage``: AppImage for the host architecture.
     /// - ``InstallChannel/archAUR``: release tarball consumed by `aftertalk-bin`.
-    /// - ``InstallChannel/sourceBuild`` / ``InstallChannel/macAppStore``: `nil` (release page / store).
+    /// - ``InstallChannel/docker`` / ``InstallChannel/sourceBuild`` / ``InstallChannel/macAppStore``: `nil` (image registry / release page / store).
     public func download(
         for channel: InstallChannel,
         architecture: HostArchitecture,
@@ -229,7 +229,7 @@ public struct UpdateManifest: Codable, Sendable, Equatable {
             return downloads[UpdateAssetKey.appImage(architecture)]
         case .archAUR:
             return downloads[UpdateAssetKey.tarball(architecture)]
-        case .sourceBuild, .macAppStore:
+        case .docker, .sourceBuild, .macAppStore:
             return nil
         }
     }

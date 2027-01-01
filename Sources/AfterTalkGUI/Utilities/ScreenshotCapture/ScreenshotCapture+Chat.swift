@@ -6,6 +6,7 @@
 import AfterTalkClient
 import AppleTalkCore
 import AfterTalkChat
+import AppleTalkP2P
 import Foundation
 import SwiftImGui
 
@@ -15,6 +16,9 @@ extension ScreenshotCapture {
         appState.showMainWindow = false
         appState.appearance.selectScheme(10, persist: false)
         chat.seedDemo(interface: "en0")
+        func id(_ seed: Int) -> String { ChatRoomService.demoID(seed).p2pHexString }
+        chat.peerID = { $0 == ChatRoomService.demoID(1) ? id(21) : nil }
+        chat.ownIDs = { .init(peerID: id(20), lobbyID: id(0)) }
         let rooms = [("Test Room", 21), ("Mac Room", 42)].map { name, node in
             DiscoveredServer(
                 object: name, type: GlobalTalkChat.nbpType, zone: "*",
@@ -50,6 +54,17 @@ extension ScreenshotCapture {
             await snap("chat-lobby-link.png", in: folder)
             NativeWindowManager.shared.dismissAllModals()
             await waitFrames(150)
+
+            for (row, file) in [("Basement", "chat-info-peer"), ("Studio", "chat-info"), ("Grace", "chat-info-mac")] {
+                guard let window = chat.windows.first, let person = window.people.first(where: {
+                    $0.person?.name == row || $0.kind == .computer && $0.computer?.name == row
+                }) else { continue }
+                chat.showInfo(about: person, in: window)
+                await waitFrames(350)
+                await snap("\(file).png", in: folder, focusedOnly: true)
+                chat.infos = []
+                await waitFrames(150)
+            }
 
             chat.openDemoConversation()
             await waitFrames(350)

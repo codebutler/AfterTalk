@@ -31,6 +31,29 @@ sudo -u aftertalk aft daemon invite --role admin --label "MacBook Pro"
 sudo systemctl restart aftertalk-daemon
 ```
 
+### With Docker
+
+On a Linux computer with Docker, including a Raspberry Pi with a 64-bit system, download the [Compose file](https://github.com/codebutler/AfterTalk/blob/main/deploy/docker/docker-compose.yml) into a new folder and start it there:
+
+```bash
+mkdir -p aftertalk/shares && cd aftertalk
+curl -fsSLO https://raw.githubusercontent.com/codebutler/AfterTalk/main/deploy/docker/docker-compose.yml
+docker compose up -d
+```
+
+Put the files you want to share into the new folder `shares`. AfterTalk sees that folder as `/srv/shares`.
+
+To set up services or create a key, put `docker exec aftertalk-daemon` in front of the `aft` commands on this page. If a command reads a password, use `docker exec -i`. Then restart the container so that the changes take effect:
+
+```bash
+docker exec aftertalk-daemon aft daemon invite --role admin --label "MacBook Pro"
+docker compose restart
+```
+
+To update AfterTalk, run `docker compose pull && docker compose up -d`. Your settings, passwords and the daemon’s own identity are kept on the volume `aftertalk_config`, and trusted peers on `aftertalk_state`, so they survive when the container is replaced. If you back up or move the daemon, take both with you, or paired computers won’t recognize it.
+
+Docker Desktop on a Mac or PC won’t work for this, because its containers can’t reach old Macs on your network.
+
 ### On another computer
 
 Create the configuration, add a service and start the daemon. This example shares a folder:
@@ -57,7 +80,7 @@ aft daemon config add-service afp_server --config-json '{
 aft daemon run
 ```
 
-To start it with the system, use the templates for `systemd`, `launchd`, Docker and Debian in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy). With Docker, your settings, passwords and the daemon’s own identity are kept on the volume `aftertalk_config`, and trusted peers on `aftertalk_state`. Both survive when you replace the container. If you back up or move the daemon, take both with you, or paired computers won’t recognize it.
+To start it with the system, use the templates for `systemd`, `launchd` and Debian in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy).
 
 ### Pair your computer
 

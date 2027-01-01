@@ -22,7 +22,7 @@ struct ChatPersonRow: Equatable {
         /// The Lobby ID.
         let id: Data
         let name: String
-        /// Whether someone there is in the Lobby now. Messages and link requests wait for who is away.
+        /// Whether someone there is in the Lobby now. Messages and trust requests wait for who is away.
         var isHere = true
     }
 
@@ -38,6 +38,8 @@ struct ChatPersonRow: Equatable {
     /// The nickname with which a message can call this person. `nil` for the user, and for computers
     /// without anyone at them.
     var nickname: String?
+    /// Who this is, with the model of a vintage Mac. `nil` for computers and the user.
+    var person: LobbyPerson?
 
     /// One row for each name, for a room without a tree.
     ///
@@ -47,7 +49,8 @@ struct ChatPersonRow: Equatable {
             let name = EmojiPictures.readable(person.name)
             return ChatPersonRow(
                 kind: .person, name: name + (person.isIdle ? idle : ""), detail: person.isIdle ? "\(name) \(idleDetail)" : "",
-                nickname: person.name == user ? nil : person.name
+                nickname: person.name == user ? nil : person.name,
+                person: person.name == user ? nil : LobbyPerson(name: person.name)
             )
         }
     }
@@ -88,7 +91,7 @@ struct ChatPersonRow: Equatable {
                 ChatPersonRow(
                     kind: .member, name: [person.name, person.computer].compactMap { $0.map(shown) }.joined(separator: ", "),
                     detail: "\(shown(person.name)) wrote here and has left.", computer: computer,
-                    correspondent: person == writer.user ? user : nil
+                    correspondent: person == writer.user ? user : nil, person: person
                 )
             }
         }
@@ -123,7 +126,8 @@ struct ChatPersonRow: Equatable {
             if let user, !user.isUser(of: node.name) {
                 rows.append(ChatPersonRow(
                     kind: .member, name: shown(user.name), detail: "\(shown(user.name)) uses AfterTalk on \(name).",
-                    computer: computer, correspondent: correspondent, nickname: node.isSelf ? nil : user.name
+                    computer: computer, correspondent: correspondent, nickname: node.isSelf ? nil : user.name,
+                    person: node.isSelf ? nil : user
                 ))
             }
             return rows + macs.map { person in
@@ -133,7 +137,7 @@ struct ChatPersonRow: Equatable {
                     kind: .member, name: "\(who)\(isIdle ? idle : ""), \(mac)",
                     detail: "\(who) uses a \(mac) behind \(node.isSelf ? "this computer" : name)."
                         + (isIdle ? " \(who) \(idleDetail)" : ""),
-                    computer: computer, nickname: person.name
+                    computer: computer, nickname: person.name, person: person
                 )
             }
         } + away + gone
@@ -145,7 +149,10 @@ struct ChatPersonRow: Equatable {
         let detail = "\(isUser ? title : name) is not in the Lobby now. A message waits up to seven days."
         let heading = ChatPersonRow(kind: .computer, name: "\(title), away", detail: detail, computer: computer, correspondent: person)
         return isUser ? [heading] : [
-            heading, ChatPersonRow(kind: .member, name: name, detail: detail, computer: computer, correspondent: person),
+            heading, ChatPersonRow(
+                kind: .member, name: name, detail: detail, computer: computer, correspondent: person,
+                person: LobbyPerson(name: person.name)
+            ),
         ]
     }
 

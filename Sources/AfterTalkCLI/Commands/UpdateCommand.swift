@@ -5,7 +5,7 @@
 // Checks `latest.json` from GitHub Releases (or `--manifest-url`), compares the
 // running build's SemVer against the advertised release, and prints upgrade
 // instructions tailored to the detected install channel (`macos-dmg`,
-// `mac-app-store`, `debian-apt`, `arch-aur`, `linux-appimage`, `source-build`).
+// `mac-app-store`, `debian-apt`, `arch-aur`, `linux-appimage`, `docker`, `source-build`).
 
 import ArgumentParser
 import Foundation
@@ -24,7 +24,7 @@ struct UpdateCommand: AsyncParsableCommand {
 
     @Option(
         name: .long,
-        help: "Override the detected install channel (macos-dmg, mac-app-store, debian-apt, arch-aur, linux-appimage, source-build)"
+        help: "Override the detected install channel (macos-dmg, mac-app-store, debian-apt, arch-aur, linux-appimage, docker, source-build)"
     )
     var channel: String?
 
