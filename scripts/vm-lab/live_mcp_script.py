@@ -84,8 +84,9 @@ def drive(mcp: MCP, room: Server, mac: Mac, program: Path, wire: Dict[str, Any])
         mac.click(x, y)
         time.sleep(1)
     mac.screenshot("allowed")
-    mac.key("alt+w")
-    time.sleep(3)
+    for _ in range(2):  # The owner, then Users & Groups, which would cover the Chooser later
+        mac.key("alt+w")
+        time.sleep(3)
     linking = {**wire, "credentials": {"mode": "password", "username": "Owner", "password": PASSWORD}}
     there = {**linking, "target": ASSISTANT_HOST}
     mcp.call("ppc_list_ports", there, must=False)
