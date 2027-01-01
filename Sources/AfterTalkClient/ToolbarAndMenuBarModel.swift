@@ -54,8 +54,8 @@ public enum ToolbarServiceButton: String, CaseIterable, Codable, Sendable, Hasha
     /// (distinct from the Chooser's client-side AppleShare / Printers tiles directly below).
     public var toolbarLabel: String {
         switch self {
-        case .appleShare: return "File Sharing"
-        case .printing: return "Print Server"
+        case .appleShare: return "AppleShare"
+        case .printing: return "Virtual Printers"
         case .peers: return "Peers"
         case .proxy: return "Proxy"
         case .router: return "Router"
@@ -77,7 +77,7 @@ public enum ToolbarServiceButton: String, CaseIterable, Codable, Sendable, Hasha
         case .proxy: return "Retro Proxy"
         case .router: return "AppleTalk Router"
         case .macIP: return "MacIP Gateway"
-        case .time: return "Network Time"
+        case .time: return "Time Server"
         case .chat: return "Chat Room"
         case .netBoot: return "NetBoot Server"
         case .dialIn: return "Dial-In Server"

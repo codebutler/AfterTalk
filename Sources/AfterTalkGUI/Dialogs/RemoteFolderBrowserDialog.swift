@@ -141,7 +141,7 @@ struct RemoteFolderBrowserDialog: Screen {
                         TableNextColumn()
                         Text(entry.isDirectory ? "Folder" : "File").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
                         TableNextColumn()
-                        Text(entry.isWritable ? "Read, Write" : "Read-Only").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
+                        Text(entry.isWritable ? "Read, Write" : "Read-only").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
                     }
                     if browser.omittedEntries > 0 {
                         TableNextRow()

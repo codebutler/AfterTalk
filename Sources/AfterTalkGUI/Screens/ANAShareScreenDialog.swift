@@ -42,7 +42,7 @@ struct ANAShareScreenModal: Screen {
             let controlW: Float = modalW - labelColW
             let actionBtnW: Float = 82
             let machine = share.targetMachine
-            let targetName = machine?.endpoint.name ?? "Selected Workstation"
+            let targetName = machine?.endpoint.name ?? "Selected Mac"
 
             let remoteSources = ana.shareableRemoteSourceWindows(excludingMachineID: machine?.id)
             let isSharingToThisMachine = share.isSharing && share.activeTargetMachineID == machine?.id
@@ -173,7 +173,7 @@ struct ANAShareScreenModal: Screen {
 
             SetCursorPosX(fieldColX)
             BeginDisabled(share.isSharing) {
-                Checkbox("Scale to fit Classic Mac display", value: share.$scaleToFit)
+                Checkbox("Scale to fit the Mac's display", value: share.$scaleToFit)
             }
 
             Spacing()

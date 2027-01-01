@@ -63,7 +63,7 @@ struct UpdateDialog: Screen {
             case .checking:
                 ProgressBar(fraction: -1.0, size: ImVec2(availW, 14))
                 Spacing()
-                Caption("Contacting GitHub Releases…", wrapped: true)
+                Caption("Contacting GitHub Releases...", wrapped: true)
 
             case .updateAvailable(let result):
                 renderVersionComparison(result: result, availW: availW)
@@ -116,7 +116,7 @@ struct UpdateDialog: Screen {
         case .idle:
             return "Software Update"
         case .checking:
-            return "Checking for Updates…"
+            return "Checking for Updates..."
         case .updateAvailable(let result):
             return "AfterTalk \(result.latestVersion) Is Available"
         case .upToDate:
@@ -126,7 +126,7 @@ struct UpdateDialog: Screen {
         case .skipped:
             return "Update Check Skipped"
         case .failed:
-            return "Couldn't Check for Updates"
+            return "Could Not Check for Updates"
         }
     }
 
@@ -135,7 +135,7 @@ struct UpdateDialog: Screen {
         case .idle:
             return "Installed: \(service.currentVersion.displayString), \(service.detection.channel.displayName)"
         case .checking:
-            return "Checking \(service.detection.channel.displayName) release manifest…"
+            return "Checking \(service.detection.channel.displayName) release manifest..."
         case .updateAvailable(let result):
             return "You currently have \(result.current.displayString). A newer version is ready to install."
         case .upToDate(let result):

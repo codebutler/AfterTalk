@@ -84,7 +84,7 @@ struct ProgramLinkingScreen: Screen {
                 icon: .caution,
                 message: isTrash ? "Empty the Trash on \"\(ppc.targetName)\"?" : "\(title) \"\(ppc.targetName)\"?",
                 detail: isTrash ? "The items in the Trash will be deleted permanently."
-                    : "Unsaved work on the remote Classic Mac may be lost.",
+                    : "Unsaved work on the vintage Mac may be lost.",
                 action: Alert.Action(title: title) { [self] in
                     ppc.runAction(action) { appState.shouldUseHelper(forInterface: $0) }
                 },
@@ -134,7 +134,7 @@ struct ProgramLinkingScreen: Screen {
                 return "Connect via TCP/IP (eppc://) and list linkable applications."
             }
             if settingsTargets.isEmpty {
-                return "No interfaces enabled in Settings -> Network."
+                return "No interfaces enabled in Settings > Network."
             }
             let labels = settingsTargets.map { NetworkInterfaceDisplay.label(for: $0.interface) }
             return "Scans interfaces configured in Settings: \(labels.joined(separator: ", "))"
@@ -152,7 +152,7 @@ struct ProgramLinkingScreen: Screen {
             GenevaScope {
                 Text("No interfaces enabled in Settings")
                     .alignTextToFramePadding()
-                    .tooltip("Enable one or more interfaces in Settings -> Network to scan over AppleTalk.")
+                    .tooltip("Enable one or more interfaces in Settings > Network to scan over AppleTalk.")
             }
         }
     }

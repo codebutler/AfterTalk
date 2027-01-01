@@ -141,7 +141,7 @@ extension SettingsScreen {
         renderPaneHeader(
             id: "fuse",
             icon: SystemIconTextures.shared.volume32,
-            title: "FUSE Mounts",
+            title: "Mounted Volumes",
             subtitle: "\(mountedText), \(fskit.linuxFuseStatus.overallStatusText)",
             width: width,
             monitor: SettingsMonitorAction("Mounted Volumes...", tooltip: "Open Mounted Volumes") { [self] in
@@ -220,7 +220,7 @@ extension SettingsScreen {
                 }
             }
             Spacing()
-            Caption("New FUSE mounts are created inside this directory (default: ~/AfterTalk).", wrapped: true)
+            Caption("New volumes are mounted inside this folder (default: ~/AfterTalk).", wrapped: true)
         }
 
         Spacing()

@@ -58,7 +58,7 @@ struct ANAPasswordDialog: Screen {
             let startX = UI.cursorPos.x
             let width: Float = 360
             let fieldColX = startX + 80
-            let name = ana.pendingAuthMachine?.endpoint.name ?? "Classic Mac"
+            let name = ana.pendingAuthMachine?.endpoint.name ?? "Vintage Mac"
 
             Image(textureID: SystemIconTextures.shared.monitor32, size: ImVec2(32, 32))
             SameLine(spacing: 12)

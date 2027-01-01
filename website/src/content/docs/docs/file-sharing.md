@@ -14,7 +14,7 @@ This works with System 6 through Mac OS X, and with the Apple IIgs.
    - **Folder…** shares a folder on your computer.
    - **Disk Image…** shares the contents of a classic Mac disk image, such as `.dsk`, `.img`, `.iso` or `.toast`, without changing it.
    - **Remote AFP Server…** passes on a disk from another server, such as a NAS or a newer Mac, that your vintage Mac couldn’t reach by itself.
-3. Under **Access**, enter a **Username** and **Password**, or select **Allow guests**. Guests can open and copy files but not change them.
+3. Under **Access**, enter a **User Name** and **Password**, or select **Allow guests**. Guests can open and copy files but not change them.
 4. Click **Start**.
 
 ![AppleShare settings in AfterTalk with shared folders and disk images](/AfterTalk/gui/light/appleshare.png)
@@ -195,7 +195,7 @@ Copies made in Finder or with `cp -p` keep their resource forks, Type and Creato
 
 ### Linux (FUSE 3)
 
-1. Install `fuse3` (for example `sudo apt install fuse3`) and check **Settings → FUSE Mounts** to see if everything is ready.
+1. Install `fuse3` (for example `sudo apt install fuse3`) and check **Settings → Mounted Volumes** to see if everything is ready.
 2. Connect from AfterTalk’s Chooser, select a volume, choose **File Manager (FUSE)** under **Open with**, and click **Mount**.
 
 ![Ubuntu Files (Nautilus) window showing Quadra 800 HD mounted in the sidebar via FUSE 3 with authentic Mac OS 8.1 folders and files](/AfterTalk/gui/light/linux-nautilus-mounted.png)
@@ -354,8 +354,8 @@ To remove only the outermost layer, right-click the file and choose the command 
 
 | Format | Command |
 | --- | --- |
-| [StuffIt](https://macintoshgarden.org/apps/stuffit-expander-55) 1.5 through 5 (`.sit`, `.sea`) | **Extract StuffIt Archive…** |
-| MacBinary (`.bin`) and BinHex 4.0 (`.hqx`) | **Decode MacBinary/BinHex…** |
+| [StuffIt](https://macintoshgarden.org/apps/stuffit-expander-55) 1.5 through 5 (`.sit`, `.sea`) | **Unpack StuffIt Archive…** |
+| MacBinary (`.bin`) and BinHex 4.0 (`.hqx`) | **Unpack MacBinary/BinHex…** |
 | `.zip` made on a Mac | **Unpack Mac .zip…** |
 
 ### Work with local archives & classic media from Terminal

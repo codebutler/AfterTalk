@@ -53,7 +53,7 @@ struct ANAAudioDialog: Screen {
             Image(textureID: SystemIconTextures.shared.remoteControl32, size: ImVec2(32, 32))
             SameLine(spacing: 12)
             Group {
-                Text(audio.targetMachineName.isEmpty ? "Classic Mac Workstation" : audio.targetMachineName)
+                Text(audio.targetMachineName.isEmpty ? "Vintage Mac" : audio.targetMachineName)
                 Caption(
                     audio.targetAddress.isEmpty
                         ? "Network Assistant 4.0 Audio (Opcodes 0x32 / 0x33)"

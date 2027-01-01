@@ -40,8 +40,8 @@ extension SettingsScreen {
         } else {
             title = "Retro Proxy is off."
             subtitle = RetroProxyService.supportsTLSBridge
-                ? "Terminates TLS 1.2/1.3 upstream for Classic Mac web, mail, and IRC apps."
-                : "Opens HTTPS websites in Classic Mac web browsers."
+                ? "Terminates TLS 1.2/1.3 upstream for the web, mail, and IRC apps of vintage Macs."
+                : "Opens HTTPS websites in the browsers of vintage Macs."
             control = .stopped(canStart: proxy.canStartAny) { [self] in
                 proxy.startEnabled()
             }
@@ -307,7 +307,7 @@ extension SettingsScreen {
         }
 
         renderBottomSoftwareLinks(
-            prefix: "Classic Mac software:",
+            prefix: "Vintage Mac software:",
             links: [
                 ExternalLinkItem(label: "Netscape 4", url: "https://macintoshgarden.org/apps/netscape-communicator-4x"),
                 ExternalLinkItem(label: "Classilla", url: "https://macintoshgarden.org/apps/classilla"),
