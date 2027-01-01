@@ -9,6 +9,7 @@
 
 public import Foundation
 import Crypto
+public import AfterTalkChat
 public import HybridCrypto
 #if canImport(Darwin)
 import Darwin
@@ -183,6 +184,9 @@ public struct NodeIdentity: Sendable, Equatable {
     /// The hash of the public keys, as 64 lowercase hex digits (`docs/P2P_PROTOCOL.md` §2.1).
     public let peerID: String
 
+    /// Who the node is in the chat Lobby, where people see it who don't know its peer ID.
+    public let lobbyKeys: LobbyIdentity
+
     /// Human-verifiable short fingerprint (e.g., `"A7F2-91C4"`).
     public var fingerprint: String { Self.fingerprint(for: keys.publicKeys.id) }
     /// Compact Bech32 peer code (`aft1...`), which holds the peer ID.
@@ -200,6 +204,7 @@ public struct NodeIdentity: Sendable, Equatable {
         self.seed = seed
         keys = try NodeKeys(seed: seed)
         peerID = keys.publicKeys.peerID
+        lobbyKeys = try LobbyIdentity(peerSeed: seed)
     }
 
     public static func == (lhs: NodeIdentity, rhs: NodeIdentity) -> Bool {
