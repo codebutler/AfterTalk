@@ -249,7 +249,8 @@ static void ShowName(void *to, GlyphProc put, const unsigned char *name, short l
     put(to, kGeneva, "\p:" + 1, 1);
 }
 
-static void ToGlyphs(const unsigned char *text, short length, GlyphProc put, void *to) {
+// At most `names` names are written out, and a question mark for the rest.
+static void ToGlyphs(const unsigned char *text, short length, GlyphProc put, void *to, short *names) {
     const unsigned char *end = text + length;
     while (text < end) {
         const unsigned char *start = text;
@@ -265,7 +266,7 @@ static void ToGlyphs(const unsigned char *text, short length, GlyphProc put, voi
         if (FlagLetter(character) != 0 && text < end) {
             const unsigned char *after = text;
             short second = FlagLetter(Next(&after, end));
-            if (second != 0) {
+            if (second != 0 && --*names >= 0) {
                 BlockMove("flag_", (Ptr)flag, 5);
                 flag[5] = FlagLetter(character);
                 flag[6] = second;
@@ -274,7 +275,7 @@ static void ToGlyphs(const unsigned char *text, short length, GlyphProc put, voi
                 continue;
             }
         }
-        if ((entry = Find(character)) == NULL) {
+        if ((entry = Find(character)) == NULL || (entry->page != kGenevaPage && (entry->page & kNoPicture) && --*names < 0)) {
             put(to, kGeneva, "\p?" + 1, 1);
             continue;
         }
@@ -410,6 +411,7 @@ Boolean GetFieldTexts(TEHandle field, short start, short end, Handle *text, Hand
 void BeginGlyphs(GlyphLine *line, TEHandle field) {
     line->field = field;
     line->length = line->runs = 0;
+    line->names = 32767;
 }
 
 void EndGlyphs(GlyphLine *line) {
@@ -476,7 +478,7 @@ static void AddRun(void *to, short font, const unsigned char *glyphs, short coun
 void AddText(GlyphLine *line, const unsigned char *text, short length, Style face, Boolean isGray) {
     line->face = face;
     line->isGray = isGray;
-    ToGlyphs(text, length, AddRun, line);
+    ToGlyphs(text, length, AddRun, line, &line->names);
 }
 
 void InsertText(TEHandle field, const unsigned char *text, short length) {
@@ -610,9 +612,9 @@ static void CollectGlyphs(void *to, short font, const unsigned char *glyphs, sho
 void DrawFitting(const unsigned char *text, short length, short right) {
     ShortText line;
     Point pen;
-    short i, start;
+    short i, start, names = 32767;
     line.count = line.width = 0;
-    ToGlyphs(text, length, CollectGlyphs, &line);
+    ToGlyphs(text, length, CollectGlyphs, &line, &names);
     GetPen(&pen);
     if (line.width > right - pen.h) {
         short more;

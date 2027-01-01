@@ -106,6 +106,7 @@ typedef struct {
     Style face;
     Boolean isGray;
     short length, runs;
+    short names;                // How many emoji without a picture may still come as their names
     unsigned char glyph[240];
     struct { short start, font; Style face; Boolean isGray; } run[kMaxRuns];  // Underlined: a link
 } GlyphLine;

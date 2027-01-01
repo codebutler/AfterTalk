@@ -110,11 +110,11 @@ def enter_room(mac: Mac, name: str) -> None:
     mac.key("Return")
 
 
-def say(mac: Mac, text: str, room: Server, expected: str) -> None:
+def say(mac: Mac, text: str, room: Server, expected: str, patience: float = 20) -> None:
     since = room.size()
     mac.type(text)
     mac.key("Return")
-    room.wait_for(expected, 20, since)
+    room.wait_for(expected, patience, since)
 
 
 def write_directly(sender: Mac, receiver: Mac, people: List[str], room: Server) -> bool:
@@ -200,16 +200,16 @@ def use_emoji(macs: Dict[str, Mac], room: Server) -> bool:
 
 def fill_up(macs: Dict[str, Mac], room: Server) -> bool:
     """Many long messages: the program forgets the oldest lines and goes on. The forward Delete key deletes."""
-    for _ in range(8):
-        room.type("\U0001FAE9" * 450)  # Without a picture, so the Macs show its name
-        time.sleep(2)
+    for number in range(40):
+        room.type("\U0001FAE9" * 450 if number % 20 == 0 else f"{number} " + "All work and no play " * 23)  # No picture of this emoji
+        time.sleep(1)
     time.sleep(20)
     ok = True
     for name, mac in macs.items():
         mac.screenshot("full")
         try:
             if isinstance(mac, SnowMac):
-                say(mac, "Still here", room, f"{shown(name)}: Still here")
+                say(mac, "Still here", room, f"{shown(name)}: Still here", 120)
             else:
                 mac.type("Still herex")
                 mac.key("Left")
@@ -400,6 +400,7 @@ def main() -> int:
                     macs[name].click(*place)
                     time.sleep(30)
                     macs[name].screenshot("link-clicked")
+                    macs[name].key("Return")
             if not fill_up({name: macs[name] for name in joined}, room):
                 ok = False
             for name in joined:

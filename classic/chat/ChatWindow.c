@@ -17,11 +17,12 @@ enum {
     kMargin = 4,
     kPaletteIcon = 0,            // The first emoji, a smiling face
     kZoomWindow = 8,             // A document window with a zoom box (Toolbox Essentials, p. 4-9)
-    // TextEdit stops at 32,767 characters, and at as many dots from top to bottom. What the room sends at once can be
-    // 13,600 characters here: 500 emoji without a picture, as their names.
+    // TextEdit stops at 32,767 characters, and at as many dots from top to bottom. What the room sends at once is
+    // much less, as `kMaxNames` limits how long it can become here.
     kTranscriptLimit = 18000, kTranscriptKept = 13000,
     kLineLimit = 1800,
     kRunLimit = 4000,            // Changes of font or style: letters and emoji in turn make one for each character
+    kMaxNames = 20,              // Emoji without a picture in one line. 500 names keep a 68000 busy for more than a minute
     kGuestWindows = 4,           // Direct windows that other people's messages have opened
     kSpareMemory = 40 * 1024L,   // A new window must leave this much
 };
@@ -303,6 +304,7 @@ static void BeginLine(Chat *chat, ChatLine *line) {
     line->end = (*chat->transcript)->selEnd;
     TESetSelect(32767, 32767, chat->transcript);
     BeginGlyphs(&line->glyphs, chat->transcript);
+    line->glyphs.names = kMaxNames;
     // Between two lines and not after each, because TextEdit doesn't count an empty line at the end.
     if ((*chat->transcript)->teLength > 0) AddText(&line->glyphs, "\p\r" + 1, 1, normal, false);
 }

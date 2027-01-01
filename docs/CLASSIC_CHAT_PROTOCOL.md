@@ -83,7 +83,8 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
 - The Mac has glyphs for what MacRoman has, for about 1,500 more characters (Central European, Turkish, Greek, Cyrillic,
   Vietnamese, symbols) and for 1,368 emoji. It shows `?` for others, such as Chinese.
 - It leaves out what only changes an emoji, such as the color of a hand, and shows a family as its people. A flag is
-  `:flag_ca:`, and an emoji without a picture has its name, such as `:fingerprint:`.
+  `:flag_ca:`, and an emoji without a picture has its name, such as `:fingerprint:`. A line shows up to 20 such names,
+  and `?` for the rest, because hundreds of them keep a slow Mac busy for more than a minute.
 - Macs with GlobalTalk Chat take MacRoman only. The room sends them the names of emoji, such as `:tada:`.
 
 ## 7. The Lobby
