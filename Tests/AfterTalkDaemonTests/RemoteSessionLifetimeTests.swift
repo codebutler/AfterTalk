@@ -124,6 +124,45 @@ struct RemoteSessionLifetimeTests {
         await daemon.remove()
     }
 
+    @Test("A stopped service stays in the list, and starts again with its stored settings")
+    func startsStoredService() async throws {
+        let daemon = try await ManagedDaemon("stored")
+        let client = daemon.client
+        var config = DaemonConfig(hostName: "Test")
+        config.services = [
+            DaemonServiceConfig(id: "files", kind: .afpServer, enabled: true, config: daemon.fileServer),
+            DaemonServiceConfig(id: "broken", kind: .afpServer, enabled: false, config: ["volumes": .string("no list")]),
+        ]
+        _ = await daemon.supervisor.reloadConfig(config)
+        func states() async throws -> [String: DaemonServiceState] {
+            guard case .status(let status) = try await client.call(.getStatus) else { return [:] }
+            return Dictionary(uniqueKeysWithValues: status.services.map { ($0.id, $0.state) })
+        }
+        #expect(try await states() == ["files": .running, "broken": .stopped])
+
+        _ = try await client.call(.stopService(serviceID: "files", graceSeconds: nil, message: nil))
+        #expect(try await states() == ["files": .stopped, "broken": .stopped])
+        guard case .value(let started) = try await client.call(.startConfiguredService(serviceID: "files")) else {
+            Issue.record("The service did not start")
+            return
+        }
+        #expect(started["config"]?["allow_guest"]?.boolValue == true)
+        #expect(try await states()["files"] == .running)
+
+        // Neither a second start nor a service that is not in daemon.json changes anything.
+        for id in ["files", "unknown"] {
+            guard case .error = try await client.call(.startConfiguredService(serviceID: id)) else {
+                Issue.record("Started '\(id)'")
+                continue
+            }
+        }
+        #expect(try await states()["files"] == .running)
+        _ = try await client.call(.startConfiguredService(serviceID: "broken"))
+        #expect(try await states()["broken"] == .failed)
+        #expect(DaemonRequest.startConfiguredService(serviceID: "files").requiresAdminRole)
+        await daemon.remove()
+    }
+
     @Test("A printer service for LPR only stays that way after a restart")
     func restartedPrinter() async throws {
         let daemon = try await ManagedDaemon("lpr")

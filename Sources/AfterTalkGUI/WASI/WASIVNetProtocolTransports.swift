@@ -291,10 +291,12 @@ final class WASIEPPCByteStream: EPPCByteStream, @unchecked Sendable {
     }
 }
 
-/// Outcome of racing a virtual TCP read against the RFC 1179 shortfall idle grace timer.
-private enum LPRReadOrIdle: Sendable {
-    case data(Data?)
-    case idleTimeout
+/// What an LPR connection waits for: data, its end, or silence after a data file that came up short (RFC 1179, Section 6.3).
+private enum LPRConnectionEvent: Sendable {
+    case data(Data)
+    /// Nothing came for a while after the piece of data with this number.
+    case idle(since: Int)
+    case closed
 }
 
 // MARK: - 4. RFC 1179 LPR Virtual TCP Print Server (TCP 515)
@@ -505,41 +507,46 @@ actor WASILPRServer {
             return shouldClose
         }
 
-        while !Task.isCancelled && !stateMachine.isClosed {
-            let chunk: Data?
-            if stateMachine.isAwaitingShortfallIdleConfirmation && timeout > .zero {
-                let outcome = await withTaskGroup(of: LPRReadOrIdle.self) { group in
-                    group.addTask { .data(await conn.read()) }
-                    group.addTask {
-                        try? await Task.sleep(for: timeout)
-                        return .idleTimeout
-                    }
-                    let first = await group.next() ?? .idleTimeout
-                    group.cancelAll()
-                    return first
-                }
-                switch outcome {
-                case .idleTimeout:
-                    let actions = stateMachine.finishShortfallOnIdle()
-                    if await execute(actions) { return }
-                    continue
-                case .data(let arrived):
-                    chunk = arrived
-                }
-            } else {
-                chunk = await conn.read()
-            }
+        // One task reads for as long as the connection lives. Cancelling a read that waits would end the
+        // connection's stream for good, and with it the control file that follows a short data file.
+        let (events, arrivals) = AsyncStream.makeStream(of: LPRConnectionEvent.self)
+        let reader = Task {
+            while let data = await conn.read() { arrivals.yield(.data(data)) }
+            arrivals.yield(.closed)
+        }
+        var idleTimer: Task<Void, Never>?
+        /// Counts what arrived, so that a timer that fires late is ignored.
+        var received = 0
+        defer {
+            reader.cancel()
+            idleTimer?.cancel()
+        }
 
-            guard let chunk else {
-                let actions = stateMachine.finishEOF()
-                _ = await execute(actions)
+        for await event in events {
+            let actions: [LPRSessionAction]
+            switch event {
+            case .data(let chunk):
+                received += 1
+                idleTimer?.cancel()
+                actions = stateMachine.feed(chunk)
+            case .idle(let since):
+                guard since == received else { continue }
+                actions = stateMachine.finishShortfallOnIdle()
+            case .closed:
+                _ = await execute(stateMachine.finishEOF(isCutOff: conn.endedInError))
                 return
             }
-            let actions = stateMachine.feed(chunk)
-            if await execute(actions) {
-                return
+            if await execute(actions) || stateMachine.isClosed { return }
+            if stateMachine.isAwaitingShortfallIdleConfirmation && timeout > .zero {
+                let since = received
+                idleTimer = Task {
+                    try? await Task.sleep(for: timeout)
+                    arrivals.yield(.idle(since: since))
+                }
             }
         }
+        // The service was stopped.
+        _ = await execute(stateMachine.finishEOF(isCutOff: true))
     }
 }
 

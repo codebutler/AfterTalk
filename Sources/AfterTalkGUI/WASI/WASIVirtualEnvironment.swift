@@ -548,6 +548,8 @@ final class WASIVirtualEnvironment {
     var dsiTCPServer: WASIVNetDSIServer?
     var slpResponder: WASISLPResponder?
     private var serverTasks: [Task<Void, Never>] = []
+    /// Reads the datagrams of the current peer manager. Importing an identity replaces the manager.
+    private var standaloneP2PRelay: Task<Void, Never>?
     private(set) weak var boundAppState: AppState?
     var pendingMountedVolumeOpens: Set<String> = []
     private(set) var primaryVolume: WASIVFSVolume?
@@ -664,6 +666,12 @@ final class WASIVirtualEnvironment {
         appState.fileSharingService.onServerStateChanged = { [weak appState] core in
             appState?.p2pService.attachAFPServer(core)
         }
+        appState.p2pService.onManagerReplaced = { [weak self, weak appState] in
+            guard let self, let appState else { return }
+            if let manager = appState.p2pService.manager { startStandaloneP2PNodeRelay(manager: manager) }
+            let sharing = appState.fileSharingService
+            if sharing.isRunning || sharing.isStarting { sharing.restart(on: appState.serviceNetworks) }
+        }
         appState.fileSharingService.onPeerOverridesMoved = { [weak appState] in appState?.p2pService.refreshSnapshot() }
         appState.fileSharingService.p2pManagerProvider = { [weak appState] in
             appState?.p2pService.manager
@@ -778,10 +786,7 @@ final class WASIVirtualEnvironment {
                     ))
                 }
 
-                // 2. Bind DDP socket 250 (classic AFP Server Listening Socket) on our real AppleTalkNode.
-                let sock = try await self.openServerSocket()
-
-                // 3. Start real AFPServerCore (AFP 2.2 over ASP/ATP/DDP/EtherTalk Phase 2).
+                // 2. Show the server and its built-in volume in Settings -> AppleShare.
                 let sharing = appState.fileSharingService
                 let persistedBuiltin = sharing.volumes.first {
                     $0.path == Self.sharedVolumePath || $0.path.hasPrefix("memory://")
@@ -791,66 +796,11 @@ final class WASIVirtualEnvironment {
                 let builtinReadOnly = persistedBuiltin?.isReadOnly ?? false
                 // The emulated Mac signs in as a guest and must be able to save to its own shared folder.
                 let builtinGuestReadOnly = persistedBuiltin?.guestReadOnly ?? false
-                var afpConfig = AFPServerConfig(
-                    serverName: serverName,
-                    interface: "wasm0",
-                    localNode: nodeAddr.node,
-                    network: nodeAddr.network,
-                    supportedUAMs: AFPServerUAM.allNames,
-                    allowGuest: sharing.allowGuest
-                )
-                afpConfig.machineType = "Macintosh"
-                afpConfig.enableAppleTalk = true
-                afpConfig.enableTCP = Self.isVirtualLANMode
-                afpConfig.tcpPort = 548
-                afpConfig.advertisedTCPAddresses = ["10.0.2.1"]
-                afpConfig.volumeAccess = [
-                    volume.volumeID: AFPVolumeAccess(
-                        guestAllowed: sharing.allowGuest,
-                        guestReadOnly: builtinReadOnly || builtinGuestReadOnly,
-                        p2pAudience: defaultP2PAudience
-                    ),
-                ]
-                if let mgr = appState.p2pService.manager {
-                    let metaRegistry = sharing.liveVolumeMeta
-                    afpConfig.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in
-                        metaRegistry.lookup(volumeID: vid)
-                    }
-                    afpConfig.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
-                }
-                if !Self.isVirtualLANMode {
-                    afpConfig.loginMessage = "Welcome to \(serverName) — real AFP 2.2 over EtherTalk Phase 2 in WebAssembly!"
-                }
-
-                let core = try await AFPServerCore(
-                    config: afpConfig,
-                    volumes: [volume],
-                    ioFactory: { sock }
-                )
-                self.serverCore = core
-                appState.p2pService.attachAFPServer(core)
-
-                // Sync live in-browser AFPServerCore with `appState.fileSharingService` so
-                // Settings -> AppleShare shows the live server, built-in `AfterTalk Shared`
-                // volume, active sessions, and supports adding real local folders via the
-                // File System Access API (`window.showDirectoryPicker()`) live without restart.
                 sharing.serverName = serverName
                 sharing.enableTCP = Self.isVirtualLANMode
                 sharing.tcpPort = "548"
                 sharing.enableBonjour = false
                 sharing.enableSLP = Self.isVirtualLANMode
-                sharing.serverCore = core
-                sharing.networks = [AppleTalkServedNetwork(interface: "wasm0", address: sock.boundAddress)]
-                sharing.boundTCPAddress = Self.isVirtualLANMode ? "10.0.2.1" : ""
-                sharing.boundTCPPort = Self.isVirtualLANMode ? 548 : 0
-                sharing.slpActive = Self.isVirtualLANMode
-                sharing.startedAt = Date()
-                sharing.isStarting = false
-                sharing.isRunning = true
-                sharing.errorMessage = ""
-                sharing.statusMessage = Self.isVirtualLANMode
-                    ? "Sharing \"\(serverName)\" on wasm0 & TCP/IP (10.0.2.1)"
-                    : "Sharing \"\(serverName)\" on wasm0"
                 var builtinConfig = persistedBuiltin ?? SharedVolumeConfig(
                     name: volumeName,
                     path: Self.sharedVolumePath,
@@ -863,53 +813,24 @@ final class WASIVirtualEnvironment {
                 }
                 sharing.volumes = [builtinConfig]
                 sharing.selectedVolumeIndex = 0
-                sharing.liveVolumeIDs = [builtinConfig.id: volume.volumeID]
-                sharing.liveVolumeMeta.reset([
-                    volume.volumeID: (builtinConfig.name, builtinConfig.p2pAudience, builtinConfig.isReadOnly),
-                ])
 
-                await core.setSessionObserver { [weak sharing] _ in
-                    Task { @MainActor [weak sharing] in
-                        guard let sharing, let activeCore = sharing.serverCore else { return }
-                        let sessions = await activeCore.sessions()
-                        sharing.connectedSessions = sessions
-                        sharing.connectedClients = sessions.count
-                    }
+                // 3. Start the AFP server. Passwords are not kept, so without guests nobody could log in to it
+                //    after a page reload: a normal start then says which password to enter.
+                if sharing.allowGuest {
+                    try await self.startGuestServer(
+                        appState: appState, nodeAddress: nodeAddr, serverName: serverName, volume: volume, builtin: builtinConfig
+                    )
+                } else {
+                    sharing.start(on: appState.serviceNetworks)
                 }
 
-                // Advertise on the node's Names Information Socket (DDP socket 2) so both
-                // AfterTalk's own Chooser and any Classic Mac on the L2 switch discover us via NBP!
-                try sock.registerNBPName(object: serverName, type: "AFPServer", zone: "*")
-                if !Self.isVirtualLANMode {
-                    try? sock.registerNBPName(object: "LaserWriter 8500", type: "LaserWriter", zone: "*")
-                }
-
-                sharing.runner.start { [self] run in
-                    run.onStop { await self.serverEnded(on: sock) }
-                    run.onStop { await core.stop() }
-                    try await core.start()
-                } ended: { error in
-                    sharing.showEnded(error)
-                }
-                await core.waitUntilListening()
-                self.serverRunning = true
-
-                // 3b. Ensure P2P snapshot is synced after AFPServerCore starts (in case P2P was
-                //     started above before AFPServerCore finished listening).
+                // 3b. Ensure P2P snapshot is synced after the AFP server starts (in case P2P was
+                //     started above before it finished listening).
                 if Self.isVirtualLANMode && Self.autoStartP2P && !Self.userStoppedP2P {
                     let p2p = appState.p2pService
                     if (!hadPersistedP2P || p2p.isEnabled) && !p2p.snapshot.isRunning && !p2p.isStarting {
                         p2p.start()
                     }
-                }
-
-                // 3c. In virtual LAN mode, also expose AfterTalk's real AFPServerCore over
-                //     virtual TCP/IP DSI (`10.0.2.1:548`) and advertise it via SLPv1/v2 (UDP :427).
-                if Self.isVirtualLANMode {
-                    let (dsiOk, slpOk) = await self.startVirtualTCPServices(core: core, serverName: serverName, tcpPort: 548)
-                    sharing.boundTCPAddress = dsiOk ? "10.0.2.1" : ""
-                    sharing.boundTCPPort = dsiOk ? 548 : 0
-                    sharing.slpActive = slpOk
                 }
 
                 // 4. In virtual LAN demo mode, automatically start the default "AfterTalk LaserWriter"
@@ -939,7 +860,7 @@ final class WASIVirtualEnvironment {
                     let serverSLS = AppleTalkAddress(
                         network: nodeAddr.network,
                         node: nodeAddr.node,
-                        socket: sock.number
+                        socket: self.activeServerSocketNumber
                     )
                     let clientTransport = WASINodeAFPTransport(node: Self.node, serverSLS: serverSLS)
                     await self.openInitialBrowserSession(
@@ -954,6 +875,112 @@ final class WASIVirtualEnvironment {
             }
         }
         serverTasks.append(bootTask)
+    }
+
+    /// Starts the AFP server of a page that has just loaded, for guests.
+    private func startGuestServer(
+        appState: AppState, nodeAddress nodeAddr: AppleTalkAddress, serverName: String,
+        volume: WASIVFSVolume, builtin: SharedVolumeConfig
+    ) async throws {
+        let sharing = appState.fileSharingService
+        // Bind DDP socket 250 (classic AFP Server Listening Socket) on our real AppleTalkNode.
+        let sock = try await self.openServerSocket()
+
+        // Start real AFPServerCore (AFP 2.2 over ASP/ATP/DDP/EtherTalk Phase 2).
+        var afpConfig = AFPServerConfig(
+            serverName: serverName,
+            interface: "wasm0",
+            localNode: nodeAddr.node,
+            network: nodeAddr.network,
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: sharing.allowGuest
+        )
+        afpConfig.machineType = "Macintosh"
+        afpConfig.enableAppleTalk = true
+        afpConfig.enableTCP = Self.isVirtualLANMode
+        afpConfig.tcpPort = 548
+        afpConfig.advertisedTCPAddresses = ["10.0.2.1"]
+        afpConfig.volumeAccess = [
+            volume.volumeID: AFPVolumeAccess(
+                guestAllowed: sharing.allowGuest,
+                guestReadOnly: builtin.isReadOnly || builtin.guestReadOnly,
+                p2pAudience: builtin.p2pAudience
+            ),
+        ]
+        if let mgr = appState.p2pService.manager {
+            let metaRegistry = sharing.liveVolumeMeta
+            afpConfig.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in
+                metaRegistry.lookup(volumeID: vid)
+            }
+            afpConfig.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
+        }
+        if !Self.isVirtualLANMode {
+            afpConfig.loginMessage = "Welcome to \(serverName) — real AFP 2.2 over EtherTalk Phase 2 in WebAssembly!"
+        }
+
+        let core = try await AFPServerCore(
+            config: afpConfig,
+            volumes: [volume],
+            ioFactory: { sock }
+        )
+        self.serverCore = core
+        appState.p2pService.attachAFPServer(core)
+
+        // Sync live in-browser AFPServerCore with `appState.fileSharingService` so
+        // Settings -> AppleShare shows the live server, built-in `AfterTalk Shared`
+        // volume, active sessions, and supports adding real local folders via the
+        // File System Access API (`window.showDirectoryPicker()`) live without restart.
+        sharing.serverCore = core
+        sharing.boundTCPAddress = Self.isVirtualLANMode ? "10.0.2.1" : ""
+        sharing.networks = [AppleTalkServedNetwork(interface: "wasm0", address: sock.boundAddress)]
+        sharing.boundTCPPort = Self.isVirtualLANMode ? 548 : 0
+        sharing.slpActive = Self.isVirtualLANMode
+        sharing.startedAt = Date()
+        sharing.isStarting = false
+        sharing.isRunning = true
+        sharing.errorMessage = ""
+        sharing.statusMessage = Self.isVirtualLANMode
+            ? "Sharing \"\(serverName)\" on wasm0 & TCP/IP (10.0.2.1)"
+            : "Sharing \"\(serverName)\" on wasm0"
+        sharing.liveVolumeIDs = [builtin.id: volume.volumeID]
+        sharing.liveVolumeMeta.reset([
+            volume.volumeID: (builtin.name, builtin.p2pAudience, builtin.isReadOnly),
+        ])
+
+        await core.setSessionObserver { [weak sharing] _ in
+            Task { @MainActor [weak sharing] in
+                guard let sharing, let activeCore = sharing.serverCore else { return }
+                let sessions = await activeCore.sessions()
+                sharing.connectedSessions = sessions
+                sharing.connectedClients = sessions.count
+            }
+        }
+
+        // Advertise on the node's Names Information Socket (DDP socket 2) so both
+        // AfterTalk's own Chooser and any Classic Mac on the L2 switch discover us via NBP!
+        try sock.registerNBPName(object: serverName, type: "AFPServer", zone: "*")
+        if !Self.isVirtualLANMode {
+            try? sock.registerNBPName(object: "LaserWriter 8500", type: "LaserWriter", zone: "*")
+        }
+
+        sharing.runner.start { [self] run in
+            run.onStop { await self.serverEnded(on: sock) }
+            run.onStop { await core.stop() }
+            try await core.start()
+        } ended: { error in
+            sharing.showEnded(error)
+        }
+        await core.waitUntilListening()
+        self.serverRunning = true
+
+        // In virtual LAN mode, also expose AfterTalk's real AFPServerCore over
+        // virtual TCP/IP DSI (`10.0.2.1:548`) and advertise it via SLPv1/v2 (UDP :427).
+        if Self.isVirtualLANMode {
+            let (dsiOk, slpOk) = await self.startVirtualTCPServices(core: core, serverName: serverName, tcpPort: 548)
+            sharing.boundTCPAddress = dsiOk ? "10.0.2.1" : ""
+            sharing.boundTCPPort = dsiOk ? 548 : 0
+            sharing.slpActive = slpOk
+        }
     }
 
     /// Cleanly pauses live network services (sending P2P `bye` without flipping
@@ -971,10 +998,11 @@ final class WASIVirtualEnvironment {
     /// keeping AfterTalk's own AFP server, Chooser, and WebMCP tools reachable to Public Guests
     /// and non-bridged Trusted Peers (`docs/P2P_PROTOCOL.md` §7.2, §7.3).
     private func startStandaloneP2PNodeRelay(manager: P2PManager) {
+        standaloneP2PRelay?.cancel()
         let service = manager.datagramService
         let localVNet = manager.identity.defaultVirtualNetwork
         let localVNode = manager.identity.defaultVirtualNode
-        let relayTask = Task<Void, Never> {
+        standaloneP2PRelay = Task<Void, Never> {
             while !Task.isCancelled {
                 guard let datagram = try? await service.readDDP() else {
                     break
@@ -1016,7 +1044,6 @@ final class WASIVirtualEnvironment {
                 Self.markTrafficDirtyIfMapVisible()
             }
         }
-        serverTasks.append(relayTask)
     }
 
     /// Creates a real EtherTalk Phase 2 `AFPTransport` targeting an arbitrary AppleTalk

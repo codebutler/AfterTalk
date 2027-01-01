@@ -57,6 +57,9 @@ export class BrowserAdminTransport {
     this.adminChannel = null;
     this._handshakeResolver = null;
     this._handshakeRejecter = null;
+    /** Ends the wait for an answer from the relays. */
+    this._signalingRejecter = null;
+    this.isClosed = false;
     /** Encrypts everything once the handshake has agreed on keys. */
     this._secure = null;
   }
@@ -160,6 +163,10 @@ export class BrowserAdminTransport {
 
     // 1. Create RTCPeerConnection + ordered/reliable `"admin"` DataChannel and gather ICE into SDP offer
     this.pc = new RTCPeerConnection({ iceServers: effectiveIceServers });
+    this.pc.onconnectionstatechange = () => {
+      // A host that is gone without a goodbye does not close the channel.
+      if (this.pc?.connectionState === 'failed') this.close();
+    };
     this.adminChannel = this.pc.createDataChannel('admin', { ordered: true });
     this.adminChannel.binaryType = 'arraybuffer';
 
@@ -181,8 +188,7 @@ export class BrowserAdminTransport {
     this.adminChannel.onclose = () => {
       channelOpenedReject?.(new Error('WebRTC admin DataChannel closed before opening.'));
       this._handshakeRejecter?.(new Error('The remote host closed the connection during the handshake.'));
-      this.onStateChange('disconnected');
-      this.onClose();
+      this.close();
     };
     this.adminChannel.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) this._handleBytes(new Uint8Array(ev.data));
@@ -238,9 +244,11 @@ export class BrowserAdminTransport {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          this._signalingRejecter = null;
           if (err) reject(err);
           else resolve(sdp);
         };
+        this._signalingRejecter = done;
 
         const sendOffer = async (keys) => {
           daemonKeys = keys;
@@ -289,7 +297,8 @@ export class BrowserAdminTransport {
 
           sock.onopen = () => {
             openCount++;
-            const since = Math.floor(Date.now() / 1000) - 5;
+            // The daemon's clock may be behind this one; the check of the offer hash sorts out old answers.
+            const since = Math.floor(Date.now() / 1000) - 300;
             sock.send(JSON.stringify(['REQ', 'answers', { kinds: [20000], '#t': [topicTag], since }]));
             sock.send(JSON.stringify(['REQ', 'keys', { kinds: [30078], '#t': [keyCardTopic] }]));
             if (offerFrame) sock.send(offerFrame);
@@ -343,8 +352,7 @@ export class BrowserAdminTransport {
     }
 
     this.onStateChange('connected');
-    const statusResp = await this.callControl({ getStatus: {} });
-    const status = statusResp?.status?._0 || null;
+    const status = await this.getStatus();
     return {
       ack,
       status,
@@ -382,9 +390,7 @@ export class BrowserAdminTransport {
       ws.onerror = null;
       ws.onclose = (ev) => {
         this._handshakeRejecter?.(new Error(`WebSocket closed during handshake (code ${ev.code}).`));
-        if (this.ws === ws) this.ws = null;
-        this.onStateChange('disconnected');
-        this.onClose();
+        this.close();
       };
       ack = await this._authenticate({
         sendBytes: (bytes) => ws.send(bytes), identity, credential, clientLabel, timeoutMs,
@@ -396,8 +402,7 @@ export class BrowserAdminTransport {
     }
 
     this.onStateChange('connected');
-    const statusResp = await this.callControl({ getStatus: {} });
-    const status = statusResp?.status?._0 || null;
+    const status = await this.getStatus();
     return {
       ack,
       status,
@@ -422,15 +427,47 @@ export class BrowserAdminTransport {
     void this._secure.send(frame);
   }
 
-  callControl(requestObj) {
+  /**
+   * Asks the daemon to start, stop or restart one of its services.
+   * @param {'start' | 'stop' | 'restart'} action
+   */
+  async serviceAction(serviceID, action) {
+    const request = {
+      start: { startConfiguredService: { serviceID } },
+      stop: { stopService: { serviceID } },
+      restart: { restartService: { serviceID } },
+    }[action];
+    if (!request) throw new Error(`Unknown action: ${action}`);
+    const resp = await this.callControl(request);
+    if (resp?.error) throw new Error(resp.error.message || 'The remote host refused this.');
+  }
+
+  /** The daemon's `DaemonRuntimeStatus` now. */
+  async getStatus() {
+    const resp = await this.callControl({ getStatus: {} });
+    if (resp?.error) throw new Error(resp.error.message || 'The remote host gave no status.');
+    return resp?.status?._0 || null;
+  }
+
+  /** @param timeoutMs Starting a service can take a while, but a host that is gone never answers. */
+  callControl(requestObj, timeoutMs = 60000) {
     const id = this.nextRequestID++;
     const frame = encodeControlFrame({ request: { id, request: requestObj } });
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error('The remote host did not answer.'));
+      }, timeoutMs);
+      const settle = (done) => (value) => {
+        clearTimeout(timer);
+        done(value);
+      };
+      this.pending.set(id, { resolve: settle(resolve), reject: settle(reject) });
       try {
         this.sendFrame(frame);
       } catch (err) {
         this.pending.delete(id);
+        clearTimeout(timer);
         reject(err);
       }
     });
@@ -454,14 +491,22 @@ export class BrowserAdminTransport {
     }
   }
 
+  /** Ends the connection and everything that waits for it. Also called when the other side ended it. */
   close() {
+    if (this.isClosed) return;
+    this.isClosed = true;
+    const closed = new Error('Admin session closed.');
+    this._signalingRejecter?.(closed);
+    this._handshakeRejecter?.(closed);
     for (const { reject } of this.pending.values()) {
-      reject(new Error('Admin session closed.'));
+      reject(closed);
     }
     this.pending.clear();
     this._secure = null;
     if (this.adminChannel) { try { this.adminChannel.close(); } catch {} this.adminChannel = null; }
     if (this.pc) { try { this.pc.close(); } catch {} this.pc = null; }
     if (this.ws) { try { this.ws.close(); } catch {} this.ws = null; }
+    this.onStateChange('disconnected');
+    this.onClose();
   }
 }

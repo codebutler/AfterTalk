@@ -15,7 +15,7 @@ import { startAfterTalkHost } from './aftertalk-host.mjs';
 import { PrintPDFManager } from './print-pdf-manager.mjs';
 import { WebSerialBridge } from './webserial-bridge.mjs';
 import { DemoPersistenceStore } from './persistence.mjs';
-import { enterBrowserProfile, resolveProfileConfig } from './profile-lock.mjs';
+import { enterBrowserProfile, resolveProfileConfig, showProfileNotice } from './profile-lock.mjs';
 import { YoreFS, createWasiVfsBackend, mountAFPVolume } from './yorefs.mjs';
 import { createGhosttyTerminalHost } from './terminal-host.mjs';
 import { DesktopWindowManager, renderTaskbarWindows } from './ui/window-manager.mjs';
@@ -31,6 +31,8 @@ import { createSerialPopoverController } from './ui/serial-popover.mjs';
 import { resolveAssetBase, createMachineLauncher } from './machines/launcher.mjs';
 
 const MAX_RECENT_FRAMES = 200;
+const EJECT_FAILED =
+  'A program in the Terminal has changes for it that could not be saved. Stop the program, or make room on the volume, and try again.';
 
 export async function bootDesktop(bootOptions = {}) {
   const stageEl = document.getElementById('desktop-stage');
@@ -495,7 +497,12 @@ export async function bootDesktop(bootOptions = {}) {
     },
     onYoreFSUnmount: async (mountPath) => {
       if (!yorefs) return;
-      await yorefs.unmount(mountPath);
+      try {
+        await yorefs.unmount(mountPath);
+      } catch (err) {
+        console.warn('[AfterTalk YoreFS] Unmount error:', err);
+        throw new Error(EJECT_FAILED);
+      }
     },
     onYoreFSReveal: (mountPath) => {
       openMountedVolumeInFinder(mountPath);
@@ -536,6 +543,8 @@ export async function bootDesktop(bootOptions = {}) {
   }
 
   async function openTerminalWindow() {
+    // After `exit` the window only shows old output.
+    if (terminalState?.host?.hasExited) closeTerminalWindow();
     if (terminalState?.host) {
       wm.focus('terminal');
       terminalState.host.focus();
@@ -652,7 +661,16 @@ export async function bootDesktop(bootOptions = {}) {
       await term?.openAtPath(mountRecord.path);
     },
     onEjectMount: async (mountRecord) => {
-      await yorefs?.unmount(mountRecord.path);
+      try {
+        await yorefs?.unmount(mountRecord.path);
+      } catch {
+        const notice = showProfileNotice(
+          `“${mountRecord.volume}” could not be ejected`,
+          EJECT_FAILED,
+        );
+        notice.buttonLabel?.('OK');
+        notice.onRequest(() => notice.close());
+      }
     },
   });
   desktopIcons.syncMountedVolumeIcons(yorefs.listMounts());
@@ -662,8 +680,24 @@ export async function bootDesktop(bootOptions = {}) {
   serialPopover.updateIndicator();
 
   // Persistence handoff & lifecycle shutdown
+  async function saveForHandoff() {
+    if (!await persistence.flush()) throw new Error('The browser could not store the changes.');
+  }
+
+  /** Saves and ends this session. When saving fails at first, the session goes on. */
   async function stopSessionForHandoff() {
-    if (shuttingDown) return;
+    if (!shuttingDown) {
+      await terminalState?.host?.shell.flushFiles();
+      await machineLauncher.persistAllPram();
+      await saveForHandoff();
+      await endSession();
+    }
+    // Ending it may have changed something.
+    await saveForHandoff();
+    await persistence.close();
+  }
+
+  async function endSession() {
     shuttingDown = true;
     clearInterval(networkIndicatorInterval);
     clearInterval(discoveryPollInterval);
@@ -674,15 +708,13 @@ export async function bootDesktop(bootOptions = {}) {
     await machineLauncher.persistAllPram();
     await machineLauncher.stopAllMachines();
 
+    await terminalState?.host?.shell.saveFiles();
     closeTerminalWindow();
     try { await yorefs?.unmountAll(); } catch {}
     try { aftertalkHost?.shutdownForHandoff(); } catch {}
     try { p2pBridge.stop(); } catch {}
     try { vnetRouter.disableWisp(); } catch {}
     try { await webSerial?.closeAll(); } catch {}
-
-    await persistence.flush();
-    await persistence.close();
   }
 
   async function resetDemoPersistence({ reload = false } = {}) {

@@ -204,6 +204,11 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         kind != .ltoUDP && kind != .tashTalk
     }
 
+    /// ``zones`` without the spaces around a name and without empty names, as this port seeds them.
+    public var seedZones: [String] {
+        zones.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
     /// Effective default zone (explicit `defaultZone` if present in `zones`, else first zone).
     public var effectiveDefaultZone: String? {
         if let explicit = defaultZone, !explicit.isEmpty {
