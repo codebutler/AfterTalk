@@ -75,29 +75,55 @@ def unfinished(output: str) -> list[str]:
     return [name for name, count in (Counter(STARTED.findall(output)) - Counter(ENDED.findall(output))).items() if count]
 
 
-def sample_threads(group: int) -> str:
-    """What the threads of the test program in this process group are doing. Only macOS has `sample`."""
+def test_programs(root: int) -> list[int]:
+    """The processes that `swift test` (`root`) started, its own child first, without SwiftPM's own ones."""
+    children: dict[int, list[tuple[int, str]]] = {}
+    processes = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,comm="], stdout=subprocess.PIPE, text=True, errors="replace")
+    for line in processes.stdout.splitlines():
+        pid, parent, name = line.split(None, 2)
+        children.setdefault(int(parent), []).append((int(pid), os.path.basename(name)))
+    found, waiting = [], [root]
+    while waiting:
+        for pid, name in children.get(waiting.pop(0), []):
+            waiting.append(pid)
+            if name not in ("swift", "swift-test"):
+                found.append(pid)
+    return found
+
+
+def sample_threads(pid: int) -> str:
+    """What the threads of this process are doing. Only macOS has `sample`."""
     if not shutil.which("sample"):
         return ""
-    members = subprocess.run(["pgrep", "-g", str(group)], stdout=subprocess.PIPE, text=True).stdout.split()
-    # `swift test` started the test program, so that is the newest.
-    sample = ["sample", max(members, key=int, default=str(group)), "3", "-mayDie"]
+    sample = ["sample", str(pid), "3", "-mayDie"]
     return subprocess.run(sample, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace").stdout
+
+
+def kill(pids: Iterable[int]) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def run_limited(command: Sequence[str], timeout: float) -> tuple[int, str, str | None]:
     """The exit code and output, and for a command that had to be ended, why."""
-    # A session of its own, so that `swift test` and the test program it starts can be ended together.
-    process = subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True
-    )
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     try:
         output, _ = process.communicate(timeout=timeout)
         return process.returncode, output, None
     except subprocess.TimeoutExpired:
-        threads = sample_threads(process.pid)
-        os.killpg(process.pid, signal.SIGKILL)
-        output, _ = process.communicate()
+        # SwiftPM gives the test program a process group of its own, so they are found by their parents. `swift test`
+        # stays alive: it holds back the last lines of output, and writes them when the test program has ended.
+        programs = test_programs(process.pid)
+        threads = sample_threads(programs[0]) if programs else ""
+        kill(programs)
+        try:
+            output, _ = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            kill([*test_programs(process.pid), process.pid])
+            output, _ = process.communicate()
         waiting = ", ".join(unfinished(output)) or "none"
         return process.returncode, output + threads, f"ended after {timeout:.0f} s, tests that had not finished: {waiting}"
 

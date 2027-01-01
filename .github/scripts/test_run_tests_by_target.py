@@ -1,4 +1,5 @@
 import importlib.util
+import sys
 import time
 import unittest
 from pathlib import Path
@@ -33,19 +34,24 @@ class RunTestsByTarget(unittest.TestCase):
         self.assertIn("exit code 5", by_target.problem("A", 5, "Test run with 12 tests"))
 
     def test_a_target_that_hangs_is_ended_and_its_open_tests_are_named(self):
+        # Like `swift test`: the test program has a process group of its own, and the output is held back until it ends.
         script = """
-echo '◇ Test "One (a)" started.'
-echo '◇ Test two() started.'
-echo '◇ Test "Three" started.'
-echo '✔ Test "One (a)" passed after 0.1 seconds.'
-echo '✔ Test "Three" with 2 test cases passed after 0.1 seconds.'
-sleep 60 & wait
+import subprocess, sys
+print('◇ Test "One (a)" started.')
+print('◇ Test two() started.')
+print('◇ Test "Three" started.')
+print('✔ Test "One (a)" passed after 0.1 seconds.')
+print('✔ Test "Three" with 2 test cases passed after 0.1 seconds.')
+program = subprocess.Popen(["sleep", "60"], start_new_session=True)
+program.wait()
+print("the test program has ended")
 """
         start = time.monotonic()
-        _, output, ended = by_target.run_limited(["sh", "-c", script], timeout=1)
-        self.assertLess(time.monotonic() - start, 30)
+        _, output, ended = by_target.run_limited([sys.executable, "-c", script], timeout=2)
+        self.assertLess(time.monotonic() - start, 25)
+        self.assertIn("the test program has ended", output)
         self.assertIn("Three", output)
-        self.assertEqual(ended, "ended after 1 s, tests that had not finished: two()")
+        self.assertEqual(ended, "ended after 2 s, tests that had not finished: two()")
 
     def test_a_target_in_time_keeps_its_exit_code(self):
         self.assertEqual(by_target.run_limited(["sh", "-c", "echo a; exit 3"], timeout=30), (3, "a\n", None))
