@@ -755,7 +755,7 @@ struct PAPProtocolTests {
     func plainTextKeepsAccents() throws {
         let ps = String(decoding: try PrintOutputBackend.wrapPlainTextAsPostScript("Caf\u{E9} (\u{65E5})"), as: UTF8.self)
         #expect(ps.contains(#"(Caf\351 \(?\)) show"#))
-        #expect(ps.contains("/Encoding ISOLatin1Encoding def"))
+        #expect(ps.contains("/Encoding ISOLatin1Encoding 256 array copy"))
         let plain = String(decoding: try PrintOutputBackend.wrapPlainTextAsPostScript("Cafe"), as: UTF8.self)
         #expect(!plain.contains("ISOLatin1Encoding"))
     }

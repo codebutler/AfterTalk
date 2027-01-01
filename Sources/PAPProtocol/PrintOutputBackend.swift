@@ -928,12 +928,13 @@ public enum PrintOutputBackend {
         // Courier's own encoding has no accented letters where Latin-1 has them, so text with any of these gets
         // the font with `ISOLatin1Encoding` (PostScript Language Reference, Appendix E.5). A few printers with
         // PostScript Level 1 don't know that name, and keep the font as it is.
+        // Latin-1 has the longer minus sign in the place of the hyphen.
         let font = normalized.unicodeScalars.contains { (0xA0...0xFF).contains($0.value) } ? """
             /Courier findfont
             /ISOLatin1Encoding where {
             pop dup length dict begin
             {1 index /FID ne {def} {pop pop} ifelse} forall
-            /Encoding ISOLatin1Encoding def
+            /Encoding ISOLatin1Encoding 256 array copy dup 45 /hyphen put def
             currentdict end
             /Courier-Latin1 exch definefont
             } if
