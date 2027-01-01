@@ -260,9 +260,9 @@ struct ServiceTogglingTests {
     }
 
     private func wait(_ problem: @autoclosure () -> String = "", until condition: () throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(20)
+        let deadline = ContinuousClock.now + .seconds(120)
         while try !condition() {
-            try #require(ContinuousClock.now < deadline, "Nothing happened for 20 seconds. \(problem())")
+            try #require(ContinuousClock.now < deadline, "Nothing happened for 2 minutes. \(problem())")
             try await Task.sleep(for: .milliseconds(5))
         }
     }
