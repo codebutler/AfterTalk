@@ -9,6 +9,7 @@
 
 #if os(WASI)
 public import FoundationEssentials
+import Utilities
 #else
 public import Foundation
 public import AFPProtocol

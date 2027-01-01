@@ -15,6 +15,8 @@ import Utilities
 
     @Test func leadingZerosAreDecimal() {
         #expect(IPv4Text.parse("010.001.000.099") == 0x0A01_0063)
+        // Refusing this one would hand it to the system's name lookup, which reads octal: another computer.
+        #expect(IPv4Text.parse("192.168.000010.20") == 0xC0A8_0A14)
     }
 
     @Test func octetsAreInNetworkOrder() {
@@ -24,7 +26,7 @@ import Utilities
 
     @Test(arguments: [
         "", ".", "...", "1.2.3", "1.2.3.4.5", "1..2.3", "1.2.3.4.", ".1.2.3.4", "256.1.1.1", "1.2.3.999",
-        "+1.2.3.4", "-1.2.3.4", "0001.2.3.4", " 1.2.3.4", "1.2.3.4 ", "0x1.2.3.4", "1,2,3,4", "::1", "localhost",
+        "+1.2.3.4", "-1.2.3.4", " 1.2.3.4", "1.2.3.4 ", "0x1.2.3.4", "1,2,3,4", "::1", "localhost",
         "١.٢.٣.٤", "1.2.3.4\u{301}",
     ])
     func refuses(text: String) {

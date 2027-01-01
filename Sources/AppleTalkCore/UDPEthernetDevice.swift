@@ -23,9 +23,9 @@ public import FoundationEssentials
 public import Foundation
 import Dispatch
 import Logging
-import Utilities
 import NIOConcurrencyHelpers
 #endif
+import Utilities
 
 #if canImport(Darwin)
 import Darwin
