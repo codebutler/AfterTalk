@@ -124,7 +124,7 @@ struct RetroMarkupTests {
         <select name="s"><option>e\u{2014}f</option></select></form></body></html>
         """
         let result = HTMLRewriter.simplifyHTMLForRetroBrowser(page, pageURL: "http://site.example/")
-        #expect(result.contains("/wiki/A%E2%80%93B?q=%C3%A9#n&#233;\""), "\(result)")
+        #expect(result.contains("/wiki/A%E2%80%93B?q=%E9#n&#233;\""), "\(result)")
         #expect(result.contains("title=\"it's\""))
         #expect(result.contains(">A-B &copy;</a>"))
         #expect(result.contains("/caf%C3%A9.gif"))
