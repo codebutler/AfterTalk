@@ -6,9 +6,11 @@
 #if !os(WASI)
 
 import AFPServer
+import AFPSession
 import AppleTalkP2P
 import Foundation
 import RetroProxy
+import Shared
 import TestSupport
 import Testing
 @testable import AfterTalkDaemon
@@ -228,6 +230,7 @@ struct ServiceSettingAgreementTests {
         (["interface": "en1"], "en1"),
         (["type": "ethertalk", "interface": "en1"], "en1"),
         (["type": "ethertalk"], "en0"),
+        ([:], "en0"),
         (["serial_device": "/dev/ttyUSB0"], TashTalkConstants.interfaceString(device: "/dev/ttyUSB0")),
         (["ltoudp_group": "127.0.0.1"], LToUDPConstants.interfaceString(group: "127.0.0.1", port: LToUDPConstants.defaultPort)),
     ])
@@ -237,9 +240,11 @@ struct ServiceSettingAgreementTests {
                 "enable_appletalk": .bool(true), "allow_guest": .bool(true),
                 "transport": .object(transport.mapValues { .string($0) }),
             ],
-            defaultInterface: "en0", requireVolumes: false, secrets: .owner(credentialStore: nil)
+            requireVolumes: false, secrets: .owner(credentialStore: nil)
         )
-        #expect(parsed.config.interface == expected)
+        let spec = try #require(parsed.transportSpec)
+        let network = try spec.resolveNetworkTransport(defaultInterface: "en0").transport
+        #expect(try network == AppleTalkDatagramOpener.resolveTransport(interface: expected))
     }
 
     @Test("The TLS bridge without rules listens on the chosen address only")

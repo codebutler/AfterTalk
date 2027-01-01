@@ -5,6 +5,7 @@ import Foundation
 import Testing
 import AFPProtocol
 import AFPServer
+import AFPSession
 import AfterTalkClient
 import AfterTalkDaemon
 import AfterTalkMCP
@@ -15,6 +16,7 @@ import ClassicMacArchives
 import MCP
 import PPCToolbox
 import RetroProxy
+import Shared
 import TimbuktuProtocol
 @testable import AfterTalkGUI
 
@@ -226,7 +228,7 @@ struct TransferSafetyTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let sharing = FileSharingService(persistsSettings: false)
-        sharing.selectedInterface = FileSharingService.tcpOnlyInterface
+        let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
         sharing.volumes = [SharedVolumeConfig(name: "Files", path: folder.path)]
         sharing.enableTCP = true
         sharing.tcpHost = "127.0.0.1"
@@ -237,14 +239,14 @@ struct TransferSafetyTests {
         var servers = 0
         sharing.onServerStateChanged = { if $0 != nil { servers += 1 } }
         for round in 1...2 {
-            sharing.start(availableInterfaces: ["en0"], allowEphemeralPort: true)
+            sharing.start(on: networks, allowEphemeralPort: true)
             while sharing.isStarting { try? await Task.sleep(for: .milliseconds(5)) }
             #expect(sharing.isRunning && sharing.boundTCPPort != 0)
-            #expect(sharing.boundInterface.isEmpty)
+            #expect(sharing.networks.count == 1 && sharing.networkWarning.isEmpty)
             if round == 1 {
                 #expect(servers == 1)
                 // Keeps the options, without which port 0 would be refused.
-                sharing.restart(availableInterfaces: ["en0"])
+                sharing.restart(on: networks)
                 #expect(sharing.errorMessage.isEmpty)
                 while sharing.isStarting { try? await Task.sleep(for: .milliseconds(5)) }
                 #expect(sharing.isRunning && servers == 2)
@@ -268,7 +270,7 @@ struct TransferSafetyTests {
         sharing.tcpPort = "0"
         sharing.authUsername = "alice"
         sharing.authPassword = ""
-        sharing.start(availableInterfaces: [], enableAppleTalk: false, allowEphemeralPort: true)
+        sharing.start(on: .all(), allowEphemeralPort: true)
         #expect(!sharing.isStarting && !sharing.isRunning)
         #expect(sharing.errorMessage == SharingAccounts.missingPasswordMessage(
             account: "alice", service: "AppleShare"

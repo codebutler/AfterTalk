@@ -36,36 +36,19 @@ extension AppState {
         func update(_ interface: inout String, valid: [String], fallback: String) {
             if interface.isEmpty || !valid.contains(interface) { interface = fallback }
         }
-        if !fileSharingService.isTCPOnly {
-            update(&fileSharingService.selectedInterface, valid: found, fallback: defaultInterface)
-        }
         update(&resolverService.selectedInterface, valid: found, fallback: defaultInterface)
-        let shareable = printSharingInterfaces
-        let shareableDefault = defaultInterface.isEmpty ? (shareable.first ?? "") : defaultInterface
-        update(&printSharingService.selectedInterface, valid: shareable, fallback: shareableDefault)
-        update(&macIPGatewayService.selectedInterface, valid: shareable, fallback: shareableDefault)
-        update(&timeServerService.selectedInterface, valid: shareable, fallback: shareableDefault)
-        update(&chatRoomService.selectedInterface, valid: shareable, fallback: shareableDefault)
+        let shareable = chatRoomInterfaces
+        update(
+            &chatRoomService.selectedInterface, valid: shareable,
+            fallback: defaultInterface.isEmpty ? (shareable.first ?? "") : defaultInterface
+        )
     }
 
     /// The configured AURP peers as interface names.
-    private var aurpInterfaces: [String] {
+    var aurpInterfaces: [String] {
         aurpPeers.compactMap(AURPConstants.parseSpec).map {
             AURPConstants.interfaceString(peerHost: $0.peerHost, peerPort: $0.peerPort, localPort: $0.localPort)
         }
-    }
-
-    /// Interfaces available for Virtual LaserWriter (PAP) sharing:
-    /// active Ethernet interfaces, LocalTalk over UDP (LToUDP), TashTalk, and configured AURP peers.
-    var printSharingInterfaces: [String] {
-        links.interfaces.filter { !$0.isEmpty && $0 != "(none)" }
-            + (mountLabels.supportsLToUDP ? [LToUDPConstants.interfaceString()] : [])
-            + (links.tashTalkInterface.map { [$0] } ?? [])
-            + aurpInterfaces
-    }
-
-    var printSharingInterfaceItems: [NetworkInterfaceItem] {
-        NetworkInterfaceDisplay.items(for: printSharingInterfaces)
     }
 
     /// Interfaces scanned by Chooser discovery for the current browse scope.

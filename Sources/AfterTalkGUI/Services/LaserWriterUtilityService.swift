@@ -215,19 +215,17 @@ final class LaserWriterUtilityService {
         // Also include AfterTalk's locally hosted virtual LaserWriter when running (for WASI /demo/
         // and self-test workflows even before NBP discovery completes).
         let printing = appState.printSharingService
-        if printing.isRunning && printing.enableLaserWriter,
-           let parsedAddr = try? AddressParser.parseAddress(printing.boundAddress) {
-            let iface = printing.boundInterface.isEmpty ? appState.links.defaultInterface : printing.boundInterface
-            let addrKey = "\(parsedAddr.network).\(parsedAddr.node).\(parsedAddr.socket)|\(iface)"
+        // The networks lead to the same printer, so one is enough.
+        if printing.isRunning, let printer = printing.networkPrinters.first(where: { $0.printerType == .laserWriter }) {
+            let addrKey = "\(printer.address.network).\(printer.address.node).\(printer.address.socket)|\(printer.interface)"
             if seenAddresses.insert(addrKey).inserted {
-                let name = printing.printerName.trimmingCharacters(in: .whitespacesAndNewlines)
                 result.append(LaserWriterTargetPrinter(
                     id: "local:\(addrKey)",
-                    name: name.isEmpty ? PrintSharingService.defaultPrinterName : name,
+                    name: printer.printerName,
                     nbpType: PAPConstants.nbpType,
                     zone: printing.zone,
-                    address: parsedAddr,
-                    interface: iface,
+                    address: printer.address,
+                    interface: printer.interface,
                     isLocalVirtual: true
                 ))
             }

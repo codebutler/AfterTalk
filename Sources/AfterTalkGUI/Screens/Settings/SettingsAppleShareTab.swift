@@ -25,7 +25,7 @@ extension SettingsScreen {
             let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
             let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
             let tcpPart = sharing.boundTCPAddress.isEmpty ? "" : ", afp://\(sharing.boundTCPAddress)"
-            subtitle = "Sharing \(namePart)\(tcpPart), \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
+            subtitle = "Sharing \(namePart) \(NetworkInterfaceDisplay.summary(of: sharing.networks))\(tcpPart), \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
             control = .running { [self] in sharing.stop() }
         } else if sharing.isStarting {
             title = "Starting AppleShare..."
@@ -38,13 +38,8 @@ extension SettingsScreen {
             } else {
                 subtitle = "Shares local folders, classic disk images, and remote AFP-over-TCP volumes."
             }
-            let canStart = !sharing.volumes.isEmpty && (!appState.links.interfaces.isEmpty || sharing.enableTCP)
-            control = .stopped(canStart: canStart) { [self] in
-                let iface = sharing.selectedInterface.isEmpty ? appState.links.defaultInterface : sharing.selectedInterface
-                sharing.start(
-                    availableInterfaces: appState.links.interfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+            control = .stopped(canStart: !sharing.volumes.isEmpty) { [self] in
+                sharing.start(on: appState.serviceNetworks)
             }
         }
 
@@ -64,32 +59,11 @@ extension SettingsScreen {
     @UIBuilder func renderAppleShareBody(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Server Name:", "Share on:", "Network:", "Volume Name:", "Username:"],
+            labels: ["Server Name:", "Volume Name:", "Username:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(120, boxInnerWidth - labelColX)
-
-        #if os(WASI)
-        let interfaces = appState.links.interfaceItems
-        #else
-        let interfaces = appState.links.interfaceItems + [
-            NetworkInterfaceItem(bsdName: FileSharingService.tcpOnlyInterface, displayName: "")
-        ]
-        #endif
-        let ifaceBinding = Binding<String>(
-            get: {
-                if sharing.isTCPOnly || appState.links.interfaces.contains(sharing.selectedInterface) {
-                    return sharing.selectedInterface
-                }
-                return appState.links.defaultInterface
-            },
-            set: { newBSD in
-                sharing.selectedInterface = newBSD
-                if sharing.isTCPOnly { sharing.enableTCP = true }
-                sharing.persistConfig()
-            }
-        )
 
         PlatinumGroupBox("Network Identity", width: width) { [self] in
             BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
@@ -102,33 +76,6 @@ extension SettingsScreen {
                 SetNextItemWidth(fieldWidth)
                 InputText("##fs_server_name", text: nameBinding)
 
-                Text("Share on:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                NetworkInterfacePicker(
-                    "##fs_iface",
-                    items: interfaces,
-                    selectedBSDName: ifaceBinding,
-                    width: fieldWidth
-                )
-
-                let netBinding = Binding<String>(
-                    get: { sharing.networkNumber },
-                    set: { sharing.networkNumber = String($0.filter(\.isNumber).prefix(5)); sharing.persistConfig() }
-                )
-                let nodeBinding = Binding<String>(
-                    get: { sharing.localNode },
-                    set: { sharing.localNode = String($0.filter(\.isNumber).prefix(3)); sharing.persistConfig() }
-                )
-                Text("Network:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(84)
-                InputText("##fs_net", text: netBinding)
-                SameLine(spacing: 12)
-                Text("Node:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(56)
-                InputText("##fs_node", text: nodeBinding)
-
                 Spacing()
                 let tcpBinding = Binding<Bool>(
                     get: { sharing.enableTCP },
@@ -138,9 +85,7 @@ extension SettingsScreen {
                     get: { sharing.tcpPort },
                     set: { sharing.tcpPort = String($0.filter(\.isNumber).prefix(5)); sharing.persistConfig() }
                 )
-                BeginDisabled(sharing.isTCPOnly) {
-                    Checkbox("Enable TCP/IP", value: tcpBinding)
-                }
+                Checkbox("Enable TCP/IP", value: tcpBinding)
                 if sharing.enableTCP {
                     SameLine(spacing: 14)
                     Text("Port:").alignTextToFramePadding()
@@ -208,7 +153,7 @@ extension SettingsScreen {
 
         Spacing()
 
-        let shareErrorReserve: Float = sharing.errorMessage.isEmpty ? 0 : 24
+        let shareErrorReserve: Float = (sharing.errorMessage + sharing.networkWarning).isEmpty ? 0 : 24
         // Shared Volumes box chrome + button row (~68) + bottom ClassicSoftwareLinks (~26)
         let foldersTableH = max(84, (UI.contentRegionAvail.y - 96 - shareErrorReserve).rounded(.down))
 
@@ -439,7 +384,7 @@ extension SettingsScreen {
             renderProxyVolumeModal()
         }
 
-        renderPaneError(sharing.errorMessage)
+        renderPaneError(sharing.errorMessage.isEmpty ? sharing.networkWarning : sharing.errorMessage)
 
         renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",

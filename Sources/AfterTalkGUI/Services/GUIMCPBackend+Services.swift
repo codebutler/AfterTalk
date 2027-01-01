@@ -145,12 +145,7 @@ extension GUIMCPBackend {
         await MainActor.run { [monitorTransport] in
             switch guiID {
             case "gui:file_sharing":
-                let svc = appState.fileSharingService
-                let iface = svc.selectedInterface.isEmpty ? appState.links.defaultInterface : svc.selectedInterface
-                svc.start(
-                    availableInterfaces: appState.links.interfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                appState.fileSharingService.start(on: appState.serviceNetworks)
 
             case "gui:retro_proxy":
                 let svc = appState.retroProxyService
@@ -159,28 +154,13 @@ extension GUIMCPBackend {
                 }
 
             case "gui:print_sharing":
-                let svc = appState.printSharingService
-                let iface = svc.selectedInterface.isEmpty ? appState.links.defaultInterface : svc.selectedInterface
-                svc.start(
-                    availableInterfaces: appState.links.interfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                appState.printSharingService.start(on: appState.serviceNetworks)
 
             case "gui:airprint_bridge":
-                let svc = appState.printSharingService
-                let iface = svc.airPrintInterface.isEmpty ? appState.links.defaultInterface : svc.airPrintInterface
-                svc.startAirPrintBridge(
-                    availableInterfaces: appState.printSharingInterfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                appState.printSharingService.startAirPrintBridge(on: appState.serviceNetworks)
 
             case "gui:time_server":
-                let svc = appState.timeServerService
-                let iface = svc.selectedInterface.isEmpty ? appState.links.defaultInterface : svc.selectedInterface
-                svc.start(
-                    availableInterfaces: appState.links.interfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                appState.timeServerService.start(on: appState.serviceNetworks)
 
             case "gui:chat":
                 appState.startChatRoom()
@@ -190,12 +170,7 @@ extension GUIMCPBackend {
                 svc.start()
 
             case "gui:netboot":
-                let svc = appState.netBootService
-                let a2Iface = svc.apple2Interface.isEmpty ? appState.links.defaultInterface : svc.apple2Interface
-                svc.start(
-                    availableInterfaces: appState.printSharingInterfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: a2Iface)
-                )
+                appState.netBootService.start(on: appState.serviceNetworks)
 
             case "gui:router":
                 let svc = appState.routerService
@@ -203,12 +178,7 @@ extension GUIMCPBackend {
                 svc.start()
 
             case "gui:macip":
-                let svc = appState.macIPGatewayService
-                let iface = svc.selectedInterface.isEmpty ? appState.links.defaultInterface : svc.selectedInterface
-                svc.start(
-                    availableInterfaces: appState.links.interfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                appState.macIPGatewayService.start(on: appState.serviceNetworks)
 
             case "gui:packet_monitor":
                 if let protos = cfg["protocols"]?.arrayValue?.compactMap(\.stringValue) {
