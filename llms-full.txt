@@ -2035,6 +2035,10 @@ To add an emoji, click the smiley next to the text field. Pick one from the grou
 
 *Picking an emoji*
 
+To get someone’s attention, type `@` and their name, such as `@Grace`, or right-click them in the list and choose **Mention in Message**. They see their name in bold and are alerted if they’re doing something else.
+
+While someone is typing, you see it below the messages. Anyone who hasn’t touched their mouse or keyboard for five minutes is marked “idle” in the list. Neither is saved, and people who use GlobalTalk Chat don’t take part in either.
+
 The **Chat Activity** window lists everyone in the room, along with their Mac and its system version.
 
 ## Join a room from AfterTalk
@@ -2055,7 +2059,7 @@ Open the [Chooser](https://codebutler.github.io/AfterTalk/docs/chooser/) and sel
 3. Open it. The rooms on your network show up in a few seconds.
 4. Select a room, enter your name and click **Join**.
 
-The list on the right shows who’s in the room and which Mac they’re using. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat.
+The list on the right shows who’s in the room and which Mac they’re using. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat. The list also shows who is typing and who is idle, and you can mention people with `@` here too.
 
 Emoji work too, even on System 6. Click the smiley next to the text field to pick one, or type a name between colons: `:tada:` turns into 🎉. Letters such as ł, й and λ also show up correctly. Only GlobalTalk Chat shows the name of an emoji instead of its picture.
 
@@ -2131,6 +2135,8 @@ To share files and printers with someone, select their computer, click **Ask to 
 ### Write to one person
 
 Double-click someone in the list, or select them and click **Message…**. Only that person can read what you write, and they don’t have to be your peer. Others can tell that you wrote to someone, but not to whom. If their computer is off, the message waits for up to seven days.
+
+While you write to one of your peers, they can see that you’re typing, as long as your computers are connected directly. Nobody sees when you type in the Lobby itself.
 
 People you have written with stay in the list for seven days, marked “away” when they aren’t in the Lobby. Double-click them to read the conversation again or write more.
 
