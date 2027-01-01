@@ -970,7 +970,8 @@ aft mac encode SimpleText --output SimpleText.bin --format macbinary --macbinary
 aft mac encode SimpleText --output SimpleText.hqx --format binhex
 aft mac encode SimpleText --output SimpleText.zip --format maczip
 
-# Decode MacBinary / BinHex or extract a StuffIt / Mac .zip archive preserving forks & FinderInfo
+# Decode MacBinary / BinHex or extract a StuffIt / Mac .zip archive preserving forks & FinderInfo.
+# Files that are already in the folder stay: a new one with the same name becomes "Read Me 2".
 aft mac decode ClassicApp.sit --output-dir ./extracted
 aft mac decode ClassicApp.zip --output-dir ./extracted
 aft mac decode Games.dsk --output-dir ./extracted

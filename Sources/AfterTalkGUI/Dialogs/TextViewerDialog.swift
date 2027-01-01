@@ -68,7 +68,7 @@ struct TextViewerDialog: Screen {
                     let srcLocation = session.serverName.isEmpty
                         ? session.hfsPath
                         : "\(session.serverName) — \(session.hfsPath)"
-                    appState?.openDiskImage(volume: volume, sourceName: sourceName, sourceLocation: srcLocation)
+                    appState?.openDiskImage(volume: volume, sourceName: sourceName, sourceLocation: srcLocation, isFromServer: true)
                 },
                 onArchivePrimaryAction: { [self] item, format in
                     session.openArchive(item, format: format, appState: appState)

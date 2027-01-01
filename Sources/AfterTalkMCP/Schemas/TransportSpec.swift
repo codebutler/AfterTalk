@@ -213,6 +213,15 @@ public indirect enum FileTarget: Codable, Equatable, Sendable {
     case diskImage(source: FileTarget, path: String)
     case archive(source: FileTarget, path: String?)
 
+    /// Whether the file comes from an AFP server, also when it is inside a disk image or an archive there.
+    var isOnServer: Bool {
+        switch self {
+        case .afp: return true
+        case .local: return false
+        case .diskImage(let source, _), .archive(let source, _): return source.isOnServer
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
         case kind
         case sessionID = "session_id"

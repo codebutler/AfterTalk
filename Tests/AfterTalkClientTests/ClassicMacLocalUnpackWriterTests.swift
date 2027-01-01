@@ -27,6 +27,20 @@ struct ClassicMacLocalUnpackWriterTests {
             _ = try ClassicMacLocalUnpackWriter.lowercasedNames(in: dir.appendingPathComponent("missing"))
         }
     }
+
+    #if !canImport(Darwin)
+    @Test("A file avoids a name whose metadata file is already there")
+    func metadataFilesAreKept() {
+        var used: Set<String> = ["._read me"]
+        #expect(ClassicMacLocalUnpackWriter.uniqueLocalName(base: "Read Me", usedLowercased: &used, isFile: true) == "Read Me 2")
+        #expect(ClassicMacLocalUnpackWriter.uniqueLocalName(base: "Read Me", usedLowercased: &used) == "Read Me")
+
+        // An item of the archive can't take the place of another item's metadata file either.
+        used = []
+        #expect(ClassicMacLocalUnpackWriter.uniqueLocalName(base: "foo", usedLowercased: &used, isFile: true) == "foo")
+        #expect(ClassicMacLocalUnpackWriter.uniqueLocalName(base: "._FOO", usedLowercased: &used, isFile: true) == "._FOO 2")
+    }
+    #endif
 }
 
 #endif

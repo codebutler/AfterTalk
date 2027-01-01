@@ -607,7 +607,10 @@ struct DiskImageBrowserScreen: Screen {
                     }
                 },
                 onOpenDiskImageVolume: { [self] volume, sourceName in
-                    appState?.openDiskImage(volume: volume, sourceName: sourceName, sourceLocation: session.quickLookWherePath)
+                    appState?.openDiskImage(
+                        volume: volume, sourceName: sourceName, sourceLocation: session.quickLookWherePath,
+                        isFromServer: session.isFromServer
+                    )
                 },
                 onArchivePrimaryAction: { [self] item, _ in
                     let session = self.session

@@ -241,7 +241,7 @@ struct UnfinishedWorkTests {
         builder.addFile("Inside", in: folder, type: "TEXT", creator: "ttxt")
         builder.addFile("Outside", type: "TEXT", creator: "ttxt")
         let session = DiskImageSession(
-            volume: try HFSVolume.parse(builder.build()), sourceName: "Disk.img", sourceLocation: ""
+            volume: try HFSVolume.parse(builder.build()), sourceName: "Disk.img", sourceLocation: "", isFromServer: false
         )
         session.viewMode = .list
         let shownFolder = try #require(session.items.first { $0.name == "Folder" })
@@ -250,6 +250,36 @@ struct UnfinishedWorkTests {
         #expect(all.map(\.name) == ["Folder", "Inside", "Outside"])
         #expect(session.topLevelItems(all).map(\.name) == ["Folder", "Outside"])
         #expect(session.topLevelItems(all.filter { $0.name == "Inside" }).map(\.name) == ["Inside"])
+    }
+
+    @Test("A disk image whose folder contains itself can't fill the disk")
+    func imageFolderInsideItself() throws {
+        var builder = HFSImageBuilder(volumeName: "Disk")
+        // The first item gets ID 16 and the folder 17, so the folder lies in itself.
+        builder.addFile("Data", in: 17, type: "TEXT", creator: "ttxt", dataFork: Data(count: 2_000))
+        let folder = builder.addFolder("Loop", in: 17)
+        #expect(folder == 17)
+        let volume = try HFSVolume.parse(builder.build())
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent("aft-loop-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: target) }
+        #expect(throws: ClassicMacArchiveError.self) {
+            try DiskImageSession.extract(
+                volume.contents(ofDirectoryID: folder), of: volume, into: target, isFromServer: false
+            )
+        }
+    }
+
+    @Test("The icons of a disk image are read one after another in the background")
+    func imageIcons() async throws {
+        var builder = HFSImageBuilder(volumeName: "Disk")
+        builder.addFile("App", type: "APPL", creator: "TEST", resourceFork: Data(count: 300))
+        let session = DiskImageSession(
+            volume: try HFSVolume.parse(builder.build()), sourceName: "Disk.img", sourceLocation: "", isFromServer: false
+        )
+        let item = try #require(session.items.first)
+        _ = session.resolvedIconTexture(for: item, size: 32, selected: false)
+        await session.iconTask?.value
+        #expect(session.iconTask == nil)
     }
 
     @Test("The largest size a server can send is shown")

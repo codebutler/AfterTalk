@@ -909,6 +909,7 @@ extension AppState {
             do {
                 let macFile = try diskSession.volume.extractFile(hfsItem)
                 try DiskImageSession.writeClassicMacFileLocally(macFile, to: destURL)
+                if diskSession.isFromServer { destURL.markAsDownloaded() }
                 completion(.success((destURL, item.totalForkLength)))
             } catch {
                 StagedItem.remove(at: destURL)

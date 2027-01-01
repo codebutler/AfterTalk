@@ -127,4 +127,72 @@ struct ArchiveLimitsTests {
             )
         }
     }
+
+    @Test("Run-length decoding stops at the length it is given")
+    func runLengthStops() throws {
+        // "A" and ten runs of 255 more, which is 2,541 bytes.
+        let input = Data([0x41]) + Data((0..<10).flatMap { _ in [UInt8(0x90), 0xFF] })
+        let decoded = try StuffItDecompressor.decompress(input, method: 1, uncompressedLength: 100)
+        #expect(decoded == Data(repeating: 0x41, count: 100))
+        #expect(throws: ClassicMacArchiveError.self) {
+            try StuffItDecompressor.decompress(input, method: 1, uncompressedLength: 5_000)
+        }
+        #expect(try BinHex4.decodeRLE90(input, maxDecodedBytes: 0, stopsAtLimit: true).isEmpty)
+    }
+
+    @Test("StuffIt 5 files that share their data are refused")
+    func sharedStuffItData() throws {
+        let archive = stuffIt5(["one", "two"])
+        #expect(try StuffItArchive.parse(archive).unpackedByteCount == 400)
+
+        // Copies of the last entry's header, each of which uses the 200 bytes that follow the last copy.
+        let entrySize = 48 + 3 + 36 + 200
+        let start = archive.count - entrySize
+        let header = archive[start..<(start + 51)]
+        var crafted = archive.prefix(start)
+        let copies = 20
+        for index in 0..<copies {
+            var copy = Data(header)
+            let next = index + 1 < copies ? start + (index + 1) * 87 : 0
+            copy.replaceSubrange(22..<26, with: bigEndian(next, 4))
+            // The data is as long as all the headers after this one, and the real data.
+            let length = (copies - 1 - index) * 87 + 200
+            copy.replaceSubrange(34..<42, with: bigEndian(length, 4) + bigEndian(length, 4))
+            copy.replaceSubrange(32..<34, with: [0, 0])
+            copy.replaceSubrange(32..<34, with: bigEndian(Int(ClassicMacCRC.ibm(copy)), 2))
+            crafted.append(copy + Data(count: 36))
+        }
+        crafted.append(Data(repeating: 0x41, count: 200))
+        #expect(throws: ClassicMacArchiveError.self) { try StuffItArchive.parse(crafted) }
+    }
+
+    @Test("ZIP files that share their data are refused")
+    func sharedZipData() throws {
+        let contents = Data(repeating: 0x42, count: 1_000)
+        let single = storedZip(path: "f", contents: contents)
+        let directoryStart = 30 + 1 + contents.count
+        let entry = single[directoryStart..<(directoryStart + 47)]
+        func zip(entries: Int) -> Data {
+            single.prefix(directoryStart) + Data((0..<entries).flatMap { _ in entry }) + Data(
+                littleEndian(0x0605_4B50, 4) + littleEndian(0, 4) + littleEndian(entries, 2) + littleEndian(entries, 2)
+                    + littleEndian(entries * 47, 4) + littleEndian(directoryStart, 4) + littleEndian(0, 2)
+            )
+        }
+        #expect(try MacZipArchive.parse(zip(entries: 1)).entries.count == 1)
+        #expect(throws: ClassicMacArchiveError.self) { try MacZipArchive.parse(zip(entries: 50)) }
+    }
+
+    @Test("Stored ZIP files count as work, also when the archive turns out damaged")
+    func storedFilesCount() throws {
+        var archive = storedZip(path: "f", contents: Data(repeating: 0x42, count: 1_000))
+        archive[40] ^= 1 // The checksum no longer fits.
+        var expanded = 0
+        #expect(throws: ClassicMacArchiveError.self) {
+            try MacZipArchive.parse(
+                archive, maxEntryBytes: 10_000, maxTotalBytes: 10_000, maxEntries: 10, skippingUnsupported: false,
+                expandedBytes: &expanded
+            )
+        }
+        #expect(expanded == 1_000)
+    }
 }

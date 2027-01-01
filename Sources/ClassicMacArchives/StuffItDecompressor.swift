@@ -107,7 +107,7 @@ public enum StuffItDecompressor {
         case 0:
             return try decompressNone(input, expectedLength: uncompressedLength)
         case 1:
-            return try decompressRLE90(input, expectedLength: uncompressedLength, maxOutputBytes: maxOutputBytes)
+            return try decompressRLE90(input, expectedLength: uncompressedLength)
         case 2:
             return try decompressLZW14(input, expectedLength: uncompressedLength, maxOutputBytes: maxOutputBytes)
         case 3:
@@ -136,12 +136,11 @@ public enum StuffItDecompressor {
 
     // MARK: - Method 1: RLE90
 
-    /// Decompress a StuffIt Method 1 (`RLE90`) fork using ``BinHex4/decodeRLE90(_:maxDecodedBytes:)``.
-    private static func decompressRLE90(_ input: Data, expectedLength: Int, maxOutputBytes: Int) throws -> Data {
-        let decoded = try BinHex4.decodeRLE90(input, maxDecodedBytes: maxOutputBytes)
-        if decoded.count > expectedLength {
-            return Data(decoded.prefix(expectedLength))
-        }
+    /// Decompress a StuffIt Method 1 (`RLE90`) fork using ``BinHex4/decodeRLE90(_:maxDecodedBytes:stopsAtLimit:)``.
+    ///
+    /// Stops at `expectedLength`, like the other methods: a small file must not cost the memory of a large one.
+    private static func decompressRLE90(_ input: Data, expectedLength: Int) throws -> Data {
+        let decoded = try BinHex4.decodeRLE90(input, maxDecodedBytes: expectedLength, stopsAtLimit: true)
         guard decoded.count == expectedLength else {
             throw ClassicMacArchiveError.truncatedData(
                 "RLE90 output shorter than expected (\(decoded.count) < \(expectedLength))"

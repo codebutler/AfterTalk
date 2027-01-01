@@ -75,6 +75,12 @@ public struct StuffItEntry: Equatable, Sendable {
     internal let verifyDataCRC: Bool
     internal let verifyResourceCRC: Bool
 
+    /// Bytes of both forks once they are unpacked, as the header says. Each length can be the largest `Int` of a
+    /// 32-bit system (WebAssembly), so add them only as `Int64`.
+    public var unpackedByteCount: Int64 {
+        Int64(dataUncompressedLength) + Int64(resourceUncompressedLength)
+    }
+
     /// Slash-joined relative path within the archive.
     public var relativePath: String {
         pathComponents.joined(separator: "/")
@@ -255,6 +261,24 @@ public struct StuffItArchive: Sendable {
         }
 
         throw ClassicMacArchiveError.invalidFormat("Data does not start with a recognized StuffIt archive signature")
+    }
+
+    /// Bytes that all files together have once they are unpacked, as their headers say.
+    public var unpackedByteCount: Int64 {
+        entries.reduce(0) { $0 + $1.unpackedByteCount }
+    }
+
+    /// Throws when the files together are larger than a real archive of this size would hold.
+    ///
+    /// For callers that extract one entry after another: each entry has its own limit, but thousands of them could
+    /// still fill a disk. The limit is the one of ``ClassicMacUnpacker``, or 16 times the archive if that is more.
+    public func checkUnpackedSize() throws {
+        let limit = max(ClassicMacUnpackOptions.defaultOptions.maxTotalBytes, Int64(rawData.count) * 16)
+        guard unpackedByteCount <= limit else {
+            throw ClassicMacArchiveError.archiveLimitExceeded(
+                "the files need \(unpackedByteCount) bytes, and at most \(limit) are allowed for this archive"
+            )
+        }
     }
 
     /// Decompress and extract a single file entry into a `ClassicMacFile` with both forks and FinderInfo.
@@ -562,6 +586,8 @@ public struct StuffItArchive: Sendable {
         var visitedOffsets: Set<Int> = []
         var pendingSiblings: [Int] = []
         var cursor = firstEntryOffset
+        // Compressed bytes of all forks that are in the archive.
+        var payloadBytes = 0
 
         func popNextCursor(preferred: Int) -> Int {
             if preferred > 0 && preferred < data.count && !visitedOffsets.contains(preferred) {
@@ -780,6 +806,15 @@ public struct StuffItArchive: Sendable {
                 let dataMethod = data.byte(at: cursor + 46) ?? 0
                 let rsrcOffset = secPos
                 let dataOffset = secPos.saturatingAdd(hasRsrcFork ? rsrcCompLen : 0)
+
+                // Every file has its own data. Entries that share it would unpack a small archive into any amount,
+                // and the work would repeat for each of them. What lies past the end of a cut-off archive is not
+                // counted.
+                let payloadEnd = min(data.count, dataOffset.saturatingAdd(dataCompLen))
+                payloadBytes += max(0, payloadEnd - rsrcOffset)
+                guard payloadBytes <= data.count else {
+                    throw ClassicMacArchiveError.corruptedStructure("StuffIt 5 entries share their data")
+                }
 
                 entries.append(StuffItEntry(
                     pathComponents: fullPath,

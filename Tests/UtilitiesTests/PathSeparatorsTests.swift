@@ -30,7 +30,9 @@ struct PathSeparatorsTests {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         try Data("x".utf8).write(to: url)
+        #expect(!url.isMarkedAsDownloaded)
         url.markAsDownloaded()
+        #expect(URL(fileURLWithPath: url.path).isMarkedAsDownloaded)
         let properties = try #require(try url.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties)
         #expect(properties["LSQuarantineAgentName"] as? String == "AfterTalk")
     }

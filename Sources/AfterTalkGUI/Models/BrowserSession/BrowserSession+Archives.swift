@@ -117,9 +117,8 @@ extension BrowserSession {
                 return (stem.isEmpty ? item.name : stem) + " Folder"
             }()
 
-            let totalExtractBytes = archive.entries.reduce(Int64(0)) {
-                $0 + Int64($1.dataUncompressedLength) + Int64($1.resourceUncompressedLength)
-            }
+            try archive.checkUnpackedSize()
+            let totalExtractBytes = archive.unpackedByteCount
             var doneExtract: Int64 = 0
 
             if writeToServer {
@@ -742,7 +741,9 @@ extension BrowserSession {
                 try Task.checkCancellation()
                 let volume = try HFSVolume.parse(dataFork: dataFork, resourceFork: resourceFork)
                 Task { @MainActor in
-                    appState.openDiskImage(volume: volume, sourceName: item.name, sourceLocation: srcLocation)
+                    appState.openDiskImage(
+                        volume: volume, sourceName: item.name, sourceLocation: srcLocation, isFromServer: true
+                    )
                 }
                 done += item.dataForkLength
             }
@@ -759,12 +760,17 @@ extension BrowserSession {
         let existingNames = Set(allItems.map { $0.name.lowercased() })
 
         startTransfer("Copying from Disk Image...", fileName: hfsItems.first?.name ?? "", totalBytes: 0, refreshWhenCancelled: true) { [weak self] onStatus in
-            func measureHFS(_ list: [HFSCatalogItem], depth: Int) -> Int64 {
-                guard depth < 64 else { return 0 }
+            // The upload goes through the same items, so this also ends one that would be far too large.
+            var allowance = volume.extractionAllowance
+            func measureHFS(_ list: [HFSCatalogItem], depth: Int) throws -> Int64 {
+                guard depth < 64 else { throw BrowserTransferError.maxDepthExceeded }
                 var sum: Int64 = 0
                 for it in list {
+                    try allowance.charge(it)
                     if it.isDirectory {
-                        sum = ForkLengths.sum(sum, measureHFS(volume.contents(ofDirectoryID: it.nodeID), depth: depth + 1))
+                        sum = ForkLengths.sum(
+                            sum, try measureHFS(volume.contents(ofDirectoryID: it.nodeID), depth: depth + 1)
+                        )
                     } else {
                         sum = ForkLengths.sum(sum, ForkLengths.sum(it.dataForkLength, it.resourceForkLength))
                     }
@@ -814,7 +820,7 @@ extension BrowserSession {
                 }
             }
 
-            let total = measureHFS(hfsItems, depth: 0)
+            let total = try measureHFS(hfsItems, depth: 0)
             var done: Int64 = 0
             var used = existingNames
             for hfsItem in hfsItems {

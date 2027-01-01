@@ -11,6 +11,7 @@ import AppleTalkCore
 import ClassicMacArchives
 import PAPProtocol
 import Shared
+import Utilities
 
 extension AppState {
     /// The browser window that takes files dropped from the desktop.
@@ -26,11 +27,13 @@ extension AppState {
 
     // MARK: - HFS Disk Image Browsing
 
-    func openDiskImage(volume: HFSVolume, sourceName: String, sourceLocation: String) {
+    /// - Parameter isFromServer: Whether the image is on a server, or in an archive there.
+    func openDiskImage(volume: HFSVolume, sourceName: String, sourceLocation: String, isFromServer: Bool) {
         let session = DiskImageSession(
             volume: volume,
             sourceName: sourceName,
-            sourceLocation: sourceLocation
+            sourceLocation: sourceLocation,
+            isFromServer: isFromServer
         )
         session.onError = { [weak self] msg in
             self?.showError(title: "Disk Image Error", message: msg)
@@ -43,6 +46,8 @@ extension AppState {
     @discardableResult
     func openLocalDiskImage(url: URL) -> Task<Void, Never> {
         Task { @MainActor [weak self] in
+            // Such a file can come from a server, too. Read now: a copy is deleted soon.
+            let isDownloaded = url.isMarkedAsDownloaded
             // Reading a large image takes time, so it does not happen on the main actor.
             let result = await Task.detached { () -> Result<HFSVolume, any Error> in
                 #if os(WASI)
@@ -53,7 +58,7 @@ extension AppState {
             }.value
             switch result {
             case .success(let volume):
-                self?.openDiskImage(volume: volume, sourceName: url.lastPathComponent, sourceLocation: url.deletingLastPathComponent().path)
+                self?.openDiskImage(volume: volume, sourceName: url.lastPathComponent, sourceLocation: url.deletingLastPathComponent().path, isFromServer: isDownloaded)
             case .failure(let error):
                 self?.showError(title: "Could Not Open Disk Image \"\(url.lastPathComponent)\"", message: error.localizedDescription)
             }
