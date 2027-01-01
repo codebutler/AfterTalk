@@ -53,16 +53,22 @@ def problems(server: Server, names: List[str], minutes: int, clean: bool) -> Lis
     """Compares what each Mac saw with what the room has in its log. An empty list is a good run."""
     found: List[str] = []
     text = server.text()
+    lasts = {name: (reports(server).get(name) or [{}])[-1] for name in names}
+    # This protocol has no number for a message, so a Mac that got no answer can only send it again, and it may
+    # be there twice. More repeats than failed requests would be a fault of the program or the room.
+    failures = sum(last.get("failed", 0) for last in lasts.values())
     for name in names:
-        last = (reports(server).get(name) or [{}])[-1]
+        last = lasts[name]
         if not last.get("done"):
             found.append(f"{name} gave no last report")
             continue
         if last["up"] < minutes * 60:
             found.append(f"{name} ended after {last['up']} seconds")
-        for count in ("gaps", "stuck", *(("failed", "repeats") if clean else ())):
+        for count in ("gaps", "stuck", *(("failed",) if clean else ())):
             if last[count]:
                 found.append(f"{name}: {count}={last[count]}")
+        if last["repeats"] > failures:
+            found.append(f"{name}: repeats={last['repeats']}, with {failures} failed requests")
         # Everything that was in the room before the last report must have arrived, and without a gap, so
         # the last number is enough. Two may still be on their way.
         before = text[:text.rindex(f"R {name} up=")]

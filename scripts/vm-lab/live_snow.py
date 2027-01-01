@@ -88,5 +88,6 @@ class SnowMac(Mac):
 
     def stop(self) -> None:
         super().stop()
-        subprocess.run(["ip", "link", "del", self.tap], stderr=subprocess.DEVNULL)
+        if hasattr(self, "tap"):  # prepare() may have failed before it
+            subprocess.run(["ip", "link", "del", self.tap], stderr=subprocess.DEVNULL)
 
