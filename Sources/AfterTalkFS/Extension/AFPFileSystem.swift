@@ -244,7 +244,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
                 try await client.login(
                     username: username, password: password,
                     allowCleartext: AFPTemporaryMountLogin.allowsCleartextPassword(
-                        serverKey: keychainServerKey, username: username
+                        for: url, serverKey: keychainServerKey, username: username
                     )
                 )
             }

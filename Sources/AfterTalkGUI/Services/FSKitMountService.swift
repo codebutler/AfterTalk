@@ -627,7 +627,10 @@ final class FSKitMountService {
 
         Task { @MainActor [weak self] in
             guard let self else { return }
+            var request = request
             do {
+                // The user already allowed this server to get the password unencrypted.
+                if let openClient, await openClient.sentPasswordUnencrypted { request.allowCleartextPassword() }
                 // Without "keep password" they are saved only for the mount.
                 let temporaryLogin = try AFPTemporaryMountLogin(
                     serverKey: request.keychainKey,
@@ -635,7 +638,7 @@ final class FSKitMountService {
                     password: password,
                     volumeName: volumeName,
                     volumePassword: volumePassword,
-                    allowsCleartext: await openClient?.sentPasswordUnencrypted ?? false
+                    approval: request.approval
                 )
                 defer {
                     if keepPasswordInKeychain { temporaryLogin.keep() } else { temporaryLogin.restore() }

@@ -141,7 +141,7 @@ extension StandaloneMCPBackend {
             password: login.password,
             volumeName: volume ?? "",
             volumePassword: login.volumePassword,
-            allowsCleartext: credentials?.allowCleartextPassword == true
+            approval: request.approval
         )
         defer { temporaryLogin.restore() }
         var args = ["-F", "-t", "aft"]
@@ -189,10 +189,11 @@ extension StandaloneMCPBackend {
         )
         let username = login.isGuest ? nil : login.username
         do {
-            let request = try AFPMountRequest(
+            var request = try AFPMountRequest(
                 network: network, address: address?.description, volumeName: volume ?? "", username: username,
                 readOnly: readOnly
             )
+            if credentials?.allowCleartextPassword == true { request.allowCleartextPassword() }
             return (request, (username, login.password, volumePassword))
         } catch let error as AFPMountRequest.Failure {
             throw AfterTalkMCPError.invalidArgument(error.localizedDescription)

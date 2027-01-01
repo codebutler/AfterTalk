@@ -82,6 +82,9 @@ struct NetworkMapDropTests {
         app.showAppleTalkTools = true
         app.followToolsTunnel()
         #expect(app.toolsTunnel == AURPTunnelID(host: "router.example", localPort: 3870))
+        app.resolverService.aurpPeerHost = "router.example:388"
+        app.followToolsTunnel()
+        #expect(app.toolsTunnel == AURPTunnelID(host: "router.example", localPort: 3870))
         app.resolverService.selectNetwork(of: "eth0")
         app.followToolsTunnel()
         #expect(app.toolsTunnel == nil)

@@ -187,11 +187,15 @@ extension AppState {
 
     /// Leaves the AURP tunnel that AppleTalk Tools is set to, while its window is open, to the tools.
     func followToolsTunnel() {
-        let isTunnel = showAppleTalkTools && resolverService.activeTransportMode == .aurp
-        let tunnel = isTunnel ? AURPTunnelID(
-            host: resolverService.aurpPeerHost.trimmingCharacters(in: .whitespaces).lowercased(),
-            localPort: UInt16(resolverService.aurpLocalPort) ?? AURPConstants.defaultPort
-        ) : nil
+        var tunnel: AURPTunnelID?
+        // The field takes "host" and "host:port".
+        if showAppleTalkTools, resolverService.activeTransportMode == .aurp,
+           let peer = AURPConstants.parseSpec(resolverService.aurpPeerHost) {
+            tunnel = AURPTunnelID(
+                host: peer.peerHost.lowercased(),
+                localPort: UInt16(resolverService.aurpLocalPort) ?? AURPConstants.defaultPort
+            )
+        }
         guard tunnel != toolsTunnel else { return }
         toolsTunnel = tunnel
         updatePausedTunnels()

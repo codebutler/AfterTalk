@@ -15,6 +15,8 @@ final class LinuxNativeWindowHandle: NativeWindowHandle {
     var isHovered: Bool = false
     /// The last size change the app asked for, until it can no longer be undone.
     var recentResize: RecentResize?
+    /// When the window was last opened, in SDL ticks.
+    var lastOpening: UInt64 = 0
 
     init(
         key: String,
@@ -786,6 +788,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
     func showWindow(_ handle: NativeWindowHandle, focus: Bool) {
         guard let linux = handle as? LinuxNativeWindowHandle else { return }
         _ = SDL_ShowWindow(linux.sdlWindow)
+        linux.lastOpening = SDL_GetTicks()
         if focus && !linux.isTooltip {
             _ = SDL_RaiseWindow(linux.sdlWindow)
             focusedWindowKey = linux.key
@@ -800,7 +803,29 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         _ = SDL_RaiseWindow(linux.sdlWindow)
         focusedWindowKey = linux.key
         hasAnyFocusedWindow = true
+        reopenDialog(linux)
     }
+
+    /// Opens a dialog again to get it in front of the window that waits for it.
+    ///
+    /// On Wayland a program can only ask for the focus (`xdg_activation_v1`). Sway by default just marks the
+    /// window as urgent, and the dialog would stay hidden. A window that opens is always put in front.
+    /// SDL can't tell if this is needed: it reports the focus of the waiting window as the dialog's.
+    private func reopenDialog(_ linux: LinuxNativeWindowHandle) {
+        let now = SDL_GetTicks()
+        // Closing it gives the focus to the window behind, which asks for the dialog again.
+        guard linux.isModalWindow, Self.hidesDialogs, now >= linux.lastOpening + 500 else { return }
+        linux.lastOpening = now
+        _ = SDL_HideWindow(linux.sdlWindow)
+        _ = SDL_ShowWindow(linux.sdlWindow)
+    }
+
+    /// Whether a click on a window can put it in front of its own dialog. GNOME and KDE don't let it.
+    private static let hidesDialogs: Bool = {
+        guard let driver = SDL_GetCurrentVideoDriver(), String(cString: driver) == "wayland" else { return false }
+        let desktop = ProcessInfo.processInfo.environment["XDG_CURRENT_DESKTOP"]?.uppercased() ?? ""
+        return !desktop.contains("GNOME") && !desktop.contains("KDE")
+    }()
 
     func setWindowPosition(_ handle: NativeWindowHandle, x: Float, y: Float) {
         guard let linux = handle as? LinuxNativeWindowHandle else { return }
