@@ -190,6 +190,7 @@ public actor RemoteAdminDispatcher {
     private let supervisor: DaemonSupervisor
     private let daemonIdentity: NodeIdentity
     private let configURL: URL?
+    private let identityURL: URL?
     private let pid: Int32
     private var configSnapshot: DaemonConfig
     /// Revision of the file contents in ``configSnapshot``. Older results that arrive late are
@@ -202,11 +203,14 @@ public actor RemoteAdminDispatcher {
     private let revocationCheckInterval: Duration
     private let logger = Logger(label: "com.codebutler.aftertalk.daemon.admin")
 
+    /// - Parameter identityURL: Where `daemonIdentity` is stored, if not beside `configURL`. Clients may
+    ///   not transfer it.
     public init(
         supervisor: DaemonSupervisor,
         daemonIdentity: NodeIdentity,
         config: DaemonConfig,
         configURL: URL? = nil,
+        identityURL: URL? = nil,
         pid: Int32 = 0,
         revocationCheckInterval: Duration = .seconds(5)
     ) {
@@ -215,6 +219,7 @@ public actor RemoteAdminDispatcher {
         self.daemonIdentity = daemonIdentity
         self.configSnapshot = config
         self.configURL = configURL
+        self.identityURL = identityURL
         self.pid = pid
     }
 
@@ -453,15 +458,19 @@ public actor RemoteAdminDispatcher {
     }
 
     /// Checks that a client with `role` may read `rawPath` and returns the resolved location.
-    /// See ``ChunkedFileTransfer/validateDownloadPath(_:config:configURL:role:)``.
+    /// See ``ChunkedFileTransfer/validateDownloadPath(_:config:configURL:identityURL:role:)``.
     public func validateReadablePath(_ rawPath: String, role: AdminRole) throws -> URL {
-        try ChunkedFileTransfer.validateDownloadPath(rawPath, config: configSnapshot, configURL: configURL, role: role)
+        try ChunkedFileTransfer.validateDownloadPath(
+            rawPath, config: configSnapshot, configURL: configURL, identityURL: identityURL, role: role
+        )
     }
 
     /// Checks that an admin may write `rawPath` and returns the resolved location.
-    /// See ``ChunkedFileTransfer/validatePath(_:config:configURL:)``.
+    /// See ``ChunkedFileTransfer/validatePath(_:config:configURL:identityURL:)``.
     public func validateWritablePath(_ rawPath: String) throws -> URL {
-        try ChunkedFileTransfer.validatePath(rawPath, config: configSnapshot, configURL: configURL)
+        try ChunkedFileTransfer.validatePath(
+            rawPath, config: configSnapshot, configURL: configURL, identityURL: identityURL
+        )
     }
 
     /// Serves a single authenticated admin session loop over an ``AdminFrameTransport``.
@@ -1140,12 +1149,13 @@ private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecke
     }
 }
 
-private final class NIOAdminFrameTransport: AdminFrameTransport, @unchecked Sendable {
+final class NIOAdminFrameTransport: AdminFrameTransport, @unchecked Sendable {
     var remoteAddress: String? { channel.remoteAddress?.adminClientAddress }
     private let channel: any Channel
     let incomingFrames: AsyncStream<Data>
     private let budget: AdminInboundBudget?
     private let ownedGroup: MultiThreadedEventLoopGroup?
+    private let closing = OneTimeTask()
 
     init(
         channel: any Channel,
@@ -1170,9 +1180,11 @@ private final class NIOAdminFrameTransport: AdminFrameTransport, @unchecked Send
     func sessionAuthenticated() { budget?.sessionAuthenticated() }
 
     func close() async {
-        try? await channel.close().get()
-        if let ownedGroup {
-            try? await ownedGroup.shutdownGracefully()
+        await closing.run { [channel, ownedGroup] in
+            try? await channel.close().get()
+            if let ownedGroup {
+                try? await ownedGroup.shutdownGracefully()
+            }
         }
     }
 }

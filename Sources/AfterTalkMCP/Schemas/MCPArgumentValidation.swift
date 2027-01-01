@@ -6,6 +6,7 @@
 // desktop app or daemon together with all its sessions.
 
 #if !os(WASI)
+import AfterTalkDaemon
 import Foundation
 import Utilities
 
@@ -145,21 +146,27 @@ enum MCPStoredSecrets {
 
 /// Limits host file access to a set of folders.
 enum MCPLocalPathGuard {
-    /// Returns the path to use for `rawPath`, or throws when it is outside `allowedRoots`.
+    /// Returns the path to use for `rawPath`, or throws when it is outside `allowedRoots` or one of
+    /// `privatePaths`.
     ///
-    /// `nil` roots mean no limit. Otherwise symbolic links are followed first and the resolved path
+    /// Without roots and private paths there is no limit. Otherwise symbolic links are followed first and the resolved path
     /// is returned, so a link inside an allowed folder cannot lead out of it.
-    static func resolve(_ rawPath: String, allowedRoots: [String]?) throws -> String {
+    static func resolve(_ rawPath: String, allowedRoots: [String]?, privatePaths: [String] = []) throws -> String {
         let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
-        guard let allowedRoots else { return expanded }
+        guard allowedRoots != nil || !privatePaths.isEmpty else { return expanded }
         let resolvedURL = URL(fileURLWithPath: expanded).resolvingExistingSymlinks
         guard !resolvedURL.isSymbolicLinkItself else {
             throw AfterTalkMCPError.accessDenied("'\(rawPath)' is a symbolic link to a file that does not exist.")
         }
         let resolved = resolvedURL.path
+        guard !privatePaths.contains(where: { DaemonPrivateFiles.isPath(resolved, in: $0) }) else {
+            throw AfterTalkMCPError.accessDenied("'\(rawPath)' belongs to this host's own configuration and keys.")
+        }
+        guard let allowedRoots else { return resolved }
         let isAllowed = allowedRoots.contains { root in
-            let rootPath = URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath(root)).resolvingExistingSymlinks.path
-            return resolved == rootPath || resolved.hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/")
+            DaemonPrivateFiles.isPath(
+                resolved, in: URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath(root)).resolvingExistingSymlinks.path
+            )
         }
         guard isAllowed else {
             throw AfterTalkMCPError.accessDenied(

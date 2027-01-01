@@ -22,6 +22,9 @@ public struct DaemonSupervisorOptions: Sendable, Equatable {
     /// Where shared folders keep file IDs, comments and attributes between runs
     /// (``AFPServerConfig/volumeStateDirectory``); nil keeps them in memory.
     public var volumeStateDirectory: URL?
+    /// How long a service with ``DaemonServiceConfig/autoRestart`` that could not start waits for the next
+    /// try. The wait doubles after each, up to 5 minutes.
+    public var firstRetryDelay: Duration = .seconds(5)
 
     public init(
         useXPC: Bool = false,
@@ -109,6 +112,9 @@ public actor DaemonSupervisor {
     /// Enabled services that someone stopped. A reload leaves them stopped unless their entry changed.
     private var stoppedServiceIDs: Set<String> = []
 
+    /// Waiting to start a service that failed (``DaemonServiceConfig/autoRestart``).
+    private var retries: [String: Task<Void, Never>] = [:]
+
     private let peers: DaemonPeers
 
     /// - Parameter p2pManager: The connection to trusted peers. Without it, a P2P service uses the
@@ -175,6 +181,7 @@ public actor DaemonSupervisor {
             } catch {
                 logger.error("Failed to start configured service '\(svc.id)' (\(svc.kind.rawValue)): \(error.localizedDescription)")
                 failedServices[svc.id] = (kind: svc.kind, error: error.localizedDescription)
+                startRetries(of: svc, after: error)
                 results.append(DaemonServiceStartResult(id: svc.id, kind: svc.kind, started: false, error: error.localizedDescription))
             }
         }
@@ -236,23 +243,68 @@ public actor DaemonSupervisor {
         // The stops above are part of this reload, so these services start again below.
         stoppedServiceIDs.formIntersection(unchangedIDs)
 
+        for id in retries.keys where !unchangedIDs.contains(id) { retries.removeValue(forKey: id)?.cancel() }
         // A service that never started has no entry in `services`.
         failedServices = failedServices.filter { newEnabledByID[$0.key] != nil || oldConfigByID[$0.key] == nil }
 
         // 2. Start newly added, newly enabled, or changed services.
         for svc in newConfig.services where svc.enabled && svc.kind != .mcp {
-            guard services[svc.id] == nil, !stoppedServiceIDs.contains(svc.id) else { continue }
+            guard services[svc.id] == nil, !startingServiceIDs.contains(svc.id),
+                  !stoppedServiceIDs.contains(svc.id) else { continue }
             do {
                 _ = try await startService(kind: svc.kind.rawValue, config: svc.config, serviceID: svc.id)
                 startedIDs.append(svc.id)
             } catch {
                 failedServices[svc.id] = (kind: svc.kind, error: error.localizedDescription)
+                startRetries(of: svc, after: error)
                 failed[svc.id] = error.localizedDescription
             }
         }
 
         await onServiceChanged?("reload")
         return DaemonReloadResult(stoppedIDs: stoppedIDs.sorted(), startedIDs: startedIDs.sorted(), failed: failed)
+    }
+
+    /// Tries to start `service` again later, with a growing delay, for example because its network
+    /// interface is not there yet after a reboot. Not for settings that are wrong: they stay wrong.
+    private func startRetries(of service: DaemonServiceConfig, after error: any Error) {
+        retries.removeValue(forKey: service.id)?.cancel()
+        guard service.autoRestart, !isShuttingDown, Self.canPass(error) else { return }
+        retries[service.id] = Task { [weak self, options] in
+            var delay = options.firstRetryDelay
+            while true {
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard await self?.retry(service) == true else { return }
+                delay = min(delay * 2, .seconds(300))
+            }
+        }
+    }
+
+    /// - Returns: Whether to try once more.
+    private func retry(_ service: DaemonServiceConfig) async -> Bool {
+        // It may have been started, stopped or changed meanwhile.
+        guard !Task.isCancelled, failedServices[service.id] != nil, config.services.contains(service) else { return false }
+        do {
+            _ = try await startService(kind: service.kind.rawValue, config: service.config, serviceID: service.id)
+            guard !Task.isCancelled else {
+                // Someone stopped or changed it while it was starting.
+                _ = try? await stopService(serviceID: service.id)
+                return false
+            }
+            logger.info("Service '\(service.id)' (\(service.kind.rawValue)) has started after all.")
+            return false
+        } catch {
+            guard !Task.isCancelled, failedServices[service.id] != nil else { return false }
+            failedServices[service.id] = (kind: service.kind, error: error.localizedDescription)
+            return Self.canPass(error)
+        }
+    }
+
+    private static func canPass(_ error: any Error) -> Bool {
+        switch error as? DaemonError {
+        case .invalidArgument, .invalidConfig, .unknownServiceKind: false
+        default: true
+        }
     }
 
     /// Builds a complete ``DaemonRuntimeStatus`` snapshot of the host and all
@@ -435,8 +487,30 @@ public actor DaemonSupervisor {
             throw DaemonError.operationFailed("Daemon supervisor is shutting down.")
         }
 
+        if let router = runningService(sid) as? RouterService { await moveDialIn(of: sid, to: router) }
+        if let dialIn = runningService(sid) as? ARAPService, let routerID = dialIn.routerServiceID {
+            // The router may have started or stopped since the dial-in server looked for it.
+            await dialIn.follow((runningService(routerID) as? RouterService)?.router)
+        }
+
         await onServiceChanged?(sid)
         return try await serviceStatus(serviceID: sid)
+    }
+
+    /// Moves the callers of the dial-in servers that use router service `routerID`.
+    private func moveDialIn(of routerID: String, to router: RouterService?) async {
+        for case let dialIn as ARAPService in runningServices(of: .arap) where dialIn.routerServiceID == routerID {
+            await dialIn.follow(router?.router)
+        }
+    }
+
+    /// The router service `id`, or nil if it is in `daemon.json` but does not run.
+    func router(_ id: String) throws -> RouterService? {
+        if let router = runningService(id) as? RouterService { return router }
+        guard runningService(id) == nil, config.services.contains(where: { $0.id == id && $0.kind == .router }) else {
+            throw DaemonError.invalidArgument("There is no router service with the ID '\(id)' (router_service_id).")
+        }
+        return nil
     }
 
     private func managedServiceType(of kind: DaemonServiceKind) -> (any ManagedService.Type)? {
@@ -474,10 +548,21 @@ public actor DaemonSupervisor {
             ])
         }
 
+        let retry = retries.removeValue(forKey: serviceID)
+        retry?.cancel()
         guard let entry = services.removeValue(forKey: serviceID) else {
-            throw DaemonError.serviceNotFound(serviceID)
+            // Nothing runs, but it would have been started again.
+            guard retry != nil, let failed = failedServices.removeValue(forKey: serviceID) else {
+                throw DaemonError.serviceNotFound(serviceID)
+            }
+            stoppedServiceIDs.insert(serviceID)
+            await onServiceChanged?(serviceID)
+            return .object([
+                "service_id": .string(serviceID), "kind": .string(failed.kind.rawValue), "stopped": .bool(true),
+            ])
         }
         stoppedServiceIDs.insert(serviceID)
+        if entry.service is RouterService { await moveDialIn(of: serviceID, to: nil) }
         await entry.parts.stop()
         await onServiceChanged?(serviceID)
         return .object(["service_id": .string(serviceID), "kind": .string(entry.kind.rawValue), "stopped": .bool(true)])
@@ -568,6 +653,8 @@ public actor DaemonSupervisor {
 
     public func shutdown() async {
         isShuttingDown = true
+        for retry in retries.values { retry.cancel() }
+        retries.removeAll()
         let serviceIDs = Array(services.keys)
         for sid in serviceIDs {
             _ = try? await stopService(serviceID: sid)

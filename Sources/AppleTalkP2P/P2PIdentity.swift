@@ -270,29 +270,40 @@ public struct NodeIdentity: Sendable, Equatable {
             .appendingPathComponent("p2p_identity.json")
     }
 
+    /// The identity in `url`, or a new one that is saved there.
+    ///
+    /// Two programs that start together, such as a daemon and `aft daemon invite`, get the same identity:
+    /// only one of them can create the file, and the other then reads it.
     public static func loadOrCreate(at url: URL = defaultStorageURL) throws -> NodeIdentity {
-        if FileManager.default.fileExists(atPath: url.path) {
-            // Creating a new identity over an unreadable file would silently cut the user off
-            // from every peer that trusts the old one.
-            guard let data = try? Data(contentsOf: url),
-                  let stored = try? JSONDecoder().decode(StoredIdentityFile.self, from: data),
-                  stored.version == StoredIdentityFile.currentVersion,
-                  let seed = Data(p2pHexString: stored.seedHex),
-                  seed.count == 32 else {
-                throw P2PIdentityError.unreadableIdentityFile(url.path)
-            }
-            return try NodeIdentity(seed: seed)
-        }
+        if let stored = try load(from: url) { return stored }
         let identity = try NodeIdentity()
-        try identity.save(to: url)
-        return identity
+        if try PrivateFile.create(try identity.fileContents(), at: url) { return identity }
+        guard let stored = try load(from: url) else { throw P2PIdentityError.unreadableIdentityFile(url.path) }
+        return stored
+    }
+
+    /// Nil if there is no file.
+    private static func load(from url: URL) throws -> NodeIdentity? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        // Creating a new identity over an unreadable file would silently cut the user off
+        // from every peer that trusts the old one.
+        guard let data = try? Data(contentsOf: url),
+              let stored = try? JSONDecoder().decode(StoredIdentityFile.self, from: data),
+              stored.version == StoredIdentityFile.currentVersion,
+              let seed = Data(p2pHexString: stored.seedHex),
+              seed.count == 32 else {
+            throw P2PIdentityError.unreadableIdentityFile(url.path)
+        }
+        return try NodeIdentity(seed: seed)
+    }
+
+    private func fileContents() throws -> Data {
+        try JSONEncoder().encode(StoredIdentityFile(version: StoredIdentityFile.currentVersion, seedHex: seed.p2pHexString))
     }
 
     public func save(to url: URL = defaultStorageURL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let stored = StoredIdentityFile(version: StoredIdentityFile.currentVersion, seedHex: seed.p2pHexString)
-        let data = try JSONEncoder().encode(stored)
-        try PrivateFile.write(data, to: url)
+        try PrivateFile.write(try fileContents(), to: url)
     }
 }
 
@@ -794,25 +805,51 @@ enum PrivateFile {
         #if os(WASI)
         try data.writeAtomicallyIfSupported(to: url)
         #else
+        try withTemporaryFile(data, for: url) { temporary in
+            guard rename(temporary, url.path) == 0 else { throw failure("replace", url) }
+        }
+        #endif
+    }
+
+    #if !os(WASI)
+    /// Like ``write(_:to:)``, but never replaces a file. Creates the folder if needed.
+    ///
+    /// - Returns: False if there is a file already. Nobody ever sees a file with half its contents.
+    static func create(_ data: Data, at url: URL) throws -> Bool {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return try withTemporaryFile(data, for: url) { temporary in
+            // Unlike rename, link fails if the name is taken.
+            let isCreated = link(temporary, url.path) == 0
+            guard isCreated || errno == EEXIST else { throw failure("create", url) }
+            unlink(temporary)
+            return isCreated
+        }
+    }
+
+    /// Runs `body` with the path of a new file beside `url` that holds `data`. Removes it if `body` fails.
+    private static func withTemporaryFile<Result>(
+        _ data: Data, for url: URL, _ body: (String) throws -> Result
+    ) throws -> Result {
         let temporary = url.deletingLastPathComponent()
             .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
-        func failure(_ operation: String) -> CocoaError {
-            CocoaError(.fileWriteUnknown, userInfo: [
-                NSFilePathErrorKey: url.path,
-                NSLocalizedDescriptionKey: "Could not \(operation) '\(url.path)': \(String(cString: strerror(errno)))",
-            ])
-        }
         let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw failure("create") }
+        guard fd >= 0 else { throw failure("create", url) }
         do {
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             try handle.write(contentsOf: data)
             try handle.close()
-            guard rename(temporary.path, url.path) == 0 else { throw failure("replace") }
+            return try body(temporary.path)
         } catch {
             unlink(temporary.path)
             throw error
         }
-        #endif
     }
+
+    private static func failure(_ operation: String, _ url: URL) -> CocoaError {
+        CocoaError(.fileWriteUnknown, userInfo: [
+            NSFilePathErrorKey: url.path,
+            NSLocalizedDescriptionKey: "Could not \(operation) '\(url.path)': \(String(cString: strerror(errno)))",
+        ])
+    }
+    #endif
 }

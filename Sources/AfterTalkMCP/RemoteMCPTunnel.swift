@@ -100,23 +100,10 @@ public actor MCPBinaryTunnelTransport: Transport {
 /// attaching an isolated `MCP.Server` backed by the daemon's `DaemonSupervisor`.
 public enum DaemonMCPTunnelFactory {
 
-    /// Accepts an incoming `.mcp` channel on the daemon, enforcing
-    /// `config.remoteManagement.allowMCPTunneling` and mapping `AdminRole.readOnly`
-    /// directly onto `MCPConfiguration(readOnly: true)`, without connections to other computers.
-    ///
-    /// Host files are limited to `remoteManagement.allowedBrowseRoots`, as on the CBOR control plane.
-    /// With no folders configured, administrators are not limited (they already manage every service)
-    /// and read-only clients cannot reach host files at all.
-    public static func acceptMCPChannel(
-        channel: BinaryTunnelChannel,
-        supervisor: DaemonSupervisor,
-        config: DaemonConfig,
-        role: AdminRole
-    ) -> BinaryTunnelOpenAck {
-        guard config.remoteManagement.allowMCPTunneling else {
-            return BinaryTunnelOpenAck(ok: false, error: "MCP tunneling is disabled on this daemon.")
-        }
-
+    /// What a client with `role` may do over the tunnel.
+    static func configuration(
+        for role: AdminRole, config: DaemonConfig, configURL: URL?, identityURL: URL?
+    ) -> MCPConfiguration {
         let effectiveReadOnly = (role != .admin)
         let browseRoots = config.remoteManagement.allowedBrowseRoots.filter {
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -132,6 +119,33 @@ public enum DaemonMCPTunnelFactory {
             allowedLocalRoots: effectiveReadOnly || !browseRoots.isEmpty ? browseRoots : nil
         )
         mcpConfig.allowsConnections = !effectiveReadOnly
+        mcpConfig.privateLocalPaths = DaemonPrivateFiles.paths(
+            config: config, configURL: configURL, identityURL: identityURL
+        )
+        return mcpConfig
+    }
+
+    /// Accepts an incoming `.mcp` channel on the daemon, enforcing
+    /// `config.remoteManagement.allowMCPTunneling` and mapping `AdminRole.readOnly`
+    /// directly onto `MCPConfiguration(readOnly: true)`, without connections to other computers.
+    ///
+    /// Host files are limited to `remoteManagement.allowedBrowseRoots`, as on the CBOR control plane.
+    /// With no folders configured, administrators are not limited (they already manage every service)
+    /// and read-only clients cannot reach host files at all. The daemon's own files are out of reach for
+    /// both, as in file transfers (``DaemonPrivateFiles``).
+    public static func acceptMCPChannel(
+        channel: BinaryTunnelChannel,
+        supervisor: DaemonSupervisor,
+        config: DaemonConfig,
+        configURL: URL? = nil,
+        identityURL: URL? = nil,
+        role: AdminRole
+    ) -> BinaryTunnelOpenAck {
+        guard config.remoteManagement.allowMCPTunneling else {
+            return BinaryTunnelOpenAck(ok: false, error: "MCP tunneling is disabled on this daemon.")
+        }
+
+        let mcpConfig = configuration(for: role, config: config, configURL: configURL, identityURL: identityURL)
         let backend = StandaloneMCPBackend(
             configuration: mcpConfig,
             daemonSupervisor: supervisor
@@ -160,7 +174,7 @@ public enum DaemonMCPTunnelFactory {
             ok: true,
             metadata: [
                 "host_name": .string(config.hostName),
-                "read_only": .bool(effectiveReadOnly),
+                "read_only": .bool(mcpConfig.readOnly),
             ]
         )
     }

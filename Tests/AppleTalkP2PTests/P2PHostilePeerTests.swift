@@ -474,6 +474,22 @@ struct P2PTrustStoreHardeningTests {
         #expect(try Data(contentsOf: url.appendingPathExtension("unreadable")) == Data("{ damaged".utf8))
     }
 
+    @Test("Programs that start together get the same new identity")
+    func newIdentityIsCreatedOnce() async throws {
+        let folder = try makeTempDir("identity-race")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for round in 0..<10 {
+            let url = folder.appendingPathComponent("new folder \(round)/identity.json")
+            let peerIDs = try await withThrowingTaskGroup(of: String.self) { group in
+                for _ in 0..<8 { group.addTask { try NodeIdentity.loadOrCreate(at: url).peerID } }
+                return try await group.reduce(into: Set<String>()) { $0.insert($1) }
+            }
+            #expect(peerIDs == [try NodeIdentity.loadOrCreate(at: url).peerID])
+            // Nothing else is left behind.
+            #expect(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path) == ["identity.json"])
+        }
+    }
+
     @Test("A damaged identity file is not replaced, and a new one is private")
     func identityFile() throws {
         let directory = try makeTempDir()
