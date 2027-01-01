@@ -18,6 +18,8 @@ public actor StubSession: AFPServerSession {
 
     private var queue: [AFPIncomingCommand] = []
     public private(set) var responses: [AFPServerResponse] = []
+    /// How long the client said it sleeps, `nil` while it is awake.
+    public private(set) var sleepMode: Duration?
 
     /// - Parameters:
     ///   - supportsAFP3: True for a TCP client, false for a client on AppleTalk, which is limited
@@ -52,5 +54,6 @@ public actor StubSession: AFPServerSession {
 
     public func requestWriteData(bufferSize: Int) async throws -> Data { Data() }
     public func sendAttention(_ flags: UInt16) async throws {}
+    public func setSleepMode(duration: Duration?) { sleepMode = duration }
     public func close() async {}
 }

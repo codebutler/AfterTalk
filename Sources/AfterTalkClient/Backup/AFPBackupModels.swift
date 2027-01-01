@@ -160,6 +160,9 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
     /// When the server, volume or folder of this target was last changed, for the overdue warning.
     /// ``AFPBackupManager/upsertJob(_:credentials:)`` sets it.
     public var sourceChangedAt: Date?
+    /// The ``destinationPath`` of the last successful run. ``AFPBackupManager`` sets it. When that folder is missing
+    /// later, its disk is probably not connected.
+    public var lastUsedDestination: String?
 
     /// The folder of the server that this target backs up.
     var source: AFPBackupSource {

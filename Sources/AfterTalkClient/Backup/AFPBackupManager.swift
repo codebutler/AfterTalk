@@ -153,6 +153,7 @@ public actor AFPBackupManager {
         var job = job
         if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
             job.sourceChangedAt = jobs[idx].source == job.source ? jobs[idx].sourceChangedAt : Date()
+            job.lastUsedDestination = jobs[idx].lastUsedDestination
             jobs[idx] = job
         } else {
             jobs.append(job)
@@ -411,6 +412,9 @@ public actor AFPBackupManager {
                     snapshotCache[jobID] = updated
                 }
             }
+            if !dryRun, manifest.status.countsAsSuccess {
+                await rememberDestination(job.destinationPath, ofJobID: jobID)
+            }
             if isCurrentRun && jobs.contains(where: { $0.id == jobID }) {
                 if manifest.status == .failed {
                     lastErrors[jobID] = manifest.errors.first?.message ?? "Backup failed."
@@ -523,6 +527,16 @@ public actor AFPBackupManager {
         guard runningTasks[prog.jobID]?.token == runToken else { return }
         activeProgress[prog.jobID] = prog
         notifyObserver()
+    }
+
+    private func rememberDestination(_ path: String, ofJobID jobID: String) async {
+        guard let index = jobs.firstIndex(where: { $0.id == jobID }), jobs[index].lastUsedDestination != path else { return }
+        jobs[index].lastUsedDestination = path
+        do {
+            try await persistJobs()
+        } catch {
+            logger.error("The list of backups could not be saved: \(error.localizedDescription)")
+        }
     }
 
     private func notifyObserver() {
