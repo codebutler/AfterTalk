@@ -9,8 +9,9 @@ description: Run AfterTalk’s AppleTalk and file sharing engine in a web browse
 
 - **Classic Mac emulators in the browser.** An emulator such as [Infinite Mac](https://infinitemac.org) can connect its virtual Ethernet port to the module. The emulated Mac then sees an AppleShare server in its Chooser, backed by storage that the web page provides.
 - **Web apps that browse Mac disks.** A page can list the AppleTalk file servers it can reach and copy files to and from their shared disks.
-- **Browser-to-browser networks & Web Demo `wasm0` peering:** With the interactive [Web Demo](/AfterTalk/demo/) (which bridges its booted System 6.0.8 / System 7.5.5 virtual Macs on `wasm0` directly across WebRTC and `BroadcastChannel` tabs with deterministic `AfterTalk-<4HEX>` display names), two browsers — or a browser and native AfterTalk — connect over WebRTC as [Trusted Peers](/AfterTalk/docs/peers/). JavaScript handles discovery and the connection, and the module handles AppleTalk and file sharing.
-- **Resizable Classic Mac windows:** In the [Web Demo](/AfterTalk/demo/), drag the grow box in the bottom-right corner of any Classic Mac window to scale its screen. The aspect ratio stays locked, and the size snaps to 1x and 2x for sharp pixels. The zoom box returns the window to actual size (click again for your previous size), and the collapse box rolls it up to its title bar. As in Mac OS 9, only the active window shows these title bar buttons.
+- **Networks between browsers.** Two browsers, or a browser and the AfterTalk app, can link up as [peers](/AfterTalk/docs/peers/) over WebRTC. Your JavaScript makes the connection, and the module handles AppleTalk and file sharing.
+
+To see all of this at work, open the [Web Demo](/AfterTalk/demo/), which runs System 6 and System 7 in your browser. Drag the corner of a Mac’s window to make its screen larger.
 
 The web page supplies the network connection and the storage. The module doesn’t open network connections of its own.
 

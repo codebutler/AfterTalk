@@ -1,18 +1,19 @@
 ---
 title: Remote control
-description: View and control a vintage Mac’s screen, project your screen onto it, chat, send audio, push files, and run remote admin actions over Apple Network Assistant, ARD 1.x, or Timbuktu Pro.
+description: See and control a vintage Mac’s screen, show it yours, chat, copy files and more.
 ---
 
 AfterTalk shows a vintage Mac’s screen in a window and sends it your clicks and keystrokes. It works with Macs running [Apple Network Assistant](https://macintoshgarden.org/apps/apple-network-assistant-401) 3.6–4.0, [Apple Remote Desktop 1.x](https://macintoshgarden.org/apps/apple-remote-desktop-1) (1.0–1.2), or [Timbuktu Pro](https://macintoshgarden.org/apps/timbuktu-pro-524-60) 3–5 over AppleTalk or IP.
 
 ## View or control a Mac
 
-1. On the vintage Mac, enable remote access in Apple Network Assistant 3.6–4.0, Apple Remote Desktop 1.0–1.2, or Timbuktu Pro 3–5 and allow the privileges you need.
-2. In AfterTalk, open **Chooser → Remote Control**. Click **Refresh** to scan again, or **Add IP…** to add a host by IP address (`ANA / ARD`, `Timbuktu`, or `Program Linking`).
-3. Select the Mac and click **Observe…** (view-only) or **Control…** (keyboard and mouse), then authenticate.
-4. Inside a live **ANA/ARD** or **Timbuktu Pro** screen window, use the single-row icon-only Classic Mac Platinum toolbar across the top to toggle between **Observe** and **Control**, capture crisp 1× screenshots or animated GIF recordings, send Classic Mac special key combinations, manage the clipboard, or run protocol-specific tools. Close the window to disconnect cleanly.
+1. On the vintage Mac, turn on access in Network Assistant, Remote Desktop or Timbuktu, and allow what you want to do.
+2. In AfterTalk, open **Chooser → Remote Control**. If the Mac isn’t there, click **Refresh**, or **Add IP…** to enter its address.
+3. Select the Mac and click **Observe…** to watch its screen or **Control…** to use it. Then sign in.
 
-If only **Program Linking…** is available for a Mac, you can [send AppleScript commands](/AfterTalk/docs/linking/) rather than viewing its screen.
+To disconnect, close the window.
+
+If a Mac offers only **Program Linking…**, you can’t see its screen, but you can [send it AppleScript commands](/AfterTalk/docs/linking/).
 
 ![The Remote Control list in AfterTalk with five vintage Macs and the Observe and Control buttons](/AfterTalk/gui/light/remote.png)
 ![The Remote Control list in AfterTalk with five vintage Macs and the Observe and Control buttons](/AfterTalk/gui/dark/remote.png)
@@ -26,16 +27,15 @@ If only **Program Linking…** is available for a Mac, you can [send AppleScript
 
 ## Remote Control toolbar
 
-Both **ANA/ARD** and **Timbuktu Pro** remote screen windows share a compact single-row icon-only Platinum toolbar above the live Mac display:
+The buttons above the screen do the following:
 
-- **Observe | Control toggle** — Two-segment icon toggle (Eye | Arrow Cursor) available on both **ANA/ARD** and **Timbuktu Pro**. Switch freely between view-only **Observe** and interactive **Control** (**⌘⇧O** returns to Observe) without reconnecting; on Observe-only Timbuktu sessions, Control remains disabled.
-- **1× PNG Screenshot (`⌘⇧S`)** — Saves the live remote framebuffer at exact native 1× pixel resolution as a lossless PNG (no bilinear scaling blur).
-- **Animated GIF Recording (`⌘⇧R`)** — Records the live remote screen off-thread to a compact animated GIF89a using a Classic Mac 256-color palette and delta sub-frames. While recording, the button switches to a pressed Stop control with a live elapsed timer (`■ 0:12`); click it (or press **⌘⇧R**) to stop and save the `.gif`.
-- **Send Keys (`Keys ▾`)** — Sends authentic Classic Mac ADB virtual keycodes and modifier sequences for shortcuts normally intercepted by modern macOS, Linux, or browsers:
-  - **System shortcuts:** `Cmd+Shift+3` (Classic Mac screenshot), `Cmd+Shift+4` (selection screenshot), `Cmd+Opt+Esc` (Force Quit), `Cmd+Power` (MacsBug / MicroBug interrupt), and `Cmd+Tab` (Application Switcher).
-  - **Extended keys:** `Help`, `Clear`, `Forward Delete (Del)`, and function keys `F1`–`F15`.
-- **Clipboard (`Clipboard ▾`)** — **Pull Clipboard from Mac**, **Push Clipboard to Mac**, **Type Clipboard as Keystrokes**, and checkable **Auto-Sync Clipboard**.
-- **Protocol tools** — **Send FlashNote…** in Timbuktu Pro windows, or **Lock Screen / Unlock Screen** and **Actions ▾** (`Copy Items…`, `Send Message…`, `Text Chat…`, `Audio…`, `Share Screen…`, `Refresh`) in ANA/ARD windows.
+- **Observe | Control** switches between watching and controlling without reconnecting. **⌘⇧O** goes back to watching. If a Timbuktu Mac only lets you watch, you can’t switch to **Control**.
+- **Screenshot** (**⌘⇧S**) saves the screen as a PNG picture at its original size.
+- **GIF Recording** (**⌘⇧R**) records the screen as an animated GIF. Click the button again to stop and save it.
+- **Keys ▾** sends key combinations that your own computer would otherwise catch, such as **⌘⌥Esc** to force an application to quit or **⌘⇧3** to take a screenshot on the Mac. It also has keys that modern keyboards lack, such as **Help** and **F13**.
+- **Clipboard ▾** copies your clipboard to the Mac or the Mac’s clipboard to you. See [Clipboard sync](#clipboard-sync).
+
+Timbuktu windows also have a button for sending a **FlashNote**. Network Assistant and Remote Desktop windows have buttons to lock the screen and for the actions below.
 
 ## Remote actions (`Actions…`)
 
@@ -43,65 +43,71 @@ Select a Mac in **Chooser → Remote Control** (or right-click it) and open **Ac
 
 ### Share Screen (ANA & ARD 1.x)
 
-Project a **Display**, **Window**, **Active Remote Screen**, or **Image File…** (PNG/PPM) from your modern computer onto the vintage Mac’s display. Choose color depth (**Auto (Recommended)**, **Thousands (16-bit Tiles)**, or **256 Colors (8-bit Classic CLUT)**), frame rate (**2–15 fps**), and **Scale to fit Classic Mac display**, then click **Share** (**Stop Sharing** when finished).
+Show your screen, a single window or a picture on the vintage Mac’s display. Choose what to share and click **Share**. If it’s too slow, pick fewer colors or a lower frame rate.
 
 ![Share Screen dialog in AfterTalk configured to project a modern display to a vintage Mac over Apple Network Assistant](/AfterTalk/gui/light/remote-share-screen.png)
 ![Share Screen dialog in AfterTalk configured to project a modern display to a vintage Mac over Apple Network Assistant](/AfterTalk/gui/dark/remote-share-screen.png)
 
-*Projecting your display onto a vintage Mac with Share Screen*
+*Showing your screen on a vintage Mac*
 
 ### Text Chat (ANA & ARD 1.x)
 
-Open a live two-way **Text Chat** window — messages appear immediately in the Mac’s *Text Chat With Administrator* window. Press Return or click **Send**, and **End Chat** when done.
+Write back and forth with the person at the Mac. Your messages appear there in a window of their own. Close the window when you’re done.
 
 ![Text Chat window in AfterTalk exchanging live messages with a classic Mac](/AfterTalk/gui/light/remote-text-chat.png)
 ![Text Chat window in AfterTalk exchanging live messages with a classic Mac](/AfterTalk/gui/dark/remote-text-chat.png)
 
-*Live two-way Text Chat with a vintage Mac*
+*Chatting with someone at a vintage Mac*
 
 ### Copy Items (ANA & ARD 1.x)
 
-Push local files or folders directly to the Mac while preserving dual forks and FinderInfo (with optional **Unwrap MacBinary (.bin) and BinHex (.hqx) archives**). Choose a target under **Place items in** (`Desktop Folder`, `Top Folder of the Disk`, `System Folder`, `Extensions Folder`, `Control Panels Folder`, `Preferences Folder`, `Apple Menu Items Folder`, `Documents Folder`, `Fonts Folder`, `Startup Items Folder`, `Shutdown Items Folder`, `Same Relative Location`, or `Specify full path…`), set conflict handling (**Cancel copy** or **Replace existing item**), and click **Copy** or **Copy and Open**.
+Send files and folders to the Mac, even if its File Sharing is off. Under **Place items in**, choose where they go, such as the desktop or the Extensions folder, and choose what happens if an item is already there. Click **Copy**, or **Copy and Open** to open them right away. AfterTalk can unwrap MacBinary and BinHex files on the way.
 
 ![Copy Items dialog in AfterTalk pushing a MacBinary file to a vintage Mac’s Desktop Folder while preserving forks](/AfterTalk/gui/light/remote-copy-items.png)
 ![Copy Items dialog in AfterTalk pushing a MacBinary file to a vintage Mac’s Desktop Folder while preserving forks](/AfterTalk/gui/dark/remote-copy-items.png)
 
-*Pushing files directly to a vintage Mac with Copy Items*
+*Sending a file to a vintage Mac*
 
 ### Audio Announce & Talk (ANA & ARD 1.x)
 
-Choose **Announce / Talk…** to open **Audio Announce & Talk** for one-way broadcasts (**Announce (One-Way)**) or two-way voice intercom (**Talk (Two-Way)**). Select a codec (**MACE 3:1**, **8-bit PCM**, or **MACE 6:1**), pick an audio source (**Attention Chime**, **WAV File**, or **Live Microphone**), monitor **Send (TX)** and **Receive (RX)** level meters, and click **Start Announce** or **Start Talk**.
+Choose **Announce / Talk…** to speak to someone at the Mac. **Announce (One-Way)** plays your voice, a chime or a WAV file there. **Talk (Two-Way)** lets you both speak. The level meters show whether sound is going out and coming in. If it breaks up, choose the codec **MACE 6:1**, which sends the least data.
 
 ![Audio Announce and Talk dialog in AfterTalk configured for two-way MACE 3:1 audio with a vintage Mac and live level meters](/AfterTalk/gui/light/remote-audio.png)
 ![Audio Announce and Talk dialog in AfterTalk configured for two-way MACE 3:1 audio with a vintage Mac and live level meters](/AfterTalk/gui/dark/remote-audio.png)
 
-*Two-way Audio Announce & Talk with a vintage Mac*
+*Talking with someone at a vintage Mac*
 
 ### Quit Applications (ANA & ARD 1.x)
 
-Choose **Quit Applications…** to send a Quit Apple Event to every running application on Classic Mac OS (Finder stays open), or log out the console user on Mac OS X ARD.
+**Quit Applications…** asks every open application on the Mac to quit, except the Finder. On Mac OS X, you can also log out the user.
 
 ![Quit Applications confirmation dialog in AfterTalk prompting before quitting all running applications on a remote Mac](/AfterTalk/gui/light/remote-quit-apps.png)
 ![Quit Applications confirmation dialog in AfterTalk prompting before quitting all running applications on a remote Mac](/AfterTalk/gui/dark/remote-quit-apps.png)
 
-*Quit Applications confirmation alert for a remote Mac*
+*AfterTalk asks before it quits applications*
 
-### Workstation controls & Timbuktu
+### More actions
 
-- **Info… & Message… (ANA & ARD 1.x)** — See the Mac’s own report of its processor, memory, system, screen, network addresses, and volumes (**Computer Info**; what a Mac doesn’t report is left out), or show a message in the middle of its screen (**Send Message**). Further messages wait until the first one is dismissed.
-- **Lock Screen… / Unlock Screen (ANA & ARD 1.x)** — Engage or release the Screen Curtain with an optional custom message.
-- **Workstation management (ANA & ARD 1.x):** **Open Application…**, **Empty Trash**, **Log Out User**, **Sleep Computer…**, **Restart Computer…**, and **Shut Down Computer…**.
-- **Send FlashNote… (Timbuktu Pro 3–5)** — Send an instant FlashNote message to a Timbuktu host (from **Chooser → Actions…**, right-click, or the **FlashNote** button in the live Timbuktu remote screen toolbar).
+For Macs with Network Assistant or Remote Desktop 1.x:
 
-*(Hosts that also advertise `PPCToolBox` include **Program Linking…** in the same menu.)*
+- **Info…** shows what the Mac reports about its processor, memory, system, screen, network and disks.
+- **Message…** shows a message in the middle of its screen.
+- **Lock Screen…** covers the screen, with a message if you like. **Unlock Screen** uncovers it.
+- **Open Application…**, **Empty Trash**, **Log Out User**, **Sleep Computer…**, **Restart Computer…** and **Shut Down Computer…** do what they say.
+
+For Macs with Timbuktu Pro, **Send FlashNote…** sends a short message.
 
 ### Clipboard sync
 
-Exchange text and QuickDraw `PICT` / PNG graphics directly between your modern desktop clipboard and a vintage Mac’s Scrap Manager (`'TEXT'` MacRoman + CR ↔ UTF-8 + LF, `'PICT'` ↔ PNG, `'utxt'`/`'utf8'`, and raw Scrap Manager flavors):
+You can copy text and pictures between your computer and a vintage Mac. In the remote window’s **Clipboard ▾** menu, or by right-clicking the Mac on the [Network Map](/AfterTalk/docs/network-map/):
 
-- **Timbuktu Pro 3–5 (Service 4):** Native bidirectional clipboard sync over AppleTalk or TCP/IP using the **Clipboard** controls in the remote window (**Pull**, **Push**, **Type** in Control Mode, and **Auto-Sync**).
-- **ANA & ARD 1.x:** Use **Type** (or **Type Clipboard as Keystrokes**) in Control Mode to inject clipboard text as ADB keystrokes — and whenever a companion [Program Linking](/AfterTalk/docs/linking/#clipboard-sync) (`PPCToolBox`) host is discovered for the same Mac, AfterTalk automatically unlocks native **Pull**, **Push**, and **Auto-Sync** too.
-- **Network Map & Edit menu:** Right-click any capable Mac on the **Network Map** (or open its **Get Info → Actions** menu), or use the global **Edit** menu (**Pull Clipboard from Mac**, **Push Clipboard to Mac**, **Type Clipboard as Keystrokes**).
+- **Pull Clipboard from Mac** copies what’s on the Mac’s clipboard to yours.
+- **Push Clipboard to Mac** does the opposite.
+- **Type Clipboard as Keystrokes** types your text on the Mac, which works wherever you could type it yourself.
+
+Turn on **Auto-Sync Clipboard** to keep both the same while the window is open.
+
+Timbuktu supports all of this. With Network Assistant and Remote Desktop, only typing works, unless [Program Linking](/AfterTalk/docs/linking/#clipboard-sync) is also on for that Mac.
 
 ## Run from Terminal
 
@@ -115,4 +121,4 @@ aft timbuktu clipboard get --interface en0 "Macintosh SE/30"
 aft timbuktu clipboard set --interface en0 "Macintosh SE/30" "Hello from AfterTalk"
 ```
 
-See [`aft ana` & `aft timbuktu`](/AfterTalk/docs/cli/#aft-ana--aft-timbuktu--remote-control--administration) in the [CLI reference](/AfterTalk/docs/cli/) for all 25 ANA/ARD subcommands (including Wake-on-LAN via `aft ana wol`) and Timbuktu subcommands.
+See [`aft ana` & `aft timbuktu`](/AfterTalk/docs/cli/#aft-ana--aft-timbuktu--remote-control--administration) in the [CLI reference](/AfterTalk/docs/cli/) for everything else you can do, including waking a Mac over the network with `aft ana wol`.

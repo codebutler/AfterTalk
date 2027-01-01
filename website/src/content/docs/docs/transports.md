@@ -40,9 +40,7 @@ aft talk discover --interface en0
 
 ## TashTalk USB LocalTalk
 
-Vintage Macs without Ethernet — such as a Macintosh Plus, SE, Classic, PowerBook 100-series, or Apple IIgs — connect through their printer port using LocalTalk or PhoneNET cabling. A **TashTalk** USB adapter plugs that LocalTalk chain straight into a modern USB port.
-
-AfterTalk talks to TashTalk directly over USB serial (1,000,000 baud, 8N1, RTS/CTS) — no separate `tashtalkd` daemon or root privileges needed.
+Vintage Macs without Ethernet, such as a Macintosh Plus, SE, Classic or PowerBook 100, connect through their printer port with LocalTalk or PhoneNET cables. So does the Apple IIgs. A **TashTalk** adapter connects those cables to a USB port on your computer. AfterTalk needs no other software for it.
 
 1. Plug the TashTalk adapter into your modern computer and connect it to the vintage Mac’s printer port using PhoneNET adapters, phone cable, and terminators at both ends.
 2. On the vintage Mac, open the **Chooser** (or **AppleTalk** control panel) and confirm AppleTalk is active on the **Printer Port**.
@@ -53,20 +51,20 @@ AfterTalk talks to TashTalk directly over USB serial (1,000,000 baud, 8N1, RTS/C
 
 *LocalTalk over UDP and TashTalk USB settings in Settings → Network*
 
-From Terminal, pass `--serial-device auto` (or omit `--serial-device` with `--transport tashtalk`) to use the only USB serial port. With several, `aft` lists them so you can choose, because a TashTalk adapter can't identify itself. Or specify the serial device path directly:
+From Terminal, use `--serial-device auto` if the adapter is your only USB serial device. If you have several, AfterTalk can’t tell which one it is, so it lists them and you name one:
 
 ```bash
 aft talk discover --serial-device auto
 aft talk discover --serial-device /dev/cu.usbserial-FT1234
 ```
 
-TashTalk connections automatically recover if the USB serial bridge is unplugged or reset, preserving your acquired LocalTalk node ID and 256-bit node bitmap, and exit cleanly on shutdown. For mixed Ethernet/LocalTalk hardware setups, AfterTalk’s L2/DDP Wire Doctor also tolerates BlueSCSI Wi-Fi DaynaPORT’s 4-byte-padded 802.3 LLC lengths, drops bogus Linux 6.9+ `0.0` source datagrams, and sends Extended DDP headers for LocalTalk NBP lookups to support ImageWriter LocalTalk Option cards.
+If the adapter is unplugged, AfterTalk reconnects when you plug it back in.
 
 To let Macs on a LocalTalk cable see Ethernet Macs and servers, add both ports in [AppleTalk Router](/AfterTalk/docs/routing/).
 
 ## LocalTalk over UDP (LToUDP)
 
-**LocalTalk over UDP** sends LocalTalk frames over standard UDP multicast (`239.192.76.84:1954`) with zero special permissions. It works out of the box with classic Mac and Apple IIgs emulators — including **Mini vMac**, **Snow**, and **GSport** — as well as **TashRouter**.
+Many emulators can send LocalTalk over your regular network instead of a cable. AfterTalk can join in, so it works with Mini vMac, Snow and the Apple IIgs emulator GSport, and with TashRouter. It needs no special permission.
 
 1. Enable LocalTalk over UDP in your emulator’s network settings.
 2. In AfterTalk, check that **LocalTalk over UDP** is on in **Settings → Network → Networks**.
@@ -79,10 +77,10 @@ aft talk discover --ltoudp --all
 
 ## UDP Ethernet (QEMU)
 
-**UDP Ethernet** carries raw IEEE 802.3 EtherTalk Phase 2 frames inside unprivileged IPv4 UDP datagrams — matching QEMU’s `-netdev dgram` backend and `scripts/vm-lab/l2_hub.py` with zero `sudo`, zero `/dev/bpf`, and zero `vmnet`.
+This connects a Mac running in QEMU to AfterTalk without administrator rights, through QEMU’s `-netdev dgram` network.
 
-- Use `--interface udp://127.0.0.1:<port>` (or `udp-eth://127.0.0.1:<port>`) with any `aft talk`, `aft afp`, `aft print`, `aft ana`, or `aft timbuktu` command.
-- To bridge a QEMU Classic Mac VM directly to **Internet Peering (P2P)**, physical **EtherTalk**, **LToUDP**, **TashTalk**, **ARAP**, or **AURP**, add a **UDP Ethernet (QEMU)** port in **Settings → Router → Ports** or pass `--port udp-eth://127.0.0.1:15000:110-115:QEMU` to `aft router start`.
+- From Terminal, add `--interface udp://127.0.0.1:<port>` to an `aft talk`, `aft afp`, `aft print`, `aft ana` or `aft timbuktu` command.
+- To connect the emulated Mac with your other networks or with linked friends, add a **UDP Ethernet (QEMU)** port in **Settings → Router → Ports**. From Terminal, pass `--port udp-eth://127.0.0.1:15000:110-115:QEMU` to `aft router start`.
 
 ## TCP/IP
 
