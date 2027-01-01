@@ -111,6 +111,21 @@ struct LoginControllerTests {
         #expect(await host.transport.disconnects >= 1)
     }
 
+    @Test("The window for another server ends the connection that is still being made")
+    func nextServer() async throws {
+        let host = FakeHost(.hang)
+        let login = LoginController()
+        login.host = host
+        login.begin(for: selection)
+        login.connect(to: selection)
+        try await waitUntil { await host.transport.isConnecting }
+        login.begin(for: ServerSelection(name: "Other", transport: .tcp(host: "other.example", port: 548)))
+        #expect(!login.isConnecting)
+        try await waitUntil { await host.transport.disconnects > 0 }
+        #expect(login.server?.name == "Other")
+        #expect(host.errors.isEmpty)
+    }
+
     @Test("Cancelling a connection forgets the passwords and shows no error")
     func cancelWhileConnecting() async throws {
         let host = FakeHost(.hang)

@@ -8,6 +8,7 @@
 
 #if os(WASI)
 
+import AFPProtocol
 import Foundation
 import AfterTalkClient
 import AppleTalkCore

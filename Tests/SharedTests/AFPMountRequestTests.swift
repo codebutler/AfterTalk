@@ -25,6 +25,22 @@ struct AFPMountRequestTests {
         #expect(etherTalk.keychainKey == "65280.12.250")
     }
 
+    @Test("The extension learns that the password may be sent unencrypted only if the user allowed it")
+    func cleartextPassword() throws {
+        for readOnly in [false, true] {
+            var request = try AFPMountRequest(
+                network: .tcp(host: "fd00::5", port: 548), address: nil, volumeName: "A B", username: "Anna",
+                readOnly: readOnly
+            )
+            #expect(!AFPMountRequest.allowsCleartextPassword(request.url))
+            request.allowCleartextPassword()
+            let url = try #require(URL(string: request.url.absoluteString))
+            #expect(AFPMountRequest.allowsCleartextPassword(url))
+            #expect(url.query == (readOnly ? "readonly=1&cleartext=1" : "cleartext=1"))
+            #expect(url.pathComponents == ["/", "A B"])
+        }
+    }
+
     @Test("The extension gets the host back as it was given", arguments: [
         "fd00::5", "::1", "fe80::1%en0", "10.0.0.7", "mac.local",
     ])
