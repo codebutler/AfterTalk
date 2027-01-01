@@ -34,7 +34,6 @@ class VMProfile:
     pram_candidates: Tuple[str, ...] = ()
     rom_candidates: Tuple[str, ...] = ()
     declrom_filename: Optional[str] = None
-    snapshot_name: str = "ready"
     zone_segment: str = "zone-a"
     supports_serial_arap: bool = True
     default_user: str = "testuser"
@@ -485,7 +484,6 @@ def build_manifest(vm_dir: Path, macemu_dir: Optional[Path] = None) -> Dict[str,
             "vncDisplay": profile.vnc_display,
             "vncPort": profile.vnc_port,
             "computerName": profile.computer_name,
-            "snapshotName": profile.snapshot_name,
             "zoneSegment": profile.zone_segment,
             "source": discovered["source"],
             "disk": discovered["disk"],
@@ -605,36 +603,6 @@ def detect_backing_format(base_disk: Path) -> str:
     return "raw"
 
 
-def qcow2_has_snapshot(disk_path: Path, snapshot_name: str) -> bool:
-    """Return True if a qcow2 image's own snapshot table contains `snapshot_name`.
-
-    Note: QEMU `-loadvm` only searches the active top-level image's snapshot table,
-    never its backing file, so throwaway `-b` CoW overlays do not inherit snapshots.
-    """
-    if not snapshot_name or not disk_path.is_file():
-        return False
-    if detect_backing_format(disk_path) != "qcow2":
-        return False
-    import subprocess
-
-    proc = subprocess.run(
-        ["qemu-img", "info", "--output=json", str(disk_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return False
-    try:
-        info = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return False
-    for snap in info.get("snapshots", []) or []:
-        if isinstance(snap, dict) and snap.get("name") == snapshot_name:
-            return True
-    return False
-
-
 def build_overlay_argv(base_disk: Path, overlay_disk: Path, backing_format: Optional[str] = None) -> List[str]:
     """Build qemu-img command to create a throwaway CoW overlay backed by an immutable base disk."""
     fmt = backing_format or detect_backing_format(base_disk)
@@ -736,12 +704,9 @@ def build_netdev_args(
         if is_darwin:
             # Matches ~/macemu/macos*/boot.sh directly
             return ["-nic", f"vmnet-shared,model={profile.nic},mac={profile.mac}"]
-        return [
-            "-netdev",
-            f"tap,id=net0,ifname=tap-{profile.id},script=no,downscript=no",
-            "-device",
-            f"{profile.nic},netdev=net0,mac={profile.mac}",
-        ]
+        return _attach_nic_for_netdev(
+            profile, f"tap,id=net0,ifname=tap-{profile.id},script=no,downscript=no"
+        )
 
     # Multi-zone places zone-a VMs and zone-b VMs on isolated L2 broadcast domains
     # so `aft router` can bridge them across separate AppleTalk zones.
@@ -752,12 +717,7 @@ def build_netdev_args(
         prefix = "tapa" if profile.zone_segment == "zone-a" else "tapb"
         netdev = f"tap,id=net0,ifname={prefix}-{profile.id},script=no,downscript=no"
 
-    return [
-        "-netdev",
-        netdev,
-        "-device",
-        f"{profile.nic},netdev=net0,mac={profile.mac}",
-    ]
+    return _attach_nic_for_netdev(profile, netdev)
 
 
 def build_qemu_argv(
@@ -780,8 +740,6 @@ def build_qemu_argv(
     pram_copy: Optional[Path] = None,
     declrom_path: Optional[Path] = None,
     shared_dir: Optional[Path] = None,
-    cold_boot: bool = False,
-    has_overlay_snapshot: Optional[bool] = None,
     headed: bool = False,
     enable_serial_pty: bool = True,
     host_platform: Optional[str] = None,
@@ -969,18 +927,6 @@ def build_qemu_argv(
             "chardev:serial0",
         ])
 
-    # Fast-resume snapshot only applies when the active overlay qcow2 itself contains
-    # `profile.snapshot_name` (fresh `-b` CoW overlays never inherit backing-file snapshots).
-    if not netboot and overlay_disk is not None:
-        backing_is_qcow2 = base_disk is None or detect_backing_format(base_disk) == "qcow2"
-        overlay_can_loadvm = (
-            has_overlay_snapshot
-            if has_overlay_snapshot is not None
-            else (backing_is_qcow2 and qcow2_has_snapshot(overlay_disk, profile.snapshot_name))
-        )
-        if not cold_boot and profile.snapshot_name and overlay_can_loadvm:
-            argv.extend(["-loadvm", profile.snapshot_name])
-
     return argv
 
 
@@ -1006,7 +952,7 @@ def infer_snow_model(rom_path: Path) -> str:
     """Infer Snow v1.6.0 machine model identifier from a classic 68k ROM filename."""
     lower = rom_path.name.lower()
     if "se30" in lower or "se_30" in lower or "se-30" in lower:
-        return "Se30"
+        return "SE30"
     if "plus" in lower:
         return "Plus"
     if "classic" in lower:

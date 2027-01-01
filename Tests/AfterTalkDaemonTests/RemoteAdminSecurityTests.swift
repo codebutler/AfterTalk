@@ -658,6 +658,8 @@ struct RemoteAdminFileAccessTests {
         config.services = [DaemonServiceConfig(id: "afp", kind: .afpServer, config: [
             "auth_pass": .string("hunter2"),
             "auth_pass_secret": .string("vault.name"),
+            "turn_server": .string("turn:pat:hunter2@relay.example:3478"),
+            "nested": .object(["turn_server": .string("pat:hunter2@relay.example"), "url": .string("turn:pat:hunter2@r.example")]),
             "proxy_volumes": .array([
                 .string("afp://user:hunter2@10.0.0.2/Share"),
                 .string("afp://10.0.0.2/Share?volpass=hunter2"),
@@ -667,6 +669,7 @@ struct RemoteAdminFileAccessTests {
         let text = String(describing: config.redactedForRemoteClients())
         #expect(!text.contains("hunter2"))
         #expect(text.contains("vault.name"))
+        #expect(text.contains("turn:pat:redacted@relay.example:3478"))
     }
 }
 

@@ -128,7 +128,6 @@ def cmd_up(args: argparse.Namespace) -> int:
         socket_vmnet_path=socket_vmnet_path,
         socket_vmnet_client=socket_vmnet_client,
         pcap=pcap_path,
-        cold_boot=args.cold_boot,
         headed=args.headed,
         netboot=args.netboot,
         netboot_iso=netboot_iso,
@@ -145,7 +144,7 @@ def cmd_up(args: argparse.Namespace) -> int:
             f"[dry-run] Multi-VM QEMU launch plan "
             f"(topology={args.topology}, socket_vmnet={res['socketVmnet']}, "
             f"rootless_l2={res['rootlessL2']}, user_net={args.user_net}, "
-            f"netboot={res['netboot']}, cold_boot={args.cold_boot}):"
+            f"netboot={res['netboot']}):"
         )
         for hub in res.get("hubs", []):
             print(f"\n== L2 Hub ({hub['segment']}, {hub['interface']}) ==")
@@ -438,7 +437,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_up.add_argument("--netboot-iso", help="Optional read-only CHRP NetBoot bootstrap ISO for --netboot mode")
     p_up.add_argument("--netboot-boot-cmd", help="Override Open Firmware boot-command for --netboot (default: 'boot enet:0')")
-    p_up.add_argument("--cold-boot", action="store_true", help="Skip -loadvm ready snapshot")
     p_up.add_argument("--headed", action="store_true", help="Show native macOS cocoa window with CoreAudio instead of headless VNC")
     p_up.add_argument("--dry-run", action="store_true", help="Print QEMU commands without starting VMs")
     p_up.add_argument("--host-platform", help="Override host platform (darwin/linux) for dry-run testing")

@@ -71,7 +71,8 @@ public enum MetadataPreserver {
 /// Reads and writes Finder info and resource forks of local files, natively on macOS and as AppleDouble
 /// files elsewhere.
 public enum MetadataPreserver {
-    private static func appleDoubleURL(for path: String) -> URL {
+    /// Where the sidecar of the file at `path` is.
+    public static func appleDoubleURL(for path: String) -> URL {
         let url = URL(fileURLWithPath: path)
         return url.deletingLastPathComponent().appendingPathComponent("._" + url.lastPathComponent)
     }

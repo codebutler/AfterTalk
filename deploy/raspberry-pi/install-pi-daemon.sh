@@ -16,11 +16,13 @@ HOST_NAME="$(hostname -s 2>/dev/null || echo 'AfterTalk Pi')"
 IFACE="eth0"
 LAN_PORT=""
 AFT_BIN=""
+# Options that only a new daemon.json takes.
+NEW_ONLY=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --host-name) HOST_NAME="$2"; shift 2 ;;
-    --interface) IFACE="$2"; shift 2 ;;
+    --host-name) HOST_NAME="$2"; NEW_ONLY+=("$1"); shift 2 ;;
+    --interface) IFACE="$2"; NEW_ONLY+=("$1"); shift 2 ;;
     --lan-port)  LAN_PORT="$2"; shift 2 ;;
     --aft-bin)   AFT_BIN="$2"; shift 2 ;;
     -h|--help)
@@ -65,7 +67,10 @@ mkdir -p /etc/aftertalk /var/lib/aftertalk/shares /run/aftertalk
 chown -R aftertalk:aftertalk /etc/aftertalk /var/lib/aftertalk /run/aftertalk
 chmod 0750 /etc/aftertalk
 
-if [[ ! -f /etc/aftertalk/daemon.json ]]; then
+NOT_APPLIED=""
+if [[ -f /etc/aftertalk/daemon.json ]]; then
+  NOT_APPLIED="${NEW_ONLY[*]-}"
+else
   # runuser passes the arguments on as they are, without a shell.
   runuser -u aftertalk -- "$AFT_PATH" daemon init --config /etc/aftertalk/daemon.json \
     --host-name "$HOST_NAME" --interface "$IFACE"
@@ -118,8 +123,14 @@ systemctl restart aftertalk-daemon.service
 
 echo ""
 echo "================================================================"
-echo "AfterTalk headless daemon is running on '${HOST_NAME}'."
+echo "AfterTalk headless daemon is running."
 echo "================================================================"
+if [[ -n "$NOT_APPLIED" ]]; then
+  echo "Not applied: ${NOT_APPLIED}. The settings from the earlier installation were kept."
+  echo "To change them, edit \"host_name\" and \"default_interface\" in /etc/aftertalk/daemon.json, then run:"
+  echo "  sudo systemctl restart aftertalk-daemon"
+  echo ""
+fi
 echo "$INVITE"
 echo ""
 echo "Paste the aftadmin1... key into the admin page at"
