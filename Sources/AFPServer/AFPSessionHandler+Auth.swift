@@ -543,16 +543,18 @@ extension AFPSessionHandler {
 
     /// Handle `FPZzzzz` (`0x7A` / `122`; *Apple Filing Protocol Reference*, AFP 3.2+).
     ///
-    /// Wire request: `cmd(1) | pad(1) | Flags(4)` (bit 0 = normal sleep, bit 1 = extended sleep).
+    /// Wire request: `cmd(1) | pad(1) | Flags(4)`. Bit 0 asks for extended sleep (Mac OS X 10.4 and later), bit 1
+    /// says that the client woke up from it, and no bit is normal sleep. No Apple document in `docs/specs` has these
+    /// flags; this is how Netatalk reads them (`AFPZZZ_EXT_SLEEP` and `AFPZZZ_EXT_WAKEUP`, `include/atalk/afp.h`).
     /// Wire reply (`kFPNoErr`): 4-byte big-endian `SleepTime` (in hours) during which the server
     /// suspends DSI tickle/idle timeout for this session until the client sends its next command.
     func handleZzzzz(_ payload: Data) async -> AFPServerResponse {
         guard isAFP3 else { return r(.callNotSupported) }
         guard payload.count >= 6 else { return r(.paramErr) }
         let flags = payload.readUInt32(at: 2)
-        // Extended sleep (bit 1 = 0x0002) requests a longer window (24h); normal sleep grants 1h.
-        let sleepHours: UInt32 = (flags & 0x0000_0002) != 0 ? 24 : 1
-        await session.setSleepMode(duration: .seconds(Int64(sleepHours) * 3600))
+        let sleepHours: UInt32 = (flags & 0x0000_0001) != 0 ? 24 : 1
+        let hasWokenUp = (flags & 0x0000_0002) != 0
+        await session.setSleepMode(duration: hasWokenUp ? nil : .seconds(Int64(sleepHours) * 3600))
         return .success(Data(sleepHours.bigEndianBytes))
     }
 

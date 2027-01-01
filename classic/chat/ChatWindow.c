@@ -25,8 +25,15 @@ enum {
     kRunLimit = 4000,            // Changes of font or style: letters and emoji in turn make one for each character
     kMaxNames = 20,              // Emoji without a picture in one line. 500 names keep a 68000 busy for more than a minute
     kGuestWindows = 4,           // Direct windows that other people's messages have opened
+    kKnownLines = 60,            // At the end of the transcript, which can be answered
     kSpareMemory = 40 * 1024L,   // A new window must leave this much
 };
+
+// What a line of the transcript is, for those that can be answered.
+typedef struct {
+    unsigned long number;        // 0 for all others
+    Str31 name;                  // Who wrote it, perhaps cut
+} KnownLine;
 
 typedef struct Chat {
     struct Chat *next;
@@ -37,6 +44,9 @@ typedef struct Chat {
     TEHandle transcript, input;
     Boolean isUnread;            // A direct message came while the window was not in front
     Boolean isFromOther;         // Another person's message opened it
+    KnownLine lines[kKnownLines];  // In turn
+    short newestLine;            // Its place in `lines`
+    KnownLine answered;          // What the next message is a reply to
     Look look;                   // Chosen for what is typed next
     short lookPlace;             // If the insertion point is still there
     Look shownLook;              // By the buttons
@@ -298,6 +308,8 @@ static void CutOldLines(Chat *chat) {
 }
 
 static void BeginLine(Chat *chat, ChatLine *line) {
+    chat->newestLine = (chat->newestLine + 1) % kKnownLines;
+    chat->lines[chat->newestLine].number = 0;
     GetPort(&line->port);
     SetPort(chat->window);
     line->chat = chat;
@@ -359,6 +371,14 @@ static void AddString(ChatLine *line, ConstStringPtr text, Look look) {
 
 static void AddGray(ChatLine *line, ConstStringPtr text) { AddString(line, text, kGrayLook); }
 
+// What a reply answers, in front of its words.
+static void AddQuote(ChatLine *line, const ChatEvent *event) {
+    if (event->quote[0] == 0) return;
+    AddGray(line, "\p(to ");
+    AddGray(line, event->quote);
+    AddGray(line, "\p) ");
+}
+
 static void AddTime(ChatLine *line, unsigned long time) {
     Str255 roman;
     unsigned char text[64];
@@ -390,9 +410,15 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     if (chat == NULL) chat = FindChat(connection, 0);
     if (chat == NULL) return;
     if (event->kind >= kEventCame && event->kind <= kEventLost && !gSettings.showsPresence) return;
-    if (event->kind < kEventMessage || event->kind > kEventNote) return;  // From a later version of the protocol
+    if (event->kind < kEventMessage || event->kind > kEventReactionBack) return;  // From a later version of the protocol
+    if (chat->person != person && !isTalk && (event->flags & kEventIsMine) != 0) return;
 
     BeginLine(chat, &line);
+    // In the room's window, a message to one person can't be answered.
+    if (isTalk && person == chat->person) {
+        chat->lines[chat->newestLine].number = event->number;
+        CopyString(chat->lines[chat->newestLine].name, event->name, 31);
+    }
     if (event->kind != kEventNote) AddTime(&line, event->time);
     switch (event->kind) {
     case kEventMessage:
@@ -400,17 +426,28 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
         // There is no window for it: too many are open, or memory is short.
         if (person != chat->person) AddString(&line, "\p (only to you)", bold);
         AddString(&line, "\p: ", bold);
+        AddQuote(&line, event);
         AddWords(&line, event->text, event->length, event->styles, face);
         break;
     case kEventAction:
         AddString(&line, event->name, italic);
         AddString(&line, "\p ", italic);
+        AddQuote(&line, event);
         AddWords(&line, event->text, event->length, event->styles, italic | face);
         break;
     case kEventCame: case kEventLeft: case kEventLost:
         AddGray(&line, event->name);
         AddGray(&line, event->kind == kEventCame ? "\p came in"
                 : event->kind == kEventLeft ? "\p left" : "\p lost the connection");
+        break;
+    case kEventReaction: case kEventReactionBack:
+        AddGray(&line, event->name);
+        if (person != chat->person) AddGray(&line, "\p (only to you)");
+        AddGray(&line, event->kind == kEventReaction ? "\p reacted " : "\p took back ");
+        AddText(&line.glyphs, event->text, event->length, kGrayLook);
+        if (event->kind == kEventReactionBack) break;
+        AddGray(&line, "\p to ");
+        AddGray(&line, event->quote);
         break;
     case kEventNote:
         AddText(&line.glyphs, event->text, event->length, kGrayLook);
@@ -447,17 +484,26 @@ void ShowPeople(Connection *connection) {
     if (chat != NULL) UpdatePeopleList(chat->people);
 }
 
+// Says in the title what is going on, as there is no other place for it.
+static void UpdateTitle(Chat *chat) {
+    Str255 title, name;
+    CopyString(title, chat->title, 255);
+    if (chat->answered.number != 0) {
+        NameToRoman(chat->answered.name, name);
+        AppendString(title, "\p (reply to ", 255);
+        AppendString(title, name, 255);
+        AppendString(title, "\p)", 255);
+    }
+    // The room's window has a list for it.
+    if (chat->person != 0 && IsTyping(chat->connection, chat->person, true)) AppendString(title, "\p (typing)", 255);
+    SetWTitle(chat->window, title);
+}
+
 void ShowTyping(Connection *connection, long person) {
     Chat *chat = FindChat(connection, 0);
     if (chat != NULL) UpdatePerson(chat->people, person);
     chat = FindChat(connection, person);
-    if (chat != NULL) {
-        // There is no list in this window.
-        Str255 title;
-        CopyString(title, chat->title, 255);
-        if (IsTyping(connection, person, true)) AppendString(title, "\p (typing)", 255);
-        SetWTitle(chat->window, title);
-    }
+    if (chat != NULL) UpdateTitle(chat);
 }
 
 // MARK: - Direct conversations
@@ -615,12 +661,83 @@ static Boolean GetLinkAt(Chat *chat, short offset, StringPtr link) {
     return true;
 }
 
+// MARK: - Replies and reactions
+
+// The line at a place in the transcript, or NULL if nobody can answer it.
+static const KnownLine *LineAt(const Chat *chat, short offset) {
+    TEPtr field = *chat->transcript;
+    short after = 0, place;
+    const KnownLine *line;
+    for (; offset < field->teLength; offset++) if ((*(CharsHandle)field->hText)[offset] == '\r') after++;
+    if (after >= kKnownLines) return NULL;
+    place = chat->newestLine - after;
+    line = &chat->lines[place < 0 ? place + kKnownLines : place];
+    return line->number == 0 ? NULL : line;
+}
+
+// The one where the person clicked, or else the newest message.
+static const KnownLine *ChosenLine(const Chat *chat) {
+    short i;
+    if (chat == NULL) return NULL;
+    if (!chat->writes) return LineAt(chat, (*chat->transcript)->selStart);
+    for (i = 0; i < kKnownLines; i++) {
+        const KnownLine *line = &chat->lines[(chat->newestLine + kKnownLines - i) % kKnownLines];
+        if (line->number != 0) return line;
+    }
+    return NULL;
+}
+
+Boolean CanAnswer(WindowPtr window) { return ChosenLine(ChatOf(window)) != NULL; }
+
+// The next message is a reply to `line`, or to none if it is NULL.
+static void SetAnswered(Chat *chat, const KnownLine *line) {
+    if (line == NULL && chat->answered.number == 0) return;
+    if (line != NULL) chat->answered = *line;
+    else chat->answered.number = 0;
+    UpdateTitle(chat);
+}
+
+void ForgetLines(Connection *connection) {
+    Chat *chat;
+    short i;
+    for (chat = gFirst; chat != NULL; chat = chat->next) {
+        if (chat->connection != connection) continue;
+        for (i = 0; i < kKnownLines; i++) chat->lines[i].number = 0;
+        SetAnswered(chat, NULL);
+    }
+}
+
+void Answer(WindowPtr window) {
+    Chat *chat = ChatOf(window);
+    const KnownLine *line = ChosenLine(chat);
+    if (line == NULL) return;
+    SetPort(window);
+    SetAnswered(chat, line);
+    FocusText(chat, true);
+}
+
+static void ReactTo(Chat *chat, unsigned long number, short item) {
+    // In the order of the menu.
+    static const unsigned char emoji[][5] = {
+        "\360\237\221\215", "\360\237\221\216", "\360\237\230\202", "\360\237\216\211",
+        "\360\237\230\256", "\360\237\230\242", "\360\237\221\200", "\360\237\231\217",
+    };
+    if (item < 1 || item > (short)(sizeof emoji / sizeof emoji[0])) return;
+    if (!SendText(chat->connection, chat->person, number, kPostReaction, emoji[item - 1], 4, NULL)) SysBeep(5);
+}
+
+void React(WindowPtr window, short item) {
+    Chat *chat = ChatOf(window);
+    const KnownLine *line = ChosenLine(chat);
+    if (line != NULL) ReactTo(chat, line->number, item);
+}
+
 // MARK: - Contextual menus
 
 // A Control-click. This is `PopUpMenuSelect` of the Menu Manager and not the Contextual Menu Manager of Mac OS 8, so
 // that it works on every system.
 enum { kContextMenu = 200 };
-typedef enum { kNoChoice, kOpenLink, kCopyLink, kMessagePerson, kMentionPerson, kCopyPerson, kEditChoice } ContextChoice;  // Edit items follow
+typedef enum { kNoChoice, kOpenLink, kCopyLink, kMessagePerson, kMentionPerson, kCopyPerson, kAnswer, kEditChoice } ContextChoice;  // Edit items follow
 
 static void Offer(MenuHandle menu, unsigned char *choices, ContextChoice choice, ConstStringPtr text, Boolean isEnabled) {
     short item = CountMItems(menu) + 1;
@@ -722,6 +839,7 @@ static void ClickForMenu(Chat *chat, Point where, const Layout *layout) {
     unsigned char choices[16];
     Str255 link;
     Person person;
+    KnownLine line;
     Point corner = where;
     long choice;
     short scrap;
@@ -735,6 +853,7 @@ static void ClickForMenu(Chat *chat, Point where, const Layout *layout) {
     } else {
         return;
     }
+    line.number = 0;
     if ((menu = NewMenu(kContextMenu, "\p")) == NULL) return;
     if (person.name[0] != 0) {
         Offer(menu, choices, kMessagePerson, "\pSend Direct Message", CanOpenDirect(chat->window));
@@ -743,6 +862,16 @@ static void ClickForMenu(Chat *chat, Point where, const Layout *layout) {
     } else {
         TEHandle text = chat->writes ? chat->input : chat->transcript;
         Boolean hasSelection = (*text)->selStart < (*text)->selEnd;
+        // A copy, as new lines can come while the menu is open.
+        const KnownLine *known = chat->writes ? NULL : LineAt(chat, TEGetOffset(where, text));
+        if (known != NULL) {
+            line = *known;
+            Offer(menu, choices, kAnswer, "\pReply", true);
+            Offer(menu, choices, kNoChoice, "\pReact", true);
+            SetItemCmd(menu, CountMItems(menu), kSubmenu);
+            SetItemMark(menu, CountMItems(menu), kReactMenu);
+            Offer(menu, choices, kNoChoice, "\p-", false);
+        }
         if (!chat->writes && GetLinkAt(chat, TEGetOffset(where, text), link)) {
             Offer(menu, choices, kOpenLink, "\pOpen Link", true);
             Offer(menu, choices, kCopyLink, "\pCopy Link", true);
@@ -763,6 +892,7 @@ static void ClickForMenu(Chat *chat, Point where, const Layout *layout) {
     choice = PopUpMenuSelect(menu, corner.v, corner.h + 1, 0);
     DeleteMenu(kContextMenu);
     DisposeMenu(menu);
+    if (choice >> 16 == kReactMenu && line.number != 0) ReactTo(chat, line.number, choice & 0xFFFF);
     if (choice >> 16 != kContextMenu) return;
     SetPort(chat->window);
     switch (choices[choice & 0xFFFF]) {
@@ -772,6 +902,10 @@ static void ClickForMenu(Chat *chat, Point where, const Layout *layout) {
     case kMessagePerson: OpenDirectWindow(chat->window); break;
     case kMentionPerson: Mention(chat, person.name); break;
     case kCopyPerson: Copy(person.name); break;
+    case kAnswer:
+        SetAnswered(chat, &line);
+        FocusText(chat, true);
+        break;
     default: EditChatWindow(chat->window, choices[choice & 0xFFFF] - kEditChoice);
     }
 }
@@ -818,7 +952,8 @@ void ClickInChatWindow(WindowPtr window, const EventRecord *event) {
         Look face = 1 << (button > 2 ? 2 : button);
         StyleChatWindow(window, face, LookNow(chat) & face ? 0 : face);
     } else if (PtInRect(where, &layout.palette)) {
-        ToggleChatPalette(window);
+        // The click itself has closed an open one.
+        if (!WasPaletteFor(window)) ToggleChatPalette(window);
     }
 }
 
@@ -908,8 +1043,8 @@ static void Send(Chat *chat) {
     Boolean isAction = length > 4 && text[0] == '/' && text[1] == 'm' && text[2] == 'e' && text[3] == ' ';
     for (i = 0; i < length && text[i] == ' '; i++) {}
     if (isAction) DropStyles(styles, 4);
-    if (i < length && !SendText(chat->connection, chat->person, isAction, isAction ? text + 4 : text,
-                                isAction ? length - 4 : length, styles)) length = -1;
+    if (i < length && !SendText(chat->connection, chat->person, chat->answered.number, isAction ? kPostAction : kPostMessage,
+                                isAction ? text + 4 : text, isAction ? length - 4 : length, styles)) length = -1;
     if (length < 0) {
         SysBeep(5);
         return;
@@ -917,6 +1052,7 @@ static void Send(Chat *chat) {
     TESetSelect(0, 32767, chat->input);
     TEDelete(chat->input);
     chat->lookPlace = -1;            // The next one starts plain
+    SetAnswered(chat, NULL);
 }
 
 void TypeInChatWindow(WindowPtr window, char key) {
@@ -928,6 +1064,10 @@ void TypeInChatWindow(WindowPtr window, char key) {
     case 4: ScrollTo(chat, 32767); return;                                   // End
     case 11: ScrollTo(chat, Position(chat) - VisibleLines(chat) + 1); return;  // Page Up
     case 12: ScrollTo(chat, Position(chat) + VisibleLines(chat) - 1); return;  // Page Down
+    }
+    if (key == 27) {                                                         // Escape
+        SetAnswered(chat, NULL);
+        return;
     }
     if (!chat->writes) FocusText(chat, true);
     if (key == '\r' || key == 3) {

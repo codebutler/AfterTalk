@@ -25,6 +25,32 @@ extension AppState {
         return browserSessions.first { $0.isOpen && "###browser_\($0.id)" == windowKey }
     }
 
+    /// Files and folders were dropped from the desktop: a place in the Network Map takes them, Settings with its
+    /// AppleShare page shares folders and disk images, and a browser window uploads them. Otherwise disk images
+    /// are opened.
+    ///
+    /// - Parameter windowKey: The window under the pointer, which alone decides. Only when it is not known, the
+    ///   window in front does.
+    func handleDroppedFiles(_ urls: [URL], onWindow windowKey: String?, at position: ImVec2?) {
+        if handleExternalFileDropOnNetworkMap(urls: urls, windowKey: windowKey, position: position) { return }
+        var rest = urls
+        if showSettings, selectedSettingsTab == SettingsPane.appleShare.rawValue, isSettingsDropTarget(windowKey) {
+            rest.removeAll { fileSharingService.addDroppedURL($0) }
+        } else if let session = uploadTarget(forDropOnWindow: windowKey) {
+            session.uploadURLs(urls, autoDecodeArchives: autoDecodeArchivesOnUpload)
+            return
+        }
+        for url in rest where ClassicMacArchiveFormat.detect(filename: url.lastPathComponent) == .diskImage {
+            openLocalDiskImage(url: url)
+        }
+    }
+
+    private func isSettingsDropTarget(_ windowKey: String?) -> Bool {
+        if let windowKey { return windowKey == AfterTalkWindowID.settings }
+        if case .settings = _focusedWindow { return true }
+        return focusedSession == nil
+    }
+
     // MARK: - HFS Disk Image Browsing
 
     /// - Parameter isFromServer: Whether the image is on a server, or in an archive there.
@@ -730,6 +756,7 @@ extension AppState {
     func clearErrorAlert() {
         connectionError = ""
         showErrorAlert = false
+        pendingErrorAlerts.removeAll()
     }
 
     func dismissErrorAlert() {

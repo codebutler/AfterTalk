@@ -44,7 +44,7 @@ extension SettingsScreen {
             control = .running { mcp.stop() }
         } else {
             title = "MCP Server is off."
-            subtitle = "Lets AI agents (Claude Desktop, Cursor, Claude Code) control AfterTalk & Classic Macs."
+            subtitle = "Lets AI assistants (Claude Desktop, Cursor, Claude Code) control AfterTalk & vintage Macs."
             control = .stopped(canStart: true) { [self] in
                 mcp.start(appState: appState)
             }
@@ -99,7 +99,7 @@ extension SettingsScreen {
                     mcp.restartIfRunning()
                 }
             )
-            Checkbox("Read-Only Mode (disable file writes, deletes, printing, and remote Apple Events)", value: readOnlyBinding)
+            Checkbox("Read-only mode (disable file writes, deletes, printing, and remote Apple Events)", value: readOnlyBinding)
 
             Spacing()
 

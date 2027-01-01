@@ -183,6 +183,17 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
 
 /// Shared defaults and copy generators for the first-time Setup Assistant.
 public enum SetupWizardDefaults {
+    /// The folder that `XDG_PUBLICSHARE_DIR` names, or `nil` if there is none. xdg-user-dirs says that there is
+    /// no such folder by giving the home folder. That, or a folder above it, must never be suggested for sharing.
+    private static func publicFolder(from value: String, home: String) -> String? {
+        let expanded = value.replacingOccurrences(of: "$HOME", with: home)
+        guard expanded.hasPrefix("/") else { return nil }
+        let folder = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL.pathComponents
+        let homeFolder = URL(fileURLWithPath: home, isDirectory: true).standardizedFileURL.pathComponents
+        guard !homeFolder.starts(with: folder) else { return nil }
+        return expanded
+    }
+
     /// Resolve the default local shared folder (`~/Public` on macOS, or
     /// `XDG_PUBLICSHARE_DIR` / `~/Public` on Linux).
     public static func resolveDefaultSharedFolder(
@@ -200,8 +211,7 @@ public enum SetupWizardDefaults {
 
         if platform == .linux,
            let xdgPublic = environment["XDG_PUBLICSHARE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !xdgPublic.isEmpty {
-            let expanded = xdgPublic.replacingOccurrences(of: "$HOME", with: trimmedHome)
+           let expanded = publicFolder(from: xdgPublic, home: trimmedHome) {
             let exists = directoryExists(expanded)
             let volName = URL(fileURLWithPath: expanded).lastPathComponent
             return DefaultSharedFolderResolution(
@@ -210,7 +220,7 @@ public enum SetupWizardDefaults {
                 existsOnDisk: exists,
                 originNote: exists
                     ? "Your Linux XDG Public directory."
-                    : "Will be created automatically when File Sharing starts."
+                    : "Will be created automatically when AppleShare starts."
             )
         }
 
@@ -222,11 +232,11 @@ public enum SetupWizardDefaults {
         if platform == .macOS {
             originNote = exists
                 ? "macOS creates ~/Public automatically for sharing files."
-                : "~/Public was not found; AfterTalk will create it when File Sharing starts."
+                : "~/Public was not found; AfterTalk will create it when AppleShare starts."
         } else {
             originNote = exists
                 ? "Default ~/Public folder for sharing files."
-                : "~/Public does not exist yet; AfterTalk will create it when File Sharing starts."
+                : "~/Public does not exist yet; AfterTalk will create it when AppleShare starts."
         }
         return DefaultSharedFolderResolution(
             path: publicPath,

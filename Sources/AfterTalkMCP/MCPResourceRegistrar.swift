@@ -124,7 +124,7 @@ public enum MCPResourceRegistrar {
             await server.addResource(Resource(
                 name: "p2p-state",
                 uri: "aftertalk://p2p/state",
-                title: "P2P Trusted Peers State",
+                title: "Peer Sharing State",
                 description: "Local peer code/fingerprint, visibility, trusted peers, pending requests, and directory cache.",
                 mimeType: "application/json"
             )) { _ in

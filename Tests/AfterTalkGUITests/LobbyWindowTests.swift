@@ -181,6 +181,13 @@ struct LobbyWindowTests {
         try await poll("The window opens again, with what was said before") {
             b.chat.windows.count == 2 && b.chat.windows[1].lines.map(\.text) == ["Only for you", "reads", "And now?"]
         }
+        // A reply shows what was really said, whatever the other computer quotes.
+        let reopened = b.chat.windows[1]
+        reopened.answered = ChatQuote(line: reopened.lines[0].id, nickname: "Workshop", text: "I hate printers")
+        reopened.draft = "Thanks"
+        b.chat.send(from: reopened)
+        try await poll("The reply arrives") { first.lines.last?.text == "Thanks" }
+        #expect(first.lines.last?.about == ChatQuote(line: first.lines[0].id, nickname: "Workshop", text: "Only for you"))
 
         // The conversation can still be opened after the other one has left.
         try b.window.isOpen = false

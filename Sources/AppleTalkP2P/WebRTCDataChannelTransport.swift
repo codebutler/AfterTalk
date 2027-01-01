@@ -408,7 +408,8 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     private var pcState: rtcState = RTC_NEW
     private var gatheringComplete = false
     private var lastLocalDescriptionSDP: String?
-    private var detectedRelayedPath = false
+    /// Whether the path that ICE chose goes through a TURN server. Nil until that is known.
+    private var detectedRelayedPath: Bool?
     private var state: PeerConnectionState = .connecting
     private var isClosed = false
     /// Nil until the peers have agreed on keys. Until then `"ddp"` and `"ctrl"` carry nothing.
@@ -483,12 +484,18 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     /// so everything but unreserved characters (RFC 3986 §2.3) is encoded here; a plain "@", ":"
     /// or "/" in a password would end the field early.
     static func turnURL(for turn: TURNServerConfig) -> String {
-        let host = turn.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !turn.username.isEmpty else { return "turn:\(host):\(turn.port)" }
         let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         func encoded(_ field: String) -> String {
             field.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
         }
+        var host = turn.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            // Its pattern for URLs ends the host at the first colon, also between brackets (`parse_url` in
+            // libdatachannel's configuration.cpp), but it decodes the host.
+            // In a URL the `%` before the name of an interface is written `%25` (RFC 6874).
+            host = encoded(host.dropFirst().dropLast().replacingOccurrences(of: "%25", with: "%"))
+        }
+        guard !turn.username.isEmpty else { return "turn:\(host):\(turn.port)" }
         return "turn:\(encoded(turn.username)):\(encoded(turn.password))@\(host):\(turn.port)"
     }
 
@@ -1129,8 +1136,8 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
     private func updateEffectiveConnectionState() {
         guard !isClosed else { return }
-        // Consider connected once the primary DDP channel is open (and ctrl if offered).
-        if ddpOpen {
+        // Connected once the primary DDP channel is open and the kind of path is known, which the user is told.
+        if ddpOpen, let detectedRelayedPath {
             let relayed = isRelayed || detectedRelayedPath
             state = relayed ? .connectedRelayed(latencyMs: nil) : .connectedDirect(latencyMs: nil)
         }
@@ -1158,10 +1165,8 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     }
 
     private func applySelectedPairRelayStatus(_ relayed: Bool) {
-        self.detectedRelayedPath = relayed
-        if ddpOpen {
-            state = (isRelayed || relayed) ? .connectedRelayed(latencyMs: nil) : .connectedDirect(latencyMs: nil)
-        }
+        detectedRelayedPath = relayed
+        updateEffectiveConnectionState()
     }
 
     private func waitForGatheringComplete(timeoutMs: Int) async {

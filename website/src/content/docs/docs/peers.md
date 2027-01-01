@@ -1,5 +1,5 @@
 ---
-title: Internet Peering
+title: Peer Sharing
 description: Link your vintage Mac network to a friend’s over the internet with an invite code.
 ---
 
@@ -86,4 +86,4 @@ aft p2p invite --apple-share --printing
 aft p2p status
 ```
 
-See [`aft p2p`](/AfterTalk/docs/cli/#aft-p2p--internet-peering) in the [CLI reference](/AfterTalk/docs/cli/) for everything else, such as approving requests and choosing who can open a folder.
+See [`aft p2p`](/AfterTalk/docs/cli/#aft-p2p--peer-sharing) in the [CLI reference](/AfterTalk/docs/cli/) for everything else, such as approving requests and choosing who can open a folder.

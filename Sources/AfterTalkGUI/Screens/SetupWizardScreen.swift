@@ -233,7 +233,7 @@ struct SetupWizardScreen: Screen {
             wizard.setupMode = .local
         }
         SetCursorPosX(UI.cursorPos.x + 22)
-        Caption("Share files, virtual printers, web proxy, and AppleTalk services from this machine.", wrapped: true)
+        Caption("Share files, virtual printers, Retro Proxy, and AppleTalk services from this computer.", wrapped: true)
 
         Spacing()
         Spacing()
@@ -249,7 +249,7 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderRemoteHostStep(width: Float) -> Void {
-        PlatinumGroupBox("Pair with Remote Host", width: width) { [self] in
+        PlatinumGroupBox("Connect to Remote Host", width: width) { [self] in
             RemoteAdminKeyInputPanel(
                 appState: appState,
                 width: width - 20,
@@ -279,7 +279,7 @@ struct SetupWizardScreen: Screen {
                 .wrapped()
             Spacing()
 
-            PlatinumGroupBox("Mounted Disks", width: width) { [self] in
+            PlatinumGroupBox("Mounted Volumes", width: width) { [self] in
                 let fuseStatus = fskit.linuxFuseStatus
                 Text("Status: \(fuseStatus.overallStatusText)")
                 if let hint = fuseStatus.guidanceText {
@@ -443,7 +443,7 @@ struct SetupWizardScreen: Screen {
                         case .error(let msg):
                             return PlatinumForm.friendlyError(msg)
                         default:
-                            return "Mount Classic Mac disks in Finder."
+                            return "Show the disks of vintage Macs in Finder."
                         }
                     }()
                     Caption(extCaption, wrapped: true)
@@ -502,7 +502,7 @@ struct SetupWizardScreen: Screen {
     private func renderRouterStep(width: Float) -> Void {
         Text("Do you have any real vintage Mac hardware?")
         Spacing()
-        Caption("Bridges real Classic Macs on your network with emulators and online peers.", wrapped: true)
+        Caption("Bridges real vintage Macs on your network with emulators and online peers.", wrapped: true)
 
         Spacing()
         Spacing()
@@ -520,7 +520,7 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderFileSharingStep(width: Float) -> Void {
-        Text("Share a folder with your Classic Macs.")
+        Text("Share a folder with your vintage Macs.")
             .wrapped()
         Spacing()
 
@@ -528,7 +528,7 @@ struct SetupWizardScreen: Screen {
             get: { wizard.draft.enableFileSharing },
             set: { wizard.draft.enableFileSharing = $0 }
         )
-        Checkbox("Enable File Sharing", value: enableBinding)
+        Checkbox("Enable AppleShare", value: enableBinding)
 
         Spacing()
 
@@ -574,7 +574,7 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderPrintingStep(width: Float) -> Void {
-        Text("Print from any Classic Mac in the Chooser directly to PDF.")
+        Text("Print from any vintage Mac in the Chooser directly to PDF.")
             .wrapped()
         Spacing()
 
@@ -635,11 +635,11 @@ struct SetupWizardScreen: Screen {
             get: { wizard.draft.enableHTTPProxy },
             set: { wizard.draft.enableHTTPProxy = $0 }
         )
-        Checkbox("Enable Web Proxy", value: enableHTTP)
+        Checkbox("Enable Retro Proxy", value: enableHTTP)
 
         Spacing()
 
-        PlatinumGroupBox("How to Use on a Classic Mac", width: width) { [self] in
+        PlatinumGroupBox("How to Use on a vintage Mac", width: width) { [self] in
             let endpoint = wizard.formattedProxyEndpoint
             let copyW: Float = 108
             let innerW = width - 20
@@ -666,7 +666,7 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderP2PStep(width: Float) -> Void {
-        Text("Share files and printers with trusted friends' Classic Macs over the internet.")
+        Text("Share files and printers with trusted peers over the internet.")
             .wrapped()
         Spacing()
 
@@ -723,7 +723,7 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderMCPStep(width: Float) -> Void {
-        Text("Let AI assistants like Claude, Codex, Cursor, and VS Code work with your Classic Macs.")
+        Text("Let AI assistants like Claude, Codex, Cursor, and VS Code work with your vintage Macs.")
             .wrapped()
         Spacing()
 
@@ -776,8 +776,8 @@ struct SetupWizardScreen: Screen {
 
             renderExtraServiceRow(
                 id: "time",
-                name: "Network Time Server",
-                configSummary: "Syncs Classic Mac clocks",
+                name: "Time Server",
+                configSummary: "Sets the clocks of vintage Macs",
                 checked: Binding<Bool>(
                     get: { wizard.draft.enableTimeServer },
                     set: { wizard.draft.enableTimeServer = $0 }
@@ -807,7 +807,7 @@ struct SetupWizardScreen: Screen {
             renderExtraServiceRow(
                 id: "arap",
                 name: "Dial-In Server (ARAP)",
-                configSummary: "Remote Access over serial or TCP",
+                configSummary: "Calls over serial or TCP",
                 checked: Binding<Bool>(
                     get: { wizard.draft.enableARAPServer },
                     set: { wizard.draft.enableARAPServer = $0 }
@@ -881,7 +881,7 @@ struct SetupWizardScreen: Screen {
             let mcpDetails: String = {
                 guard d.enableMCP else { return "—" }
                 var parts = ["Ready for Claude / Cursor"]
-                if d.mcpReadOnly { parts.append("Read-Only") }
+                if d.mcpReadOnly { parts.append("Read-only") }
                 return parts.joined(separator: ", ")
             }()
             var enabledExtras: [String] = []
@@ -893,9 +893,9 @@ struct SetupWizardScreen: Screen {
 
             return [
                 ("Vintage Mac Router", d.enableRouter ? "On" : "Off", rtrDetails),
-                ("File Sharing", d.enableFileSharing ? "On" : "Off", fsDetails),
+                ("AppleShare", d.enableFileSharing ? "On" : "Off", fsDetails),
                 ("Virtual Printers", d.enablePrinting ? "On" : "Off", prnDetails),
-                ("Web Proxy", proxyOn ? "On" : "Off", proxyDetails),
+                ("Retro Proxy", proxyOn ? "On" : "Off", proxyDetails),
                 ("Peer Sharing", d.enableP2P ? "On" : "Off", p2pDetails),
                 ("AI Assistants (MCP)", d.enableMCP ? "On" : "Off", mcpDetails),
                 ("Optional Services", enabledExtras.isEmpty ? "Off" : "On", enabledExtras.isEmpty ? "None" : enabledExtras.joined(separator: ", ")),

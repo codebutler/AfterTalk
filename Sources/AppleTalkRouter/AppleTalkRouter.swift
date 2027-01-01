@@ -90,6 +90,8 @@ public actor AppleTalkRouter {
     /// What each exterior port's peer offers now, by port and first network number, whether or not
     /// the routing table uses it. See ``restoreExteriorRoutes()``.
     private var exteriorReports: [String: [UInt16: ExteriorReport]] = [:]
+    /// Why some ports can't reach their peers, by port.
+    private var portProblems: [String: String] = [:]
     /// What each exterior port's peer may still ask this router for.
     private var answerAllowances: [String: AnswerAllowance] = [:]
     /// The last range each port was refused, so that a repeated one is logged once.
@@ -160,6 +162,7 @@ public actor AppleTalkRouter {
         pendingZIPQueries.removeAll()
         unannouncedNetworks.removeAll()
         refusedRanges.removeAll()
+        portProblems.removeAll()
 
         do {
             for port in portsToOpen {
@@ -488,6 +491,7 @@ public actor AppleTalkRouter {
             zit.removeNetwork(range)
         }
         exteriorReports.removeValue(forKey: portID)
+        portProblems.removeValue(forKey: portID)
         answerAllowances.removeValue(forKey: portID)
         if !removed.isEmpty { restoreExteriorRoutes() }
 
@@ -582,7 +586,8 @@ public actor AppleTalkRouter {
                 txPackets: active.txPackets,
                 forwardedPackets: active.forwardedPackets,
                 droppedPackets: active.droppedPackets,
-                localDeliveredPackets: active.localDeliveredPackets
+                localDeliveredPackets: active.localDeliveredPackets,
+                problem: portProblems[id]
             )
         }
 
@@ -1477,6 +1482,15 @@ public actor AppleTalkRouter {
 
             // The routes go in before anything suspends, so that a port that is being attached
             // (`checkIsFree`) never sees the new cable without the networks behind it.
+            //
+            // Copy-on-write keeps this snapshot O(1) until `processRTMPData` (or the exterior-route
+            // restore below) actually mutates the table, so a replayed RTMP Data broadcast that
+            // changes nothing never pays for it, and the O(table) indirect-route diff below is skipped
+            // only when nothing changed. That bounds the work a node flooding RTMP Data on a seeded
+            // cable can drive (replaces an earlier per-packet rate cap that could drop the tail of a
+            // legitimate multi-packet broadcast). The diff still runs whenever the merge modified a
+            // route (including an equal-cost change of its source port) or the restore installed an
+            // exterior offer, so AURP tunnel peers never miss a Network Added/Deleted during failover.
             let hasTunnels = activePorts.values.contains { $0.port.config.kind == .aurp }
             let before = hasTunnels ? routingTable.entries : []
             let delta = routingTable.processRTMPData(
@@ -1490,7 +1504,7 @@ public actor AppleTalkRouter {
             for added in delta.added {
                 zit.ensureNetwork(added)
             }
-            restoreExteriorRoutes()
+            let restoredRoutes = restoreExteriorRoutes()
 
             if var updated = joined {
                 if !learnedRange.contains(updated.address.network) {
@@ -1528,7 +1542,7 @@ public actor AppleTalkRouter {
                 let targetAddr = AppleTalkAddress(network: rtmp.header.routerNet, node: rtmp.header.routerNode, socket: ZIPConstants.socket)
                 await sendZIPQuery(for: delta.added.map(\.start), outPort: packet.portID, target: .unicast(targetAddr))
             }
-            if hasTunnels {
+            if hasTunnels && (!delta.isEmpty || restoredRoutes) {
                 await pushIndirectRouteChanges(since: before)
             }
         }
@@ -2477,6 +2491,9 @@ public actor AppleTalkRouter {
                 activePorts[portID] = active
             }
             if restoreExteriorRoutes() { await broadcastRTMPDataAllPorts() }
+
+        case .problemChanged(let portID, let problem):
+            portProblems[portID] = problem
         }
     }
 

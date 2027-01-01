@@ -518,10 +518,9 @@ enum ResourceViewerPreviews {
         }
     }
 
-    @UIBuilder static func renderMBAR(_ mbar: MacMBARResource, menus: [MacMENUResource]) -> Void {
-        let byID = Dictionary(menus.map { ($0.menuID, $0) }, uniquingKeysWith: { a, _ in a })
+    @UIBuilder static func renderMBAR(_ mbar: MacMBARResource, menus: [Int16: MacMENUResource]) -> Void {
         let barTitles: [String] = mbar.menuIDs.map { mid in
-            byID[mid]?.title ?? "MENU #\(mid)"
+            menus[mid]?.title ?? "MENU #\(mid)"
         }
 
         // Authentic Classic Mac menu bar strip preview
@@ -555,7 +554,7 @@ enum ResourceViewerPreviews {
             TableHeadersRow()
             ForEachIndex(0..<mbar.menuIDs.count) { i in
                 let mid = mbar.menuIDs[i]
-                let resolved = byID[mid]
+                let resolved = menus[mid]
                 TableNextRow()
                 TableNextColumn(); Text("\(i + 1)")
                 TableNextColumn(); Text("\(mid)")
@@ -661,17 +660,19 @@ enum ResourceViewerPreviews {
         }
         Spacing()
 
-        if !state.primaryRGBA.isEmpty {
-            let tileRGBA = state.primaryRGBA
+        if state.primaryTextureID != ImTextureID_Invalid {
+            let tile = state.primaryTextureID
             let zoomScale = max(2.0, min(10.0, (80.0 / Float(max(1, max(tileWidth, tileHeight)))).rounded()))
             let zoomW = Float(tileWidth) * zoomScale
             let zoomH = Float(tileHeight) * zoomScale
             Group {
                 Caption("Single Tile (\(Int(zoomScale))x)")
+                // One picture, not a rectangle for each pixel: a large tile has too many for one window.
                 Canvas(width: zoomW, height: zoomH) { dl, rect in
-                    ResEditCanvasStyle.drawPixelGrid(dl: dl, rgba: tileRGBA, width: tileWidth, height: tileHeight, originX: rect.minX, originY: rect.minY, scale: zoomScale)
+                    dl.pointee.AddImage(ImTextureRef(tile), ImVec2(rect.minX, rect.minY), ImVec2(rect.maxX, rect.maxY), ImVec2(0, 0), ImVec2(1, 1), 0xFFFFFFFF)
                     ResEditCanvasStyle.drawWellBorder(dl: dl, minX: rect.minX, minY: rect.minY, maxX: rect.maxX, maxY: rect.maxY)
                 }
+                .pixelArt()
             }
 
             if state.secondaryTextureID != ImTextureID_Invalid {

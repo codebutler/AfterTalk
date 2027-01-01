@@ -144,6 +144,10 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
     /// Maximum total locks permitted server-wide before returning `kFPNoMoreLocks` (`-5015`).
     static let maxLocks = 4096
 
+    /// Maximum byte-range locks a single session may hold, so no one session can exhaust the
+    /// server-wide table and starve the others.
+    static let maxLocksPerSession = 1024
+
     private let lock = PlatformLock()
     private var entriesByFork: [ForkKey: [LockEntry]] = [:]
     private var totalLocks = 0
@@ -217,6 +221,16 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
                 }
             }
             guard totalLocks < Self.maxLocks else {
+                return .noMoreLocks
+            }
+            // Per-session cap: without it one logged-in or guest session can take every slot in the
+            // server-wide table and make all other sessions fail with kFPNoMoreLocks. Counting this
+            // session's current locks across all forks is cheap because the table is small (<= maxLocks).
+            var sessionLocks = 0
+            for entries in entriesByFork.values {
+                for entry in entries where entry.sessionID == sessionID { sessionLocks += 1 }
+            }
+            guard sessionLocks < Self.maxLocksPerSession else {
                 return .noMoreLocks
             }
             entriesByFork[forkKey, default: []].append(
@@ -756,7 +770,11 @@ final class AFPServerSharedState: @unchecked Sendable {
     /// Record an AFP 3.1+ session token issued by `FPGetSessionToken` (`0x40`).
     func registerSessionToken(_ token: Data, sessionID: UInt32, username: String, isGuest: Bool) {
         lock.withLock {
-            if sessionTokens.count >= 4096 { sessionTokens.removeAll() }
+            // When the table is full, drop only the requesting session's own tokens rather than
+            // wiping every session's tokens, so one session re-issuing tokens cannot evict others'.
+            if sessionTokens.count >= 4096 {
+                sessionTokens = sessionTokens.filter { $0.value.sessionID != sessionID }
+            }
             sessionTokens[token] = SessionTokenRecord(sessionID: sessionID, username: username, isGuest: isGuest)
         }
     }
@@ -2226,17 +2244,8 @@ public actor AFPServerCore {
             if ipStrings.isEmpty {
                 ipStrings = DSINetworkAddressHelper.localIPv4Addresses()
             }
-            let octetsList = ipStrings.compactMap { DSINetworkAddressHelper.parseIPv4Octets($0) }
-            #else
-            let octetsList: [[UInt8]] = ipStrings.compactMap { ip in
-                let trimmed = ip.trimmingPrefix(while: \.isWhitespace)
-                let clean = trimmed.reversed().trimmingPrefix(while: \.isWhitespace).reversed()
-                let parts = String(clean).split(separator: ".", omittingEmptySubsequences: false)
-                guard parts.count == 4 else { return nil }
-                let bytes = parts.compactMap { UInt8($0) }
-                return bytes.count == 4 ? bytes : nil
-            }
             #endif
+            let octetsList = ipStrings.compactMap { IPv4Text.octets($0.trimmingWhitespace()) }
 
             // AppleShare 3.7.4 ASP single-packet GetStatus framing guard (*Inside AppleTalk* Ch. 9 p. 9-4,
             // Ch. 11 p. 11-28, `docs/reverse-engineering/06-afp-appleshare.md` §5.5):

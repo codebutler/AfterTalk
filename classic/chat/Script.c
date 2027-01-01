@@ -83,19 +83,25 @@ static pascal OSErr ListRooms(const AppleEvent *event, AppleEvent *reply, long r
     return error;
 }
 
-// The command ends when the room has let us in, so that a script can write something next.
+// The command ends when the room has let us in and we know who is there, so that a script can write to them next.
 static OSErr WaitForRoom(ConstStringPtr room, AppleEvent *reply) {
     long limit = Ticks() + 30 * kTicksPerSecond;  // AppleScript itself waits for a minute
+    Boolean isOpen = false;
     do {
         WindowPtr window = FindRoomWindow(room);
         if (window == NULL) return Fail(reply, kFailed, "\pThere is not enough memory for another room.");
+        isOpen = false;
         switch (GetRoomState(WindowConnection(window))) {
-        case kRoomIsOpen: return noErr;
+        case kRoomIsOpen:
+            if (KnowsPeople(WindowConnection(window))) return noErr;
+            isOpen = true;
+            RunWhileWaiting();
+            break;
         case kRoomRefused: return Fail(reply, kFailed, "\pThe room did not let you in. Its window says why.");
         case kRoomIsAsked: RunWhileWaiting();
         }
     } while (Ticks() < limit);
-    return Fail(reply, kFailed, "\pThe room has not answered yet.");
+    return isOpen ? noErr : Fail(reply, kFailed, "\pThe room has not answered yet.");
 }
 
 static pascal OSErr JoinRoom(const AppleEvent *event, AppleEvent *reply, long reference) {
@@ -168,7 +174,7 @@ static pascal OSErr SendMessage(const AppleEvent *event, AppleEvent *reply, long
         if (to == 0 && isMe) return Fail(reply, kFailed, "\pThat person is you.");
         if (to == 0) return Fail(reply, kFailed, "\pThat person does not take direct messages.");
     }
-    if (!SendText(connection, to, false, text, length, NULL)) {
+    if (!SendText(connection, to, 0, kPostMessage, text, length, NULL)) {
         return Fail(reply, kFailed, "\pThe last messages are still on their way. Try again later.");
     }
     return noErr;

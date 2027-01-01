@@ -34,6 +34,8 @@ To make a word stand out, select it and click **B**, **I** or **U** next to the 
 
 To get someone’s attention, type `@` and their name, such as `@Grace`, or right-click them in the list and choose **Mention in Message**. They see their name in bold and are alerted if they’re doing something else.
 
+To answer one message in particular, right-click it and choose **Reply**. Your message then starts with a short quote, so everyone can tell what it’s about. For a quick thumbs-up, pick an emoji from **React** in the same menu. It appears below the message with your name next to it. Choose the same emoji again to take it back.
+
 While someone is typing, you see it below the messages. Anyone who hasn’t touched their mouse or keyboard for five minutes is marked “idle” in the list. Neither is saved, and people who use GlobalTalk Chat don’t take part in either.
 
 The **Chat Activity** window lists everyone in the room, along with their Mac and its system version.
@@ -58,11 +60,13 @@ Open the [Chooser](/AfterTalk/docs/chooser/) and select **Chat** to see the room
 
 If you use an [AI assistant with AfterTalk](/AfterTalk/docs/mcp/), you can also ask it to “install AfterTalk Chat on my Mac”. It finds the Mac, gets the program and copies it there. That works best if the Mac has File Sharing or Apple Network Assistant turned on. Otherwise it tells you what to do on the Mac.
 
-The list on the right shows who’s in the room, each with a small picture of their Mac. The gray bars are computers that run AfterTalk, and the people below one are connected through it. A green dot means online, orange means idle, and gray means that nobody is using AfterTalk there. On a black and white screen, those dots are full, half full and empty. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat. The list also shows who is typing, and you can mention people with `@` here too.
+The list on the right shows who’s in the room, each with a small picture of their Mac. The gray bars are computers that run AfterTalk, and the people below one are connected through it. A green dot means online, orange means idle, and gray means that nobody is using AfterTalk there. On a black and white screen, the dot is solid for online, striped for idle, and empty for nobody. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat. The list also shows who is typing, and you can mention people with `@` here too.
 
 Emoji work too, even on System 6. Click the smiley next to the text field to pick one, or type a name between colons: `:tada:` turns into 🎉. Letters such as ł, й and λ also show up correctly. Only GlobalTalk Chat shows the name of an emoji instead of its picture.
 
 You can write in bold, italics, underlined or in color with the **Style** menu or the **B**, **I** and **U** buttons. A black-and-white Mac shows colored text in black, and GlobalTalk Chat shows all of it as plain text.
+
+To reply or react, click a message and choose **Reply** or **React** from the **Chat** menu, or hold down Control while you click it. The title of the window shows who you’re replying to, and Esc cancels the reply.
 
 When someone writes while you’re busy in another program, the AfterTalk Chat icon blinks in the menu bar. Newer Macs can do more:
 
@@ -78,7 +82,7 @@ When someone writes while you’re busy in another program, the AfterTalk Chat i
 
 1. Download GlobalTalk Chat, copy it to the Mac and open it.
 2. Choose **File → Join…**.
-3. Select the room, enter a nickname and click **Join**.
+3. Select the room, enter a nickname and click **Join**. To change your nickname later, enter the new one and click **Join** again.
 
 Latecomers can catch up: the room keeps its last 500 lines and shows them to anyone who joins.
 

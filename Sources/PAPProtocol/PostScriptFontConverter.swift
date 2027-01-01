@@ -564,7 +564,7 @@ public enum PostScriptFontConverter {
         for rawLine in text.split(whereSeparator: { $0 == "\r" || $0 == "\n" }) {
             let trimmed = trimLeadingWhitespace(String(rawLine))
             if trimmed.hasPrefix("%%FontName:") {
-                let value = trimWhitespace(String(trimmed.dropFirst("%%FontName:".count)))
+                let value = trimmed.dropFirst("%%FontName:".count).trimmingASCIIWhitespace()
                 if !value.isEmpty {
                     return value.hasPrefix("/") ? String(value.dropFirst()) : value
                 }
@@ -720,17 +720,6 @@ public enum PostScriptFontConverter {
         var s = text[...]
         while let first = s.first, first == " " || first == "\t" || first == "\r" || first == "\n" {
             s = s.dropFirst()
-        }
-        return String(s)
-    }
-
-    private static func trimWhitespace(_ text: String) -> String {
-        var s = text[...]
-        while let first = s.first, first == " " || first == "\t" || first == "\r" || first == "\n" {
-            s = s.dropFirst()
-        }
-        while let last = s.last, last == " " || last == "\t" || last == "\r" || last == "\n" {
-            s = s.dropLast()
         }
         return String(s)
     }

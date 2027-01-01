@@ -48,9 +48,9 @@ enum SetupWizardStep: Int, CaseIterable {
         case .welcome: return "Welcome"
         case .systemNetwork: return "System Integration"
         case .router: return "Vintage Mac Hardware"
-        case .fileSharing: return "File Sharing"
+        case .fileSharing: return "File Sharing (AppleShare)"
         case .printing: return "Virtual Printers"
-        case .retroProxy: return "Web Proxy"
+        case .retroProxy: return "Retro Proxy"
         case .p2p: return "Peer Sharing"
         case .mcp: return "AI Assistants (MCP)"
         case .extras: return "Additional Services"
@@ -64,19 +64,19 @@ enum SetupWizardStep: Int, CaseIterable {
         case .welcome:
             return "Choose whether to run services on this computer, or connect to AfterTalk on a Raspberry Pi, Linux server, or another Mac. You can switch hosts anytime from AfterTalk > Switch Host."
         case .systemNetwork:
-            return "On macOS, the AfterTalk Helper lets AfterTalk talk directly to Macs on your Ethernet network, and the Finder Driver lets shared Classic Mac disks appear on your Desktop. On Linux, shared disks mount into ~/AfterTalk."
+            return "On macOS, the AfterTalk Helper lets AfterTalk talk directly to Macs on your Ethernet network, and the Finder Driver lets shared vintage Mac disks appear on your Desktop. On Linux, shared disks mount into ~/AfterTalk."
         case .router:
             return "If you own real vintage Macs on Ethernet or LocalTalk, turning on the built-in router lets them see your emulators and online peers in the Chooser. Auto mode checks for an existing router first so it won't conflict with your network."
         case .fileSharing:
-            return "File Sharing makes a folder on this computer appear in the Chooser on your Classic Macs. Turning on TCP/IP sharing also lets Mac OS 8.5–9 and modern Macs connect. macOS creates ~/Public automatically for every user."
+            return "AppleShare makes a folder on this computer appear in the Chooser on your vintage Macs. Turning on TCP/IP sharing also lets Mac OS 8.5–9 and modern Macs connect. macOS creates ~/Public automatically for every user."
         case .printing:
-            return "Virtual printers show up directly in your Classic Mac's Chooser. Anything you print is automatically saved as a PDF in your chosen folder — or you can forward jobs to a real printer later in Settings."
+            return "Virtual printers show up directly in your vintage Mac's Chooser. Anything you print is automatically saved as a PDF in your chosen folder — or you can forward jobs to a real printer later in Settings."
         case .retroProxy:
-            return "Older Classic Mac web browsers can't load modern secure (HTTPS) websites on their own. The Web Proxy fetches modern websites for them on this computer and sends clean pages back to your Classic Mac."
+            return "Browsers on vintage Macs can't load modern secure (HTTPS) websites on their own. The Retro Proxy fetches modern websites for them on this computer and sends clean pages back to your vintage Mac."
         case .p2p:
-            return "Peer Sharing lets you securely share files and printers with trusted friends' Classic Macs over the internet without configuring your home router. Discoverable lists you in the Directory, and anyone new must ask your approval before connecting."
+            return "Peer Sharing lets you securely share files and printers with trusted peers over the internet without configuring your home router. Discoverable lists you in the Directory, and anyone new must send you a trust request before connecting."
         case .mcp:
-            return "The MCP server lets AI assistants like Claude, Codex, Cursor, and VS Code inspect your Classic Macs, transfer files, and help control AfterTalk. Click Agent Instructions… for step-by-step setup. Every new assistant requires your one-time approval in Settings > MCP."
+            return "The MCP server lets AI assistants like Claude, Codex, Cursor, and VS Code inspect your vintage Macs, transfer files, and help control AfterTalk. Click Agent Instructions... for step-by-step setup. Every new assistant requires your one-time approval in Settings > MCP."
         case .extras:
             return "These optional services start off by default. Check any you want running now, or click [i] for more details. You can turn them on anytime later in Settings."
         case .summary:
@@ -319,9 +319,9 @@ final class SetupWizardState {
     var p2pVisibilityDescription: String {
         switch p2pVisibility {
         case .unlisted:
-            return "Hidden from the Directory. Friends can still connect using your Peer Code or an invite link."
+            return "Hidden from the Directory. Friends can still connect using your peer code or an invite link."
         case .discoverable:
-            return "Listed in the Directory. Anyone new must ask for your approval before connecting."
+            return "Listed in the Directory. Anyone new must send you a trust request before connecting."
         case .publicOpen:
             return "Listed in the Directory as open. Guests can connect to public read-only shares right away."
         }
@@ -457,10 +457,17 @@ final class SetupWizardState {
         if !trimmedSharePath.isEmpty && isNewShare && (!isRerun || draft.enableFileSharing) {
             // A folder that was picked in the browser has an address (`fsa://`) instead of a path, and is there.
             if draft.enableFileSharing && !trimmedSharePath.hasPrefix("fsa://") {
-                try? FileManager.default.createDirectory(
-                    at: URL(fileURLWithPath: trimmedSharePath, isDirectory: true),
-                    withIntermediateDirectories: true
-                )
+                let folder = (trimmedSharePath as NSString).expandingTildeInPath
+                do {
+                    try FileManager.default.createDirectory(
+                        at: URL(fileURLWithPath: folder, isDirectory: true), withIntermediateDirectories: true
+                    )
+                } catch {
+                    appState.showError(
+                        title: "The folder \u{201C}\(trimmedSharePath)\u{201D} could not be created.",
+                        message: error.localizedDescription
+                    )
+                }
             }
             let volName = draft.sharedVolumeName.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedVolName = volName.isEmpty

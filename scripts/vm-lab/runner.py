@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from l2_hub import PERMANENT_REGISTRATION_MAGIC
 from qmp import QMPClient, QMPError, ppm_to_png
 from results_store import (
     detect_git_info,
@@ -98,6 +99,23 @@ def _pid_alive(pid: Optional[int]) -> bool:
         return True
     except OSError:
         return False
+
+
+def _command_line(pid: int) -> str:
+    """The program and arguments of a process, on macOS and Linux."""
+    proc = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, check=False)
+    return proc.stdout
+
+
+def _is_running(info: Dict[str, Any]) -> bool:
+    """Whether the emulator or hub that `info` (from state.json) describes still runs.
+
+    After a restart of the computer its process number can belong to any other program, so the command line
+    must also name one of its own files.
+    """
+    pid = info.get("pid")
+    files = [info[key] for key in ("pidFile", "overlayDisk", "configFile") if info.get(key)]
+    return _pid_alive(pid) and any(name in _command_line(pid) for name in files)
 
 
 def _allocate_ephemeral_udp_ports(count: int, host: str = "127.0.0.1") -> List[int]:
@@ -207,7 +225,6 @@ def plan_vm_launch(
     l2_hub_ports: Optional[Dict[str, int]] = None,
     l2_vm_ports: Optional[Dict[str, int]] = None,
     l2_host: str = "127.0.0.1",
-    cold_boot: bool = False,
     headed: bool = False,
     netboot: bool = False,
     netboot_iso: Optional[Path] = None,
@@ -318,7 +335,6 @@ def plan_vm_launch(
                     "ltoudpEndpoint": ltoudp_endpoint,
                     "needsSudo": False,
                     "zoneSegment": profile.zone_segment,
-                    "coldBoot": True,
                     "backingFormat": "raw",
                     "source": ventry.get("source", "missing"),
                     "baseDisk": str(base_disk),
@@ -376,8 +392,6 @@ def plan_vm_launch(
             if (netboot or base_disk is None or overlay_disk is None)
             else build_overlay_argv(base_disk, overlay_disk, backing_format=backing_fmt)
         )
-        # Throwaway `-b` CoW overlays start with an empty snapshot table, so `-loadvm`
-        # is never passed unless an overlay with that snapshot is explicitly present.
         qemu_argv = build_qemu_argv(
             profile,
             overlay_disk=overlay_disk,
@@ -396,8 +410,6 @@ def plan_vm_launch(
             pram_copy=pram_copy,
             declrom_path=declrom_path,
             shared_dir=shared_dir,
-            cold_boot=cold_boot,
-            has_overlay_snapshot=False,
             headed=headed,
             enable_serial_pty=True,
             host_platform=host_platform,
@@ -443,7 +455,6 @@ def plan_vm_launch(
                 "ltoudpEndpoint": None,
                 "needsSudo": requires_sudo,
                 "zoneSegment": profile.zone_segment,
-                "coldBoot": cold_boot or netboot or backing_fmt != "qcow2",
                 "backingFormat": backing_fmt,
                 "source": "netboot" if netboot else ventry.get("source", "missing"),
                 "baseDisk": str(base_disk) if base_disk else None,
@@ -531,9 +542,16 @@ def _start_l2_hub(hub_plan: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _add_hub_peer(hub_info: Dict[str, Any], port: int) -> None:
+    """Make the VM that will use the local UDP `port` a permanent peer of a running hub."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind((hub_info["host"], port))
+        sock.sendto(PERMANENT_REGISTRATION_MAGIC, (hub_info["host"], hub_info["port"]))
+
+
 def _stop_l2_hub(hub_info: Dict[str, Any], runtime_dir: Path) -> None:
     pid = hub_info.get("pid")
-    if _pid_alive(pid):
+    if _is_running(hub_info):
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
@@ -568,7 +586,6 @@ def lab_up(
     socket_vmnet_path: Optional[Path] = None,
     socket_vmnet_client: Optional[Path] = None,
     pcap: Optional[Path] = None,
-    cold_boot: bool = False,
     headed: bool = False,
     netboot: bool = False,
     netboot_iso: Optional[Path] = None,
@@ -589,6 +606,17 @@ def lab_up(
     resolved_vmnet_client = socket_vmnet_client or default_socket_vmnet_client()
     resolved_vmnet_path = socket_vmnet_path or default_socket_vmnet_path()
 
+    state = load_runtime_state(rdir)
+    running_hubs: Dict[str, Dict[str, Any]] = {}
+    if not dry_run:
+        for vm_id in (get_profile(v).id for v in vm_ids):
+            info = state.get("vms", {}).get(vm_id)
+            if info and _is_running(info):
+                raise RuntimeError(
+                    f"VM '{vm_id}' is already running (pid {info['pid']}). Stop it first: aft-vm-lab down --vms {vm_id}"
+                )
+        running_hubs = {seg: hub for seg, hub in state.get("hubs", {}).items() if _is_running(hub)}
+
     l2_hub_ports: Dict[str, int] = {}
     l2_vm_ports: Dict[str, int] = {}
     hub_plans: List[Dict[str, Any]] = []
@@ -604,7 +632,8 @@ def lab_up(
             else:
                 allocated = _allocate_ephemeral_udp_ports(len(segments) + len(canonical_ids))
                 for seg, port in zip(segments, allocated[: len(segments)]):
-                    l2_hub_ports[seg] = port
+                    # The VMs that already run send to the port of their hub.
+                    l2_hub_ports[seg] = running_hubs[seg]["port"] if seg in running_hubs else port
                 for cid, port in zip(canonical_ids, allocated[len(segments) :]):
                     l2_vm_ports[cid] = port
 
@@ -616,6 +645,10 @@ def lab_up(
             multi_seg = len(segments) > 1
             for seg in segments:
                 seg_pcap = _pcap_path_for_segment(pcap, seg, multi_seg)
+                if seg in running_hubs and seg_pcap and running_hubs[seg].get("pcap") != str(seg_pcap):
+                    raise RuntimeError(
+                        f"The L2 hub ({seg}) already runs without this --pcap file. Stop its VMs first: aft-vm-lab down"
+                    )
                 hub_plans.append(
                     _build_hub_plan(
                         segment=seg,
@@ -640,7 +673,6 @@ def lab_up(
         socket_vmnet_client=resolved_vmnet_client,
         l2_hub_ports=l2_hub_ports if effective_rootless else None,
         l2_vm_ports=l2_vm_ports if effective_rootless else None,
-        cold_boot=cold_boot,
         headed=headed,
         netboot=netboot,
         netboot_iso=netboot_iso,
@@ -705,16 +737,19 @@ def lab_up(
         # Refresh sudo credential timestamp once up front before spawning concurrent VMs
         subprocess.run(["sudo", "-v"], check=True)
 
-    state = load_runtime_state(rdir)
     started_hubs: List[Dict[str, Any]] = []
     if effective_rootless:
-        # Stop any stale hubs for the same segments before starting fresh ones
         existing_hubs = state.setdefault("hubs", {})
         for hplan in hub_plans:
             seg = hplan["segment"]
-            if seg in existing_hubs:
-                _stop_l2_hub(existing_hubs[seg], rdir)
-            started = _start_l2_hub(hplan)
+            if seg in running_hubs:
+                # Other VMs use it, so it goes on, with the new VMs as more peers.
+                started = running_hubs[seg]
+                for port in hplan["peerPorts"]:
+                    _add_hub_peer(started, port)
+                started["peerPorts"] = [*started["peerPorts"], *hplan["peerPorts"]]
+            else:
+                started = _start_l2_hub(hplan)
             existing_hubs[seg] = started
             # Saved after each start, so that `status` and `down` know it when a later one fails.
             save_runtime_state(rdir, state)
@@ -885,7 +920,7 @@ def lab_status(
 
     for vm_id, info in state.get("vms", {}).items():
         pid = info.get("pid")
-        alive = _pid_alive(pid)
+        alive = _is_running(info)
         qmp_status = "stopped"
         serial_pty = info.get("serialPty")
         if alive and info.get("qmpSocket") and Path(info["qmpSocket"]).exists():
@@ -931,7 +966,7 @@ def lab_status(
             {
                 "segment": seg,
                 "pid": hpid,
-                "alive": _pid_alive(hpid),
+                "alive": _is_running(hinfo),
                 "interface": hinfo.get("interface"),
                 "port": hinfo.get("port"),
                 "pcap": hinfo.get("pcap"),
@@ -969,7 +1004,7 @@ def lab_down(
                 pass
 
         pid = info.get("pid")
-        if _pid_alive(pid):
+        if _is_running(info):
             deadline = time.monotonic() + 4.0
             while time.monotonic() < deadline and _pid_alive(pid):
                 time.sleep(0.15)
@@ -1028,6 +1063,8 @@ def lab_screenshot(
     if not info or not info.get("qmpSocket"):
         raise RuntimeError(f"VM '{canonical}' is not running (no QMP socket recorded)")
 
+    # QEMU writes the file, and its working folder is the one where `up` was run.
+    out_png = out_png.absolute()
     tmp_ppm = out_png.with_suffix(".ppm")
     tmp_ppm.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1273,6 +1310,8 @@ def lab_run(
         if test_id and test["id"] != test_id:
             continue
         selected_tests.append(test)
+    if not selected_tests:
+        raise ValueError(f"The suite '{suite}' has no test" + (f" with the ID '{test_id}'." if test_id else "."))
 
     executed: List[Dict[str, Any]] = []
     for test in selected_tests:

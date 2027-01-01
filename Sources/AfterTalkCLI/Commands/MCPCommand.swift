@@ -321,23 +321,8 @@ struct MCPCommand: AsyncParsableCommand {
             FileHandle.standardError.write(data)
         }
 
-        // The SIGINT source stops delivering when released, and SIGINT itself is ignored by then.
-        nonisolated(unsafe) var interruptSource: (any DispatchSourceSignal)?
-        defer { interruptSource?.cancel() }
         await CLIServerTelemetry.withHeartbeat {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                let lock = NSLock()
-                nonisolated(unsafe) var resumed = false
-                let resumeOnce: @Sendable () -> Void = {
-                    let go = lock.withLock {
-                        if resumed { return false }
-                        resumed = true
-                        return true
-                    }
-                    if go { continuation.resume() }
-                }
-                interruptSource = installShutdownHandler(onSignal: resumeOnce)
-            }
+            await ShutdownSignal(endsOnSecondSignal: false).wait()
         }
 
         await httpServer.stop()

@@ -76,7 +76,7 @@ const features: FeatureCard[] = [
   },
   {
     slug: 'peers',
-    title: 'Internet Peering',
+    title: 'Peer Sharing',
     icon: 'peers_32.png',
     back: '09-peers',
     backAlt: 'AfterTalk Peers settings showing connected remote peers and shared AppleTalk zones',
@@ -87,7 +87,7 @@ const features: FeatureCard[] = [
       alt: 'Mac OS 9.2.2 Chooser showing Alice’s Mac in the Alice’s Lab AppleTalk zone alongside Bob’s Den and Eric’s Lab',
     },
     alt: 'AfterTalk Peers settings with the Mac OS 9.2.2 Chooser showing Alice’s Mac in the Alice’s Lab AppleTalk zone',
-    text: 'Link your vintage Mac network directly to a friend’s over the internet with a single invite code. Their Macs show up right in your Chooser to share files, print across town, or play classic LAN games like Marathon and Bolo without port forwarding or a VPN.',
+    text: 'Link your vintage Mac network directly to a friend’s over the internet with an invite link. Their Macs show up right in your Chooser to share files, print across town, or play classic LAN games like Marathon and Bolo without port forwarding or a VPN.',
   },
   {
     slug: 'chat',
@@ -149,7 +149,7 @@ const guides = [
     <meta property="og:description" content={description} />
     <meta property="og:image" content={new URL(base + 'gui/light/aftertalk-action.png', Astro.site)} />
     <script
-      src="https://cdn.telemetrydeck.com/websdk/telemetrydeck.min.js"
+      src={base + 'vendor/telemetrydeck.min.js'}
       data-app-id="857FBB68-712A-45A8-8E16-832D1D81ADC8"
       defer
     ></script>

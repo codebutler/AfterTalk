@@ -15,6 +15,7 @@ enum {
     kIconSize = 16,
     kStep = 8,              // Of each level below the first
     kDotSize = 8,
+    kPatternSize = 10,      // Of a dot without colors
     kLeastModel = 24,       // Less room than this is not worth a model's name
     kHiliteModeBit = 0x80,  // Clear: `InvertRect` uses the color for highlighting, once
 };
@@ -48,25 +49,38 @@ static void DrawIcon(short icon, short left, short top, Boolean isSelected) {
     }
 }
 
-// The dot at the right, which also shows without colors who is there: full, half full and empty.
+// A dot for a screen without colors. QuickDraw's own patterns would begin at
+// another place of the dot in each row.
+static void DrawPattern(short left, short top, const unsigned short *rows) {
+    BitMap from;
+    Rect to;
+    from.baseAddr = (Ptr)rows;
+    from.rowBytes = 2;
+    SetRect(&from.bounds, 0, 0, kPatternSize, kPatternSize);
+    to = from.bounds;
+    OffsetRect(&to, left, top);
+    EraseOval(&to);
+    CopyBits(&from, &qd.thePort->portBits, &from.bounds, &to, srcOr, NULL);
+}
+
+// The dot at the right tells who is there: green for online, orange for idle, gray for nobody. Without colors it is
+// black, striped or empty.
 static void DrawDot(short left, short top, const Person *person) {
+    static const unsigned short online[] = {0x1E00, 0x7F80, 0x7F80, 0xFFC0, 0xFFC0, 0xFFC0, 0xFFC0, 0x7F80, 0x7F80, 0x1E00};
+    static const unsigned short idle[] = {0x1E00, 0x7F80, 0x4080, 0xFFC0, 0x8040, 0xFFC0, 0x8040, 0x7F80, 0x6180, 0x1E00};
+    static const unsigned short away[] = {0x1E00, 0x6180, 0x4080, 0x8040, 0x8040, 0x8040, 0x8040, 0x4080, 0x6180, 0x1E00};
     RGBColor green = {0x0000, 0xBBBB, 0x3333}, orange = {0xFFFF, 0x9999, 0x0000}, gray = {0xBBBB, 0xBBBB, 0xBBBB};
     RGBColor black = {0, 0, 0};
     Rect dot;
     Boolean isAway = person->id == 0, isIdle = (person->flags & kPersonIsIdle) != 0;
     SetRect(&dot, left, top, left + kDotSize, top + kDotSize);
-    if (DrawsInColor()) {
-        RGBForeColor(isAway ? &gray : isIdle ? &orange : &green);
-        PaintOval(&dot);
-        RGBForeColor(&black);
-    } else if (isIdle && !isAway) {
-        EraseOval(&dot);
-        PaintArc(&dot, 0, 180);
-    } else if (isAway) {
-        EraseOval(&dot);
-    } else {
-        PaintOval(&dot);
+    if (!DrawsInColor()) {
+        DrawPattern(left - 1, top - 1, isAway ? away : isIdle ? idle : online);
+        return;
     }
+    RGBForeColor(isAway ? &gray : isIdle ? &orange : &green);
+    PaintOval(&dot);
+    RGBForeColor(&black);
     FrameOval(&dot);
 }
 

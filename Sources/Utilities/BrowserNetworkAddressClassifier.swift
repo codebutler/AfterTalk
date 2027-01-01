@@ -80,8 +80,8 @@ public enum BrowserNetworkAddressClassifier {
         }
 
         // 4. Parse IPv4 literal (`a.b.c.d`) and test special-purpose/private ranges.
-        if let octets = parseIPv4(host) {
-            return isBlockedIPv4(octets) ? .blockedPrivateOrLocal : .allowed
+        if let address = IPv4Text.parse(host) {
+            return isBlockedIPv4(address) ? .blockedPrivateOrLocal : .allowed
         }
 
         // 5. Parse IPv6 literal (including compressed `::`, zone IDs `%en0`, and
@@ -113,7 +113,7 @@ public enum BrowserNetworkAddressClassifier {
     /// Extracts a lowercase, trimmed host token without scheme, credentials, path,
     /// port, IPv6 brackets, IPv6 zone identifier, or trailing DNS root dot.
     static func extractNormalizedHost(from raw: String) -> String {
-        var s = trimWhitespaceAndNewlines(raw)
+        var s = raw.trimmingWhitespace()
         guard !s.isEmpty else { return "" }
 
         // Strip optional URL scheme (`afp://`, `eppc://`, `timbuktu://`, `http://`, etc.).
@@ -165,19 +165,8 @@ public enum BrowserNetworkAddressClassifier {
     /// Formats a clean host label for error messages while preserving the user's input
     /// (trimmed of surrounding whitespace).
     private static func displayHostLabel(from raw: String) -> String {
-        let trimmed = trimWhitespaceAndNewlines(raw)
+        let trimmed = raw.trimmingWhitespace()
         return trimmed.isEmpty ? extractNormalizedHost(from: raw) : trimmed
-    }
-
-    /// Pure-stdlib whitespace and newline trimmer avoiding `Foundation.CharacterSet`.
-    private static func trimWhitespaceAndNewlines(_ input: String) -> String {
-        guard let first = input.firstIndex(where: { !$0.isWhitespace && !$0.isNewline }) else {
-            return ""
-        }
-        guard let last = input.lastIndex(where: { !$0.isWhitespace && !$0.isNewline }) else {
-            return ""
-        }
-        return String(input[first...last])
     }
 
     /// Pure-stdlib substring search returning the slice immediately following the first
@@ -234,28 +223,10 @@ public enum BrowserNetworkAddressClassifier {
 
     // MARK: - IPv4 Classification (RFC 1918, RFC 3927, RFC 6598, RFC 6890)
 
-    /// Parses a dotted-quad IPv4 literal (`a.b.c.d`) into four octets, rejecting
-    /// non-ASCII digits, extra parts, or out-of-range values.
-    private static func parseIPv4(_ s: String) -> (UInt8, UInt8, UInt8, UInt8)? {
-        let parts = s.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4 else { return nil }
-        var octets: [UInt8] = []
-        octets.reserveCapacity(4)
-        for part in parts {
-            guard !part.isEmpty, part.count <= 3,
-                  part.allSatisfy({ $0.isASCII && $0.isNumber }),
-                  let val = UInt8(part) else {
-                return nil
-            }
-            octets.append(val)
-        }
-        return (octets[0], octets[1], octets[2], octets[3])
-    }
-
     /// Returns `true` when an IPv4 address belongs to a private, loopback, link-local,
     /// CGNAT, or unspecified range outside the browser's virtual LAN (`10.0.2.0/24`).
-    private static func isBlockedIPv4(_ ip: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
-        let (a, b, c, _) = ip
+    private static func isBlockedIPv4(_ address: UInt32) -> Bool {
+        let (a, b, c) = (address >> 24, address >> 16 & 0xFF, address >> 8 & 0xFF)
 
         // Virtual browser LAN subnet `10.0.2.0/24` is always allowed.
         if a == 10 && b == 0 && c == 2 {
@@ -313,9 +284,9 @@ public enum BrowserNetworkAddressClassifier {
             for (idx, tok) in tokens.enumerated() {
                 guard !tok.isEmpty else { return nil }
                 if allowTrailingIPv4 && idx == tokens.count - 1 && tok.contains(".") {
-                    guard let (a, b, c, d) = parseIPv4(String(tok)) else { return nil }
-                    words.append((UInt16(a) << 8) | UInt16(b))
-                    words.append((UInt16(c) << 8) | UInt16(d))
+                    guard let address = IPv4Text.parse(tok) else { return nil }
+                    words.append(UInt16(address >> 16))
+                    words.append(UInt16(address & 0xFFFF))
                 } else {
                     guard tok.count <= 4,
                           tok.allSatisfy({ $0.isASCII && $0.isHexDigit }),
@@ -368,7 +339,7 @@ public enum BrowserNetworkAddressClassifier {
 
         // RFC 4291 §2.5.5.2 IPv4-Mapped IPv6 `::ffff:a.b.c.d`
         if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xFF && bytes[11] == 0xFF {
-            return isBlockedIPv4((bytes[12], bytes[13], bytes[14], bytes[15]))
+            return isBlockedIPv4(bytes[12...].reduce(0) { $0 << 8 | UInt32($1) })
         }
 
         // RFC 4291 §2.5.6 Link-Local Unicast `fe80::/10` (`fe80` .. `febf`)

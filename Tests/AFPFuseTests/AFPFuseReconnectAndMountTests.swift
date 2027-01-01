@@ -274,6 +274,15 @@ private func decodeFuseReply(_ raw: Data?) throws -> (header: FuseOutHeader, bod
 
 @Suite("AFPFuse /proc/mounts Parser & Environment Probe")
 struct AFPFuseMountDiscoveryTests {
+    @Test("The name of any volume can be read back from the source of its mount")
+    func sourceOfMount() throws {
+        for name in ["Macintosh HD", "Disk #2", "What?", "100%", "a/b", "Schlüssel"] {
+            let url = try #require(URL(string: FuseMountSession.sourceName(host: "server", volume: name)))
+            #expect(url.host == "server" && url.lastPathComponent == name || name == "a/b")
+            #expect(url.path(percentEncoded: true).split(separator: "/").last?.removingPercentEncoding == name)
+        }
+    }
+
     @Test("parseProcMounts handles escaped spaces, tabs, backslashes, comments, CRLF, and ro/rw flags")
     func parseProcMountsEdgeCases() throws {
         let sample = """

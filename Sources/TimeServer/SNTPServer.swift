@@ -10,6 +10,7 @@
 public import Foundation
 import Dispatch
 import Logging
+import AppleTalkCore
 import Utilities
 import NIOCore
 import NIOPosix
@@ -252,7 +253,7 @@ public actor SNTPServer {
     private let onEvent: (@Sendable (SNTPServerEvent) async -> Void)?
 
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
-    private var channel: (any Channel)?
+    private var listener: UDPListener?
     private var boundPortValue: UInt16?
     private var isRunning = false
     private var startedAt: Date?
@@ -327,26 +328,20 @@ public actor SNTPServer {
             }
         }
 
-        // No SO_REUSEADDR: Linux would let a second program bind the same UDP port, and hand it all the packets.
-        let bootstrap = DatagramBootstrap(group: group)
-            .channelInitializer { channel in
-                channel.pipeline.addHandler(handler)
-            }
-
         do {
-            let boundChannel = try await bootstrap.bind(
-                host: configuration.host,
-                port: Int(configuration.port)
-            ).get()
+            // No SO_REUSEADDR: Linux would let a second program bind the same UDP port, and hand it all the packets.
+            let opened = try await UDPListener.open(
+                on: group, host: configuration.host, port: configuration.port, handler: { handler }
+            )
             guard lifecycleGeneration == gen else {
-                try? await boundChannel.close().get()
+                await opened.close()
                 try? await group.shutdownGracefully()
                 throw CancellationError()
             }
 
-            let actualPort = UInt16(boundChannel.localAddress?.port ?? Int(configuration.port))
+            let actualPort = opened.port
             self.eventLoopGroup = group
-            self.channel = boundChannel
+            self.listener = opened
             self.boundPortValue = actualPort
             self.isRunning = true
             self.startedAt = clock()
@@ -365,13 +360,12 @@ public actor SNTPServer {
     public func stop() async {
         lifecycleGeneration &+= 1
         isStarting = false
-        guard isRunning || channel != nil || eventLoopGroup != nil else { return }
+        guard isRunning || listener != nil || eventLoopGroup != nil else { return }
         isRunning = false
 
-        if let ch = channel {
-            channel = nil
-            try? await ch.close().get()
-        }
+        let opened = listener
+        listener = nil
+        await opened?.close()
         if let group = eventLoopGroup {
             eventLoopGroup = nil
             try? await group.shutdownGracefully()

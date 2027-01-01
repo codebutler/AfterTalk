@@ -10,6 +10,16 @@ import AppleTalkCore
 // MARK: - Topology Builder, OS-Era Icon Resolution & Multi-Service Deduplication
 
 extension NetworkMapSnapshot {
+    /// The remote router of an AURP tunnel, from the name of its interface (`aurp://host:387?localPort=3870`) or
+    /// from a router port (`aurp:host:387`). `nil` for anything else.
+    static func tunnel(ofInterface name: String) -> (host: String, port: UInt16)? {
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard lower.hasPrefix("aurp:") else { return nil }
+        let isURL = lower.hasPrefix(AURPConstants.interfacePrefix)
+        let peer = AURPConstants.parseSpec(isURL ? lower : String(lower.dropFirst("aurp:".count)))
+        return peer.map { ($0.peerHost, $0.peerPort) }
+    }
+
     /// Classifies an AppleTalk interface specification string into its map fabric.
     public static func fabric(forInterface iface: String) -> NetworkMapFabric {
         let lower = iface.lowercased()
@@ -281,13 +291,17 @@ extension NetworkMapSnapshot {
         }
 
         // Index MacIP leases by (network, node) for O(1) attachment onto AppleTalk device cards.
+        // Without a router every network has number 0, so the interface counts as well when the lease has one.
         struct NodeAddrKey: Hashable {
             let network: UInt16
             let node: UInt8
+            let interface: String
         }
         var leaseByAddr: [NodeAddrKey: NetworkMapMacIPLeaseInput] = [:]
         for lease in input.macIPLeases {
-            leaseByAddr[NodeAddrKey(network: lease.network, node: lease.node)] = lease
+            leaseByAddr[NodeAddrKey(
+                network: lease.network, node: lease.node, interface: lease.interfaceName.lowercased()
+            )] = lease
         }
         var consumedLeaseKeys = Set<NodeAddrKey>()
 
@@ -313,6 +327,8 @@ extension NetworkMapSnapshot {
         }
 
         func matchingP2PPeer(network: UInt16, zone: String, interfaceName: String) -> NetworkMapP2PPeerInput? {
+            // What a tunnel leads to is behind its remote router, also when a peer's zone has the same name.
+            if Self.tunnel(ofInterface: interfaceName) != nil { return nil }
             if interfaceName.lowercased().hasPrefix("p2p:") {
                 let targetID = String(interfaceName.dropFirst(4))
                 if let direct = activeP2PPeers.first(where: { $0.peerID.caseInsensitiveCompare(targetID) == .orderedSame }) {
@@ -335,13 +351,11 @@ extension NetworkMapSnapshot {
         }
 
         func matchingRouterGateway(network: UInt16, zone: String, interfaceName: String) -> NetworkMapRouterGatewayInput? {
-            let lowerIface = interfaceName.lowercased()
-            if lowerIface.hasPrefix("aurp:") {
-                if let exact = activeRouterGateways.first(where: {
-                    $0.isAURP && (lowerIface.contains($0.portID.lowercased()) || lowerIface.contains($0.label.lowercased()))
-                }) {
-                    return exact
-                }
+            let tunnel = Self.tunnel(ofInterface: interfaceName)
+            if let tunnel, let exact = activeRouterGateways.first(where: {
+                $0.isAURP && Self.tunnel(ofInterface: $0.portID).map { $0 == tunnel } == true
+            }) {
+                return exact
             }
             if let byRange = activeRouterGateways.first(where: { gw in
                 gw.networkRanges.contains { network >= $0.start && network <= $0.end }
@@ -355,10 +369,6 @@ extension NetworkMapSnapshot {
                 }) {
                     return byZone
                 }
-            }
-            if lowerIface.hasPrefix("aurp:"),
-               let firstAURP = activeRouterGateways.first(where: \.isAURP) {
-                return firstAURP
             }
             return nil
         }
@@ -504,13 +514,13 @@ extension NetworkMapSnapshot {
                 isRemote = true
                 fabric = .router
                 hopCount = router.hopCount
-            } else if interfaceName.lowercased().hasPrefix("aurp:") {
-                let peerLabel = String(interfaceName.dropFirst(5))
-                let gwID = "aurp-\(peerLabel.lowercased())"
+            } else if let tunnel = Self.tunnel(ofInterface: interfaceName) {
+                let peerLabel = tunnel.port == AURPConstants.defaultPort ? tunnel.host : "\(tunnel.host):\(tunnel.port)"
+                let gwID = "aurp-\(peerLabel)"
                 if dynamicRouterGateways[gwID] == nil {
                     dynamicRouterGateways[gwID] = NetworkMapRouterGatewayInput(
                         id: gwID,
-                        label: peerLabel.isEmpty ? "AURP Tunnel" : "AURP \(peerLabel)",
+                        label: "AURP \(peerLabel)",
                         isAURP: true,
                         portID: interfaceName,
                         hopCount: 1
@@ -529,12 +539,14 @@ extension NetworkMapSnapshot {
             }
 
             let key = DeviceMergeKey(parentID: parentID, network: network, node: node)
-            let addrKey = NodeAddrKey(network: network, node: node)
-            let matchedLease = leaseByAddr[addrKey]
-            if matchedLease != nil {
-                consumedLeaseKeys.insert(addrKey)
-            }
-            let nodeLatency = input.gameLatencyByNodeKey["\(network).\(node)"]
+            let matchedKey = [interfaceName.lowercased(), ""].lazy
+                .map { NodeAddrKey(network: network, node: node, interface: $0) }
+                .first { leaseByAddr[$0] != nil }
+            let matchedLease = matchedKey.flatMap { leaseByAddr[$0] }
+            if let matchedKey { consumedLeaseKeys.insert(matchedKey) }
+            let nodeLatency = input.gameLatencyByNodeKey[NetworkMapGameLobby.latencyKey(
+                network: network, node: node, interfaceName: interfaceName
+            )]
 
             if var existing = mergedDevices[key] {
                 if titlePriority > existing.titlePriority && !name.isEmpty {
@@ -664,7 +676,9 @@ extension NetworkMapSnapshot {
             }
             let gameLobby: NetworkMapGameLobby?
             if cap == .game {
-                let nodeLatency = input.gameLatencyByNodeKey["\(entity.network).\(entity.node)"]
+                let nodeLatency = input.gameLatencyByNodeKey[NetworkMapGameLobby.latencyKey(
+                    network: entity.network, node: entity.node, interfaceName: entity.interfaceName
+                )]
                 gameLobby = NetworkMapGameLobby(
                     gameTitle: NBPZoneEntity.friendlyTypeName(forType: entity.type),
                     lobbyName: entity.object,
@@ -777,7 +791,9 @@ extension NetworkMapSnapshot {
 
         // Attach any unmatched MacIP leases as LocalTalk/EtherTalk clients
         for lease in input.macIPLeases {
-            let addrKey = NodeAddrKey(network: lease.network, node: lease.node)
+            let addrKey = NodeAddrKey(
+                network: lease.network, node: lease.node, interface: lease.interfaceName.lowercased()
+            )
             guard !consumedLeaseKeys.contains(addrKey) else { continue }
             let iface = lease.interfaceName.isEmpty
                 ? (activeConfiguredLocalPorts.first(where: { $0.fabric == .localTalk || $0.fabric == .etherTalk })?.interfaceName ?? "en0")

@@ -302,7 +302,7 @@ final class BackupService {
         loadDraft(from: sel.job)
         isEditingTargetModal = true
         targetModalError = ""
-        let trimmedSub = Self.trimASCII(sel.job.remoteSubpath)
+        let trimmedSub = sel.job.remoteSubpath.trimmingASCIIWhitespace()
         showAdvancedTargetOptions = (!trimmedSub.isEmpty && trimmedSub != "/")
             || sel.job.includeSystemFolders
             || !sel.job.enabled
@@ -318,14 +318,14 @@ final class BackupService {
         draftIsGuest = saved.isGuest
         draftUsername = saved.username
         draftPassword = ""
-        if !isEditingTargetModal || Self.trimASCII(draftVolumeName).isEmpty {
+        if !isEditingTargetModal || draftVolumeName.trimmingASCIIWhitespace().isEmpty {
             draftVolumeName = saved.lastVolume
         }
-        if !isEditingTargetModal || Self.trimASCII(draftName).isEmpty {
+        if !isEditingTargetModal || draftName.trimmingASCIIWhitespace().isEmpty {
             let vol = saved.lastVolume
             draftName = vol.isEmpty ? saved.name : "\(saved.name) — \(vol)"
         }
-        if !isEditingTargetModal || Self.trimASCII(draftDestinationPath).isEmpty {
+        if !isEditingTargetModal || draftDestinationPath.trimmingASCIIWhitespace().isEmpty {
             draftDestinationPath = Self.defaultDestination(name: saved.name, jobID: draftJobID)
         }
         targetModalError = ""
@@ -341,9 +341,9 @@ final class BackupService {
 
     @discardableResult
     func saveTargetModal() -> Bool {
-        let nameTrim = Self.trimASCII(draftName)
-        let hostTrim = Self.trimASCII(draftHost)
-        let destTrim = Self.trimASCII(draftDestinationPath)
+        let nameTrim = draftName.trimmingASCIIWhitespace()
+        let hostTrim = draftHost.trimmingASCIIWhitespace()
+        let destTrim = draftDestinationPath.trimmingASCIIWhitespace()
         guard !nameTrim.isEmpty else {
             targetModalError = "Target name cannot be empty."
             return false
@@ -356,22 +356,32 @@ final class BackupService {
             targetModalError = "Destination folder cannot be empty."
             return false
         }
+        let txIdx = max(0, min(Int(draftTransportIndex), Self.transportKeys.count - 1))
+        let txKey = Self.transportKeys[txIdx]
+        let portTrim = draftPort.trimmingASCIIWhitespace()
+        let parsedPort = portTrim.isEmpty ? 548 : UInt16(portTrim) ?? 0
+        // Only a TCP/IP address has a port that can be typed; a saved AppleTalk server has port 0.
+        guard parsedPort > 0 || txKey != "tcp" else {
+            targetModalError = "The port must be a number from 1 to 65535."
+            return false
+        }
+        let keepTrim = draftKeepCount.trimmingASCIIWhitespace()
+        let keepValue = Int(keepTrim)
+        guard keepTrim.isEmpty || (keepValue ?? 0) > 0 else {
+            targetModalError = "The number of snapshots to keep must be 1 or more. Leave it empty to keep all."
+            return false
+        }
 
         if draftJobID.isEmpty {
             draftJobID = UUID().uuidString
         }
 
-        let txIdx = max(0, min(Int(draftTransportIndex), Self.transportKeys.count - 1))
-        let txKey = Self.transportKeys[txIdx]
-        let parsedPort = UInt16(Self.trimASCII(draftPort)) ?? 548
         let intIdx = max(0, min(Int(draftIntervalIndex), Self.intervalCases.count - 1))
         let interval = Self.intervalCases[intIdx]
-        let keepTrim = Self.trimASCII(draftKeepCount)
-        let keepValue: Int? = keepTrim.isEmpty ? nil : Int(keepTrim).flatMap { $0 > 0 ? $0 : nil }
-        let ifaceTrim = Self.trimASCII(draftInterface)
-        let subTrim = Self.trimASCII(draftRemoteSubpath)
+        let ifaceTrim = draftInterface.trimmingASCIIWhitespace()
+        let subTrim = draftRemoteSubpath.trimmingASCIIWhitespace()
 
-        let existingCreatedAt = jobStatuses.first(where: { $0.job.id == draftJobID })?.job.createdAt ?? Date()
+        let existing = jobStatuses.first { $0.job.id == draftJobID }?.job
         let updated = AFPBackupJobConfig(
             id: draftJobID,
             name: nameTrim,
@@ -380,18 +390,19 @@ final class BackupService {
                 host: hostTrim,
                 port: parsedPort,
                 interface: ifaceTrim.isEmpty ? nil : ifaceTrim,
+                localNode: existing?.transport.localNode,
                 savedServerKey: draftSavedServerKey
             ),
             isGuest: draftIsGuest,
-            username: Self.trimASCII(draftUsername),
-            volumeName: Self.trimASCII(draftVolumeName),
+            username: draftUsername.trimmingASCIIWhitespace(),
+            volumeName: draftVolumeName.trimmingASCIIWhitespace(),
             remoteSubpath: subTrim.isEmpty ? "/" : subTrim,
             destinationPath: destTrim,
             interval: interval,
             enabled: draftEnabled,
             maxSnapshotsToKeep: keepValue,
             includeSystemFolders: draftIncludeSystemFolders,
-            createdAt: existingCreatedAt
+            createdAt: existing?.createdAt ?? Date()
         )
 
         targetModalError = ""
@@ -546,7 +557,7 @@ final class BackupService {
         )
         do {
             try await session.connect()
-            if job.isGuest || Self.trimASCII(job.username).isEmpty {
+            if job.isGuest || job.username.trimmingASCIIWhitespace().isEmpty {
                 try await session.loginGuest()
             } else {
                 try await session.login(username: job.username, password: password ?? "")
@@ -965,22 +976,9 @@ final class BackupService {
         return docs.appendingPathComponent("AfterTalk Backups", isDirectory: true)
     }
 
-    private static func trimASCII(_ text: String) -> String {
-        let isSpace: (Character) -> Bool = { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }
-        var start = text.startIndex
-        while start < text.endIndex, isSpace(text[start]) {
-            start = text.index(after: start)
-        }
-        var end = text.endIndex
-        while end > start, isSpace(text[text.index(before: end)]) {
-            end = text.index(before: end)
-        }
-        return String(text[start..<end])
-    }
-
     private static func sanitizeFolderSlug(_ raw: String) -> String {
         let out = raw.replacingScalars { $0 == "/" || $0 == "\\" || $0 == ":" || $0 == "\0" ? "-" : $0 }
-        let trimmed = trimASCII(out)
+        let trimmed = out.trimmingASCIIWhitespace()
         return trimmed.isEmpty ? "Vintage-Mac" : trimmed
     }
 }

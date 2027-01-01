@@ -87,7 +87,7 @@ apps to modern services.
 [Set up browsing, mail and chat](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) ·
 [Get online over AppleTalk](docs/REFERENCE.md#macip-gateway-aft-macip)
 
-## Internet peering
+## Peer Sharing
 
 Link your vintage Mac network directly to a friend’s over the internet with a single
 invite code — no port forwarding, VPN, or central server required. Their Macs show up
@@ -173,7 +173,7 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | Program Linking, Bidirectional Clipboard Sync, AppleScript Engine & Platinum Script Editor | [Program Linking (`aft ppc`)](docs/REFERENCE.md#program-linking--remote-apple-events-aft-ppc) |
 | Retro Web Proxy & TLS Bridge (HTTPS, HTML/CSS rewriting, Wayback, IRC/mail) | [Retro HTTP Proxy & TLS Bridge (`aft proxy`)](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) |
 | MacIP Gateway (IPv4 over AppleTalk for MacTCP & Open Transport, with NAT or directly on your network) | [MacIP Gateway (`aft macip`)](docs/REFERENCE.md#macip-gateway-aft-macip) |
-| Internet Peering / Trusted Peers (serverless encrypted P2P AppleTalk with automatic safe local LAN bridging, low-latency game DDP priority & Web Demo `wasm0` peering) | [Serverless P2P Trusted Peers (`aft p2p`)](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p) |
+| Peer Sharing / Trusted Peers (serverless encrypted P2P AppleTalk with automatic safe local LAN bridging, low-latency game DDP priority & Web Demo `wasm0` peering) | [Serverless P2P Trusted Peers (`aft p2p`)](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p) |
 | Headless Daemon & Remote Management (multi-service `aft daemon`, `aftadmin1…` pairing, Browser Admin `/admin/`, `aft mcp --remote`, protocol tunnels & direct LAN HTTPS/WSS) | [Headless Daemon & Remote Control (`aft daemon`)](docs/REFERENCE.md#headless-daemon--remote-management-aft-daemon) |
 | Live Network Map & Chooser (vintage Mac & printer icons, live TX/RX LEDs & direct `Node A → Node B` packet pulses, drag-and-drop upload/print/share, LAN game lobbies, Remote Computer Get Info `⌘I`), zones, AEP ping & Packet Monitor | [AppleTalk Operations (`aft talk`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
 | AppleTalk Phase 1 ↔ Phase 2 Router (EtherTalk, UDP Ethernet / QEMU, LToUDP, TashTalk, AURP), with a firewall for old Macs | [AppleTalk Router (`aft router`)](docs/REFERENCE.md#built-in-appletalk-router-aft-router) |

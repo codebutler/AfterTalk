@@ -33,13 +33,13 @@ extension P2PManager {
             return false
         }
 
-        trackedRouterPorts[port.id] = TrackedRouterPort(peerKey: key, portID: port.id, router: router)
+        trackedRouterPorts[port.id] = TrackedRouterPort(peerKey: key, port: port, router: router)
         await port.updateGameLobbySockets(activeGameLobbySockets)
 
         guard isCurrent(generation, for: key),
               effectiveRouter === router,
-              trackedRouterPorts[port.id]?.router === router else {
-            if trackedRouterPorts[port.id]?.router === router {
+              trackedRouterPorts[port.id]?.port === port else {
+            if trackedRouterPorts[port.id]?.port === port {
                 trackedRouterPorts.removeValue(forKey: port.id)
             }
             return false
@@ -48,7 +48,7 @@ extension P2PManager {
         do {
             try await router.attachPort(port)
         } catch {
-            if trackedRouterPorts[port.id]?.router === router {
+            if trackedRouterPorts[port.id]?.port === port {
                 trackedRouterPorts.removeValue(forKey: port.id)
             }
             return false
@@ -56,11 +56,8 @@ extension P2PManager {
 
         guard isCurrent(generation, for: key),
               effectiveRouter === router,
-              trackedRouterPorts[port.id]?.router === router else {
-            if trackedRouterPorts[port.id]?.router === router {
-                trackedRouterPorts.removeValue(forKey: port.id)
-            }
-            await router.detachPort(id: port.id)
+              trackedRouterPorts[port.id]?.port === port else {
+            await detachPeerRouterPort(port, fallbackRouter: router)
             return false
         }
         // The service can now see the router's cable ranges; keep its aliases clear of them.
@@ -68,20 +65,23 @@ extension P2PManager {
         return true
     }
 
-    func detachPeerRouterPort(portID: String, fallbackRouter: AppleTalkRouter? = nil) async {
-        let router = trackedRouterPorts.removeValue(forKey: portID)?.router ?? fallbackRouter ?? effectiveRouter
-        if let router {
-            await router.detachPort(id: portID)
+    /// Takes `port` off the router, but not the port of a newer link to the same peer, which has the same ID there.
+    func detachPeerRouterPort(_ port: P2PRouterPort, fallbackRouter: AppleTalkRouter? = nil) async {
+        let tracked = trackedRouterPorts[port.id]
+        if let tracked {
+            guard tracked.port === port else { return }
+            trackedRouterPorts.removeValue(forKey: port.id)
         }
+        await (tracked?.router ?? fallbackRouter ?? effectiveRouter)?.detachPort(id: port.id)
     }
 
     func detachTrackedRouterPorts(forPeerKey key: String) async {
         let matching = trackedRouterPorts.values.filter { $0.peerKey == key }
         for entry in matching {
-            trackedRouterPorts.removeValue(forKey: entry.portID)
+            trackedRouterPorts.removeValue(forKey: entry.port.id)
         }
         for entry in matching {
-            await entry.router.detachPort(id: entry.portID)
+            await entry.router.detachPort(id: entry.port.id)
         }
     }
 
@@ -93,10 +93,10 @@ extension P2PManager {
             matching = Array(trackedRouterPorts.values)
         }
         for entry in matching {
-            trackedRouterPorts.removeValue(forKey: entry.portID)
+            trackedRouterPorts.removeValue(forKey: entry.port.id)
         }
         for entry in matching {
-            await entry.router.detachPort(id: entry.portID)
+            await entry.router.detachPort(id: entry.port.id)
         }
     }
 
@@ -104,36 +104,8 @@ extension P2PManager {
         guard isRunning, let router = effectiveRouter else { return }
         let gen = lifecycleGeneration
         for key in Array(activeSessions.keys) {
-            guard isRunning,
-                  lifecycleGeneration == gen,
-                  effectiveRouter === router,
-                  let session = activeSessions[key],
-                  !session.isPublicGuest,
-                  session.routerPort == nil,
-                  let peer = trustStore.trustedPeer(for: key),
-                  peer.permissions.allowRouterBridge else {
-                continue
-            }
-            let generation = currentGeneration(of: key)
-            let policy = peer.permissions.toRouterPolicy(isPublicGuest: false)
-            let port = makeRouterPort(for: session, policy: policy, router: router)
-            if await attachPeerRouterPort(
-                port,
-                forPeerKey: key,
-                to: router,
-                generation: generation
-            ) {
-                if var latest = activeSessions[key],
-                   latest.sessionNonce == session.sessionNonce,
-                   latest.routerPort == nil,
-                   isCurrent(generation, for: key),
-                   effectiveRouter === router {
-                    latest.routerPort = port
-                    activeSessions[key] = latest
-                } else {
-                    await detachPeerRouterPort(portID: port.id, fallbackRouter: router)
-                }
-            }
+            guard isRunning, lifecycleGeneration == gen, effectiveRouter === router else { return }
+            await updateRouterPort(ofPeer: key)
         }
     }
 
@@ -145,7 +117,7 @@ extension P2PManager {
             }
             session.routerPort = nil
             activeSessions[key] = session
-            await detachPeerRouterPort(portID: port.id, fallbackRouter: router)
+            await detachPeerRouterPort(port, fallbackRouter: router)
             await withdrawBridgedRoutes(from: key)
         }
         await detachAllTrackedRouterPorts(on: router)
@@ -159,47 +131,41 @@ extension P2PManager {
         await sendStandaloneControlAnnouncement(on: session.linkFanout)
     }
 
+    func applyBridging(for updated: TrustedPeerRecord) async {
+        await updateRouterPort(ofPeer: updated.peerID)
+    }
+
     /// Attaches the router port of a connected trusted peer, updates it, or detaches it, following
     /// the peer's current permissions.
-    func applyBridging(for updated: TrustedPeerRecord) async {
-        let key = updated.peerID
-        let policy = updated.permissions.toRouterPolicy(isPublicGuest: false)
-        if let session = activeSessions[key] {
-            let expectedNonce = session.sessionNonce
+    ///
+    /// Starting the router and changing a permission both lead here, and both wait for the router. So they take
+    /// turns, or else each would attach a port.
+    private func updateRouterPort(ofPeer key: String) async {
+        await taking(.routerPort(peerID: key)) {
+            guard let session = activeSessions[key], !session.isPublicGuest, let router = effectiveRouter,
+                  let permissions = trustStore.trustedPeer(for: key)?.permissions else { return }
             let generation = currentGeneration(of: key)
-            if let routerPort = session.routerPort {
-                await routerPort.updatePolicy(policy)
-                if let router = effectiveRouter {
-                    if updated.permissions.allowRouterBridge {
-                        await router.updatePortPolicy(id: routerPort.id, policy: policy)
-                    } else {
-                        await detachPeerRouterPort(portID: routerPort.id, fallbackRouter: router)
-                        if var latest = activeSessions[key], latest.sessionNonce == expectedNonce {
-                            latest.routerPort = nil
-                            activeSessions[key] = latest
-                            await withdrawBridgedRoutes(from: key)
-                        }
-                    }
+            let policy = permissions.toRouterPolicy(isPublicGuest: false)
+            if let port = session.routerPort {
+                await port.updatePolicy(policy)
+                if permissions.allowRouterBridge {
+                    await router.updatePortPolicy(id: port.id, policy: policy)
+                    return
                 }
-            } else if updated.permissions.allowRouterBridge, let router = effectiveRouter {
+                await detachPeerRouterPort(port, fallbackRouter: router)
+                if activeSessions[key]?.routerPort === port {
+                    activeSessions[key]?.routerPort = nil
+                    await withdrawBridgedRoutes(from: key)
+                }
+            } else if permissions.allowRouterBridge {
                 let port = makeRouterPort(for: session, policy: policy, router: router)
-                if await attachPeerRouterPort(
-                    port,
-                    forPeerKey: key,
-                    to: router,
-                    generation: generation
-                ) {
-                    // Re-read `activeSessions[key]` after `await` so a concurrent disconnect,
-                    // revoke, or reconnect is never resurrected or clobbered.
-                    if var latest = activeSessions[key],
-                       latest.sessionNonce == expectedNonce,
-                       latest.routerPort == nil,
-                       isCurrent(generation, for: key) {
-                        latest.routerPort = port
-                        activeSessions[key] = latest
-                    } else {
-                        await detachPeerRouterPort(portID: port.id, fallbackRouter: router)
-                    }
+                guard await attachPeerRouterPort(port, forPeerKey: key, to: router, generation: generation) else { return }
+                // A disconnect, a new link or another router meanwhile must not be undone.
+                if let latest = activeSessions[key], latest.sessionNonce == session.sessionNonce,
+                   latest.routerPort == nil, isCurrent(generation, for: key), effectiveRouter === router {
+                    activeSessions[key]?.routerPort = port
+                } else {
+                    await detachPeerRouterPort(port, fallbackRouter: router)
                 }
             }
         }

@@ -208,6 +208,12 @@ struct ChatServerTests {
         #expect(await room.server.snapshot().lines.count == 2)
         try await room.server.post(longest + " ")
         #expect(await room.server.snapshot().lines.last?.text == longest)
+        // A Mac with GlobalTalk Chat gets the quote in the text, and sees that the end is missing.
+        let quoted = try #require(await room.server.snapshot().lines.last)
+        try await room.server.post(longest, about: quoted.id)
+        let ada = try await room.logIn("Ada")
+        let request = ChatRequest.lines(session: ada.session, waits: false, after: quoted.id)
+        #expect(try await ChatReply.readLines(room.ask(request)).first?.text.hasSuffix("x…") == true)
         #expect(try await room.ask(.login(ChatLogin(nickname: "HOST"))) == ChatReply.error(.nickname))
         await room.server.stop()
         await #expect(throws: ChatServerError.notRunning) { try await room.server.post("Hello?") }
@@ -372,6 +378,11 @@ struct ChatClientTests {
         let snapshot = await server.snapshot()
         #expect(snapshot.nickname == nil && snapshot.isRunning)
         #expect(snapshot.lines.map(\.summary) == ["Ada joined", "ADA: Hello", "Grace joined", "ADA left", "Grace left", "Alan joined", "Alan: Hi", "Alan left"])
+        let hi = try #require(snapshot.lines.last { $0.text == "Hi" })
+        for expected in [[["Alan"]], []] {
+            try await server.visit(reacting: "👍", to: hi.id)
+            #expect(ChatReaction.all(in: await server.snapshot().lines)[hi.id]?.map(\.nicknames) == expected)
+        }
         await server.stop()
     }
 

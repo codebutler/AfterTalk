@@ -9,6 +9,7 @@
 
 #if os(WASI)
 public import FoundationEssentials
+import Utilities
 #else
 public import Foundation
 public import AFPProtocol
@@ -110,10 +111,10 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
         allowCleartextPassword: Bool? = nil
     ) {
         self.allowCleartextPassword = allowCleartextPassword
-        let trimmedHost = Self.trimWhitespace(host)
-        let trimmedRemote = Self.trimWhitespace(remoteVolume)
-        let trimmedDisplay = Self.trimWhitespace(displayName)
-        let trimmedUser = Self.trimWhitespace(username)
+        let trimmedHost = host.trimmingWhitespace()
+        let trimmedRemote = remoteVolume.trimmingWhitespace()
+        let trimmedDisplay = displayName.trimmingWhitespace()
+        let trimmedUser = username.trimmingWhitespace()
         self.host = trimmedHost
         self.port = port == 0 ? Self.defaultPort : port
         self.remoteVolume = trimmedRemote
@@ -127,9 +128,9 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
 
     /// Effective volume name advertised to downstream AFP clients.
     public var effectiveDisplayName: String {
-        let trimmedDisplay = Self.trimWhitespace(displayName)
+        let trimmedDisplay = displayName.trimmingWhitespace()
         if !trimmedDisplay.isEmpty { return trimmedDisplay }
-        let trimmedRemote = Self.trimWhitespace(remoteVolume)
+        let trimmedRemote = remoteVolume.trimmingWhitespace()
         return trimmedRemote.isEmpty ? "Remote AFP" : trimmedRemote
     }
 
@@ -176,7 +177,7 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
     /// - Parameter rawSpec: Raw `afp://` URI string.
     /// - Returns: Validated ``RemoteAFPProxyConfig``.
     public static func parse(_ rawSpec: String) throws -> RemoteAFPProxyConfig {
-        let trimmed = trimWhitespace(rawSpec)
+        let trimmed = rawSpec.trimmingWhitespace()
         guard let schemeRange = findASCII("://", in: trimmed) else {
             throw RemoteAFPProxyConfigError.invalidScheme(trimmed)
         }
@@ -220,7 +221,7 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
             throw RemoteAFPProxyConfigError.missingVolumeName
         }
         let remoteVolume = try percentDecode(volumeSegment)
-        guard !trimWhitespace(remoteVolume).isEmpty else {
+        guard !remoteVolume.trimmingWhitespace().isEmpty else {
             throw RemoteAFPProxyConfigError.missingVolumeName
         }
 
@@ -276,7 +277,7 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
             host = try percentDecode(hostPortPart)
         }
 
-        guard !trimWhitespace(host).isEmpty else {
+        guard !host.trimmingWhitespace().isEmpty else {
             throw RemoteAFPProxyConfigError.missingHost
         }
 
@@ -300,7 +301,7 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
 
                 switch key {
                 case "name", "display_name", "displayname":
-                    let trimmedName = trimWhitespace(value)
+                    let trimmedName = value.trimmingWhitespace()
                     if !trimmedName.isEmpty {
                         displayName = trimmedName
                     }
@@ -339,7 +340,7 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
     }
 
     private static func parseBoolFlag(_ value: String) -> Bool? {
-        switch trimWhitespace(value).lowercased() {
+        switch value.trimmingWhitespace().lowercased() {
         case "1", "true", "yes", "on": return true
         case "0", "false", "no", "off": return false
         default: return nil
@@ -425,18 +426,6 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
             i = h.index(after: i)
         }
         return nil
-    }
-
-    private static func trimWhitespace(_ value: String) -> String {
-        let scalars = value.unicodeScalars
-        guard let start = scalars.firstIndex(where: { !$0.properties.isWhitespace }) else { return "" }
-        var end = scalars.endIndex
-        while end > start {
-            let prev = scalars.index(before: end)
-            if !scalars[prev].properties.isWhitespace { break }
-            end = prev
-        }
-        return String(scalars[start..<end])
     }
 }
 

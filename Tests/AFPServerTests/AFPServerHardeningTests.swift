@@ -275,6 +275,24 @@ struct AFPServerHardeningTests {
         }
     }
 
+    @Test("One session cannot exhaust the server-wide byte-range lock table")
+    func perSessionLockCap() {
+        let locks = AFPByteRangeLockTable()
+        // Session 1 takes its whole per-session allowance with non-overlapping one-byte ranges.
+        for i in 0..<AFPByteRangeLockTable.maxLocksPerSession {
+            #expect(locks.acquire(forkKey: key(), sessionID: 1, forkRef: 1, start: Int64(i), length: 1) == .noError)
+        }
+        // One more for session 1 is refused, even though the server-wide table is far from full.
+        #expect(
+            locks.acquire(
+                forkKey: key(), sessionID: 1, forkRef: 1,
+                start: Int64(AFPByteRangeLockTable.maxLocksPerSession), length: 1
+            ) == .noMoreLocks
+        )
+        // A different session can still acquire locks.
+        #expect(locks.acquire(forkKey: key(), sessionID: 2, forkRef: 1, start: 10_000_000, length: 1) == .noError)
+    }
+
     @Test("Closing a fork, a session or a volume releases its deny modes")
     func releaseOpens() {
         let locks = AFPByteRangeLockTable()

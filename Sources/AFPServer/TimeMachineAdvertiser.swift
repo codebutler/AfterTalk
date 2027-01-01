@@ -122,7 +122,7 @@ public enum AFPTimeMachineAdvertisement {
     /// and upper/lowercase hex) into canonical `xx:xx:xx:xx:xx:xx` format.
     /// Returns `nil` if invalid or all-zero.
     public static func normalizeMACAddress(_ raw: String) -> String? {
-        let trimmed = trimWhitespace(raw)
+        let trimmed = raw.trimmingWhitespace()
         guard !trimmed.isEmpty else { return nil }
         let sep: Character = trimmed.contains(":") ? ":" : "-"
         let parts = trimmed.split(separator: sep, omittingEmptySubsequences: false)
@@ -393,7 +393,7 @@ public enum AFPTimeMachineAdvertisement {
         let cleaned = raw.unicodeScalars.filter { scalar in
             scalar.value >= 0x20 && scalar.value != 0x7F && scalar != ","
         }
-        return trimWhitespace(String(String.UnicodeScalarView(cleaned)))
+        return String(String.UnicodeScalarView(cleaned)).trimmingWhitespace()
     }
 
     private static func truncateUTF8(_ string: String, maxBytes: Int) -> String {
@@ -406,15 +406,6 @@ public enum AFPTimeMachineAdvertisement {
             byteCount += len
         }
         return result
-    }
-
-    private static func trimWhitespace(_ value: String) -> String {
-        let trimmed = value.unicodeScalars
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-        return String(String.UnicodeScalarView(trimmed))
     }
 }
 
