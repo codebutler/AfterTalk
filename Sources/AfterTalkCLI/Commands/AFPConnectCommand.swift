@@ -439,23 +439,10 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, parsing: .upToNextOption, help: "Upstream AFP-over-TCP volume to bridge with zero host mounting: afp://[user@]host[:port]/VolumeName[?name=DisplayName&ro=1] (repeatable). Set its password in AFTERTALK_PROXY_PASSWORD, or AFTERTALK_PROXY_PASSWORD_2 for the second --proxy-volume, and so on")
         var proxyVolume: [String] = []
 
-        @Option(name: .long, help: "AppleTalk transport (ethertalk, ltoudp, tashtalk, or tcp)")
-        var transport: String = "ethertalk"
+        @Option(name: .long, help: "Serve only this network: ethertalk, ltoudp, tashtalk, aurp, or tcp (default: all AppleTalk networks of this computer)")
+        var transport: String?
 
-        @Flag(name: .long, help: "Serve over zero-privilege LocalTalk over UDP (239.192.76.84:1954)")
-        var ltoudp: Bool = false
-
-        @Option(name: .long, help: "LToUDP multicast group (default: 239.192.76.84)")
-        var ltoudpGroup: String = LToUDPConstants.defaultMulticastGroup
-
-        @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
-        var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
-
-        @Option(name: .long, help: "TashTalk USB serial device path or 'auto' for the only one (e.g. /dev/cu.usbserial-... or auto)")
-        var serialDevice: String?
-
-        @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk or serial path for TashTalk (default: auto)")
-        var interface: String?
+        @OptionGroup var link: AppleTalkLinkOptions
 
         @Flag(name: .long, help: "Enable AFP over TCP/IP (DSI)")
         var tcp: Bool = false
@@ -474,12 +461,6 @@ struct AFPCommand: AsyncParsableCommand {
 
         @Flag(name: .long, help: "Disable SLP (UDP 427) advertisement when TCP/IP is enabled")
         var noSLP: Bool = false
-
-        @Option(name: .long, help: "Local AppleTalk node ID for EtherTalk (default: auto-acquire via AARP)")
-        var localNode: UInt8?
-
-        @Option(name: .long, help: "AppleTalk network number (default: 65280/0xFF00)")
-        var network: UInt16?
 
         @Flag(name: .long, help: "Read-only mode (no writes allowed)")
         var readOnly: Bool = false
@@ -637,39 +618,21 @@ struct AFPCommand: AsyncParsableCommand {
             }
         }
 
+        /// AppleTalk is off.
+        private var isTCPOnly: Bool { tcpOnly || transport?.lowercased() == "tcp" }
+
         func validate() throws {
             if volume.isEmpty && image.isEmpty && proxyVolume.isEmpty {
                 throw ValidationError("At least one --volume, --image, or --proxy-volume is required")
             }
             _ = try proxyConfigs()
 
-            let transportMode: String
-            if serialDevice != nil || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
-                transportMode = "tashtalk"
-            } else if ltoudp {
-                transportMode = "ltoudp"
-            } else {
-                transportMode = transport.lowercased()
-            }
-            if transportMode != "ethertalk" && transportMode != "ltoudp" && transportMode != "tashtalk" && transportMode != "tcp" {
-                throw ValidationError("Invalid transport. Use 'ethertalk', 'ltoudp', 'tashtalk', or 'tcp'.")
-            }
-            if transportMode == "ethertalk" && !tcpOnly {
-                do {
-                    try AppleTalkDatagramOpener.validateFixedAddress(
-                        transport: .etherTalk(interface: interface ?? NetworkInterfaces.defaultEthernetInterface()),
-                        mode: parent.root.globalOptions.mode,
-                        fixedNode: localNode,
-                        fixedNetwork: network
-                    )
-                } catch {
-                    throw ValidationError(error.localizedDescription)
+            if isTCPOnly {
+                guard !link.isGiven else {
+                    throw ValidationError("--tcp-only and --transport tcp turn AppleTalk off, so they cannot be combined with an AppleTalk network.")
                 }
-            }
-            if transportMode == "ltoudp", !LToUDPConstants.isMulticastGroup(ltoudpGroup) {
-                throw ValidationError(
-                    "--ltoudp-group '\(ltoudpGroup)' is not a multicast address (224.0.0.0 to 239.255.255.255). The standard group is \(LToUDPConstants.defaultMulticastGroup)."
-                )
+            } else {
+                _ = try parent.root.globalOptions.networks(link, transport: transport)
             }
             if let authUser, !authUser.isEmpty, authPassword.isEmpty {
                 throw ValidationError("--auth-user '\(authUser)' needs a non-empty password in AFTERTALK_SERVER_PASSWORD.")
@@ -780,7 +743,6 @@ struct AFPCommand: AsyncParsableCommand {
                 canChangePassword: allowChangePassword
             )
 
-            let isTCPOnly = tcpOnly || transport.lowercased() == "tcp"
             // Time Machine over AFP requires AFP-over-TCP (DSI) + Bonjour (_adisk._tcp).
             let enableTCP = tcp || isTCPOnly || timeMachine
             let enableAppleTalk = !isTCPOnly
@@ -789,48 +751,9 @@ struct AFPCommand: AsyncParsableCommand {
                 logger.warning("--time-machine set with --no-bonjour: _adisk._tcp Bonjour discovery is disabled.")
             }
 
-            let useTashTalk = enableAppleTalk && (
-                serialDevice != nil
-                || transport.lowercased() == "tashtalk"
-                || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false)
-            )
-            let useLToUDP = enableAppleTalk && !useTashTalk && (ltoudp || transport.lowercased() == "ltoudp")
-            let tashTalkDevice: String
-            if useTashTalk {
-                let rawDev = serialDevice ?? interface ?? TashTalkConstants.autoDeviceToken
-                let trimmed = rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
-                tashTalkDevice = TashTalkConstants.isAutoSpec(trimmed)
-                    ? TashTalkConstants.autoDeviceToken
-                    : (TashTalkConstants.parseSpec(trimmed) ?? trimmed)
-            } else {
-                tashTalkDevice = ""
-            }
-
-            let interfaceName: String
-            if !enableAppleTalk {
-                interfaceName = ""
-            } else if useTashTalk {
-                interfaceName = TashTalkConstants.interfaceString(device: tashTalkDevice)
-            } else if useLToUDP {
-                interfaceName = LToUDPConstants.interfaceString(group: ltoudpGroup, port: ltoudpPort)
-            } else {
-                interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
-            }
-
-            if enableAppleTalk && enableTCP {
-                logger.info("Starting AFP server '\(name)' on \(interfaceName) + TCP \(tcpHost):\(effectiveTCPPort)...")
-            } else if enableTCP {
-                logger.info("Starting AFP server '\(name)' on TCP \(tcpHost):\(effectiveTCPPort)...")
-            } else {
-                logger.info("Starting AFP server '\(name)' on \(interfaceName)...")
-            }
-
             do {
                 let config = AFPServerConfig.build(
                     serverName: name,
-                    interface: interfaceName,
-                    localNode: localNode ?? AFPServerConfig.Defaults.localNode,
-                    network: network ?? AFPServerConfig.Defaults.network,
                     enableAppleTalk: enableAppleTalk,
                     enableTCP: enableTCP,
                     tcpHost: tcpHost,
@@ -850,45 +773,17 @@ struct AFPCommand: AsyncParsableCommand {
                     volumeStateDirectory: AFPVolumeStateStore.defaultDirectory
                 )
 
-                let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)?
-                if enableAppleTalk {
-                    let appleTalkTransport: NetworkTransport
-                    if useTashTalk {
-                        appleTalkTransport = .tashTalk(device: tashTalkDevice)
-                    } else if useLToUDP {
-                        appleTalkTransport = .ltoUDP(group: ltoudpGroup, port: ltoudpPort)
-                    } else {
-                        appleTalkTransport = .etherTalk(interface: interfaceName)
-                    }
-                    try AppleTalkDatagramOpener.validateFixedAddress(
-                        transport: appleTalkTransport,
-                        mode: parent.root.globalOptions.mode,
-                        fixedNode: localNode,
-                        fixedNetwork: network
-                    )
-                    ioFactory = try AppleTalkDatagramOpener.makeServerIOFactory(
-                        transport: appleTalkTransport,
-                        mode: parent.root.globalOptions.mode,
-                        preferredNode: localNode
-                    )
-                } else {
-                    ioFactory = nil
-                }
-
                 let server = try await AFPServerCore(
                     config: config,
                     volumes: volumes,
-                    ioFactory: ioFactory
+                    networks: enableAppleTalk ? try parent.root.globalOptions.networks(link, transport: transport) : nil
                 )
 
-                logger.info("Server started. Press Ctrl+C to stop.")
-                if enableAppleTalk {
-                    logger.info("Server should appear in Chooser as '\(name)'")
-                }
+                print("Sharing '\(name.sanitizedForDisplay())'. Press Ctrl+C to stop.")
                 if enableTCP {
                     let ips = DSINetworkAddressHelper.localIPv4Addresses()
                     let hostHint = ips.first ?? "127.0.0.1"
-                    logger.info("AFP-over-TCP (DSI) listening on \(hostHint):\(effectiveTCPPort)")
+                    logger.info("AFP over TCP on \(hostHint):\(effectiveTCPPort)")
                 }
 
                 // Graceful SIGINT/SIGTERM shutdown via DispatchSource
@@ -915,6 +810,11 @@ struct AFPCommand: AsyncParsableCommand {
                 sigInt.resume()
                 sigTerm.resume()
 
+                let watching = Task {
+                    guard enableAppleTalk, await server.waitUntilListening() else { return }
+                    await ServedNetworks.follow { await server.servedNetworks() }
+                }
+                defer { watching.cancel() }
                 try await CLIServerTelemetry.withHeartbeat {
                     try await server.start()
                 }

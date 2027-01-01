@@ -36,16 +36,6 @@ struct PrintingActivityScreen: Screen {
                maxSize: ImVec2(1400, 1000)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .printers }
 
-            let printInterfaces = appState.printSharingInterfaces
-            let effectivePrintInterface: String = {
-                if !printing.selectedInterface.isEmpty && printInterfaces.contains(printing.selectedInterface) {
-                    return printing.selectedInterface
-                }
-                if !appState.links.defaultInterface.isEmpty && printInterfaces.contains(appState.links.defaultInterface) {
-                    return appState.links.defaultInterface
-                }
-                return printInterfaces.first ?? ""
-            }()
             let destKind = PrintDestinationKind(rawValue: printing.destinationKind) ?? .savePDF
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
@@ -67,9 +57,8 @@ struct PrintingActivityScreen: Screen {
                     var subtitleParts: [String] = []
                     if printing.isRunning {
                         let ifaceDetail: String = {
-                            if !printing.boundInterface.isEmpty {
-                                let label = NetworkInterfaceDisplay.shortLabel(for: printing.boundInterface)
-                                return printing.boundAddress.isEmpty ? label : "\(label) (\(printing.boundAddress))"
+                            if printing.livePrinters != nil || !printing.networks.isEmpty {
+                                return NetworkInterfaceDisplay.status(of: printing.networks)
                             }
                             if !printing.boundLPRAddress.isEmpty {
                                 return "LPR \(printing.boundLPRAddress)"
@@ -99,13 +88,10 @@ struct PrintingActivityScreen: Screen {
                     } else {
                         headerSubtitle = "Start virtual printers or AirPrint Bridge here, or configure in Settings > Printing."
                     }
-                    let canStart = printing.canStartVirtualPrinters(availableInterfaces: printInterfaces)
-                        || printing.canStartAirPrintBridge(availableInterfaces: printInterfaces)
+                    let canStart = printing.canStartVirtualPrinters
+                        || printing.canStartAirPrintBridge
                     headerControl = .stopped(canStart: canStart) { [self] in
-                        printing.startEnabledPrintServices(
-                            availableInterfaces: printInterfaces,
-                            useXPC: appState.shouldUseHelper(forInterface: effectivePrintInterface)
-                        )
+                        printing.startEnabledPrintServices(on: appState.serviceNetworks)
                     }
                 }
 

@@ -63,6 +63,17 @@ struct CommandSafetyTests {
         #expect(result.errorOutput.contains("--remote-endpoint"), "\(result)")
     }
 
+    @Test("A server refuses a transport it does not know, instead of picking a network", arguments: ["ltupod", "slp"])
+    func unknownTransport(name: String) async throws {
+        defer { computer.remove() }
+        let share = try computer.folder("Shared")
+        let result = try await computer.aft(
+            ["afp", "serve", "--transport", name, "--volume", "\(share.path):Files"], timeout: .seconds(30)
+        )
+        #expect(result.exitCode == 64, "\(result)")
+        #expect(result.errorOutput.contains(name), "\(result)")
+    }
+
     @Test("A script stops at the first command that fails")
     func failingScript() async throws {
         defer { computer.remove() }

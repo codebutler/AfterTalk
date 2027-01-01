@@ -148,7 +148,13 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
             case "ethertalk":
                 transport = try Opener.resolveTransport(interface: chosen, transport: kind)
             case "ltoudp":
-                transport = try Opener.resolveTransport(interface: chosen, ltoudpGroup: ltoudpGroup, transport: kind)
+                let network = try Opener.resolveTransport(interface: chosen, ltoudpGroup: ltoudpGroup, transport: kind)
+                // `port` belongs to a group only if that is not given with a port of its own.
+                if ltoudpGroup == nil, let port, case .ltoUDP(let group, _) = network {
+                    transport = .ltoUDP(group: group, port: port)
+                } else {
+                    transport = network
+                }
             case "aurp":
                 let peer = chosen.flatMap { Opener.network(ofInterface: $0) == nil ? nil : $0 }
                 guard aurpPeer != nil || peer != nil else {

@@ -615,11 +615,10 @@ struct AppleTalkToolsScreen: Screen {
             SameLine(spacing: 10)
             Group {
                 if snap.isRunning {
-                    let addrText = snap.boundAddress.map { "\($0.network).\($0.node).\($0.socket)" } ?? "—"
-                    Text("MacIP Gateway \"\(snap.gatewayName)\" is active (\(addrText)).")
+                    Text("MacIP Gateway \"\(snap.gatewayName)\" is on.")
                     let totalFlows = snap.activeTCPConnections + snap.activeUDPFlows
                     Caption(
-                        "Gateway \(snap.gatewayIP), Subnet \(snap.subnet), DNS \(snap.dnsServer), \(PlatinumForm.plural(snap.leases.count, "lease")), \(PlatinumForm.plural(totalFlows, "flow"))"
+                        "\(NetworkInterfaceDisplay.status(of: snap.networks)), Gateway \(snap.gatewayIP), Subnet \(snap.subnet), DNS \(snap.dnsServer), \(PlatinumForm.plural(snap.leases.count, "lease")), \(PlatinumForm.plural(totalFlows, "flow"))"
                     )
                 } else {
                     Text("MacIP Gateway is off.")
@@ -659,11 +658,12 @@ struct AppleTalkToolsScreen: Screen {
 
             ListTable(
                 "##insp_macip_leases_table",
-                columns: 6,
+                columns: 7,
                 size: ImVec2(-1, -4)
             ) {
                 TableSetupColumn("Client IP", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 124)
                 TableSetupColumn("AppleTalk", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 102)
+                TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 86)
                 TableSetupColumn("Kind", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 74)
                 TableSetupColumn("Packets (Rx / Tx)", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 118)
                 TableSetupColumn("Traffic (Rx / Tx)", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
@@ -682,6 +682,10 @@ struct AppleTalkToolsScreen: Screen {
 
                     TableNextColumn()
                     Text(lease.appleTalkAddressString)
+
+                    TableNextColumn()
+                    Text(NetworkInterfaceDisplay.shortLabel(for: lease.interface))
+                        .tooltip(NetworkInterfaceDisplay.label(for: lease.interface))
 
                     TableNextColumn()
                     Text(lease.kind.displayLabel)

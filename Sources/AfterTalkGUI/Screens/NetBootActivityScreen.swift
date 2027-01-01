@@ -79,12 +79,7 @@ struct NetBootActivityScreen: Screen {
                     headerTitle = "NetBoot Server is off."
                     headerSubtitle = "Start the NetBoot server here or in Settings > NetBoot."
                     headerControl = .stopped(canStart: netBoot.canStart) { [self] in
-                        let interfaces = appState.printSharingInterfaces
-                        let iface = netBoot.apple2Interface.isEmpty ? appState.links.defaultInterface : netBoot.apple2Interface
-                        netBoot.start(
-                            availableInterfaces: interfaces,
-                            useXPC: appState.shouldUseHelper(forInterface: iface)
-                        )
+                        netBoot.start(on: appState.serviceNetworks)
                     }
                 }
 
@@ -162,7 +157,7 @@ struct NetBootActivityScreen: Screen {
                         parts.append("\(PlatinumForm.plural(netBoot.discoveredImages.count, "PowerPC image")) on \(netBoot.serverIPText)")
                     }
                     if netBoot.apple2Running {
-                        parts.append("\(PlatinumForm.plural(netBoot.apple2BootFiles.count, "Apple II file")) on \(netBoot.apple2BoundAddress)")
+                        parts.append("\(PlatinumForm.plural(netBoot.apple2BootFiles.count, "Apple II file")) \(NetworkInterfaceDisplay.summary(of: netBoot.apple2Networks))")
                     }
                     return parts.joined(separator: ", ")
                 }()
