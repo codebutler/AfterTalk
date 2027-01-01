@@ -221,6 +221,7 @@ extension P2PManager {
         await room?.stop()
         lobbyWatchTask?.cancel()
         lobbyWatchTask = nil
+        await lobbyMail.flush()
         // Before the peers' networks are released: without them their file sessions count as local.
         await stopAppleTalkNode()
         let hbTask = heartbeatTask

@@ -72,10 +72,13 @@ public struct LobbyWriter: Sendable, Equatable, Identifiable {
     /// The name of the node.
     public let name: String
     public let person: LobbyPerson
+    /// Who uses AfterTalk there, if they wrote too: the one who can get messages. `person` may be at a Mac.
+    public let user: LobbyPerson?
     public let date: Date
 
-    public init(id: Data, name: String, person: LobbyPerson, date: Date) {
+    public init(id: Data, name: String, person: LobbyPerson, user: LobbyPerson? = nil, date: Date) {
         (self.id, self.name, self.person, self.date) = (id, name, person, date)
+        self.user = person.computer == nil ? person : user
     }
 }
 

@@ -162,6 +162,6 @@ Add `--no-lobby-messages-from-anyone` to let only your peers, and people you wro
 
 ### Turn off the Lobby
 
-No central server runs the Lobby. Every linked computer stores the most recent messages (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, turn off **Show the Lobby** in **Settings → Chat**. In Terminal, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.
+No central server runs the Lobby. Every linked computer stores the messages of the last week (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, turn off **Show the Lobby** in **Settings → Chat**. In Terminal, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.
 
 The Lobby isn’t available in the browser yet.

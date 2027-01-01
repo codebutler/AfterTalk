@@ -59,6 +59,8 @@ final class ChatRoomService {
     var mailWatch: Task<Void, Never>?
     @State var messages: [LobbyMessageToOne] = []
     @State var blocks: [LobbyMail.Block] = []
+    /// When the notifications of the last minute were shown.
+    var notificationTimes: [ContinuousClock.Instant] = []
     @State var showsBlocks: Bool = false
     @State var selectedBlock: Int32 = -1
 

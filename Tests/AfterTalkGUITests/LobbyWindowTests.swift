@@ -218,6 +218,32 @@ struct LobbyWindowTests {
         for stranger in strangers { await stranger.stop() }
     }
 
+    @Test("One computer opens one window, whatever names it uses, and there are few notifications")
+    func manyNames() async throws {
+        let (a, b) = (try Computer("Workshop", user: "Ada"), try Computer("Studio", user: "Radia"))
+        let id = UUID(), (toA, toB) = (a.lobby, b.lobby)
+        for computer in [a, b] { await computer.start() }
+        await a.lobby.connect(id) { await toB.receive($0, from: id) }
+        await b.lobby.connect(id) { await toA.receive($0, from: id) }
+        b.chat.isPeer = { _ in true }
+        for computer in [a, b] { computer.chat.openLobby() }
+        try await poll("Radia is there") { try a.window.people.contains { $0.computer?.name == "Studio" } }
+        let studio = try #require(try a.window.people.first { $0.computer?.name == "Studio" }?.computer?.id)
+        for number in 0..<8 {
+            try await a.mail.send(
+                "Hi", to: LobbyPerson(name: "Radia"), at: studio, named: "Studio",
+                as: LobbyPerson(name: "Ada \(number)", computer: "Quadra \(number)")
+            )
+        }
+        try await poll("All have arrived") { b.chat.messages.count == 8 }
+        try await poll("A note in the Lobby") { try b.window.notice.hasSuffix("Double-click the name to read it.") }
+        #expect(b.chat.windows.count == 2)
+        let now = ContinuousClock.now + .seconds(120)
+        #expect((0..<10).filter { _ in b.chat.mayNotify(now: now) }.count == ChatRoomService.maxNotificationsPerMinute)
+        #expect(b.chat.mayNotify(now: now + .seconds(61)))
+        for computer in [a, b] { await computer.stop() }
+    }
+
     @Test("People are under their AfterTalk computers, also someone who is alone there")
     func tree() {
         func node(_ id: UInt8, _ name: String, _ people: [LobbyPerson]) -> LobbyNode {
@@ -250,6 +276,12 @@ struct LobbyWindowTests {
             writer(1, "Basement", .init(name: "Alan")), writer(3, "Studio", .init(name: "Radia")),
             writer(4, "Den", .init(name: "Ben")), writer(5, "Attic", .init(name: "Joan", computer: "Quadra 650")),
         ])
+        // After a Mac has written, the one who uses AfterTalk there can still get a message.
+        let both = ChatPersonRow.tree([], writers: [
+            LobbyWriter(id: Data([4]), name: "Den", person: .init(name: "Joan", computer: "Quadra"), user: .init(name: "Ben"), date: Date()),
+        ])
+        #expect(both.map(\.name) == ["Den, away", "Ben", "Joan, Quadra"])
+        #expect(both.map(\.correspondent?.name) == ["Ben", "Ben", nil])
         #expect(written.map(\.name).suffix(4) == ["Den, away", "Ben", "Attic, away", "Joan, Quadra 650"])
         #expect(written.count == 8)
         #expect(written.suffix(4).map { $0.computer?.name } == ["Den", "Den", "Attic", "Attic"])

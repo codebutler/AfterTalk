@@ -8,6 +8,7 @@
 @testable import AfterTalkChat
 import Foundation
 import HybridCrypto
+import Synchronization
 import TestSupport
 import Testing
 @testable import AppleTalkP2P
@@ -238,6 +239,7 @@ struct P2PLobbyTests {
         try await sender.send("While blocked", to: person, at: to, named: "Cleo", as: person)
         #expect(await eventually { await cleo.sealed.count == 1 })
         for sealed in await cleo.sealed { await first.receive(sealed) }
+        await first.flush()
 
         // Here the Lobby is not open when the block ends.
         let second = LobbyMail(LobbyService(keys: cleoKeys, nodeName: "Cleo"), storage: storage)
@@ -327,6 +329,7 @@ struct P2PLobbyTests {
             for _ in 0..<50 { group.addTask { await first.receive(sealed) } }
         }
         #expect(await first.messages.count == 1)
+        await first.flush()
         await anna.stop()
         await cleo.stop()
 
@@ -371,7 +374,7 @@ struct P2PLobbyTests {
         #expect(await nodes[2].lobby.writers.map(\.name) == ["Anna"])
         try await nodes[2].sendLobbyMessage("No, thank you", toNodeNamed: "anna", as: "Cleo")
         #expect(await eventually { await nodes[0].lobbyMail.messages.count == 1 })
-        #expect(await nodes[2].lobbyIDs(named: "ANNA") == [ids[0].lobbyKeys.author])
+        #expect(try await nodes[2].lobbyID(ofMessagesFrom: "ANNA") == ids[0].lobbyKeys.author)
         #expect(try await nodes[2].setLobbyBlocked(true, nodeNamed: "anna") == "Anna")
         #expect(await nodes[2].lobby.lines.isEmpty)
         try await nodes[0].lobby.post("Buy that", as: person)
@@ -390,6 +393,94 @@ struct P2PLobbyTests {
             await #expect(throws: LobbyAddressError.notFound(name)) { try await nodes[2].setLobbyBlocked(true, nodeNamed: name) }
         }
         for node in nodes { await node.stop() }
+    }
+
+    @Test("Who left under a new name is found by it, and can get a message although a Mac wrote last")
+    func renamedWriter() async throws {
+        let (nodes, ids) = try await strangers()
+        try await nodes[2].sendLobbyMessage("Hello", toNodeNamed: "Anna", as: "Cleo")
+        await nodes[0].lobby.setNodeName("Attic")
+        try await nodes[0].lobby.post("I moved", as: person)
+        try await nodes[0].lobby.post("Me too", as: LobbyPerson(name: "Grace", computer: "Quadra"))
+        #expect(await eventually { await nodes[2].lobby.lines.count == 2 })
+        await nodes[0].lobby.setPeople([])
+        #expect(await eventually { await nodes[2].lobby.nodes.count == 2 })
+        let writer = try #require(await nodes[2].lobby.writers.first)
+        #expect(writer.person.name == "Grace" && writer.user == person)
+        #expect(try await nodes[2].sendLobbyMessage("Where?", toNodeNamed: "attic", as: "Cleo").name == person.name)
+        #expect(try await nodes[2].lobbyID(ofMessagesFrom: "Anna") == ids[0].lobbyKeys.author)
+        #expect(try await nodes[2].lobbyID(ofMessagesFrom: "Nobody") == nil)
+        #expect(try await nodes[2].setLobbyBlocked(true, nodeNamed: "Attic") == "Attic")
+        #expect(await nodes[2].lobbyMail.isBlocked(ids[0].lobbyKeys.author))
+        for node in nodes { await node.stop() }
+    }
+
+    @Test("A message for a trusted peer who is away doesn't go to a stranger with the same name")
+    func nameOfPeer() async throws {
+        // Anna and Cleo only know Ben.
+        let (nodes, ids) = try await strangers()
+        #expect(await eventually { await nodes[0].isLobbyPeer(ids[1].lobbyKeys.author) })
+        await nodes[1].lobby.setPeople([])
+        await nodes[2].lobby.setNodeName("Peer")
+        #expect(await eventually { await nodes[0].lobby.nodes.map(\.name) == ["Anna", "Peer"] })
+        let (ben, other) = (ids[1].lobbyKeys.author.p2pHexString, ids[2].lobbyKeys.author.p2pHexString)
+        await #expect(throws: LobbyAddressError.ambiguous("Peer", [other, "\(ben) (your peer)"])) {
+            try await nodes[0].sendLobbyMessage("The key is under the mat", toNodeNamed: "Peer", as: "Anna")
+        }
+        let sent = try await nodes[0].sendLobbyMessage("Hi", toNodeNamed: other, as: "Anna")
+        #expect(await !nodes[0].isLobbyPeer(sent.correspondent.node))
+        #expect(await eventually { await nodes[2].lobbyMail.messages.map(\.text) == ["Hi"] })
+        for node in nodes { await node.stop() }
+    }
+
+    @Test("Strangers who write a lot push out neither conversations nor each other")
+    func mailOfStrangers() {
+        let now = Date()
+        func message(_ node: UInt8, _ minute: Int, isOwn: Bool = false) -> LobbyMessageToOne {
+            let run = LobbyRun(author: Data([node]), number: 1)
+            let time = Int64(now.timeIntervalSince1970 * 1_000) - 100_000_000 + Int64(minute) * 1_000
+            return LobbyMessageToOne(
+                id: LobbyStamp(time: time, run: run, number: UInt32(minute + 1)), correspondent: LobbyAddress(node: Data([node])),
+                name: "Ada", node: "Studio", guest: nil, isOwn: isOwn, text: "Hi", isAction: false
+            )
+        }
+        var saved = LobbyMail.Saved()
+        saved.messages = [message(1, 0, isOwn: true), message(1, 1), message(2, 2), message(3, 3)]
+            + (4..<3_000).map { message(4, $0) }
+        saved.keys = [Data([1]): Data(), Data([2]): Data(), Data([5]): Data(), Data([6]): Data()]
+        saved.trim(now: now, peers: [Data([2]), Data([5])])
+        let counts = Dictionary(grouping: saved.messages, by: \.correspondent.node).mapValues(\.count)
+        #expect(counts == [Data([1]): 2, Data([2]): 1, Data([3]): 1, Data([4]): LobbyMail.maxFromStrangers - 1])
+        #expect(saved.messages.last == message(4, 2_999))
+        #expect(Set(saved.keys.keys) == [Data([1]), Data([2]), Data([5])])
+    }
+
+    @Test("Many messages are saved together, and keys that are not needed are forgotten")
+    func savingTogether() async throws {
+        let count = Mutex(0)
+        let (ownKeys, otherKeys) = (try NodeIdentity().lobbyKeys, try NodeIdentity().lobbyKeys)
+        let (lobby, sender) = (LobbyService(keys: ownKeys, nodeName: "Anna"), LobbyService(keys: otherKeys, nodeName: "Cleo"))
+        let mail = LobbyMail(lobby, storage: LobbyStorage(load: { nil }, replace: { _ = try $0(nil); count.withLock { $0 += 1 } }))
+        await sender.start()
+        await sender.remember([ownKeys.author: ownKeys.publicKeys])
+        await lobby.remember([otherKeys.author: otherKeys.publicKeys, ownKeys.author: otherKeys.publicKeys])
+        #expect(await lobby.publicKeys(of: ownKeys.author) == nil, "These are someone else's keys.")
+        for number in 0..<20 { try await LobbyMail(sender).send("\(number)", to: person, at: ownKeys.author, named: "Anna", as: person) }
+        let id = UUID()
+        await lobby.start()
+        for (a, b) in [(lobby, sender), (sender, lobby)] { await a.connect(id) { await b.receive($0, from: id) } }
+        #expect(await eventually { await lobby.sealed.count == 20 })
+        for sealed in await lobby.sealed { await mail.receive(sealed) }
+        #expect(await mail.messages.count == 20)
+        #expect(count.withLock { $0 } <= 2)
+        await mail.flush()
+        let saves = count.withLock { $0 }
+        #expect((1...3).contains(saves))
+        await mail.flush()
+        #expect(count.withLock { $0 } == saves)
+        await lobby.remember([:])
+        #expect(await lobby.canReach(otherKeys.author), "The Lobby still has lines of it.")
+        for lobby in [lobby, sender] { await lobby.stop() }
     }
 
     @Test("The last block or unblock counts, also after the clock was set back")

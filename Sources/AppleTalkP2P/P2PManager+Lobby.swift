@@ -18,7 +18,7 @@ private let logger = Logger(label: "com.codebutler.aftertalk.lobby")
 /// Why it is not clear who in the Lobby is meant.
 public enum LobbyAddressError: LocalizedError, Equatable {
     case notFound(String)
-    /// Several have the name. Their Lobby IDs tell them apart.
+    /// Several have the name. Their Lobby IDs tell them apart, with a note on trusted peers.
     case ambiguous(String, [String])
     /// At this computer nobody can get a message, because only Macs use the Lobby there.
     case nobody(String)
@@ -69,6 +69,7 @@ extension P2PManager {
     func applyLobbySettings() async {
         await lobby.setNodeName(config.displayName)
         guard config.lobbyEnabled else { return await lobby.stop() }
+        await lobbyMail.setPeers(lobbyPeers)
         await lobbyMail.load()
         // It can have been turned off while the file was read.
         guard isRunning, config.lobbyEnabled else { return }
@@ -114,24 +115,48 @@ extension P2PManager {
         return node.name
     }
 
-    /// Someone in the Lobby, who wrote there, or with whom the user has a conversation: what is sent waits for who is away.
+    /// Someone in the Lobby, who wrote there, with whom the user has a conversation, or a trusted peer: what is
+    /// sent waits for who is away.
+    ///
+    /// Names are not unique, and anyone can take one. So someone who is away still counts, above all a trusted
+    /// peer: what is meant for them must not go to a stranger who took their name.
     private func lobbyNode(named name: String) async throws -> LobbyNode {
-        let present = await lobby.nodes, ids = Set(present.map(\.id))
-        var others = present.filter { !$0.isSelf } + (await lobbyMail.correspondents.filter { !ids.contains($0.id) })
-        let found = Set(others.map(\.id)).union(ids)
-        others += await lobby.writers.filter { !found.contains($0.id) }
-            .map { LobbyNode(id: $0.id, name: $0.name, isSelf: false, people: [$0.person]) }
-        guard let node = try Self.only(name, in: others, id: \.id, name: \.name) else { throw LobbyAddressError.notFound(name) }
-        return node
+        let peers = trustStore.trustedPeers.compactMap { peer in
+            peer.lobbyID.map { LobbyNode(id: $0, name: peer.displayName, isSelf: false, people: []) }
+        }
+        let own = identity.lobbyKeys.author
+        let present = await lobby.nodes
+        // For each one the best source comes first. Who is here has no older names, except the one that the list
+        // of peers shows.
+        let here = Set(present.map(\.id))
+        let away = (await lobby.writers.map {
+            LobbyNode(id: $0.id, name: $0.name, isSelf: false, people: [$0.user ?? $0.person])
+        } + lobbyMail.correspondents).filter { !here.contains($0.id) }
+        let all = (present + away + peers).filter { $0.id != own }
+        guard let node = try Self.only(name, in: all, id: \.id, name: \.name, peers: lobbyPeers) else {
+            throw LobbyAddressError.notFound(name)
+        }
+        return all.first { $0.id == node.id } ?? node
     }
+
+    /// The Lobby IDs of the trusted peers. Only peers tell each other.
+    private var lobbyPeers: Set<Data> { Set(trustStore.trustedPeers.compactMap(\.lobbyID)) }
+
+    /// Whether a trusted peer has this Lobby ID.
+    public func isLobbyPeer(_ node: Data) -> Bool { trustStore.trustedPeers.contains { $0.lobbyID == node } }
 
     /// The one computer with this Lobby ID (in hexadecimal) or name.
     private static func only<Computer>(
-        _ name: String, in computers: [Computer], id: (Computer) -> Data, name nameOf: (Computer) -> String
+        _ name: String, in computers: [Computer], id: (Computer) -> Data, name nameOf: (Computer) -> String,
+        peers: Set<Data> = []
     ) throws -> Computer? {
         if let found = computers.first(where: { id($0).p2pHexString == name.lowercased() }) { return found }
         let matches = computers.filter { nameOf($0).caseInsensitiveCompare(name) == .orderedSame }
-        guard matches.count <= 1 else { throw LobbyAddressError.ambiguous(name, matches.map { id($0).p2pHexString }) }
+        var ids: [Data] = []
+        for match in matches where !ids.contains(id(match)) { ids.append(id(match)) }
+        guard ids.count <= 1 else {
+            throw LobbyAddressError.ambiguous(name, ids.map { $0.p2pHexString + (peers.contains($0) ? " (your peer)" : "") })
+        }
         return matches.first
     }
 
@@ -148,7 +173,10 @@ extension P2PManager {
     ) async throws -> LobbyMessageToOne {
         let node = try await lobbyNode(named: name)
         // Only Macs may be there now, and the one who uses AfterTalk come back.
-        let known = await lobbyMail.correspondents.first { $0.id == node.id }?.people ?? []
+        var known = await lobbyMail.correspondents.first { $0.id == node.id }?.people ?? []
+        if let writer = await lobby.writers.first(where: { $0.id == node.id })?.user { known.append(writer) }
+        // Nobody may have seen yet what the user of a peer that is away is called.
+        if node.people.isEmpty { known.append(LobbyPerson(name: node.name)) }
         guard let person = (node.people + known).first(where: { $0.computer == nil }) else {
             throw LobbyAddressError.nobody(node.name)
         }
@@ -180,18 +208,18 @@ extension P2PManager {
         }
     }
 
-    /// The Lobby IDs of the computers that have or had this name, or this Lobby ID.
-    public func lobbyIDs(named name: String) async -> Set<Data> {
-        let known = await lobby.nodes.map { ($0.id, $0.name) } + lobby.writers.map { ($0.id, $0.name) }
-            + lobbyMail.messages.map { ($0.correspondent.node, $0.node) }
-        return Set(known.filter { id, node in
-            id.p2pHexString == name.lowercased() || node.caseInsensitiveCompare(name) == .orderedSame
-        }.map(\.0))
-    }
-
-    /// Whether a trusted peer has this Lobby ID. Only peers tell each other.
-    private func isTrustedInLobby(_ node: Data) -> Bool {
-        trustStore.trustedPeers.contains { $0.lobbyID == node }
+    /// The Lobby ID of the computer that has this name or Lobby ID, or whose messages came under this name.
+    ///
+    /// One ID only: two computers that used the same name are not one conversation.
+    public func lobbyID(ofMessagesFrom name: String) async throws -> Data? {
+        do {
+            return try await lobbyNode(named: name).id
+        } catch LobbyAddressError.notFound {
+            let messages = await lobbyMail.messages
+            return try Self.only(
+                name, in: messages, id: \.correspondent.node, name: \.node, peers: lobbyPeers
+            )?.correspondent.node
+        }
     }
 
     /// Takes what others send to this computer alone, until ``stop()``.
@@ -215,11 +243,12 @@ extension P2PManager {
         guard await lobbyMail.admits(sealed) else { return }
         switch sealed.kind {
         case .message:
-            if !config.lobbyMessagesFromAnyone, !isTrustedInLobby(sealed.author) {
+            if !config.lobbyMessagesFromAnyone, !isLobbyPeer(sealed.author) {
                 // Who gets a message from here may answer it.
                 guard await lobbyMail.messages.contains(where: { $0.isOwn && $0.correspondent.node == sealed.author })
                 else { return }
             }
+            await lobbyMail.setPeers(lobbyPeers)
             await lobbyMail.receive(sealed)
         case .linkRequest:
             let now = ContinuousClock.now
@@ -273,7 +302,7 @@ extension P2PManager {
             }
         }
         if case .lobbyID(let keys, let signature) = early { takeLobbyID(keys, signature, from: key) }
-        await lobby.connect(link) { message in
+        await lobby.connect(link, to: key) { message in
             try await upstream.sendControl(P2PControlMessage.lobby(message).encoded())
         }
         do {

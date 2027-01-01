@@ -27,6 +27,7 @@ struct ChatCorrespondent: Equatable {
 extension ChatRoomService {
     /// Strangers can open this many windows before the user answers one of them.
     static let maxStrangerWindows = 5
+    static let maxNotificationsPerMinute = 5
 
     /// Shows the messages that this computer gets, from now on. Call it before the Lobby is opened, so that
     /// nothing is missed.
@@ -91,7 +92,7 @@ extension ChatRoomService {
             windows.append(window)
             showConversation(in: window)
         }
-        if !message.isOwn {
+        if !message.isOwn, mayNotify() {
             PlatformBridge.postBackgroundNotification(title: message.name, body: message.text)
         }
     }
@@ -123,13 +124,20 @@ extension ChatRoomService {
         messages.contains { $0.isOwn && $0.correspondent == address }
     }
 
-    /// Nobody can fill the screen with windows by writing from many computers.
+    /// Nobody can fill the screen with windows, by writing from many computers or under many names from one.
     private func mayOpenWindow(for address: LobbyAddress) -> Bool {
-        if isPeer(address.node) || hasAnswered(address) { return true }
-        return windows.count { window in
-            guard window.isOpen, let other = window.correspondent?.address else { return false }
-            return !isPeer(other.node) && !hasAnswered(other)
-        } < Self.maxStrangerWindows
+        if hasAnswered(address) { return true }
+        let unanswered = windows.filter { $0.isOpen }.compactMap { $0.correspondent?.address }.filter { !hasAnswered($0) }
+        if unanswered.contains(where: { $0.node == address.node }) { return false }
+        return isPeer(address.node) || unanswered.count { !isPeer($0.node) } < Self.maxStrangerWindows
+    }
+
+    /// Whether one more notification is not too many.
+    func mayNotify(now: ContinuousClock.Instant = .now) -> Bool {
+        notificationTimes.removeAll { now - $0 >= .seconds(60) }
+        guard notificationTimes.count < Self.maxNotificationsPerMinute else { return false }
+        notificationTimes.append(now)
+        return true
     }
 
     /// Sends a message to the person of a conversation.
