@@ -282,25 +282,6 @@ struct FileSharingTests {
             #expect(result.exitCode == 64, "\(result)")
         }
     }
-
-    @Test("afp serve rejects fixed EtherTalk node/network overrides in --mode xpc", arguments: [
-        ["--local-node", "42"],
-        ["--network", "100"],
-        ["--network", "65280"],
-    ])
-    func xpcRejectsFixedEtherTalkAddress(overrideArgs: [String]) async throws {
-        defer { computer.remove() }
-        let result = try await computer.aft(
-            ["--mode", "xpc", "afp", "serve", "--transport", "ethertalk", "-i", "en0", "--volume", "\(share.path):Shared"]
-            + overrideArgs
-        )
-        #expect(result.exitCode == 64, "\(result)")
-        #if os(macOS)
-        #expect(result.errorOutput.contains("AfterTalkHelper"), "\(result)")
-        #else
-        #expect(result.errorOutput.contains("--mode xpc is only supported on macOS"), "\(result)")
-        #endif
-    }
 }
 
 #endif

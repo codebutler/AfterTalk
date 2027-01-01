@@ -431,4 +431,26 @@ struct AppStatePartsTests {
             #expect(next.tlsRules.isEmpty)
         }
     }
+
+    @Test("NetBoot stores an address only if the user entered one")
+    func netBootAddress() throws {
+        try withDefaults { defaults in
+            func afterRelaunch(_ service: NetBootSharingService) -> NetBootSharingService {
+                NetBootSharingService.settings.save(service, to: defaults)
+                let next = NetBootSharingService(persistsSettings: false)
+                NetBootSharingService.settings.load(into: next, from: defaults)
+                return next
+            }
+            let netBoot = NetBootSharingService(persistsSettings: false)
+            #expect(netBoot.serverIPText == NetBootSharingService.defaultServerIP)
+            #expect(afterRelaunch(netBoot).serverIPText == netBoot.detectedServerIP)
+            let data = try #require(defaults.data(forKey: "AfterTalkGUI.NetBootConfig.v1"))
+            let stored = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(stored["serverIPText"] as? String == "")
+
+            netBoot.serverIPText = "10.99.0.5"
+            netBoot.detectServerIP()
+            #expect(afterRelaunch(netBoot).serverIPText == "10.99.0.5")
+        }
+    }
 }

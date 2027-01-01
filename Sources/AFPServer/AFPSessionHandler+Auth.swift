@@ -563,7 +563,7 @@ extension AFPSessionHandler {
     /// this session's transport (TCP/DSI vs AppleTalk/ASP) and origin (local LAN vs P2P).
     func handleGetServerInfo() async -> AFPServerResponse {
         let isTCP = session.transportKind == .tcp || (session.workstationAddress == nil && session.supportsAFP3)
-        if let cached = shared.serverInfo(forTCP: isTCP, isP2P: resolvedSessionOrigin.isVerifiedP2PPeer) {
+        if let cached = shared.serverInfo(on: isTCP ? .tcp : session.transportKind, isP2P: resolvedSessionOrigin.isVerifiedP2PPeer) {
             return .success(cached)
         }
         // Fallback for standalone AFPSessionHandler instances constructed in unit tests without AFPServerCore.

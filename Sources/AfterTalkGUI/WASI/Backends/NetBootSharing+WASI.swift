@@ -6,6 +6,7 @@
 
 #if os(WASI)
 
+import AppleTalkCore
 import NetBootServer
 
 extension NetBootSharingService {
@@ -16,7 +17,7 @@ extension NetBootSharingService {
     func rescanImages() {}
     func reloadImages() async -> [NetBootImageSet] { [] }
 
-    func start(availableInterfaces: [String] = [], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
+    func start(on networks: AppleTalkNetworks, allowEphemeralPort: Bool = false) {
         errorMessage = "NetBoot Server requires the native desktop app."
     }
 }

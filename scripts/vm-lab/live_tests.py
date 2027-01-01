@@ -86,6 +86,8 @@ class Desktop:
     info_window: Tuple[int, int, int, int]  # Inside of the first Get Info window
     info_locked: Point
     trash: Point
+    guest: Point  # Guest and Registered User in the login dialog
+    registered_user: Point
     server_ip_button: Optional[Point]  # Server IP Address in the Chooser, on Macs that have it
     shared_volume: Point  # The mounted volume, with "Upload Me" also on the desktop
 
@@ -112,6 +114,8 @@ SYSTEM_755 = Desktop(
     info_window=(10, 45, 248, 305),
     info_locked=(22, 293),
     trash=(603, 150),
+    guest=(206, 130),
+    registered_user=(206, 148),
     server_ip_button=None,
     shared_volume=(598, 196),
 )
@@ -138,6 +142,8 @@ MAC_OS_81 = Desktop(
     info_window=(12, 45, 300, 365),
     info_locked=(27, 351),
     trash=(603, 452),
+    guest=(161, 225),
+    registered_user=(161, 243),
     server_ip_button=(345, 352),
     shared_volume=(592, 232),
 )
@@ -173,6 +179,7 @@ INSTALLER_AGREE = (507, 389)
 EMPTY_DESKTOP = (400, 400)
 ZONE_ROW_HEIGHT = 16
 STICKY_YELLOW = (255, 255, 153)
+PASSWORD = "secret7"
 WHITE = (255, 255, 255)
 
 
@@ -406,7 +413,12 @@ class Lab:
         # The Chooser misses a click while it still adds servers to the list.
         raise LiveMacError("The Chooser did not select the first item in its list")
 
-    def mount(self, server: Server, volume: str = VOLUME_NAME, zone_row: Optional[int] = None) -> None:
+    def mount(self, server: Server, volume: str = VOLUME_NAME, zone_row: Optional[int] = None, *,
+              user: Optional[str] = None, asks_for_name: bool = False) -> None:
+        """Mount `volume` from the Chooser, as a guest or as `user`.
+
+        `asks_for_name` tells that the server has users, so that the login dialog starts with a name field.
+        """
         mac, start = self.mac, server.size()
         self.open_chooser()
         mac.click(*self.at.appleshare)
@@ -418,8 +430,12 @@ class Lab:
         mac.wait_ink(*self.at.first_choice)
         mac.screenshot("server-in-chooser")
         self.pick_first_choice()
-        mac.act(lambda: mac.key("Return"))
-        self.log_in(server, volume, start)
+        if asks_for_name:
+            mac.key("Return")
+            time.sleep(6)  # The dialog's blinking caret never lets the screen settle
+        else:
+            mac.act(lambda: mac.key("Return"))
+        self.log_in(server, volume, start, user)
 
     def mount_by_address(self, server: Server, address: str) -> None:
         mac, start = self.mac, server.size()
@@ -434,8 +450,23 @@ class Lab:
         mac.wait_stable(5)
         self.log_in(server, VOLUME_NAME, start)
 
-    def log_in(self, server: Server, volume: str, start: int) -> None:
+    def log_in(self, server: Server, volume: str, start: int, user: Optional[str] = None) -> None:
+        """Log in as a guest, or as `user` with ``PASSWORD``."""
         mac = self.mac
+        if user:
+            mac.screenshot("login-choice")
+            x, y = self.at.registered_user
+            mac.click(x, y)
+            time.sleep(2)
+            mac.click(x + 130, y + 26, count=2)  # The name field, which has a caret
+            mac.key("alt+a")
+            mac.type(user)
+            mac.key("Tab")
+            mac.type(PASSWORD)
+            time.sleep(1)
+        else:
+            mac.click(*self.at.guest)
+            time.sleep(1)
         mac.screenshot("login")
         mac.act(lambda: mac.key("Return"))
         mac.screenshot("volume-list")
@@ -678,11 +709,50 @@ def test_tunnel(lab: Lab) -> None:
             server.stop()  # It holds a port of the remote network
 
 
+def test_two_networks(lab: Lab) -> None:
+    """Serve a guest and a user with a password on two separate networks, without naming either."""
+    namespace, user = f"aftns{lab.index}", "casey"
+    far = Lab(f"{lab.name}-far", MAC_OS_81, lab.index + 40, lab.aft, lab.root, lab.cache, lab.shots.parent)
+    far.share = lab.share
+    lab.more_macs.append(far.mac)  # For the screenshot after a failure
+    with far:
+        for each in (lab, far):
+            add_files(each)
+        # The server uses all networks that it can see, so it may see only these two.
+        subprocess.run(["ip", "netns", "del", namespace], stderr=subprocess.DEVNULL)
+        run(["ip", "netns", "add", namespace])
+        try:
+            run(["ip", "-n", namespace, "link", "set", "lo", "up"])
+            for number, network in enumerate((lab.network, far.network), 1):
+                run(["ip", "link", "set", network.add_host_port("fs"), "netns", namespace, "name", f"eth{number}"])
+                run(["ip", "-n", namespace, "link", "set", f"eth{number}", "up"])
+            server = Server("file server", [
+                "ip", "netns", "exec", namespace, str(lab.aft), "--log-level", "debug", "afp", "serve", "--name", SERVER_NAME,
+                "--volume", f"{lab.share}:{VOLUME_NAME}", "--guest-write", "--auth-user", user,
+            ], lab.dir / "file-server.log", {"XDG_DATA_HOME": str(lab.dir / "data"), "AFTERTALK_SERVER_PASSWORD": PASSWORD})
+            lab.servers.append(server)
+            for number in (1, 2):
+                server.wait_for(f"[network] On eth{number}", 30)
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                list(pool.map(Lab.boot, (lab, far)))
+            lab.mount(server, asks_for_name=True)
+            copy_both_ways(lab)
+            for name in ("Upload Me", "._Upload Me"):
+                lab.share.joinpath(name).unlink()
+            far.mount(server, user=user, asks_for_name=True)
+            copy_both_ways(far)
+            expect("logged in as a registered user" in server.text(), "Nobody logged in with the password")
+        finally:
+            for server in lab.servers:
+                server.stop()
+            run(["ip", "netns", "del", namespace])
+
+
 def test_ltoudp(lab: Lab) -> None:
     """Copy files to and from a server on LocalTalk over UDP, reached through a router."""
     add_files(lab)
     port = 19540 + lab.index
-    _, server = lab.start_localtalk(f"ltoudp@239.192.76.84:{port}", "--ltoudp", "--ltoudp-port", str(port))
+    _, server = lab.start_localtalk(f"ltoudp@239.192.76.84:{port}", "--ltoudp-group", f"239.192.76.84:{port}")
     lab.boot()
     lab.mount(server, zone_row=1)
     copy_both_ways(lab)
@@ -1268,6 +1338,7 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "friends-8.1": (test_friends, MAC_OS_81),
     "tunnel-7.5.5": (test_tunnel, SYSTEM_755),
     "tunnel-8.1": (test_tunnel, MAC_OS_81),
+    "networks-7.5.5": (test_two_networks, SYSTEM_755),
     "ltoudp-7.5.5": (test_ltoudp, SYSTEM_755),
     "tashtalk-8.1": (test_tashtalk, MAC_OS_81),
     "killed-8.1": (test_server_killed, MAC_OS_81),
@@ -1296,6 +1367,7 @@ def run_test(name: str, index: int, args: argparse.Namespace) -> bool:
                 for mac in lab.macs:
                     try:
                         mac.screenshot("failure")
+                        mac.log_traffic()
                     except Exception as error:  # The guest may already be gone
                         log(f"No failure screenshot: {error}")
                 raise

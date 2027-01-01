@@ -31,7 +31,10 @@ final class NetBootSharingService {
         fields: [
             .value("enablePowerPCNetBoot", \.enablePowerPCNetBoot),
             .value("imagesDirectory", \.imagesDirectory),
-            .nonEmpty("serverIPText", \.serverIPText),
+            // The computer's own address is not stored, because it can change until the next start.
+            .value("serverIPText", get: { $0.serverIPText == $0.detectedServerIP ? "" : $0.serverIPText }, set: {
+                if !$1.isEmpty { $0.serverIPText = $1 }
+            }),
             .value("serverName", \.serverName),
             .value("tftpPortText", \.tftpPortText),
             .value("bsdpPortText", \.bsdpPortText),
@@ -44,7 +47,6 @@ final class NetBootSharingService {
             .value("autoStart", \.autoStart),
             .value("enableApple2", \.enableApple2),
             .nonEmpty("apple2BootDirectory", \.apple2BootDirectory),
-            .value("apple2Interface", \.apple2Interface),
             .nonEmpty("apple2Zone", \.apple2Zone),
             .nonEmpty("apple2SocketText", \.apple2SocketText),
             .value("apple2EnableAFP", \.apple2EnableAFP),
@@ -55,13 +57,22 @@ final class NetBootSharingService {
         ]
     )
 
+    /// Looks up the computer's address again, and uses it unless the user entered another one.
+    func detectServerIP() {
+        let isOwnChoice = serverIPText != detectedServerIP
+        detectedServerIP = Self.defaultServerIP
+        if !isOwnChoice { serverIPText = detectedServerIP }
+    }
+
     /// Settings NetBoot sub-tab selection (`0` = PowerPC Macs, `1` = Apple IIgs / IIe).
     @State var selectedModeTab: Int32 = 0
 
     // PowerPC New World Mac NetBoot configuration
     @State var enablePowerPCNetBoot: Bool = true
     @State var imagesDirectory: String = NetBootSharingService.defaultFolder("NetBoot")
-    @State var serverIPText: String = NetBootSharingService.defaultServerIP
+    @State var serverIPText: String = ""
+    /// The computer's address when it was last looked up. `serverIPText` is the same unless the user changed it.
+    private(set) var detectedServerIP = ""
     @State var serverName: String = NetBootServerDefaults.serverName
     @State var tftpPortText: String = "\(NetBootServerDefaults.tftpPort)"
     @State var bsdpPortText: String = "\(NetBootServerDefaults.bsdpPort)"
@@ -83,7 +94,6 @@ final class NetBootSharingService {
     // Apple IIgs / Apple IIe (`a2boot`) configuration
     @State var enableApple2: Bool = false
     @State var apple2BootDirectory: String = NetBootSharingService.defaultFolder("NetBoot/a2boot")
-    @State var apple2Interface: String = ""
     @State var apple2Zone: String = "*"
     @State var apple2SocketText: String = "\(A2BootConstants.defaultSocket)"
     @State var apple2EnableAFP: Bool = true
@@ -134,7 +144,9 @@ final class NetBootSharingService {
 
     // Live Apple II (`a2boot`) state
     @State var apple2Running: Bool = false
-    @State var apple2BoundAddress: String = ""
+    @State var apple2Networks: [AppleTalkServedNetwork] = []
+    /// Why Apple IIs can't start on some of the networks, or "".
+    var networkWarning: String { NetworkInterfaceDisplay.problems(of: apple2Networks) }
     @State var apple2RegisteredNBPTypes: [String] = []
     @State var apple2BootFiles: [A2BootFileInfo] = []
     @State var apple2BlocksServed: UInt64 = 0
@@ -182,6 +194,7 @@ final class NetBootSharingService {
         self.persistsSettings = persistsSettings
         self.loadApple2Secret = loadApple2Secret
         self.saveApple2Secret = saveApple2Secret
+        detectServerIP()
         if persistsSettings {
             loadPersistedConfig()
         }
@@ -407,7 +420,6 @@ final class NetBootSharingService {
 
         enableApple2 = withApple2
         apple2BootDirectory = "/Users/classic/NetBoot/a2boot"
-        apple2Interface = "ltoudp:239.192.76.84:1954"
         apple2Zone = "*"
         apple2SocketText = "3"
         apple2EnableAFP = true
@@ -431,7 +443,12 @@ final class NetBootSharingService {
         tftpBytesSent = 3_932_160
         errorMessage = ""
         apple2Running = withApple2
-        apple2BoundAddress = withApple2 ? "65280.42.3" : ""
+        apple2Networks = withApple2 ? [
+            AppleTalkServedNetwork(interface: "en0", address: AppleTalkAddress(network: 65280, node: 42, socket: 3)),
+            AppleTalkServedNetwork(
+                interface: LToUDPConstants.interfaceString(), address: AppleTalkAddress(network: 0, node: 1, socket: 3)
+            ),
+        ] : []
         apple2RegisteredNBPTypes = withApple2
             ? [A2BootConstants.nbpTypeIIgs, A2BootConstants.nbpTypeIIe, A2BootConstants.nbpTypeProDOS16Image]
             : []
@@ -595,7 +612,7 @@ final class NetBootSharingService {
         afpRunning = false
         afpConnectedClients = 0
         apple2Running = false
-        apple2BoundAddress = ""
+        apple2Networks = []
         apple2RegisteredNBPTypes = []
         apple2AFPRunning = false
         apple2AFPConnectedClients = 0

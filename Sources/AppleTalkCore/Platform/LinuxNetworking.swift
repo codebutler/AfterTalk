@@ -82,28 +82,39 @@ public enum LinuxPlatformServices: PlatformServices {
         return nil
     }
 
-    /// List active Ethernet interfaces (eth*, ens*, enp*, eno*).
-    public static func activeEthernetInterfaces() -> [String] {
-        let sysNetPath = "/sys/class/net"
-        guard let contents = try? FileManager.default.contentsOfDirectory(atPath: sysNetPath) else {
-            return []
-        }
-        return contents.filter { name in
-            // Skip loopback
-            if name == "lo" { return false }
-            // Include common Ethernet naming patterns
-            if name.hasPrefix("eth") || name.hasPrefix("ens") ||
-               name.hasPrefix("enp") || name.hasPrefix("eno") ||
-               name.hasPrefix("en") {
-                // Verify it's actually up by checking operstate
-                let operstatePath = "\(sysNetPath)/\(name)/operstate"
-                if let operstate = try? String(contentsOfFile: operstatePath, encoding: .utf8) {
-                    let state = operstate.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return state == "up" || state == "unknown"
-                }
+    /// The Ethernet and Wi-Fi interfaces that are up, under any name, such as `eth0`, `wlan0`, `br0` or `tap0`.
+    ///
+    /// Left out are interfaces without Ethernet frames (a VPN tunnel), those that belong to a bridge or bond, because
+    /// the bridge or bond is the one to use, and the private networks that Docker makes for containers.
+    public static func activeEthernetInterfaces() -> [String] { activeEthernetInterfaces(in: "/sys/class/net") }
+
+    /// - Parameter folder: Laid out as `/sys/class/net`, which has one folder for each interface.
+    static func activeEthernetInterfaces(in folder: String) -> [String] {
+        let files = FileManager.default
+        guard let names = try? files.contentsOfDirectory(atPath: folder) else { return [] }
+        return names.filter { name in
+            func value(_ file: String) -> String? {
+                (try? String(contentsOfFile: "\(folder)/\(name)/\(file)", encoding: .utf8))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            return false
+            // ARPHRD_ETHER in <linux/if_arp.h>. A VPN has another number, and so has the loopback interface.
+            guard value("type") == "1", ["up", "unknown"].contains(value("operstate")) else { return false }
+            let isPart = ["brport", "bonding_slave"].contains { files.fileExists(atPath: "\(folder)/\(name)/\($0)") }
+            // A bridge with its own name is Docker's if only containers are connected to it, and not, for example,
+            // a network card or a virtual Mac.
+            let ports = (try? files.contentsOfDirectory(atPath: "\(folder)/\(name)/brif")) ?? []
+            return !isPart && !isMadeByDocker(name) && (ports.isEmpty || !ports.allSatisfy(isMadeByDocker))
         }.sorted()
+    }
+
+    /// Docker names its networks `docker0`, or `br-` and 12 digits of the network's id, and a container's end of one
+    /// `veth` and 7 digits.
+    private static func isMadeByDocker(_ name: String) -> Bool {
+        func hasID(after prefix: String, digits: Int) -> Bool {
+            let id = name.dropFirst(prefix.count)
+            return name.hasPrefix(prefix) && id.count == digits && id.allSatisfy(\.isHexDigit)
+        }
+        return name == "docker0" || hasID(after: "br-", digits: 12) || hasID(after: "veth", digits: 7)
     }
 }
 #endif

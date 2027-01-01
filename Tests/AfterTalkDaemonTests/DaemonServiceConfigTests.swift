@@ -32,7 +32,7 @@ struct DaemonServiceConfigTests {
     }
 
     private func parse(_ extra: [String: DaemonValue], volume: [String: DaemonValue] = [:]) throws -> DaemonServiceConfigParser.ParsedAFPServerConfig {
-        try DaemonServiceConfigParser.parseAFPServer(afpConfig(extra, volume: volume), defaultInterface: nil, secrets: .owner(credentialStore: nil))
+        try DaemonServiceConfigParser.parseAFPServer(afpConfig(extra, volume: volume), secrets: .owner(credentialStore: nil))
     }
 
     @Test("Numbers outside their range are errors")

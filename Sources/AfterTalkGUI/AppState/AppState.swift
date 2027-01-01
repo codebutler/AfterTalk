@@ -155,6 +155,8 @@ final class AppState {
     // MARK: - Global AppleTalk & Network Settings (AppleTalk Control Panel)
 
     let links = NetworkLinks()
+    /// The networks that all services run on: those that are on in Settings > Network.
+    private(set) lazy var serviceNetworks = Self.makeServiceNetworks { [weak self] in self }
     /// Unified AURP peer specs backed by `routerService`'s AURP tunnel ports (single source of truth).
     var aurpPeers: [String] {
         routerService.aurpPeerSpecs
@@ -268,6 +270,7 @@ final class AppState {
                 self?.chooserServers.clearSelection()
             }
             self?.restartDiscoveryIfVisible()
+            self?.refreshServiceNetworks()
         }
         if defaults.object(forKey: Self.autoDecodeArchivesDefaultsKey) != nil {
             autoDecodeArchivesOnUpload = defaults.bool(forKey: Self.autoDecodeArchivesDefaultsKey)
@@ -317,6 +320,7 @@ final class AppState {
                     self.refreshInterfaces()
                     if self.links.interfaces != previous {
                         self.restartDiscoveryIfVisible()
+                        self.refreshServiceNetworks()
                     }
                 }
             }
@@ -610,6 +614,12 @@ final class AppState {
         startPersistedBackgroundServices()
     }
 
+    /// Starts and stops services on networks that were just turned on or off, or came or went.
+    private func refreshServiceNetworks() {
+        let networks = serviceNetworks
+        Task { await networks.refresh() }
+    }
+
     /// Start every background service whose persisted `autoStart` / `isEnabled` state is true.
     func startPersistedBackgroundServices() {
         if ProcessInfo.processInfo.environment["AFTERTALK_MOCK"] == "1"
@@ -626,35 +636,16 @@ final class AppState {
 
         // File Sharing (AppleShare)
         if fileSharingService.autoStart && !fileSharingService.isRunning && !fileSharingService.isStarting {
-            let iface = fileSharingService.selectedInterface.isEmpty
-                ? links.defaultInterface
-                : fileSharingService.selectedInterface
-            fileSharingService.start(
-                availableInterfaces: links.interfaces,
-                useXPC: shouldUseHelper(forInterface: iface)
-            )
+            fileSharingService.start(on: serviceNetworks)
         }
 
         // Virtual Classic AppleTalk Printers & AirPrint Bridge
-        let printIfaces = printSharingInterfaces
         if printSharingService.autoStart && !printSharingService.isRunning && !printSharingService.isStarting {
-            let iface = (!printSharingService.selectedInterface.isEmpty && printIfaces.contains(printSharingService.selectedInterface))
-                ? printSharingService.selectedInterface
-                : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
-            printSharingService.start(
-                availableInterfaces: printIfaces,
-                useXPC: shouldUseHelper(forInterface: iface)
-            )
+            printSharingService.start(on: serviceNetworks)
         }
         if printSharingService.autoStartAirPrint && printSharingService.enableAirPrintBridge
             && !printSharingService.isAirPrintRunning && !printSharingService.isAirPrintStarting {
-            let iface = (!printSharingService.airPrintInterface.isEmpty && printIfaces.contains(printSharingService.airPrintInterface))
-                ? printSharingService.airPrintInterface
-                : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
-            printSharingService.startAirPrintBridge(
-                availableInterfaces: printIfaces,
-                useXPC: shouldUseHelper(forInterface: iface)
-            )
+            printSharingService.startAirPrintBridge(on: serviceNetworks)
         }
 
         // Retro HTTP Proxy & TLS Bridge
@@ -662,13 +653,7 @@ final class AppState {
 
         // Network Time Server
         if timeServerService.autoStart && !timeServerService.isRunning && !timeServerService.isStarting {
-            let iface = (!timeServerService.selectedInterface.isEmpty && printIfaces.contains(timeServerService.selectedInterface))
-                ? timeServerService.selectedInterface
-                : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
-            timeServerService.start(
-                availableInterfaces: printIfaces,
-                useXPC: shouldUseHelper(forInterface: iface)
-            )
+            timeServerService.start(on: serviceNetworks)
         }
 
         // Chat room
@@ -678,13 +663,7 @@ final class AppState {
 
         // MacIP Gateway
         if macIPGatewayService.autoStart && !macIPGatewayService.isRunning && !macIPGatewayService.isStarting {
-            let iface = (!macIPGatewayService.selectedInterface.isEmpty && printIfaces.contains(macIPGatewayService.selectedInterface))
-                ? macIPGatewayService.selectedInterface
-                : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
-            macIPGatewayService.start(
-                availableInterfaces: printIfaces,
-                useXPC: shouldUseHelper(forInterface: iface)
-            )
+            macIPGatewayService.start(on: serviceNetworks)
         }
 
         // AppleTalk Router
@@ -700,7 +679,7 @@ final class AppState {
 
         // NetBoot Server
         if netBootService.autoStart && !netBootService.isRunning && !netBootService.isStarting {
-            netBootService.start()
+            netBootService.start(on: serviceNetworks)
         }
     }
 

@@ -212,7 +212,7 @@ extension SettingsScreen {
             )
             Text("TURN Relay:").alignTextToFramePadding()
             SameLine(offsetFromStartX: labelColX)
-            SetNextItemWidth(max(120, fieldWidth - 210))
+            SetNextItemWidth(max(120, fieldWidth - 195))
             InputTextWithHint("##p2p_turn_host", hint: "Optional TURN server host", text: applied(p2p.$turnHost))
                 .onDeactivatedAfterEdit { [self] in p2p.splitTURNAddress() }
             SameLine(spacing: 8)
@@ -223,7 +223,7 @@ extension SettingsScreen {
             SameLine(spacing: 10)
             Checkbox("Relay Only", value: relayOnlyBinding)
 
-            let loginFieldW = max(90, floor((fieldWidth - 74) * 0.5))
+            let loginFieldW = max(90, floor((fieldWidth - 79) * 0.5))
             Text("User Name:").alignTextToFramePadding()
             SameLine(offsetFromStartX: labelColX)
             SetNextItemWidth(loginFieldW)

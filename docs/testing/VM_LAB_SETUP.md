@@ -231,6 +231,7 @@ python3 -m http.server -d docs/test-matrix 8080
 | `disconnect` | Pull the network cable mid-upload; the server drops the session, and the Mac remounts and uploads again | `disconnect-7.5.5` | `disconnect-8.1` |
 | `friends` | Two P2P peers with the same network number connect at once; pick each one's zone in the Chooser and copy its files | `friends-7.5.5` | `friends-8.1` |
 | `tunnel` | Two `aft router` processes joined by an AURP tunnel; pick the far zone in the Chooser and copy both ways | `tunnel-7.5.5` | `tunnel-8.1` |
+| `networks` | One file server on two separate networks at once, without naming either; a guest on one and a user with a password on the other, both copy both ways | `networks-7.5.5` (with a Mac OS 8.1 Mac on the second network) | |
 | `ltoudp` | `aft router` between the Mac's Ethernet and LocalTalk over UDP, with the file server on the LocalTalk side; copy both ways | `ltoudp-7.5.5` | |
 | `tashtalk` | The same over two TashTalk adapters. `tashtalk_cable.py` runs the adapter's real firmware in two simulated microcontrollers on one LocalTalk line, at the speed of real LocalTalk; both are unplugged and plugged in again before the copy | | `tashtalk-8.1` |
 | `killed` | Kill the server with `SIGKILL` and start it again; the file's Get Info comment and lock look the same | `killed-7.5.5` | `killed-8.1` |
