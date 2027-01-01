@@ -374,7 +374,7 @@ extension SettingsScreen {
 
         // Group 2: Per-Printer "Share via AirPrint" Selection Table
         let errorReserve: Float = printing.airPrintErrorMessage.isEmpty ? 0 : 24
-        let tableHeight = max(112, (UI.contentRegionAvail.y - 96 - errorReserve).rounded(.down))
+        let tableHeight = max(112, (UI.contentRegionAvail.y - 64 - errorReserve).rounded(.down))
 
         PlatinumGroupBox("AppleTalk Printers (Share via AirPrint)", width: width) { [self] in
             BeginDisabled(!supported || !printing.enableAirPrintBridge) { [self] in

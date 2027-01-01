@@ -607,8 +607,7 @@ struct Get: AsyncParsableCommand {
 
     private func sanitizeLocalComponent(_ name: String) -> String? {
         let cleaned = name
-            .replacingOccurrences(of: "\0", with: "")
-            .replacingOccurrences(of: "/", with: ":")
+            .replacingScalars { $0 == "/" ? ":" : $0 == "\0" ? nil : $0 }
         guard !cleaned.isEmpty, cleaned != ".", cleaned != ".." else {
             return nil
         }
@@ -622,6 +621,7 @@ struct Get: AsyncParsableCommand {
     ) throws {
         let url = URL(fileURLWithPath: localPath)
         try result.data.write(to: url, options: .atomic)
+        url.markAsDownloaded()
         #if !os(macOS)
         // On macOS the resource fork went with the file that was replaced. Here it is in a file of its own.
         try MetadataPreserver.removeSidecar(at: url.path)

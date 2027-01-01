@@ -106,8 +106,7 @@ struct ListButtonBar: Screen {
             button(changes[i])
         }
         if !others.isEmpty {
-            let othersWidth = others.reduce(0) { $0 + Self.buttonWidth($1.title) }
-                + Self.spacing * Float(others.count - 1)
+            let othersWidth = Self.width(of: others)
             if !changes.isEmpty { SameLine(spacing: Self.spacing) }
             SetCursorPosX(max(UI.cursorPos.x, startX + width - othersWidth))
             ForEachIndex(others.indices) { i in
@@ -121,6 +120,11 @@ struct ListButtonBar: Screen {
     }
 
     private var menuID: String { "##\(id)_add_menu" }
+
+    /// Width of a row of `items`.
+    static func width(of items: [Item]) -> Float {
+        items.reduce(0) { $0 + buttonWidth($1.title) } + spacing * Float(max(0, items.count - 1))
+    }
 
     private static func buttonWidth(_ title: String) -> Float {
         max(76, (UI.calcTextSize(title).x + 24).rounded(.up))
