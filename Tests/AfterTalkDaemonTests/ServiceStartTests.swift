@@ -85,7 +85,7 @@ struct ServiceStartTests {
             kind: "retro_proxy", config: ["enable_http": true, "http_port": 39_491, "bind_host": "127.0.0.1"], serviceID: "web"
         )
         _ = try await supervisor.stopService(serviceID: "web")
-        #expect(await supervisor.listServiceSummaries().isEmpty)
+        #expect(await supervisor.listServiceSummaries().map(\.state) == [.stopped])
         await supervisor.shutdown()
     }
 }
