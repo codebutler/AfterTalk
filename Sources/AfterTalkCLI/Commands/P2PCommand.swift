@@ -741,6 +741,7 @@ struct P2PCommand: AsyncParsableCommand {
                 }
                 afpServer = server
             }
+            let lobbyNetworks = try globalOptions.networks(interfaces: interface)
             await manager.start()
 
             @Sendable func emitJSON(_ dict: [String: Any]) {
@@ -921,7 +922,7 @@ struct P2PCommand: AsyncParsableCommand {
                     }
                 }
             }
-            let chat = try await enterLobby(of: manager, emitJSON: emitJSON)
+            let chat = try await enterLobby(of: manager, on: lobbyNetworks, emitJSON: emitJSON)
             await CLIServerTelemetry.withHeartbeat {
                 await shutdown.wait()
             }
@@ -935,10 +936,10 @@ struct P2PCommand: AsyncParsableCommand {
 
         /// Shows the conversation in the Lobby and sends what the person types, if they want to be there.
         private func enterLobby(
-            of manager: P2PManager, emitJSON: @escaping @Sendable ([String: Any]) -> Void
+            of manager: P2PManager, on networks: AppleTalkNetworks, emitJSON: @escaping @Sendable ([String: Any]) -> Void
         ) async throws -> [Task<Void, Never>] {
             guard lobby else { return [] }
-            let room = await manager.openLobbyRoom(on: try globalOptions.networks(interfaces: interface))
+            let room = await manager.openLobbyRoom(on: networks)
             guard let lobbyName else { return [] }
             let lobby = manager.lobby
             let statusJson = statusJson

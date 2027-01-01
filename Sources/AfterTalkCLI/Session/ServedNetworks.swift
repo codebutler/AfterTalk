@@ -41,11 +41,17 @@ extension GlobalOptions {
         guard !interfaces.isEmpty else { return try networks() }
         let mode = mode
         let receiveInterface = interfaces.count == 1 ? receiveInterface : nil
+        // A typing mistake is an error at once. Only opening is tried again.
+        let transports = try Dictionary(interfaces.map { interface in
+            do {
+                return (interface, try AppleTalkDatagramOpener.resolveTransport(interface: interface))
+            } catch {
+                throw ValidationError(error.localizedDescription)
+            }
+        }, uniquingKeysWith: { first, _ in first })
         return AppleTalkNetworks(find: { interfaces }, make: { interface in
-            try AppleTalkNetwork(
-                transport: try AppleTalkDatagramOpener.resolveTransport(interface: interface), mode: mode,
-                receiveInterface: receiveInterface
-            )
+            guard let transport = transports[interface] else { throw AppleTalkIOError.deviceClosed }
+            return try AppleTalkNetwork(transport: transport, mode: mode, receiveInterface: receiveInterface)
         })
     }
 
