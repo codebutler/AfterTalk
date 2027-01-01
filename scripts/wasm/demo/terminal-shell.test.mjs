@@ -394,6 +394,18 @@ test('BusyBox ash + busybox.wasm runs real POSIX pipelines, globs, redirects, aw
     assert.equal(devNull.stdout.trim(), 'ok');
     assert.equal(devNull.stderr.trim(), '');
 
+    // Built-ins that print to another descriptor leave the shell's own output as it was
+    const toStderr = await shell.executeLine('echo one >&2', { printOutput: false });
+    assert.deepEqual([toStderr.stdout, toStderr.stderr], ['', 'one\n']);
+    const both = await shell.executeLine('echo err >&2 2>/dev/null; echo two 2>&1; echo three', { printOutput: false });
+    assert.deepEqual([both.stdout, both.stderr], ['two\nthree\n', 'err\n']);
+
+    // A program's output can't go to a folder that isn't there
+    const noFolder = await shell.executeLine('ls > /nodir/list; echo rc=$?', { printOutput: false });
+    assert.equal(noFolder.stdout, 'rc=1\n');
+    assert.match(noFolder.stderr, /nonexistent directory/);
+    assert.equal(wasi.stat('/nodir'), null);
+
     // Return home & unmount cleanly
     await shell.executeLine('cd ~', { printOutput: false });
     assert.equal(shell.cwd, '/home/aftertalk');
@@ -439,6 +451,15 @@ test('BusyBoxShell supports interactive line editing, history, Ctrl-C, and Tab c
     assert.equal(shell.line, 'echo hi');
     shell.handleInput('\x03');
     assert.equal(shell.line, '');
+
+    // Keys move over and remove a whole emoji
+    shell.handleInput('a😀b😀\x7f');
+    assert.equal(shell.line, 'a😀b');
+    shell.handleInput('\x1b[D\x1b[D');
+    assert.equal(shell.cursor, 1);
+    shell.handleInput('\x1b[C\x02\x1b[3~');
+    assert.equal(shell.line, 'ab');
+    shell.handleInput('\x03');
 
     // Tab-complete `aft af` -> `aft afp `
     shell.handleInput('aft af\t');

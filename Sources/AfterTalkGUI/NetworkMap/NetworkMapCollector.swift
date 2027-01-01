@@ -298,7 +298,7 @@ struct NetworkMapCollector {
         let afpIDs = Set(app.discovery.nbpServers.map(\.id))
         // AfterTalk's own services must not appear as another computer.
         let served = app.printSharingService.networks + app.macIPGatewayService.networks
-            + (app.chatRoomService.snapshot?.networks ?? [])
+            + (app.chatRoomService.snapshot?.networks ?? []) + app.p2pService.lobbyPlaces
         let ownNodes = Set(([hubAddress] + served.map(\.addressText))
             .compactMap { $0.flatMap(Self.nodeKey) })
         let papProduct = app.laserWriterUtility.diagnostics?.product
@@ -390,6 +390,7 @@ struct NetworkMapCollector {
         }
         if app.fileSharingService.isRunning { names.append(app.fileSharingService.serverName) }
         if let room = app.chatRoomService.snapshot?.roomName { names.append(room) }
+        if !app.p2pService.lobbyPlaces.isEmpty { names.append(LobbyRoom.name) }
         return names.contains { $0.caseInsensitiveCompare(object) == .orderedSame }
     }
 

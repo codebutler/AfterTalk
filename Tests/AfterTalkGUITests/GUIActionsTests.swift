@@ -53,8 +53,9 @@ struct GUIActionsTests {
         let rooms = [UInt8(5), 6].map { node in
             ChatWindow(
                 title: "Lounge",
-                room: .init(object: "Lounge", type: "", zone: "*", network: 100, node: node, socket: 128, interface: "eth0"),
-                usesHelper: false
+                place: .network(
+                    .init(object: "Lounge", type: "", zone: "*", network: 100, node: node, socket: 128, interface: "eth0")
+                )
             )
         }
         service.windows = rooms

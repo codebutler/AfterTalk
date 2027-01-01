@@ -66,6 +66,22 @@ extension SettingsScreen {
             }
         }
 
+        #if !os(WASI)
+        Spacing()
+
+        PlatinumGroupBox("Lobby", width: width) { [self] in
+            Checkbox("Show the Lobby", value: Binding(
+                get: { appState.p2pService.lobbyEnabled },
+                set: { appState.p2pService.lobbyEnabled = $0; appState.p2pService.applySettingsChanges() }
+            ))
+            Caption(
+                "A room shared with your peers, and with their peers. Others see you only while its window is open. "
+                    + "Macs on your network find it too.",
+                wrapped: true
+            )
+        }
+        #endif
+
         renderPaneError(chat.errorMessage.isEmpty ? chat.networkWarning : chat.errorMessage)
 
         renderBottomSoftwareLinks(

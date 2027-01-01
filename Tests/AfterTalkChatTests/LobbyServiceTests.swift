@@ -138,6 +138,32 @@ struct LobbyServiceTests {
         await two.stop()
     }
 
+    @Test("After a line that could not be sent, no later one arrives before it")
+    func orderAfterFailedSending() async throws {
+        let (one, two) = (service(1), service(2))
+        await one.start()
+        await two.start()
+        let id = UUID()
+        let hasFailed = Mutex(false)
+        struct Failure: Error {}
+        await one.connect(id) { message in
+            if case .records(_, let records) = message,
+               records.contains(where: { String(decoding: $0.body, as: UTF8.self).contains("lost at first") }),
+               hasFailed.withLock({ failed in defer { failed = true }; return !failed }) { throw Failure() }
+            await two.receive(message, from: id)
+        }
+        await two.connect(id) { await one.receive($0, from: id) }
+        try await one.post("first", as: ada)
+        #expect(await eventually { await two.lines.count == 1 })
+        try await one.post("lost at first", as: ada)
+        try await one.post("last", as: ada)
+        #expect(await eventually { await two.lines.count == 3 })
+        #expect(await two.lines.map(\.text) == ["first", "lost at first", "last"])
+        #expect(hasFailed.withLock { $0 })
+        await one.stop()
+        await two.stop()
+    }
+
     @Test("Two programs with the same file keep what both heard")
     func sharedFile() async throws {
         let store = Store()

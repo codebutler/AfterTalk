@@ -52,6 +52,19 @@ struct NetworkMapCollectorTests {
         for node in nodes { #expect(app.chatRoom(for: node)?.interface == node.interfaceName) }
     }
 
+    @Test("The Lobby that this computer opens for its Macs is not another computer")
+    func ownLobby() {
+        let type = "GlobalTalk Chat ATP 2"
+        app.discovery.nbp.allEntries = [
+            entity("Lobby", type, network: 100, node: 7), entity("Lobby", type, network: 100, node: 8),
+        ]
+        #expect(collect().nbpEntities.count == 2)
+        app.p2pService.lobbyPlaces = [
+            AppleTalkServedNetwork(interface: "eth0", address: AppleTalkAddress(network: 100, node: 7, socket: 129)),
+        ]
+        #expect(collect().nbpEntities.map(\.node) == [8])
+    }
+
     @Test("A server found by several browsers is listed once, as an AFP server")
     func duplicates() {
         let quadra = entity("Quadra", "AFPServer", network: 100, node: 42)

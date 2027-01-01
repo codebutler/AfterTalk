@@ -28,7 +28,7 @@ import {
   createYoreFSAdapter,
   raiseSignal,
 } from './sync-vfs-bridge.mjs';
-import { normalizePath } from './yorefs.mjs';
+import { dirname, normalizePath } from './yorefs.mjs';
 
 export const WELCOME_BANNER =
   "AfterTalk Shell — run 'aft help' to explore AppleTalk & AFP commands.";
@@ -1234,6 +1234,18 @@ export class BusyBoxShell {
           }
         }
 
+        // The shell opens redirections before it runs the command (POSIX 2.9.1), so a folder that isn't there
+        // stops it here. Writing the file at the end would make the folder.
+        for (const { fd, op, path } of redirs) {
+          if (fd === 0 || (op !== 0 && op !== 1)) continue;
+          const parent = dirname(resolveAgainstCwd(pwd, path));
+          const folder = parent === '/dev' ? { type: 'dir' } : await this.yorefs.stat(parent).catch(() => null);
+          if (folder?.type !== 'dir') {
+            this._emitStderr(enc.encode(`sh: can't create ${path}: nonexistent directory\n`));
+            return 1;
+          }
+        }
+
         const stdout = ttyStdout
           ? { write: (b) => this._emitStdout(b) }
           : stdoutCollect
@@ -1480,8 +1492,9 @@ export class BusyBoxShell {
         continue;
       }
 
-      const ch = str[i++];
-      const code = ch.charCodeAt(0);
+      const code = str.codePointAt(i);
+      const ch = String.fromCodePoint(code);
+      i += ch.length;
 
       if (ch === '\x1b') {
         this._escBuf = '\x1b';
@@ -1531,7 +1544,7 @@ export class BusyBoxShell {
           this._emitStr('\r\n');
           this._ashQueue.eof();
         } else if (this.cursor < this.line.length) {
-          this.line = this.line.slice(0, this.cursor) + this.line.slice(this.cursor + 1);
+          this.line = this.line.slice(0, this.cursor) + this.line.slice(this._nextCursor());
           this._redrawLine();
         }
         continue;
@@ -1555,8 +1568,9 @@ export class BusyBoxShell {
       // Backspace
       if (code === 0x7f || code === 0x08) {
         if (this.cursor > 0) {
-          this.line = this.line.slice(0, this.cursor - 1) + this.line.slice(this.cursor);
-          this.cursor--;
+          const start = this._previousCursor();
+          this.line = this.line.slice(0, start) + this.line.slice(this.cursor);
+          this.cursor = start;
           this._redrawLine();
         }
         continue;
@@ -1576,9 +1590,9 @@ export class BusyBoxShell {
         this.cursor = this.line.length;
         this._redrawLine();
       } else if (code === 0x02) {
-        if (this.cursor > 0) { this.cursor--; this._redrawLine(); }
+        if (this.cursor > 0) { this.cursor = this._previousCursor(); this._redrawLine(); }
       } else if (code === 0x06) {
-        if (this.cursor < this.line.length) { this.cursor++; this._redrawLine(); }
+        if (this.cursor < this.line.length) { this.cursor = this._nextCursor(); this._redrawLine(); }
       } else if (code === 0x0b) {
         this._killBuf = this.line.slice(this.cursor);
         this.line = this.line.slice(0, this.cursor);
@@ -1605,10 +1619,21 @@ export class BusyBoxShell {
         }
       } else if (code >= 0x20) {
         this.line = this.line.slice(0, this.cursor) + ch + this.line.slice(this.cursor);
-        this.cursor++;
+        this.cursor += ch.length;
         this._redrawLine();
       }
     }
+  }
+
+  /** Where the character before the cursor begins. An emoji is two UTF-16 units. */
+  _previousCursor() {
+    const isPair = this.cursor > 1 && this.line.codePointAt(this.cursor - 2) > 0xffff;
+    return this.cursor - (isPair ? 2 : 1);
+  }
+
+  /** Where the character at the cursor ends. */
+  _nextCursor() {
+    return this.cursor + (this.line.codePointAt(this.cursor) > 0xffff ? 2 : 1);
   }
 
   _consumeEscapeBuffer() {
@@ -1625,10 +1650,10 @@ export class BusyBoxShell {
       if (buf === '\x1b[A') this._historyUp();
       else if (buf === '\x1b[B') this._historyDown();
       else if (buf === '\x1b[C' && this.cursor < this.line.length) {
-        this.cursor++;
+        this.cursor = this._nextCursor();
         this._redrawLine();
       } else if (buf === '\x1b[D' && this.cursor > 0) {
-        this.cursor--;
+        this.cursor = this._previousCursor();
         this._redrawLine();
       } else if (buf === '\x1b[H' || buf === '\x1b[1~') {
         this.cursor = 0;
@@ -1637,7 +1662,7 @@ export class BusyBoxShell {
         this.cursor = this.line.length;
         this._redrawLine();
       } else if (buf === '\x1b[3~' && this.cursor < this.line.length) {
-        this.line = this.line.slice(0, this.cursor) + this.line.slice(this.cursor + 1);
+        this.line = this.line.slice(0, this.cursor) + this.line.slice(this._nextCursor());
         this._redrawLine();
       }
       return;
