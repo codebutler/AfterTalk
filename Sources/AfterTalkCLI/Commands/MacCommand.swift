@@ -91,6 +91,9 @@ struct MacCommand: AsyncParsableCommand {
                         print("  [FILE] \(path)  \(typeStr)/\(creatorStr)  data=\(entry.dataUncompressedLength)B  rsrc=\(entry.resourceUncompressedLength)B\(encTag)")
                     }
                 }
+                if let truncation = archive.truncation {
+                    print("Note:          \(truncation.localizedDescription)")
+                }
                 return
             }
 
@@ -311,7 +314,7 @@ struct MacCommand: AsyncParsableCommand {
     struct Decode: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "decode",
-            abstract: "Decode a MacBinary (.bin), BinHex 4.0 (.hqx), or StuffIt (.sit) archive preserving forks and FinderInfo"
+            abstract: "Decode a MacBinary (.bin), BinHex 4.0 (.hqx), StuffIt (.sit) or .zip archive, or a disk image, preserving forks and FinderInfo"
         )
 
         @OptionGroup var parent: MacCommand
@@ -328,6 +331,18 @@ struct MacCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Maximum nested archive layers when using --recursive (default: 4)")
         var maxDepth: Int = 4
 
+        /// Unpacks up to `maxDepth` layers of the file at `inputURL` into `folder`.
+        private func unpack(_ inputURL: URL, maxDepth: Int, to folder: URL) throws {
+            let options = ClassicMacUnpackOptions(maxDepth: maxDepth)
+            let result = try ClassicMacUnpacker.unpack(fileURL: inputURL, options: options)
+            let summary = try ClassicMacLocalUnpackWriter.write(result, to: folder, wrapMultipleRoots: true)
+            print("Unpacked [\(result.layerChainSummary)] -> \(folder.path)")
+            print("  Extracted \(summary.filesWritten) file\(summary.filesWritten == 1 ? "" : "s"), \(summary.directoriesCreated) folder\(summary.directoriesCreated == 1 ? "" : "s") (\(SizeFormatter.formatLong(summary.totalBytes)))")
+            for warning in result.warnings {
+                print("  Note: \(warning.sanitizedForDisplay())")
+            }
+        }
+
         func run() async throws {
             parent.root.globalOptions.configureLogging()
             let inputURL = MacCommandHelpers.expandURL(input)
@@ -341,14 +356,7 @@ struct MacCommand: AsyncParsableCommand {
             try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
 
             if recursive {
-                let options = ClassicMacUnpackOptions(maxDepth: max(1, min(16, maxDepth)))
-                let result = try ClassicMacUnpacker.unpack(fileURL: inputURL, options: options)
-                let summary = try ClassicMacLocalUnpackWriter.write(result, to: destDir, wrapMultipleRoots: true)
-                print("Unpacked [\(result.layerChainSummary)] -> \(destDir.path)")
-                print("  Extracted \(summary.filesWritten) file\(summary.filesWritten == 1 ? "" : "s"), \(summary.directoriesCreated) folder\(summary.directoriesCreated == 1 ? "" : "s") (\(SizeFormatter.formatLong(summary.totalBytes)))")
-                for warning in result.warnings {
-                    print("  Note: \(warning.sanitizedForDisplay())")
-                }
+                try unpack(inputURL, maxDepth: max(1, min(16, maxDepth)), to: destDir)
                 return
             }
 
@@ -379,6 +387,10 @@ struct MacCommand: AsyncParsableCommand {
                     }
                 }
                 print("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
+                // What could be read is written, but the command must not look complete.
+                if let truncation = archive.truncation {
+                    throw CLIError.commandFailed(truncation.localizedDescription)
+                }
                 return
             }
 
@@ -409,6 +421,14 @@ struct MacCommand: AsyncParsableCommand {
                 return
             }
 
+            // HFS disk image (.dsk, .img, .smi, Disk Copy 4.2 and 6, APM)
+            if HFSVolume.isSupportedDiskImage(
+                dataFork: data, resourceFork: MetadataPreserver.readResourceFork(at: inputURL.path)
+            ) {
+                try unpack(inputURL, maxDepth: 1, to: destDir)
+                return
+            }
+
             // BinHex 4.0 (.hqx) or MacBinary (.bin)
             let decoded: ClassicMacFile
             let formatLabel: String
@@ -419,7 +439,7 @@ struct MacCommand: AsyncParsableCommand {
                 decoded = try MacBinary.decode(data)
                 formatLabel = "MacBinary \(MacCommandHelpers.romanVersion(version))"
             } else {
-                throw ValidationError("Unsupported archive format in '\(inputURL.lastPathComponent)'. Expected MacBinary (.bin), BinHex 4.0 (.hqx), or StuffIt (.sit).")
+                throw ValidationError("Unsupported archive format in '\(inputURL.lastPathComponent)'. Expected MacBinary (.bin), BinHex 4.0 (.hqx), StuffIt (.sit), a macOS .zip, or an HFS disk image.")
             }
 
             let safeName = MacCommandHelpers.sanitizePathComponent(decoded.filename)

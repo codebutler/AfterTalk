@@ -204,6 +204,28 @@ struct NetBootLimitsTests {
         #expect(MacNCAFPPath.parse(bytes) == path)
     }
 
+    @Test("The user name and password in a NetBoot answer are Mac Roman")
+    func macRomanLogin() throws {
+        var options = MacNCOptions()
+        options.userName = "Jos\u{E9}"
+        options.password = "\u{E9}t\u{E9}12345"
+        let encoded = options.encodeOptions()
+        #expect(encoded.first { $0.code == MacNCTag.userName.rawValue }?.value == Data([0x4A, 0x6F, 0x73, 0x8E]))
+        #expect(encoded.first { $0.code == MacNCTag.password.rawValue }?.value.count == 8)
+        #expect(MacNCOptions.parse(from: encoded) == options)
+
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func build(_ user: String, _ password: String) throws {
+            _ = try NetBootServerConfiguration.build(
+                imagesDirectoryPath: folder.path, afpUsername: user, afpPassword: password
+            )
+        }
+        try build("Jos\u{E9}", "\u{E9}t\u{E9}")
+        #expect(throws: NetBootConfigError.afpLoginNotMacRoman) { try build("\u{5C71}", "pw") }
+        #expect(throws: NetBootConfigError.afpLoginNotMacRoman) { try build("user", "\u{5C71}") }
+    }
+
     // MARK: - TFTP
 
     @Test("Failed and short reads end a transfer with an ERROR")
@@ -287,6 +309,34 @@ struct NetBootLimitsTests {
             try await Task.sleep(for: .milliseconds(100))
         }
         #expect(counter.count == 24)
+        try await client.close().get()
+        await server.stop()
+    }
+
+    @Test("Only requests are answered on the request port")
+    func onlyRequestsAreAnswered() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = TFTPServer(configuration: TFTPServerConfiguration(host: "127.0.0.1", port: 0, rootDirectory: folder))
+        let port = try await server.start()
+        let counter = PacketCounter()
+        let client = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelInitializer { $0.pipeline.addHandler(counter) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let target = try SocketAddress(ipAddress: "127.0.0.1", port: Int(port))
+        func send(_ bytes: Data) async throws {
+            try await client.writeAndFlush(AddressedEnvelope(remoteAddress: target, data: ByteBuffer(bytes: bytes))).get()
+        }
+        try await send(TFTPPacket.error(code: .fileNotFound, message: "no").encode())
+        try await send(TFTPPacket.ack(blockNumber: 1).encode())
+        try await send(TFTPPacket.data(blockNumber: 1, payload: Data([1])).encode())
+        for bytes in [Data(), Data([0]), Data([0, 5]), Data([0, 9, 1])] { try await send(bytes) }
+        // A request with no mode is refused, so the packets before it have been read.
+        try await send(Data([0, 1, 0x61]))
+        let deadline = ContinuousClock.now + .seconds(20)
+        while counter.count == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(counter.count == 1)
         try await client.close().get()
         await server.stop()
     }

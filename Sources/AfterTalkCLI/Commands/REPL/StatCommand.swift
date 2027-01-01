@@ -45,7 +45,8 @@ struct Stat: AsyncParsableCommand {
         if let modified = info.modificationDate {
             print("  Modified: \(REPLHelpers.formatDate(modified))")
         }
-        if let backup = info.backupDate {
+        // The server sends this date for a file that was never backed up.
+        if let backup = info.backupDate, backup.afpTimestamp != AFPDateConverter.zeroTimestamp {
             print("  Backup: \(REPLHelpers.formatDate(backup))")
         }
 

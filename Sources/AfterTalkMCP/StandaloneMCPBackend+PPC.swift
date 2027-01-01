@@ -7,7 +7,7 @@
 
 #if !os(WASI)
 public import AfterTalkDaemon
-public import Foundation
+import Foundation
 public import MCP
 import AFPSession
 import AppleTalkCore
@@ -363,6 +363,7 @@ extension StandaloneMCPBackend {
                 host: effectiveDefaultHost,
                 zone: effectiveZone,
                 auth: auth,
+                usesAuthForNamedMachines: true,
                 replyTimeout: replyTimeout
             ),
             openAppleTalk: { replySocket, setup in
@@ -457,7 +458,7 @@ extension StandaloneMCPBackend {
         transport: TransportSpec?,
         credentials: CredentialRef?,
         timeoutSeconds: Double
-    ) async throws -> (payload: Value, pngData: Data?) {
+    ) async throws -> (payload: Value, image: Tool.Content?) {
         let effectivePort = (portName?.isEmpty == false) ? portName! : "Finder"
         let auth = Self.resolvePPCAuth(credentials)
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
@@ -563,14 +564,14 @@ extension StandaloneMCPBackend {
         target: String,
         protocolName: String,
         portName: String? = nil
-    ) -> (payload: Value, pngData: Data?) {
+    ) -> (payload: Value, image: Tool.Content?) {
         var obj: [String: Value] = [
             "ok": .bool(true),
             "target": .string(target),
             "protocol": .string(protocolName),
             "is_empty": .bool(content.isEmpty),
             "has_text": .bool(content.hasText),
-            "has_image": .bool(content.hasImage),
+            "has_image": .bool(content.imageFile != nil),
             "summary": .string(content.summaryDescription),
             "flavors": .array(content.rawFlavors.map {
                 .object([
@@ -591,8 +592,10 @@ extension StandaloneMCPBackend {
         }
         if let png = content.pngImage {
             obj["png_bytes"] = .int(png.count)
+        } else if let jpeg = content.jpegImage {
+            obj["jpeg_bytes"] = .int(jpeg.count)
         }
-        return (.object(obj), content.pngImage)
+        return (.object(obj), content.imageFile.map { .image($0.data, mimeType: $0.mimeType) })
     }
 }
 #endif

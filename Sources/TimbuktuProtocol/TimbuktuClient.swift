@@ -174,6 +174,38 @@ public actor TimbuktuScreenSession {
         }
     }
 
+    /// Waits until the host has drawn its screen, and returns it.
+    ///
+    /// The picture comes in parts. It is done when every pixel was drawn and then nothing came for
+    /// `settleDuration`. While parts are missing, a longer pause is allowed, because the host may be slow, or may
+    /// have left out what is white anyway. After `timeout` the picture is returned as it is, see
+    /// ``TimbuktuFrame/isFullyDrawn``. Throws `TimbuktuError.timeout` if nothing was drawn until then.
+    public func waitForPicture(
+        timeout: Duration = .seconds(10),
+        settleDuration: Duration = .milliseconds(450)
+    ) async throws -> TimbuktuFrame {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        // The first updates only set the screen's size and colors. A slow Mac needs a while to draw after them.
+        var frame = try await waitForFrame(afterSequence: 0, timeout: timeout)
+        while !frame.hasPicture {
+            frame = try await waitForFrame(afterSequence: frame.sequenceNumber, timeout: max(.zero, deadline - .now))
+        }
+        // A screen that never rests, such as one with a clock, is returned 3 seconds after it was first complete.
+        var settleEnd: ContinuousClock.Instant?
+        while true {
+            if frame.isFullyDrawn, settleEnd == nil { settleEnd = .now + .seconds(3) }
+            let end = min(deadline, settleEnd ?? deadline)
+            let pause = frame.isFullyDrawn ? settleDuration : max(settleDuration, .seconds(2))
+            let remaining = min(pause, end - .now)
+            guard remaining > .zero else { return frame }
+            do {
+                frame = try await waitForFrame(afterSequence: frame.sequenceNumber, timeout: remaining)
+            } catch TimbuktuError.timeout {
+                return frame
+            }
+        }
+    }
+
     private func failFrameWaiter(id: UUID, error: any Error) {
         if let idx = frameWaiters.firstIndex(where: { $0.id == id }) {
             let entry = frameWaiters.remove(at: idx)
@@ -801,6 +833,8 @@ public enum TimbuktuClient {
     ///
     /// Waits for the initial QDP framebuffer burst to arrive and settle (`settleDuration`) so
     /// multi-band / multi-chunk initial screen paints are fully composited before returning.
+    /// Throws `TimbuktuError.timeout` if no picture arrives. One with missing parts is returned, and its
+    /// ``TimbuktuFrame/isFullyDrawn`` is `false`.
     public static func captureScreenshot(
         provider: any TimbuktuTransportProvider,
         credentials: TimbuktuCredentials = .guest,
@@ -816,20 +850,7 @@ public enum TimbuktuClient {
             timeout: timeout
         )
         return try await withCleanup({ await session.close() }) {
-            // Wait for the first decoded framebuffer update.
-            var frame = try await session.waitForFrame(afterSequence: 0, timeout: timeout)
-            // Allow any trailing initial-paint bands to finish decoding until quiet for `settleDuration`.
-            let maxSettleDeadline = ContinuousClock.now.advanced(by: min(timeout, .seconds(3)))
-            while ContinuousClock.now < maxSettleDeadline {
-                let remaining = min(settleDuration, maxSettleDeadline - ContinuousClock.now)
-                guard remaining > .zero else { break }
-                do {
-                    frame = try await session.waitForFrame(afterSequence: frame.sequenceNumber, timeout: remaining)
-                } catch TimbuktuError.timeout {
-                    break
-                }
-            }
-            return await session.latestFrame()
+            try await session.waitForPicture(timeout: timeout, settleDuration: settleDuration)
         }
     }
 

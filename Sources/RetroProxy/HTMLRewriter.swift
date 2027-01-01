@@ -30,12 +30,37 @@ public struct HTTPSAuthorityKey: Hashable, Sendable {
     public let host: String
     /// Effective TCP port carried on the rewritten `http://` URL (e.g. `80`, `443`, `8443`).
     public let port: UInt16
+    /// The path that a form is sent to with `https://`, without its query. Empty if any form on this authority may be
+    /// meant, such as after `<base href="https://...">`. `nil` for a link, picture or other address that no form uses.
+    public let formPath: String?
 
     /// Creates a normalized authority key.
-    public init(host: String, port: UInt16) {
+    public init(host: String, port: UInt16, formPath: String? = nil) {
         self.host = host.lowercased()
         self.port = port
+        self.formPath = formPath
     }
+
+    /// The key for a form that is sent to `endpoint`.
+    ///
+    /// Browsers may write a path with dot segments or with characters that can be escaped in another way than the page
+    /// did (RFC 3986 §6.2.2), so only letters, digits, `-`, `_`, `~` and single dots are compared. Any other path stands for
+    /// every form on the authority, and so does a very long one, which would take much memory to remember.
+    init(formAt endpoint: HTTPTargetEndpoint) {
+        // Some browsers escape the `~` of a home page and others don't.
+        let path = endpoint.pathAndQuery.prefix { $0 != "?" && $0 != "#" }
+            .replacingOccurrences(of: "%7E", with: "~", options: .caseInsensitive)
+        let isPlain = path.utf8.count <= 256 && !path.contains("/.") && path.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || "/-_.~".unicodeScalars.contains($0)
+        }
+        self.init(host: endpoint.host, port: endpoint.port, formPath: isPlain ? path : "")
+    }
+
+    /// The same authority without a form.
+    var withoutForm: HTTPSAuthorityKey { HTTPSAuthorityKey(host: host, port: port) }
+
+    /// Any form on the same authority.
+    var withAnyForm: HTTPSAuthorityKey { HTTPSAuthorityKey(host: host, port: port, formPath: "") }
 }
 
 // MARK: - DOM-Based HTML & Header Rewriter
@@ -90,12 +115,17 @@ public enum HTMLRewriter {
         headers.map { (name, value) in
             let lower = name.lowercased()
             if lower == "location" {
-                let rewritten = rewriteURLValue(
-                    value,
-                    unwrapWayback: mode == .wayback,
-                    onDowngradedAuthority: onDowngradedAuthority
+                // After a 307 or 308, the browser sends a form there unchanged (RFC 9110 §15.4.8 and §15.4.9).
+                let rewritten = rewriteFormURL(
+                    value, unwrapWayback: mode == .wayback, onDowngradedAuthority: onDowngradedAuthority
                 )
                 return (name, rewritten)
+            }
+            // Netscape's header with the content of `<meta http-equiv="refresh">` (WHATWG HTML §4.2.5.3).
+            if lower == "refresh" {
+                return (name, rewriteMetaRefreshContent(
+                    value, unwrapWayback: mode == .wayback, onDowngradedAuthority: onDowngradedAuthority
+                ))
             }
             if lower == "set-cookie" {
                 // RFC 6265 §4.1.1: cookie-pair *( ";" SP cookie-av )
@@ -123,6 +153,25 @@ public enum HTMLRewriter {
     ) -> String {
         let step1 = unwrapWayback ? WaybackURLRewriter.unwrapWaybackURL(url) : url
         return downgradeHTTPSURLString(step1, onDowngradedAuthority: onDowngradedAuthority)
+    }
+
+    /// Like ``rewriteURLValue(_:unwrapWayback:onDowngradedAuthority:)`` for an address that forms are sent to, whose
+    /// authority is reported with its ``HTTPSAuthorityKey/formPath``.
+    ///
+    /// - Parameter isBase: Whether `url` is the base of a page's relative addresses, so that any form may use it.
+    private static func rewriteFormURL(
+        _ url: String, isBase: Bool = false, unwrapWayback: Bool, onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)?
+    ) -> String {
+        var downgraded: HTTPSAuthorityKey?
+        let rewritten = rewriteURLValue(url, unwrapWayback: unwrapWayback) { downgraded = $0 }
+        if let downgraded, let onDowngradedAuthority {
+            if !isBase, let endpoint = HTTPTargetEndpoint.parse(absoluteURL: rewritten) {
+                onDowngradedAuthority(HTTPSAuthorityKey(formAt: endpoint))
+            } else {
+                onDowngradedAuthority(HTTPSAuthorityKey(host: downgraded.host, port: downgraded.port, formPath: ""))
+            }
+        }
+        return rewritten
     }
 
     /// Downgrades a single `https://` URL string (case-insensitive per RFC 3986 §3.1) to `http://`.
@@ -157,22 +206,31 @@ public enum HTMLRewriter {
     /// (which can overflow macOS's 512 KB secondary/cooperative worker thread stack
     /// under AddressSanitizer instrumentation).
     private static func parseHTMLDocument(_ html: String) throws -> Document {
-        let probe = html.prefix(2048).lowercased()
-        let hasDocumentShell =
-            probe.contains("<!doctype") ||
-            probe.contains("<html") ||
-            probe.contains("<head") ||
-            probe.contains("<body") ||
-            probe.contains("<title") ||
-            probe.contains("<meta") ||
-            probe.contains("<link") ||
-            probe.contains("<base") ||
-            probe.contains("<frameset") ||
-            probe.contains("<?xml")
-        if hasDocumentShell {
+        if hasDocumentShell(html) {
             return try SwiftSoup.parse(html)
         }
         return try SwiftSoup.parseBodyFragment(html)
+    }
+
+    /// What ``parseHTMLDocument(_:)`` looks for, in lower case.
+    private static let documentShellTags = [
+        "<!doctype", "<html", "<head", "<body", "<title", "<meta", "<link", "<base", "<frameset", "<?xml",
+    ].map { Array($0.utf8) }
+
+    /// Whether one of ``documentShellTags`` is anywhere in `html`. A long comment or script can come before them.
+    private static func hasDocumentShell(_ html: String) -> Bool {
+        var html = html
+        return html.withUTF8 { text in
+            text.indices.contains { start in
+                text[start] == UInt8(ascii: "<") && documentShellTags.contains { tag in
+                    start + tag.count <= text.count && tag.indices.allSatisfy { index in
+                        let byte = text[start + index]
+                        return (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
+                            ? byte | 0x20 == tag[index] : byte == tag[index]
+                    }
+                }
+            }
+        }
     }
 
     /// Pass-through TLS Downgrade (``RetroTransformMode/passthrough`` and
@@ -184,10 +242,14 @@ public enum HTMLRewriter {
     /// without reusing raw source entity slices (so modern hexadecimal character
     /// references such as `&#x2F;` and `&#x27;` are emitted as decoded characters
     /// compatible with HTML 3.2 browsers like Mac OS 8.1 Internet Explorer 4.01).
+    ///
+    /// - Parameter formCharset: The character set in which the site expects the page's forms. From a page that was
+    ///   changed to UTF-8 the browser sends UTF-8, so ``RetroFormCharset`` marks the forms to be converted back.
     public static func rewriteHTMLForTLSDowngrade(
         _ html: String,
         unwrapWayback: Bool = false,
         normalizeCharsetToUTF8: Bool = false,
+        formCharset: String = "utf-8",
         onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)? = nil
     ) -> String {
         do {
@@ -202,6 +264,7 @@ public enum HTMLRewriter {
             )
             if normalizeCharsetToUTF8 {
                 try normalizeDocumentMetaCharsetToUTF8(doc)
+                try RetroFormCharset.markForms(in: doc, pageCharset: formCharset, sentAs: .utf8)
             }
             // When the source HTML contains HTML 4.0+ hexadecimal numeric references
             // (`&#x...;` / `&#X...;`), serialize without SwiftSoup's raw source-range
@@ -243,6 +306,7 @@ public enum HTMLRewriter {
     /// Transitional markup suitable for 68k and early PowerPC browsers:
     /// 1. Extracts `<title>` and any `<base href="...">` (WHATWG HTML §4.2.3) via the DOM
     ///    before discarding `<head>`, preserving the downgraded `<base href>` in the output.
+    ///    A `<meta http-equiv="refresh">` stays too, because it can be all that a page has.
     /// 2. Prunes executable/heavy elements (`<script>`, `<style>`, `<svg>`, `<iframe>`,
     ///    `<canvas>`, `<template>`, `<video>`, `<audio>`, `<object>`, `<embed>`, `<link>`, `<meta>`).
     /// 3. Drops `<picture> <source>` (WebP/AVIF candidates) and unwraps `<picture>` and
@@ -277,23 +341,26 @@ public enum HTMLRewriter {
             if let baseEl = try doc.head()?.select("base[href]").first() {
                 let rawBase = try baseEl.attr("href").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !rawBase.isEmpty {
-                    preservedBaseHref = percentEncodeNonASCII(rewriteURLValue(
+                    preservedBaseHref = percentEncodeNonASCII(rewriteFormURL(
                         rawBase,
+                        isBase: true,
                         unwrapWayback: false,
                         onDowngradedAuthority: onDowngradedAuthority
                     ))
                 }
             }
 
+            let refresh = try retroRefresh(of: doc, onDowngradedAuthority: onDowngradedAuthority)
+
             if let frameset = try doc.select("frameset").first(), try doc.select("body").first() == nil {
                 return try retroFramesetDocument(
-                    frameset, title: title, baseHref: preservedBaseHref, formCharset: formCharset,
+                    frameset, title: title, baseHref: preservedBaseHref, refresh: refresh, formCharset: formCharset,
                     onDowngradedAuthority: onDowngradedAuthority
                 )
             }
 
             guard let body = doc.body() else {
-                return wrapRetroHTMLDocument(title: title, baseHref: preservedBaseHref, bodyHTML: "")
+                return wrapRetroHTMLDocument(title: title, baseHref: preservedBaseHref, refresh: refresh, bodyHTML: "")
             }
 
             // 2. to 5.
@@ -318,14 +385,36 @@ public enum HTMLRewriter {
             let asciiSafeBody = encodeForRetroBrowser(freshBodyHTML)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
-            return wrapRetroHTMLDocument(title: title, baseHref: preservedBaseHref, bodyHTML: asciiSafeBody)
+            return wrapRetroHTMLDocument(
+                title: title, baseHref: preservedBaseHref, refresh: refresh, bodyHTML: asciiSafeBody
+            )
         } catch {
             return wrapRetroHTMLDocument(
                 title: pageURL ?? "Retro Page",
                 baseHref: nil,
+                refresh: nil,
                 bodyHTML: encodeNonASCIIAsNumericEntities(escapeHTML(html))
             )
         }
+    }
+
+    /// The content of a page's `<meta http-equiv="refresh">`, which browsers know since Netscape 1.1, for the
+    /// simplified page. `nil` if there is none that a browser would follow (WHATWG HTML §4.2.5.3).
+    private static func retroRefresh(
+        of document: Document, onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)?
+    ) throws -> String? {
+        for meta in try document.select("meta[http-equiv][content]").array()
+        where try meta.attr("http-equiv").trimmingCharacters(in: .whitespaces).lowercased() == "refresh" {
+            let content = try meta.attr("content").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let first = content.first, ("0"..."9").contains(first) || first == "." else { continue }
+            var isScript = false
+            let refresh = rewriteRefresh(content) { url in
+                isScript = isScriptSchemeURL(url)
+                return percentEncodeNonASCII(rewriteURLValue(url, onDowngradedAuthority: onDowngradedAuthority))
+            }
+            if !isScript { return refresh }
+        }
+        return nil
     }
 
     /// Steps 2 to 5 of ``simplifyHTMLForRetroBrowser(_:pageURL:onDowngradedAuthority:)``: takes out
@@ -402,6 +491,7 @@ public enum HTMLRewriter {
         _ frameset: Element,
         title: String,
         baseHref: String?,
+        refresh: String?,
         formCharset: String,
         onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)?
     ) throws -> String {
@@ -440,7 +530,7 @@ public enum HTMLRewriter {
         }
         return retroHTMLDocument(
             doctype: "-//W3C//DTD HTML 4.01 Frameset//EN", title: title, baseHref: baseHref,
-            content: encodeForRetroBrowser(frames)
+            refresh: refresh, content: encodeForRetroBrowser(frames)
         )
     }
 
@@ -640,11 +730,15 @@ public enum HTMLRewriter {
             for attrName in singleURLAttributes {
                 if el.hasAttr(attrName) {
                     let oldVal = try el.attr(attrName)
-                    let newVal = rewriteURLValue(
-                        oldVal,
-                        unwrapWayback: unwrapWayback,
-                        onDowngradedAuthority: onDowngradedAuthority
-                    )
+                    let isBase = attrName == "href" && el.tagName().lowercased() == "base"
+                    let newVal = isBase || attrName == "action" || attrName == "formaction"
+                        ? rewriteFormURL(
+                            oldVal, isBase: isBase, unwrapWayback: unwrapWayback,
+                            onDowngradedAuthority: onDowngradedAuthority
+                        )
+                        : rewriteURLValue(
+                            oldVal, unwrapWayback: unwrapWayback, onDowngradedAuthority: onDowngradedAuthority
+                        )
                     if newVal != oldVal {
                         try el.attr(attrName, newVal)
                     }
@@ -748,11 +842,12 @@ public enum HTMLRewriter {
 
     /// Wraps simplified body HTML in an HTML 4.01 Transitional shell with explicit
     /// high-contrast colors (`bgcolor`, `text`, `link`, `vlink`) and optional `<base href>`.
-    private static func wrapRetroHTMLDocument(title: String, baseHref: String?, bodyHTML: String) -> String {
+    private static func wrapRetroHTMLDocument(title: String, baseHref: String?, refresh: String?, bodyHTML: String) -> String {
         retroHTMLDocument(
             doctype: "-//W3C//DTD HTML 4.01 Transitional//EN",
             title: title,
             baseHref: baseHref,
+            refresh: refresh,
             content: """
             <body bgcolor="#FFFFFF" text="#000000" link="#0000EE" vlink="#551A8B">
             \(bodyHTML)
@@ -762,7 +857,9 @@ public enum HTMLRewriter {
     }
 
     /// A page with a clean `<head>`, followed by `content`, its body or frameset.
-    private static func retroHTMLDocument(doctype: String, title: String, baseHref: String?, content: String) -> String {
+    private static func retroHTMLDocument(
+        doctype: String, title: String, baseHref: String?, refresh: String?, content: String
+    ) -> String {
         let escapedTitle = encodeForRetroBrowser(escapeHTML(plainTypography(title)))
         let baseTag: String
         if let baseHref, !baseHref.isEmpty {
@@ -771,11 +868,14 @@ public enum HTMLRewriter {
         } else {
             baseTag = ""
         }
+        let refreshTag = refresh.map {
+            "\n<meta http-equiv=\"Refresh\" content=\"\(encodeNonASCIIAsNumericEntities(escapeHTML($0)))\">"
+        } ?? ""
         return """
         <!DOCTYPE HTML PUBLIC "\(doctype)">
         <html>
         <head>
-        <meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">\(baseTag)
+        <meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">\(baseTag)\(refreshTag)
         <title>\(escapedTitle)</title>
         </head>
         \(content)
@@ -861,6 +961,13 @@ public enum HTMLRewriter {
         unwrapWayback: Bool,
         onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)? = nil
     ) -> String {
+        rewriteRefresh(content) {
+            rewriteURLValue($0, unwrapWayback: unwrapWayback, onDowngradedAuthority: onDowngradedAuthority)
+        }
+    }
+
+    /// `content` with its address changed by `rewrite`, or as it is if it has none.
+    private static func rewriteRefresh(_ content: String, rewrite: (String) -> String) -> String {
         let chars = Array(content)
         let count = chars.count
         var i = 0
@@ -904,7 +1011,7 @@ public enum HTMLRewriter {
             urlRaw = String(chars[i...]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        let rewritten = rewriteURLValue(urlRaw, unwrapWayback: unwrapWayback, onDowngradedAuthority: onDowngradedAuthority)
+        let rewritten = rewrite(urlRaw)
         let urlPart = quote.map { "\($0)\(rewritten)\($0)" } ?? rewritten
         return hasURLPrefix ? "\(prefix)url=\(urlPart)" : "\(prefix)\(urlPart)"
     }

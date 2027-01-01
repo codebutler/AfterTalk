@@ -183,6 +183,18 @@ No EPSON driver was available to open, so this rests on published sources, not o
 - **The end of a job may never be confirmed.** netatalk-admins (1997, messages 0801 and 0809) describes a Stylus COLOR 800 that takes the whole job, never ends its side, and stays busy until it is unplugged. netatalk's `pap` has `-E` for such printers. AfterTalk waits 10 seconds after the last data and then sends `CloseConn`.
 - **Left out on purpose:** USB-era models want `ESC 01 @EJL 1284.4` first (Gutenprint manual, chapter 5). Nothing says that a LocalTalk card accepts it.
 
+### 3.4 Color StyleWriter 6500 (`ColorStyleWriter6000`), a DeskJet with a LocalTalk port
+
+Seen live: Apple's `CSW 6000 Series` 3.1.1 (from a Mac OS 9.0.4 installation, folder `Extensions (Disabled)`) on an emulated Mac with Mac OS 8.1, printing to `aft`.
+
+- **NBP type `ColorStyleWriter6000`, PAP.** The driver lists printers of this type in the Chooser.
+- **Status:** it knows `status:idle`, `status:busy`, `status:waiting...` and `status:Printer ...` (`CODE -8241`), without a space after the colon. A printer that says `status:idle;` is used.
+- **Model query:** `ESC * r 0 K`, like the DeskWriter driver. It then expects one of the names in its `HPM# 1` resource (`C5922A`, `C5881A`, `C4555A`) and `CR`. The `ESC \ 0 k` frame of a DeskWriter around the name is not accepted.
+- **Start of a job:** `ESC %-12345X@PJL ENTER LANGUAGE=PCL3GUI LF`, `ESC E`, `ESC & l 1 H`, `ESC * o 7 W 08 09 00 00 07 01 00`, `ESC & l -2 H` (load a sheet). Each write has the PAP EOF flag, so a server must read on until `CloseConn`.
+- **No picture was captured.** The driver first says that the ink cartridges need to be aligned; after Continue it sends the `ESC * o 7 W` part, shows "15% Complete Sending Page #1" and closes the connection. This was the same in color, in draft quality, without ColorSync and in the foreground. The cause is unknown.
+- **The page itself is not taken from Apple's driver.** foomatic's printer list calls this printer equivalent to the DeskJet 800 series. AfterTalk sends what Martin Lottermoser's `pcl3` 3.3 driver (Ghostscript, `contrib/pcl3`) sends to a DeskJet 850C, and what was reported to work there (`doc/reports.txt`): `ESC * r -4 U` or `1 U`, 300 dpi, `ESC & l 0 L`. Margins from `pclcap.c`: 6.4 mm at the sides, 1 mm above, 11.7 mm below.
+- **Color StyleWriter 4100 and 4500** use the driver `CSW 4000 Series (AT)`, which was not available to open. Their NBP type is unknown.
+
 ---
 
 ## 4. Color StyleWriter & StyleWriter II / `GrayShare` (`Printer Share` v1.1.3)

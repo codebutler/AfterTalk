@@ -531,7 +531,7 @@ public actor AFPFuseFileSystem {
                 info.name = afpName
             }
             let item = AFPFuseItem(from: info, parentDirectoryID: parentAFPDirID)
-            cache.upsert(item)
+            cache.upsert(item, lookedUpAs: afpName)
             let entry = makeEntryOut(for: item)
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: entry.encode())
         } catch {
@@ -950,7 +950,7 @@ public actor AFPFuseFileSystem {
             if info.parentDirectoryID == 0 { info.parentDirectoryID = parentAFPDirID }
             if info.name.isEmpty { info.name = afpName }
             let item = AFPFuseItem(from: info, parentDirectoryID: parentAFPDirID)
-            cache.upsert(item)
+            cache.upsert(item, lookedUpAs: afpName)
 
             let fh = allocateHandleID()
             openFileDescriptors[fh] = OpenFileDescriptor(
@@ -1129,7 +1129,7 @@ public actor AFPFuseFileSystem {
                 fallback.modificationDate = Date()
                 item = AFPFuseItem(from: fallback, parentDirectoryID: parentAFPDirID)
             }
-            cache.upsert(item)
+            cache.upsert(item, lookedUpAs: afpName)
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: makeEntryOut(for: item).encode())
         } catch {
             return encodeAFPError(error, unique: header.unique, name: afpName)

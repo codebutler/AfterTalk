@@ -30,6 +30,11 @@ public actor PPPNATBridge: PPPNetworkBridge {
     /// One queue per client, so a stalled client does not delay replies to the others.
     private var outboundByIP: [IPv4Address: DialInPacketQueue<Data>] = [:]
     private var ipBySessionID: [String: IPv4Address] = [:]
+    /// Joins the fragments of each caller's packets (RFC 791 §3.2). One per session, so that a caller who sends only
+    /// halves of packets takes no room from the others.
+    private var reassemblers: [String: IPv4Reassembler] = [:]
+    /// The largest packet a caller takes in one piece (RFC 1661 §6.1).
+    private let linkMTU: Int
     private var isStopped = false
     private let firewall = PacketFirewall()
     private var firewallLog = PacketFirewallLog.shared
@@ -56,6 +61,7 @@ public actor PPPNATBridge: PPPNetworkBridge {
         let computedMSS = mru > 40 ? (mru - 40) : MacIPMTU.clampedTCPMSS
         self.maxTCPMSS = max(MacIPMTU.clampedTCPMSS, min(computedMSS, 1460))
         self.enableICMPProxy = enableICMPProxy
+        self.linkMTU = max(MacIPMTU.defaultMTU, Int(mru))
     }
 
     /// Keeps what a test blocks out of the log that every other test shares.
@@ -85,6 +91,7 @@ public actor PPPNATBridge: PPPNetworkBridge {
     public func stop() async {
         isStopped = true
         outboundByIP.removeAll()
+        reassemblers.removeAll()
         ipBySessionID.removeAll()
         if let engine = natEngine {
             natEngine = nil
@@ -108,6 +115,7 @@ public actor PPPNATBridge: PPPNetworkBridge {
             return nil
         }
         ipBySessionID[sessionID] = assigned.clientIP
+        reassemblers[sessionID] = IPv4Reassembler(maxPending: 8, maxReassembledSize: Int(UInt16.max))
         outboundByIP[assigned.clientIP] = DialInPacketQueue(capacity: 256, deliver: deliverOutboundIPv4)
         return assigned
     }
@@ -116,6 +124,7 @@ public actor PPPNATBridge: PPPNetworkBridge {
         if let ip = ipBySessionID.removeValue(forKey: sessionID) {
             outboundByIP.removeValue(forKey: ip)
         }
+        reassemblers[sessionID] = nil
         pool.release(sessionID: sessionID)
     }
 
@@ -152,9 +161,11 @@ public actor PPPNATBridge: PPPNetworkBridge {
             return
         }
 
-        // Otherwise forward directly into `MacIPGateway`'s shared `UserspaceNATEngine`!
+        // The engine handles only whole packets.
         guard let engine = natEngine else { return }
-        await engine.handleInboundPacket(packet)
+        let whole = packet.isFragmented ? reassemblers[sessionID]?.process(packet) : packet
+        guard let whole else { return }
+        await engine.handleInboundPacket(whole)
     }
 
     // MARK: - Outbound NAT Reply Demultiplexing
@@ -165,7 +176,12 @@ public actor PPPNATBridge: PPPNetworkBridge {
               let deliver = outboundByIP[dstIP] else {
             return
         }
-        deliver.send(packetData)
+        // Such as the answer to a large ping or datagram.
+        if packetData.count > linkMTU, let packet = IPv4Packet.parse(packetData, validateChecksum: false) {
+            for fragment in packet.fragment(mtu: linkMTU) { deliver.send(fragment) }
+        } else {
+            deliver.send(packetData)
+        }
     }
 }
 

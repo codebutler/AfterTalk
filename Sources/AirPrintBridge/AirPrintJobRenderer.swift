@@ -125,7 +125,8 @@ public struct AirPrintRenderedJob: Equatable, Sendable {
     public let wireData: Data
     /// Detected source MIME format.
     public let sourceFormat: AirPrintDocumentFormat
-    /// Number of rendered pages (1+ for raster/PDF, 0 for passthrough PostScript).
+    /// Number of pages, or 0 if it isn't known: PostScript need not say it, and a printer breaks plain text into pages
+    /// by itself.
     public let pageCount: Int
     /// Concise human-readable description of the conversion performed.
     public let summary: String
@@ -216,7 +217,7 @@ public enum AirPrintJobRenderer {
                 title: title,
                 colorMode: colorMode
             )
-        case .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus:
+        case .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus, .colorStyleWriter6500:
             return try renderForRasterPrinter(
                 documentData: documentData,
                 format: format,
@@ -239,7 +240,7 @@ public enum AirPrintJobRenderer {
             return AirPrintRenderedJob(
                 wireData: documentData,
                 sourceFormat: .postscript,
-                pageCount: 0,
+                pageCount: PostScriptMetadata.parse(documentData).pages ?? 0,
                 summary: "PostScript passthrough (\(documentData.count) B)"
             )
 
@@ -250,7 +251,7 @@ public enum AirPrintJobRenderer {
             return AirPrintRenderedJob(
                 wireData: ps,
                 sourceFormat: .plainText,
-                pageCount: 1,
+                pageCount: PostScriptMetadata.parse(ps).pages ?? 0,
                 summary: "Plain text -> PostScript DSC 2.0"
             )
 
@@ -261,7 +262,7 @@ public enum AirPrintJobRenderer {
                 return AirPrintRenderedJob(
                     wireData: vectorPS,
                     sourceFormat: .pdf,
-                    pageCount: 0,
+                    pageCount: PostScriptMetadata.parse(vectorPS).pages ?? 0,
                     summary: "PDF -> PostScript Level 2"
                 )
             }
@@ -312,7 +313,7 @@ public enum AirPrintJobRenderer {
                 wire = VintagePrinterEncoder.encodeTextForImageWriterII(text)
             case .imageWriterLQ:
                 wire = VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
-            case .deskWriter:
+            case .deskWriter, .colorStyleWriter6500:
                 wire = VintagePrinterEncoder.encodeTextForDeskWriter(text)
             case .epsonStylus:
                 wire = ESCP2Encoder.encodeText(text)
@@ -322,7 +323,7 @@ public enum AirPrintJobRenderer {
             return AirPrintRenderedJob(
                 wireData: wire,
                 sourceFormat: .plainText,
-                pageCount: 1,
+                pageCount: 0,
                 summary: "Plain text -> \(targetPrinterType.displayName)"
             )
         }
@@ -331,13 +332,22 @@ public enum AirPrintJobRenderer {
         // A picture has no paper size, so it must also fit on one page.
         let isPicture = format == .png || format == .jpeg
         // A sheet loses the edges that the printer can't reach. At the bottom, rows beyond them would move on to the
-        // next sheet: a Stylus needs 9 points above and 40 below (`model_0.xml`, Stylus Color, Gutenprint 5.3.4).
+        // next sheet.
+        func paper(for page: RasterPage) -> PCLPaper? {
+            // A landscape page is on its side: its long edge names the paper.
+            isPicture ? nil : PCLPaper(
+                holding: max(Double(page.height) / Double(page.dpiY), Double(page.width) / Double(page.dpiX))
+            )
+        }
         func height(of page: RasterPage) -> Int {
             if isPicture { return area.height }
-            guard targetPrinterType == .epsonStylus else { return .max }
+            guard let edges = targetPrinterType.sheetEdges else { return .max }
             // A page shorter than Letter paper, such as a label, goes on a Letter sheet and keeps its size.
+            guard targetPrinterType == .epsonStylus else {
+                return Int((paper(for: page) ?? .letter).height * Double(area.dpi)) - edges
+            }
             let sheet = max(11 * area.dpi, page.height * area.dpi / page.dpiY)
-            let rows = sheet - area.dpi * (9 + 40) / 72
+            let rows = sheet - edges
             // Whole bands, so that the last one doesn't reach past the edge either.
             return rows / ESCP2Encoder.bandHeight * ESCP2Encoder.bandHeight
         }
@@ -360,6 +370,10 @@ public enum AirPrintJobRenderer {
                 encoded = VintagePrinterEncoder.encodeImageForImageWriterLQ(
                     dithered,
                     colorMode: colorMode
+                )
+            case .colorStyleWriter6500:
+                encoded = VintagePrinterEncoder.encodeImageForColorStyleWriter6500(
+                    dithered, color: colorMode, paper: paper(for: page)
                 )
             case .deskWriter:
                 encoded = VintagePrinterEncoder.encodeImageForDeskWriter(
@@ -741,7 +755,7 @@ public enum AirPrintJobRenderer {
     #if canImport(CoreGraphics)
     /// Rasterize a PDF with CoreGraphics, one page at a time. Delivers nothing when the
     /// document cannot be opened.
-    private static func rasterizePDFViaCoreGraphics(
+    static func rasterizePDFViaCoreGraphics(
         _ pdfData: Data,
         dpi: Int,
         onPage: (RasterPage) throws -> Void
@@ -761,12 +775,16 @@ public enum AirPrintJobRenderer {
             let mediaBox = pdfPage.getBoxRect(.mediaBox)
             guard mediaBox.origin.x.isFinite, mediaBox.origin.y.isFinite,
                   mediaBox.width.isFinite, mediaBox.height.isFinite else { continue }
+            // `drawPDFPage` ignores the page's /Rotate entry (ISO 32000-1 §7.7.3.3), which scanners use for landscape
+            // pages. It is clockwise and a multiple of 90.
+            let turns = ((Int(pdfPage.rotationAngle) / 90) % 4 + 4) % 4
+            let size = turns % 2 == 0 ? mediaBox.size : CGSize(width: mediaBox.height, height: mediaBox.width)
             // A page too large for the bitmap gets a lower resolution, the same in both directions to keep its shape.
-            let fitting = min(4096 * 72 / max(1, mediaBox.width), 5600 * 72 / max(1, mediaBox.height))
+            let fitting = min(4096 * 72 / max(1, size.width), 5600 * 72 / max(1, size.height))
             let pageDPI = max(1, min(dpi, Int(fitting)))
             let scale = CGFloat(pageDPI) / 72
-            let width = Int(max(1, min(4096, (mediaBox.width * scale).rounded())))
-            let height = Int(max(1, min(5600, (mediaBox.height * scale).rounded())))
+            let width = Int(max(1, min(4096, (size.width * scale).rounded())))
+            let height = Int(max(1, min(5600, (size.height * scale).rounded())))
             var page = RasterPage(width: width, height: height, dpiX: pageDPI, dpiY: pageDPI)
             let ok: Bool = unsafe withMutableBytes(&page.rgba) { buf in
                 guard let base = buf.baseAddress,
@@ -781,7 +799,13 @@ public enum AirPrintJobRenderer {
                       ) else { return false }
                 ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
                 ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-                ctx.scaleBy(x: CGFloat(width) / max(1, mediaBox.width), y: CGFloat(height) / max(1, mediaBox.height))
+                ctx.scaleBy(x: CGFloat(width) / max(1, size.width), y: CGFloat(height) / max(1, size.height))
+                switch turns {
+                case 1: ctx.concatenate(CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: size.height))
+                case 2: ctx.concatenate(CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: size.width, ty: size.height))
+                case 3: ctx.concatenate(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: size.width, ty: 0))
+                default: break
+                }
                 ctx.translateBy(x: -mediaBox.origin.x, y: -mediaBox.origin.y)
                 ctx.drawPDFPage(pdfPage)
                 return true

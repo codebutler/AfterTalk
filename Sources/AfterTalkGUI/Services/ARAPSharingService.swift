@@ -142,7 +142,6 @@ final class ARAPSharingService {
 
     /// Non-UI advanced options wired to `ARAPServerConfiguration.build` for MCP parity.
     var physicalModemInit: String = ARAPServerConfiguration.Defaults.physicalModemInit
-    var banner: String = ARAPServerConfiguration.Defaults.banner
     var maxConnectTimeSeconds: UInt32 = ARAPServerConfiguration.Defaults.maxConnectTimeSeconds
     var modemModeOverride: ATModemMode? = nil
     var additionalUsers: [ARAPUserAccount] = []
@@ -396,7 +395,6 @@ final class ARAPSharingService {
             network: parsedNetwork ?? ARAPServerConfiguration.Defaults.network,
             zone: zoneName,
             serverName: computerName(),
-            banner: banner,
             allowGuest: allowGuest,
             users: accounts,
             maxConnectTimeSeconds: maxConnectTimeSeconds,

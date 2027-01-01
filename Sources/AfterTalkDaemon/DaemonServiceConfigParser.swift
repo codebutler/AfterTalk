@@ -449,6 +449,9 @@ public enum DaemonServiceConfigParser {
             try requiredAccountPassword(cfg, field: "auth_pass", username: $0, secrets: secrets)
         } ?? ""
 
+        // Where a password that a user changes is saved: the vault key of the account, if it has one.
+        var savedKeys: [(username: String, key: String?)] = []
+        if let authUser { savedKeys.append((authUser, secrets.vaultKey(of: "auth_pass", in: cfg, service: cfg))) }
         var extraUsers: [(username: String, password: String)] = []
         if let usersArr = cfg["users"]?.arrayValue {
             for item in usersArr {
@@ -458,15 +461,31 @@ public enum DaemonServiceConfigParser {
                 }
                 let p = try requiredAccountPassword(obj, field: "password", username: u, secrets: secrets)
                 extraUsers.append((username: u, password: p))
+                savedKeys.append((
+                    u.trimmingCharacters(in: .whitespacesAndNewlines),
+                    secrets.vaultKey(of: "password", in: obj, service: cfg)
+                ))
             }
         }
 
+        // Of two entries for one user the first counts, as in `makeUsers`.
+        let savedKey: @Sendable (String) -> String? = { [savedKeys] username in
+            savedKeys.first { MacRomanFastRelString.equal($0.username, username) }?.key
+        }
         let users = AFPServerConfig.makeUsers(
             username: authUser,
             password: authPass,
-            additional: extraUsers,
-            canChangePassword: allowChangePassword
-        )
+            additional: extraUsers
+        ).map { user in
+            var user = user
+            user.canChangePassword = allowChangePassword && savedKey(user.username) != nil
+            return user
+        }
+        if cfg["allow_change_password"]?.boolValue == true, !users.contains(where: \.canChangePassword) {
+            throw DaemonError.invalidArgument(
+                "'allow_change_password' needs an account with its password in the credential vault ('auth_pass_secret' or 'password_secret') under a key that nothing else uses, so that a new one can be saved."
+            )
+        }
         if !allowGuest && users.isEmpty {
             throw DaemonError.invalidArgument("afp_server requires 'auth_user' or 'users' when 'allow_guest' is false.")
         }
@@ -487,6 +506,13 @@ public enum DaemonServiceConfigParser {
             allowGuest: allowGuest,
             users: users,
             allowChangePassword: allowChangePassword,
+            savePassword: { username, password in
+                guard let key = savedKey(username),
+                      let text = MacRomanCodec.decode(Data(password)) else {
+                    throw DaemonError.operationFailed("The password of this account cannot be saved.")
+                }
+                try await secrets.save(text, forKey: key)
+            },
             minimumPasswordLength: minPasswordLength,
             disallowSamePassword: disallowSamePassword,
             loginMessage: loginMessage
@@ -877,7 +903,6 @@ public enum DaemonServiceConfigParser {
             network: network,
             zone: cfg["zone"]?.stringValue,
             serverName: cfg["server_name"]?.stringValue,
-            banner: cfg["banner"]?.stringValue,
             allowGuest: allowGuest,
             users: users,
             maxConnectTimeSeconds: maxConnect,
@@ -1279,6 +1304,7 @@ public enum DaemonServiceConfigParser {
             // daemon restart.
             id: dict["id"]?.stringValue ?? AFPBackupJobConfig.stableID(
                 transport: transport,
+                username: isGuest ? "" : username,
                 volumeName: volumeName,
                 remoteSubpath: remoteSubpath,
                 destinationPath: destination

@@ -760,7 +760,8 @@ public actor UserspaceNATEngine: MacIPUplink {
 
             readSource.setEventHandler {
                 guard !state.finished else { return }
-                var recvBuf = [UInt8](repeating: 0, count: 1024)
+                // The largest IPv4 packet (RFC 791 §3.1). The system cuts off what does not fit.
+                var recvBuf = [UInt8](repeating: 0, count: Int(UInt16.max))
                 let n = unsafe recv(fd, &recvBuf, recvBuf.count, 0)
                 if n < 0 {
                     let err = errno

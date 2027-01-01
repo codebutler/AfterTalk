@@ -17,6 +17,27 @@ struct RetroFormCharsetTests {
         RetroFormCharset.restoreForm(in: HTTPRequest(method: "GET", target: "http://site.example/s?\(query)")).target
     }
 
+    @Test("In the modes that send UTF-8, forms reach the site in its character set", arguments: [
+        ("shift_jis", "%93%FA"), ("iso-8859-1", "%26%2326085%3B"), ("euc-jp", "%C6%FC"),
+    ])
+    func formsFromUTF8(charset: String, expected: String) {
+        let page = HTMLRewriter.rewriteHTMLForTLSDowngrade(
+            "<html><body><form action=/s><input name=q></form></body></html>",
+            normalizeCharsetToUTF8: true, formCharset: charset
+        )
+        #expect(page.contains("value=\"\(charset) from-utf8\""))
+        #expect(search("aftertalk-charset=\(charset)+from-utf8&q=%E6%97%A5") == "http://site.example/s?q=\(expected)")
+        // What the user typed, and what a browser without UTF-8 sent
+        #expect(search("aftertalk-charset=\(charset)+from-utf8&q=%26%23233%3B") == "http://site.example/s?q=%26%23233%3B")
+        #expect(search("aftertalk-charset=\(charset)+from-utf8&q=%E9") == "http://site.example/s?q=%E9")
+    }
+
+    @Test("A UTF-8 page that stays UTF-8 is not marked")
+    func unmarkedForm() {
+        let page = "<html><body><form action=/s><input name=q></form></body></html>"
+        #expect(!HTMLRewriter.rewriteHTMLForTLSDowngrade(page, normalizeCharsetToUTF8: true).contains("aftertalk"))
+    }
+
     @Test("Only forms that the site does not expect in Latin-1 are marked")
     func marking() {
         let form = "<form action=/s><input name=q></form>"

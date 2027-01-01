@@ -14,6 +14,7 @@ import AppleTalkCore
 import AppleTalkRouter
 import ARAPServer
 import MacIPGateway
+import Shared
 
 #if canImport(Darwin)
 import Darwin
@@ -72,9 +73,6 @@ struct DialInCLIOptions: ParsableArguments {
 
     @Option(name: .long, help: "Server display name advertised during login / CHAP challenge (default: the computer's name)")
     var serverName: String = ARAPServerConfiguration.Defaults.serverName
-
-    @Option(name: .long, help: "Optional greeting banner sent to ARAP dial-in clients during authentication")
-    var banner: String = ARAPServerConfiguration.Defaults.banner
 
     @Option(name: .long, help: "Maximum connection duration per dial-in session in seconds (0 = unlimited)")
     var maxConnectTime: UInt32 = ARAPServerConfiguration.Defaults.maxConnectTimeSeconds
@@ -186,53 +184,20 @@ struct DialInCLIOptions: ParsableArguments {
         // Parse optional bridge ports so ARAP dial-in Macs can reach local EtherTalk / UDP Ethernet / LToUDP / TashTalk networks.
         var extraPorts: [any RouterPort] = []
         for spec in bridgePort {
-            let portCfg = try RouterPortConfig.parseCLISpec(spec)
-            switch portCfg.kind {
-            case .etherTalk:
-                extraPorts.append(EtherTalkRouterPort(config: portCfg))
-            case .udpEthernet:
-                extraPorts.append(UDPEthernetRouterPort(config: portCfg))
-            case .ltoUDP:
-                extraPorts.append(LToUDPRouterPort(config: portCfg))
-            case .tashTalk:
-                extraPorts.append(TashTalkRouterPort(config: portCfg))
-            case .aurp:
-                extraPorts.append(AURPRouterPort(config: portCfg, passiveOnly: portCfg.passiveOnly))
-            case .p2p, .arap:
+            guard let port = Self.makeBridgePort(try RouterPortConfig.parseCLISpec(spec)) else {
                 throw ValidationError("Bridge port '\(spec)' must be an EtherTalk, UDP Ethernet, LToUDP, TashTalk, or AURP port.")
             }
+            extraPorts.append(port)
         }
 
-        // If parent --ltoudp or --interface was explicitly given without --bridge-port, bridge it as non-seed.
-        if extraPorts.isEmpty && resolvedMode != .ppp {
-            if parent.link.ltoudp || parent.link.ltoudpGroup != nil {
-                let endpoint = parent.link.ltoudpGroup ?? "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
-                let cfg = RouterPortConfig(
-                    id: "ltoudp",
-                    kind: .ltoUDP,
-                    interface: endpoint,
-                    seedMode: .nonSeed
-                )
-                extraPorts.append(LToUDPRouterPort(config: cfg))
-            } else if let iface = parent.link.interface, !iface.isEmpty {
-                if UDPEthernetSpec.isUDPEthernetInterface(iface) {
-                    let cfg = RouterPortConfig(
-                        id: iface,
-                        kind: .udpEthernet,
-                        interface: iface,
-                        seedMode: .nonSeed
-                    )
-                    extraPorts.append(UDPEthernetRouterPort(config: cfg))
-                } else {
-                    let cfg = RouterPortConfig(
-                        id: iface,
-                        kind: .etherTalk,
-                        interface: iface,
-                        seedMode: .nonSeed
-                    )
-                    extraPorts.append(EtherTalkRouterPort(config: cfg))
-                }
+        // Without --bridge-port, the network that the options of `aft talk` name is bridged as non-seed.
+        if extraPorts.isEmpty && resolvedMode != .ppp && (parent.link.isGiven || parent.transport != nil) {
+            guard parent.transport?.lowercased() != "tcp",
+                  let config = Self.bridgePortConfig(for: try parent.resolveTransport()),
+                  let port = Self.makeBridgePort(config) else {
+                throw ValidationError("Callers can only be connected to an AppleTalk network, not to TCP. Use --transport ethertalk, ltoudp, tashtalk or aurp.")
             }
+            extraPorts.append(port)
         }
 
         let serverConfig: ARAPServerConfiguration
@@ -250,7 +215,6 @@ struct DialInCLIOptions: ParsableArguments {
                 network: network,
                 zone: zone,
                 serverName: serverName,
-                banner: banner,
                 allowGuest: allowGuest,
                 users: accounts,
                 maxConnectTimeSeconds: maxConnectTime,
@@ -354,6 +318,42 @@ struct DialInCLIOptions: ParsableArguments {
         let finalSnap = await server.snapshot()
         await server.stop()
         print("Stopped. Total sessions served: \(finalSnap.totalSessionsServed).")
+    }
+
+    /// The router port that connects callers to the network `transport` names. `nil` for TCP.
+    ///
+    /// A non-seed port: it takes its network range and zones from a router on that network, and never
+    /// announces any (*Inside AppleTalk, 2nd Ed.*, Ch. 5, "Seed and nonseed routers").
+    static func bridgePortConfig(for transport: NetworkTransport) -> RouterPortConfig? {
+        switch transport {
+        case .tcp:
+            return nil
+        case .etherTalk(let interface):
+            let kind: RouterPortKind = UDPEthernetSpec.isUDPEthernetInterface(interface) ? .udpEthernet : .etherTalk
+            return RouterPortConfig(id: interface, kind: kind, interface: interface, seedMode: .nonSeed)
+        case .ltoUDP(let group, let port):
+            return RouterPortConfig(id: "ltoudp", kind: .ltoUDP, interface: "\(group):\(port)", seedMode: .nonSeed)
+        case .tashTalk(let device):
+            return RouterPortConfig(
+                id: "tashtalk:\(TashTalkConstants.shortDeviceName(for: device))", kind: .tashTalk,
+                interface: device, seedMode: .nonSeed
+            )
+        case .aurp(let host, let port, let localPort):
+            let peer = "\(host):\(port)"
+            return RouterPortConfig(id: "aurp:\(peer)", kind: .aurp, interface: peer, seedMode: .nonSeed, localPort: localPort)
+        }
+    }
+
+    /// The port that `config` describes, not started. `nil` for the kinds that callers can't be bridged to.
+    private static func makeBridgePort(_ config: RouterPortConfig) -> (any RouterPort)? {
+        switch config.kind {
+        case .etherTalk: EtherTalkRouterPort(config: config)
+        case .udpEthernet: UDPEthernetRouterPort(config: config)
+        case .ltoUDP: LToUDPRouterPort(config: config)
+        case .tashTalk: TashTalkRouterPort(config: config)
+        case .aurp: AURPRouterPort(config: config, passiveOnly: config.passiveOnly)
+        case .p2p, .arap: nil
+        }
     }
 }
 

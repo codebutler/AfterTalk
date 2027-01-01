@@ -609,7 +609,7 @@ struct DSIServerTests {
         defer { try? FileManager.default.removeItem(at: rootDir) }
 
         let volume = LocalFilesystemVolume(name: "AfterTalk RW", volumeID: 1, rootPath: rootDir, readOnly: false)
-        let creds = AFPServerConfig.makeMutableCredentials(username: "testuser", password: "aft12345")
+        let users = AFPServerConfig.makeUsers(username: "testuser", password: "aft12345")
         let config = AFPServerConfig(
             serverName: "AfterTalk CLI",
             interface: "",
@@ -623,8 +623,8 @@ struct DSIServerTests {
             enableSLP: false,
             supportedUAMs: AFPServerUAM.allNames,
             allowGuest: true,
-            users: creds.users,
-            userStore: creds.userStore
+            users: users,
+            userStore: InMemoryAFPUserStore(users: users)
         )
 
         let server = try await AFPServerCore(config: config, volumes: [volume])

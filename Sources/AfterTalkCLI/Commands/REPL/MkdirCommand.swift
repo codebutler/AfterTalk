@@ -12,6 +12,6 @@ struct Mkdir: AsyncParsableCommand {
 
     func run() async throws {
         try await REPLCommands.state.createDirectory(AFPPath(name))
-        print("Created: \(name)")
+        printLine("Created: \(name)")
     }
 }
