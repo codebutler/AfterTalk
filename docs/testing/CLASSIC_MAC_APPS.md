@@ -126,6 +126,7 @@ sudo python3 scripts/vm-lab/live_chat_app.py --aft aft-bin/aft
 They need no assistant, so they can run for every change. Lessons for new ones:
 
 - Wait for something you can see or read in a log, never for a fixed time if you can avoid it.
+- In Snow the Windows key (`super` in xdotool) is Command, and the left Alt key is Option.
 - Basilisk II handles the mouse button before the keys that came with it. Hold Control for half a second before a
   Control-click.
 - Snow only takes keys while its window has the focus.

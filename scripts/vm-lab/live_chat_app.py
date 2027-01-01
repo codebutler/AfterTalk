@@ -155,8 +155,8 @@ def use_emoji(macs: Dict[str, Mac], room: Server) -> bool:
     for name, mac in macs.items():
         mac.screenshot("emoji")
         if isinstance(mac, SnowMac):  # Its screen is scaled
-            mac.key("alt+e")
-            time.sleep(4)
+            mac.key("super+e")  # Snow takes Alt for Option
+            time.sleep(6)
             mac.screenshot("palette")
             mac.key("Escape")
             continue
