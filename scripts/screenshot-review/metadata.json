@@ -574,7 +574,8 @@
       "mode": "per_theme",
       "files": {
         "macip-settings-active": "settings-macip-active",
-        "macip-settings-off": "settings-macip-off"
+        "macip-settings-off": "settings-macip-off",
+        "macip-settings-direct": "settings-macip-direct"
       }
     },
     {
@@ -1755,6 +1756,14 @@
       "slug": "settings-macip-off",
       "category": "Settings",
       "title": "Settings — MacIP Gateway (Stopped)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsMacIPTab.swift"
+      ]
+    },
+    "settings-macip-direct": {
+      "slug": "settings-macip-direct",
+      "category": "Settings",
+      "title": "Settings — MacIP Gateway (Connected Directly)",
       "sources": [
         "Sources/AfterTalkGUI/Screens/Settings/SettingsMacIPTab.swift"
       ]
