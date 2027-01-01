@@ -286,6 +286,7 @@ extension SettingsScreen {
                                 mcp.selectedApprovedID = row.id
                                 mcp.selectedPendingID = nil
                             }()
+                            MenuItem("Copy Client Token") { mcp.copySelectedApprovedToken() }
                             MenuItem("Revoke") { mcp.revokeSelectedApproved() }
                         }
 

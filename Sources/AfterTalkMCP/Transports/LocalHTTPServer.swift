@@ -40,6 +40,7 @@ public actor LocalMCPHTTPServer {
     private let bindHost: String
     private let port: Int
     private let bearerToken: String
+    private let acceptsClientToken: (@Sendable (String) async -> Bool)?
     private let maxSessions: Int
     private let idleTimeout: Duration
     private let maxConnections: Int
@@ -68,6 +69,7 @@ public actor LocalMCPHTTPServer {
 
     /// - Parameters:
     ///   - bearerToken: Token that every request must carry. `start()` throws when it is empty.
+    ///   - acceptsClientToken: Accepts a per-client token in place of `bearerToken`.
     ///   - maxSessions: Most handshake sessions kept at once. A new client replaces the session that has
     ///     been idle longest.
     ///   - idleTimeout: How long a session without requests or an open event stream is kept. The client
@@ -79,6 +81,7 @@ public actor LocalMCPHTTPServer {
         bindHost: String = "127.0.0.1",
         port: Int = LocalMCPHTTPServer.defaultPort,
         bearerToken: String,
+        acceptsClientToken: (@Sendable (String) async -> Bool)? = nil,
         maxSessions: Int = LocalMCPHTTPServer.defaultMaxSessions,
         idleTimeout: Duration = .seconds(900),
         maxConnections: Int = LocalMCPHTTPServer.defaultMaxConnections,
@@ -88,6 +91,7 @@ public actor LocalMCPHTTPServer {
         self.bindHost = bindHost
         self.port = port
         self.bearerToken = bearerToken
+        self.acceptsClientToken = acceptsClientToken
         self.maxSessions = max(1, maxSessions)
         self.idleTimeout = idleTimeout
         self.maxConnections = max(1, maxConnections)
@@ -200,7 +204,12 @@ public actor LocalMCPHTTPServer {
 
     fileprivate func handleHTTPRequest(_ request: HTTPRequest, path: String) async -> HTTPResponse {
         // Checked before the path, so that a caller without the token learns nothing about the server.
-        guard Self.isAuthorized(request.value(forHeader: "Authorization"), token: bearerToken) else {
+        let authorization = request.value(forHeader: "Authorization")
+        var authorized = Self.isAuthorized(authorization, token: bearerToken)
+        if !authorized, let acceptsClientToken, let token = Self.bearerCredential(authorization) {
+            authorized = await acceptsClientToken(token)
+        }
+        guard authorized else {
             // RFC 9110 §15.5.2: a 401 response carries a challenge.
             return .error(
                 statusCode: 401,
@@ -357,6 +366,14 @@ public actor LocalMCPHTTPServer {
     }
 
     /// Whether an `Authorization` header value carries `token`. The scheme name ignores case (RFC 9110 §11.1).
+    /// The credential of an `Authorization: Bearer` header, if it has one.
+    public static func bearerCredential(_ header: String?) -> String? {
+        let scheme = "Bearer "
+        guard let header, header.prefix(scheme.count).lowercased() == scheme.lowercased() else { return nil }
+        let token = header.dropFirst(scheme.count).trimmingCharacters(in: .whitespaces)
+        return token.isEmpty ? nil : token
+    }
+
     private static func isAuthorized(_ header: String?, token: String) -> Bool {
         let scheme = "Bearer "
         guard let header, header.prefix(scheme.count).lowercased() == scheme.lowercased() else { return false }

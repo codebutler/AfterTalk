@@ -432,6 +432,7 @@ var packageTargets: [Target] = [
             "Utilities",
             "Shared",
             .product(name: "MCP", package: "swift-sdk", condition: .when(platforms: nonWASI)),
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),

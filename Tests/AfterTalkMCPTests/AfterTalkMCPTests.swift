@@ -238,14 +238,24 @@ struct AfterTalkMCPTests {
         let approved = await authTask.value
         #expect(approved == true)
 
-        // 2. Reconnect is immediately trusted with zero waiting
-        let reAuth = await store.authorizeClient(name: "Claude Desktop", version: "1.2.1", transportDescription: "Unix socket")
+        // 2. Reconnect with the client token is immediately trusted; the name alone is not
+        let token = try #require(await store.clientToken(for: MCPApprovalStore.normalizeClientID("Claude Desktop")))
+        let reAuth = await store.authorizeClient(
+            name: "Claude Desktop", version: "1.2.1", transportDescription: "Unix socket", clientToken: token
+        )
         #expect(reAuth == true)
+        let byName = await store.authorizeClient(
+            name: "Claude Desktop", version: "1.2.1", transportDescription: "Unix socket", timeout: .milliseconds(50)
+        )
+        #expect(byName == false)
 
         // 3. Persistence across store reload
         let reloaded = MCPApprovalStore(storageURL: storeURL)
-        let reloadedAuth = await reloaded.authorizeClient(name: "Claude Desktop", version: "1.2.1", transportDescription: "Unix socket")
+        let reloadedAuth = await reloaded.authorizeClient(
+            name: "Other name", version: "1.2.1", transportDescription: "Unix socket", clientToken: token
+        )
         #expect(reloadedAuth == true)
+        #expect(!(try String(contentsOf: storeURL, encoding: .utf8)).contains(token))
 
         // 4. Deny flow
         let denyTask = Task {
@@ -920,13 +930,14 @@ struct AfterTalkMCPTests {
     @Test("MCP Activity records approved client's actual displayName instead of generic 'MCP Client'")
     func testMCPActivityUsesApprovedClientDisplayName() async throws {
         let store = MCPApprovalStore(storageURL: nil, autoApproveAll: false)
-        await store.preApprove(name: "Claude Code", version: "1.0.24")
+        let token = await store.preApprove(name: "Claude Code", version: "1.0.24")
 
         let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
         let (server, eventTask) = await MCPServerFactory.makeServer(
             backend: backend,
             approvalStore: store,
-            transportDescription: "Unix socket (mcp.sock)"
+            transportDescription: "Unix socket (mcp.sock)",
+            sessionClientToken: { token }
         )
         let (cTx, sTx) = InMemoryTransport.makePair()
         try await server.start(transport: sTx)

@@ -29,21 +29,45 @@ import Glibc
 
 /// Optional 1-line metadata preamble written by `aft mcp` before splicing raw JSON-RPC
 /// traffic to `AfterTalkGUI`'s `mcp.sock`, so `MCPActivityScreen` can show the caller's PID/parent.
+///
+/// The peer writes every field itself. Only `clientToken`, a secret issued when the user approved the
+/// client, identifies it.
 public struct MCPBridgePreamble: Codable, Equatable, Sendable {
     public let aftertalkBridge: Int
     public let pid: Int32
     public let parentProcess: String
+    public let clientToken: String?
 
     enum CodingKeys: String, CodingKey {
         case aftertalkBridge = "aftertalk_bridge"
         case pid
         case parentProcess = "parent_process"
+        case clientToken = "client_token"
     }
 
-    public init(pid: Int32 = ProcessInfo.processInfo.processIdentifier, parentProcess: String = "") {
+    public init(
+        pid: Int32 = ProcessInfo.processInfo.processIdentifier,
+        parentProcess: String = "",
+        clientToken: String? = nil
+    ) {
         self.aftertalkBridge = 1
         self.pid = pid
         self.parentProcess = parentProcess
+        self.clientToken = clientToken
+    }
+
+    /// Environment variable `aft mcp` reads the client token from.
+    public static let clientTokenEnvironmentKey = "AFTERTALK_MCP_CLIENT_TOKEN"
+}
+
+/// The client token from a connection's preamble, set on the read queue before any JSON-RPC line is passed on.
+private final class PreambleTokenBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var token: String?
+
+    var value: String? {
+        get { lock.withLock { token } }
+        set { lock.withLock { token = newValue } }
     }
 }
 
@@ -131,6 +155,10 @@ public actor UnixSocketTransport: Transport {
     /// Optional bridge preamble parsed from the first line if the peer is `aft mcp`.
     public private(set) var preamble: MCPBridgePreamble?
     private let onPreamble: (@Sendable (MCPBridgePreamble) -> Void)?
+    private let preambleToken = PreambleTokenBox()
+
+    /// The client token the peer sent in its bridge preamble, if any.
+    public nonisolated var bridgeClientToken: String? { preambleToken.value }
 
     public init(
         fd: Int32,
@@ -161,6 +189,7 @@ public actor UnixSocketTransport: Transport {
 
         let continuation = messageContinuation
         let preambleHook = onPreamble
+        let tokenBox = preambleToken
         let handle = fdHandle
         let writes = writeQueue
         let state = UnixSocketReaderState()
@@ -194,6 +223,7 @@ public actor UnixSocketTransport: Transport {
                             state.checkedPreamble = true
                             if let decoded = try? JSONDecoder().decode(MCPBridgePreamble.self, from: line),
                                decoded.aftertalkBridge == 1 {
+                                tokenBox.value = decoded.clientToken
                                 Task { [weak self] in
                                     await self?.storePreamble(decoded)
                                 }
@@ -664,9 +694,11 @@ public enum UnixSocketStdioProxy {
 
     /// ``runIfAvailable(socketPath:)`` with explicit descriptors, which the caller keeps ownership of.
     static func runIfAvailable(socketPath: String, input: Int32, output: Int32) async throws -> Bool {
+        let clientToken = ProcessInfo.processInfo.environment[MCPBridgePreamble.clientTokenEnvironmentKey]
         let preamble = MCPBridgePreamble(
             pid: ProcessInfo.processInfo.processIdentifier,
-            parentProcess: "aft mcp"
+            parentProcess: "aft mcp",
+            clientToken: clientToken.flatMap { $0.isEmpty ? nil : $0 }
         )
         let preambleLine: Data? = (try? JSONEncoder().encode(preamble)).map { data in
             var line = data

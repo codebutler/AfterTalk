@@ -245,15 +245,20 @@ struct MCPHardeningTests {
             users: [AFPServerUser(username: "eric", password: "classic9")]
         ) { spec in
             let store = MCPApprovalStore(storageURL: nil)
-            await store.preApprove(name: "Viewer", readOnly: true)
-            await store.preApprove(name: "Editor")
+            let tokens = [
+                "Viewer": await store.preApprove(name: "Viewer", readOnly: true),
+                "Editor": await store.preApprove(name: "Editor"),
+            ]
             let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
             let transport = Value.object([
                 "type": .string("tcp"), "host": .string("127.0.0.1"), "port": .int(Int(try #require(spec.port))),
             ])
 
             func call(_ clientName: String, _ tool: String, _ arguments: [String: Value]) async throws -> CallTool.Result {
-                let (server, events) = await MCPServerFactory.makeServer(backend: backend, approvalStore: store)
+                let token = tokens[clientName]
+                let (server, events) = await MCPServerFactory.makeServer(
+                    backend: backend, approvalStore: store, sessionClientToken: { token }
+                )
                 let (clientSide, serverSide) = InMemoryTransport.makePair()
                 try await server.start(transport: serverSide)
                 let client = Client(name: clientName, version: "1")
@@ -608,11 +613,13 @@ struct MCPHardeningTests {
     @Test("Revoking a client makes it read-only and ends its session", .timeLimit(.minutes(1)))
     func revokeEndsSession() async throws {
         let store = MCPApprovalStore(storageURL: nil)
-        await store.preApprove(name: "Agent")
+        let token = await store.preApprove(name: "Agent")
         #expect(await store.isClientReadOnly("Agent") == false)
 
         let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
-        let (server, events) = await MCPServerFactory.makeServer(backend: backend, approvalStore: store)
+        let (server, events) = await MCPServerFactory.makeServer(
+            backend: backend, approvalStore: store, sessionClientToken: { token }
+        )
         let (clientSide, serverSide) = InMemoryTransport.makePair()
         try await server.start(transport: serverSide)
         let client = Client(name: "Agent", version: "1")
@@ -787,6 +794,72 @@ struct MCPHardeningTests {
         }
         #expect(try await post(port, Self.initialize).statusCode == 200)
         #expect(try await post(port, Self.initialize, authorization: "bearer \(Self.token)").statusCode == 200)
+        await server.stop()
+        await backend.shutdown()
+    }
+
+    @Test("A stateless request that names an approved client without its token is asked about again",
+          .timeLimit(.minutes(1)))
+    func statelessClientNameIsNotIdentity() async throws {
+        let store = MCPApprovalStore(storageURL: nil)
+        let tokenA = await store.preApprove(name: "A")
+        let tokenViewer = await store.preApprove(name: "Viewer", readOnly: true)
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        let server = LocalMCPHTTPServer(
+            bindHost: "127.0.0.1", port: 0, bearerToken: Self.token,
+            acceptsClientToken: { await store.isClientToken($0) }
+        ) { desc in
+            await MCPServerFactory.makeServer(backend: backend, approvalStore: store, transportDescription: desc).0
+        }
+        try await server.start()
+        let port = await server.boundPort
+
+        func statelessCall(id: Int, claiming name: String, bearer: String) async throws -> (Int, String) {
+            let body = Data("""
+                {"jsonrpc":"2.0","id":\(id),"method":"tools/call","params":{"name":"talk_list_interfaces","arguments":{},\
+                "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",\
+                "io.modelcontextprotocol/clientCapabilities":{},\
+                "io.modelcontextprotocol/clientInfo":{"name":"\(name)","version":"1"}}}}
+                """.utf8)
+            var request = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)/mcp")))
+            request.httpMethod = "POST"
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+            request.setValue("2026-07-28", forHTTPHeaderField: "MCP-Protocol-Version")
+            request.setValue("tools/call", forHTTPHeaderField: "Mcp-Method")
+            request.setValue("talk_list_interfaces", forHTTPHeaderField: "Mcp-Name")
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return (try #require(response as? HTTPURLResponse).statusCode, String(decoding: data, as: UTF8.self))
+        }
+
+        // Claiming A's name with the shared token waits for the user, who denies it.
+        let spoofed = Task { try await statelessCall(id: 1, claiming: "A", bearer: Self.token) }
+        let promptDeadline = ContinuousClock.now + .seconds(10)
+        while await store.snapshot().pendingApprovals.isEmpty, ContinuousClock.now < promptDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard let prompt = await store.snapshot().pendingApprovals.first else {
+            Issue.record("No approval prompt: \(try await spoofed.value)")
+            return
+        }
+        #expect(prompt.displayName == "A")
+        await store.deny(requestID: prompt.id)
+        let (_, spoofedBody) = try await spoofed.value
+        #expect(spoofedBody.contains("was not approved"))
+        #expect(await store.snapshot().recentActivity.isEmpty)
+
+        // A's token admits it at once, whatever name the request reports.
+        let (_, genuine) = try await statelessCall(id: 2, claiming: "Someone else", bearer: tokenA)
+        #expect(!genuine.contains("\"error\""))
+        #expect(await store.snapshot().recentActivity.first?.clientName == "A")
+
+        // Another approved client claiming A's name stays itself.
+        _ = try await statelessCall(id: 3, claiming: "A", bearer: tokenViewer)
+        #expect(await store.snapshot().recentActivity.first?.clientName == "Viewer")
+        #expect(await store.snapshot().pendingApprovals.isEmpty)
+
         await server.stop()
         await backend.shutdown()
     }

@@ -182,7 +182,8 @@ final class MCPBridgeService {
                 let (server, eventTask) = await MCPServerFactory.makeServer(
                     backend: backend,
                     approvalStore: store,
-                    transportDescription: transportDesc
+                    transportDescription: transportDesc,
+                    sessionClientToken: { transport.bridgeClientToken }
                 )
                 do {
                     try await server.start(transport: transport)
@@ -201,6 +202,7 @@ final class MCPBridgeService {
                     bindHost: "127.0.0.1",
                     port: max(1, min(65535, desiredPort)),
                     bearerToken: currentHTTPToken(),
+                    acceptsClientToken: { await store.isClientToken($0) },
                     makeServer: { transportDesc in
                         let (srv, _) = await MCPServerFactory.makeServer(
                             backend: backend,
@@ -337,6 +339,18 @@ final class MCPBridgeService {
         }
         Task {
             await approvalStore.revoke(clientID: client.id)
+            await refreshApprovalSnapshot()
+        }
+    }
+
+    /// Copies the selected client's token, which it presents as its HTTP bearer token or in
+    /// `AFTERTALK_MCP_CLIENT_TOKEN` for `aft mcp`, so AfterTalk recognizes it without asking again.
+    func copySelectedApprovedToken() {
+        guard let client = selectedApproved, !isDemoSeeded else { return }
+        Task {
+            if let token = await approvalStore.clientToken(for: client.id) {
+                PlatformBridge.copyToClipboard(token)
+            }
             await refreshApprovalSnapshot()
         }
     }

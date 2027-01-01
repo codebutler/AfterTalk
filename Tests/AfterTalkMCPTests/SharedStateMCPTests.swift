@@ -75,21 +75,24 @@ struct SharedStateMCPTests {
         await backend.shutdown()
     }
 
-    @Test("Approving a client answers all its waiting requests, and no other client's")
+    @Test("Approving a session answers all its waiting requests, and none from another with the same name")
     func parallelApproval() async throws {
         let store = MCPApprovalStore(storageURL: nil)
-        func request(_ name: String, timeout: Duration = .seconds(60)) -> Task<Bool, Never> {
-            Task { await store.authorizeClient(name: name, version: "1", transportDescription: "t", timeout: timeout) }
+        let session = UUID()
+        func request(_ name: String, session: UUID) -> Task<Bool, Never> {
+            Task { await store.admitClient(name: name, version: "1", transportDescription: "t", sessionKey: session) != nil }
         }
-        let first = request("X"), second = request("X"), other = request("Y")
-        while await store.snapshot().pendingApprovals.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
-        let pending = await store.snapshot().pendingApprovals
-        await store.approve(requestID: try #require(pending.first { $0.displayName == "X" }).id)
-        #expect(await first.value)
-        #expect(await second.value)
-        let left = await store.snapshot().pendingApprovals
-        #expect(left.map(\.displayName) == ["Y"])
-        await store.deny(requestID: try #require(left.first).id)
+        let first = request("X", session: session), second = request("X", session: session)
+        while await store.snapshot().pendingApprovals.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        await store.approve(requestID: try #require(await store.snapshot().pendingApprovals.first).id)
+        let firstAnswer = await first.value
+        let secondAnswer = await second.value
+        #expect(firstAnswer && secondAnswer)
+        #expect(await store.snapshot().pendingApprovals.isEmpty)
+
+        let other = request("X", session: UUID())
+        while await store.snapshot().pendingApprovals.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        await store.deny(requestID: try #require(await store.snapshot().pendingApprovals.first).id)
         #expect(await !other.value)
     }
 
