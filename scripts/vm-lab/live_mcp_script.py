@@ -15,16 +15,28 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from live_chat_app import NAME, PROGRAM, ROOM, ROOT, named  # noqa: E402
-from live_mac import Mac, Network, Server, log, print_screenshots  # noqa: E402
+from live_mac import MENU_BAR_ROWS, Mac, Network, Server, log, print_screenshots  # noqa: E402
 from live_mcp_chat import MCP  # noqa: E402
 from live_tests import APPLE_MENU, ASSISTANT_HOST, MAC_OS_81, boot_to_desktop  # noqa: E402
 
 PASSWORD = "secret8"  # At most 8 characters
+
+
+def empty_boxes(mac: Mac) -> List[Tuple[int, int]]:
+    """The checkboxes of Mac OS 8 without a mark: 12 dots wide and high, black around light gray."""
+    pixels = mac.pixels()
+
+    def level(x: int, y: int) -> int:
+        return pixels[((y - MENU_BAR_ROWS) * mac.width + x) * 3]
+
+    return [(x + 6, y + 6) for y in range(MENU_BAR_ROWS, mac.height - 12) for x in range(mac.width - 12)
+            if all(level(x + i, y) == 0 == level(x + i, y + 11) for i in range(12))
+            and all(level(x + i, y + j) > 200 for i in range(2, 10) for j in range(2, 10))]
 
 
 def drive(mcp: MCP, room: Server, mac: Mac, program: Path, wire: Dict[str, Any]) -> None:
@@ -61,7 +73,14 @@ def drive(mcp: MCP, room: Server, mac: Mac, program: Path, wire: Dict[str, Any])
     mac.screenshot("users")
     mac.key("alt+o")
     time.sleep(4)
-    mac.screenshot("owner")
+    mac.choose_menu((422, 195), (422, 212), "owner")  # Identity, Sharing
+    time.sleep(2)
+    for x, y in empty_boxes(mac)[-1:]:
+        mac.click(x, y)
+        time.sleep(1)
+    mac.screenshot("allowed")
+    mac.key("alt+w")
+    time.sleep(3)
     linking = {**wire, "credentials": {"mode": "password", "username": "Owner", "password": PASSWORD}}
     there = {**linking, "target": ASSISTANT_HOST}
     mcp.call("ppc_list_ports", there, must=False)
