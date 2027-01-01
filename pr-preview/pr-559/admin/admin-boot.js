@@ -14,6 +14,9 @@
 import { loadOrCreateBrowserIdentity, loadSavedHosts, saveRemoteHost } from './admin-crypto.mjs';
 import { BrowserAdminTransport, configuredNostrRelays } from './admin-webrtc.mjs';
 
+/** How often the page asks for the state of the services. */
+const SERVICE_REFRESH_MS = 10_000;
+
 function extractHashKey() {
   const rawHash = window.location.hash.replace(/^#/, '');
   if (!rawHash) return '';
@@ -41,6 +44,7 @@ function normalizeServices(rawServices) {
     serverName: typeof svc?.details?.server_name === 'string'
       ? svc.details.server_name
       : (typeof svc?.details?.server_name?.string === 'string' ? svc.details.server_name.string : ''),
+    error: typeof svc?.last_error === 'string' ? svc.last_error : null,
   }));
 }
 
@@ -54,15 +58,16 @@ async function startAdminApp() {
   const initialAdminKey = extractHashKey();
   const nostrRelays = configuredNostrRelays(window);
 
+  /** The newest connection, also while it is being made. Only this one may change the page. */
   let activeTransport = null;
   let guiHandle = null;
+  let isServiceActionRunning = false;
 
   function disconnectTransport() {
-    if (activeTransport) {
-      try { activeTransport.close(); } catch {}
-      activeTransport = null;
-    }
+    const transport = activeTransport;
+    activeTransport = null;
     window.__AFTERTALK_ADMIN_LIVE_SESSION__ = null;
+    transport?.close();
   }
 
   function buildLivePayload({ ack, status, transportKind, lanAddress = '' }) {
@@ -88,110 +93,120 @@ async function startAdminApp() {
     };
   }
 
-  async function connectLiveP2P({ adminKey = '', daemonPeerID = '' }) {
+  /**
+   * Connects and shows the host, instead of the one before. A second attempt ends the first, whose
+   * outcome no longer counts.
+   *
+   * @param handshake Signs in on the transport and resolves with `{ ack, status }`.
+   * @param details What `buildLivePayload` and the saved host need to know about the connection.
+   */
+  async function connectLive(handshake, details, savedDetails = {}) {
     disconnectTransport();
     window.__AFTERTALK_ADMIN_LAST_ERROR__ = null;
 
+    let isLive = false;
+    const transport = new BrowserAdminTransport({
+      onClose: () => {
+        if (activeTransport !== transport || !isLive) return;
+        activeTransport = null;
+        window.__AFTERTALK_ADMIN_LIVE_SESSION__ = null;
+        guiHandle?.adminConnectionLost();
+      },
+    });
+    activeTransport = transport;
+
     try {
-      const transport = new BrowserAdminTransport({
-        onClose: () => {
-          if (activeTransport === transport) activeTransport = null;
-        },
-      });
-      activeTransport = transport;
-
-      const { ack, status } = await transport.connectAndHandshakeP2P({
-        relays: nostrRelays,
-        identity,
-        adminKey,
-        daemonPeerID,
-        clientLabel: 'Browser Admin',
-      });
-
-      const livePayload = buildLivePayload({
-        ack,
-        status,
-        transportKind: 'p2p_direct',
-      });
-
+      const { ack, status } = await handshake(transport);
+      const livePayload = buildLivePayload({ ack, status, ...details });
       await saveRemoteHost({
         id: livePayload.hostID,
         hostName: livePayload.hostName,
         daemonPeerID: livePayload.daemonPeerID,
-        transport: 'p2p_direct',
+        transport: details.transportKind,
         role: livePayload.role,
         lastConnectedAt: new Date().toISOString(),
+        ...savedDetails,
       });
-
+      if (activeTransport !== transport) return;
+      if (transport.isClosed) throw new Error('The remote host closed the connection.');
+      isLive = true;
       window.__AFTERTALK_ADMIN_LIVE_SESSION__ = {
         ...livePayload,
         serviceCount: livePayload.services.length,
         pairedFresh: Boolean(ack.pairingResult),
       };
-
       guiHandle?.applyAdminLiveSession(livePayload);
     } catch (err) {
+      transport.close();
+      if (activeTransport !== transport) return;
+      activeTransport = null;
       const msg = String(err?.message || err);
       window.__AFTERTALK_ADMIN_LAST_ERROR__ = msg;
       guiHandle?.setAdminError(msg);
     }
   }
 
-  async function connectLiveLAN({ url, tlsFingerprint, adminKey }) {
-    disconnectTransport();
-    window.__AFTERTALK_ADMIN_LAST_ERROR__ = null;
+  function connectLiveP2P({ adminKey = '', daemonPeerID = '' }) {
+    return connectLive((transport) => transport.connectAndHandshakeP2P({
+      relays: nostrRelays, identity, adminKey, daemonPeerID, clientLabel: 'Browser Admin',
+    }), { transportKind: 'p2p_direct' });
+  }
 
+  function connectLiveLAN({ url, tlsFingerprint, adminKey }) {
+    let lanAddress = '';
     try {
-      const saved = await loadSavedHosts();
-      const matchedSaved = saved.find((h) => h.wsURL === url);
-      const transport = new BrowserAdminTransport({
-        onClose: () => {
-          if (activeTransport === transport) activeTransport = null;
-        },
-      });
-      activeTransport = transport;
-
-      const { ack, status } = await transport.connectAndHandshakeWebSocket({
+      const { hostname, port, protocol } = new URL(url);
+      lanAddress = `${hostname}:${port || (protocol === 'wss:' ? 443 : 80)}`;
+    } catch {} // The connection below reports what is wrong with it.
+    return connectLive(async (transport) => {
+      const matchedSaved = (await loadSavedHosts()).find((h) => h.wsURL === url);
+      return transport.connectAndHandshakeWebSocket({
         wsURL: url,
         identity,
         adminKey,
         daemonPeerID: matchedSaved?.daemonPeerID || '',
         clientLabel: 'Browser Admin',
       });
+    }, { transportKind: 'lan_https', lanAddress }, { wsURL: url, tlsFingerprint: tlsFingerprint || '' });
+  }
 
-      const parsedURL = new URL(url);
-      const lanAddress = `${parsedURL.hostname}:${parsedURL.port || (parsedURL.protocol === 'wss:' ? 443 : 80)}`;
-      const livePayload = buildLivePayload({
-        ack,
-        status,
-        transportKind: 'lan_https',
-        lanAddress,
-      });
+  /** Shows the services as the daemon reports them now. */
+  async function refreshServices(transport, { endsAction = false, error = '' } = {}) {
+    const status = await transport.getStatus();
+    if (activeTransport !== transport) return;
+    const services = normalizeServices(status?.services);
+    const session = window.__AFTERTALK_ADMIN_LIVE_SESSION__;
+    if (session) Object.assign(session, { services, serviceCount: services.length });
+    if (endsAction) (window.__AFTERTALK_ADMIN_SERVICE_REPORTS__ ??= []).push({ services, error });
+    guiHandle?.updateAdminServices({ services, endsAction, error });
+  }
 
-      await saveRemoteHost({
-        id: livePayload.hostID,
-        hostName: livePayload.hostName,
-        daemonPeerID: livePayload.daemonPeerID,
-        wsURL: url,
-        tlsFingerprint: tlsFingerprint || '',
-        transport: 'lan_https',
-        role: livePayload.role,
-        lastConnectedAt: new Date().toISOString(),
-      });
-
-      window.__AFTERTALK_ADMIN_LIVE_SESSION__ = {
-        ...livePayload,
-        serviceCount: livePayload.services.length,
-        pairedFresh: Boolean(ack.pairingResult),
-      };
-
-      guiHandle?.applyAdminLiveSession(livePayload);
+  /** Starts, stops or restarts a service of the daemon. */
+  async function runServiceAction({ serviceID, action }) {
+    const transport = activeTransport;
+    isServiceActionRunning = true;
+    let error = '';
+    try {
+      await transport.serviceAction(serviceID, action);
     } catch (err) {
-      const msg = String(err?.message || err);
-      window.__AFTERTALK_ADMIN_LAST_ERROR__ = msg;
-      guiHandle?.setAdminError(msg);
+      error = String(err?.message || err);
+    }
+    try {
+      await refreshServices(transport, { endsAction: true, error });
+    } catch {
+      // Without an answer the state is unknown, so the page says that the connection is lost.
+      transport.close();
+    } finally {
+      isServiceActionRunning = false;
     }
   }
+
+  // The daemon does not announce changes, such as those made on the host itself.
+  setInterval(() => {
+    const transport = activeTransport;
+    if (!window.__AFTERTALK_ADMIN_LIVE_SESSION__ || !transport || isServiceActionRunning || document.hidden) return;
+    refreshServices(transport).catch(() => transport.close());
+  }, SERVICE_REFRESH_MS);
 
   async function browseLiveHostPath(pathStr) {
     if (!activeTransport) {
@@ -256,6 +271,11 @@ async function startAdminApp() {
     },
     onAdminBrowsePath(pathStr) {
       void browseLiveHostPath(pathStr);
+      return true;
+    },
+    onAdminServiceAction(request) {
+      if (!window.__AFTERTALK_ADMIN_LIVE_SESSION__ || !activeTransport) return false;
+      void runServiceAction(request);
       return true;
     },
     onAdminDisconnect() {
