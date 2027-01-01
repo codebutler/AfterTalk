@@ -8,7 +8,8 @@
 import Foundation
 import Testing
 
-@Suite("aft: help and documentation", .timeLimit(.minutes(1)))
+// Finishes in seconds alone, but each `aft` can wait a while for its turn on a busy machine.
+@Suite("aft: help and documentation", .timeLimit(.minutes(5)))
 struct ReferenceTests {
     let computer: AftComputer
 

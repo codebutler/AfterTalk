@@ -189,6 +189,16 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-
 
+      # Cloning the packages takes two minutes on a Mac. Both Mac jobs use these clones.
+      - name: Load the packages
+        id: packages
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          key: ${{ runner.os }}-packages-v1-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-packages-v1-
+
       # A file counts as changed when its date differs from the one in the last build, and a checkout has
       # only new dates. So a file's date comes from its content, here and when main saved its build.
       - name: Get the packages and date all files by their content
@@ -221,6 +231,13 @@ jobs:
             !.build/arm64-apple-macosx/debug/*.xctest
             !.build/arm64-apple-macosx/debug/*.dSYM
           key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save the packages
+        if: true && steps.packages.outputs.cache-hit != 'true'  # TRIAL
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          key: ${{ steps.packages.outputs.cache-primary-key }}
 
       - name: TRIAL sizes
         run: |
@@ -303,6 +320,16 @@ jobs:
           grep -q "InternalImportsByDefault" AfterTalk.xcodeproj/project.pbxproj
           grep -q "MemberImportVisibility" AfterTalk.xcodeproj/project.pbxproj
           grep -q "ExistentialAny" AfterTalk.xcodeproj/project.pbxproj
+
+      # Cloning the packages takes two minutes on a Mac. Both Mac jobs use these clones.
+      - name: Load the packages
+        id: packages
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          key: ${{ runner.os }}-packages-v1-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-packages-v1-
 
       # A file counts as changed when its date differs from the one in the last build, and a checkout has
       # only new dates. So a file's date comes from its content, here and when main saved its build.
