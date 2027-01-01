@@ -4,6 +4,7 @@
 import AFPServer
 import AFPSession
 import AppleTalkCore
+import AppleTalkP2P
 import Foundation
 import Shared
 import Testing
@@ -89,6 +90,80 @@ struct FileSharingServiceTests {
 
             #expect(await sharing.stopAndWait())
             #expect(!sharing.isRunning && !sharing.autoStart)
+        }
+    }
+
+    @Test("What a peer may do with a share ends with the share, also when another one gets its name")
+    func overridesOfRemovedShare() async throws {
+        try await sharing { sharing, _ in
+            let store = TrustStore(storageURL: nil)
+            let peer = String(repeating: "a", count: 64)
+            _ = store.recordIncomingRequest(
+                peerID: peer, displayName: "Ann", zoneName: "", note: "", inviteToken: nil, privacyPolicy: .directoryAndCodes
+            )
+            _ = store.approveIncoming(peerID: peer, shareOverrides: [:])
+            let manager = P2PManager(identity: try NodeIdentity(), trustStore: store)
+            sharing.p2pManagerProvider = { manager }
+            func allow(_ name: String) { store.setShareOverride(peerID: peer, shareName: name, level: .readWrite) }
+            var allowed: [String] { store.trustedPeers[0].shareOverrides.keys.sorted() }
+
+            allow("First")
+            allow("Second")
+            sharing.selectedVolumeIndex = 0
+            sharing.removeSelectedVolume()
+            #expect(allowed == ["Second"])
+
+            // The same name for another folder.
+            let second = sharing.volumes[0]
+            sharing.replaceVolume(second.id, withFolderAt: second.path + "/New", name: "Second")
+            #expect(sharing.volumes.map(\.name) == ["Second"] && sharing.volumes[0].path.hasSuffix("/Second/New"))
+            #expect(allowed.isEmpty)
+
+            // A bridged volume keeps them while it is the same volume.
+            var config = RemoteAFPProxyConfig(host: "127.0.0.1", remoteVolume: "Attic", displayName: "Old Mac", isGuest: true)
+            let bridged = sharing.addProxyVolume(config: config)
+            @MainActor func update() {
+                sharing.updateProxyVolume(
+                    id: bridged.id, config: config, password: nil, keepExistingPassword: false,
+                    p2pAudience: .localLANOnly, guestReadOnly: true
+                )
+            }
+            allow("Old Mac")
+            config.host = "LOCALHOST"
+            update()
+            #expect(allowed.isEmpty)
+            allow("Old Mac")
+            config.host = "localhost"
+            update()
+            #expect(allowed == ["Old Mac"])
+            config.remoteVolume = "Cellar"
+            update()
+            #expect(allowed.isEmpty)
+        }
+    }
+
+    @Test("A volume of another server opens read-only when its box is checked")
+    func readOnlyBridge() async throws {
+        try await sharing { sharing, _ in
+            let config = RemoteAFPProxyConfig(host: "127.0.0.1", remoteVolume: "Attic", isGuest: true)
+            _ = sharing.addProxyVolume(config: config)
+            let index = sharing.volumes.count - 1
+            for isReadOnly in [true, false] {
+                sharing.updateVolume(at: index, isReadOnly: isReadOnly)
+                #expect(sharing.volumes[index].isReadOnly == isReadOnly)
+                #expect(sharing.volumes[index].remoteAFPConfig?.isReadOnly == isReadOnly)
+            }
+        }
+    }
+
+    @Test("A shared folder that is missing does not keep the others from being shared")
+    func missingFolder() async throws {
+        try await sharing { sharing, networks in
+            sharing.volumes.append(SharedVolumeConfig(name: "Gone", path: sharing.volumes[0].path + "/Gone"))
+            sharing.start(on: networks)
+            try await wait { sharing.isRunning || !sharing.errorMessage.isEmpty }
+            #expect(sharing.isRunning && sharing.errorMessage == "")
+            #expect(sharing.warning.hasPrefix("Not found: Gone."))
         }
     }
 
