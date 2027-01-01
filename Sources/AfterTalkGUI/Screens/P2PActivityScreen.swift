@@ -45,11 +45,11 @@ struct P2PActivityScreen: Screen {
 
                 if snap.isRunning {
                     headerTitle = "Peer Sharing is on."
-                    headerSubtitle = "ID \(snap.fingerprint), \(snap.visibility.displayLabel), \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online, \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
+                    headerSubtitle = "Fingerprint \(snap.fingerprint), \(snap.visibility.displayLabel), \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online, \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
                     headerControl = .running { [self] in p2p.stop() }
                 } else if p2p.isStarting {
                     headerTitle = "Starting Peer Sharing..."
-                    headerSubtitle = "ID \(snap.fingerprint), Connecting to signaling relays..."
+                    headerSubtitle = "Fingerprint \(snap.fingerprint), Connecting to signaling relays..."
                     headerControl = .starting { [self] in p2p.stop() }
                 } else {
                     headerTitle = "Peer Sharing is off."

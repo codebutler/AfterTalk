@@ -29,19 +29,19 @@ extension SettingsScreen {
             title = "Peer Sharing is on."
             let vis = snap.visibility.displayLabel
             subtitle = p2p.statusFeedback.isEmpty
-                ? "ID \(snap.fingerprint), \(vis), \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online, \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
+                ? "Fingerprint \(snap.fingerprint), \(vis), \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online, \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
                 : p2p.statusFeedback
             control = .running { [self] in p2p.stop() }
         } else if p2p.isStarting {
             title = "Starting Peer Sharing..."
             subtitle = p2p.statusFeedback.isEmpty
-                ? "ID \(snap.fingerprint), Connecting to signaling relays..."
+                ? "Fingerprint \(snap.fingerprint), Connecting to signaling relays..."
                 : p2p.statusFeedback
             control = .starting { [self] in p2p.stop() }
         } else {
             title = "Peer Sharing is off."
             subtitle = p2p.statusFeedback.isEmpty
-                ? "ID \(snap.fingerprint), Connect with trusted peers over the internet."
+                ? "Fingerprint \(snap.fingerprint), Connect with trusted peers over the internet."
                 : p2p.statusFeedback
             control = .stopped(canStart: true) { [self] in p2p.start() }
         }
@@ -885,7 +885,7 @@ extension SettingsScreen {
 
                 // 3. Crisp recessed Fingerprint well inside group box
                 let full = P2PService.formattedFullPublicKey(card.peerID)
-                PlatinumGroupBox("Fingerprint \(card.fingerprint)", width: modalW) {
+                PlatinumGroupBox("Peer ID, Fingerprint \(card.fingerprint)", width: modalW) {
                     ListWell(
                         "##p2p_dir_fp_well",
                         size: ImVec2(modalW - 20, 44),
@@ -1117,7 +1117,7 @@ extension SettingsScreen {
 
     @UIBuilder private func renderP2PFingerprintBox(peerID: String, shortFingerprint: String, width: Float) -> Void {
         let full = P2PService.formattedFullPublicKey(peerID)
-        PlatinumGroupBox("Fingerprint \(shortFingerprint)", width: width) {
+        PlatinumGroupBox("Peer ID, Fingerprint \(shortFingerprint)", width: width) {
             GenevaScope {
                 Text(full.line1)
                 Text(full.line2)

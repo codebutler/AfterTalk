@@ -321,7 +321,7 @@ final class SetupWizardState {
         case .unlisted:
             return "Hidden from the Directory. Friends can still connect using your peer code or an invite link."
         case .discoverable:
-            return "Listed in the Directory. Anyone new must ask for your approval before connecting."
+            return "Listed in the Directory. Anyone new must send you a trust request before connecting."
         case .publicOpen:
             return "Listed in the Directory as open. Guests can connect to public read-only shares right away."
         }

@@ -882,7 +882,7 @@ struct SetupWizardScreen: Screen {
             let mcpDetails: String = {
                 guard d.enableMCP else { return "—" }
                 var parts = ["Ready for Claude / Cursor"]
-                if d.mcpReadOnly { parts.append("Read-Only") }
+                if d.mcpReadOnly { parts.append("Read-only") }
                 return parts.joined(separator: ", ")
             }()
             var enabledExtras: [String] = []

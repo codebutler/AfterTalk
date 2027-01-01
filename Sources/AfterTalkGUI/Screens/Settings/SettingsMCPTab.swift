@@ -99,7 +99,7 @@ extension SettingsScreen {
                     mcp.restartIfRunning()
                 }
             )
-            Checkbox("Read-Only Mode (disable file writes, deletes, printing, and remote Apple Events)", value: readOnlyBinding)
+            Checkbox("Read-only mode (disable file writes, deletes, printing, and remote Apple Events)", value: readOnlyBinding)
 
             Spacing()
 

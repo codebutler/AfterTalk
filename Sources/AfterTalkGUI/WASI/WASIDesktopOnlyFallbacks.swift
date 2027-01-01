@@ -165,7 +165,7 @@ final class MCPBridgeService {
 extension MCPBridgeService {
     var activityPresentation: MCPActivityPresentation {
         let subtitle: String
-        let readOnlyPrefix = readOnly ? "Read-Only, " : ""
+        let readOnlyPrefix = readOnly ? "Read-only, " : ""
         if !isListening {
             subtitle = "Start WebMCP here or in Settings > MCP to accept browser AI agent tool calls."
         } else if webMCPBrowserSupported {
@@ -242,7 +242,7 @@ extension SettingsScreen {
                     mcp.updateStatusLine()
                 }
             )
-            Checkbox("Read-Only Mode (disable AFP writes, deletes, and ANA remote input)", value: readOnlyBinding)
+            Checkbox("Read-only mode (disable AFP writes, deletes, and ANA remote input)", value: readOnlyBinding)
             Spacing()
             Caption("Exposes AfterTalk's live EtherTalk Phase 2, AFP 2.2, Apple Network Assistant, and AppleScript tools to browser AI agents with zero local server required.")
         }

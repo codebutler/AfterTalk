@@ -180,7 +180,7 @@ final class MCPBridgeService {
         }
         var parts = ["Unix socket ready"]
         if readOnly {
-            parts.append("Read-Only")
+            parts.append("Read-only")
         }
         statusMessage = parts.joined(separator: ", ")
     }

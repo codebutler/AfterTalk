@@ -84,7 +84,7 @@ struct AddAdminKeyDialog: Screen {
             SameLine()
             SetCursorPosX(labelColX)
             SetNextItemWidth(fieldW)
-            Combo("##add_key_role", currentItem: roleBinding, items: ["Admin", "Read-Only"])
+            Combo("##add_key_role", currentItem: roleBinding, items: ["Admin", "Read-only"])
 
             Spacing()
             Text("Admin Key:").alignTextToFramePadding()

@@ -454,7 +454,7 @@ public enum AFPShareAccessLevel: String, Codable, CaseIterable, Sendable {
     public var displayLabel: String {
         switch self {
         case .hidden: return "Hidden"
-        case .readOnly: return "Read-Only"
+        case .readOnly: return "Read-only"
         case .readWrite: return "Read & Write"
         }
     }
@@ -472,7 +472,7 @@ public enum AFPP2PAudience: String, Codable, CaseIterable, Sendable {
         case .localLANOnly: return "Local LAN only"
         case .trustedReadOnly: return "Trusted Peers (Read-only)"
         case .trustedReadWrite: return "Trusted Peers (Read & Write)"
-        case .publicReadOnly: return "Public & Trusted (Read-Only)"
+        case .publicReadOnly: return "Public & Trusted (Read-only)"
         }
     }
 }
