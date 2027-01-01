@@ -47,6 +47,5 @@ Give the `file:line` and the input or sequence of events that triggers each Impo
 ## Skip
 
 - Vendored code: `Packages/SwiftImGui/Sources/CImGui/imgui/`, `Packages/CLibDataChannel/` and `scripts/wasm/demo/vendor/`, unless the pull request changes how it is built or updated
-- Specification text and scans in `docs/specs/`
 - Images, fonts and other binary assets
 - Anything the compiler or an existing CI check already reports
