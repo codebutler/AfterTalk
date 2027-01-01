@@ -4,6 +4,7 @@
 // Native WebRTC links to peers: offers, answers, sessions, and recovery of lost links.
 
 #if !os(WASI)
+import AfterTalkChat
 import AFPServer
 import AppleTalkCore
 import AppleTalkRouter
@@ -423,6 +424,7 @@ extension P2PManager {
               activeSessions[key]?.sessionNonce == session.sessionNonce,
               activeSessions[key]?.isAnnounced == false else { return }
         activeSessions[key]?.isAnnounced = true
+        await joinLobby(peerID: key)
         notifCont.yield(.peerConnected(
             peerID: key, displayName: session.displayName, relayed: session.linkFanout.isRelayed
         ))
@@ -471,6 +473,7 @@ extension P2PManager {
 
     func teardownSession(_ session: PeerSession) async {
         peerOriginTable.remove(peerID: session.peerID)
+        if let link = session.lobbyLink { await lobby.disconnect(link) }
         await datagramService.detachPeer(peerID: session.peerID)
         if let port = session.routerPort {
             await detachPeerRouterPort(portID: port.id)

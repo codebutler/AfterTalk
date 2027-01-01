@@ -25,6 +25,9 @@ public struct P2PNodeConfig: Equatable, Sendable {
     /// Configuration for automatic safe `.softSeed` local AppleTalk LAN bridging when one or
     /// more Trusted Peers have `allowRouterBridge == true` (Issue #399).
     public var autoLANBridge: P2PAutoLANBridgeConfig
+    /// Whether this node takes part in the chat Lobby (`docs/P2P_PROTOCOL.md` section 11). The browser
+    /// can't yet.
+    public var lobbyEnabled: Bool
 
     /// Non-blocking local host name suitable for calling from any Swift cooperative context
     /// without invoking deprecated `Host.current()` Mach/DNS lookups.
@@ -46,7 +49,8 @@ public struct P2PNodeConfig: Equatable, Sendable {
         turnServer: TURNServerConfig = TURNServerConfig(),
         advertisedServices: [String] = ["AppleShare"],
         powDifficulty: Int = 12,
-        autoLANBridge: P2PAutoLANBridgeConfig = P2PAutoLANBridgeConfig()
+        autoLANBridge: P2PAutoLANBridgeConfig = P2PAutoLANBridgeConfig(),
+        lobbyEnabled: Bool = true
     ) {
         self.displayName = displayName
         self.zoneName = zoneName
@@ -58,6 +62,7 @@ public struct P2PNodeConfig: Equatable, Sendable {
         self.advertisedServices = advertisedServices
         self.powDifficulty = powDifficulty
         self.autoLANBridge = autoLANBridge
+        self.lobbyEnabled = lobbyEnabled
     }
 }
 

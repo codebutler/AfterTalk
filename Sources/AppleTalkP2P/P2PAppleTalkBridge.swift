@@ -9,6 +9,7 @@
 
 public import Foundation
 import Logging
+public import AfterTalkChat
 public import AppleTalkCore
 public import AppleTalkRouter
 
@@ -39,6 +40,8 @@ public enum P2PControlMessage: Codable, Equatable, Sendable {
     case serviceCapabilities(allowAppleShare: Bool, allowPrinting: Bool)
     case keepalive
     case goodbye
+    /// The exchange between two nodes that have the Lobby turned on (section 11).
+    case lobby(LobbyMessage)
 }
 
 // MARK: - P2P Wire-Level Policy Filter
@@ -499,7 +502,7 @@ public actor P2PRouterPort: RouterPort {
             remoteRoutes = updated
             await applyRemoteRoutes(updated)
 
-        case .serviceCapabilities, .keepalive:
+        case .serviceCapabilities, .keepalive, .lobby:
             break
 
         case .goodbye:
@@ -806,7 +809,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
                 removedStarts.contains(adv.networkStart) || added.contains { $0.networkStart == adv.networkStart }
             }
             peer.adverts.append(contentsOf: added)
-        case .hello, .serviceCapabilities, .keepalive, .goodbye:
+        case .hello, .serviceCapabilities, .keepalive, .goodbye, .lobby:
             // The virtual network in `hello` is a claim; the real one follows from the peer's
             // public key and is already mapped.
             return
@@ -1167,6 +1170,7 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
     private var isClosed = false
     private var ddpPumpTask: Task<Void, Never>?
     private var ctrlPumpTask: Task<Void, Never>?
+    private var lobbyHandler: (@Sendable (LobbyMessage) async -> Void)?
 
     public init(upstream: any PeerChannelLink) {
         self.upstream = upstream
@@ -1182,7 +1186,7 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
         self.ctrlPumpTask = Task { [weak self] in
             for await raw in ctrlStream {
                 guard let self else { break }
-                self.broadcastControl(raw)
+                await self.broadcastControl(raw)
             }
         }
     }
@@ -1247,17 +1251,27 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
         for sub in targets { sub.yieldDDP(data) }
     }
 
-    private func broadcastControl(_ data: Data) {
+    /// Takes the messages of the Lobby from now on, one after the other. Without a handler they are
+    /// dropped: a node that has the Lobby turned off doesn't answer.
+    func setLobbyHandler(_ handler: (@Sendable (LobbyMessage) async -> Void)?) {
+        lock.withLock { lobbyHandler = handler }
+    }
+
+    private func broadcastControl(_ data: Data) async {
+        let message = try? JSONDecoder().decode(P2PControlMessage.self, from: data)
+        if case .lobby(let message) = message {
+            // Waiting here leaves later messages with the link, which limits how many it keeps.
+            await lock.withLock { lobbyHandler }?(message)
+            return
+        }
         let targets = lock.withLock { () -> [SubscriberLink] in
-            if let decoded = try? JSONDecoder().decode(P2PControlMessage.self, from: data) {
-                switch decoded {
-                case .hello:
-                    cachedHelloControl = data
-                case .routesSync:
-                    cachedRoutesSyncControl = data
-                default:
-                    break
-                }
+            switch message {
+            case .hello:
+                cachedHelloControl = data
+            case .routesSync:
+                cachedRoutesSyncControl = data
+            default:
+                break
             }
             return Array(subscribers.values)
         }
