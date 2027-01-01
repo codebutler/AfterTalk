@@ -179,6 +179,7 @@ export async function bootDesktop(bootOptions = {}) {
   const p2pBridge = new BrowserP2PBridge({
     ethSwitch,
     identity: p2pIdentity,
+    storage: persistence.scopedStorage(),
     displayName: defaultPeerName,
     zoneName: defaultPeerName.slice(0, 32),
     roomName: 'aftertalk-lan',

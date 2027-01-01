@@ -751,6 +751,14 @@ export function runWasi({
     return true;
   }
 
+  /** Closes what a descriptor stood for, unless another descriptor still stands for it. */
+  function closeEntry(entry) {
+    if (fds.includes(entry)) return 0;
+    // The shell ignores errors when it closes what `>` opened.
+    if (argv[0] === 'sh' && entry instanceof SyncVfsFile) storeFailed(entry);
+    return entry.fd_close?.() ?? 0;
+  }
+
   const wasiRuntime = { fds };
   onWasi?.(wasiRuntime);
 
@@ -888,19 +896,26 @@ export function runWasi({
     fd_close(fd) {
       const entry = fds[fd];
       if (!entry) return WASI_ERRNO.BADF;
-      // The shell ignores errors when it closes what `>` opened.
-      if (argv[0] === 'sh' && entry instanceof SyncVfsFile) storeFailed(entry);
-      const ret = entry.fd_close?.() ?? 0;
       fds[fd] = null;
-      return ret;
+      return closeEntry(entry);
     },
+    /**
+     * WASI has no `dup()`, so ash's `dup2()` arrives here too. ash closes the source itself when it is done
+     * with it, so for ash this copies: POSIX 2.7.6 keeps both descriptors of `>&2` open.
+     */
     fd_renumber(from, to) {
-      if (!fds[from]) return WASI_ERRNO.BADF;
+      const entry = fds[from];
+      if (!entry) return WASI_ERRNO.BADF;
       if (from === to) return 0;
-      if (fds[to] instanceof SyncVfsFile) storeFailed(fds[to]);
-      else fds[to]?.fd_close?.();
-      fds[to] = fds[from];
-      fds[from] = null;
+      const replaced = fds[to];
+      fds[to] = entry;
+      if (argv[0] !== 'sh') fds[from] = null;
+      // POSIX dup2() ignores errors of this close, so the user is told here.
+      if (replaced instanceof SyncVfsFile) {
+        if (!fds.includes(replaced)) storeFailed(replaced);
+      } else if (replaced) {
+        closeEntry(replaced);
+      }
       return 0;
     },
     fd_seek(fd, offset, whence, newOffsetPtr) {
