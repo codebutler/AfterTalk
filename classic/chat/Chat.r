@@ -71,14 +71,15 @@ resource 'MENU' (131) {
     }
 };
 
+// The numbers at the ends are those of QuickDraw's `Style`: bold, italic, underlined.
 resource 'MENU' (132) {
     132, textMenuProc, 0x7FFFFFDD, enabled, "Style",
     {
         "Plain Text", noIcon, noKey, noMark, plain;
         "-", noIcon, noKey, noMark, plain;
-        "Bold", noIcon, "B", noMark, bold;
-        "Italic", noIcon, "I", noMark, italic;
-        "Underline", noIcon, "U", noMark, underline;
+        "Bold", noIcon, "B", noMark, 1;
+        "Italic", noIcon, "I", noMark, 2;
+        "Underline", noIcon, "U", noMark, 4;
         "-", noIcon, noKey, noMark, plain;
         "Color", noIcon, noKey, noMark, plain
     }
