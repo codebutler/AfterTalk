@@ -95,7 +95,7 @@ final class P2PService: ManagedService {
     static let kind = DaemonServiceKind.p2p
 
     let id: String
-    private let manager: P2PManager
+    let manager: P2PManager
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let config = start.config

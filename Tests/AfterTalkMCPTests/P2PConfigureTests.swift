@@ -5,9 +5,32 @@ import MCP
 import Testing
 @testable import AfterTalkMCP
 import AppleTalkP2P
+import AfterTalkDaemon
 
 @Suite("P2P MCP configure")
 struct P2PConfigureTests {
+    @Test("In the daemon, settings change the node that serves the peers")
+    func daemonService() async throws {
+        let node = P2PManager(
+            identity: try NodeIdentity(), trustStore: TrustStore(storageURL: nil),
+            config: P2PNodeConfig(displayName: "N", visibility: .unlisted, powDifficulty: 0),
+            signaling: await InMemorySignalingHub().makeClient(), enableSTUN: false
+        )
+        let supervisor = DaemonSupervisor(config: DaemonConfig(), p2pManager: node)
+        _ = try await supervisor.startService(kind: "p2p", config: [:], serviceID: "p2p")
+        let backend = StandaloneMCPBackend(
+            configuration: MCPConfiguration(mode: .standalone), daemonSupervisor: supervisor
+        )
+        #expect(await node.currentConfig().lobbyEnabled)
+        _ = try await backend.p2pConfigure(params: ["lobby": false])
+        #expect(await !node.currentConfig().lobbyEnabled)
+        // That would leave a service that only seems to run.
+        await #expect(throws: AfterTalkMCPError.self) { try await backend.p2pConfigure(params: ["enabled": false]) }
+        #expect(await node.snapshot().isRunning)
+        await backend.shutdown()
+        await supervisor.shutdown()
+    }
+
     /// `docs/P2P_PROTOCOL.md` §3.3: only a listed node publishes a Directory card.
     @Test("A new visibility is announced, but not if the same call turns Peer Sharing off", arguments: [true, false])
     func disableAndList(staysEnabled: Bool) async throws {

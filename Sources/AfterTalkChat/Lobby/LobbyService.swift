@@ -30,11 +30,16 @@ public actor LobbyService {
     /// Where the history stays while the program doesn't run.
     public struct Storage: Sendable {
         let load: @Sendable () -> Data?
-        let save: @Sendable (Data) throws -> Void
+        let replace: @Sendable (_ contents: (Data?) throws -> Data) throws -> Void
 
-        public init(load: @escaping @Sendable () -> Data?, save: @escaping @Sendable (Data) throws -> Void) {
+        /// - Parameter replace: Calls its argument with what is there now, which another program may have
+        ///   written, and keeps the answer. No other program may write in between.
+        public init(
+            load: @escaping @Sendable () -> Data?,
+            replace: @escaping @Sendable (_ contents: (Data?) throws -> Data) throws -> Void
+        ) {
             self.load = load
-            self.save = save
+            self.replace = replace
         }
     }
 
@@ -53,7 +58,8 @@ public actor LobbyService {
     private var failedLinks: Set<UUID> = []
     private var listeners: [UUID: AsyncStream<Update>.Continuation] = [:]
     private var clock: Task<Void, Never>?
-    private var isUnsaved = false
+    /// The ``LobbyMesh/historyVersion`` that is in the file.
+    private var savedVersion = 0
     private var savedAt = ContinuousClock.now
 
     /// - Parameters:
@@ -78,6 +84,7 @@ public actor LobbyService {
         let saved = storage?.load().flatMap { try? JSONDecoder().decode(Mesh.Saved.self, from: $0) }
         var mesh = Mesh(keys: keys, run: .random(in: 1...UInt64.max), saved: saved, limits: limits, now: Date())
         for link in links.keys { mesh.open(link, now: Date()) }
+        savedVersion = mesh.historyVersion
         self.mesh = mesh
         announcePeople()
         send()
@@ -110,17 +117,27 @@ public actor LobbyService {
         if let news = mesh?.tick(now: Date()) { take(news) }
         send()
         // All of it is written each time, so not for every line. Peers have what a crash loses.
-        if isUnsaved, ContinuousClock.now - savedAt >= .seconds(60) { save() }
+        if ContinuousClock.now - savedAt >= .seconds(60) { save() }
     }
 
-    private func save() {
-        guard let storage, isUnsaved, let mesh else { return }
-        isUnsaved = false
+    func save() {
         savedAt = .now
+        guard let storage, var mesh, mesh.historyVersion != savedVersion else { return }
         do {
-            try storage.save(JSONEncoder().encode(mesh.saved))
+            var news = Mesh.News()
+            try storage.replace { old in
+                // The desktop app and `aft` can run at once and share the file.
+                if let old = old.flatMap({ try? JSONDecoder().decode(Mesh.Saved.self, from: $0) }) {
+                    news = mesh.merge(old, now: Date())
+                }
+                return try JSONEncoder().encode(mesh.saved)
+            }
+            savedVersion = mesh.historyVersion
+            self.mesh = mesh
+            take(news)
         } catch {
-            logger.warning("Could not save the history of the Lobby: \(error.localizedDescription)")
+            // The next time is in a minute.
+            logger.warning("Could not save the history of the Lobby: \(error)")
         }
     }
 
@@ -210,7 +227,7 @@ public actor LobbyService {
             let body = people.isEmpty ? nil : try LobbyPeopleContent(node: nodeName, people: people).encoded()
             try mesh?.setPresence(body, now: Date())
         } catch {
-            logger.warning("Could not tell the Lobby who is here: \(error.localizedDescription)")
+            logger.warning("Could not tell the Lobby who is here: \(error)")
         }
         tell(.people)
     }
@@ -227,7 +244,6 @@ public actor LobbyService {
         guard let person = LobbyText.clean(person) else { throw Problem.noName }
         let content = LobbyTextContent(kind: isAction ? "do" : "say", node: nodeName, person: person, text: text)
         guard let record = try mesh?.post(JSONEncoder().encode(content), now: Date()) else { return }
-        isUnsaved = true
         if let line = LobbyLine(record, own: keys.author) { tell(.line(line)) }
         send()
     }
@@ -244,7 +260,6 @@ public actor LobbyService {
     private func removeListener(_ id: UUID) { listeners[id] = nil }
 
     private func take(_ news: LobbyMesh<UUID>.News) {
-        if !news.lines.isEmpty { isUnsaved = true }
         for line in news.lines { if let line = LobbyLine(line, own: keys.author) { tell(.line(line)) } }
         if news.presence { tell(.people) }
     }

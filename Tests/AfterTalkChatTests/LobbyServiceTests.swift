@@ -107,6 +107,59 @@ struct LobbyServiceTests {
         await two.stop()
     }
 
+    @Test("Two programs with the same file keep what both heard")
+    func sharedFile() async throws {
+        let store = Store()
+        let nodes = [service(1, storage: store.storage), service(1, storage: store.storage)]
+        for node in nodes { await node.start() }
+        try await nodes[0].post("In the app", as: ada)
+        try await nodes[1].post("In Terminal", as: ada)
+        await nodes[0].stop()
+        await nodes[1].stop()
+        await nodes[0].start()
+        #expect(await nodes[0].lines.map(\.text).sorted() == ["In Terminal", "In the app"])
+        await nodes[0].stop()
+    }
+
+    @Test("What could not be saved is saved later")
+    func failedSaving() async throws {
+        let store = Store()
+        let node = service(1, storage: store.storage)
+        await node.start()
+        try await node.post("Hello", as: ada)
+        store.isFull.withLock { $0 = true }
+        await node.save()
+        store.isFull.withLock { $0 = false }
+        await node.stop()
+        await node.start()
+        #expect(await node.lines.map(\.text) == ["Hello"])
+        await node.stop()
+    }
+
+    @Test("A line that waits for its time is kept too")
+    func savedWaitingLine() async throws {
+        let (store, id) = (Store(), UUID())
+        var ahead = LobbyMesh<UUID>(keys: SimulatedKeys(2), run: 1, now: Date() + 900)
+        try ahead.post(Data("later".utf8), now: Date() + 900)
+        let node = service(1, storage: store.storage)
+        await node.start()
+        let sent = Mutex<[LobbyMessage]>([])
+        await node.connect(id) { message in sent.withLock { $0.append(message) } }
+        // The clocks are compared first, and agree as far as the node can see.
+        ahead.open(id, now: Date())
+        for _ in 0..<20 {
+            for message in ahead.messages(for: id, now: Date()) { await node.receive(message, from: id) }
+            try await Task.sleep(for: .milliseconds(20))
+            for message in sent.withLock({ let all = $0; $0 = []; return all }) {
+                _ = ahead.receive(message, from: id, now: Date())
+            }
+        }
+        #expect(await node.lines.isEmpty)
+        await node.stop()
+        let saved = try #require(store.storage.load())
+        #expect(try JSONDecoder().decode(LobbyMesh<UUID>.Saved.self, from: saved).waiting.count == 1)
+    }
+
     @Test("Text from others can't change what is around it")
     func cleaning() {
         #expect(LobbyText.clean("  Ada\n\u{1B}[31m ") == "Ada  [31m")
@@ -135,6 +188,14 @@ private actor Counter {
 private final class Store: Sendable {
     private let data = Mutex<Data?>(nil)
     var storage: LobbyService.Storage {
-        LobbyService.Storage(load: { self.data.withLock { $0 } }, save: { new in self.data.withLock { $0 = new } })
+        LobbyService.Storage(load: { self.data.withLock { $0 } }, replace: { contents in
+            struct Full: Error {}
+            try self.data.withLock { data in
+                let new = try contents(data)
+                if self.isFull.withLock({ $0 }) { throw Full() }
+                data = new
+            }
+        })
     }
+    let isFull = Mutex(false)
 }

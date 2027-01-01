@@ -7,6 +7,7 @@
 
 import AfterTalkChat
 import Foundation
+import Utilities
 
 extension P2PManager {
     static func makeLobby(identity: NodeIdentity, trustStore: TrustStore, nodeName: String) -> LobbyService {
@@ -16,7 +17,11 @@ extension P2PManager {
             LobbyService.Storage(
                 load: { try? Data(contentsOf: file) },
                 // Only for the owner: the messages are as private as the links.
-                save: { try PrivateFile.write($0, to: file) }
+                replace: { contents in
+                    try InterProcessFileLock.withExclusiveLock(for: file) {
+                        try PrivateFile.write(contents(try? Data(contentsOf: file)), to: file)
+                    }
+                }
             )
         }
         return LobbyService(keys: identity.lobbyKeys, nodeName: nodeName, storage: storage)

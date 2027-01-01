@@ -127,13 +127,15 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     private var links: [Link: LinkState] = [:]
 
     /// By position.
-    private var lines: [Line] = []
+    private var lines: [Line] = [] { didSet { historyVersion += 1 } }
     private var stamps: Set<LobbyStamp> = []
     private var nextPosition: UInt64 = 1
     /// The last line, in the order of stamps, that was dropped to make room or because of its age.
     private var dropped = LobbyStamp.zero
     /// Lines from a clock that is ahead, by stamp.
-    private var waiting: [LobbyRecord] = []
+    private var waiting: [LobbyRecord] = [] { didSet { historyVersion += 1 } }
+    /// Changes whenever the lines in ``saved`` may have changed.
+    public private(set) var historyVersion = 0
     /// Lines that wait although they were shown already.
     private var shownBefore: Set<LobbyStamp> = []
     private var presenceByRun: [LobbyRun: LobbyRecord] = [:]
@@ -368,6 +370,17 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         }
     }
 
+    /// Takes in lines that another program of this computer saved, which has the same keys.
+    /// - Returns: The new ones.
+    public mutating func merge(_ saved: Saved, now date: Date) -> News {
+        for key in saved.keys {
+            if let author = keys.author(of: key), publicKeys[author] == nil { publicKeys[author] = key }
+        }
+        var news = News()
+        for record in saved.lines + saved.waiting where record.kind == .line { take(record, date, &news) }
+        return news
+    }
+
     private func isAuthentic(_ record: LobbyRecord) -> Bool {
         guard let publicKeys = publicKeys[record.stamp.run.author] else { return false }
         return keys.isValid(record.signature, for: record.content, publicKeys: publicKeys)
@@ -436,6 +449,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     private mutating func releaseWaiting(_ now: Int64) -> [LobbyRecord] {
         let limit = now + Self.milliseconds(limits.clockTolerance)
         let due = waiting.prefix { $0.stamp.time <= limit }
+        guard !due.isEmpty else { return [] }
         waiting.removeFirst(due.count)
         return due.filter { append($0, now) && shownBefore.remove($0.stamp) == nil }
     }
