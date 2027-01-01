@@ -76,7 +76,8 @@ struct ChatInfoScreen: Screen {
         Spacing()
         PlatinumGroupBox(title, width: Self.contentWidth) {
             SelectableText(
-                "##\(title)", .plain("\(lines.line1)\n\(lines.line2)"), width: UI.contentRegionAvail.x - 10, state: state
+                // One line of text, so that a copy can be pasted into a command. It wraps after eight of the sixteen groups.
+                "##\(title)", .plain("\(lines.line1) \(lines.line2)"), width: 260, state: state
             )
         }
     }

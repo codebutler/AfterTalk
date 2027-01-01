@@ -402,7 +402,7 @@ struct P2PLobbyTests {
         let last = try #require(await nodes[1].lobby.lines.last?.date)
         #expect(await eventually { await nodes[2].lobby.writers.first?.date == last })
         #expect(await nodes[2].lobby.lines.isEmpty)
-        // The ID as copied from Get Info, which shows it on two lines in groups of four.
+        // The ID as copied from Get Info, in groups of four. Mail programs and such may break the line.
         let digits = Array(ids[0].lobbyKeys.author.p2pHexString.uppercased())
         let groups = stride(from: 0, to: 64, by: 4).map { String(digits[$0..<$0 + 4]) }
         let shown = groups[..<8].joined(separator: " ") + "\n" + groups[8...].joined(separator: " ")
