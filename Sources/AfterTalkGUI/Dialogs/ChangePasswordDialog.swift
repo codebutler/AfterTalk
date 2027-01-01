@@ -46,8 +46,8 @@ struct ChangePasswordDialog: Screen {
                 && !state.login.changePassword.newPassword.isEmpty
                 && state.login.changePassword.newPassword == state.login.changePassword.verifyPassword
 
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
-                state.login.cancelChangePassword()
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) {
+                openBinding.value = false
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
                 if canSubmit { state.login.submitChangePassword() }

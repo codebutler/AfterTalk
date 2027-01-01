@@ -453,8 +453,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         isPalette: Bool,
         isModal: Bool,
         parentKey: String?,
-        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>,
-        iniFilename: UnsafePointer<CChar>?
+        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>
     ) -> NativeWindowHandle? {
         var flags: SDL_WindowFlags = CSDL3_WINDOW_OPENGL()
             | CSDL3_WINDOW_BORDERLESS()
@@ -498,7 +497,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
             showsMainWindow: false,
             sharedFontAtlas: sharedFontAtlas,
             nativeWindowMode: true,
-            iniFilename: iniFilename
+            iniFilename: nil
         ) else {
             ImGui.SetCurrentContext(prevCtx)
             SDL_DestroyWindow(sdlWindow)

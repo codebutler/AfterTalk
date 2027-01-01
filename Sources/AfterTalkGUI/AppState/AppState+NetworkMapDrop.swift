@@ -19,31 +19,36 @@ import Utilities
 
 // MARK: - Pending Drop Dialog Models
 
+/// A file of this computer that was dropped on a printer, or the temporary copy of one from elsewhere.
+struct NetworkMapPrintFile {
+    let url: URL
+    let name: String
+    let size: Int64
+    let isTemporary: Bool
+}
+
 @MainActor
 final class NetworkMapPendingPrintDrop {
     let printer: DiscoveredServer
     let nodeTitle: String
-    let fileURL: URL
-    let displayFileName: String
-    let fileSizeBytes: Int64
-    let isTemporaryFile: Bool
+    let files: [NetworkMapPrintFile]
+    /// How many other items were dropped that can't be printed.
+    let skippedCount: Int
     @State var isOpen: Bool = true
 
-    init(
-        printer: DiscoveredServer,
-        nodeTitle: String,
-        fileURL: URL,
-        displayFileName: String,
-        fileSizeBytes: Int64,
-        isTemporaryFile: Bool
-    ) {
+    init(printer: DiscoveredServer, nodeTitle: String, files: [NetworkMapPrintFile], skippedCount: Int = 0) {
         self.printer = printer
         self.nodeTitle = nodeTitle
-        self.fileURL = fileURL
-        self.displayFileName = displayFileName
-        self.fileSizeBytes = fileSizeBytes
-        self.isTemporaryFile = isTemporaryFile
+        self.files = files
+        self.skippedCount = skippedCount
     }
+
+    var fileNames: String {
+        guard files.count > 1, let first = files.first else { return files.first?.name ?? "" }
+        return "\(first.name) and \(PlatinumForm.plural(files.count - 1, "other file"))"
+    }
+
+    var totalSize: Int64 { files.reduce(0) { ForkLengths.sum($0, $1.size) } }
 }
 
 @MainActor
@@ -342,9 +347,6 @@ extension AppState {
         case .copyViaANA:
             handleDropOntoANAMac(node: node, externalURLs: externalURLs, inAppPayload: inAppPayload)
 
-        case .sendViaTimbuktu:
-            handleDropOntoTimbuktuMac(node: node, externalURLs: externalURLs, inAppPayload: inAppPayload)
-
         case .openDiskImage:
             handleDropDiskImagesOntoHub(externalURLs: externalURLs, inAppPayload: inAppPayload)
 
@@ -392,66 +394,62 @@ extension AppState {
             return
         }
 
-        if let firstPrintable = externalURLs.first(where: { url in
-            var isDir: ObjCBool = false
-            let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
-            return NetworkMapDroppedFileClassifier.isPrintableCandidate(
-                filename: url.lastPathComponent,
-                isDirectory: exists && isDir.boolValue
-            )
-        }) {
-            let size = (try? FileManager.default.attributesOfItem(atPath: firstPrintable.path)[.size] as? NSNumber)?.int64Value ?? 0
+        if !externalURLs.isEmpty {
+            let files = externalURLs.compactMap { url -> NetworkMapPrintFile? in
+                var isDir: ObjCBool = false
+                let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+                guard NetworkMapDroppedFileClassifier.isPrintableCandidate(
+                    filename: url.lastPathComponent, isDirectory: exists && isDir.boolValue
+                ) else { return nil }
+                let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
+                return NetworkMapPrintFile(
+                    url: url, name: url.lastPathComponent, size: size?.int64Value ?? 0, isTemporary: false
+                )
+            }
             openPrintDropDialog(
-                printer: printer,
-                nodeTitle: node.title,
-                fileURL: firstPrintable,
-                displayFileName: firstPrintable.lastPathComponent,
-                fileSizeBytes: size,
-                isTemporaryFile: false
+                printer: printer, nodeTitle: node.title, files: files, skippedCount: externalURLs.count - files.count
             )
             return
         }
 
-        // In-app drag onto a printer: stage the first printable file locally and open Print dialog
-        if let payload = inAppPayload,
-           let item = payload.items.first(where: { !$0.isDirectory }) {
-            stageInAppSingleFile(item: item, from: payload.source) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .success(let staged):
-                    self.openPrintDropDialog(
-                        printer: printer,
-                        nodeTitle: node.title,
-                        fileURL: staged.url,
-                        displayFileName: item.name,
-                        fileSizeBytes: staged.size,
-                        isTemporaryFile: true
-                    )
-                case .failure(let error):
-                    self.showError(
-                        title: "Could Not Prepare File for Printing",
-                        message: PlatinumForm.friendlyError(error)
-                    )
+        // In-app drag onto a printer: stage the printable files locally and open Print dialog
+        guard let payload = inAppPayload else { return }
+        let items = payload.items.filter {
+            NetworkMapDroppedFileClassifier.isPrintableCandidate(filename: $0.name, isDirectory: $0.isDirectory)
+        }
+        Task { @MainActor [weak self] in
+            var files: [NetworkMapPrintFile] = []
+            do {
+                for item in items {
+                    guard let self else { break }
+                    let staged = try await self.stageInAppSingleFile(item: item, from: payload.source)
+                    files.append(NetworkMapPrintFile(
+                        url: staged.url, name: item.name, size: staged.size, isTemporary: true
+                    ))
                 }
+                guard let self else { throw CancellationError() }
+                self.openPrintDropDialog(
+                    printer: printer, nodeTitle: node.title, files: files,
+                    skippedCount: payload.items.count - files.count
+                )
+            } catch {
+                for file in files { StagedItem.remove(at: file.url) }
+                self?.showError(
+                    title: "Could Not Prepare File for Printing",
+                    message: PlatinumForm.friendlyError(error)
+                )
             }
         }
     }
 
     func openPrintDropDialog(
-        printer: DiscoveredServer,
-        nodeTitle: String,
-        fileURL: URL,
-        displayFileName: String,
-        fileSizeBytes: Int64,
-        isTemporaryFile: Bool
+        printer: DiscoveredServer, nodeTitle: String, files: [NetworkMapPrintFile], skippedCount: Int = 0
     ) {
+        guard !files.isEmpty else { return }
+        // The dialog of an earlier drop may still be open.
+        cancelPendingNetworkMapPrint()
         networkMapState.pendingPrintDrop = NetworkMapPendingPrintDrop(
-            printer: printer,
-            nodeTitle: nodeTitle,
-            fileURL: fileURL,
-            displayFileName: displayFileName,
-            fileSizeBytes: fileSizeBytes,
-            isTemporaryFile: isTemporaryFile
+            printer: printer, nodeTitle: nodeTitle, files: files, skippedCount: skippedCount
         )
         SetWindowFocus.now(AfterTalkWindowID.networkMapPrintDrop)
     }
@@ -459,19 +457,20 @@ extension AppState {
     func confirmPendingNetworkMapPrint() {
         guard let pending = networkMapState.pendingPrintDrop else { return }
         let printer = pending.printer
-        let fileURL = pending.fileURL
         networkMapState.pendingPrintDrop = nil
         if let idx = chooserPrinters.printers.firstIndex(where: { $0.id == printer.id }) {
             chooserPrinters.select(at: Int32(idx))
         }
-        chooserPrinters.printFile(fileURL, to: printer) {
-            if pending.isTemporaryFile { StagedItem.remove(at: fileURL) }
+        for file in pending.files {
+            chooserPrinters.printFile(file.url, to: printer) {
+                if file.isTemporary { StagedItem.remove(at: file.url) }
+            }
         }
     }
 
     func cancelPendingNetworkMapPrint() {
-        if let pending = networkMapState.pendingPrintDrop, pending.isTemporaryFile {
-            StagedItem.remove(at: pending.fileURL)
+        for file in networkMapState.pendingPrintDrop?.files ?? [] where file.isTemporary {
+            StagedItem.remove(at: file.url)
         }
         networkMapState.pendingPrintDrop = nil
     }
@@ -586,7 +585,7 @@ extension AppState {
         }
     }
 
-    // MARK: - ANA Copy Items & Timbuktu Fallback Drops
+    // MARK: - ANA Copy Items Fallback Drops
 
     private func handleDropOntoANAMac(
         node: NetworkMapNode,
@@ -602,6 +601,16 @@ extension AppState {
             return
         }
 
+        let count = externalURLs.isEmpty ? inAppPayload?.items.count ?? 0 : externalURLs.count
+        guard count <= 1 else {
+            showError(
+                title: "Only One Item at a Time",
+                message: "Network Assistant copies one file or folder at a time, so nothing was copied to "
+                    + "\"\(node.title)\". Put the items in a folder on this computer and drop that."
+            )
+            return
+        }
+
         if let firstURL = externalURLs.first {
             anaService.setCopySource(firstURL)
             anaService.copyItemsErrorText = ""
@@ -611,30 +620,15 @@ extension AppState {
         }
 
         if let payload = inAppPayload, let firstItem = payload.items.first(where: { !$0.isDirectory }) {
-            stageInAppSingleFile(item: firstItem, from: payload.source) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .success(let staged):
-                    self.anaService.setCopySource(staged.url, isStaged: true)
-                    self.anaService.copyItemsErrorText = ""
-                    self.networkMapState.dropANACopyTarget = machine
-                    self.networkMapState.showDropANACopyModal = true
-                case .failure(let error):
-                    self.showError(title: "Could Not Prepare Item", message: PlatinumForm.friendlyError(error))
-                }
+            stageInAppSingleFile(
+                item: firstItem, from: payload.source, errorTitle: "Could Not Prepare Item"
+            ) { [self] staged in
+                anaService.setCopySource(staged.url, isStaged: true)
+                anaService.copyItemsErrorText = ""
+                networkMapState.dropANACopyTarget = machine
+                networkMapState.showDropANACopyModal = true
             }
         }
-    }
-
-    private func handleDropOntoTimbuktuMac(
-        node: NetworkMapNode,
-        externalURLs: [URL],
-        inAppPayload: ActiveDragPayload?
-    ) {
-        // Open Timbuktu remote control for the host so the user can interact directly,
-        // and inform them clearly if AFP/ANA file transfer is not advertised on this host.
-        _ = (externalURLs, inAppPayload)
-        openRemoteControlForNetworkMapNode(node)
     }
 
     // MARK: - Center AfterTalk Hub Drops
@@ -665,14 +659,13 @@ extension AppState {
             if case .afpBrowser(let srcSession) = payload.source {
                 srcSession.openDiskImages([item], appState: self)
             } else {
-                stageInAppSingleFile(item: item, from: payload.source) { [weak self] result in
-                    guard let self else { return }
-                    if case .success(let staged) = result {
-                        let opening = self.openLocalDiskImage(url: staged.url)
-                        Task {
-                            await opening.value
-                            StagedItem.remove(at: staged.url)
-                        }
+                stageInAppSingleFile(
+                    item: item, from: payload.source, errorTitle: "Could Not Open Disk Image"
+                ) { [self] staged in
+                    let opening = openLocalDiskImage(url: staged.url)
+                    Task {
+                        await opening.value
+                        StagedItem.remove(at: staged.url)
                     }
                 }
             }
@@ -694,15 +687,11 @@ extension AppState {
            let item = payload.items.first(where: {
                NetworkMapDroppedFileClassifier.classify(filename: $0.name, isDirectory: $0.isDirectory) == .classicArchive
            }) {
-            stageInAppSingleFile(item: item, from: payload.source) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .success(let staged):
-                    self.inspectLocalClassicArchive(url: staged.url, displayName: item.name) {
-                        StagedItem.remove(at: staged.url)
-                    }
-                case .failure(let error):
-                    self.showError(title: "Could Not Open Archive", message: PlatinumForm.friendlyError(error))
+            stageInAppSingleFile(
+                item: item, from: payload.source, errorTitle: "Could Not Open Archive"
+            ) { [self] staged in
+                inspectLocalClassicArchive(url: staged.url, displayName: item.name) {
+                    StagedItem.remove(at: staged.url)
                 }
             }
         }
@@ -858,29 +847,35 @@ extension AppState {
 
     // MARK: - In-App Item Local Staging (for Printing / ANA Copy / Archive Inspection)
 
+    private typealias StagedFile = (url: URL, size: Int64)
+
+    /// Stages `item` and hands the copy to `use`, or shows the error.
     private func stageInAppSingleFile(
-        item: AFPFileInfo,
-        from source: ActiveDragSource,
-        completion: @escaping @MainActor (Result<(url: URL, size: Int64), any Error>) -> Void
+        item: AFPFileInfo, from source: ActiveDragSource, errorTitle: String,
+        use: @escaping @MainActor (StagedFile) -> Void
     ) {
-        let tempDir: URL
-        do {
-            tempDir = try PrivateTemporaryFolder.make(prefix: StagedItem.folderPrefix)
-        } catch {
-            completion(.failure(error))
-            return
+        Task { @MainActor in
+            do {
+                use(try await stageInAppSingleFile(item: item, from: source))
+            } catch {
+                showError(title: errorTitle, message: PlatinumForm.friendlyError(error))
+            }
         }
+    }
+
+    /// Copies a file from a server or disk image into a temporary folder. ``StagedItem/remove(at:)`` removes it.
+    private func stageInAppSingleFile(item: AFPFileInfo, from source: ActiveDragSource) async throws -> StagedFile {
+        let tempDir = try PrivateTemporaryFolder.make(prefix: StagedItem.folderPrefix)
         // The name comes from a server or disk image and may contain "/" or "..".
         let destURL = tempDir.appendingPathComponent(
             DiskImageSession.safeLocalName(item.name), isDirectory: false
         )
-
-        switch source {
-        case .afpBrowser(let session):
-            let client = session.client
-            let volID = session.volumeID
-            Task.detached(priority: .userInitiated) {
-                do {
+        do {
+            switch source {
+            case .afpBrowser(let session):
+                let client = session.client
+                let volID = session.volumeID
+                try await Task.detached(priority: .userInitiated) {
                     try await BrowserSession.downloadSingleFile(
                         client: client,
                         volumeID: volID,
@@ -889,32 +884,20 @@ extension AppState {
                         to: destURL,
                         onBytes: nil
                     )
-                    let size = item.totalForkLength
-                    await MainActor.run {
-                        completion(.success((destURL, size)))
-                    }
-                } catch {
-                    StagedItem.remove(at: destURL)
-                    await MainActor.run {
-                        completion(.failure(error))
-                    }
-                }
-            }
+                }.value
 
-        case .diskImage(let diskSession):
-            guard let hfsItem = diskSession.volume.item(nodeID: item.nodeID) else {
-                StagedItem.remove(at: destURL)
-                return
-            }
-            do {
+            case .diskImage(let diskSession):
+                guard let hfsItem = diskSession.volume.item(nodeID: item.nodeID) else {
+                    throw AFPError.afpError(code: AFPResultCode.objectNotFound.rawValue)
+                }
                 let macFile = try diskSession.volume.extractFile(hfsItem)
                 try DiskImageSession.writeClassicMacFileLocally(macFile, to: destURL)
                 if diskSession.isFromServer { destURL.markAsDownloaded() }
-                completion(.success((destURL, item.totalForkLength)))
-            } catch {
-                StagedItem.remove(at: destURL)
-                completion(.failure(error))
             }
+        } catch {
+            StagedItem.remove(at: destURL)
+            throw error
         }
+        return (destURL, item.totalForkLength)
     }
 }

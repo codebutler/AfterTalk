@@ -113,6 +113,9 @@ extension SLPAFPBrowser {
         }
     }
 
+    /// The browser's network has only computers of the page, so none is out of bounds.
+    nonisolated static func isAddress(_ address: String, of host: String) async -> Bool { true }
+
     /// Probes an AFP-over-TCP endpoint (`host:port`) with a real login-free DSI `GetStatus`
     /// (`FPGetSrvrInfo`) over `WASIVNetDSIFrameTransport`.
     nonisolated static func probeEndpoint(host: String, port: UInt16) async -> SLPProbeOutcome {

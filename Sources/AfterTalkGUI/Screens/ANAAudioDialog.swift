@@ -45,6 +45,10 @@ struct ANAAudioDialog: Screen {
             size: ImVec2(contentW + 37, 0),
             sizeCondition: .always
         ) { [self] in
+            OnWindowFocused {
+                appState._focusedWindow = .dialog(id: Self.windowID) { audio.isOpen = false }
+            }
+
             // Classic Mac header row: 32×32 icon + workstation name & address
             Image(textureID: SystemIconTextures.shared.remoteControl32, size: ImVec2(32, 32))
             SameLine(spacing: 12)

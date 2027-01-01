@@ -106,6 +106,7 @@ final class SLPAFPBrowser {
     static let pollInterval: Duration = .seconds(8)
     static let staleExpirySeconds: TimeInterval = 25
     static let probeTimeout: Duration = .seconds(3)
+    static let maxServers = 250
 
     @State var isBrowsing: Bool = false
     @State var servers: [SLPAFPServer] = []
@@ -162,6 +163,7 @@ final class SLPAFPBrowser {
         let now = Date()
         for entry in discovered {
             let id = entry.id
+            guard serversByID[id] != nil || serversByID.count < Self.maxServers else { continue }
             lastSeenByID[id] = now
 
             if var existing = serversByID[id] {
@@ -192,7 +194,7 @@ final class SLPAFPBrowser {
                     slpVersion: entry.slpVersion
                 )
                 serversByID[id] = initial
-                startProbe(for: initial, generation: gen)
+                startProbe(for: initial, namedBy: entry.responderAddress, generation: gen)
             }
         }
 
@@ -206,14 +208,25 @@ final class SLPAFPBrowser {
         recomputePublished()
     }
 
-    private func startProbe(for server: SLPAFPServer, generation gen: UInt64) {
+    /// Asks the server for its name and login methods.
+    ///
+    /// - Parameter responder: Who told about the server. Nobody may make this computer connect to other
+    ///   hosts, so only servers that announce themselves are asked. The others are listed without that.
+    private func startProbe(for server: SLPAFPServer, namedBy responder: String, generation gen: UInt64) {
         let id = server.id
         let host = server.host
         let port = server.port
         probeTasks[id]?.cancel()
         probeTasks[id] = Task { [weak self] in
-            let outcome = await Self.probeEndpoint(host: host, port: port)
+            let found = await ServerProbes.shared.run { () -> SLPProbeOutcome? in
+                guard await Self.isAddress(responder, of: host) else { return nil }
+                return await Self.probeEndpoint(host: host, port: port)
+            }
             guard !Task.isCancelled else { return }
+            let outcome = found ?? SLPProbeOutcome(
+                serverName: nil, supportedUAMs: [], supportedAFPVersions: [], serverSignature: nil,
+                didParseServerInfo: false
+            )
             await MainActor.run { [weak self] in
                 guard let self, self.generation == gen else { return }
                 self.probeTasks.removeValue(forKey: id)

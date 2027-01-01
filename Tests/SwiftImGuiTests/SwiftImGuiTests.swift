@@ -857,8 +857,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
         isPalette: Bool,
         isModal: Bool,
         parentKey: String?,
-        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>,
-        iniFilename: UnsafePointer<CChar>?
+        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>
     ) -> NativeWindowHandle? {
         let prev = ImGui.GetCurrentContext()
         guard let ctx = ImGuiBootstrap.configureContext(
@@ -866,7 +865,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
             showsMainWindow: false,
             sharedFontAtlas: sharedFontAtlas,
             nativeWindowMode: true,
-            iniFilename: iniFilename
+            iniFilename: nil
         ) else {
             ImGui.SetCurrentContext(prev)
             return nil

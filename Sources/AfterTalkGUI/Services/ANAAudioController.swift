@@ -161,7 +161,7 @@ final class ANAAudioController {
 
         if mode == .announce {
             statusLine = "Announcing to \(machine.endpoint.name) (\(compression.cliName))..."
-            streamTask = Task { @MainActor [weak self] in
+            streamTask = Task { @MainActor [weak self, weak ana] in
                 guard let self else { return }
                 do {
                     if source == 1 {
@@ -200,6 +200,7 @@ final class ANAAudioController {
                 } catch {
                     if self.streamGeneration == gen {
                         self.statusLine = PlatinumForm.friendlyError(error)
+                        ana?.requestFailed(error, session: session, machine: machine)
                     }
                 }
                 if self.streamGeneration == gen {
@@ -210,7 +211,7 @@ final class ANAAudioController {
             }
         } else {
             statusLine = "Starting Two-Way Talk with \(machine.endpoint.name)..."
-            streamTask = Task { @MainActor [weak self] in
+            streamTask = Task { @MainActor [weak self, weak ana] in
                 guard let self else { return }
                 do {
                     try await self.runLiveTalk(
@@ -227,6 +228,7 @@ final class ANAAudioController {
                 } catch {
                     if self.streamGeneration == gen {
                         self.statusLine = PlatinumForm.friendlyError(error)
+                        ana?.requestFailed(error, session: session, machine: machine)
                     }
                 }
                 if self.streamGeneration == gen {

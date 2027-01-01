@@ -324,7 +324,8 @@ struct BrowserOnServerTests {
             try Data().write(to: setup.root.appendingPathComponent("File"))
             let window = try await setup.openWindow()
             var saved: [AFPFileInfo] = []
-            window.setTypeCreator(try #require(window.items.first), type: "TEXT", creator: "AB™D") {
+            let first = try #require(window.items.first)
+            window.setTypeCreator(first, type: "TEXT", creator: "AB™D") {
                 if let item = $0 { saved.append(item) }
             }
             try await waitUntil { saved.count == 1 }

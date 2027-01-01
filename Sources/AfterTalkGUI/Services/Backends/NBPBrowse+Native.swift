@@ -99,9 +99,8 @@ extension NBPBrowseService {
                 let backoffSchedule: [TimeInterval] = [1.0, 2.0, 4.0, 10.0]
                 var sendCount = 0
                 var lastLookup = Date.distantPast
-                var lastPublish = Date.distantPast
+                var lastPrune = Date.distantPast
                 var lastZoneVersion = zoneSelectionVersion
-                var dirty = false
 
                 while !Task.isCancelled && generation == gen {
                     // Immediately re-query when the user selects a different zone in the Chooser
@@ -188,8 +187,8 @@ extension NBPBrowseService {
                                         lastSeen: now,
                                         isUnavailable: false
                                     )
-                                    entriesByInterface[interface, default: [:]][entity.id] = entity
-                                    dirty = true
+                                    add(entity, heardOn: interface)
+                                    publishSoon()
                                 }
                             }
                         } else if datagram.protocolType == RTMPConstants.dataProtocolType,
@@ -266,13 +265,9 @@ extension NBPBrowseService {
                         sendCount = 0
                         lastLookup = Date.distantPast
                     }
-                    if now.timeIntervalSince(lastPublish) >= 0.5 {
-                        let expired = pruneStaleEntries(for: interface, now: now)
-                        if dirty || expired {
-                            recomputePublished()
-                            dirty = false
-                        }
-                        lastPublish = now
+                    if now.timeIntervalSince(lastPrune) >= 0.5 {
+                        if pruneStaleEntries(for: interface, now: now) { publishSoon() }
+                        lastPrune = now
                     }
                 }
             }
@@ -321,9 +316,7 @@ extension NBPBrowseService {
                         lastSeen: Date(),
                         isUnavailable: false
                     )
-                    let isNew = entriesByInterface[interface]?[entity.id] == nil
-                    entriesByInterface[interface, default: [:]][entity.id] = entity
-                    if isNew { recomputePublished() }
+                    if add(entity, heardOn: interface) { publishSoon() }
                 }
             }
         }

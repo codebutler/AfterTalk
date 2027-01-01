@@ -162,10 +162,8 @@ public final class Application {
         let dpiScale = HeadlessCaptureConfig.effectiveBackingScale(screenScale: screenScale)
         ImGui_ImplMetal_Bridge_SetDevice(Unmanaged.passUnretained(device).toOpaque())
         if !isHeadless {
-            ImGui_ImplOSX_Bridge_SetFileDragHoverCallback { active, x, y, cFilenames, hasDirectory, winPtr in
-                let names: [String] = cFilenames.map {
-                    String(cString: $0).split(separator: "\n").map(String.init)
-                } ?? []
+            ImGui_ImplOSX_Bridge_SetFileDragHoverCallback { active, x, y, cFilenames, count, hasDirectory, winPtr in
+                let names = Self.strings(cFilenames, count: count)
                 let winAddress = winPtr.map { UInt(bitPattern: $0) } ?? 0
                 DispatchQueue.main.async {
                     if !active {
@@ -190,9 +188,8 @@ public final class Application {
                 }
             }
 
-            ImGui_ImplOSX_Bridge_SetFileDropWithPositionCallback { cPaths, x, y, winPtr in
-                guard let cPaths else { return }
-                let paths = String(cString: cPaths).split(separator: "\n").map(String.init)
+            ImGui_ImplOSX_Bridge_SetFileDropWithPositionCallback { cPaths, count, x, y, winPtr in
+                let paths = Self.strings(cPaths, count: count)
                 guard !paths.isEmpty else { return }
                 let urls = paths.map { URL(fileURLWithPath: $0) }
                 let winAddress = winPtr.map { UInt(bitPattern: $0) } ?? 0
@@ -564,6 +561,12 @@ public final class Application {
         }
         return UnsafePointer(cStr)
     }()
+
+    private nonisolated static func strings(
+        _ pointers: UnsafePointer<UnsafePointer<CChar>?>?, count: Int32
+    ) -> [String] {
+        UnsafeBufferPointer(start: pointers, count: Int(count)).compactMap { $0.map { String(cString: $0) } }
+    }
 
     private static func iniFilePath() -> UnsafePointer<CChar>? {
         cachedIniFilePath
