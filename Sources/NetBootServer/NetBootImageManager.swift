@@ -630,6 +630,8 @@ public enum NetBootConfigError: Error, LocalizedError, Equatable, Sendable {
     case invalidNetBoot1Reservation(String)
     /// Apple II NetBoot AFP has `afpAllowGuest == false` with no explicit non-default credentials.
     case apple2AFPCredentialsRequired
+    /// Apple II NetBoot AFP username contains characters that cannot be encoded in MacRoman for AFP 1.1/2.0.
+    case invalidApple2AFPUsername(String)
 
     public var errorDescription: String? {
         switch self {
@@ -643,6 +645,8 @@ public enum NetBootConfigError: Error, LocalizedError, Equatable, Sendable {
             return "Invalid NetBoot 1.0 reservation '\(raw)'. Expected 'AA:BB:CC:DD:EE:FF=IP'."
         case .apple2AFPCredentialsRequired:
             return "Apple II NetBoot AFP requires a custom non-default username and password when guest access is disabled (or enable Allow Guest)."
+        case .invalidApple2AFPUsername(let name):
+            return "Apple II NetBoot AFP username '\(name)' contains characters not representable in MacRoman (required by AFP 1.1/2.0)."
         }
     }
 }
@@ -758,6 +762,10 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     public var defaultShadowSizeBytes: UInt64
     /// Optional Apple IIgs / Apple IIe `a2boot` AppleTalk diskless boot configuration.
     public var apple2: A2BootConfiguration
+    /// Whether top-level `afpPassword` was explicitly supplied (vs omitted and filled with PowerPC's
+    /// built-in fallback default). Keeps omitted PowerPC passwords distinct from explicitly empty
+    /// PowerPC passwords (`""`) while preventing omitted passwords from authenticating Apple II.
+    private var hasExplicitTopLevelAFPPassword: Bool
 
     /// Resolved AFP username guaranteed non-empty for Classic Mac OS 9 `"Cleartxt Passwrd"` login.
     public var effectiveAFPUsername: String {
@@ -767,10 +775,30 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     /// Resolved AFP password (clamped to 8 ASCII bytes for `Mac OS ROM` `auStack_60` & AFP 2.2 Cleartext).
     ///
     /// Used exclusively by PowerPC BSDP NetBoot, where `Mac OS ROM` / `.LANDisk` hardcodes
-    /// `"Cleartxt Passwrd"` with no guest fallback.
+    /// `"Cleartxt Passwrd"` with no guest fallback. Preserves an explicitly configured empty
+    /// password (`""`) when a custom `afpUsername` is set.
     public var effectiveAFPPassword: String {
-        let raw = (afpUsername.isEmpty || afpPassword.isEmpty) ? BOOTPConstants.defaultNetBootAFPPassword : afpPassword
+        let raw = afpUsername.isEmpty ? BOOTPConstants.defaultNetBootAFPPassword : afpPassword
         return String(raw.prefix(8))
+    }
+
+    /// Non-MacRoman Apple II AFP username if one was supplied, so startup and CLI validation
+    /// can report a specific MacRoman encoding error instead of registering an unusable account.
+    public var invalidApple2AFPUsername: String? {
+        let a2User = (apple2.afpUsername ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let a2Pass = apple2.afpPassword ?? ""
+        if !a2User.isEmpty || !a2Pass.isEmpty {
+            if !a2User.isEmpty && !Defaults.isValidApple2AFPUsername(a2User) {
+                return a2User
+            }
+            return nil
+        }
+        guard hasExplicitTopLevelAFPPassword else { return nil }
+        let topUser = afpUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !topUser.isEmpty && !Defaults.isValidApple2AFPUsername(topUser) {
+            return topUser
+        }
+        return nil
     }
 
     /// Resolved explicit, non-default AFP credentials for the paired Apple II startup volume,
@@ -779,28 +807,144 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     /// Resolution rules:
     /// 1. If either `apple2.afpUsername` or `apple2.afpPassword` is non-empty, validate that
     ///    pair exclusively — partial Apple II credentials never fall through to top-level fields.
-    /// 2. Otherwise, accept top-level `afpUsername` / `afpPassword` only when both are non-empty
-    ///    and differ from the built-in PowerPC BSDP fallback (`netboot` / `netboot`).
-    /// 3. Passwords are clamped to 8 ASCII bytes per AFP 1.1/2.0 `"Randnum Exchange"` and
-    ///    `"Cleartxt Passwrd"` wire limits (*Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-112–13-113).
+    /// 2. Otherwise, accept top-level `afpUsername` / `afpPassword` only when `afpPassword` was
+    ///    explicitly supplied, both username and password are non-empty, username is valid MacRoman,
+    ///    and the pair differs from the built-in PowerPC BSDP fallback (`netboot` / `netboot`) after
+    ///    AFP case-folding and 8-byte truncation.
+    /// 3. Passwords are clamped to 8 ASCII/MacRoman characters per AFP 1.1/2.0 `"Randnum Exchange"`
+    ///    and `"Cleartxt Passwrd"` wire limits (*Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-112–13-113).
     public var resolvedApple2AFPCredentials: (username: String, password: String)? {
         let a2User = (apple2.afpUsername ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let a2Pass = apple2.afpPassword ?? ""
         if !a2User.isEmpty || !a2Pass.isEmpty {
-            guard !a2User.isEmpty, !a2Pass.isEmpty,
+            guard Defaults.isValidApple2AFPUsername(a2User),
+                  Defaults.hasNonEmptyAFPPassword(a2Pass),
                   !Defaults.isBuiltInDefaultAFPCredentials(username: a2User, password: a2Pass) else {
                 return nil
             }
             return (a2User, String(a2Pass.prefix(8)))
         }
 
+        guard hasExplicitTopLevelAFPPassword else { return nil }
         let topUser = afpUsername.trimmingCharacters(in: .whitespacesAndNewlines)
         let topPass = afpPassword
-        guard !topUser.isEmpty, !topPass.isEmpty,
+        guard Defaults.isValidApple2AFPUsername(topUser),
+              Defaults.hasNonEmptyAFPPassword(topPass),
               !Defaults.isBuiltInDefaultAFPCredentials(username: topUser, password: topPass) else {
             return nil
         }
         return (topUser, String(topPass.prefix(8)))
+    }
+
+    /// Validate Apple II AFP credential requirements for startup (shared by CLI and coordinator).
+    public func validateApple2AFPCredentials() throws {
+        guard apple2.isEnabled, apple2.enableAppleTalkAFP else { return }
+        if let badUser = invalidApple2AFPUsername {
+            throw NetBootConfigError.invalidApple2AFPUsername(badUser)
+        }
+        if !apple2.afpAllowGuest && !hasExplicitAFPCredentials {
+            throw NetBootConfigError.apple2AFPCredentialsRequired
+        }
+    }
+
+    /// Resolved PowerPC and Apple II AFP credential inputs derived from CLI flags, stdin, and environment.
+    public struct ResolvedCLICredentials: Sendable, Equatable {
+        public let ppcUsername: String?
+        public let ppcPassword: String?
+        public let apple2Username: String?
+        public let apple2Password: String?
+
+        public init(
+            ppcUsername: String?,
+            ppcPassword: String?,
+            apple2Username: String?,
+            apple2Password: String?
+        ) {
+            self.ppcUsername = ppcUsername
+            self.ppcPassword = ppcPassword
+            self.apple2Username = apple2Username
+            self.apple2Password = apple2Password
+        }
+    }
+
+    /// Resolve PowerPC and Apple II AFP credentials from CLI options, stdin, and environment variables
+    /// without leaking Apple II passwords into PowerPC BSDP replies or collapsing explicit empty
+    /// PowerPC passwords (`AFTERTALK_PASSWORD=""`) into the built-in default.
+    public static func resolveCLICredentials(
+        wantsPowerPC: Bool,
+        enableApple2: Bool,
+        afpUser: String?,
+        afpPasswordStdin: Bool,
+        a2AfpUser: String?,
+        a2AfpPasswordStdin: Bool,
+        stdinPassword: String?,
+        environment: [String: String]
+    ) -> ResolvedCLICredentials {
+        let trimmedSharedUser = afpUser?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicitSharedUser = (trimmedSharedUser?.isEmpty == false) ? trimmedSharedUser : nil
+        let trimmedA2User = a2AfpUser?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicitA2User = (trimmedA2User?.isEmpty == false) ? trimmedA2User : nil
+
+        // Preserve distinction between unset env var (nil -> PowerPC default) and explicitly empty
+        // AFTERTALK_PASSWORD="" ("" -> PowerPC empty password when custom --afp-user is set).
+        let envTopPassword = environment["AFTERTALK_PASSWORD"]
+        let nonEmptyEnvTopPassword = (envTopPassword?.isEmpty == false) ? envTopPassword : nil
+        let envA2Password = environment["AFTERTALK_APPLE2_PASSWORD"]
+        let nonEmptyEnvA2Password = (envA2Password?.isEmpty == false) ? envA2Password : nil
+
+        // 1. PowerPC credentials — NEVER receive --a2-afp-password-stdin or AFTERTALK_APPLE2_PASSWORD.
+        let ppcUser = explicitSharedUser
+        let ppcPassword: String?
+        if a2AfpPasswordStdin {
+            ppcPassword = envTopPassword
+        } else if afpPasswordStdin {
+            ppcPassword = wantsPowerPC ? stdinPassword : nil
+        } else {
+            ppcPassword = envTopPassword
+        }
+
+        // 2. Apple II credentials
+        guard enableApple2 else {
+            return ResolvedCLICredentials(
+                ppcUsername: ppcUser,
+                ppcPassword: ppcPassword,
+                apple2Username: nil,
+                apple2Password: nil
+            )
+        }
+
+        let resolvedA2User: String?
+        let resolvedA2Password: String?
+
+        if a2AfpPasswordStdin {
+            resolvedA2User = explicitA2User ?? explicitSharedUser
+            resolvedA2Password = stdinPassword
+        } else if let a2User = explicitA2User {
+            resolvedA2User = a2User
+            if afpPasswordStdin {
+                resolvedA2Password = wantsPowerPC ? nonEmptyEnvA2Password : stdinPassword
+            } else {
+                resolvedA2Password = nonEmptyEnvA2Password ?? (wantsPowerPC ? nil : nonEmptyEnvTopPassword)
+            }
+        } else if let a2EnvPass = nonEmptyEnvA2Password {
+            // Pair AFTERTALK_APPLE2_PASSWORD with explicitly configured --afp-user while keeping
+            // AFTERTALK_APPLE2_PASSWORD out of PowerPC's configuration.
+            resolvedA2User = explicitSharedUser
+            resolvedA2Password = a2EnvPass
+        } else if !wantsPowerPC, afpPasswordStdin {
+            resolvedA2User = explicitSharedUser
+            resolvedA2Password = stdinPassword
+        } else {
+            resolvedA2User = nil
+            resolvedA2Password = nil
+        }
+
+        return ResolvedCLICredentials(
+            ppcUsername: ppcUser,
+            ppcPassword: ppcPassword,
+            apple2Username: resolvedA2User,
+            apple2Password: resolvedA2Password
+        )
     }
 
     /// Whether explicit, non-default AFP credentials were provided for Apple II NetBoot.
@@ -955,10 +1099,11 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
             sharedVolumeName: trimmedShared.isEmpty ? Defaults.sharedVolumeName : trimmedShared,
             shadowVolumeName: trimmedShadow.isEmpty ? Defaults.shadowVolumeName : trimmedShadow,
             afpUsername: trimmedUser.isEmpty ? Defaults.afpUsername : trimmedUser,
-            afpPassword: trimmedUser.isEmpty ? Defaults.afpPassword : (afpPassword ?? ""),
+            afpPassword: trimmedUser.isEmpty ? Defaults.afpPassword : (afpPassword ?? Defaults.afpPassword),
             netBoot1: nb1,
             defaultShadowSizeBytes: max(4 * 1024 * 1024, defaultShadowSizeBytes),
-            apple2: apple2Config
+            apple2: apple2Config,
+            hasExplicitTopLevelAFPPassword: !trimmedUser.isEmpty && afpPassword != nil
         )
     }
 
@@ -1068,7 +1213,8 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         afpPassword: String = Defaults.afpPassword,
         netBoot1: NetBoot1Config = NetBoot1Config(),
         defaultShadowSizeBytes: UInt64 = Defaults.defaultShadowSizeBytes,
-        apple2: A2BootConfiguration = A2BootConfiguration()
+        apple2: A2BootConfiguration = A2BootConfiguration(),
+        hasExplicitTopLevelAFPPassword: Bool = true
     ) {
         self.enablePowerPCNetBoot = enablePowerPCNetBoot
         self.imagesDirectory = imagesDirectory
@@ -1087,6 +1233,7 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         self.netBoot1 = netBoot1
         self.defaultShadowSizeBytes = defaultShadowSizeBytes
         self.apple2 = apple2
+        self.hasExplicitTopLevelAFPPassword = hasExplicitTopLevelAFPPassword
     }
 }
 
@@ -1212,13 +1359,8 @@ public actor NetBootServerCoordinator {
         }
 
         // Validate Apple II AFP credential requirements before binding any sockets so misconfigured
-        // non-guest setups fail fast with a clear error rather than partially starting subsystems.
-        if configuration.apple2.isEnabled,
-           configuration.apple2.enableAppleTalkAFP,
-           !configuration.apple2.afpAllowGuest,
-           !configuration.hasExplicitAFPCredentials {
-            throw NetBootConfigError.apple2AFPCredentialsRequired
-        }
+        // non-guest or non-MacRoman setups fail fast rather than partially starting subsystems.
+        try configuration.validateApple2AFPCredentials()
 
         let images = configuration.enablePowerPCNetBoot ? await imageManager.discoverImages() : []
         guard lifecycleGeneration == gen else { throw CancellationError() }

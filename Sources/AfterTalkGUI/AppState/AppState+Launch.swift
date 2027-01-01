@@ -80,6 +80,7 @@ extension AppState {
     func prepareToQuit(stopStatusBar: () -> Void) {
         if !ScreenshotCapture.isAutomatedCaptureSession && !showWidgetGallery {
             persistMainWindowExpandedSize()
+            netBootService.flushPendingApple2AFPPasswordIfNeeded()
         }
         stopStatusBar()
         stopTelemetryHeartbeat()

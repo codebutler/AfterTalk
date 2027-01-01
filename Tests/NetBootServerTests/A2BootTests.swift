@@ -659,4 +659,239 @@ struct A2BootLoopbackTests {
         #expect(uams == ["Randnum Exchange", "Cleartxt Passwrd"])
         #expect(!uams.contains("No User Authent"))
     }
+
+    @Test("Case-folded usernames, 8-byte NUL-padded defaults, and non-MacRoman usernames are validated accurately")
+    func testApple2AFPCaseFoldedDefaultsAndMacRomanValidation() async throws {
+        // 1. Built-in default detection mirrors AFP FastRelString (case-insensitive, diacritic-sensitive)
+        //    + 8-byte truncation/NUL padding
+        #expect(NetBootServerDefaults.isBuiltInDefaultAFPCredentials(username: "netboot", password: "netboot"))
+        #expect(NetBootServerDefaults.isBuiltInDefaultAFPCredentials(username: "NetBoot", password: "netboot"))
+        #expect(NetBootServerDefaults.isBuiltInDefaultAFPCredentials(username: "nEtBoOt", password: "netboot"))
+        #expect(NetBootServerDefaults.isBuiltInDefaultAFPCredentials(username: "NETBOOT", password: "netboot\0extra"))
+        #expect(!NetBootServerDefaults.isBuiltInDefaultAFPCredentials(username: "nétboot", password: "netboot"))
+        #expect(!NetBootServerDefaults.isBuiltInDefaultAFPCredentials(username: "NetBoot", password: "custom99"))
+        #expect(!NetBootServerDefaults.isBuiltInDefaultAFPCredentials(username: "iigsuser", password: "netboot"))
+
+        // 2. MacRoman username validation accepts accented MacRoman chars and rejects CJK / emoji
+        #expect(NetBootServerDefaults.isValidApple2AFPUsername("iigsuser"))
+        #expect(NetBootServerDefaults.isValidApple2AFPUsername("René"))
+        #expect(NetBootServerDefaults.isValidApple2AFPUsername("café"))
+        #expect(!NetBootServerDefaults.isValidApple2AFPUsername("ユーザー"))
+        #expect(!NetBootServerDefaults.isValidApple2AFPUsername("gs🍎"))
+        #expect(!NetBootServerDefaults.isValidApple2AFPUsername(""))
+
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-a2macroman-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // Case-folded built-in default must fail startup when Guest is disabled
+        let foldedDefault = try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: false,
+            imagesDirectoryPath: tmpDir.path,
+            enableApple2: true,
+            apple2BootDirectoryPath: tmpDir.path,
+            apple2Interface: "ltoudp://a2fold-test",
+            apple2EnableAFP: true,
+            apple2AFPAllowGuest: false,
+            apple2AFPUsername: "NetBoot",
+            apple2AFPPassword: "netboot\0ignored"
+        )
+        #expect(foldedDefault.hasExplicitAFPCredentials == false)
+        let foldedCoord = NetBootServerCoordinator(
+            configuration: foldedDefault,
+            appleTalkIOFactory: { iface in
+                (LToUDPService(isServerNode: true, preferredNode: 199, probeCount: 1, probeInterval: .milliseconds(5), bus: LToUDPPacketBus()), iface)
+            }
+        )
+        await #expect(throws: NetBootConfigError.apple2AFPCredentialsRequired) {
+            _ = try await foldedCoord.start()
+        }
+
+        // Non-MacRoman username must fail fast with invalidApple2AFPUsername
+        let japaneseCfg = try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: false,
+            imagesDirectoryPath: tmpDir.path,
+            enableApple2: true,
+            apple2BootDirectoryPath: tmpDir.path,
+            apple2Interface: "ltoudp://a2jp-test",
+            apple2EnableAFP: true,
+            apple2AFPAllowGuest: false,
+            apple2AFPUsername: "ユーザー",
+            apple2AFPPassword: "secret12"
+        )
+        #expect(japaneseCfg.resolvedApple2AFPCredentials == nil)
+        let jpCoord = NetBootServerCoordinator(
+            configuration: japaneseCfg,
+            appleTalkIOFactory: { iface in
+                (LToUDPService(isServerNode: true, preferredNode: 200, probeCount: 1, probeInterval: .milliseconds(5), bus: LToUDPPacketBus()), iface)
+            }
+        )
+        await #expect(throws: NetBootConfigError.invalidApple2AFPUsername("ユーザー")) {
+            _ = try await jpCoord.start()
+        }
+
+        // Valid accented MacRoman username ("René") passes validation and resolves cleanly
+        let accentedCfg = try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: false,
+            imagesDirectoryPath: tmpDir.path,
+            enableApple2: true,
+            apple2BootDirectoryPath: tmpDir.path,
+            apple2Interface: "ltoudp://a2accent-test",
+            apple2EnableAFP: true,
+            apple2AFPAllowGuest: false,
+            apple2AFPUsername: "René",
+            apple2AFPPassword: "secret12"
+        )
+        #expect(accentedCfg.hasExplicitAFPCredentials == true)
+        #expect(accentedCfg.resolvedApple2AFPCredentials?.username == "René")
+        try accentedCfg.validateApple2AFPCredentials()
+    }
+
+    @Test("CLI credential resolution isolates PowerPC and Apple II passwords and preserves explicit empty PowerPC password")
+    func testCLICredentialResolutionIsolationAndEmptyPowerPCPassword() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-clicreds-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // 1. AFTERTALK_APPLE2_PASSWORD + explicit --afp-user without --a2-afp-user pairs cleanly for Apple II
+        //    and stays completely out of PowerPC's password.
+        let envA2Only = NetBootServerConfiguration.resolveCLICredentials(
+            wantsPowerPC: true,
+            enableApple2: true,
+            afpUser: "bootuser",
+            afpPasswordStdin: false,
+            a2AfpUser: nil,
+            a2AfpPasswordStdin: false,
+            stdinPassword: nil,
+            environment: ["AFTERTALK_PASSWORD": "ppcpass1", "AFTERTALK_APPLE2_PASSWORD": "a2pass99"]
+        )
+        let cfg1 = try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: true,
+            imagesDirectoryPath: tmpDir.path,
+            afpUsername: envA2Only.ppcUsername,
+            afpPassword: envA2Only.ppcPassword,
+            enableApple2: true,
+            apple2BootDirectoryPath: tmpDir.path,
+            apple2AFPAllowGuest: false,
+            apple2AFPUsername: envA2Only.apple2Username,
+            apple2AFPPassword: envA2Only.apple2Password
+        )
+        #expect(cfg1.effectiveAFPUsername == "bootuser")
+        #expect(cfg1.effectiveAFPPassword == "ppcpass1")
+        #expect(cfg1.resolvedApple2AFPCredentials?.username == "bootuser")
+        #expect(cfg1.resolvedApple2AFPCredentials?.password == "a2pass99")
+
+        // Standalone Apple II with --afp-user bootuser + AFTERTALK_APPLE2_PASSWORD (no AFTERTALK_PASSWORD)
+        let standaloneA2Env = NetBootServerConfiguration.resolveCLICredentials(
+            wantsPowerPC: false,
+            enableApple2: true,
+            afpUser: "bootuser",
+            afpPasswordStdin: false,
+            a2AfpUser: nil,
+            a2AfpPasswordStdin: false,
+            stdinPassword: nil,
+            environment: ["AFTERTALK_APPLE2_PASSWORD": "a2only77"]
+        )
+        #expect(standaloneA2Env.ppcPassword == nil)
+        let cfg1b = try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: false,
+            imagesDirectoryPath: tmpDir.path,
+            afpUsername: standaloneA2Env.ppcUsername,
+            afpPassword: standaloneA2Env.ppcPassword,
+            enableApple2: true,
+            apple2BootDirectoryPath: tmpDir.path,
+            apple2AFPAllowGuest: false,
+            apple2AFPUsername: standaloneA2Env.apple2Username,
+            apple2AFPPassword: standaloneA2Env.apple2Password
+        )
+        #expect(cfg1b.resolvedApple2AFPCredentials?.username == "bootuser")
+        #expect(cfg1b.resolvedApple2AFPCredentials?.password == "a2only77")
+        try cfg1b.validateApple2AFPCredentials()
+
+        // 2. --a2-afp-password-stdin NEVER leaks into PowerPC BSDP (PowerPC keeps AFTERTALK_PASSWORD)
+        let stdinA2 = NetBootServerConfiguration.resolveCLICredentials(
+            wantsPowerPC: true,
+            enableApple2: true,
+            afpUser: "ppcuser",
+            afpPasswordStdin: false,
+            a2AfpUser: "iigsuser",
+            a2AfpPasswordStdin: true,
+            stdinPassword: "a2stdin1",
+            environment: ["AFTERTALK_PASSWORD": "ppcenv22"]
+        )
+        let cfg2 = try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: true,
+            imagesDirectoryPath: tmpDir.path,
+            afpUsername: stdinA2.ppcUsername,
+            afpPassword: stdinA2.ppcPassword,
+            enableApple2: true,
+            apple2BootDirectoryPath: tmpDir.path,
+            apple2AFPAllowGuest: false,
+            apple2AFPUsername: stdinA2.apple2Username,
+            apple2AFPPassword: stdinA2.apple2Password
+        )
+        #expect(cfg2.effectiveAFPUsername == "ppcuser")
+        #expect(cfg2.effectiveAFPPassword == "ppcenv22")
+        #expect(cfg2.resolvedApple2AFPCredentials?.username == "iigsuser")
+        #expect(cfg2.resolvedApple2AFPCredentials?.password == "a2stdin1")
+
+        // 3. Explicit empty AFTERTALK_PASSWORD="" with custom --afp-user preserves "" for PowerPC
+        //    while Apple II still rejects non-guest mode (requires non-empty password).
+        let emptyPPCPw = NetBootServerConfiguration.resolveCLICredentials(
+            wantsPowerPC: true,
+            enableApple2: true,
+            afpUser: "customppc",
+            afpPasswordStdin: false,
+            a2AfpUser: nil,
+            a2AfpPasswordStdin: false,
+            stdinPassword: nil,
+            environment: ["AFTERTALK_PASSWORD": ""]
+        )
+        let cfg3 = try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: true,
+            imagesDirectoryPath: tmpDir.path,
+            afpUsername: emptyPPCPw.ppcUsername,
+            afpPassword: emptyPPCPw.ppcPassword,
+            enableApple2: true,
+            apple2BootDirectoryPath: tmpDir.path,
+            apple2AFPAllowGuest: false,
+            apple2AFPUsername: emptyPPCPw.apple2Username,
+            apple2AFPPassword: emptyPPCPw.apple2Password
+        )
+        #expect(cfg3.effectiveAFPUsername == "customppc")
+        #expect(cfg3.effectiveAFPPassword == "")
+        #expect(cfg3.hasExplicitAFPCredentials == false)
+        #expect(throws: NetBootConfigError.apple2AFPCredentialsRequired) {
+            try cfg3.validateApple2AFPCredentials()
+        }
+
+        // 4. Omitted AFTERTALK_PASSWORD (nil) with custom --afp-user still uses PowerPC default
+        //    but does NOT count as explicit Apple II credentials.
+        let omittedPPCPw = NetBootServerConfiguration.resolveCLICredentials(
+            wantsPowerPC: true,
+            enableApple2: true,
+            afpUser: "customppc",
+            afpPasswordStdin: false,
+            a2AfpUser: nil,
+            a2AfpPasswordStdin: false,
+            stdinPassword: nil,
+            environment: [:]
+        )
+        let cfg4 = try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: true,
+            imagesDirectoryPath: tmpDir.path,
+            afpUsername: omittedPPCPw.ppcUsername,
+            afpPassword: omittedPPCPw.ppcPassword,
+            enableApple2: true,
+            apple2BootDirectoryPath: tmpDir.path,
+            apple2AFPAllowGuest: false,
+            apple2AFPUsername: omittedPPCPw.apple2Username,
+            apple2AFPPassword: omittedPPCPw.apple2Password
+        )
+        #expect(cfg4.effectiveAFPUsername == "customppc")
+        #expect(cfg4.effectiveAFPPassword == NetBootServerDefaults.afpPassword)
+        #expect(cfg4.hasExplicitAFPCredentials == false)
+    }
 }
