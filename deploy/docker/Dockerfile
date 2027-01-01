@@ -58,6 +58,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     cups-client \
     ghostscript \
+    libcurl4 \
     libstdc++6 \
     tzdata \
     && rm -rf /var/lib/apt/lists/*
