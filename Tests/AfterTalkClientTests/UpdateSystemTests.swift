@@ -472,6 +472,7 @@ struct UpdateSystemTests {
         )
         #expect(docker.primaryCommand == "docker compose pull && docker compose up -d")
         #expect(docker.commands.last == "docker pull ghcr.io/codebutler/aftertalk")
+        #expect(docker.detail.contains("names a version")) // pulling alone never leaves a fixed tag
         #expect(docker.downloadURL == nil)
 
         let source = UpgradeInstructions.make(

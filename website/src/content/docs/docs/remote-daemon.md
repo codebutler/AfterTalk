@@ -22,12 +22,12 @@ sudo ./deploy/raspberry-pi/install-pi-daemon.sh --host-name "Studio Pi" --interf
 On a Linux computer with Docker, including a Raspberry Pi with a 64-bit system, download the [Compose file](https://github.com/codebutler/AfterTalk/blob/main/deploy/docker/docker-compose.yml) into a new folder and start it there:
 
 ```bash
-mkdir aftertalk && cd aftertalk
+mkdir -p aftertalk/shares && cd aftertalk
 curl -fsSLO https://raw.githubusercontent.com/codebutler/AfterTalk/main/deploy/docker/docker-compose.yml
 docker compose up -d
 ```
 
-Put the files you want to share into the folder `shares` beside it. AfterTalk sees that folder as `/srv/shares`.
+Put the files you want to share into the new folder `shares`. AfterTalk sees that folder as `/srv/shares`.
 
 To set up services or create a key, put `docker exec aftertalk-daemon` in front of the `aft` commands on this page. If a command reads a password, use `docker exec -i`. Then restart the container so that the changes take effect:
 

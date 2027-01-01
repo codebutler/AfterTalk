@@ -72,15 +72,18 @@ Each release publishes the image `ghcr.io/codebutler/aftertalk` for Intel/AMD an
 [`docker-compose.yml`](docker/docker-compose.yml) works on its own, without the rest of this repository. In the folder where you saved it:
 
 ```bash
+mkdir -p shares   # or Docker creates it for root
 docker compose up -d
 docker exec aftertalk-daemon aft daemon status
 ```
 
-Files to share go into the folder `shares` beside it, which the container sees as `/srv/shares`. To update:
+Files to share go into the folder `shares`, which the container sees as `/srv/shares`. To update:
 
 ```bash
 docker compose pull && docker compose up -d
 ```
+
+This follows the tag in `docker-compose.yml`. If you replaced `latest` there with a version, change the version first.
 
 To build the image yourself, run this from the repository root. It compiles AfterTalk, which takes a while, and `docker compose up -d` then uses your image:
 

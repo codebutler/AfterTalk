@@ -139,7 +139,7 @@ public struct UpgradeInstructions: Codable, Sendable, Equatable {
             return UpgradeInstructions(
                 channel: channel,
                 headline: "Update the Docker image",
-                detail: "On the computer that runs Docker, get the new image and start the container again. With Docker Compose, run the command below in the folder with docker-compose.yml.",
+                detail: "On the computer that runs Docker, get the new image and start the container again. With Docker Compose, run the command below in the folder with docker-compose.yml. If that file names a version instead of \"latest\", change it first.",
                 commands: [
                     "docker compose pull && docker compose up -d",
                     "docker pull \(dockerImage)",
