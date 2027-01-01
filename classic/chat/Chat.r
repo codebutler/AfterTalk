@@ -150,8 +150,16 @@ data 'ICON' (128) {
         $"0A000000 0C000000 08000000 00000000"
 };
 
-// Blinks in the menu bar. A picture and its mask (Processes, p. 5-8).
+// Blinks in the menu bar: a picture and its mask. `SICN` is for System 6 (Processes, p. 5-8). The systems after it
+// took this `SICN` without an error and showed nothing, on 7.5.5, 8.1 and 9.0.4. They blink an icon suite.
 data 'SICN' (128) {
+        $"0000 3FFC 4002 8001 8001 8DB1 8DB1 8001"
+        $"8001 4002 31FC 1200 1400 1800 1000 0000"
+        $"0000 3FFC 7FFE FFFF FFFF FFFF FFFF FFFF"
+        $"FFFF 7FFE 3FFC 1E00 1C00 1800 1000 0000"
+};
+
+data 'ics#' (128) {
         $"0000 3FFC 4002 8001 8001 8DB1 8DB1 8001"
         $"8001 4002 31FC 1200 1400 1800 1000 0000"
         $"0000 3FFC 7FFE FFFF FFFF FFFF FFFF FFFF"

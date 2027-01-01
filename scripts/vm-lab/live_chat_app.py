@@ -13,6 +13,7 @@ import argparse
 import binascii
 import shutil
 import struct
+import subprocess
 import sys
 import time
 import traceback
@@ -26,6 +27,8 @@ from live_snow import SnowMac  # noqa: E402
 
 ROOT = Path("/var/cache/aft-live")
 PROGRAM = Path(__file__).resolve().parents[2] / "classic" / "build" / "AfterTalkChat.bin"
+# Where the icon of the program in front is in the menu bar.
+MENU_ICON = {"mac-os-8.1": "24x18+606+1", "mac-os-9.0.4": "20x18+559+1"}
 NAME = "AfterTalk Chat"
 ROOM = "Test Room"
 PEOPLE = {"Ada": "system-6.0.8", "Grace": "system-7.5.5", "Alan": "mac-os-8.1", "Edsger": "mac-os-9.0.4"}
@@ -127,10 +130,18 @@ def main() -> int:
                     macs[name].click(600, 400)
                 time.sleep(2)
                 say(macs["Grace"], "Alan, are you there?", room, "Grace: Alan, are you there?")
-                for _ in range(6):
+                looks: Dict[str, set] = {name: set() for name in away}
+                for pause in (0.2, 0.33, 0.47, 0.1, 0.6, 0.27, 0.4, 0.15):  # Not in step with the blinking
                     for name in away:
-                        macs[name].screenshot("background")
-                    time.sleep(0.7)
+                        shot = macs[name].screenshot("background")
+                        looks[name].add(subprocess.run(
+                            ["convert", str(shot), "-crop", MENU_ICON[macs[name].id], "+repage", "-depth", "8", "rgb:-"],
+                            check=True, capture_output=True).stdout)
+                    time.sleep(pause)
+                for name in away:
+                    if len(looks[name]) < 2:
+                        log(f"PROBLEM {name}: the icon in the menu bar does not blink")
+                        ok = False
                 # It still receives, and says so when it comes back.
                 say(macs["Grace"], "One more", room, "Grace: One more")
                 time.sleep(3)

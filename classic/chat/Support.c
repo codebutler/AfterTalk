@@ -12,6 +12,7 @@ enum {
     kSettingsVersion = 1,
     kChooserName = -16096,   // `STR ` of the System file with the owner's name from the Chooser
     kNotificationType = 8,   // `nmType`
+    kAllSmallIcons = 0xFF00,  // `svAllSmallData`
 };
 
 typedef struct {
@@ -23,6 +24,7 @@ Settings gSettings;
 Boolean gInBackground, gQuit, gHasColor;
 
 static NMRec gNotice;
+static Handle gNoticeIcon;
 static Boolean gNoticeIsShown;
 
 void Clear(void *memory, long size) {
@@ -106,15 +108,27 @@ void SaveSettings(void) {
 
 // MARK: - Notification
 
+// An icon suite where there are Icon Utilities (More Macintosh Toolbox, Chapter 5), which is from System 7. See `Chat.r`.
+static Handle LoadNoticeIcon(void) {
+    Handle icon = NULL;
+    long answer;
+    if (Gestalt('icon', &answer) != noErr || (answer & 1) == 0
+        || GetIconSuite(&icon, kNoticeIcon, kAllSmallIcons) != noErr) {
+        icon = GetResource('SICN', kNoticeIcon);
+    }
+    // The Notification Manager reads the icon when it blinks, which can be at any time.
+    if (icon != NULL) HNoPurge(icon);
+    return icon;
+}
+
 void Notify(void) {
     if (!gInBackground || gNoticeIsShown) return;
     Clear(&gNotice, sizeof gNotice);
     gNotice.qType = kNotificationType;
     gNotice.nmMark = 1;  // A mark beside our name in the menu of programs
-    gNotice.nmIcon = GetResource('SICN', kNoticeIcon);
+    if (gNoticeIcon == NULL) gNoticeIcon = LoadNoticeIcon();
+    gNotice.nmIcon = gNoticeIcon;
     gNotice.nmSound = gSettings.playsSound ? (Handle)-1 : NULL;  // -1 is the system's alert sound
-    // The Notification Manager reads the icon when it blinks, which can be at any time.
-    if (gNotice.nmIcon != NULL) HNoPurge(gNotice.nmIcon);
     gNoticeIsShown = NMInstall(&gNotice) == noErr;
 }
 
