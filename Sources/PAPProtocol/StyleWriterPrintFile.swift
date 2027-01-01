@@ -122,8 +122,8 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     ///
     /// The recorded record, without the address of the application's idle procedure, which means nothing here.
     ///
-    /// - Parameter ofJob: Whether it is for the resource fork. Two flags are off in that one. With them on, the
-    ///   sharing Mac says "Capturing Page #1" and goes no further.
+    /// - Parameter ofJob: Whether it is for the resource fork. Two flags are off in that one,
+    ///   as recorded. What the driver uses them for is unknown.
     static func printRecord(ofJob: Bool) -> Data {
         var record = Data()
         record.append(be16: 0x000C) // iPrVersion: driver version 12

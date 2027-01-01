@@ -617,6 +617,39 @@ def color():
     in_lab("color-" + name.replace(" ", ""), work)
 
 
+def add_driver(lab, name, macs):
+    spec = load_machine("mac-os-9.0.4")
+    image = lab.dir / "nine" / "disk.dsk"
+    image.parent.mkdir()
+    shutil.copyfile(fetch_asset(spec["assetBaseUrl"], spec["assets"]["disk"], lt.ROOT / "assets"), image)
+    local = image.parent / "driver"
+    with HFSDisk(image) as disk:
+        disk.save_macbinary(disk.find(":", name), local)
+    image.unlink()
+    for mac in macs:
+        with HFSDisk(mac.disk) as disk:
+            disk.add_macbinary(":System Folder:Extensions:", local)
+
+
+def share_color(lab, name):
+    host = lab.mac
+    lab.open_chooser()
+    host.type("color sw " + name.split()[-1][0].lower())
+    time.sleep(6)
+    host.click(400, 112)
+    time.sleep(1)
+    host.click(*SETUP)
+    time.sleep(4)
+    host.click(167, 92)
+    time.sleep(1)
+    host.key("Return")
+    time.sleep(6)
+    host.click(*lab.at.chooser_close)
+    time.sleep(4)
+    host.key("Return")
+    time.sleep(2)
+
+
 def pair():
     """One Mac shares with a Color StyleWriter driver of the 9.0.4 disk, another prints to it, and then `aft`."""
     name = sys.argv[2]
@@ -719,6 +752,7 @@ def pair():
 
 
 JOBS = {
+    "color": "eNrt2geQnHUdx+Hfu0UOEpIFsYCoq6KcqBixY1tE8IKoZ4JgN2iCQVqMUUERN4oVC7ZTTtGzYjf2roi9oIi9RwU7Ervv3//r+u5mYeCEYUYZ52buWebu1mT5AfPM95N5Z4willxwfgxfRSytv0/Vf9WvxrZGb3DR4OJmq7FqbaM92czF8CPri/XD3122ZUkvivpX1sbol7f//Xsvr99tfz9+9S7zfnDm4Kzluy2ZjYnxP+1yrwsOvuSfGrs0BktjUL8u+b361+rfGf+PIna69JOzw7Mz/dGvT7bn6u+t0fup8VcnutEc//Mu+9r+2fr3h5fj8M2DcwebY3OcEZsHmwdnXPp++KvnXsXPy39y+9+9/ffcddddd91111133XXXXXfdvZrv/i9PgZ36Z9dToLvuuuuuu+6666677rrr7iJ5CuzWP1d4CnTXXXfdddddd91111133V0kT4Erhv+HVU+B7rrrrrvuuuuuu+666667i+QpcPj8N+0p0F133XXXXXfdddddd911d5E8BU7XP9d4CnTXXXfdddddd91111133V0kT4Fr6p8bPAW666677rrrrrvuuuuuu+4ukqfADfXPvqdAd91111133XXXXXfdddfdRfIUOPy7TvcU6K677rrrrrvuuuuuu+66u0ieAk+vf855CnTXXXfdddddd91111133V0kT4HDT2/xFOiuu+6666677rrrrrvuurtIngK31D/P9hTorrvuuuuuu+6666677rq7SJ4Cz65/njd8CmynMqqibFTN3ErtfI28Q5rIO+ad0pK8NO+cluXlVafcpdq1vGa1W75Wuna+Tr5u2j3vka+X9szXzzdIN8zd6kbljaublHtVN803S3vnyXzztE++Rb5lulXeN986rci3qfYrb1vdrrx9dYd8x3SnfOe8f7pLvmu+W7p7vkfupQPyPasDy3tVB5UHV/fOU2llPiTfJx2a75vvl+6fp/MD0qq8ujqsfGB1eHlE9aD84PSQ/ND8sPTw/Ij8yLQmH5kflR6d11bryqOqx5Trq6PzY9Mx+dh8XDo+n5A3pMfljfnxaVN+QvXE8knVieVJ1ZPzU9LJ+an5lPS03M+b09PzM/Kp6Zn5WdWzy+dUzy2fV52Wn59ekF+YX5ROzy/OL0kvzS/LL08z+RXVK8szqtnyVdWr85npNfm1eS69Lr8+vyG9Mb8pvzmdld9SvbV8W/X28h3VO/O70rvzlvye9N78vvz+9IH8wfyh9OH8keqj5ceqj5efqD6ZP5XOzp/O56TP5M/mz6XP5y/kL6Yv5S9XXym/Wp1bfq36ej4vfSOfn7+ZvpW/nb+Tvpu/l7+ffpB/WP2o/HH1k/Kn1db8s/Tz/It8Qbow/zL/Kv06/yb/Nv0u/766qPxDdXG5rfpj/lP6c/5L/mv6W/57/kcqc8r/TDlX1b/o06e/OPW13/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+tpv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz79hakfsxExmOnH8DXZnqu/t0bvp8ZfnehGMyZi/mv42fPqn1sbvQh/gmgIffr0PT3wt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769Olrv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09/YejHbEQMZvoxfE225+rvrdH7qfFXJ7rRjImY/xp+dmv9c1ujF+FPEA2hT5++pwf+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3tt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OkvDP2YjYjBTD+Gr8n2XP29NXo/Nf7qRDeaMRHzX8PPbosootGL8CeIhtCnT9/TA3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvZbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/nTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369BeGfsxGxGCmH8PXZHuu/t4avZ8af3WiG82YiPmv+rNF/aPoNHoR/gTREPr06Xt64G/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/69OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+fvvbzt3769OlrP3/rp0+f/sLQj9mIGMz0Y/iabM/V31uj91Pjr050oxkTMf9Vf7boRBTdRi/CnyAaQp8+fU8P/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362m/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t50+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnT137+1k+fPn3t52/99OnTXxj6MRsRg5l+DF+T7bn6e2v0fmr81YluNGMi5r/qzxbdiGJFoxfhTxANoU+fvqcH/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597bd++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77286dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpaz9/66dPn77287d++vTpLwz9mI2IwUw/hq/J9lz9vTV6PzX+6kQ3mjER81/1Z4sVEUWv0YvwJ4iG0KdP39MDf+unT5++9vO3fvr06Ws/f+unT5++9vO3fvr06Ws/f+unT5++9vO3fvr06Ws/f+unT5++9vO3fvr06Ws/f+unT5++9vO3fvr06Ws/f+unT5++9vO3fvr06Ws/f+unT5++9vO3fvr06Ws/f+unT5++9ls/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0tZ+/9dOnT1/7+Vs/ffr0F4Z+zEbEYKYfw9dke67+3hq9nxp/daIbzZiI+a/6s0Uvophu1N/9CaIh9OnT9/TA3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/dZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/vTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz79haEfsxExmOnH8DXZnqu/t0bvp8ZfnehGMyZi/qv+bDEdUaxp9CL8CaIh9OnT9/TA3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/dZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/vTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz79haEfsxExmOnH8DXZnqu/t0bvp8ZfnehGMyZi/qv+bLEmotjQ6EX4E0RD6NOn7+mBv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+/lbP3369LWfv/XTp09f+62fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/OnTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn362s/f+unTp6/9/K2fPn36C0M/ZiNiMNOP4WuyPVd/b43eT42/OtGNZkzE/Ff92WJDRNFv9CL8CaIh9OnT9/TA3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/fytnz59+trP3/rp06ev/dZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/vTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz597edv/fTp09d+/tZPnz79haEfg4g4NaKofzT3j2jUX3FKLL7X9I7T60/YdMK+GzYcd7Xd7O54wFGb1m087Mhjj7nSzyxftnrTSceuO2Lj0fUnuytX1r90Yiytv0/Vf9WvxrZGb3DR4OJmq7FqbaM92cxDqmJ9sX74u8u2LOlFUf/K2pFgMTpZ7L18/O4KX4MzB2ct323JbExs//TlfnP38Z1i5SGr9pv3r1/sOhhc9X/RstXrj9y4bm13euPRx9cfvYJP7HyZ/+LRf/B/vIp9/h/kO4//Fbujf+P/9t/jSpazZ/2+sfqwVd36A3tMrzrowGjEftOrDzq0/r3DtzYHg0s+uPWc0fvDRv/j5NH7E4dvL1w6en/a6NdPGb4vdhh9vhi932v4/t+AU07H",
     "letter": "eNrl2ktoE0EcBvDZSXxU0wZDoVgUFlGsYqW2Nd1akEpRrFTpI1QUQYpJHxobCFFr0eJBQfAiCB4UBS+K4EFB9CIIXoSiF0HwUiiKJ/FxEgRhndns/q2PKvTr58UJDZOdSfMbkvTf/XaUo1R9s7ItphLmfqe5maY/6Xb/vf8xFte9Wb2gLvbVTFTOsDNsR6vuLm1XjjmSVcHh4PnO2qTplftha5/R96/5t5LVS6+oxeXZ6odW3R+9qlqm/YTyTYvGzDEzEj5w1BKZuUFVqPjC3YXRgUMF64+rSnOkTq1UqeqduXy+4A4WC0fdbYOlXDEzkD+izFiTSu3vGhnNuZvcwqA74OZzJTO60T1RKGbxO/sKW1WqZa5Pr1Odka+R5ctAvoORr4nlOwz5jkW+ZpbvDOS7EPk2s3yXId+NyJdm+e5AvoeRr4XlewL5nkc+j+V7BfneRL5Wlu8D5Psif58bCEDjc+Iq5QHrc5Ii3EQS1oLCNSJsJAkbQGGbCJtIwh2gsEeEzSThAVA4JMLNJGERFJ4WYZokPA8KL4mwhSS8Dgpvi9AjCe+DwscibCUJJ0HhS/mfmlVTpkHhOxGyaspnTKgdEZJqik6AwhoRkmqKXgUK60VIqinaA4UdIiTVFL0HFO4TIamm6CwoLIiQVFP0OCg8J0JSTdEXQeFVEZJqir4JCu9JDkKqKfoRKHwqQlJN0S9A4ZQIOTXFJohng3Tx2fymi8iqzS1aNalO2YzTAxPMUEiqUzbl9MAMMxSS6pTNOT0wxQyFpDplk04PzDFDIalO2azTA5PMUEiqUzbt9MAsMxSS6pTNOz0wzQzzcFKdsomnB+aZoZBUp2zm6YGJZigknfvY1BM6f4yLkJWnJUFhrQhZedoaUNggQlae1gYKd4iQlaf1gMIDImTlaUOgsChCVp52GhSeFyErT7sECq/LNUxWnnYbFN4XIStPewwKJ0XIukbzEhROi5BVU96Bws8iZOVpDniGmxAhK0+rAYWrRMjK0+pBoSdCVp7WAQr3iJCVp+0DhVkRsvK0Aigcl30nrDztHCi8KEJWnnYVFN4UIesazT1Q+EiErGs0T0HhCxGyasoUJPSVqn4dbNc8Pr+ZZrhqVp5WB56Dy77NNCtP2woKZedmmpWnZUCh7N1Ms/K0w6BQdm+mWXnaGfTbt+5BefNybIv5TpkfNaH+v9a9pKv8xpTGSvP1O92KGRu1Z2nJqr7SyXxub3HEzHQ7O82hsXnZtj5r++O29eXlT4JyOnf1Nv7Ed1K+//cVVfUNDxRzWbe7ODJqpv5mRuWMFQcL/qU56//FW14ZEt1APFfHLN+cFaav+zK9rplQ2927vUNp1djdt73LjPVPx75XtuknQT8TPDgV9Mds920i6F8Ijk/YvrMomO8E/dW2/w1l32FH",
     "gray": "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f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+V8z/i4JuyTskrBLwi4JuyTskrBLwv/2JeGLhq8bXRL2JMmfP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/F0SdknYJWGXhF0SdknYJWGXhOfoJeGNw9dNLgl7kuTPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//i4JuyTskrBLwi4JuyTskrBLwnP0kvCm4SNAXBL2JMmfP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/F0SdknYJWGXhF0SdknYJWGXhOfmJeGR6UeAxS4Je5Lkz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/4uCbsk7JKwS8IuCbsk7JKwS8Jz9JLw4uEjwJhLwp4k+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz5+/S8IuCbsk7JKwS8IuCbsk7JLwHL0kPDZ8BFjikrAnSf78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPn75KwS8IuCbsk7JKwS8IuCbskPEcvCS8ZPgIsdUnYkyR//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz583dJ2CVhl4RdEnZJ2CVhl4RdEp6jl4SnbwiPuyTsSZI/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+bsk7JKwS8IuCbsk7JKwS8IuCc/RS8Ljw0eAlS4Je5Lkz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/4uCbsk7JKwS8IuCbsk7JKwS8Jz9JLwyuEjwFqXhD1J8ufPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9/l4RdEnZJ2CVhl4RdEnZJ2CXhOXpJeO3wEWC9S8KeJPnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+f/zV0SXj6JuDJycjwZd4+yejw75yU/3+NbzO++tjjjt1r7dqj/8++5tg2+x5x3OHrDj7sqCP/5cyihSuOO+Goww9dt2Y4ObZs2fBDx2fBzCnnmWPOo5tGl05dNnX5vC1Gl68a3XKPeW2aamT1yOrpzy7cMH9pRoYfWTUjOFLHnXdftPndP23qrKlzFu04/8zNJ6KvPrnT5q8zsuzA5Xv/px9/ZIepqf/+N1q4YvVh6w5fNTa+bs0xw9F/MrHdP/zGM7/wf2lkz2uCfLvNP+LYzE/8v/05/sV/ObsM34+uOHj52HBg5/Hl+++X0ew9vmL/g4afO2TjvKmrbnFvPH/m/cEzfzhx5v3x028vWTDz/tSZj580/X5kq5n5kZn3u02//w+fgxjX",
     "short": "eNpjYGRgYJzCAAKMDDxA0gMIgYDpA5PD/7f/3zOzMAWlMLFqMP9hBCnJYMwAyfJt4HZgYASKpDCAhSH61fmBLAgbChyQ2P/n/l/OL8I9i4EDahsKYOSA2cogyPSfh+E/EMDkgGJAGZhCBi64Sh0GTgYWNt/8vMTkfAYGZgYWBl6giAaDLIOQiEdqTk6+QlpRfq6CY1pJalFIYk42A1DOmEEoyiczL1XBUCE/TSFRISe1BCirp1CeX5RCOQGywY5ByJxc7SA/t0ACh9kK6EsgZqhjGHkggMsHEi8lFSXUMlOBEykh4AD8fMEllTmp4UWZQJUKnp5AoQqqZAucAG+2kISaw+jpFWSE5nxGof//CfuILzgjsSg1RSGgKDMPqBSLCl4kH4M9jAEYtegR5bxQJyqAXUyuO3DkHBkgmyk4JEgBqEAqIMjVmYGJwSgg2NUHKBf2gBlR1jw4BGaHgDk1YHYFiPmUB8zuBovXgdiM7GD1jGC2CogNAG2fqcI=",
@@ -732,7 +766,10 @@ class FakePrinter:
     `?` asks for the name, which ends with a return. Three 0xFF bytes and a letter ask for one byte of state.
     """
 
-    def __init__(self, folder, name):
+    def __init__(self, folder, name, model=""):
+        self.model = model
+        self.ones = []
+        self.total = bytearray()
         self.master, slave = pty.openpty()
         tty.setraw(slave)
         self.path = os.ttyname(slave)
@@ -750,15 +787,24 @@ class FakePrinter:
                 got = os.read(self.master, 65536)
             except OSError:
                 return
+            self.total += got
             self.log.write(got)
             self.log.flush()
             for byte in got:
                 tail = (tail + bytes([byte]))[-4:]
                 reply = None
                 if tail[:3] == b"\xff\xff\xff" and byte != 0xFF:
-                    reply = {0x42: b"\x80"}.get(byte, b"\0")
+                    reply = {0x42: b"\x80", 0x70: b"\x04" if "1500" in self.model else b"\x05"}.get(byte, b"\0")
+                    if byte == 0x42 and self.model:
+                        reply = b"\xf8" if "2400" in self.model else b"\x80"
+                    if byte == 0x48 and self.model:
+                        reply = b"\x81"
+                    if byte == 0x31:
+                        n = self.asked["1"]
+                        reply = bytes([[0, 1, 2, 4, 8, 16, 32, 64, 128, 255, 0][n // 6 % 11]])
+                        self.ones.append((n, reply.hex(), len(self.total)))
                 elif byte == 0x3F and len(got) < 8:
-                    reply = b"SW\r"
+                    reply = b"CS\r" if self.model else b"SW\r"
                 if reply is not None:
                     self.asked[chr(byte)] += 1
                     if len(self.first) < 40:
@@ -768,6 +814,7 @@ class FakePrinter:
 
 def watch():
     kind = sys.argv[2]
+    model = sys.argv[4] if len(sys.argv) > 4 else ""
 
     def work(lab):
         index = 0
@@ -785,11 +832,17 @@ def watch():
             local = lab.dir / "PrintMonitor.bin"
             disk.save_macbinary(disk.find(":System Folder:", "PrintMonitor"), local)
             disk.add_macbinary(":Desktop Folder:", local)
-        printers = [FakePrinter(lab.dir, n) for n in ("seriala", "serialb")]
+        printers = [FakePrinter(lab.dir, n, model) for n in ("seriala", "serialb")]
         with open(lab.mac.dir / "prefs", "a") as prefs:
             for printer in printers:
                 prefs.write(f"{printer.name} {printer.path}\n")
-        lab.boot(); share_printer(lab)
+        if model:
+            add_driver(lab, model, [lab.mac])
+        lab.boot()
+        if model:
+            share_color(lab, model)
+        else:
+            share_printer(lab)
         host=lab.mac
         tap=(host.dir/"tap").read_text().strip(); pcap=lab.dir/"wire.pcap"
         td=subprocess.Popen(["tcpdump","-i",tap,"-s0","-U","-w",str(pcap)],stderr=subprocess.DEVNULL)
@@ -814,7 +867,7 @@ def watch():
                 port=lab.network.add_host_port("li")
                 job = lab.dir / (sys.argv[3] + ".swraw")
                 job.write_bytes(zlib.decompress(base64.b64decode(JOBS[sys.argv[3]])))
-                aft(lab, "print", "--interface", port, "send", job, "-p", SHARED)
+                aft(lab, "print", "--interface", port, "send", job, "-p", "Shared Printer:" + {"Color SW 1500": "StyleWriter1200", "Color SW Pro": "ColorStyleWriterPro", "Color SW 2500": "ColorStyleWriter2400"}[model] if model else SHARED)
             log("job sent")
             time.sleep(20)
             spool("t0")
@@ -830,7 +883,7 @@ def watch():
             time.sleep(3)
             host.screenshot("time")
             host.key("Return")
-            for n in range(14):
+            for n in range(28):
                 time.sleep(6)
                 host.screenshot(f"w{n:02}")
             spool("t1")
@@ -840,13 +893,14 @@ def watch():
         for printer in printers:
             data = (lab.dir / f"{printer.name}.serial").read_bytes()
             print("PRINTER", printer.name, len(data), dict(printer.asked), data[:400].hex())
+            print("   ones", [row for k, row in enumerate(printer.ones) if k % 6 == 0][:60])
             for row in printer.first:
                 print("  ", row)
             print("@@SERIAL", printer.name, base64.b64encode(zlib.compress(data[:3_000_000], 9)).decode())
         for f in sorted(lab.dir.glob("t*.*src")) + sorted(lab.dir.glob("t*.data")):
             print("@@SPOOL", f.name, base64.b64encode(f.read_bytes()).decode())
         show(pcap.read_bytes())
-    in_lab("watch-" + "-".join(sys.argv[2:]), work)
+    in_lab("watch-" + "-".join(sys.argv[2:]).replace(" ", ""), work)
 
 
 {"disks": disks, "facts": facts, "share": share, "to-mac": to_mac, "from-mac": from_mac, "variant": variant, "watch": watch, "color": color, "pair": pair}[sys.argv[1]]()

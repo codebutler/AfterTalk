@@ -280,7 +280,7 @@ The pictures use points, from the top left of the printable area. For US Letter 
 |---|---:|---|
 | `STR -8189` | 80 | the document's title as a Pascal string |
 | `STR -7998` | 32 | the user's name |
-| `PREC -6900` | 120 | the print record again, but with `fFromUsr` 0 and the first word of `printX` 0 instead of `4000`. With the data fork's record here, PrintMonitor stops at "Capturing Page #1" |
+| `PREC -6900` | 120 | the print record again, but with `fFromUsr` 0 and the first word of `printX` 0 instead of `4000`. |
 | `PREC 124` | 15 | `StyleWriter II` |
 | `PREC 126` | 25 | `0001 0000`, the number of pages (u16), `0001`, `IJR2`, and the program that printed as a Pascal string. PrintMonitor shows both: "2 pages from PrintMonitor" |
 | `PSEL -8191` | 274 | `FFFF`, then eight names of 34 bytes: user; the printer's name, type and zone; an empty one; and the client's name, `Printer Share...` and zone, for messages back |

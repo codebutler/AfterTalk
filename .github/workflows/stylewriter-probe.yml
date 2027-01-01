@@ -11,11 +11,11 @@ concurrency:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        step: [watch raw letter, watch raw short, watch raw gray, watch raw apple-text, pair "Color SW 2500", pair "Color SW 1500", pair "Color SW Pro"]
+        step: [watch raw letter, watch raw gray, watch raw short "Color SW 1500", watch raw color "Color SW 1500", watch raw short "Color SW 2500", watch raw short "Color SW Pro"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: aft
