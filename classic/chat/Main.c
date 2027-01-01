@@ -12,6 +12,7 @@ enum {
     kSleep = 6,                  // Ticks between two turns of the event loop
     kIdleTicks = 5 * 60 * kTicksPerSecond,
     kExtraStack = 8 * 1024,      // A small Mac gives a program only 8 KB
+    kSubmenu = 0x1B,
     kWaitNextEventTrap = 0xA860, kIconDispatchTrap = 0xABC9,
 };
 
@@ -74,7 +75,9 @@ static void SetEnabled(MenuHandle menu, short item, Boolean enabled) {
 static void UpdateMenus(void) {
     WindowPtr front = FrontWindow();
     MenuHandle file = GetMenuHandle(kFileMenu), edit = GetMenuHandle(kEditMenu), chat = GetMenuHandle(kChatMenu);
+    MenuHandle style = GetMenuHandle(kStyleMenu), color = GetMenuHandle(kColorMenu);
     Boolean isOurs = front == NULL || IsChatWindow(front) || IsRoomList(front);
+    Look look = IsChatWindow(front) ? ChatWindowLook(front) : 0;
     short item;
     SetEnabled(file, kCloseItem, front != NULL);
     // Undo is for desk accessories only.
@@ -82,6 +85,13 @@ static void UpdateMenus(void) {
     for (item = kCutItem; item <= kSelectAllItem; item++) SetEnabled(edit, item, front != NULL);
     SetEnabled(chat, kDirectItem, CanOpenDirect(front));
     SetEnabled(chat, kEmojiItem, IsChatWindow(front));
+    for (item = kPlainItem; item <= kColorItem; item++) {
+        if (item != kPlainItem + 1 && item != kColorItem - 1) SetEnabled(style, item, IsChatWindow(front));
+    }
+    CheckItem(style, kPlainItem, IsChatWindow(front) && look == 0);
+    for (item = 0; item < 3; item++) CheckItem(style, kBoldItem + item, (look & 1 << item) != 0);
+    CheckItem(color, kDefaultColorItem, (look & kColors) == 0);
+    for (item = 0; item < 6; item++) CheckItem(color, kFirstColorItem + item, (look & kColors) == (item + 1) * kColorStep);
     CheckItem(chat, kPresenceItem, gSettings.showsPresence);
     CheckItem(chat, kSoundItem, gSettings.playsSound);
     if (CanSpeak()) CheckItem(chat, kSpeakItem, gSettings.speaks);
@@ -120,6 +130,20 @@ static void Choose(long choice) {
         if (IsChatWindow(front)) EditChatWindow(front, item);
         else if (IsRoomList(front)) EditRoomList(item);
         else SystemEdit(item - 1);
+        break;
+    case kStyleMenu:
+        if (!IsChatWindow(front)) break;
+        if (item == kPlainItem) {
+            StyleChatWindow(front, kFaces | kColors, 0);
+        } else if (item >= kBoldItem && item <= kUnderlineItem) {
+            Look face = 1 << (item - kBoldItem);
+            Boolean isOn = (ChatWindowLook(front) & face) != 0;
+            StyleChatWindow(front, face, isOn ? 0 : face);
+        }
+        break;
+    case kColorMenu:
+        if (!IsChatWindow(front)) break;
+        StyleChatWindow(front, kColors, item == kDefaultColorItem ? 0 : (item - kFirstColorItem + 1) * kColorStep);
         break;
     case kChatMenu:
         if (item == kDirectItem) OpenDirectWindow(front);
@@ -301,6 +325,10 @@ static Boolean StartUp(void) {
     if (bar == NULL) return false;
     SetMenuBar(bar);
     AppendResMenu(GetMenuHandle(kAppleMenu), 'DRVR');
+    // A submenu: the item has its number in place of a mark (Toolbox Essentials, p. 3-64).
+    InsertMenu(GetMenu(kColorMenu), -1);
+    SetItemCmd(GetMenuHandle(kStyleMenu), kColorItem, kSubmenu);
+    SetItemMark(GetMenuHandle(kStyleMenu), kColorItem, kColorMenu);
     if (!CanSpeak()) DeleteMenuItem(GetMenuHandle(kChatMenu), kSpeakItem);
     DrawMenuBar();
     LoadSettings();

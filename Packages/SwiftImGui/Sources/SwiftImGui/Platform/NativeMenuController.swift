@@ -37,7 +37,7 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
 
     private var trampolines: [MenuActionTarget] = []
     private var checkedItems: [(item: NSMenuItem, isChecked: () -> Bool)] = []
-    private var enabledItems: [(item: NSMenuItem, isEnabled: () -> Bool)] = []
+    private var enabledItems: [(item: NSMenuItem, key: String, isEnabled: () -> Bool)] = []
     private var dynamicSections: [DynamicSection] = []
     public let mainMenu: NSMenu
 
@@ -158,8 +158,13 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
         for (item, isChecked) in checkedItems {
             item.state = isChecked() ? .on : .off
         }
-        for (item, isEnabled) in enabledItems {
+        for (item, _, isEnabled) in enabledItems {
             item.isEnabled = isEnabled()
+        }
+        // Two items can have the same key if only one of them can be used at a time. That one gets it.
+        let keys = Set(enabledItems.filter { $0.item.isEnabled }.map(\.key))
+        for (item, key, _) in enabledItems where !key.isEmpty {
+            item.keyEquivalent = item.isEnabled || !keys.contains(key) ? key : ""
         }
     }
 
@@ -209,7 +214,7 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
             item.isEnabled = entry.isEnabled()
             if !isDynamic {
                 checkedItems.append((item, entry.isChecked))
-                enabledItems.append((item, entry.isEnabled))
+                enabledItems.append((item, item.keyEquivalent, entry.isEnabled))
             }
             return item
         case is MenuBarDynamic:

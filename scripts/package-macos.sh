@@ -9,7 +9,7 @@
 #
 # Options:
 #   --version <ver>                Release version (e.g. 1.0.0 or v1.0.0; default: git tag or 1.0.0)
-#   --build-number <num>           CFBundleVersion build number (default: GITHUB_RUN_NUMBER or 1)
+#   --build-number <num>           CFBundleVersion build number (default: from the version, see build-number.sh)
 #   --arch <arch>                  Target arch: arm64, x86_64, or universal (default: host arch)
 #   --out-dir <dir>                Output directory for .dmg and checksums (default: dist)
 #   --derived-data-dir <dir>       Optional persistent Xcode DerivedData path (or AFTERTALK_DERIVED_DATA_DIR)
@@ -44,7 +44,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION=""
-BUILD_NUMBER="${GITHUB_RUN_NUMBER:-1}"
+BUILD_NUMBER=""
 ARCH="$(uname -m)"
 OUT_DIR="${ROOT_DIR}/dist"
 DERIVED_DATA_DIR="${AFTERTALK_DERIVED_DATA_DIR:-}"
@@ -199,6 +199,9 @@ FULL_VERSION="$VERSION"
 if [[ ! "$BUNDLE_SHORT_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
   BUNDLE_SHORT_VERSION="1.0.0"
   FULL_VERSION="$BUNDLE_SHORT_VERSION"
+fi
+if [[ -z "$BUILD_NUMBER" ]]; then
+  BUILD_NUMBER="$("${ROOT_DIR}/scripts/build-number.sh" "$FULL_VERSION" 2>/dev/null || echo 1)"
 fi
 
 # Entitlements source files (source of truth from project.yml Release configs)

@@ -21,7 +21,7 @@ import Glibc
 struct NetBootCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "netboot",
-        abstract: "Classic Mac (BOOTP/BSDP + TFTP) and Apple IIgs/IIe (a2boot ATP + AFP) NetBoot server",
+        abstract: "Vintage Mac (BOOTP/BSDP + TFTP) and Apple IIgs/IIe (a2boot ATP + AFP) NetBoot server",
         subcommands: [Serve.self, List.self, Shadows.self]
     )
 
@@ -120,7 +120,7 @@ struct NetBootCommand: AsyncParsableCommand {
     struct Serve: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "serve",
-            abstract: "Start Classic Mac (TFTP + BSDP + AFP-TCP) and/or Apple IIgs/IIe (a2boot ATP + AFP 1.1/2.0) NetBoot server"
+            abstract: "Start vintage Mac (TFTP + BSDP + AFP-TCP) and/or Apple IIgs/IIe (a2boot ATP + AFP 1.1/2.0) NetBoot server"
         )
 
         @OptionGroup var parent: NetBootCommand
@@ -155,7 +155,7 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, parsing: .upToNextOption, help: "MAC address of a PowerPC Mac that may start up (repeatable; default: any). Each Mac always gets its own random AFP login and shadow volume.")
         var allowMac: [String] = []
 
-        @Option(name: .long, help: "AFP username sent to PowerPC Macs when the shadow images are on another AFP server (--no-afp; the integrated server gives each Mac its own random login), and shared Apple II fallback when --a2-afp-user is omitted; default: 'netboot'")
+        @Option(name: .long, help: "AFP user name sent to PowerPC Macs when the shadow images are on another AFP server (--no-afp; the integrated server gives each Mac its own random login), and shared Apple II fallback when --a2-afp-user is omitted; default: 'netboot'")
         var afpUser: String?
 
         @Flag(name: .long, help: "Read the AFP password paired with --afp-user from stdin, or set AFTERTALK_PASSWORD (max 8 chars for Classic Mac OS 9; default: 'netboot')")
@@ -227,7 +227,7 @@ struct NetBootCommand: AsyncParsableCommand {
         @Flag(inversion: .prefixedNo, help: "Let guests start from the Apple II volume, read-only (default: enabled)")
         var a2Guest: Bool = true
 
-        @Option(name: .long, help: "Custom AFP username for Apple II NetBoot startup volume (required with --no-a2-guest unless --afp-user is customized; password via --a2-afp-password-stdin or AFTERTALK_APPLE2_PASSWORD)")
+        @Option(name: .long, help: "Custom AFP user name for Apple II NetBoot startup volume (required with --no-a2-guest unless --afp-user is customized; password via --a2-afp-password-stdin or AFTERTALK_APPLE2_PASSWORD)")
         var a2AfpUser: String?
 
         @Flag(name: .long, help: "Read the Apple II AFP password paired with --a2-afp-user (or --afp-user) from stdin, or set AFTERTALK_APPLE2_PASSWORD (max 8 chars; never sent to PowerPC NetBoot)")

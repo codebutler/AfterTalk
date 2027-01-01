@@ -145,6 +145,12 @@ bool CImGui_IsCancelKeyPressed(void);
 /// Whether a menu or pop-up menu of the current window is open, or was until Escape or
 /// Command-period closed it in this frame. Such a key press belongs to the menu, not to the window.
 bool CImGui_IsMenuOpenAboveCurrentWindow(void);
+/// How far the text of a single-line field is scrolled to the left. 0 while the field is not active, as it then shows its
+/// beginning.
+float CImGui_InputTextScrollX(ImGuiID fieldID);
+/// Draws a line of text with styles made from the plain font, as QuickDraw does: bold is drawn twice, and italic leans
+/// to the right. Neither changes the width. Pictures in the text stay as they are.
+void CImGui_AddStyledText(ImDrawList* drawList, ImFont* font, float fontSize, float x, float y, ImU32 color, const char* text, bool bold, bool italic);
 void CImGui_PushItemFlagNoTabStop(void);
 void CImGui_PopItemFlagNoTabStop(void);
 void CImGui_InjectKeyPress(ImGuiKey key, bool shift, bool superMod);

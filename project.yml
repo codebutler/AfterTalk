@@ -16,7 +16,7 @@ packages:
     from: "2.39.1"
   swift-crypto:
     url: https://github.com/apple/swift-crypto
-    from: "4.0.0"
+    from: "5.4.0"
   swift-sdk:
     url: https://github.com/modelcontextprotocol/swift-sdk.git
     from: "1.0.0"
@@ -85,7 +85,9 @@ settings:
       - "-Xcc"
       - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-crypto/Sources/CCryptoBoringSSL/include/module.modulemap"
       - "-Xcc"
-      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-crypto/Sources/CCryptoBoringSSLShims/include/module.modulemap"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-crypto/Sources/CXKCP/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-crypto/Sources/CXKCPShims/include/module.modulemap"
       - "-Xcc"
       - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/Yams/Sources/CYaml/include/module.modulemap"
       - "-Xcc"

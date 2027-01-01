@@ -7,6 +7,8 @@
 
 import {
   basename,
+  copyMacFile,
+  createAFPMountBackend,
   joinPath,
   mountAFPVolume,
   normalizePath,
@@ -24,19 +26,6 @@ export const AFT_SUBCOMMANDS = {
 };
 
 const textDecoder = new TextDecoder();
-
-function bytesToBase64(bytes) {
-  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  if (typeof Buffer !== 'undefined') {
-    return Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength).toString('base64');
-  }
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < u8.length; i += chunk) {
-    binary += String.fromCharCode(...u8.subarray(i, Math.min(u8.length, i + chunk)));
-  }
-  return btoa(binary);
-}
 
 function base64ToBytes(b64) {
   const str = String(b64 || '');
@@ -236,7 +225,7 @@ function formatSubHelp(cmd, S) {
         '  aft afp put     <local-path> <host> <volume> <remote-path> [--user <u>] [--password <p>]',
         '  aft afp mkdir   <host> <volume> <path> [--user <u>] [--password <p>]',
         '  aft afp rm      <host> <volume> <path> [--user <u>] [--password <p>]',
-        '  aft afp mount   <host> <volume> [mountpoint] [--user <u>] [--password <p>] [--read-only]',
+        '  aft afp mount   <host> <volume> [mountpoint] [--user <u>] [--password <p>] [--volume-password <p>] [--read-only]',
         '  aft afp umount  <mountpoint>',
         '',
         'EXAMPLES:',
@@ -308,6 +297,22 @@ function joinBase64(parts) {
     pos += c.byteLength;
   }
   return out;
+}
+
+/** A path on a volume, as `/Folder/File`, from either that or the Mac's own `Folder:File`. */
+function volumePath(typed) {
+  return normalizePath(`/${typed.includes('/') ? typed : typed.replaceAll(':', '/')}`);
+}
+
+/** Runs `fn` with a volume opened the way a mount opens it, and disconnects afterwards. */
+async function withAFPBackend(callMCPTool, { server, volume, creds, readOnly }, fn) {
+  const { username, password, isGuest } = creds;
+  const backend = await createAFPMountBackend({ callMCPTool, server, volume, username, password, isGuest, readOnly });
+  try {
+    return await fn(backend);
+  } finally {
+    await backend.dispose();
+  }
 }
 
 async function withEphemeralAFPSession(callMCPTool, { server, volume, creds, readOnly }, fn) {
@@ -510,7 +515,7 @@ export async function runAftCommand(args, ctx) {
 
       const { opts, positional } = parseFlags(
         subArgs,
-        new Set(['user', 'password']),
+        new Set(['user', 'password', 'volume-password']),
         new Set(['read-only', 'readonly', 'help']),
         { u: 'user', p: 'password' },
       );
@@ -621,23 +626,20 @@ export async function runAftCommand(args, ctx) {
           return fail('Usage: aft afp get <host> <volume> <remote-path> [local-path]');
         }
         if (!ctx.yorefs) return fail('YoreFS is unavailable.');
-        return await withEphemeralAFPSession(
-          callMCP,
-          { server: host, volume, creds, readOnly: true },
-          async (invoke, _connected, sid) => {
-            const { contents } = await readRemoteFile(invoke, sid, volume, remotePath, 'base64');
-            const bytes = joinBase64(contents);
-            let targetPath = localArg
-              ? normalizePath(localArg, ctx.cwd, ctx.yorefs.home)
-              : joinPath(ctx.cwd, basename(remotePath));
-            const dstStat = await ctx.yorefs.stat(targetPath);
-            if (dstStat?.type === 'dir') {
-              targetPath = joinPath(targetPath, basename(remotePath));
-            }
-            await ctx.yorefs.writeFile(targetPath, bytes);
-            return ok(`Downloaded ${remotePath} (${formatBytes(bytes.byteLength)}) -> ${targetPath}`);
-          },
-        );
+        let targetPath = localArg
+          ? normalizePath(localArg, ctx.cwd, ctx.yorefs.home)
+          : joinPath(ctx.cwd, basename(remotePath));
+        if ((await ctx.yorefs.stat(targetPath))?.type === 'dir') {
+          targetPath = joinPath(targetPath, basename(remotePath));
+        }
+        return await withAFPBackend(callMCP, { server: host, volume, creds, readOnly: true }, async (backend) => {
+          const size = await copyMacFile(
+            { backend, subPath: volumePath(remotePath) },
+            ctx.yorefs.resolveMount(targetPath),
+            { from: remotePath, to: targetPath },
+          );
+          return ok(`Downloaded ${remotePath} (${formatBytes(size)}) -> ${targetPath}`);
+        });
       }
 
       if (sub === 'put') {
@@ -647,26 +649,14 @@ export async function runAftCommand(args, ctx) {
         }
         if (!ctx.yorefs) return fail('YoreFS is unavailable.');
         const localPath = normalizePath(localArg, ctx.cwd, ctx.yorefs.home);
-        const bytes = await ctx.yorefs.readFile(localPath);
-        const b64 = bytesToBase64(bytes);
-        return await withEphemeralAFPSession(
-          callMCP,
-          { server: host, volume, creds, readOnly: false },
-          async (invoke, _connected, sid) => {
-            parseMCPResult(
-              await invoke('afp_write_file', {
-                session_id: sid,
-                volume,
-                path: remotePath,
-                content: b64,
-                encoding: 'base64',
-                overwrite: true,
-              }),
-              'afp_write_file',
-            );
-            return ok(`Uploaded ${localPath} (${formatBytes(bytes.byteLength)}) -> afp://${host}/${volume}${remotePath.startsWith('/') ? '' : '/'}${remotePath}`);
-          },
-        );
+        return await withAFPBackend(callMCP, { server: host, volume, creds, readOnly: false }, async (backend) => {
+          const size = await copyMacFile(
+            ctx.yorefs.resolveMount(localPath),
+            { backend, subPath: volumePath(remotePath) },
+            { from: localPath, to: remotePath },
+          );
+          return ok(`Uploaded ${localPath} (${formatBytes(size)}) -> afp://${host}/${volume}${remotePath.startsWith('/') ? '' : '/'}${remotePath}`);
+        });
       }
 
       if (sub === 'mkdir') {
@@ -704,7 +694,7 @@ export async function runAftCommand(args, ctx) {
       if (sub === 'mount') {
         const [host, volume, mountPointArg] = positional;
         if (!host || !volume) {
-          return fail('Usage: aft afp mount <host> <volume> [mountpoint] [--user <u>] [--password <p>] [--read-only]');
+          return fail('Usage: aft afp mount <host> <volume> [mountpoint] [--user <u>] [--password <p>] [--volume-password <p>] [--read-only]');
         }
         if (!ctx.yorefs) return fail('YoreFS is unavailable.');
         const mountPath = mountPointArg
@@ -717,6 +707,7 @@ export async function runAftCommand(args, ctx) {
           mountPath,
           username: creds.username,
           password: creds.password,
+          volumePassword: String(opts['volume-password'] || ''),
           isGuest: creds.isGuest,
           readOnly: Boolean(opts['read-only'] || opts.readonly),
         });

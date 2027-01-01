@@ -54,6 +54,7 @@ public struct LobbyLine: Sendable, Hashable, Identifiable {
     public let node: String
     public let person: LobbyPerson
     public let text: String
+    public let styles: ChatStyles
     /// Whether the text says what the person does, written as `/me waves`.
     public let isAction: Bool
 
@@ -67,6 +68,7 @@ public struct LobbyLine: Sendable, Hashable, Identifiable {
         id = record.stamp
         isOwn = record.stamp.run.author == own
         (self.node, self.person, self.text, isAction) = (node, person, text, action)
+        styles = content.styles?.moved(from: content.text, to: text) ?? .plain
     }
 }
 
@@ -94,6 +96,8 @@ struct LobbyTextContent: Codable {
     let node: String
     let person: LobbyPerson
     let text: String
+    /// Left out if all is plain.
+    let styles: ChatStyles?
 }
 
 /// The body of a presence, as JSON.

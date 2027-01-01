@@ -61,7 +61,7 @@ struct PPCTransportOptions: ParsableArguments {
 
 /// Shared Users & Groups / Guest authentication options for `aft ppc` subcommands.
 struct PPCAuthOptions: ParsableArguments {
-    @Option(name: [.short, .long], help: "Users & Groups username (omit for Guest access)")
+    @Option(name: [.short, .long], help: "Users & Groups user name (omit for Guest access)")
     var user: String?
 
     @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD environment variable)")
@@ -110,7 +110,7 @@ struct PPCCommand: AsyncParsableCommand {
     struct Hosts: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "hosts",
-            abstract: "Discover Classic Mac hosts advertising Program Linking (PPCToolBox) via NBP"
+            abstract: "Discover vintage Mac hosts advertising Program Linking (PPCToolBox) via NBP"
         )
 
         @OptionGroup var parent: PPCCommand
@@ -146,7 +146,7 @@ struct PPCCommand: AsyncParsableCommand {
     struct List: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "list",
-            abstract: "List linkable applications on a Classic Mac host (IPCListPorts)"
+            abstract: "List linkable applications on a vintage Mac host (IPCListPorts)"
         )
 
         @OptionGroup var parent: PPCCommand
@@ -195,7 +195,7 @@ struct PPCCommand: AsyncParsableCommand {
     struct Send: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "send",
-            abstract: "Send a raw Apple Event (4CC class & ID) to a linkable Classic Mac application"
+            abstract: "Send a raw Apple Event (4CC class & ID) to a linkable application on a vintage Mac"
         )
 
         @OptionGroup var parent: PPCCommand
@@ -378,7 +378,7 @@ struct PPCCommand: AsyncParsableCommand {
     struct Eval: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "eval",
-            abstract: "Evaluate an AppleScript snippet locally or against remote Classic Macs via Program Linking"
+            abstract: "Evaluate an AppleScript snippet locally or against remote vintage Macs via Program Linking"
         )
 
         @OptionGroup var parent: PPCCommand
@@ -420,7 +420,7 @@ struct PPCCommand: AsyncParsableCommand {
     struct Run: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "run",
-            abstract: "Run an AppleScript file (.applescript) against remote Classic Macs via Program Linking"
+            abstract: "Run an AppleScript file (.applescript) against remote vintage Macs via Program Linking"
         )
 
         @OptionGroup var parent: PPCCommand
@@ -621,7 +621,7 @@ extension PPCCommand {
     struct Clipboard: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "clipboard",
-            abstract: "Get or set a remote Classic Mac's clipboard over Program Linking (ADSP & eppc://)",
+            abstract: "Get or set a remote vintage Mac's clipboard over Program Linking (ADSP & eppc://)",
             subcommands: [Get.self, Set.self]
         )
 
@@ -634,7 +634,7 @@ extension PPCCommand {
         struct Get: AsyncParsableCommand {
             static let configuration = CommandConfiguration(
                 commandName: "get",
-                abstract: "Pull text or PICT image from a Classic Mac's clipboard (Standard Additions 'Jons'/'gClp')"
+                abstract: "Pull text or PICT image from a vintage Mac's clipboard (Standard Additions 'Jons'/'gClp')"
             )
 
             @OptionGroup var parent: PPCCommand
@@ -718,7 +718,7 @@ extension PPCCommand {
         struct Set: AsyncParsableCommand {
             static let configuration = CommandConfiguration(
                 commandName: "set",
-                abstract: "Push UTF-8 text or a PNG/PICT image to a Classic Mac's clipboard ('Jons'/'pClp')"
+                abstract: "Push UTF-8 text or a PNG/PICT image to a vintage Mac's clipboard ('Jons'/'pClp')"
             )
 
             @OptionGroup var parent: PPCCommand
@@ -728,7 +728,7 @@ extension PPCCommand {
             @Argument(help: "Host NBP name, net.node.socket address, or eppc://host[:port] URL")
             var host: String
 
-            @Argument(help: "UTF-8 text to copy to the remote Classic Mac (omit when using --file or --stdin)")
+            @Argument(help: "UTF-8 text to copy to the remote vintage Mac (omit when using --file or --stdin)")
             var text: String?
 
             @Option(name: .long, help: "Target linkable application (default: Finder)")

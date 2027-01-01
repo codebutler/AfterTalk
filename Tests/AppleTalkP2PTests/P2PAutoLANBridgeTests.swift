@@ -1178,35 +1178,23 @@ struct P2PAutoLANBridgeTests {
             id: 0x42,
             address: AppleTalkAddress(network: localMacAT.network, node: localMacAT.node, socket: 0x26)
         )
-
-        // Like a Mac, ask again until an answer comes: DDP "provides only a best-effort delivery
-        // service" (Inside AppleTalk 2nd Ed., ch. 4), so one lost packet must not fail the test.
-        var nextLookup = ContinuousClock.now
+        // Ask again until an answer comes, like a Mac: NBP "sends the LkUp packet several times"
+        // (Inside AppleTalk, 2nd Ed., Ch. 7, Name lookup), because DDP may lose a packet.
         var discoveredPeerB: AppleTalkAddress?
         let nbpDeadline = ContinuousClock.now + patience
         while ContinuousClock.now < nbpDeadline && discoveredPeerB == nil {
-            if ContinuousClock.now >= nextLookup {
-                try await localMacService.sendDDP(
-                    destination: AppleTalkAddress(network: routerAddr.network, node: routerAddr.node, socket: NBPConstants.nisSocket),
-                    sourceSocket: 0x26,
-                    protocolType: DDPConstants.protocolNBP,
-                    payload: brRq
-                )
-                nextLookup = ContinuousClock.now + .seconds(2)
-            }
-            let nextPkt = try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
-                group.addTask { try await localMacService.readDDP() }
-                group.addTask {
-                    try await Task.sleep(for: .milliseconds(300))
-                    return nil
-                }
-                let first = try await group.next() ?? nil
-                group.cancelAll()
-                return first
-            }
-            if let pkt = nextPkt,
-               pkt.protocolType == DDPConstants.protocolNBP,
-               let match = NBPParser.parseLookupReply(pkt.payload).first(where: { $0.object == "PeerB-Server" && $0.type == "AFPServer" }) {
+            try await localMacService.sendDDP(
+                destination: AppleTalkAddress(network: routerAddr.network, node: routerAddr.node, socket: NBPConstants.nisSocket),
+                sourceSocket: 0x26,
+                protocolType: DDPConstants.protocolNBP,
+                payload: brRq
+            )
+            let nextLookup = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < nextLookup && discoveredPeerB == nil {
+                guard let pkt = try await localMacService.readDDP(until: nextLookup),
+                      pkt.protocolType == DDPConstants.protocolNBP,
+                      let match = NBPParser.parseLookupReply(pkt.payload).first(where: { $0.object == "PeerB-Server" && $0.type == "AFPServer" })
+                else { continue }
                 discoveredPeerB = AppleTalkAddress(network: match.network, node: match.node, socket: match.socket)
             }
         }

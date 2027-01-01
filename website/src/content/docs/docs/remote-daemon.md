@@ -17,6 +17,20 @@ With a copy of the [AfterTalk repository](https://github.com/codebutler/AfterTal
 sudo ./deploy/raspberry-pi/install-pi-daemon.sh --host-name "Studio Pi" --interface eth0
 ```
 
+AfterTalk runs under its own user there, called `aftertalk`. To change something later, run the commands on this page as that user, and then let the daemon read its settings again:
+
+```bash
+sudo -u aftertalk aft daemon config show
+sudo systemctl reload aftertalk-daemon
+```
+
+The same goes for the Debian package. It doesn’t print a key when you install it, so create the first one yourself, and restart the daemon once so that it accepts connections:
+
+```bash
+sudo -u aftertalk aft daemon invite --role admin --label "MacBook Pro"
+sudo systemctl restart aftertalk-daemon
+```
+
 ### On another computer
 
 Create the configuration, add a service and start the daemon. This example shares a folder:
@@ -99,7 +113,7 @@ Folders stay on your local network unless you set `p2p_audience` for the volume:
 | `trusted_rw` | Trusted friends, who can also change files |
 | `public_ro` | Anyone who can connect, without changing anything |
 
-For printers, allow each friend with `aft p2p permissions <peer> --printing`. If the computer has no AppleTalk network of its own, set `"transport": { "type": "p2p" }` on the `print_server` service to offer its printers only to friends.
+For printers, allow each friend with `aft p2p permissions <peer> --printing`. On a Raspberry Pi, put `sudo -u aftertalk` before it here too. If the computer has no AppleTalk network of its own, set `"transport": { "type": "p2p" }` on the `print_server` service to offer its printers only to friends.
 
 ### If a service doesn’t start
 
