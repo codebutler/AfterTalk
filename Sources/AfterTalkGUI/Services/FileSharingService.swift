@@ -122,6 +122,10 @@ final class FileSharingService {
     var liveVolumeIDs: [UUID: UInt16] = [:]
     /// Thread-safe live metadata table queried by `P2PManager.makeAFPAccessResolver`.
     let liveVolumeMeta = LiveVolumeMetaRegistry()
+    /// Changes to the shares made while the server is starting, oldest first.
+    private var waitingVolumeChanges: [@MainActor (AFPServerCore) async -> UInt16?] = []
+    /// The latest change to the shares of the running server. The next one waits for it.
+    private var latestVolumeChange: Task<UInt16?, Never>?
     var onServerStateChanged: ((AFPServerCore?) -> Void)?
     var p2pManagerProvider: (() -> P2PManager?)?
     /// Called when the levels set for single peers have moved to a share's new name.
@@ -297,14 +301,7 @@ final class FileSharingService {
         guestReadOnly: Bool = true
     ) -> SharedVolumeConfig {
         let vol = saveNewProxyVolume(config: rawConfig, password: password, p2pAudience: p2pAudience, guestReadOnly: guestReadOnly)
-        if isRunning, let core = serverCore {
-            let effectiveRO = effectiveReadOnly(for: vol)
-            let guestAllowed = allowGuest
-            Task { @MainActor [weak self] in
-                guard let self, self.serverCore != nil else { return }
-                await self.registerLiveVolume(vol, on: core, effectiveReadOnly: effectiveRO, guestAllowed: guestAllowed)
-            }
-        }
+        shareOnServer(vol.id)
         return vol
     }
 
@@ -321,16 +318,7 @@ final class FileSharingService {
             config: rawConfig, password: password, p2pAudience: p2pAudience, guestReadOnly: guestReadOnly,
             legacyVolumeSizeCap: legacyVolumeSizeCap
         )
-        if isRunning, let core = serverCore {
-            let vid = await registerLiveVolume(
-                vol,
-                on: core,
-                effectiveReadOnly: effectiveReadOnly(for: vol),
-                guestAllowed: allowGuest
-            )
-            return (vol, vid)
-        }
-        return (vol, nil)
+        return (vol, await shareOnServer(vol.id)?.value)
     }
 
     /// Adds a bridged volume to the settings and its password to the Keychain. The caller shares it
@@ -395,29 +383,12 @@ final class FileSharingService {
             proxyVolumePasswords.removeValue(forKey: id)
             GUIKeychain.deleteProxyVolumePassword(account: id.uuidString)
         }
-        let updated = volumes[idx]
         persistConfig()
 
-        guard isRunning, let core = serverCore else {
-            dropPeerOverrides(of: previousName)
-            return
-        }
-        let effectiveRO = effectiveReadOnly(for: updated)
-        let guestAllowed = allowGuest
-        let oldVID = liveVolumeIDs.removeValue(forKey: id)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            guard self.serverCore != nil else {
-                self.dropPeerOverrides(of: previousName)
-                return
-            }
-            if let oldVID {
-                self.liveVolumeMeta.remove(volumeID: oldVID)
-                await core.removeVolume(volumeID: oldVID)
-            }
-            self.dropPeerOverrides(of: previousName)
-            await self.registerLiveVolume(updated, on: core, effectiveReadOnly: effectiveRO, guestAllowed: guestAllowed)
-        }
+        // A bridged volume keeps its connection's settings, so the server gets a new one.
+        unshareOnServer(id)
+        shareOnServer(id)
+        dropPeerOverrides(of: previousName)
     }
 
     /// Add a shared folder from the UI. When AppleShare is already running, registers the
@@ -461,13 +432,7 @@ final class FileSharingService {
         volumes.append(vol)
         selectedVolumeIndex = Int32(volumes.count - 1)
         persistConfig()
-        if isRunning, let core = serverCore {
-            let guestAllowed = allowGuest
-            Task { @MainActor [weak self] in
-                guard let self, self.serverCore != nil else { return }
-                await self.registerLiveVolume(vol, on: core, effectiveReadOnly: true, guestAllowed: guestAllowed)
-            }
-        }
+        shareOnServer(vol.id)
         return true
     }
 
@@ -503,7 +468,7 @@ final class FileSharingService {
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = trimmed.isEmpty ? "Shared" : trimmed
         guard !volumes.contains(where: { $0.path == path }) else { return }
-        if isRunning {
+        if isRunning || isStarting {
             guard validateSharedFolderPath(path) else {
                 errorMessage = "Folder does not exist: \(path)"
                 return
@@ -514,14 +479,7 @@ final class FileSharingService {
         volumes.append(vol)
         selectedVolumeIndex = Int32(volumes.count - 1)
         persistConfig()
-        if isRunning, let core = serverCore {
-            let effectiveRO = effectiveReadOnly(for: vol)
-            let guestAllowed = allowGuest
-            Task { @MainActor [weak self] in
-                guard let self, self.serverCore != nil else { return }
-                await self.registerLiveVolume(vol, on: core, effectiveReadOnly: effectiveRO, guestAllowed: guestAllowed)
-            }
-        }
+        shareOnServer(vol.id)
     }
 
     /// Add a shared folder or disk image asynchronously (used by MCP live `add_volume` action),
@@ -576,40 +534,122 @@ final class FileSharingService {
         volumes.append(vol)
         selectedVolumeIndex = Int32(volumes.count - 1)
         persistConfig()
-        if isRunning, let core = serverCore {
-            let vid = await registerLiveVolume(
-                vol,
-                on: core,
-                effectiveReadOnly: effectiveReadOnly(for: vol),
-                guestAllowed: allowGuest
-            )
-            return (vol, vid)
-        }
-        return (vol, nil)
+        return (vol, await shareOnServer(vol.id)?.value)
     }
 
+    // MARK: - Changes to the shares of a running server
+
+    /// Carries out `change` on the server, after the changes made before it.
+    ///
+    /// A server that is still starting was given the shares as they were at the start, so the change
+    /// waits until ``applyWaitingVolumeChanges(to:)``. Without a server there is nothing to do: the
+    /// next start reads ``volumes``. Changes look up the share's settings when their turn comes, so
+    /// the server always ends with the latest ones.
+    ///
+    /// - Parameter change: Returns the AFP volume ID it changed, or `nil` if it changed nothing.
+    /// - Returns: The change on a running server, `nil` if it waits or there is no server.
     @discardableResult
-    private func registerLiveVolume(
-        _ vol: SharedVolumeConfig,
-        on core: AFPServerCore,
-        effectiveReadOnly: Bool,
-        guestAllowed: Bool
-    ) async -> UInt16 {
-        let vid = await core.allocateVolumeID()
-        liveVolumeIDs[vol.id] = vid
+    private func changeShares(
+        _ change: @escaping @MainActor (AFPServerCore) async -> UInt16?
+    ) -> Task<UInt16?, Never>? {
+        guard isRunning, let core = serverCore else {
+            if isStarting { waitingVolumeChanges.append(change) }
+            return nil
+        }
+        let earlier = latestVolumeChange
+        let task = Task { @MainActor [weak self] () -> UInt16? in
+            _ = await earlier?.value
+            guard let self, self.serverCore === core else { return nil }
+            return await change(core)
+        }
+        latestVolumeChange = task
+        return task
+    }
+
+    /// Carries out the changes made while the server was starting. The backend calls this before the
+    /// server accepts anyone, and again just before it sets `isRunning`.
+    func applyWaitingVolumeChanges(to core: AFPServerCore) async {
+        while serverCore === core, !waitingVolumeChanges.isEmpty {
+            _ = await waitingVolumeChanges.removeFirst()(core)
+        }
+    }
+
+    /// Shares a volume of ``volumes`` on the server, unless it was removed again meanwhile.
+    @discardableResult
+    private func shareOnServer(_ id: UUID) -> Task<UInt16?, Never>? {
+        changeShares { [weak self] core in
+            guard let self, self.volumes.contains(where: { $0.id == id }) else { return nil }
+            let vid = await core.allocateVolumeID()
+            guard self.serverCore === core, let vol = self.volumes.first(where: { $0.id == id }) else { return nil }
+            let effectiveRO = self.effectiveReadOnly(for: vol)
+            self.setLiveVolume(vol, volumeID: vid, isReadOnly: effectiveRO)
+            let sharedID = await self.attachLocalFilesystemVolume(
+                core: core,
+                vol: vol,
+                vid: vid,
+                effectiveReadOnly: effectiveRO,
+                guestAllowed: self.allowGuest
+            )
+            // The browser's own volume keeps its ID.
+            if sharedID != vid, self.serverCore === core, self.liveVolumeIDs[id] == vid {
+                self.liveVolumeMeta.remove(volumeID: vid)
+                self.setLiveVolume(vol, volumeID: sharedID, isReadOnly: effectiveRO)
+            }
+            return sharedID
+        }
+    }
+
+    private func setLiveVolume(_ vol: SharedVolumeConfig, volumeID: UInt16, isReadOnly: Bool) {
+        liveVolumeIDs[vol.id] = volumeID
         liveVolumeMeta.set(
-            volumeID: vid,
+            volumeID: volumeID,
             name: vol.name,
             defaultAudience: vol.p2pAudience,
-            isReadOnly: effectiveReadOnly
+            isReadOnly: isReadOnly
         )
-        return await attachLocalFilesystemVolume(
-            core: core,
-            vol: vol,
-            vid: vid,
-            effectiveReadOnly: effectiveReadOnly,
-            guestAllowed: guestAllowed
-        )
+    }
+
+    /// Takes a volume off the server. What peers may do with it ends at once.
+    @discardableResult
+    private func unshareOnServer(_ id: UUID) -> Task<UInt16?, Never>? {
+        let known = liveVolumeIDs.removeValue(forKey: id)
+        if let known { liveVolumeMeta.remove(volumeID: known) }
+        return changeShares { [weak self] core in
+            // A volume whose turn to be shared came after this call has its ID only now.
+            guard let self, let vid = known ?? self.liveVolumeIDs.removeValue(forKey: id) else { return nil }
+            self.liveVolumeMeta.remove(volumeID: vid)
+            return await core.removeVolume(volumeID: vid) ? vid : nil
+        }
+    }
+
+    /// Gives the server the current settings of a shared volume. What peers may do with it changes at once.
+    ///
+    /// - Parameters:
+    ///   - quota: Also the size limit.
+    ///   - quirks: Also the settings for old Macs and for restoring types and creators.
+    @discardableResult
+    private func updateOnServer(_ id: UUID, quota: Bool, quirks: Bool = false) -> Task<UInt16?, Never>? {
+        if let vid = liveVolumeIDs[id], let vol = volumes.first(where: { $0.id == id }) {
+            setLiveVolume(vol, volumeID: vid, isReadOnly: effectiveReadOnly(for: vol))
+        }
+        return changeShares { [weak self] core in
+            guard let self,
+                  let vid = self.liveVolumeIDs[id],
+                  let vol = self.volumes.first(where: { $0.id == id }) else { return nil }
+            let effectiveRO = self.effectiveReadOnly(for: vol)
+            let quotaUpdate: UInt64?? = quota ? .some(vol.quotaMegabytes) : nil
+            let updated = await core.updateVolume(
+                volumeID: vid,
+                name: vol.name,
+                isReadOnly: effectiveRO,
+                access: self.access(for: vol),
+                isTimeMachineTarget: vol.isTimeMachineTarget && !effectiveRO,
+                quotaMegabytes: quotaUpdate,
+                legacyVolumeSizeCap: quirks ? vol.legacyVolumeSizeCap : nil,
+                autoRestoreTypeCreator: quirks ? vol.autoRestoreTypeCreator : nil
+            )
+            return updated ? vid : nil
+        }
     }
 
     /// Remove the currently selected shared folder. Refuses to remove the last folder while
@@ -629,14 +669,7 @@ final class FileSharingService {
             selectedVolumeIndex = Int32(volumes.count) - 1
         }
         persistConfig()
-        if let vid = liveVolumeIDs.removeValue(forKey: removed.id) {
-            liveVolumeMeta.remove(volumeID: vid)
-            if let core = serverCore {
-                Task { @MainActor in
-                    await core.removeVolume(volumeID: vid)
-                }
-            }
-        }
+        unshareOnServer(removed.id)
     }
 
     /// Finds a volume by the ID that ``activeVolumeSnapshots()`` gives it, or by name when there is no ID.
@@ -670,12 +703,7 @@ final class FileSharingService {
             selectedVolumeIndex = Int32(volumes.count) - 1
         }
         persistConfig()
-        if let vid = liveVolumeIDs.removeValue(forKey: removed.id) {
-            liveVolumeMeta.remove(volumeID: vid)
-            if let core = serverCore {
-                await core.removeVolume(volumeID: vid)
-            }
-        }
+        _ = await unshareOnServer(removed.id)?.value
         return true
     }
 
@@ -752,35 +780,9 @@ final class FileSharingService {
         if let quotaMegabytes {
             volumes[index].quotaMegabytes = isImage ? nil : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
         }
-        let updated = volumes[index]
         persistConfig()
-        defer { dropPeerOverrides(of: previousName) }
-
-        guard isRunning, let core = serverCore, let vid = liveVolumeIDs[updated.id] else { return }
-        let trimmedName = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveName = trimmedName.isEmpty ? nil : trimmedName
-        let effectiveRO = effectiveReadOnly(for: updated)
-        if let metaName = effectiveName ?? liveVolumeMeta.lookup(volumeID: vid)?.name {
-            liveVolumeMeta.set(
-                volumeID: vid,
-                name: metaName,
-                defaultAudience: updated.p2pAudience,
-                isReadOnly: effectiveRO
-            )
-        }
-        let access = self.access(for: updated)
-        let effectiveTM = updated.isTimeMachineTarget && !effectiveRO
-        let quotaUpdate: UInt64?? = quotaMegabytes != nil ? .some(updated.quotaMegabytes) : nil
-        Task { @MainActor in
-            await core.updateVolume(
-                volumeID: vid,
-                name: effectiveName,
-                isReadOnly: effectiveRO,
-                access: access,
-                isTimeMachineTarget: effectiveTM,
-                quotaMegabytes: quotaUpdate
-            )
-        }
+        updateOnServer(volumes[index].id, quota: quotaMegabytes != nil)
+        dropPeerOverrides(of: previousName)
     }
 
     /// Update a shared folder asynchronously by `volumeID` or `name` (used by MCP `update_volume`).
@@ -811,34 +813,15 @@ final class FileSharingService {
         if let autoRestoreTypeCreator {
             volumes[idx].autoRestoreTypeCreator = volumes[idx].kind == .folder && autoRestoreTypeCreator
         }
-        let updated = volumes[idx]
         persistConfig()
-
-        guard isRunning, let core = serverCore, let vid = liveVolumeIDs[updated.id] else {
-            dropPeerOverrides(of: previousName)
-            return true
-        }
-        let effectiveRO = effectiveReadOnly(for: updated)
-        liveVolumeMeta.set(
-            volumeID: vid,
-            name: updated.name,
-            defaultAudience: updated.p2pAudience,
-            isReadOnly: effectiveRO
+        let update = updateOnServer(
+            volumes[idx].id,
+            quota: quotaMegabytes != nil,
+            quirks: legacyVolumeSizeCap != nil || autoRestoreTypeCreator != nil
         )
         dropPeerOverrides(of: previousName)
-        let access = self.access(for: updated)
-        let effectiveTM = updated.isTimeMachineTarget && !effectiveRO
-        let quotaUpdate: UInt64?? = quotaMegabytes != nil ? .some(updated.quotaMegabytes) : nil
-        return await core.updateVolume(
-            volumeID: vid,
-            name: updated.name,
-            isReadOnly: effectiveRO,
-            access: access,
-            isTimeMachineTarget: effectiveTM,
-            quotaMegabytes: quotaUpdate,
-            legacyVolumeSizeCap: legacyVolumeSizeCap,
-            autoRestoreTypeCreator: autoRestoreTypeCreator
-        )
+        guard let update else { return true }
+        return await update.value != nil
     }
 
     /// Return live volume snapshots from `AFPServerCore` when running, or configured volumes when stopped.
@@ -879,11 +862,13 @@ final class FileSharingService {
             return
         }
 
-        let parsedTCPPort = UInt16(tcpPort.trimmingCharacters(in: .whitespaces)) ?? AFPServerConfig.Defaults.tcpPort
-        if enableTCP && parsedTCPPort == 0 && !allowEphemeralPort {
+        let typedTCPPort = UInt16(tcpPort.trimmingCharacters(in: .whitespaces))
+        if enableTCP && (typedTCPPort == nil || (typedTCPPort == 0 && !allowEphemeralPort)) {
             errorMessage = "Enter a valid TCP port (1–65535)."
             return
         }
+        // Not used while TCP is off, so what the field holds then does not matter.
+        let parsedTCPPort = typedTCPPort ?? AFPServerConfig.Defaults.tcpPort
 
         let trimmedUser = authUsername.trimmingCharacters(in: .whitespacesAndNewlines)
         if let account = SharingAccounts.firstMissingPassword(
@@ -998,6 +983,8 @@ final class FileSharingService {
         serverCore = nil
         liveVolumeIDs.removeAll()
         liveVolumeMeta.reset([:])
+        waitingVolumeChanges = []
+        latestVolumeChange = nil
         if hadServer { onServerStateChanged?(nil) }
         isStarting = false
         isRunning = false
@@ -1010,20 +997,32 @@ final class FileSharingService {
         connectedClients = 0
     }
 
-    func stopAndWait(graceSeconds: Int? = nil, message: String? = nil) async {
+    /// Stops the server, after a countdown that users are told about if `graceSeconds` is set.
+    ///
+    /// - Returns: `false` if ``cancelShutdown(message:)`` ended the countdown. AppleShare then stays on,
+    ///   also for the next time the app starts.
+    @discardableResult
+    func stopAndWait(graceSeconds: Int? = nil, message: String? = nil) async -> Bool {
         guard let core = serverCore else {
             stop()
-            return
+            await runner.waitUntilStopped()
+            return true
+        }
+        let shown = statusMessage
+        let stoppingMessage = "Stopping AppleShare..."
+        statusMessage = stoppingMessage
+        await core.stop(grace: .seconds(max(0, graceSeconds ?? 0)), message: message)
+        guard await core.isStopped else {
+            if statusMessage == stoppingMessage { statusMessage = shown }
+            return false
         }
         // Like `stop()`: a server that was switched off stays off when the app starts again.
-        autoStart = false
-        persistConfig()
-        statusMessage = "Stopping AppleShare..."
-        if let grace = graceSeconds, grace > 0 {
-            await core.stop(grace: .seconds(grace), message: message)
-        } else {
-            await core.stop()
+        // Not if the user started it again meanwhile.
+        if serverCore === core || !runner.isActive {
+            autoStart = false
+            persistConfig()
+            await runner.waitUntilStopped()
         }
-        await runner.waitUntilStopped()
+        return true
     }
 }

@@ -178,7 +178,7 @@ Recursively peel nested Classic Mac archives (`.hqx` → `.bin` → `.sit` → `
 
 - **Arguments:** `<archive>` (local path, required), `[<remote-dir>]` (AFP destination directory; omit with `--dry-run` or `--output-dir`)
 - **Local modes:** `--dry-run`, `-o, --output-dir <dir>`
-- **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>`, `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`, `--clear-has-been-inited`
+- **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>`, `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`
 - **AFP connection & auth:** Same host, transport, authentication, and volume flags as [`aft afp connect`](#aft-afp-connect) (`-H/--host`, `-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `-u/--user`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`)
 
 ```bash

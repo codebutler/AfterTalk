@@ -994,7 +994,11 @@ public actor AFPServerCore {
     public var isStopped: Bool { stopped }
     private var graceWaiter: CheckedContinuation<Void, Never>?
     private var graceCut = false
+    /// Callers of ``stop(grace:message:)``. They go on when the server has stopped, or when
+    /// ``cancelShutdown(message:)`` ends the countdown.
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Callers of ``run()``. They go on only when the server has really stopped.
+    private var endWaiters: [CheckedContinuation<Void, Never>] = []
     private var readyWaiters: [CheckedContinuation<Void, Never>] = []
     private var transportsStarted = false
     /// ``addListener(on:)`` works.
@@ -1663,7 +1667,7 @@ public actor AFPServerCore {
         // listeners end before `stop()` has saved the volumes' state. A program that exits when this method
         // returns must not cut that short.
         if streams.isEmpty || stopping, !stopped {
-            await withCheckedContinuation { stopWaiters.append($0) }
+            await withCheckedContinuation { endWaiters.append($0) }
         }
     }
 
@@ -1947,8 +1951,9 @@ public actor AFPServerCore {
         isRunning = false
         stopped = true
         resumeReadyWaiters()
-        for waiter in stopWaiters { waiter.resume() }
+        for waiter in stopWaiters + endWaiters { waiter.resume() }
         stopWaiters.removeAll()
+        endWaiters.removeAll()
         logger.info("AFPServer stopped")
     }
 

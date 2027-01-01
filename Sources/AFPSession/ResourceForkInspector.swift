@@ -71,6 +71,8 @@ public enum ResourceForkInspectionError: Error, LocalizedError, Sendable {
     case emptyOrMissingResourceFork
     case invalidHeader
     case resourceNotFound(type: String, id: Int16)
+    case resourceTooLarge(type: String, id: Int16, length: Int)
+    case resourceIncomplete(type: String, id: Int16, expected: Int, received: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -80,6 +82,10 @@ public enum ResourceForkInspectionError: Error, LocalizedError, Sendable {
             return "Failed to parse Classic Mac resource fork header."
         case .resourceNotFound(let type, let id):
             return "Resource '\(type)' ID \(id) not found."
+        case .resourceTooLarge(let type, let id, let length):
+            return "Resource '\(type)' ID \(id) has \(length) bytes, more than the \(ResourceFork.maxStreamingSize) that can be read."
+        case .resourceIncomplete(let type, let id, let expected, let received):
+            return "The resource fork ends inside resource '\(type)' ID \(id): \(received) of \(expected) bytes were read."
         }
     }
 }
@@ -226,12 +232,20 @@ public enum ResourceForkInspector {
         guard length > 0 else {
             return (UInt32(loc.dataOffset), Data())
         }
+        // Like `ResourceFork` for a local file.
+        guard length <= ResourceFork.maxStreamingSize else {
+            throw ResourceForkInspectionError.resourceTooLarge(type: type, id: id, length: length)
+        }
         let payload = try await session.readResourceForkRange(
             path,
             in: directoryID,
             offset: Int32(loc.dataOffset) + 4,
-            length: Int32(min(length, 4 * 1024 * 1024))
+            length: Int32(length)
         )
+        guard payload.count == length else {
+            throw ResourceForkInspectionError.resourceIncomplete(
+                type: type, id: id, expected: length, received: payload.count)
+        }
         return (UInt32(loc.dataOffset), payload)
     }
 }

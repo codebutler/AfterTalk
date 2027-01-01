@@ -34,14 +34,14 @@ private struct GUIBackupCredentialStore: CredentialStoring {
         case .loginPassword:
             if value.isEmpty {
                 GUIKeychain.deleteLoginPassword(account: serverKey)
-            } else {
-                GUIKeychain.saveLoginPassword(value, account: serverKey)
+            } else if !GUIKeychain.saveLoginPassword(value, account: serverKey) {
+                throw AFPBackupError.invalidConfiguration("The password could not be saved.")
             }
         case .volumePassword:
             if value.isEmpty {
                 GUIKeychain.deleteVolumePassword(account: serverKey)
-            } else {
-                GUIKeychain.saveVolumePassword(value, account: serverKey)
+            } else if !GUIKeychain.saveVolumePassword(value, account: serverKey) {
+                throw AFPBackupError.invalidConfiguration("The password could not be saved.")
             }
         }
     }

@@ -822,7 +822,7 @@ AFTERTALK_PASSWORD="<password>" aft afp unpack ~/Downloads/Marathon.img.sit.hqx 
   --host 192.168.1.100 --user <username> --volume "Macintosh HD"
 
 # Configurable guards: --max-depth (default 4), --max-size-mb (default 256), --max-files (default 4096),
-# --no-disk-images, --no-zip, --strict-depth, --no-wrap, --clear-has-been-inited
+# --no-disk-images, --no-zip, --strict-depth, --no-wrap
 ```
 
 AFP login greetings, live server broadcast messages, and server shutdown countdown warnings (`FPGetSrvrMsg` and ASP/DSI Attention) are emitted cleanly to `stderr` so `stdout` stays script-safe when piping or running `--command`.

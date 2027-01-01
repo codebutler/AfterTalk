@@ -407,7 +407,6 @@ extension MCPToolRegistrar {
                     "strict_depth": ["type": "boolean", "description": "Fail instead of keeping inner archives as leaves when max_depth is reached (default false)."],
                     "dry_run": ["type": "boolean", "description": "Inspect and return layer chain + file tree without writing (default true if destination omitted)."],
                     "wrap_multiple_roots": ["type": "boolean", "description": "Wrap multi-root outputs in a '<Archive> Folder' directory (default true)."],
-                    "clear_has_been_inited": ["type": "boolean", "description": "Clear kHasBeenInited on uploaded APPL files (default false)."],
                     "create_parents": ["type": "boolean", "description": "Create missing parent folders on AFP destination (default true)."],
                 ],
                 required: ["source"]
@@ -436,7 +435,6 @@ extension MCPToolRegistrar {
                 strictDepth: args["strict_depth"]?.boolValue ?? false,
                 dryRun: dryRun,
                 wrapMultipleRoots: args["wrap_multiple_roots"]?.boolValue ?? true,
-                clearHasBeenInited: args["clear_has_been_inited"]?.boolValue ?? false,
                 createParents: args["create_parents"]?.boolValue ?? true
             ))
         }

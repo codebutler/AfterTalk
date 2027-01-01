@@ -63,9 +63,6 @@ struct AFPUnpackCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Do not wrap multi-root unpacked results in a '<Archive> Folder' directory")
     var noWrap: Bool = false
 
-    @Flag(name: .long, help: "Clear kHasBeenInited on uploaded APPL files so Classic Finder auto-registers BNDL icons")
-    var clearHasBeenInited: Bool = false
-
     // MARK: - AFP Connection Options
 
     @Option(
@@ -236,8 +233,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
                 client: client,
                 volumeID: volumeID,
                 directoryID: targetDirID,
-                wrapMultipleRoots: !noWrap,
-                clearHasBeenInitedOnAPPL: clearHasBeenInited
+                wrapMultipleRoots: !noWrap
             )
 
             let destLabel = destination.isEmpty ? "/\(selectedVolume)" : "/\(selectedVolume)\(destination.string)"

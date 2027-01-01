@@ -72,7 +72,8 @@ public struct FileTypeDetector {
         // StuffIt archives
         MagicRule(
             offset: 0,
-            magic: Data("StuffIt".utf8),
+            // StuffIt 5. Only the start of the word would also fit a read-me about StuffIt.
+            magic: Data("StuffIt (c)1997-".utf8),
             mask: nil,
             result: TypeCreator(type: "SIT!", creator: "SIT!", description: "StuffIt Archive")
         ),
@@ -130,8 +131,10 @@ public struct FileTypeDetector {
         ),
         MagicRule(
             offset: 0,
-            magic: Data("BM".utf8),  // BMP
-            mask: nil,
+            // BMP: "BM", file size, 4 reserved zero bytes, offset of the pixels, and the size of the next
+            // header (little-endian, always below 256). The zeros tell it from text that begins with "BM".
+            magic: Data("BM".utf8) + Data(count: 16),
+            mask: Data([0xFF, 0xFF, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF]),
             result: TypeCreator(type: "BMPf", creator: "GKON", description: "BMP Image")
         ),
 
@@ -158,8 +161,9 @@ public struct FileTypeDetector {
         ),
         MagicRule(
             offset: 0,
-            magic: Data("ID3".utf8),  // MP3 with ID3 tag
-            mask: nil,
+            // MP3 with ID3 tag. The next byte is the version, 2 to 4, where text has a letter or a space.
+            magic: Data("ID3".utf8) + Data(count: 1),
+            mask: Data([0xFF, 0xFF, 0xFF, 0xF0]),
             result: TypeCreator(type: "Mp3 ", creator: "TVOD", description: "MP3 Audio")
         ),
         MagicRule(
