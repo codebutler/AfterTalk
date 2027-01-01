@@ -487,13 +487,20 @@ struct MCPHardeningTests {
                 )
             }
         }
-        // The other files in the folder are as before.
-        if hasRoots || role == .admin {
-            _ = try await backend.readFile(
-                target: .local(path: folder.appendingPathComponent("notes.txt").path),
-                fork: "data", encoding: "utf8", offset: nil, length: nil
-            )
+        // The other files are there for clients whose folders include this one. Without configured
+        // folders that is nobody: an admin gets the home folder, and this one is elsewhere.
+        let notes = FileTarget.local(path: folder.appendingPathComponent("notes.txt").path)
+        guard hasRoots else {
+            await #expect(throws: AfterTalkMCPError.self) {
+                _ = try await backend.readFile(target: notes, fork: "data", encoding: "utf8", offset: nil, length: nil)
+            }
+            return
         }
+        _ = try await backend.readFile(target: notes, fork: "data", encoding: "utf8", offset: nil, length: nil)
+        let listing = try RemoteHostPathBrowser.browse(
+            path: folder.path, config: config, configURL: configURL, identityURL: identityURL
+        )
+        #expect(listing.entries.map(\.name) == ["notes.txt"])
     }
 
     @Test("allowedLocalRoots confines local paths, including through symbolic links")

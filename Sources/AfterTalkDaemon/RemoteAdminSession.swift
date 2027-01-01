@@ -11,6 +11,7 @@
 public import Foundation
 import HybridCrypto
 import Logging
+import Utilities
 public import AppleTalkP2P
 import NIOCore
 import NIOPosix
@@ -86,17 +87,17 @@ public struct PeerAdminChannelAdapter: AdminFrameTransport, Sendable {
 public enum RemoteHostPathBrowser {
 
     /// Whether the configuration names folders that every admin key may see.
-    static func hasConfiguredRoots(_ config: DaemonConfig) -> Bool {
+    public static func hasConfiguredRoots(_ config: DaemonConfig) -> Bool {
         config.remoteManagement.allowedBrowseRoots.contains {
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
-    /// Resolves effective allowed browse roots (configured roots, or home + `/` fallback).
+    /// Resolves effective allowed browse roots (configured roots, or else the home folder).
     public static func effectiveAllowedRoots(for config: DaemonConfig) -> [String] {
         let configured = config.remoteManagement.allowedBrowseRoots
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .map { URL(fileURLWithPath: DaemonConfigStore.expandPath($0)).standardizedFileURL.path }
-            .filter { !$0.isEmpty }
         if !configured.isEmpty {
             return Array(Set(configured)).sorted()
         }
@@ -110,7 +111,11 @@ public enum RemoteHostPathBrowser {
     private static let entryOverhead = 110
 
     /// Returns a ``RemoteHostDirectoryListing`` for `requestedPath` (or the first allowed root if `nil`).
-    public static func browse(path requestedPath: String?, config: DaemonConfig) throws -> RemoteHostDirectoryListing {
+    ///
+    /// The daemon's own files (``DaemonPrivateFiles``) are left out, and their folders cannot be listed.
+    public static func browse(
+        path requestedPath: String?, config: DaemonConfig, configURL: URL? = nil, identityURL: URL? = nil
+    ) throws -> RemoteHostDirectoryListing {
         let allowedRoots = effectiveAllowedRoots(for: config)
         let rawTarget: String
         if let req = requestedPath?.trimmingCharacters(in: .whitespacesAndNewlines), !req.isEmpty {
@@ -119,16 +124,17 @@ public enum RemoteHostPathBrowser {
             rawTarget = allowedRoots.first ?? FileManager.default.homeDirectoryForCurrentUser.path
         }
 
-        let resolvedURL = URL(fileURLWithPath: rawTarget).resolvingSymlinksInPath().standardizedFileURL
+        let resolvedURL = URL(fileURLWithPath: rawTarget).resolvingExistingSymlinks
         let resolvedPath = resolvedURL.path
 
         // Enforce allowed browse roots strictly when configured.
-        let isAllowed = allowedRoots.contains { root in
-            let rootNorm = URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path
-            return resolvedPath == rootNorm || resolvedPath.hasPrefix(rootNorm.hasSuffix("/") ? rootNorm : rootNorm + "/")
-        }
-        if !isAllowed {
+        let resolvedRoots = allowedRoots.map { URL(fileURLWithPath: $0).resolvingExistingSymlinks.path }
+        guard resolvedRoots.contains(where: { DaemonPrivateFiles.isPath(resolvedPath, in: $0) }) else {
             throw DaemonError.unauthorized("Path '\(resolvedPath)' is outside the daemon's allowed browse roots.")
+        }
+        let privatePaths = DaemonPrivateFiles.paths(config: config, configURL: configURL, identityURL: identityURL)
+        guard !privatePaths.contains(where: { DaemonPrivateFiles.isPath(resolvedPath, in: $0) }) else {
+            throw DaemonError.unauthorized("Path '\(resolvedPath)' belongs to the daemon's own configuration and keys.")
         }
 
         var isDir: ObjCBool = false
@@ -144,6 +150,8 @@ public enum RemoteHostPathBrowser {
         )
 
         let entries: [RemoteHostDirectoryEntry] = urls.compactMap { url in
+            let target = url.resolvingExistingSymlinks.path
+            guard !privatePaths.contains(where: { DaemonPrivateFiles.isPath(target, in: $0) }) else { return nil }
             let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .isReadableKey, .isWritableKey])
             return RemoteHostDirectoryEntry(
                 name: url.lastPathComponent,
@@ -167,10 +175,8 @@ public enum RemoteHostPathBrowser {
         }
 
         let parentCandidate = resolvedURL.deletingLastPathComponent().path
-        let parentAllowed = parentCandidate != resolvedPath && allowedRoots.contains { root in
-            let rootNorm = URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path
-            return parentCandidate == rootNorm || parentCandidate.hasPrefix(rootNorm.hasSuffix("/") ? rootNorm : rootNorm + "/")
-        }
+        let parentAllowed = parentCandidate != resolvedPath
+            && resolvedRoots.contains { DaemonPrivateFiles.isPath(parentCandidate, in: $0) }
 
         return RemoteHostDirectoryListing(
             path: resolvedPath,
@@ -572,7 +578,9 @@ public actor RemoteAdminDispatcher {
                         message: "Browsing folders requires the 'admin' role unless 'allowed_browse_roots' is set in the daemon configuration."
                     )
                 }
-                let listing = try RemoteHostPathBrowser.browse(path: path, config: configSnapshot)
+                let listing = try RemoteHostPathBrowser.browse(
+                    path: path, config: configSnapshot, configURL: configURL, identityURL: identityURL
+                )
                 return .hostDirectory(listing)
 
             case .listAuthorizedAdmins:

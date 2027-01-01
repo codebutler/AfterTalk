@@ -105,9 +105,10 @@ public enum DaemonMCPTunnelFactory {
         for role: AdminRole, config: DaemonConfig, configURL: URL?, identityURL: URL?
     ) -> MCPConfiguration {
         let effectiveReadOnly = (role != .admin)
-        let browseRoots = config.remoteManagement.allowedBrowseRoots.filter {
-            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        // The same folders as for file transfers: without configured ones the home folder, and for a
+        // read-only client nothing.
+        let roots = effectiveReadOnly && !RemoteHostPathBrowser.hasConfiguredRoots(config)
+            ? [] : RemoteHostPathBrowser.effectiveAllowedRoots(for: config)
         var mcpConfig = MCPConfiguration(
             serverName: config.hostName,
             mode: .standalone,
@@ -116,7 +117,7 @@ public enum DaemonMCPTunnelFactory {
             defaultInterface: config.defaultInterface,
             defaultTransportType: config.defaultTransport,
             defaultReceiveInterface: config.defaultReceiveInterface,
-            allowedLocalRoots: effectiveReadOnly || !browseRoots.isEmpty ? browseRoots : nil
+            allowedLocalRoots: roots
         )
         mcpConfig.allowsConnections = !effectiveReadOnly
         mcpConfig.privateLocalPaths = DaemonPrivateFiles.paths(

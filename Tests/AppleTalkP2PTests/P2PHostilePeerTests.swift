@@ -57,6 +57,35 @@ struct P2PNetworkOwnershipTests {
         return (service, far)
     }
 
+    @Test("Texts in cards and messages are cut to the lengths our own nodes keep to")
+    func receivedTextIsCut() throws {
+        // One character with a million combining marks counts as one, so bytes are limited as well.
+        let long = String(repeating: "x", count: 100_000), marks = "e" + String(repeating: "\u{301}", count: 100_000)
+        for text in [long, marks] {
+            let services = [String](repeating: text, count: 200)
+            let card = try JSONDecoder().decode(DirectoryCard.self, from: JSONSerialization.data(withJSONObject: [
+                "version": 1, "timestamp": 1, "displayName": text, "zoneName": text, "note": text,
+                "accessMode": text, "services": services,
+            ] as [String: Any]))
+            #expect(card.services.count == 32)
+            for field in [card.displayName, card.zoneName, card.note, card.accessMode] + card.services {
+                #expect(!field.isEmpty && field.utf8.count <= 96 * 40)
+            }
+            let message = try JSONDecoder().decode(InboxMessage.self, from: JSONSerialization.data(withJSONObject: [
+                "version": 1, "timestamp": 1, "kind": text, "displayName": text, "zoneName": text, "note": text,
+                "inviteToken": text,
+            ] as [String: Any]))
+            #expect(message.inviteToken == nil)
+            for field in [message.kind, message.displayName, message.zoneName, message.note] {
+                #expect(!field.isEmpty && field.utf8.count <= 140 * 40)
+            }
+        }
+        let family = String(repeating: "👨‍👩‍👧‍👦", count: 60)
+        let own = DirectoryCard(displayName: family, zoneName: "Zone", note: "", accessMode: "public", services: ["afp"])
+        #expect(own.displayName == String(family.prefix(48)))
+        #expect(try JSONDecoder().decode(DirectoryCard.self, from: JSONEncoder().encode(own)) == own)
+    }
+
     @Test("Only datagrams from networks the peer owns are accepted")
     func sourceFilter() async throws {
         let (service, far) = await makeService()

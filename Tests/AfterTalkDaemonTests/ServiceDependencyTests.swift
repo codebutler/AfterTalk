@@ -41,7 +41,7 @@ struct ServiceDependencyTests {
     // MARK: - Dial-in and its router
 
     private static func router(net: Int) -> [String: DaemonValue] {
-        ["ports": .array([.string("ltoudp@239.192.77.\(net % 250):\(net):Lab")])]
+        ["ports": .array([.string("ltoudp@239.192.77.\(net % 250):1954:\(net):Lab")])]
     }
 
     private static func dialIn(router: String, tcpPort: Int = 0, network: Int = 900) -> [String: DaemonValue] {
@@ -66,7 +66,8 @@ struct ServiceDependencyTests {
             DaemonServiceConfig(id: "calls", kind: .arap, config: Self.dialIn(router: "main")),
             DaemonServiceConfig(id: "main", kind: .router, config: Self.router(net: 211)),
         ]
-        #expect(await supervisor.reloadConfig(config).failed == [:])
+        let first = await supervisor.reloadConfig(config)
+        #expect(first.failed == [:])
         #expect(await Self.hasDialInPort(supervisor, router: "main"))
 
         _ = try await supervisor.restartService(serviceID: "main")
