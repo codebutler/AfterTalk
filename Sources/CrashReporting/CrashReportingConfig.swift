@@ -367,7 +367,7 @@ public struct UserDefaultsCrashReportingPreferencesStore: CrashReportingPreferen
             self.sharedDefaults = nil
         }
         self.enabledKey = enabledKey
-        self.optOut = optOut ?? OptOutMarker.shared(name: OptOutMarker.crashReportsName, for: defaults)
+        self.optOut = optOut ?? OptOutMarker.shared(name: OptOutMarker.crashReportsName, isStandard: defaults === UserDefaults.standard)
     }
 
     public var isCrashReportingEnabled: Bool {

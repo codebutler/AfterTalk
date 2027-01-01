@@ -3,7 +3,12 @@
 //
 // "No, thanks" to telemetry and crash reports, kept where the app and `aft` both look.
 
+#if os(WASI)
+// Full Foundation would add its language data to the web builds.
+public import FoundationEssentials
+#else
 public import Foundation
+#endif
 
 /// An empty file that says that the user of this computer turned something off.
 ///
@@ -18,13 +23,13 @@ public struct OptOutMarker: Sendable {
         url = directory.appendingPathComponent(name)
     }
 
-    /// The marker that belongs to `defaults`: one in `~/.config/aftertalk` for the program's own
-    /// preferences, none for others. The web demo has no other programs to tell.
-    public static func shared(name: String, for defaults: UserDefaults) -> OptOutMarker? {
+    /// The marker in `~/.config/aftertalk` for the program's own preferences (`isStandard`), none for
+    /// others. The web demo has no other programs to tell.
+    public static func shared(name: String, isStandard: Bool) -> OptOutMarker? {
         #if os(WASI)
         return nil
         #else
-        guard defaults === UserDefaults.standard else { return nil }
+        guard isStandard else { return nil }
         let home = FileManager.default.homeDirectoryForCurrentUser
         return OptOutMarker(name: name, directory: home.appendingPathComponent(".config/aftertalk", isDirectory: true))
         #endif

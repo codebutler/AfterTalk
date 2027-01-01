@@ -678,7 +678,7 @@ public struct UserDefaultsTelemetryPreferencesStore: TelemetryPreferencesStore, 
         self.defaults = defaults
         self.enabledKey = enabledKey
         self.installIDKey = installIDKey
-        optOut = OptOutMarker.shared(name: OptOutMarker.telemetryName, for: defaults)
+        optOut = OptOutMarker.shared(name: OptOutMarker.telemetryName, isStandard: defaults === UserDefaults.standard)
     }
 
     /// Creates a store whose choice also reaches the other AfterTalk programs that use `optOut`.
