@@ -76,8 +76,7 @@ extension NBPBrowseService {
                     return
                 }
                 setStatus(interface: interface, state: .browsing, generation: gen)
-                let localAddr = await tunnel.acquiredLocalAddress()
-                    ?? AppleTalkAddress(network: AURPConstants.defaultLocalNetwork, node: AURPConstants.defaultLocalNode, socket: 0x26)
+                guard let localAddr = await tunnel.acquiredLocalAddress() else { throw AURPError.notOpen }
                 let replySock: UInt8 = 0x26
                 while !Task.isCancelled && generation == gen {
                     let zones = await tunnel.learnedZones()

@@ -325,6 +325,11 @@ final class AppleTalkRouterService {
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
     @State var errorMessage: String = ""
+    /// The error, or else why a tunnel can't connect.
+    var tunnelMessage: String {
+        guard errorMessage.isEmpty else { return errorMessage }
+        return snapshot.ports.first { $0.problem != nil }.map { "\($0.interface) can't connect: \($0.problem ?? "")" } ?? ""
+    }
     @State var snapshot: RouterSnapshot = .stopped
     @State var activityLog: [RouterActivityLogEntry] = []
     /// What the firewall blocked for the router, peers, MacIP and dial-in. Demos have a log of their own.

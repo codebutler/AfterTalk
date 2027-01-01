@@ -55,7 +55,7 @@ struct MacIPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Dynamic IPv4 lease pool end address (must be paired with --pool-start)")
         var poolEnd: String?
 
-        @Option(name: .long, help: "Primary DNS server IPv4 address (default: system DNS or 1.1.1.1)")
+        @Option(name: .long, help: "Primary DNS server IPv4 address (default: the one this computer uses, also after it changes)")
         var dns: String?
 
         @Option(name: .long, help: "Optional secondary DNS server IPv4 address")
@@ -162,7 +162,7 @@ struct MacIPCommand: AsyncParsableCommand {
                 print("  NBP Entity:   \(config.gatewayIP):\(MacIPConstants.nbpGatewayType)@\(config.zone) (\(config.gatewayName))")
                 print("  Subnet:       \(config.subnet) (gateway \(config.gatewayIP), mask \(config.subnet.mask))")
                 print("  Dynamic Pool: \(config.poolRange.lowerBound)–\(config.poolRange.upperBound)")
-                print("  DNS Server:   \(config.dnsServer)")
+                print("  DNS Server:   \(config.dnsServer)\(config.usesSystemDNS ? ", follows this computer's settings" : "")")
                 }
                 print("  MTU / MSS:    \(config.mtu) bytes (TCP MSS clamped <= \(MacIPMTU.clampedTCPMSS))")
                 if config.direct == nil { try await gateway.start() }

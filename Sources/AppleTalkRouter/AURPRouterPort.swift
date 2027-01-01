@@ -24,6 +24,8 @@ public actor AURPRouterPort: RouterPort {
     private let handshakeTimeout: Duration
     private let tickleInterval: Duration
     private let lastHeardTimeout: Duration
+    /// How often a port without a connection opens its link again, or looks its peer up again.
+    private let retryInterval: Duration
 
     private var link: (any AURPWireLink)?
     private var localDI: AURPDomainIdentifier = .null
@@ -31,6 +33,11 @@ public actor AURPRouterPort: RouterPort {
     private var address: AppleTalkAddress = AppleTalkAddress(network: 0, node: 0, socket: 0)
 
     private var isOpen = false
+    /// Whether any peer may connect (`listen`).
+    private var awaitsPeer = false
+    private var follower: Task<Void, Never>?
+    /// Why the link can't be opened.
+    private var problem: String?
     /// Both RFC 1504 connections with the peer, their timers, and the routes and zones it sent.
     private var session: AURPPeerSession?
 
@@ -58,7 +65,8 @@ public actor AURPRouterPort: RouterPort {
         passiveOnly: Bool = false,
         handshakeTimeout: Duration = .seconds(3),
         tickleInterval: Duration = .seconds(30),
-        lastHeardTimeout: Duration = .seconds(AURPConstants.defaultLastHeardTimeoutSeconds)
+        lastHeardTimeout: Duration = .seconds(AURPConstants.defaultLastHeardTimeoutSeconds),
+        retryInterval: Duration = .seconds(15)
     ) {
         self.id = config.id
         self.config = config
@@ -67,6 +75,7 @@ public actor AURPRouterPort: RouterPort {
         self.handshakeTimeout = handshakeTimeout
         self.tickleInterval = tickleInterval
         self.lastHeardTimeout = lastHeardTimeout
+        self.retryInterval = retryInterval
     }
 
     private var isOpening = false
@@ -93,46 +102,88 @@ public actor AURPRouterPort: RouterPort {
         self.exportProvider = exportRoutesAndZones
 
         let parsed = AURPConstants.parseSpec(config.interface)
-        let activeLink: any AURPWireLink
+        let peerHost = parsed?.peerHost ?? config.interface
+        let wireLink: any AURPWireLink
         if let customLink {
-            activeLink = customLink
+            wireLink = customLink
         } else {
-            activeLink = try AURPWireLinkRegistry.makeDefault(
-                peerHost: parsed?.peerHost ?? config.interface,
+            wireLink = try AURPWireLinkRegistry.makeDefault(
+                peerHost: peerHost,
                 peerPort: parsed?.peerPort ?? AURPConstants.defaultPort,
-                localPort: config.localPort
+                localPort: config.localPort,
+                onlyListens: passiveOnly
             )
         }
+        self.awaitsPeer = AURPConstants.isWildcardPeer(peerHost)
 
+        // A name server that does not answer must not hold up the other ports.
+        if !wireLink.looksUpPeer { await openLink(wireLink) }
+        guard openGeneration == gen else { throw AURPError.notOpen }
+        self.isOpen = true
+        if let output = session?.start(now: .now) {
+            await apply(output)
+        }
+        guard openGeneration == gen else { throw AURPError.notOpen }
+        follower = Task { [weak self, retryInterval] in
+            if wireLink.looksUpPeer { await self?.connect(wireLink) }
+            while (try? await Task.sleep(for: retryInterval)) != nil { await self?.connect(wireLink) }
+        }
+        // The peer's routes come as events whenever it answers. Waiting here would hold up the other ports.
+        if !passiveOnly && !awaitsPeer, session?.isZoneDiscoveryComplete != true {
+            answerCheck = Task { [weak self, handshakeTimeout] in
+                // Cancelled when there is nothing to wait for anymore.
+                guard (try? await Task.sleep(for: handshakeTimeout)) != nil, !Task.isCancelled else { return }
+                await self?.warnWithoutAnswer()
+            }
+        }
+        return address
+    }
+
+    /// Opens the link if that failed before, or looks for a new address of a peer that is not connected.
+    private func connect(_ wireLink: any AURPWireLink) async {
+        guard isOpen, !Task.isCancelled else { return }
+        let output: AURPPeerSession.Output?
+        if let session {
+            guard !(passiveOnly ? session.isSenderOpen : session.isReceiverOpen),
+                  let moved = await wireLink.lookUpPeerAgain() else { return }
+            portLogger.info("The peer of AURP router port '\(id)' has another address now")
+            output = self.session?.movePeer(to: moved, now: .now)
+        } else {
+            await openLink(wireLink)
+            output = session?.start(now: .now)
+        }
+        if isOpen, let output { await apply(output) }
+    }
+
+    /// Opens the link and prepares the session. If that fails, the router shows why, and the port tries again later:
+    /// one tunnel without a network must not stop a router from serving its cables.
+    private func openLink(_ wireLink: any AURPWireLink) async {
+        let gen = openGeneration
         let (stream, cont) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingOldest(RouterPortLimits.receiveQueue))
-        self.rxContinuation = cont
         let ids: (localDI: AURPDomainIdentifier, peerDI: AURPDomainIdentifier)
         do {
-            ids = try await activeLink.open { data in
+            ids = try await wireLink.open { data in
                 cont.yield(data)
             }
         } catch {
             cont.finish()
-            if openGeneration == gen {
-                self.rxContinuation = nil
-            }
-            throw error
+            if openGeneration == gen { await report(problem: error.localizedDescription) }
+            return
         }
         guard openGeneration == gen else {
             cont.finish()
-            await activeLink.close()
-            throw AURPError.notOpen
+            await wireLink.close()
+            return
         }
 
-        self.link = activeLink
+        self.rxContinuation = cont
+        self.link = wireLink
         self.localDI = ids.localDI
         self.peerDI = ids.peerDI
-        self.isOpen = true
-        let isWildcard = AURPConstants.isWildcardPeer(parsed?.peerHost ?? config.interface)
         self.session = AURPPeerSession(
             configuration: AURPPeerSession.Configuration(
                 initiates: !passiveOnly,
-                awaitsPeer: isWildcard,
+                awaitsPeer: awaitsPeer,
                 handshakeTimeout: handshakeTimeout,
                 tickleInterval: tickleInterval,
                 lastHeardTimeout: lastHeardTimeout
@@ -141,26 +192,22 @@ public actor AURPRouterPort: RouterPort {
             peerDI: peerDI,
             now: .now
         )
-
         self.rxTask = Task { [weak self] in
             for await raw in stream {
                 guard let self else { break }
                 await self.handleWirePacket(raw)
             }
         }
+        await report(problem: nil)
+    }
 
-        if let output = session?.start(now: .now) {
-            await apply(output)
+    private func report(problem new: String?) async {
+        guard new != problem else { return }
+        problem = new
+        if let new {
+            portLogger.warning("AURP router port '\(id)' can't connect and keeps trying: \(new)")
         }
-        // The peer's routes come as events whenever it answers. Waiting here would hold up the other ports.
-        if !passiveOnly && !isWildcard {
-            answerCheck = Task { [weak self, handshakeTimeout] in
-                // Cancelled when there is nothing to wait for anymore.
-                guard (try? await Task.sleep(for: handshakeTimeout)) != nil, !Task.isCancelled else { return }
-                await self?.warnWithoutAnswer()
-            }
-        }
-        return address
+        await onExteriorEventCallback?(.problemChanged(portID: id, problem: new))
     }
 
     public func updateAddress(network: UInt16, node: UInt8) async throws {
@@ -205,6 +252,9 @@ public actor AURPRouterPort: RouterPort {
         isOpen = false
         session = nil
         link = nil
+        problem = nil
+        follower?.cancel()
+        follower = nil
         lateReport?.cancel()
         lateReport = nil
         answerCheck?.cancel()
@@ -230,7 +280,7 @@ public actor AURPRouterPort: RouterPort {
     // MARK: - Session Driving & Packet Handling
 
     public func waitForFirstRoutes() async {
-        guard answerCheck != nil, session?.isZoneDiscoveryComplete == false else { return }
+        guard answerCheck != nil, session?.isZoneDiscoveryComplete != true else { return }
         await withCheckedContinuation { routeWaiters.append($0) }
     }
 

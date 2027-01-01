@@ -226,7 +226,7 @@ public actor BSDPServer {
     private let onEvent: (@Sendable (BSDPServerEvent) async -> Void)?
 
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
-    private var channel: (any Channel)?
+    private var listener: UDPListener?
     private var boundPortValue: UInt16?
     private var isRunning = false
 
@@ -318,26 +318,23 @@ public actor BSDPServer {
         // Enable SO_BROADCAST so broadcast DHCPINFORM/BOOTP replies work cleanly.
         // No SO_REUSEADDR: Linux would let a second program bind the same UDP port, and hand it all the packets that
         // belong to the first, such as the lease renewals of a DHCP server.
-        let bootstrap = DatagramBootstrap(group: group)
-            .channelOption(ChannelOptions.socketOption(.so_broadcast), value: 1)
-            .channelOption(ChannelOptions.receivePacketInfo, value: true)
-            .channelInitializer { channel in
-                channel.pipeline.addHandler(handler)
-            }
-
         do {
-            let bound = try await bootstrap.bind(
-                host: configuration.host,
-                port: Int(configuration.port)
-            ).get()
+            let opened = try await UDPListener.open(
+                on: group, host: configuration.host, port: configuration.port,
+                configure: {
+                    $0.channelOption(ChannelOptions.socketOption(.so_broadcast), value: 1)
+                        .channelOption(ChannelOptions.receivePacketInfo, value: true)
+                },
+                handler: { handler }
+            )
             guard lifecycleGeneration == gen else {
-                try? await bound.close().get()
+                await opened.close()
                 try? await group.shutdownGracefully()
                 throw CancellationError()
             }
-            let actualPort = UInt16(bound.localAddress?.port ?? Int(configuration.port))
+            let actualPort = opened.port
             self.eventLoopGroup = group
-            self.channel = bound
+            self.listener = opened
             self.boundPortValue = actualPort
             self.isRunning = true
 
@@ -359,13 +356,12 @@ public actor BSDPServer {
     public func stop() async {
         lifecycleGeneration &+= 1
         isStarting = false
-        guard isRunning || channel != nil || eventLoopGroup != nil else { return }
+        guard isRunning || listener != nil || eventLoopGroup != nil else { return }
         isRunning = false
 
-        if let ch = channel {
-            channel = nil
-            try? await ch.close().get()
-        }
+        let opened = listener
+        listener = nil
+        await opened?.close()
         if let group = eventLoopGroup {
             eventLoopGroup = nil
             try? await group.shutdownGracefully()
@@ -425,7 +421,7 @@ public actor BSDPServer {
                 return
             }
         }
-        guard isRunning, lifecycleGeneration == gen, let activeChannel = self.channel else { return }
+        guard isRunning, lifecycleGeneration == gen, let activeChannel = listener?.channel else { return }
 
         let fallbackShared = configuration.sharedVolumeName
         let fallbackShadow = configuration.shadowVolumeName

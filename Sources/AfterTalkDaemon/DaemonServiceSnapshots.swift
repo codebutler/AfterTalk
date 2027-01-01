@@ -307,6 +307,7 @@ public enum DaemonServiceSnapshots {
             dict["forwarded_packets"] = .int(Int(p.forwardedPackets))
             dict["dropped_packets"] = .int(Int(p.droppedPackets))
             dict["local_delivered_packets"] = .int(Int(p.localDeliveredPackets))
+            dict["problem"] = p.problem.map { .string($0) } ?? .null
             return .object(dict)
         }
         let routeValues: [DaemonValue] = snap.routes.map { r in

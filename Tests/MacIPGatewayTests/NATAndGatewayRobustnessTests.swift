@@ -329,6 +329,64 @@ struct NATAndGatewayRobustnessTests {
         try await server.close()
     }
 
+    @Test("A UDP connection ends when the system refuses to send, so that the next packet gets a new one")
+    func refusedUDP() async throws {
+        let harness = await Harness(ports: [])
+        // Sending to everyone needs a socket option that the engine doesn't set.
+        for _ in 0..<3 {
+            await harness.sendUDP(to: 9999, at: IPv4Address(255, 255, 255, 255), "hi")
+            #expect(await harness.nat.snapshot().udpPacketsForwarded > 0)
+            #expect(await eventually(within: .seconds(60)) { await harness.nat.snapshot().activeUDPFlows == 0 })
+        }
+        await harness.nat.stop()
+    }
+
+    // MARK: - DNS
+
+    @Test("Without a chosen DNS server, Macs ask the gateway, which follows this computer's server")
+    func systemDNS() async throws {
+        let server = Locked(IPv4Address(10, 0, 0, 1))
+        let nat = UserspaceNATEngine(
+            gatewayIP: Self.gateway, dnsServer: nil, systemDNSServer: { server.value }, emitIPv4: { _ in }
+        )
+        #expect(await nat.currentDNSServer() == IPv4Address(10, 0, 0, 1))
+        server.update { $0 = IPv4Address(172, 16, 0, 1) }
+        #expect(await eventually(within: .seconds(60)) { await nat.currentDNSServer() == IPv4Address(172, 16, 0, 1) })
+        await nat.stop()
+
+        func forMacs(_ dns: String?) async throws -> IPv4Address {
+            let configuration = try MacIPGatewayConfiguration.build(dnsServer: dns)
+            return await MacIPGateway(
+                io: LToUDPService(bus: LToUDPPacketBus()), interface: "ltoudp", configuration: configuration
+            ).dnsServerForMacs
+        }
+        #expect(try await forMacs(nil) == IPv4Address(192, 168, 199, 1))
+        #expect(try await forMacs(" ") == IPv4Address(192, 168, 199, 1))
+        #expect(try await forMacs("9.9.9.9") == IPv4Address(9, 9, 9, 9))
+    }
+
+    // MARK: - Ping
+
+    @Test("Only the answer to this ping counts")
+    func pingAnswers() {
+        let data = Data("abcdefgh".utf8)
+        let request = ICMPPacket(
+            type: ICMPPacket.typeEchoRequest, code: 0, identifier: 7, sequence: 3, payload: data
+        )
+        func answer(
+            type: UInt8 = ICMPPacket.typeEchoReply, sequence: UInt16 = 3, payload: Data? = nil
+        ) -> Data {
+            ICMPPacket(type: type, code: 0, identifier: 7, sequence: sequence, payload: payload ?? data).serialize()
+        }
+        func accepted(_ received: Data) -> Data? { UserspaceNATEngine.echoAnswer(in: received, to: request) }
+        #expect(accepted(answer()) == data)
+        #expect(accepted(answer(payload: data.prefix(4))) == data.prefix(4))
+        #expect(accepted(answer(sequence: 2)) == nil)
+        #expect(accepted(answer(payload: Data("zzzzzzzz".utf8))) == nil)
+        #expect(accepted(answer(type: ICMPPacket.typeEchoRequest)) == nil)
+        #expect(accepted(Data([0, 0, 0])) == nil)
+    }
+
     @Test("Acknowledging data early does not pile up packets for a slow line")
     func earlyAcknowledgements() async throws {
         let (server, port) = try await tcpServer(greeting: Data(count: 4 << 20))

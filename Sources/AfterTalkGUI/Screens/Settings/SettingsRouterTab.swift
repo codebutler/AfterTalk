@@ -227,7 +227,7 @@ extension SettingsScreen {
         let aurpIndices = router.aurpPortIndices
 
         ContentRegion { [self] rem in
-            let errorReserve: Float = router.errorMessage.isEmpty ? 0 : 24
+            let errorReserve: Float = router.tunnelMessage.isEmpty ? 0 : 24
             // Spacing (8) + Button row (26) + peer links footer (Spacing 4 + Geneva 13 = 17)
             let tableH = max(140, (rem.y - 51 - errorReserve).rounded(.down))
 
@@ -307,7 +307,7 @@ extension SettingsScreen {
             )
 
             renderRouterAURPModal()
-            renderPaneError(router.errorMessage)
+            renderPaneError(router.tunnelMessage)
 
             renderBottomSoftwareLinks(
                 prefix: "Connect to remote",

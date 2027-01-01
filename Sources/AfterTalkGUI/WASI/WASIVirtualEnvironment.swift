@@ -711,7 +711,6 @@ final class WASIVirtualEnvironment {
             if !MacIPGatewayService.settings.areStored() {
                 appState.macIPGatewayService.subnetCIDR = "10.0.2.0/24"
                 appState.macIPGatewayService.gatewayIPDisplay = "10.0.2.1"
-                appState.macIPGatewayService.dnsServer = ""
             }
             if appState.macIPGatewayService.dnsServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 appState.macIPGatewayService.dnsServer = "10.0.2.1"

@@ -71,6 +71,8 @@ public enum ExteriorPortRoutingEvent: Sendable {
     case routesSynced(portID: String, routes: [AURPRouteTuple], zonesByNetwork: [UInt16: [String]])
     case routeEvents(portID: String, events: [AURPEventTuple], zonesByNetwork: [UInt16: [String]])
     case peerDisconnected(portID: String)
+    /// Why the port can't reach its peer, or `nil` once it can. The port keeps trying by itself.
+    case problemChanged(portID: String, problem: String?)
 }
 
 /// Abstract AppleTalk router port (EtherTalk, LToUDP, TashTalk, AURP, P2P, or ARAP).
