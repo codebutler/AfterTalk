@@ -215,9 +215,11 @@ extension P2PManager {
     }
 
     func signalApproval(of peer: TrustedPeerRecord, link: PeerLinkStart) async {
+        // Getting the bridge ready takes a while, and so does asking the relay. The peer may have been
+        // revoked meanwhile.
+        guard trustStore.isTrusted(peer.peerID) else { return }
         await subscribePairwise(with: peer.peerID)
         await notify(peerID: peer.peerID, of: .trustAccepted)
-        // It may have been revoked while the relay was asked.
         guard trustStore.isTrusted(peer.peerID) else { return }
         switch link {
         case .none:
@@ -283,7 +285,7 @@ extension P2PManager {
     /// Tells a peer that it is trusted, or no longer. Waits for a relay and the peer's keys if it has to,
     /// also over a restart (``TrustStore/unsentNotices``).
     private func notify(peerID: String, of kind: TrustInboxKind) async {
-        trustStore.addUnsentNotice(kind, peerID: peerID)
+        guard trustStore.addUnsentNotice(kind, peerID: peerID) else { return }
         noticeRetries[peerID] = nil
         if publicKeys(of: peerID) == nil { await requestKeys(of: peerID) }
         await sendWaitingNotices()

@@ -474,7 +474,8 @@ extension P2PManager {
     /// The page sends `trust_accepted` and connects, whatever `link` says; it keeps a link that is up.
     func signalApproval(of peer: TrustedPeerRecord, link _: PeerLinkStart) async {
         // The page waits for a relay and the peer's keys if it has to, and reports when it is sent.
-        trustStore.addUnsentNotice(.trustAccepted, peerID: peer.peerID)
+        // The peer may have been revoked while the bridge was made ready.
+        guard trustStore.addUnsentNotice(.trustAccepted, peerID: peer.peerID) else { return }
         emitAction("approve_request", for: peer)
         await syncSessionBridging(for: peer.peerID)
     }

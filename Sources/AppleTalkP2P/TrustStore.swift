@@ -525,10 +525,15 @@ public final class TrustStore: @unchecked Sendable {
     }
 
     /// Notes what to tell `peerID`. A later decision replaces an earlier one that was not sent.
-    func addUnsentNotice(_ kind: TrustInboxKind, peerID: String) {
-        change {
-            noteLocked(kind, for: peerID.lowercased())
+    /// - Returns: false if `kind` no longer holds, because the user has decided otherwise meanwhile.
+    @discardableResult
+    func addUnsentNotice(_ kind: TrustInboxKind, peerID: String) -> Bool {
+        let key = peerID.lowercased()
+        return change {
+            guard state.trustedPeers.contains(where: { $0.peerID == key }) == (kind == .trustAccepted) else { return false }
+            noteLocked(kind, for: key)
             persistLocked()
+            return true
         }
     }
 

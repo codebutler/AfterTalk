@@ -277,6 +277,9 @@ struct OfflineDecisionTests {
         store.removeTrustedPeer(peerID: peers[1])
         store.blockPeer(peerID: peers[2])
         store.blockPeer(peerID: String(format: "%064x", 4))
+        // What is left of an earlier decision does not replace a later one.
+        #expect(!store.addUnsentNotice(.trustAccepted, peerID: peers[1]))
+        #expect(!store.addUnsentNotice(.trustRevoked, peerID: peers[0]))
         #expect(store.unsentNotices == [peers[0]: .trustAccepted, peers[1]: .trustRevoked, peers[2]: .trustRevoked])
     }
 
