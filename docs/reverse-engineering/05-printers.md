@@ -286,6 +286,8 @@ The pictures use points, from the top left of the printable area. For US Letter 
 | `PSEL -8191` | 274 | `FFFF`, then eight names of 34 bytes: user; the printer's name, type and zone; an empty one; and the client's name, `Printer Share...` and zone, for messages back |
 | `ics# 131` | 64 | small icon of the application that printed |
 
+**What `Printer Share` 1.1.1 does with it** (System 7.5.5, tried with files from `aft print send`): without a resource fork, `0x0C` fails with error -39 (`eofErr`). With one, the file becomes `Spool File 1` (type `pjob`, creator `prmt`) in `PrintMonitor Documents`, where `Printer Share` adds `STR -8192` (33 bytes) and `alis -8192`. PrintMonitor shows the title from `STR -8189` and the icon from `ics# 131`, or a printer icon without it.
+
 ---
 
 ## 5. LaserWriter 8.5.1, `PrintingLib` 8.5.1 & `Desktop Printer Utility` 1.0
