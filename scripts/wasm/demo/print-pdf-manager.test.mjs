@@ -24,3 +24,40 @@ test('Open PDF opens a window, and downloads the file only when that is blocked'
   assert.equal(manager.openJob('1'), true);
   assert.equal(download.mock.callCount(), 1);
 });
+
+test('An endless print job is stopped, and the next one is still printed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(console, 'error', () => {});
+  const workers = [];
+  globalThis.Worker = class {
+    constructor() { workers.push(this); this.received = []; }
+    postMessage(message) { this.received.push(message.jobID); }
+    terminate() { this.isStopped = true; }
+    answer(message) { this.onmessage({ data: message }); }
+  };
+  t.after(() => { delete globalThis.Worker; });
+
+  const manager = new PrintPDFManager({ gsBaseUrl: './gs/' });
+  t.mock.method(manager, '_triggerDownload', () => true);
+  const job = (jobID) => manager.handlePrintJob({ jobID }, new TextEncoder().encode('%!PS {} loop'));
+  const [endless, next] = [job('1'), job('2')];
+  assert.deepEqual(workers[0].received, ['1']);
+
+  // Loading Ghostscript may take as long as it needs.
+  t.mock.timers.tick(10 * 60 * 1000);
+  workers[0].answer({ type: 'progress', jobID: '1', isConverting: true, message: 'Converting' });
+  t.mock.timers.tick(119 * 1000);
+  assert.equal(manager.jobs.get('1').status, 'converting');
+  t.mock.timers.tick(2 * 1000);
+  await endless;
+  assert.equal(manager.jobs.get('1').status, 'error');
+  assert.equal(workers[0].isStopped, true);
+
+  assert.deepEqual(workers[1].received, ['2']);
+  workers[1].answer({ type: 'progress', jobID: '2', isConverting: true, message: 'Converting' });
+  workers[1].answer({ type: 'done', jobID: '2', pdfBytes: new TextEncoder().encode('%PDF-1.4\n') });
+  await next;
+  assert.equal(manager.jobs.get('2').status, 'ready');
+  t.mock.timers.tick(10 * 60 * 1000);
+  assert.equal(workers[1].isStopped, undefined);
+});

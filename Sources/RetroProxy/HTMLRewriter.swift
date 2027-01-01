@@ -107,6 +107,7 @@ public enum HTMLRewriter {
     ///   downgraded HTTPS authorities via `onDowngradedAuthority`.
     /// - Strips the `Secure` (RFC 6265 §4.1.2.5) and `SameSite` attributes from
     ///   `Set-Cookie` headers so session cookies continue working over plaintext HTTP.
+    ///   ``SecureCookie`` marks those that were `Secure`, so they still only go out over HTTPS.
     public static func rewriteResponseHeaders(
         _ headers: [(name: String, value: String)],
         mode: RetroTransformMode,
@@ -129,13 +130,14 @@ public enum HTMLRewriter {
             }
             if lower == "set-cookie" {
                 // RFC 6265 §4.1.1: cookie-pair *( ";" SP cookie-av )
-                let parts = value
-                    .split(separator: ";")
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { part in
-                        let p = part.lowercased()
-                        return p != "secure" && !p.hasPrefix("samesite=")
-                    }
+                let all = value.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+                var parts = all.filter { part in
+                    let p = part.lowercased()
+                    return p != "secure" && !p.hasPrefix("samesite=")
+                }
+                if let pair = parts.first, all.dropFirst().contains(where: { $0.lowercased() == "secure" }) {
+                    parts[0] = SecureCookie.marked(pair)
+                }
                 return (name, parts.joined(separator: "; "))
             }
             return (name, value)
@@ -205,7 +207,10 @@ public enum HTMLRewriter {
     /// `Initial -> BeforeHtml -> BeforeHead -> InHead -> AfterHead -> InBody`
     /// (which can overflow macOS's 512 KB secondary/cooperative worker thread stack
     /// under AddressSanitizer instrumentation).
+    ///
+    /// Of a page that would take too much time and memory, this is only the beginning (see ``HTMLParsingCost``).
     private static func parseHTMLDocument(_ html: String) throws -> Document {
+        let html = HTMLParsingCost.limited(html)
         if hasDocumentShell(html) {
             return try SwiftSoup.parse(html)
         }
@@ -426,13 +431,11 @@ public enum HTMLRewriter {
         // 3. Unwrap <picture> (preserving fallback <img>) and <noscript> fallback markup,
         //    then re-prune any forbidden tags that were nested inside <noscript>.
         try body.select("picture source").remove()
-        for el in try body.select("picture, noscript").array() {
-            try el.unwrap()
-        }
+        try body.select("picture, noscript").unwrap()
         try body.select(retroRemovedSelector).remove()
 
         // 4. Strip HTML comment nodes recursively from the DOM tree.
-        removeCommentNodes(in: body)
+        try removeCommentNodes(in: body)
 
         // 5. Downgrade HTML5 semantic tags and prune modern attributes (preserving `id`).
         let allElements = try body.getAllElements().array()
@@ -507,18 +510,18 @@ public enum HTMLRewriter {
         try prepareCharactersForRetro(in: frameset)
 
         // The parser keeps the content of <noframes>, for browsers without frames, as plain text.
+        let noFramesElements = try frameset.select("noframes")
+        let content = noFramesElements.array().flatMap { $0.getChildNodes() }.map { node in
+            (node as? TextNode)?.getWholeText() ?? (node as? DataNode)?.getWholeData() ?? ""
+        }.joined()
+        try noFramesElements.remove()
         var noFrames = ""
-        for element in try frameset.select("noframes").array() {
-            let content = element.getChildNodes().map { node in
-                (node as? TextNode)?.getWholeText() ?? (node as? DataNode)?.getWholeData() ?? ""
-            }.joined()
-            try element.remove()
-            guard let body = try SwiftSoup.parse(content).body() else { continue }
+        if !content.isEmpty, let body = try parseHTMLDocument(content).body() {
             try cleanForRetro(body)
             try downgradeDOMURLs(in: body, unwrapWayback: false, onDowngradedAuthority: onDowngradedAuthority)
             try prepareCharactersForRetro(in: body)
             try RetroFormCharset.markForms(in: body, pageCharset: formCharset)
-            noFrames += String(decoding: try body.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
+            noFrames = String(decoding: try body.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
         }
         if !noFrames.isEmpty { noFrames = "<noframes><body>\(noFrames)</body></noframes>" }
 
@@ -821,22 +824,23 @@ public enum HTMLRewriter {
     private static func wrapChildren(of element: Element, in tag: String) throws {
         let children = element.getChildNodes()
         let wrapper = try element.appendElement(tag)
-        for child in children { try wrapper.appendChild(child) }
+        try wrapper.addChildren(children)
     }
 
     /// Removes all `SwiftSoup.Comment` nodes beneath `node`. Not recursive: the page chooses
     /// the nesting depth (up to the parser's limit), and the proxy runs this on threads with small
     /// stacks.
-    private static func removeCommentNodes(in node: Node) {
+    private static func removeCommentNodes(in node: Node) throws {
         var remaining = [node]
         while let current = remaining.popLast() {
-            for child in current.getChildNodes() {
-                if child is Comment {
-                    try? child.remove()
-                } else {
-                    remaining.append(child)
-                }
+            let children = current.getChildNodes()
+            let kept = children.filter { !($0 is Comment) }
+            // Removing them one by one would move all later children each time.
+            if kept.count < children.count, let element = current as? Element {
+                element.empty()
+                try element.addChildren(kept)
             }
+            remaining += kept
         }
     }
 

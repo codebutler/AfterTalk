@@ -477,11 +477,18 @@ public actor RetroHTTPProxyServer {
 
         // Whether the last fetch left out cookies and passwords; a repeat of it must do the same.
         var strippedCredentials = stripCredentials
+        // The address of a page that came over HTTPS is not told to anyone over HTTP (RFC 9110 §10.1.3). To the browser
+        // both look like HTTP.
+        let isRefererPrivate = request.headerValue(named: "Referer").flatMap(HTTPTargetEndpoint.parse(absoluteURL:)).map {
+            usesHTTPS(host: $0.host, port: $0.port)
+        } ?? false
         @Sendable func fetch(
             _ request: HTTPRequest, from endpoint: HTTPTargetEndpoint, stripCredentials: Bool,
             acceptEncoding: String = "gzip, deflate"
         ) async throws -> HTTPResponse {
-            try await Self.fetchUpstream(
+            var request = request
+            if isRefererPrivate, endpoint.scheme == "http" { request.headers.removeAll { $0.name.lowercased() == "referer" } }
+            return try await Self.fetchUpstream(
                 request: request,
                 endpoint: endpoint,
                 access: access,
