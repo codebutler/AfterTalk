@@ -607,18 +607,15 @@ let serviceContractAnswers: [String: String] = [
         # start
         is_running = true
         kind = "chat"
-        last_message_id = 1
+        last_message_id = 0
         message_count = 0
         networks[0].address = *
         networks[0].interface = "ETHERNET"
-        nickname = "Host"
+        nickname = null
         room = "Lounge"
         service_id = "it"
         typing = []
-        users[0].is_idle = false
-        users[0].is_online = true
-        users[0].last_active = *
-        users[0].nickname = "Host"
+        users = []
         zone = "*"
         # send_message
         sent = true
@@ -631,8 +628,13 @@ let serviceContractAnswers: [String: String] = [
         messages[0].date = *
         messages[0].id = 2
         messages[0].kind = "action"
-        messages[0].nickname = "Host"
+        messages[0].nickname = "Contract"
         messages[0].text = "waves"
+        messages[1].date = *
+        messages[1].id = 3
+        messages[1].kind = "left"
+        messages[1].nickname = "Contract"
+        messages[1].text = ""
         service_id = "it"
         # list_messages
         error: Invalid limit 0; expected a whole number from 1 to 500.
@@ -641,18 +643,18 @@ let serviceContractAnswers: [String: String] = [
         # status
         is_running = true
         kind = "chat"
-        last_message_id = 2
+        last_message_id = 3
         message_count = 1
         networks[0].address = *
         networks[0].interface = "ETHERNET"
-        nickname = "Host"
+        nickname = null
         room = "Lounge"
         service_id = "it"
         typing = []
         users[0].is_idle = false
-        users[0].is_online = true
+        users[0].is_online = false
         users[0].last_active = *
-        users[0].nickname = "Host"
+        users[0].nickname = "Contract"
         zone = "*"
         # stop
         kind = "chat"
@@ -763,7 +765,7 @@ let serviceContractAnswers: [String: String] = [
     "p2p": #"""
         # start
         connected_relays = 1
-        display_name = "Peer"
+        display_name = "Contract"
         fingerprint = *
         is_running = true
         kind = "p2p"
@@ -778,7 +780,7 @@ let serviceContractAnswers: [String: String] = [
         error: Unsupported action 'dance' for service kind 'p2p'.
         # status
         connected_relays = 1
-        display_name = "Peer"
+        display_name = "Contract"
         fingerprint = *
         is_running = true
         kind = "p2p"

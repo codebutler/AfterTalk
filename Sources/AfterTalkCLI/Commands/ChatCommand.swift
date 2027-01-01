@@ -51,13 +51,20 @@ struct ChatCommand: AsyncParsableCommand {
         var transport: String?
     }
 
+    /// Who writes in the room.
+    struct Computer: ParsableArguments {
+        @Option(name: .long, help: "Name of this computer, under which you write (default: the name of the system)")
+        var computerName: String = ComputerName.system
+
+        var nickname: String { ChatServerConfiguration.nickname(forComputer: computerName) }
+    }
+
     /// A room on the network and who to be there.
     struct Visit: ParsableArguments {
         @Argument(help: "The room's name, or its AppleTalk address (net.node.socket)")
         var room: String
 
-        @Option(name: [.short, .long], help: "Your name in the room (at most 30 characters)")
-        var nickname: String
+        @OptionGroup var computer: Computer
 
         @Option(name: .long, help: "AppleTalk zone of the room (default: '*')")
         var zone: String = "*"
@@ -77,7 +84,7 @@ struct ChatCommand: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "serve",
             abstract: "Open a chat room and show what people write",
-            discussion: "With --nickname you can write in the room, one message per line. '/me waves' tells what you do."
+            discussion: "With --join you can write in the room, one message per line. '/me waves' tells what you do."
         )
 
         @OptionGroup var parent: ChatCommand
@@ -86,8 +93,10 @@ struct ChatCommand: AsyncParsableCommand {
         @Option(name: .long, help: "The room's name (default: host name, at most 26 characters)")
         var name: String?
 
-        @Option(name: [.short, .long], help: "Your name in the room. Without it, this computer only hosts the room.")
-        var nickname: String?
+        @Flag(name: .long, help: "Take part under the name of this computer. Without it, this computer only hosts the room.")
+        var join: Bool = false
+
+        @OptionGroup var computer: Computer
 
         @Option(name: .long, help: "AppleTalk zone of the room (default: '*')")
         var zone: String = "*"
@@ -97,9 +106,12 @@ struct ChatCommand: AsyncParsableCommand {
 
         private func roomConfiguration() throws -> ChatServerConfiguration {
             do {
-                return try ChatServerConfiguration(
-                    roomName: name ?? ChatServerConfiguration.defaultRoomName(), zone: zone, nickname: nickname, socket: socket
+                var configuration = try ChatServerConfiguration(
+                    roomName: name ?? ChatServerConfiguration.defaultRoomName(), zone: zone,
+                    nickname: join ? computer.nickname : nil, socket: socket
                 )
+                configuration.computerName = computer.computerName
+                return configuration
             } catch {
                 throw ValidationError(error.localizedDescription)
             }
@@ -170,7 +182,7 @@ struct ChatCommand: AsyncParsableCommand {
             let shutdown = ShutdownSignal()
             try await withClient(parent, network) { client in
                 let chat = ChatClient(io: client.io, socket: client.socket, room: try await visit.address(using: client))
-                let lines = try await chat.join(as: visit.nickname)
+                let lines = try await chat.join(as: visit.computer.nickname)
                 printAtOnce("Joined \(visit.room). Here now: \(await chat.users.filter { $0.presence == .online }.map(\.nickname).joined(separator: ", "))")
                 // Whatever ends first ends the visit: the room, the input or a signal.
                 let ended = AsyncThrowingStream<Void, any Error> { continuation in
@@ -222,7 +234,7 @@ struct ChatCommand: AsyncParsableCommand {
         func run() async throws {
             try await withClient(parent, network) { client in
                 let chat = ChatClient(io: client.io, socket: client.socket, room: try await visit.address(using: client))
-                _ = try await chat.join(as: visit.nickname)
+                _ = try await chat.join(as: visit.computer.nickname)
                 do {
                     try await chat.send(message)
                 } catch {

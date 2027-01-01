@@ -43,10 +43,11 @@ QuickDraw's `Style`: bold, italic, underline (Inside Macintosh, Volume I, p. 171
 2 orange, 3 green, 4 blue, 5 purple, 6 gray. 7 and the other bits are ignored. A stretch that ends inside a character or after
 the text makes a bad request.
 
-An entry of the people list: person (4), 0 for a computer; level (1); flags (1, bit 0 = me, bit 1 = can
-get direct messages, bit 2 = idle); name (`pstr`); Mac model (`pstr`), empty for a computer and for someone who uses the room at
-it. The people after a computer with a higher level are behind it. Every computer has its entry, also with one
-person. The one that hosts the room comes first, then the others by name.
+An entry of the people list: person (4), 0 for a computer at which nobody uses the room; level (1); flags (1,
+bit 0 = me, bit 1 = can get direct messages, bit 2 = idle); name (`pstr`); Mac model (`pstr`), empty for a computer and
+for someone who uses the room at it. The people after a computer with a higher level are behind it. Every computer has its entry, at level 0.
+It also stands for the one who uses AfterTalk there and has its name: then it has the number and the flags of that
+person, who has no other entry. The one that hosts the room comes first, then the others by name.
 
 Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast, 5 full, 6 text empty or too long,
 7 no such person, 8 bad request, 9 no such message to react to.
@@ -133,7 +134,8 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   cable find it and get answers.
 - Info and Join have a note that says who can read along. It is empty for other rooms.
 - The people list has an entry for each computer that shares the Lobby and has people in it, then those people.
-- Events name people from other computers with both names, as in `eric/bob`.
+- Events name people from other computers with both names, as in `eric/bob`, and who uses AfterTalk there with the
+  name of the computer alone. If that is also the name of the computer that hosts the room, it is `eric/AfterTalk`.
 
 ## 9. Not done yet
 

@@ -298,13 +298,14 @@ extension P2PManager {
             if isRunning { await publishKeyCardIfNeeded() }
         }
         if isRunning, linksToPeers { await applyLobbySettings() }
-        guard isRunning, announce || relaysChanged || new.visibility != old.visibility else { return }
+        guard isRunning, announce || relaysChanged || new.effectiveVisibility != old.effectiveVisibility else { return }
         await publishPresenceIfVisible()
     }
 
-    /// Ends all guest sessions once this node no longer offers Public access.
+    /// Ends all guest sessions once this node no longer offers Public access, also when it now takes
+    /// requests only by peer code or invite link.
     func dropInboundGuestsUnlessPublic() async {
-        guard config.visibility != .publicOpen else { return }
+        guard config.effectiveVisibility != .publicOpen else { return }
         for (key, guest) in publicGuests {
             if guest.isInbound {
                 await endSession(peerID: key)

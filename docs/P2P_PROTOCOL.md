@@ -131,7 +131,7 @@ Persisted atomically at `~/.config/aftertalk/p2p_trust.json` (`version: 2`) with
 | `PeerVisibility.discoverable` | `"discoverable"` | Publishes signed Directory card with `accessMode = "approval"`. Strangers must request approval. |
 | `PeerVisibility.publicOpen` | `"public"` | Publishes signed Directory card with `accessMode = "public"`. Strangers may connect immediately as restricted Public Guests. |
 | `RequestPrivacyPolicy.directoryAndCodes` | `"directory_and_codes"` | Accepts incoming Trust Requests from Directory and Peer Codes. |
-| `RequestPrivacyPolicy.codesAndInvitesOnly` | `"codes_only"` | Ignores Trust Requests that say they come from the Directory (`viaDirectory`, Section 3.4), and accepts those made with a Peer Code or Invite Link. The sender makes that statement, so this keeps ordinary Directory visitors away but not a modified client. |
+| `RequestPrivacyPolicy.codesAndInvitesOnly` | `"codes_only"` | Accepts Trust Requests made with a Peer Code or Invite Link. A Peer Code holds only the peer ID, which a Directory card also shows, so the node acts as `unlisted` whatever its visibility (`P2PNodeConfig.effectiveVisibility`): it publishes no Directory card and admits no Public Guests. It also ignores Trust Requests that say they come from the Directory (`viaDirectory`, Section 3.4), which only an old card can cause. Someone who learned the peer ID elsewhere can still ask. |
 | `RequestPrivacyPolicy.paused` | `"paused"` | Silently ignores new non-invite, non-mutual incoming Trust Requests. |
 
 #### Roles & Permissions (`PeerPermissions` → `PortForwardingPolicy`)
@@ -159,6 +159,7 @@ AfterTalk defines two distinct P2P peer roles:
 4. **Valid One-Time Invite Token:** purge expired tokens; if `inviteToken` matches an active `OneTimeInviteToken`, consume token, promote peer to `trustedPeers` with `presetPermissions` & `presetShareOverrides`, and return `.autoApprovedByInvite`.
 5. **Mutual Request Shortcut:** if an `.outgoing` request already exists for `peerID`, remove it, promote peer with `outgoing.draftPermissions`, and return `.autoApprovedByInvite`.
 6. **Paused Policy (`privacyPolicy == .paused`):** return `.ignored`.
+   **Codes Only (`privacyPolicy == .codesAndInvitesOnly`) with `viaDirectory`:** return `.ignored`.
 7. **Deduplicated Queue:** at most one `.incoming` request per `peerID` (refreshes metadata if already queued) and at most **100** in total (the oldest is dropped); return `.queued`.
 
 #### Effective AFP Share Access Resolution (`TrustStore.effectiveShareAccess`)
@@ -318,7 +319,7 @@ A node also learns keys from Directory cards and inbox messages, which carry the
 
 ### 3.3 Public Directory Presence (`DirectoryCard`)
 
-A signed message (§3.2) to everybody, with the sender's keys and proof of work, not sealed, inside NIP-01 **kind `20000`** on `directoryTopicHash`. **NEVER contains IP addresses, ports, or SDP.** **NEVER published when `visibility == .unlisted`.** Its payload:
+A signed message (§3.2) to everybody, with the sender's keys and proof of work, not sealed, inside NIP-01 **kind `20000`** on `directoryTopicHash`. **NEVER contains IP addresses, ports, or SDP.** **NEVER published when `visibility == .unlisted` or `privacyPolicy == .codesAndInvitesOnly`.** Its payload:
 
 ```json
 {
@@ -362,7 +363,7 @@ A signed message with the sender's keys, sealed to the recipient (§3.2), on `in
   - `"trust_request"` — request mutual trust (optionally carrying a single-use `inviteToken` for auto-approval).
   - `"trust_accepted"` — recipient approved the request; triggers pairwise topic subscription and WebRTC connection. Without a relay, or without the peer's keys, it waits like a `trust_request`, and `trust_revoked` does too. The waiting ones are kept in the trust store (`unsentNotices`), so they also go out after a restart, until a relay answers `["OK", <event id>, true, ...]` (NIP-01). It undoes a Disconnect (§3.5) only if this node had asked for it, with a waiting request or an invite.
   - `"trust_revoked"` — sender revoked or blocked the peer; triggers immediate session teardown.
-  - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen`.
+  - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen` (and not `privacyPolicy == .codesAndInvitesOnly`).
 - **Field bounds:** `displayName` max `48` chars, `zoneName` max `32` chars, `note` max `140` chars.
 - **`viaDirectory`** (optional, `false` if absent): the sender picked the recipient from the public Directory instead of using a Peer Code or Invite Link.
 - **Receiver validation:** the seal opens; proof of work and signature are valid for the receiver's own ID; `version` is the receiver's own (§3.0); the timestamp is at most **7 days** old (the inbox retention; **300 seconds** for the ephemeral kinds) and at most **300 seconds** in the future.
@@ -1123,14 +1124,14 @@ The body of a record is JSON:
 
 | Record | Body |
 | --- | --- |
-| line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna waves". `react` and `unreact` are for a reaction and for taking one back; the text is then one emoji. |
-| presence | `{"node": "Anna's Mac", "people": [{"name": "Anna"}, {"name": "Ben", "computer": "Macintosh SE/30"}], "idle": [1]}` |
+| line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna's Mac"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna's Mac waves". `react` and `unreact` are for a reaction and for taking one back; the text is then one emoji. |
+| presence | `{"node": "Anna's Mac", "people": [{"name": "Anna's Mac"}, {"name": "Ben", "computer": "Macintosh SE/30"}], "idle": [1]}` |
 
 A line can have `styles`, for example `[6, 0, 4, 17]`: six characters (Unicode scalars) plain, then four in bold red. They are pairs of a length and a look, which is the same number as for classic Macs ([CLASSIC_CHAT_PROTOCOL.md](CLASSIC_CHAT_PROTOCOL.md) section 2). What follows the last pair is plain, pairs after the 19th don't count, and a list that makes no sense counts as plain. The text itself has no marks in it.
 
 A reply and a reaction say in `about` what they belong to: `{"to": <stamp>, "name": "Ben", "text": "Lunch?"}`. `to` is the stamp of that line (§11.2): `{"time": 1735387200000, "run": {"author": "<Base64>", "number": 7}, "number": 12}`. `name` and the first 80 characters of `text` are for nodes that don't have the line any more. Nodes that do have it show their own copy, so a wrong quote can't put words in someone's mouth there. A reaction to a line that a node doesn't have is not shown, and neither is one without `about` or with a text that is no emoji.
 
-`computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Only the first 32 people of a node count. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked. `idle` has the places in `people`, counted from 0, of those who have not touched their mouse or keyboard for five minutes. It is left out when there are none.
+`computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. AfterTalk gives its user the name of the node, and shows the two as one entry. Only the first 32 people of a node count. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked. `idle` has the places in `people`, counted from 0, of those who have not touched their mouse or keyboard for five minutes. It is left out when there are none.
 
 Before showing them, a node removes control and format characters and cuts names to 30 characters and texts to 500. It passes on bodies that it doesn't understand and doesn't show them.
 
@@ -1138,7 +1139,7 @@ Before showing them, a node removes control and format characters and cuts names
 
 While the Lobby is turned on, a node opens a room named `Lobby` on its own AppleTalk networks, which Macs enter with GlobalTalk Chat or AfterTalk Chat ([its protocol](CLASSIC_CHAT_PROTOCOL.md)). Whoever is in that room is one of the node's `people`, and what they write becomes a line of the node.
 
-- The Macs see people of other nodes as `node/person`, such as `Anna/Ben`. AfterTalk Chat lists them under their nodes instead. The room shortens the names to 30 characters, at least 12 for the node. A slash in the nickname of someone in the room itself becomes a hyphen, so nobody can look like a person at another node.
+- The Macs see people of other nodes as `node/person`, such as `Studio/Ben`, and someone with the name of the node as `Studio/AfterTalk`. AfterTalk Chat lists them under their nodes instead, and someone with the name of the node as that node. The room shortens the names to 30 characters, at least 12 for the node. A slash in the nickname of someone in the room itself becomes a hyphen, so nobody can look like a person at another node.
 - The first line that a Mac gets is a note that the room reaches people beyond the friends of this node. It is not a line of the Lobby.
 - Only Macs on the same cable as the node find the room or can log in. Requests from networks behind a router are not answered, because they can come from a peer, a Public Guest or a worldwide network, whose people would then speak in the name of this node. A cable's own networks are 0, the node's own number, the startup range and the range that the cable's router tells (*Inside AppleTalk*, 2nd Ed., Ch. 4 pp. 4-7 to 4-9 and Ch. 8 p. 8-9).
 
@@ -1167,7 +1168,7 @@ payload   = SignedMessage (§3.2) of an inbox message (§3.4) with the sender's 
 A message to one person is a sealed line too (§11.7), with the type `2`. Its payload is JSON:
 
 ```json
-{"kind": "say", "node": "Anna", "from": {"name": "Anna"}, "to": {"name": "Cleo"}, "text": "Hello"}
+{"kind": "say", "node": "Studio", "from": {"name": "Studio"}, "to": {"name": "Attic"}, "text": "Hello"}
 ```
 
 - `kind` and `about` are as in a line (§11.5), where `to` is then the stamp of another message between the same two people. `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room, and a message can have the same `styles`.

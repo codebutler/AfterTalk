@@ -135,7 +135,7 @@ extension ChatRoomService {
         info.linkRequest = .sending
         Task {
             do {
-                try await requestLink(computer.id, info.nickname)
+                try await requestLink(computer.id)
                 info.linkRequest = .sent
             } catch {
                 info.linkRequest = .failed(Self.message(error))

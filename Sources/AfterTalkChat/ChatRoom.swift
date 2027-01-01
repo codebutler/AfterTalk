@@ -30,7 +30,7 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
     public let date: Date
     public let event: Event
     public let user: UInt32
-    public let nickname: String
+    public internal(set) var nickname: String
     public let text: String
     public let styles: ChatStyles
     /// What a reply answers, or a reaction is about.

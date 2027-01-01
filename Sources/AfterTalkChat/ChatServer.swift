@@ -37,7 +37,7 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
             "A room name has 1 to \(GlobalTalkChat.maxRoomNameLength) characters of the Mac's character set, and none of = : @ * ≈."
         case .invalidNickname:
             "A nickname has 1 to \(GlobalTalkChat.maxNicknameLength) characters of the Mac's character set."
-        case .noNickname: "Set a nickname to write in the room from this computer."
+        case .noNickname: "Nobody at this computer is in the room."
         case .notRunning: "The chat room is not open."
         case .emptyMessage: "The message is empty."
         case .messageTooLong:
@@ -52,7 +52,8 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
 public struct ChatServerConfiguration: Sendable, Equatable {
     public let roomName: String
     public let zone: String
-    /// The name of the person at this computer. Without one, this computer only hosts the room.
+    /// The name of the person at this computer, if they are in the room from the start. Without one, this
+    /// computer only hosts the room.
     public let nickname: String?
     /// The DDP socket. `nil` for a free one: Macs find the room by its name.
     public let socket: UInt8?
@@ -91,6 +92,15 @@ public struct ChatServerConfiguration: Sendable, Equatable {
             throw ChatServerError.invalidNickname
         }
         return nickname
+    }
+
+    /// The name in chat rooms of the person who uses the computer `name`: the same, as far as classic Macs can
+    /// show it. A slash stands between the two names of a guest in the Lobby, and the Lobby signs its own note.
+    public static func nickname(forComputer name: String) -> String {
+        let known = (LobbyText.clean(name) ?? "").precomposedStringWithCanonicalMapping.filter { MacRomanCodec.encode(String($0)) != nil }
+        let nickname = ChatRoom.clean(known.replacingOccurrences(of: "/", with: "-"), limit: GlobalTalkChat.maxNicknameLength)
+        return nickname.isEmpty || AppleTalkNameCodec.equalsCaseInsensitive(nickname, LobbyRoom.name)
+            ? ComputerName.fallback : nickname
     }
 
     /// The name for a room when none is given: that of this computer.
@@ -538,14 +548,16 @@ public actor ChatServer {
         await publish()
     }
 
+    /// The name of the person at this computer, in the room or not.
+    public var computerNickname: String { ChatServerConfiguration.nickname(forComputer: computerName) }
+
     /// Like ``react(_:to:)``, as someone who comes in only for this if nobody at this computer is in the room.
-    public func react(_ emoji: String, to line: UInt32, visitingAs nickname: String) async throws {
+    public func visit(reacting emoji: String, to line: UInt32) async throws {
         guard ownSession == nil else { return try await react(emoji, to: line) }
-        let nickname = try ChatServerConfiguration.checked(nickname: nickname)
         guard startedAt != nil else { throw ChatServerError.notRunning }
         guard room.quote(line) != nil else { throw ChatServerError.noLine }
         guard ChatReaction.emoji(emoji) != nil else { throw ChatServerError.notAnEmoji }
-        try await visit(as: nickname) { session in
+        try await visit(as: computerNickname) { session in
             do throws(ChatRoom.Problem) {
                 try room.react(emoji, to: line, in: session, now: now(), date: clock())
             } catch {
@@ -564,9 +576,9 @@ public actor ChatServer {
 
     /// Writes something as the person at this computer, who comes in only for this message if they are not
     /// in the room.
-    public func post(_ text: String, styles: ChatStyles = .plain, about: UInt32 = 0, visitingAs nickname: String) async throws {
+    public func visit(saying text: String, styles: ChatStyles = .plain, about: UInt32 = 0) async throws {
         guard ownSession == nil else { return try await post(text, styles: styles, about: about) }
-        let nickname = try ChatServerConfiguration.checked(nickname: nickname)
+        let nickname = computerNickname
         guard startedAt != nil else { throw ChatServerError.notRunning }
         _ = try ChatRoom.message(ChatText.parse(text).text)
         try await visit(as: nickname) { try write(text, styles, about: about, in: $0) }

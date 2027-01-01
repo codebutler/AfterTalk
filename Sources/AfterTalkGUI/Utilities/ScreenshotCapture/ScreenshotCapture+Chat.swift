@@ -70,10 +70,6 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("chat-message.png", in: folder, focusedOnly: true)
 
-            chat.openDemoWindow(asksNickname: true)
-            await waitFrames(350)
-            await snap("chat-nickname.png", in: folder)
-            NativeWindowManager.shared.dismissAllModals()
             chat.windows = []
             await waitFrames(150)
 

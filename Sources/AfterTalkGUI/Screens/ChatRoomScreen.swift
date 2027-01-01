@@ -19,7 +19,6 @@ struct ChatRoomScreen: Screen {
         (emoji: "👍", name: "Thumbs Up"), (emoji: "👎", name: "Thumbs Down"), (emoji: "😂", name: "Laughing"), (emoji: "🎉", name: "Party"),
         (emoji: "😮", name: "Surprised"), (emoji: "😢", name: "Sad"), (emoji: "👀", name: "Looking"), (emoji: "🙏", name: "Thanks"),
     ]
-    private static let nicknameDialog = "Join Chat Room"
 
     private var service: ChatRoomService { appState.chatRoomService }
 
@@ -62,7 +61,6 @@ struct ChatRoomScreen: Screen {
                 messageRow(width: avail.x)
             }
 
-            nicknameModal
             LinkQuestion(id: window.windowID, computer: window.linkTarget, trigger: window.$asksLink) { [self] in
                 service.askToLink($0, from: window)
             }
@@ -241,34 +239,5 @@ struct ChatRoomScreen: Screen {
         service.send(from: window)
         // Return or a click takes the focus away, but the next message goes in the same field.
         window.focusesField = true
-    }
-
-    @UIBuilder private var nicknameModal: Void {
-        OpenPopupTrigger(Self.nicknameDialog, trigger: window.$asksNickname)
-        PopupModal(Self.nicknameDialog,
-                   size: ImVec2(330, 0),
-                   sizeCondition: .always,
-                   onDismiss: { [self] in window.isOpen = false }) { [self] in
-            let nickname = window.nicknameDraft
-            let isUsable = ChatRoomService.isUsable(nickname: nickname, in: window)
-            let join = { [self] in
-                guard ChatRoomService.isUsable(nickname: window.nicknameDraft, in: window) else { return }
-                CloseCurrentPopup.now()
-                service.join(window, as: window.nicknameDraft)
-            }
-            TextWrapped("Your name in \(window.isLobby || window.correspondent != nil ? "the Lobby" : "\"\(window.title)\"") and other chat rooms:")
-            if UI.isWindowAppearing { SetKeyboardFocusHere() }
-            SetNextItemWidth(-1)
-            InputText("##chat_nickname", text: window.$nicknameDraft)
-                .onSubmit { join() }
-            Caption("Up to \(GlobalTalkChat.maxNicknameLength) characters that a classic Mac can show.")
-            DialogButtonBar(trailing: [
-                DialogButton("Cancel", minWidth: 82) { [self] in
-                    CloseCurrentPopup.now()
-                    window.isOpen = false
-                },
-                DialogButton("Join", minWidth: 82, enabled: isUsable, isDefault: true) { join() },
-            ])
-        }
     }
 }

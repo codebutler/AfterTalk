@@ -21,7 +21,7 @@ struct ChatCorrespondent: Equatable {
         (address, name, node) = (message.correspondent, message.name, message.node)
     }
 
-    var title: String { EmojiPictures.readable(name == node ? name : "\(name), \(node)") }
+    var title: String { EmojiPictures.readable(LobbyPerson(name: name).isUser(of: node) ? node : "\(name), \(node)") }
 }
 
 extension ChatRoomService {
