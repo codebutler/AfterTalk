@@ -6,6 +6,7 @@
 import AfterTalkChat
 import AfterTalkClient
 import AppleTalkCore
+import AppleTalkP2P
 import Foundation
 import SwiftImGui
 
@@ -43,6 +44,17 @@ extension AppState {
         return .closed(
             p2pService.isStarting ? "Opening the Lobby..." : "Start Peer Sharing in Settings > Peers to enter the Lobby."
         )
+    }
+
+    /// Asks a computer in the Lobby to become a trusted peer.
+    /// - Parameter name: Who asks.
+    func requestLobbyLink(_ id: Data, from name: String) async throws {
+        #if os(WASI)
+        throw LobbyService.Problem.isOff
+        #else
+        guard let manager = p2pService.manager else { throw LobbyService.Problem.isOff }
+        try await manager.requestLink(toLobbyNode: id, from: name)
+        #endif
     }
 
     // MARK: - Rooms in the Chooser

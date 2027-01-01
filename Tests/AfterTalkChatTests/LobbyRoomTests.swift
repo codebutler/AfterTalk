@@ -230,6 +230,57 @@ struct LobbyRoomTests {
         await network.stop()
     }
 
+    @Test("Computers with many people leave places for the others")
+    func sharedPlaces() {
+        func guests(_ computer: String, _ count: Int) -> [ChatGuest] {
+            (0..<count).map { ChatGuest(computer: .init(id: computer, name: computer), name: "\($0)", nickname: "\(computer)/\($0)") }
+        }
+        var room = ChatRoom(shared: ("Lobby", "Note"))
+        func online(_ computer: String) -> Int {
+            room.users.count { $0.guest?.computer.id == computer && $0.presence == .online }
+        }
+        let crowds = guests("A", 90) + guests("B", 90)
+        room.setGuests(Set(crowds), date: .now)
+        #expect(online("A") > 30 && online("B") > 30)
+        room.setGuests(Set(crowds + guests("Z", 2)), date: .now)
+        #expect(online("Z") == 2)
+        // Nobody comes or goes without a change.
+        let last = room.lines.last?.id
+        room.setGuests(Set(crowds + guests("Z", 2)), date: .now)
+        #expect(room.lines.last?.id == last)
+    }
+
+    @Test("In a full Lobby nobody who is shown leaves because others come")
+    func fullLobby() async throws {
+        let studio = Computer(1, name: "Studio")
+        await studio.start()
+        var others: [LobbyService] = []
+        func people(_ count: Int) -> [LobbyPerson] { (1...count).map { LobbyPerson(name: String(format: "a%02d", $0)) } }
+        // Zoe comes last in the list of her computer, and first among the names in the room.
+        for (number, list) in [people(31) + [LobbyPerson(name: "Zoe")], people(27), people(27), people(29)].enumerated() {
+            let other = LobbyService(keys: SimulatedKeys(number + 2), nodeName: "Node \(number)")
+            await other.start()
+            await other.setPeople(list)
+            let id = UUID(), lobby = studio.lobby
+            await other.connect(id) { await lobby.receive($0, from: id) }
+            await lobby.connect(id) { await other.receive($0, from: id) }
+            others.append(other)
+        }
+        @Sendable func online() async -> Set<String> {
+            Set(await studio.room.snapshot?.users.filter { $0.presence == .online }.map(\.nickname) ?? [])
+        }
+        #expect(await eventually { await online().contains("Node 0/Zoe") })
+        #expect(await eventually { await studio.lobby.nodes.count == 4 })
+        #expect(await eventually { await online().contains("Node 3/a01") })
+        let before = await online()
+        await others[3].setPeople(people(30))
+        #expect(await eventually { await studio.lobby.nodes.last?.people.count == 30 })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await online() == before)
+        for other in others { await other.stop() }
+        await studio.stop()
+    }
+
     @Test("Names of guests fit and can't be taken")
     func names() throws {
         func name(_ person: String, _ node: String) -> String {

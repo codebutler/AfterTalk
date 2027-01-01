@@ -117,6 +117,111 @@ struct P2PLobbyTests {
         await hosting.stop()
     }
 
+    /// Anna and Cleo, whom only Ben links. All are in the Lobby.
+    private func strangers() async throws -> (nodes: [P2PManager], ids: [NodeIdentity]) {
+        let (peers, ids) = (Peers(), try (0..<3).map { _ in try NodeIdentity() })
+        let nodes = [
+            peers.node("Anna", trusting: [ids[1]], as: ids[0]),
+            peers.node("Ben", trusting: [ids[0], ids[2]], as: ids[1]),
+            peers.node("Cleo", trusting: [ids[1]], as: ids[2]),
+        ]
+        for node in nodes {
+            await node.start()
+            await node.lobby.setPeople([person])
+        }
+        for node in nodes { #expect(await eventually { await node.lobby.nodes.count == 3 }) }
+        return (nodes, ids)
+    }
+
+    @Test("Someone in the Lobby can be asked to link, and only the one who is asked learns who asks")
+    func linkRequest() async throws {
+        let (nodes, ids) = try await strangers()
+        #expect(try await nodes[0].requestLink(toLobbyNodeNamed: "cleo", from: "Ada") == "Cleo")
+        #expect(await eventually { await nodes[2].snapshot().incomingRequests.count == 1 })
+        let request = try #require(await nodes[2].snapshot().incomingRequests.first)
+        #expect(request.peerID == ids[0].peerID)
+        #expect(request.displayName == "Anna")
+        #expect(request.note == "Ada asked in the Lobby.")
+        #expect(await nodes[1].snapshot().incomingRequests.isEmpty)
+        #expect(await nodes[2].lobby.lines.isEmpty)
+        #expect(await nodes[0].snapshot().trustedPeers.count == 1)
+
+        try await nodes[2].approveRequest(peerID: ids[0].peerID, permissions: .defaultTrusted)
+        #expect(await eventually { await nodes[0].snapshot().trustedPeers.contains { $0.peerID == ids[2].peerID } })
+        #expect(await eventually { await nodes[0].snapshot().connectionStates[ids[2].peerID]?.isConnected == true })
+        #expect(nodes[0].trustStore.activeInviteTokens.isEmpty)
+        for node in nodes { await node.stop() }
+    }
+
+    @Test("A request is not shown twice, and not from someone who is blocked")
+    func repeatedRequest() async throws {
+        let (nodes, ids) = try await strangers()
+        _ = try await nodes[0].requestLink(toLobbyNodeNamed: "Cleo")
+        #expect(await eventually { await nodes[2].snapshot().incomingRequests.count == 1 })
+        await nodes[2].blockPeer(peerID: ids[0].peerID)
+        _ = try await nodes[0].requestLink(toLobbyNodeNamed: "Cleo")
+        try await nodes[0].lobby.post("After that", as: person)
+        #expect(await eventually { await !nodes[2].lobby.lines.isEmpty })
+        #expect(await nodes[2].snapshot().incomingRequests.isEmpty)
+        // Both requests carry the same token.
+        #expect(nodes[0].trustStore.activeInviteTokens.count == 1)
+        await #expect(throws: LobbyLinkError.notFound("Dora")) { try await nodes[0].requestLink(toLobbyNodeNamed: "Dora") }
+        for node in nodes { await node.stop() }
+    }
+
+    @Test("An answer uses up the invite, and no answer counts after trust has ended", arguments: [true, false])
+    func lateApproval(wasAnswered: Bool) async throws {
+        let (nodes, ids) = try await strangers()
+        _ = try await nodes[0].requestLink(toLobbyNodeNamed: "Cleo")
+        let token = try #require(nodes[0].trustStore.activeInviteTokens.first?.token)
+        #expect(await eventually { await nodes[2].snapshot().incomingRequests.count == 1 })
+        // Cleo became a trusted peer another way.
+        _ = nodes[0].trustStore.recordOutgoingRequest(peerID: ids[2].peerID, displayName: "Cleo")
+        _ = nodes[0].trustStore.markOutgoingAccepted(peerID: ids[2].peerID, displayName: "Cleo", zoneName: "")
+        let answer = IncomingTrustMessage(
+            kind: .trustAccepted, fromPeerID: ids[2].peerID, displayName: "Cleo", zoneName: "", note: "",
+            inviteToken: token, viaDirectory: false
+        )
+        if wasAnswered {
+            await nodes[0].handleTrustMessage(answer)
+            #expect(nodes[0].trustStore.activeInviteTokens.isEmpty)
+        }
+        await nodes[0].revokePeer(peerID: ids[2].peerID)
+        #expect(nodes[0].trustStore.activeInviteTokens.isEmpty)
+        await nodes[0].handleTrustMessage(answer)
+        #expect(nodes[0].trustStore.trustedPeer(for: ids[2].peerID) == nil)
+        for node in nodes { await node.stop() }
+    }
+
+    @Test("An ordinary invite stays for someone new when a trusted peer opens it")
+    func ordinaryInvite() {
+        let store = TrustStore(storageURL: nil)
+        let token = store.createOneTimeInvite(expiresIn: 60).token
+        func open(_ peer: String) -> [String] {
+            _ = store.recordIncomingRequest(peerID: peer, displayName: peer, zoneName: "", note: "", inviteToken: token, privacyPolicy: .directoryAndCodes)
+            return store.activeInviteTokens.map(\.token)
+        }
+        _ = store.recordOutgoingRequest(peerID: "b0b", displayName: "Bob")
+        _ = store.markOutgoingAccepted(peerID: "b0b", displayName: "Bob", zoneName: "")
+        #expect(open("b0b") == [token])
+        #expect(open("ca401").isEmpty)
+        #expect(store.trustedPeer(for: "ca401") != nil)
+    }
+
+    @Test("An approval that answers nothing makes nobody trusted")
+    func unaskedApproval() async throws {
+        let (nodes, ids) = try await strangers()
+        for token in [nil, "made-up"] {
+            await nodes[0].handleTrustMessage(.init(
+                kind: .trustAccepted, fromPeerID: ids[2].peerID, displayName: "Cleo", zoneName: "", note: "",
+                inviteToken: token, viaDirectory: false
+            ))
+        }
+        #expect(await nodes[0].snapshot().trustedPeers.map(\.peerID) == [ids[1].peerID])
+        #expect(await nodes[0].snapshot().incomingRequests.isEmpty)
+        for node in nodes { await node.stop() }
+    }
+
     @Test("The history is kept next to the list of peers, readable only by the owner")
     func file() async throws {
         let folder = try makeTempDir("lobby")

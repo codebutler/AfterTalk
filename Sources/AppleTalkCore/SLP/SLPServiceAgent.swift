@@ -448,11 +448,7 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
 
             // Request packet destination IPv4 via recvmsg() cmsg so SLPv1 (which has no header
             // REQUEST_MCAST flag unlike SLPv2) can still distinguish multicast vs unicast requests.
-            #if canImport(Darwin)
-            _ = unsafe setsockopt(sockFD, IPPROTO_IP, IP_RECVDSTADDR, &one, socklen_t(MemoryLayout<Int32>.size))
-            #elseif canImport(Glibc)
-            _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_PKTINFO, &one, socklen_t(MemoryLayout<Int32>.size))
-            #endif
+            _ = DatagramDestination.request(on: sockFD)
 
             var bindAddr = sockaddr_in()
             #if canImport(Darwin)
@@ -599,34 +595,18 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
     /// Drain all currently readable datagrams using `recvmsg` to extract both peer address and destination IP.
     private func drainReadable(sockFD: Int32, onPacket: @Sendable (ReceivedPacket) -> Void) {
         var payloadBuf = [UInt8](repeating: 0, count: 4096)
-        var controlBuf = [UInt8](repeating: 0, count: 128)
+        var controlBuf = DatagramDestination.controlBuffer()
 
         while true {
             var peerAddr = sockaddr_in()
             var receivedMulticast = false
 
-            // Keep `iovPtr`, `peerPtr`, `dataRaw`, and `ctrlRaw` strictly scoped inside nested closures
-            // across `recvmsg` so no temporary pointer can ever dangle under optimization.
-            let bytesRead: Int = unsafe withMutableByteBuffer(&payloadBuf) { dataRaw in
-                unsafe withMutableByteBuffer(&controlBuf) { ctrlRaw in
-                    unsafe withMutablePointerCompat(to: &peerAddr) { peerPtr in
-                        var iov = unsafe iovec(iov_base: dataRaw.baseAddress, iov_len: dataRaw.count)
-                        return unsafe withMutablePointerCompat(to: &iov) { iovPtr in
-                            var msg = unsafe msghdr()
-                            unsafe msg.msg_name = UnsafeMutableRawPointer(peerPtr)
-                            unsafe msg.msg_namelen = socklen_t(MemoryLayout<sockaddr_in>.size)
-                            unsafe msg.msg_iov = iovPtr
-                            unsafe msg.msg_iovlen = 1
-                            unsafe msg.msg_control = ctrlRaw.baseAddress
-                            unsafe msg.msg_controllen = .init(ctrlRaw.count)
-                            let n = unsafe recvmsg(sockFD, &msg, 0)
-                            if n > 0 {
-                                receivedMulticast = unsafe Self.detectMulticastDestination(in: &msg)
-                            }
-                            return n
-                        }
-                    }
-                }
+            var destination: in_addr?
+            let bytesRead = DatagramDestination.receive(
+                from: sockFD, into: &payloadBuf, control: &controlBuf, peer: &peerAddr, destination: &destination
+            )
+            if let destination {
+                receivedMulticast = SLPNetworkInterfaceHelper.isMulticastIPv4(destination)
             }
 
             if bytesRead < 0 {
@@ -654,54 +634,6 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
                 receivedViaMulticast: receivedMulticast
             ))
         }
-    }
-
-    /// Walk `msghdr.msg_control` ancillary headers to determine whether the packet's IPv4 destination
-    /// was a multicast (`224.0.0.0/4`) or broadcast (`255.255.255.255`) address.
-    private static func detectMulticastDestination(in msg: inout msghdr) -> Bool {
-        guard let base = unsafe msg.msg_control, unsafe msg.msg_controllen >= MemoryLayout<cmsghdr>.size else {
-            return false
-        }
-        let end = unsafe base.advanced(by: Int(msg.msg_controllen))
-        var ptr = unsafe base
-        let hdrSize = MemoryLayout<cmsghdr>.size
-        #if canImport(Darwin)
-        // Darwin `CMSG_ALIGN` uses 4-byte (`__darwin_size_t` / `UInt32`) alignment even on 64-bit macOS:
-        // `cmsghdr` is 12 bytes + 4-byte `in_addr` = `cmsg_len` 16 (8-byte alignment would misalign to 16!).
-        let align = MemoryLayout<UInt32>.size
-        #else
-        // Linux/glibc `CMSG_ALIGN` uses native `size_t` alignment.
-        let align = MemoryLayout<Int>.size
-        #endif
-
-        func alignUp(_ n: Int) -> Int {
-            (n + align - 1) & ~(align - 1)
-        }
-
-        while unsafe ptr.advanced(by: hdrSize) <= end {
-            let hdr = unsafe ptr.loadUnaligned(as: cmsghdr.self)
-            let cmsgLen = Int(hdr.cmsg_len)
-            guard cmsgLen >= hdrSize, unsafe ptr.advanced(by: cmsgLen) <= end else { break }
-            let dataPtr = unsafe ptr.advanced(by: alignUp(hdrSize))
-            let dataLen = cmsgLen - alignUp(hdrSize)
-
-            #if canImport(Darwin)
-            if hdr.cmsg_level == IPPROTO_IP && hdr.cmsg_type == IP_RECVDSTADDR && dataLen >= MemoryLayout<in_addr>.size {
-                let dstAddr = unsafe dataPtr.loadUnaligned(as: in_addr.self)
-                return SLPNetworkInterfaceHelper.isMulticastIPv4(dstAddr)
-            }
-            #elseif canImport(Glibc)
-            if hdr.cmsg_level == Int32(IPPROTO_IP) && hdr.cmsg_type == IP_PKTINFO && dataLen >= MemoryLayout<in_pktinfo>.size {
-                let pktInfo = unsafe dataPtr.loadUnaligned(as: in_pktinfo.self)
-                return SLPNetworkInterfaceHelper.isMulticastIPv4(pktInfo.ipi_addr)
-            }
-            #endif
-
-            let step = alignUp(cmsgLen)
-            guard step > 0 else { break }
-            unsafe ptr = ptr.advanced(by: step)
-        }
-        return false
     }
 }
 

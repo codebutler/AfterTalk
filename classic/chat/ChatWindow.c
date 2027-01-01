@@ -17,9 +17,13 @@ enum {
     kMargin = 4,
     kPaletteIcon = 0,            // The first emoji, a smiling face
     kZoomWindow = 8,             // A document window with a zoom box (Toolbox Essentials, p. 4-9)
-    // TextEdit stops at 32,767 characters, and at as many dots from top to bottom.
-    kTranscriptLimit = 20000, kTranscriptCut = 5000,
+    // TextEdit stops at 32,767 characters, and at as many dots from top to bottom. What the room sends at once is
+    // much less, as `kMaxNames` limits how long it can become here.
+    kTranscriptLimit = 18000, kTranscriptKept = 13000,
     kLineLimit = 1800,
+    kRunLimit = 4000,            // Changes of font or style: letters and emoji in turn make one for each character
+    kMaxNames = 20,              // Emoji without a picture in one line. 500 names keep a 68000 busy for more than a minute
+    kGuestWindows = 4,           // Direct windows that other people's messages have opened
     kSpareMemory = 40 * 1024L,   // A new window must leave this much
 };
 
@@ -30,6 +34,7 @@ typedef struct Chat {
     long person;                 // 0 for the room
     TEHandle transcript, input;
     Boolean isUnread;            // A direct message came while the window was not in front
+    Boolean isFromOther;         // Another person's message opened it
     Boolean writes;              // Typing goes to the input. Otherwise text in the transcript is selected
     ControlHandle bar;
     ListHandle people;           // Only in a room's window
@@ -257,12 +262,22 @@ typedef struct {
     Boolean follows;
 } ChatLine;
 
-// Takes the oldest lines away before TextEdit has too much.
+static short StyleRuns(TEHandle field) {
+    TEStyleHandle styles = TEGetStyleHandle(field);
+    return styles == NULL ? 0 : (*styles)->nRuns;
+}
+
+static Boolean IsFull(TEHandle field) {
+    return (*field)->teLength > kTranscriptLimit || (*field)->nLines > kLineLimit || StyleRuns(field) > kRunLimit;
+}
+
+// Takes the oldest lines away, so that the next one has room.
 static void CutOldLines(Chat *chat) {
+    Boolean hasManyRuns = StyleRuns(chat->transcript) > kRunLimit;
     TEPtr text = *chat->transcript;
-    short cut = 0, selected, end;
-    if (text->teLength > kTranscriptLimit) cut = kTranscriptCut;
-    else if (text->nLines > kLineLimit) cut = text->lineStarts[kLineLimit / 4];
+    short cut = hasManyRuns ? text->teLength / 2 : 0, selected, end;
+    if (text->nLines > kLineLimit) cut = text->lineStarts[text->nLines - kLineLimit * 3 / 4];
+    if (text->teLength > kTranscriptLimit && cut < text->teLength - kTranscriptKept) cut = text->teLength - kTranscriptKept;
     if (cut == 0) return;
     while (cut < text->teLength && (*(CharsHandle)text->hText)[cut] != '\r') cut++;
     if (cut < text->teLength) cut++;
@@ -280,7 +295,7 @@ static void BeginLine(Chat *chat, ChatLine *line) {
     // Whoever reads further up stays there.
     line->position = Position(chat);
     line->follows = line->position >= LastPosition(chat);
-    if ((*chat->transcript)->teLength > kTranscriptLimit || (*chat->transcript)->nLines > kLineLimit) {
+    if (IsFull(chat->transcript)) {
         short before = (*chat->transcript)->nLines;
         CutOldLines(chat);
         line->position -= before - (*chat->transcript)->nLines;
@@ -289,6 +304,7 @@ static void BeginLine(Chat *chat, ChatLine *line) {
     line->end = (*chat->transcript)->selEnd;
     TESetSelect(32767, 32767, chat->transcript);
     BeginGlyphs(&line->glyphs, chat->transcript);
+    line->glyphs.names = kMaxNames;
     // Between two lines and not after each, because TextEdit doesn't count an empty line at the end.
     if ((*chat->transcript)->teLength > 0) AddText(&line->glyphs, "\p\r" + 1, 1, normal, false);
 }
@@ -327,7 +343,8 @@ static void AddTime(ChatLine *line, unsigned long time) {
 
 void ShowEvent(Connection *connection, const ChatEvent *event) {
     long person = event->to == 0 ? 0 : event->flags & kEventIsMine ? event->to : event->from;
-    Chat *chat = FindChat(connection, person);
+    Chat *chat = FindChat(connection, person), *other;
+    short windows = 0;
     ChatLine line;
     Str255 words;
     Boolean isTalk = event->kind == kEventMessage || event->kind == kEventAction;
@@ -335,8 +352,12 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     if (chat == NULL && person != 0 && isTalk) {
         // What the person wrote in a window that is closed by now.
         if (event->flags & kEventIsMine) return;
-        NameToRoman(event->name, words);
-        chat = OpenChat(connection, person, words, false);
+        for (other = gFirst; other != NULL; other = other->next) windows += other->isFromOther;
+        if (windows < kGuestWindows) {
+            NameToRoman(event->name, words);
+            chat = OpenChat(connection, person, words, false);
+            if (chat != NULL) chat->isFromOther = true;
+        }
     }
     if (chat == NULL) chat = FindChat(connection, 0);
     if (chat == NULL) return;
@@ -348,7 +369,7 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     switch (event->kind) {
     case kEventMessage:
         AddString(&line, event->name, bold);
-        // There was no memory for a window.
+        // There is no window for it: too many are open, or memory is short.
         if (person != chat->person) AddString(&line, "\p (only to you)", bold);
         AddString(&line, "\p: ", bold);
         AddWords(&line, event->text, event->length, normal);
@@ -728,7 +749,7 @@ static void Send(Chat *chat) {
 
 void TypeInChatWindow(WindowPtr window, char key) {
     Chat *chat = ChatOf(window);
-    Boolean isArrow = key >= 28 && key <= 31, isDelete = key == 8;
+    Boolean isArrow = key >= 28 && key <= 31, isDelete = key == 8 || key == kForwardDelete;
     SetPort(window);
     switch (key) {
     case 1: ScrollTo(chat, 0); return;                                       // Home
@@ -741,6 +762,7 @@ void TypeInChatWindow(WindowPtr window, char key) {
         Send(chat);
     } else if (isArrow || isDelete || (unsigned char)key >= ' ') {
         if (!isArrow && !isDelete && SpareBytes(chat->input, kMaxText) < KeyBytes(key)) SysBeep(5);
+        else if (key == kForwardDelete) DeleteForward(chat->input);
         else TypeGlyph(chat->input, key);
     }
 }

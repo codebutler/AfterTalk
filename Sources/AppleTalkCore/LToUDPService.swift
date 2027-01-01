@@ -391,6 +391,10 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
                 }
             }
 
+            guard DatagramDestination.request(on: sockFD) else {
+                throw LToUDPError.socketFailed(operation: "destination address option", errno: errno)
+            }
+
             // Set non-blocking mode for DispatchSourceRead
             let currentFlags = fcntl(sockFD, F_GETFL, 0)
             guard currentFlags >= 0, fcntl(sockFD, F_SETFL, currentFlags | O_NONBLOCK) == 0 else {
@@ -409,19 +413,16 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
             let source = DispatchSource.makeReadSource(fileDescriptor: sockFD, queue: readQueue)
             source.setEventHandler { [weak self] in
                 var buf = [UInt8](repeating: 0, count: 2048)
+                var control = DatagramDestination.controlBuffer()
                 while true {
                     var peer = sockaddr_in()
-                    var peerLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-                    let received = unsafe withMutableByteBuffer(&buf) { raw -> Int in
-                        guard let base = raw.baseAddress else { return -1 }
-                        return unsafe withMutableSockAddr(&peer) { sa in
-                            #if canImport(Darwin)
-                            return unsafe Darwin.recvfrom(sockFD, base, raw.count, 0, sa, &peerLen)
-                            #elseif canImport(Glibc)
-                            return unsafe Glibc.recvfrom(sockFD, base, raw.count, 0, sa, &peerLen)
-                            #endif
-                        }
-                    }
+                    var destination: in_addr?
+                    let received = DatagramDestination.receive(
+                        from: sockFD, into: &buf, control: &control, peer: &peer, destination: &destination
+                    )
+                    // LToUDP is multicast only. One sent to this computer's own address can come from
+                    // any network that reaches it, past the multicast TTL of 1.
+                    if received > 0, destination?.s_addr != mcastAddr.s_addr { continue }
                     if received > 0 {
                         // If our own multicast packet bounced back from a non-loopback interface,
                         // the host's default LAN interface loops multicast natively — disable the

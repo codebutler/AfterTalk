@@ -856,6 +856,9 @@ html[data-theme="dark"] :is(.mac-close-box, .mac-zoom-box, .mac-collapse-box):ac
   padding: 0 12px;
   font-size: 12px;
 }
+.profile-lock-actions .plat-btn.hidden {
+  display: none;
+}
 .profile-lock-actions .plat-btn:disabled {
   color: var(--win-muted);
   cursor: default;

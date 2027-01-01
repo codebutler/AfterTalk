@@ -213,6 +213,7 @@ extension AppleTalkDatagramIO {
                 }
             } catch {
                 nbpLogger.debug("NBP reply to \(reply.destination) failed: \(error)")
+                return
             }
         }
     }

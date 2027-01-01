@@ -934,6 +934,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     /// `deadline`. Nil when none came.
     private func awaitAARP(for cacheKey: AppleTalkAddress, until deadline: ContinuousClock.Instant) async throws -> MacAddress? {
         while true {
+            try Task.checkCancellation()
             if aarpCache.isTrusted(cacheKey) { return aarpCache.mac(for: cacheKey) }
             guard let readDevice = receiveDevice ?? device else { throw AppleTalkIOError.deviceNotOpen }
             let frames = try readDevice.readFrames()

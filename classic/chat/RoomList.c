@@ -350,6 +350,8 @@ void TypeInRoomList(char key) {
         LAutoScroll(gList);
     } else if (key == 8 || key == 28 || key == 29) {
         TEKey(key, gName);
+    } else if (key == kForwardDelete) {
+        DeleteForward(gName);
     } else if ((unsigned char)key >= ' ') {
         if ((*gName)->teLength - ((*gName)->selEnd - (*gName)->selStart) >= 31) SysBeep(5);
         else TEKey(key, gName);

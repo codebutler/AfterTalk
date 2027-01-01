@@ -43,12 +43,46 @@ struct RouterFirewallTests {
         func close() async {}
 
         func receive(_ datagram: DDPDatagram) { onPacket?(IncomingRouterPacket(portID: id, datagram: datagram)) }
+        func sync(_ routes: [AURPRouteTuple], _ zones: [UInt16: [String]]) async {
+            await onExteriorEvent?(.routesSynced(portID: id, routes: routes, zonesByNetwork: zones))
+        }
         func advertise(_ network: UInt16) async {
             await onExteriorEvent?(.routesSynced(
                 portID: id, routes: [AURPRouteTuple(rangeStart: network, rangeEnd: network, distance: 1)],
                 zonesByNetwork: [network: ["Away"]]
             ))
         }
+    }
+
+    @Test("A large table that comes again and again is only worked through once")
+    func largeTable() async throws {
+        let cable = Port("cable", .etherTalk, network: 100), other = Port("other", .aurp)
+        let router = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: [cable.config, other.config], rtmpBroadcastInterval: .seconds(600)),
+            ports: [cable, other], firewallLog: PacketFirewallLog()
+        )
+        try await router.start()
+        // In any order, the table stays sorted.
+        let routes = (0..<8000).map { AURPRouteTuple(rangeStart: UInt16(9000 - $0), rangeEnd: UInt16(9000 - $0), distance: 1) }
+        let zones = Dictionary(uniqueKeysWithValues: routes.map { ($0.rangeStart, ["Z\($0.rangeStart)"]) })
+        await other.sync(routes, zones)
+        let table = await router.snapshot().routes
+        #expect(table.count == 8001)
+        #expect(table.map(\.networkRange.start) == table.map(\.networkRange.start).sorted())
+        let packets = await cable.sent.count
+        #expect(packets > 0)
+        let elapsed = await ContinuousClock().measure {
+            for _ in 0..<20 { await other.sync(routes, zones) }
+        }
+        // Well under a second each, even in a debug build. Comparing every route with every other takes minutes.
+        #expect(elapsed < .seconds(60))
+        #expect(await cable.sent.count == packets)
+        // A changed zone list is still taken over.
+        await other.sync(routes, zones.merging([5000: ["New"]]) { $1 })
+        #expect(await router.snapshot().zones.contains { $0.zoneName == "New" })
+        await other.sync(Array(routes.prefix(10)), zones)
+        #expect(await router.snapshot().routes.count == 11)
+        await router.stop()
     }
 
     private static let mac = AppleTalkAddress(network: 100, node: 42, socket: 2)
@@ -110,10 +144,12 @@ struct RouterFirewallTests {
             lookup(from: local), lookup(from: AppleTalkAddress(network: 0, node: 9, socket: 0x81)), lookup(from: outside, asking: local),
             lookup(from: AppleTalkAddress(network: 0xFF00, node: 9, socket: 0x81)),
             lookup(from: outside, asking: AppleTalkAddress(network: 0, node: 9, socket: 0x81)),
+            // For the Mac that answers, network 0 is its own cable.
+            lookup(from: outside, asking: AppleTalkAddress(network: 0, node: 50, socket: 0x90)),
         ], on: .aurp)
         #expect(result.arrived.isEmpty)
         #expect(Set(result.blocked) == [.forgedSender])
-        #expect(result.stats.firewallDrops == 5)
+        #expect(result.stats.firewallDrops == 6)
     }
 
     @Test("A tunnel cannot change a Mac's router or zone")

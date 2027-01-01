@@ -94,9 +94,14 @@ struct RoomDesk {
     }
 
     /// Forgets programs that have been gone for ten minutes, or the oldest ones if there are too many.
-    mutating func forgetOldVisits(now: ContinuousClock.Instant) {
-        visits = visits.filter { now - $0.value.lastUsed < .seconds(600) }
-        for (client, _) in visits.sorted(by: { $0.value.lastUsed < $1.value.lastUsed }).dropLast(500) {
+    ///
+    /// - Parameter open: The sessions of those who are in the room. They stay, whatever the number of others.
+    mutating func forgetOldVisits(now: ContinuousClock.Instant, open: Set<UInt32>) {
+        let gone = visits.filter { !open.contains($0.value.session) }
+        let recent = gone.filter { now - $0.value.lastUsed < .seconds(600) }
+            .sorted { $0.value.lastUsed > $1.value.lastUsed }.prefix(500)
+        let kept = Set(recent.map(\.key))
+        for client in gone.keys where !kept.contains(client) {
             visits[client] = nil
         }
         letters.removeAll { letter in visits[letter.to] == nil && visits[letter.from] == nil }

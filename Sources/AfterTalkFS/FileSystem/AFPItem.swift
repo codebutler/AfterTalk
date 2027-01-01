@@ -265,16 +265,18 @@ final class AFPItem: FSItem, @unchecked Sendable {
 
     // MARK: - FSItem.Attributes
 
+    /// Only the owner has access: the server answers with the rights of the account that mounted the volume, which
+    /// other accounts on this Mac do not have.
     func buildAttributes() -> FSItem.Attributes {
         withLock {
             let attrs = FSItem.Attributes()
 
             if isDirectory {
                 attrs.type = .directory
-                attrs.mode = 0o755
+                attrs.mode = 0o700
             } else {
                 attrs.type = .file
-                attrs.mode = 0o644
+                attrs.mode = 0o600
             }
 
             let safeLen = max(0, _dataForkLength)

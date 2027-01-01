@@ -12,6 +12,7 @@
 enum {
     kSettingsVersion = 2,
     kChooserName = -16096,   // `STR ` of the System file with the owner's name from the Chooser
+    kGestaltTrap = 0xA1AD,
     kNotificationType = 8,   // `nmType`
     kMachineNames = -16395,  // `STR#` of the System file, by `gestaltMachineType`
     kAllSmallIcons = 0xFF00,  // `svAllSmallData`
@@ -54,6 +55,19 @@ void Tell(ConstStringPtr text, ConstStringPtr more) {
     Alert(kMessageAlert, NULL);
 }
 
+// The Gestalt Manager is there from System 6.0.4 on (Inside Macintosh: Operating System Utilities, p. 1-7).
+Boolean Ask(OSType selector, long *answer) {
+    *answer = 0;
+    return GetOSTrapAddress(kGestaltTrap) != GetToolTrapAddress(kUnknownTrap) && Gestalt(selector, answer) == noErr;
+}
+
+// What the forward Delete key of a large keyboard does.
+void DeleteForward(TEHandle field) {
+    short start = (*field)->selStart;
+    if (start == (*field)->selEnd && start < (*field)->teLength) TESetSelect(start, start + 1, field);
+    TEDelete(field);
+}
+
 // MARK: - Settings
 
 // Opens our file in the Preferences folder, or in the System Folder on a System 6 Mac, which has none.
@@ -63,7 +77,7 @@ static OSErr OpenSettings(Boolean creates, short *file) {
     long folder = 0, answer;
     OSErr error;
 
-    if (Gestalt('fold', &answer) != noErr || (answer & 1) == 0
+    if (!Ask('fold', &answer) || (answer & 1) == 0
         || FindFolder((short)0x8000, 'pref', creates, &volume, &folder) != noErr) {
         SysEnvRec system;
         folder = 0;
@@ -122,7 +136,13 @@ void GetMachineName(Str31 name) {
     Str255 text;
     long model;
     name[0] = 0;
-    if (Gestalt(gestaltMachineType, &model) != noErr || model < 1) return;
+    if (!Ask(gestaltMachineType, &model)) {
+        // `SysEnvirons` counts them from two less, and has negative numbers for the oldest (Inside Macintosh, Volume V).
+        SysEnvRec system;
+        if (SysEnvirons(1, &system) != noErr || system.machineType < 1) return;
+        model = system.machineType + 2;
+    }
+    if (model < 1) return;
     text[0] = 0;
     GetIndString(text, kMachineNames, model);
     // Not every system has all of them in the list.
@@ -146,7 +166,7 @@ static Handle LoadNoticeIcon(void) {
 // The module of the Control Strip shows the number, if the Mac has one.
 static void TellStrip(void) {
     long share;
-    if (Gestalt(kChatCreator, &share) != noErr || share == 0) return;
+    if (!Ask(kChatCreator, &share) || share == 0) return;
     if (((StripShare *)share)->version == kShareVersion) ((StripShare *)share)->unread = gUnread;
 }
 

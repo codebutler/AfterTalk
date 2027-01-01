@@ -1,4 +1,4 @@
-// main.swift
+// AFPCommand.swift
 // AfterTalkCLI
 //
 // AFP command-line client for Classic Mac OS file servers
@@ -98,7 +98,11 @@ struct GlobalOptions: ParsableArguments {
 
 // MARK: - Root Command
 
-@main
+/// Runs the `aft` command line. The `aft` program calls only this: see `Sources/AftProgram/main.swift`.
+package func runAftCommandLine() async {
+    await AFTCommand.main()
+}
+
 struct AFTCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "aft",

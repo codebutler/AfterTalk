@@ -485,9 +485,9 @@ extension ANAHostScreenCapture {
 
     /// Fallback for GNOME / KDE Wayland desktops where `wlr-screencopy` (`grim`) is not available.
     private static func captureWaylandDesktopFallback() -> ANARGBAImage? {
-        let tmpURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-ana-wl-\(UUID().uuidString).png")
-        defer { try? FileManager.default.removeItem(at: tmpURL) }
+        guard let folder = try? PrivateTemporaryFolder.make(prefix: "aftertalk-ana-wl-") else { return nil }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let tmpURL = folder.appendingPathComponent("screen.png", isDirectory: false)
 
         let candidates: [(bin: String, args: [String])] = [
             ("spectacle", ["-b", "-n", "-o", tmpURL.path]),

@@ -225,3 +225,55 @@ extension DirectoryScannerTests {
         await session.disconnect()
     }
 }
+
+/// A server that invents new folders in every folder it is asked for.
+private actor EndlessVolume: AFPServerVolume {
+    nonisolated let name = "Disk"
+    nonisolated let volumeID: UInt16 = 1
+    nonisolated let isReadOnly = true
+    private var next: UInt32 = 100
+    private(set) var listings = 0
+
+    func getVolumeInfo() async -> VolumeInfo { VolumeInfo() }
+    func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
+        listings += 1
+        return (0..<50).map { _ in
+            next += 1
+            var info = ServerFileInfo()
+            info.nodeID = next
+            info.parentDirectoryID = directoryID
+            info.isDirectory = true
+            info.name = "Folder \(next)"
+            return info
+        }
+    }
+    func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
+        var info = ServerFileInfo()
+        info.nodeID = path.isEmpty ? directoryID : 20
+        info.parentDirectoryID = path.isEmpty ? 1 : 2
+        info.isDirectory = true
+        info.name = path.isEmpty ? name : path
+        return info
+    }
+    func createFile(directoryID: UInt32, name: String) async throws {}
+    func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 { 0 }
+    func delete(directoryID: UInt32, path: String) async throws {}
+    func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {}
+    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
+        throw AFPVolumeError.accessDenied
+    }
+}
+
+extension DirectoryScannerTests {
+    @Test("A scan ends when the server lists new folders for ever", arguments: [
+        AFPTreeLimit(items: 1000), AFPTreeLimit(pathBytes: 5_000),
+    ])
+    func endlessFolders(limit: AFPTreeLimit) async throws {
+        let volume = EndlessVolume()
+        let session = try await openSession(volume)
+        await #expect(throws: AFPTreeLimit.Exceeded.self) {
+            _ = try await DirectoryScanner.scan(session: session, remotePath: "/", localBasePath: "/dst", limit: limit)
+        }
+        #expect(await volume.listings <= 25)
+    }
+}

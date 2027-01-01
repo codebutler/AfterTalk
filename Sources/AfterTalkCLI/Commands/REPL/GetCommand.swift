@@ -26,7 +26,7 @@ struct Get: AsyncParsableCommand {
         let localPath: String       // Full local destination path
         let dataSize: Int64
         let rsrcSize: Int64
-        var totalSize: Int64 { dataSize + rsrcSize }
+        var totalSize: Int64 { dataSize.saturatingAdd(rsrcSize) }
 
         /// Full relative path from download root (e.g., "Interfaces/AIncludes/ADSP.a")
         var relativePath: String {
@@ -163,6 +163,7 @@ struct Get: AsyncParsableCommand {
             }
 
             var visited: Set<UInt32> = [info.nodeID]
+            var limit = AFPTreeLimit()
             try append(MacZipEntry(
                 pathComponents: [safeRootName],
                 isDirectory: true,
@@ -178,12 +179,15 @@ struct Get: AsyncParsableCommand {
                     return
                 }
                 let children = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
+                try limit.count(items: children.count)
                 for child in children {
                     guard let safeComp = sanitizeLocalComponent(AFPPath(components: [child.name]).localName) else {
                         skipped.append((prefix + [child.name]).joined(separator: "/"))
                         continue
                     }
                     let components = prefix + [safeComp]
+                    // The archive's directory, with all paths, stays in memory until the end.
+                    try limit.count(path: components.joined(separator: "/"))
                     if child.isDirectory {
                         guard visited.insert(child.nodeID).inserted else { continue }
                         try append(MacZipEntry(
@@ -234,7 +238,7 @@ struct Get: AsyncParsableCommand {
 
         // Check if we should show progress (interactive mode + large file)
         let sizes = try await state.getFileSizes(remotePath)
-        let totalSize = sizes.dataFork + sizes.resourceFork
+        let totalSize = sizes.dataFork.saturatingAdd(sizes.resourceFork)
         let isInteractive = REPLHelpers.isInteractiveMode()
         let showProgress = isInteractive && totalSize >= TerminalProgress.progressBarThreshold
 
@@ -242,7 +246,7 @@ struct Get: AsyncParsableCommand {
 
         if showProgress {
             result = try await state.downloadFileWithProgress(remotePath) { current, _, isResourceFork in
-                let combinedCurrent = isResourceFork ? sizes.dataFork + current : current
+                let combinedCurrent = isResourceFork ? sizes.dataFork.saturatingAdd(current) : current
                 TerminalProgress.showFileProgress(
                     name: fileName,
                     current: combinedCurrent,
@@ -291,6 +295,7 @@ struct Get: AsyncParsableCommand {
         let rootDestination = URL(fileURLWithPath: localPath).standardizedFileURL
         var scan = DirectoryScan()
         var visitedDirIDs: Set<UInt32> = []
+        var limit = AFPTreeLimit()
         if isInteractive {
             TerminalProgress.showScanning(name: dirName.sanitizedForDisplay(), fileCount: 0, totalBytes: 0)
         } else {
@@ -305,6 +310,7 @@ struct Get: AsyncParsableCommand {
             currentDirPath: [],
             depth: 0,
             visitedDirIDs: &visitedDirIDs,
+            limit: &limit,
             scan: &scan
         ) { fileCount, totalBytes in
             if isInteractive {
@@ -434,14 +440,14 @@ struct Get: AsyncParsableCommand {
 
                 if isInteractive && file.totalSize >= TerminalProgress.progressBarThreshold {
                     result = try await state.downloadFileWithProgress(AFPPath(components: [file.fileName])) { current, _, isResourceFork in
-                        let combinedCurrent = isResourceFork ? file.dataSize + current : current
+                        let combinedCurrent = isResourceFork ? file.dataSize.saturatingAdd(current) : current
 
                         // Update display with overall speed
                         TerminalProgress.showCurrentFile(name: file.relativePath)
                         TerminalProgress.showProgressBar(
                             currentFile: index + 1,
                             totalFiles: scan.fileCount,
-                            currentBytes: downloadedBytes + combinedCurrent,
+                            currentBytes: downloadedBytes.saturatingAdd(combinedCurrent),
                             totalBytes: scan.totalBytes,
                             speed: currentSpeed()
                         )
@@ -529,6 +535,7 @@ struct Get: AsyncParsableCommand {
         currentDirPath: [String],
         depth: Int,
         visitedDirIDs: inout Set<UInt32>,
+        limit: inout AFPTreeLimit,
         scan: inout DirectoryScan,
         updateStatus: (Int, Int64) -> Void
     ) async throws {
@@ -553,6 +560,7 @@ struct Get: AsyncParsableCommand {
         // List contents - wrap in do/catch to ensure we navigate back on error
         do {
             let result = try await state.listDirectory()
+            try limit.count(items: result.items.count)
 
             for item in result.items {
                 guard let safeLocalName = sanitizeLocalComponent(AFPPath(components: [item.name]).localName) else {
@@ -566,6 +574,7 @@ struct Get: AsyncParsableCommand {
                     continue
                 }
                 let localItemPath = candidateURL.path
+                try limit.count(path: localItemPath, names: item.isDirectory ? currentDirPath.count + 1 : 0)
 
                 if item.isDirectory {
                     do {
@@ -577,9 +586,12 @@ struct Get: AsyncParsableCommand {
                             currentDirPath: currentDirPath + [item.name],
                             depth: depth + 1,
                             visitedDirIDs: &visitedDirIDs,
+                            limit: &limit,
                             scan: &scan,
                             updateStatus: updateStatus
                         )
+                    } catch let error as AFPTreeLimit.Exceeded {
+                        throw error
                     } catch {
                         // Skip inaccessible directories - scanDirectory handles its own navigation
                         let fullPath = (currentDirPath + [item.name.sanitizedForDisplay()]).joined(separator: "/")

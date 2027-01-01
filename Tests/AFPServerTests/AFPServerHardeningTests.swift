@@ -47,6 +47,27 @@ struct AFPServerHardeningTests {
         #expect(try await volume.enumerate(directoryID: 2, path: "").isEmpty)
     }
 
+    @Test("A private folder in the share can be neither seen nor opened")
+    func privateFolder() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clients = root.appendingPathComponent("Clients")
+        try FileManager.default.createDirectory(at: clients, withIntermediateDirectories: true)
+        try write("private", clients.appendingPathComponent("disk"))
+        try write("public", root.appendingPathComponent("Clients list"))
+        let volume = LocalFilesystemVolume(name: "V", volumeID: 1, rootPath: root, privatePaths: [clients.path])
+        #expect(try await volume.enumerate(directoryID: 2, path: "").map(\.name) == ["Clients list"])
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "").offspringCount == 1)
+        for path in ["Clients", "CLIENTS", "Clients:disk", "clients:disk"] {
+            await #expect(throws: (any Error).self) { _ = try await volume.getFileDirParams(directoryID: 2, path: path) }
+            await #expect(throws: (any Error).self) {
+                _ = try await volume.openFork(directoryID: 2, path: path, resourceFork: false, accessMode: 1)
+            }
+        }
+        await #expect(throws: (any Error).self) { try await volume.delete(directoryID: 2, path: "Clients") }
+        #expect(FileManager.default.fileExists(atPath: clients.appendingPathComponent("disk").path))
+    }
+
     @Test("An unknown or stale directory ID is an error, never the share root")
     func staleDirectoryID() async throws {
         let root = try makeTempDir()

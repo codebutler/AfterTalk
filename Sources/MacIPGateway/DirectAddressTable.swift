@@ -50,6 +50,8 @@ struct DirectHolding: Equatable, Sendable {
     /// The DHCP server is asked for the address anew, so this computer does not answer for it: many servers look
     /// first whether somebody has it (RFC 2131 section 2.2).
     var isPaused = false
+    /// When the Mac last answered a lookup that the Macs of another network caused.
+    var answeredAt: ContinuousClock.Instant?
 }
 
 /// The addresses held for Macs, and the other computers of the local network. Behind a lock, because name

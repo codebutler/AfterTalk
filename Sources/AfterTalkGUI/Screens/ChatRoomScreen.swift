@@ -41,12 +41,48 @@ struct ChatRoomScreen: Screen {
                 let height = max(80, avail.y - UI.frameHeight - gap * 2)
                 transcript(size: ImVec2(avail.x - peopleWidth - 8, height))
                 SameLine(spacing: 8)
-                people(size: ImVec2(peopleWidth, height))
+                Group { [self] in
+                    if window.isLobby {
+                        people(size: ImVec2(peopleWidth, height - UI.frameHeight - gap))
+                        linkButton
+                    } else {
+                        people(size: ImVec2(peopleWidth, height))
+                    }
+                }
                 Spacing()
                 messageRow(width: avail.x)
             }
 
             nicknameModal
+            linkQuestion
+        }
+    }
+
+    @UIBuilder private var linkButton: Void {
+        let computer = window.computer(at: Int(window.selectedPerson))
+        ListButtonBar(id: "chat_people", width: peopleWidth, others: [
+            ListButtonBar.Item(
+                "Ask to Link...", enabled: computer != nil,
+                tooltip: "Asks the selected computer to become a trusted peer, to share files and printers."
+            ) { [self] in
+                if let computer { window.askAboutLink(to: computer) }
+            },
+        ])
+    }
+
+    @UIBuilder private var linkQuestion: Void {
+        AlertModal(name: "Ask to Link\(window.windowID)", trigger: window.$asksLink) { [self] in
+            let computer = window.linkTarget
+            return Alert(
+                icon: .picture(SystemIconTextures.shared.peers32),
+                message: "Ask \"\(EmojiPictures.readable(computer?.name ?? ""))\" to link with this computer?",
+                detail: "Only its user sees this request, with your name and the peer code of this computer. "
+                    + "If the user approves, the two computers are trusted peers, and share files and printers as set in Peers.",
+                action: Alert.Action(title: "Ask", isEnabled: computer != nil) { [self] in
+                    if let computer { service.askToLink(computer, from: window) }
+                },
+                dismiss: {}
+            )
         }
     }
 
@@ -76,6 +112,11 @@ struct ChatRoomScreen: Screen {
                 .tooltip(row.detail)
         }
         .typeAheadLabels { [self] i in window.people[i].name }
+        .rowContextMenu { [self] i in
+            if let computer = window.computer(at: i) {
+                MenuItem("Ask to Link...") { [self] in window.askAboutLink(to: computer) }
+            }
+        }
     }
 
     @UIBuilder private func messageRow(width: Float) -> Void {

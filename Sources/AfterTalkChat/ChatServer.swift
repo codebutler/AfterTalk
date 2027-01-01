@@ -721,7 +721,7 @@ public actor ChatServer {
             endPoll(session)
             sentLines[session] = nil
         }
-        desk.forgetOldVisits(now: now())
+        desk.forgetOldVisits(now: now(), open: Set(room.sessions.map(\.id)))
         for id in networks.keys { networks[id]?.responder.removeExpired(now: now()) }
         await publish()
     }

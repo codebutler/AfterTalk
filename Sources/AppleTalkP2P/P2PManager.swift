@@ -138,6 +138,12 @@ public actor P2PManager {
     public nonisolated let lobby: LobbyService
     /// The Lobby for the people at this computer and on its networks. See ``openLobbyRoom(on:)``.
     public internal(set) var lobbyRoom: LobbyRoom?
+    /// Takes what others in the Lobby send to this node alone.
+    var lobbyWatchTask: Task<Void, Never>?
+    /// The invites sent to computers in the Lobby, by Lobby ID.
+    var lobbyRequests: [Data: String] = [:]
+    /// When a Lobby ID last asked to become a trusted peer.
+    var lobbyRequestTimes: [Data: ContinuousClock.Instant] = [:]
     let inMemoryPeerNetwork: InMemoryPeerNetwork?
     let enableSTUN: Bool
     let autoLANBridgeRouterFactory: AutoLANBridgeRouterFactory

@@ -1737,7 +1737,10 @@ public actor AFPClient {
 
         var result = Data()
         var currentOffset = offset
-        let endOffset = offset + Int64(length)
+        // Offsets are signed 64-bit numbers, so no fork goes further. The offset can come from a client
+        // of a bridged volume.
+        let (end, overflow) = offset.addingReportingOverflow(Int64(length))
+        let endOffset = overflow ? Int64.max : end
 
         while currentOffset < endOffset {
             let remaining = endOffset - currentOffset
@@ -1778,6 +1781,9 @@ public actor AFPClient {
             throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
         }
         guard !data.isEmpty else { return offset }
+        guard !offset.addingReportingOverflow(Int64(data.count)).overflow else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
 
         let maxChunk = max(1, await transport.maximumWriteSize)
         var currentOffset = offset

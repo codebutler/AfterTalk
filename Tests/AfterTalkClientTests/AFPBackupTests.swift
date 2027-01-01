@@ -573,6 +573,21 @@ struct AFPBackupTests {
         #expect(parsed.dates?.modificationDate?.timeIntervalSince1970 == modified.timeIntervalSince1970)
     }
 
+    @Test("Many files of one name get different places, without trying every number again for each")
+    func manyFilesOfOneName() {
+        var plan = AFPBackupEngine.LocalPathPlan(directories: [["Folder"]])
+        #expect(plan.addFile("Same (3)", in: []) == "Same (3)")
+        #expect(["Same", "same", "SAME", "Same"].map { plan.addFile($0, in: []) } == ["Same", "same (2)", "SAME (4)", "Same (5)"])
+        #expect(plan.addFile("Same", in: ["Folder"]) == "Folder/Same")
+
+        // Took about a quarter of an hour before, in an optimized build.
+        var paths: Set<String> = []
+        let started = ContinuousClock.now
+        for _ in 0..<30_000 { paths.insert(plan.addFile("Copy", in: [])) }
+        #expect(paths.count == 30_000)
+        #expect(ContinuousClock.now - started < .seconds(60))
+    }
+
     @Test("Classic Mac filenames containing '/' preserve full name without path-splitting truncation")
     func classicMacSlashFilenamesPreservedWithoutTruncation() {
         // Mac OS 9.2.2 Installer creates log files with '/' dates in HFS filenames

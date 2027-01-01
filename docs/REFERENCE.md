@@ -339,7 +339,7 @@ aft p2p run --interface en0 --interface ltoudp   # bridge specific local AppleTa
 aft p2p run --no-auto-lan-bridge                 # opt out of automatic soft-seed local LAN bridging
 AFTERTALK_TURN_PASSWORD=... aft p2p run --turn-server turn.example.com:3478 --turn-username alice   # TURN relay; add --relay-only to never connect directly
 aft p2p run --trust aft1...                      # send a Trust Request on startup (repeatable)
-aft p2p run --lobby-name Ada                     # chat in the Lobby with everyone linked through peers
+aft p2p run --lobby-name Ada                     # chat in the Lobby with everyone linked through peers ("/link Anna" asks Anna to become one)
 aft p2p run --no-lobby                           # don't pass on what people say in the Lobby, or let Macs in
 
 # Encrypted passphrase-protected identity backup & restore
@@ -583,6 +583,8 @@ sudo aft macip start --direct --pool-start 192.168.1.200 --pool-end 192.168.1.22
 - **Limits:** other computers can open connections to the Macs, but this computer itself can't. Macs receive no broadcasts or multicasts from the network. Guest networks, and access points that isolate their clients, may not let the packets through. A DHCP server that runs on this same computer can't be used: set a range.
 - **Firewall:** the checks of `PacketFirewall` apply, and the internet can't open connections to the Macs, even without address translation (`unsolicited_from_internet`).
 
+The gateway answers only Macs on its own cable, and on cables that a router joins directly to it (distance 0 in that router's RTMP Data). Macs behind an AURP tunnel, with a peer, or more than one router away get no answer.
+
 In `aft daemon` and MCP, the `macip` service takes `"mode": "direct"`, and optionally `pool_start`, `pool_end`, and `lan_interface`.
 
 In AfterTalk, configure the MacIP Gateway in **Settings → MacIP** and monitor active client IP leases in **AppleTalk Tools → MacIP Leases** (via the **Leases…** button in the Settings header). MacIP clients can also point their browser's HTTP proxy directly at `<gatewayIP>:<proxyPort>` (for example, `192.168.199.1:1984`) — as well as host-local AFP (`:548`) and LPR (`:515`) — because the userspace NAT engine maps virtual `gatewayIP` traffic to host loopback (`127.0.0.1`). The gateway only passes traffic to the standard ports of AfterTalk's own services on the host (LPR `515`, AFP `548`, Retro Proxy `1984`, Program Linking `3031`, the TLS Bridge presets, and UDP `123` / `427`); other host ports, and loopback or link-local addresses, are refused.
@@ -653,7 +655,7 @@ aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
 - The desktop app shows emoji as pictures wherever it shows text, and takes them in text fields. Chat windows have the same palette, with a search field, and turn a typed `:tada:` into the emoji. One picture stands for all skin colors, a flag shows as its two letters, and the 20 newest emoji show their name.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
 - Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
-- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**. With Peer Sharing on, the same list has the **Lobby**, one room shared with your peers and their peers; **Settings → Chat** turns it off.
+- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**. With Peer Sharing on, the same list has the **Lobby**, one room shared with your peers and their peers; **Settings → Chat** turns it off. **Ask to Link...** there asks someone else's computer to become a trusted peer.
 - As a background service: `aft daemon config add-service chat` with the settings `room`, `nickname`, `zone`, `socket` and, for one network only, `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`.
 
 ### AppleTalk Printing (`aft print`)
@@ -918,7 +920,7 @@ AFTERTALK_PASSWORD="secret" aft afp backup --host 192.168.1.54 --user alex \
 aft afp backup --dest ~/VintageBackups/Quadra800 --list-snapshots --overdue-hours 36
 ```
 
-`--keep` counts the snapshots of one job; other jobs in the same destination keep theirs. A run during which the connection breaks is recorded as failed, contains the earlier copies of the files it did not reach, and never removes a complete snapshot. A scheduled job that fails is tried again after 1 minute, then after longer pauses up to 1 hour. A server that accepts only unencrypted passwords is refused unless the job sets `uam` to `cleartext`.
+`--keep` counts the snapshots of one job; other jobs in the same destination keep theirs. A run during which the connection breaks is recorded as failed, contains the earlier copies of the files it did not reach, and never removes a complete snapshot. A scheduled job that fails is tried again after 1 minute, then after longer pauses up to 1 hour. One backup, like one folder download, covers at most 500,000 files and folders; back up larger disks folder by folder. A server that accepts only unencrypted passwords is refused unless the job sets `uam` to `cleartext`.
 
 In the AfterTalk desktop app, configure vintage Mac backup targets and schedules under **Settings → Backups** and monitor live progress, snapshot history, and overdue warnings in **Backup Activity**. Over MCP, manage scheduled backups through `service_start(kind: "backup")`, `service_status`, and `service_action` (`list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, `refresh`).
 ### Classic Mac NetBoot Server (`aft netboot`)
@@ -1279,6 +1281,7 @@ AfterTalk/
 │   ├── AFPSession/            # High-level AFP session management
 │   ├── ARAPServer/            # ARAP 1.0/2.0 & PPP dial-in server (MNP4/HDLC framing, DES/PAP/CHAP auth, AT modem, RouterPort)
 │   ├── AfterTalkCLI/          # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy, ana, timbuktu, mac, mcp, update)
+│   ├── AftProgram/            # Entry point of `aft`; runs AfterTalkCLI
 │   ├── AfterTalkClient/       # Shared client services (browser tree, transfers, AFP probing, saved passwords)
 │   ├── AfterTalkEmbed/        # WebAssembly (WASI) station reactor module (AfterTalkEmbed.wasm)
 │   ├── AfterTalkEmbedKit/     # Pure-Swift embeddable station ABI, records & host-backed volume

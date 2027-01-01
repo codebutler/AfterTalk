@@ -87,6 +87,8 @@ struct LobbyMeshTests {
         try nodes.meshes[0].setPresence(Data("Ada".utf8), now: nodes.now)
         for _ in 0..<100 { nodes.wait(60) }
         #expect(nodes.meshes[1].presences.count == 1)
+        // The node's own list has to be read again too: another run with the same keys may have been newer.
+        #expect(nodes.meshes[0].tick(now: nodes.now + 301).presence)
     }
 
     @Test("After turning the Lobby off and on, the exchange starts again")

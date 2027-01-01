@@ -320,41 +320,35 @@ public struct IPv4Reassembler: Sendable {
             protocolNumber: packet.protocolNumber
         )
 
-        if pending[key] == nil {
-            if pending.count >= maxPending,
-               let oldest = pending.min(by: { $0.value.createdAt < $1.value.createdAt })?.key {
-                pending.removeValue(forKey: oldest)
-            }
-            pending[key] = Buffer(firstHeader: packet, chunks: [:], totalLength: nil, createdAt: now)
+        // Taken out while it changes. A second reference would copy all parts for each fragment.
+        let known = pending.removeValue(forKey: key)
+        if known == nil, pending.count >= maxPending,
+           let oldest = pending.min(by: { $0.value.createdAt < $1.value.createdAt })?.key {
+            pending.removeValue(forKey: oldest)
         }
-
-        guard var buf = pending[key] else { return nil }
+        var buf = known ?? Buffer(firstHeader: packet, chunks: [:], totalLength: nil, createdAt: now)
         if packet.fragmentOffsetBytes == 0 {
             buf.firstHeader = packet
         }
         let replaced = buf.chunks.updateValue(packet.payload, forKey: packet.fragmentOffsetBytes)
         buf.storedBytes += packet.payload.count - (replaced?.count ?? 0)
         // The parts of a real packet don't overlap, so together they are never larger than the packet.
-        guard buf.storedBytes <= maxReassembledSize else {
-            pending.removeValue(forKey: key)
-            return nil
-        }
+        guard buf.storedBytes <= maxReassembledSize else { return nil }
         if !packet.moreFragments {
             buf.totalLength = endOffset
         }
 
-        if let expectedTotal = buf.totalLength {
+        // Parts that don't overlap fill the packet exactly when their sizes add up to its length, so there is
+        // no need to look at all of them for each fragment.
+        if let expectedTotal = buf.totalLength, buf.storedBytes >= expectedTotal {
             var assembled = Data(capacity: expectedTotal)
             var cursor = 0
             while cursor < expectedTotal {
-                guard let chunk = buf.chunks[cursor], !chunk.isEmpty else {
-                    pending[key] = buf
-                    return nil
-                }
+                // Enough bytes, but with a gap: some parts overlap. That is no real packet, so it goes.
+                guard let chunk = buf.chunks[cursor], !chunk.isEmpty else { return nil }
                 assembled.append(chunk)
                 cursor += chunk.count
             }
-            pending.removeValue(forKey: key)
             return IPv4Packet(
                 identification: buf.firstHeader.identification,
                 dontFragment: buf.firstHeader.dontFragment,

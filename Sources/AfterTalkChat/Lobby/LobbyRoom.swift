@@ -37,6 +37,8 @@ public actor LobbyRoom {
     /// Who the people in the room are for the others. Also those who left, because their last words can
     /// still be underway.
     private var people: [UInt32: LobbyPerson] = [:]
+    /// Whether ``Event/lobby(_:)`` with `.people` waits already. Several changes need only one look.
+    private var willLookAtPeople = false
     /// Lines that are in the room already.
     private var shown: Set<LobbyStamp> = []
 
@@ -67,7 +69,11 @@ public actor LobbyRoom {
         guard events != nil, !Task.isCancelled else { return await close() }
         work = Task { [weak self] in
             await withTaskGroup(of: Void.self) { group in
-                group.addTask { for await update in updates { continuation.yield(.lobby(update)) } }
+                group.addTask { [weak self] in
+                    for await update in updates where await self?.isNeeded(update) == true {
+                        continuation.yield(.lobby(update))
+                    }
+                }
                 // One after the other, so that the lines stay in order.
                 for await event in stream { await self?.handle(event) }
                 group.cancelAll()
@@ -80,6 +86,7 @@ public actor LobbyRoom {
         events = nil
         work?.cancel()
         work = nil
+        willLookAtPeople = false
         nickname = nil
         await close()
     }
@@ -145,15 +152,26 @@ public actor LobbyRoom {
 
     // MARK: - Between the two
 
+    private func isNeeded(_ update: LobbyService.Update) -> Bool {
+        guard update == .people else { return true }
+        defer { willLookAtPeople = true }
+        return !willLookAtPeople
+    }
+
     private func handle(_ event: Event) async {
         switch event {
         case .lobby(.people):
+            // Before the look, so that what changes during it gets another one.
+            willLookAtPeople = false
             await follow()
             await showGuests()
         case .lobby(.line(let line)):
             guard let server, shown.insert(line.id).inserted else { return }
             await server.relay([Self.relayed(line)])
             if shown.count > 5_000 { shown = Set(await lobby.lines.map(\.id)) }
+        case .lobby(.sealed):
+            // For the computer, not for the room.
+            break
         case .line(let line):
             if case .presence = line.event { return await showPeople() }
             // Who came only to write this is gone again.
@@ -170,7 +188,19 @@ public actor LobbyRoom {
     private func showGuests() async {
         guard let server else { return }
         let nodes = await lobby.nodes.filter { !$0.isSelf }
-        let guests = Set(nodes.flatMap { node in node.people.map { Self.guest($0, at: node.name, node.id) } })
+        // The room shares its places among the nodes, so with many nodes only the first people of each matter,
+        // and those who are shown already.
+        let perNode = (1...LobbyPeopleContent.maxPeople).first { count in
+            nodes.reduce(0) { $0 + min($1.people.count, count) } >= GlobalTalkChat.maxUsers
+        } ?? LobbyPeopleContent.maxPeople
+        let shown = Dictionary(
+            grouping: await server.snapshot().users.filter { $0.presence == .online }.compactMap(\.guest), by: \.computer.id
+        ).mapValues { Set($0.map(\.name)) }
+        let guests = Set(nodes.flatMap { node in
+            let names = shown[node.id.base64EncodedString()] ?? []
+            return node.people.enumerated().filter { $0.offset < perNode || names.contains($0.element.name) }
+                .map { Self.guest($0.element, at: node.name, node.id) }
+        })
         await server.setGuests(guests, here: await lobby.nodeName)
     }
 

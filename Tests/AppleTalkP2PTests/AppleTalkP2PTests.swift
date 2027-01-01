@@ -297,10 +297,68 @@ struct NetworkNumberRemapperTests {
         let d = registry.updateMappings(of: NetworkNumberRemapper(), portID: "d", remoteRanges: lan, occupiedRanges: lan)
         #expect(d.map(\.localAliasRange) == [AppleTalkNetworkRange(start: 40012, end: 40017)])
 
-        // Once its owner releases it, the alias is free again.
+        // Once its owner releases it, the alias is kept for the same peer.
         registry.release(portID: "b", remapper: newPortB)
         let e = registry.updateMappings(of: NetworkNumberRemapper(), portID: "e", remoteRanges: lan, occupiedRanges: lan)
-        #expect(e == b)
+        #expect(e.map(\.localAliasRange) == [AppleTalkNetworkRange(start: 40018, end: 40023)])
+        let back = registry.updateMappings(of: NetworkNumberRemapper(), portID: "b", remoteRanges: lan, occupiedRanges: lan)
+        #expect(back == b)
+    }
+
+    @Test("Aliases are the lowest free ranges, as a search through all ranges finds them")
+    func allocationMatchesPlainSearch() {
+        typealias Range = AppleTalkNetworkRange
+        func overlaps(_ a: Range, _ others: [Range]) -> Bool { others.contains { a.start <= $0.end && $0.start <= a.end } }
+        /// The rules of `docs/P2P_PROTOCOL.md` §7.1, written down as simply as possible.
+        func plain(_ remote: [Range], occupied: [Range], previous: [NetworkRangeAlias]) -> [NetworkRangeAlias] {
+            var claimed = occupied, result: [NetworkRangeAlias] = []
+            for range in remote {
+                let width = range.end - range.start
+                let kept = previous.first { $0.remoteRange == range }?.localAliasRange
+                var candidates: [Range] = kept.map { [$0, range] } ?? [range]
+                // The first 200 numbers of the pool are more than these ranges can fill.
+                for start in UInt16(40000)...40200 { candidates.append(Range(start: start, end: start + width)) }
+                guard let local = candidates.first(where: { !overlaps($0, claimed) }) else { continue }
+                result.append(NetworkRangeAlias(remoteRange: range, localAliasRange: local))
+                claimed.append(local)
+            }
+            return result
+        }
+        func random(_ count: Int) -> [Range] {
+            (0..<count).map { _ in
+                let start = UInt16.random(in: Bool.random() ? 1...60 : 39990...40060)
+                return Range(start: start, end: start + .random(in: 0...6))
+            }
+        }
+        for _ in 0..<300 {
+            let remapper = NetworkNumberRemapper()
+            var previous: [NetworkRangeAlias] = []
+            for _ in 0..<3 {
+                let (remote, occupied) = (random(6), random(8))
+                let expected = plain(remote, occupied: occupied, previous: previous)
+                previous = remapper.updateMappings(remoteRanges: remote, occupiedRanges: occupied)
+                #expect(previous == expected)
+            }
+        }
+    }
+
+    @Test("Many peers with many networks each do not make assigning numbers slow")
+    func allocationIsFast() {
+        // Every other number is taken, so that no two ranges can be joined.
+        func single(_ network: Int) -> AppleTalkNetworkRange {
+            AppleTalkNetworkRange(start: UInt16(network), end: UInt16(network))
+        }
+        let held = stride(from: 40000, to: 56384, by: 2).map(single)
+        let low = AppleTalkNetworkRange(start: 1, end: 9999)
+        let remapper = NetworkNumberRemapper()
+        let took = ContinuousClock().measure {
+            for i in 0..<5 {
+                let remote = (i * 512 + 1...i * 512 + 512).map(single)
+                #expect(remapper.updateMappings(remoteRanges: remote, occupiedRanges: held + [low]).count == 512)
+            }
+        }
+        // About 0.3 s in a debug build; going through all ranges each time takes minutes.
+        #expect(took < .seconds(20))
     }
 
     @Test("Non-colliding range stays identity; colliding range allocates alias & rewrites DDP + NBP + checksum")

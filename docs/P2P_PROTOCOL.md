@@ -194,6 +194,8 @@ The P2P protocol has **one version number, currently `4`**. Directory cards, inb
 | A manual pairing code with another version, or none (§3.6) | Refuses it with an error and saves no Trust Request. |
 | A version notice for something it sent (§3.4.1) | Tells the user, shows the peer as *Incompatible*, and ends a guest visit. |
 
+A number outside `1...65535` is not a version, and the message is ignored like any other unreadable one.
+
 The lower number is the outdated side, so the user is told either that the peer needs to update or that their own AfterTalk does. Only validly signed messages count.
 
 **Raise the number** with every change that a peer on the previous version could misread: signaling payloads, key agreement, control messages (§5) or DataChannel framing. The test `P2PProtocolVersionTests.formats` fails when a signaling or control format changes and the number does not.
@@ -332,7 +334,7 @@ A signed message (§3.2) to everybody, with the sender's keys and proof of work,
 - **`version`:** the sender's protocol version (§3.0).
 - **Sender:** the signing keys, not a field of the payload.
 - **Field bounds:** `displayName` truncated to `48` chars, `zoneName` to `32` chars, `note` to `96` chars; `accessMode` is `"approval"` (`discoverable`) or `"public"` (`publicOpen`).
-- **Receiver validation:** proof of work, signature, `version >= 1`, `|now - timestamp| <= 300` seconds, not self, not blocked.
+- **Receiver validation:** proof of work, signature, `version` from `1` to `65535`, `|now - timestamp| <= 300` seconds, not self, not blocked.
 - **Presence cadence & cache:**
   - Published immediately on start and every **180 seconds**.
   - Cached cards expire after **540 seconds** (`directoryTTLSeconds`) and are capped at **500 entries** (oldest `seenAt` evicted).
@@ -754,12 +756,12 @@ Two friends running independent AppleTalk LANs frequently pick identical cable r
 - For each advertised `remoteRange` (with `claimed` initialized to `occupiedRanges` from all other router ports or attached peers):
   1. **Sticky preservation:** If an existing alias for `remoteRange` does not overlap `claimed`, keep it.
   2. **Identity preference:** If `remoteRange` itself does not overlap `claimed`, create a 1:1 identity mapping (`localAliasRange == remoteRange`).
-  3. **Collision allocation:** Otherwise scan `40000...64999` for the lowest contiguous range of identical width `width = remoteRange.end - remoteRange.start` that does not overlap any range in `claimed` (jumping past overlapping blockers via `start = max(start + 1, blocker.end + 1)`).
+  3. **Collision allocation:** Otherwise scan `40000...64999` for the lowest contiguous range of identical width `width = remoteRange.end - remoteRange.start` that does not overlap any range in `claimed` (jumping past each blocker to `blocker.end + 1`). A peer may change its routes as often as it likes, so `claimed` is kept sorted and merged, and no step goes through all of it for each range.
   4. Append the chosen `localAliasRange` to `claimed` so subsequent ranges never collide with it.
   5. If no free range is wide enough, the route gets **no** mapping and is not installed. It must not be passed through unchanged, because its numbers already belong to a local cable or another peer.
-- **Per-peer limits:** at most 512 ranges and 8,192 network numbers in total. Ranges containing network 0 are ignored.
+- **Per-peer limits:** at most 512 ranges and 8,192 network numbers in total. Ranges containing network 0 are ignored. Of the zones, at most 255 per range (*Inside AppleTalk, 2nd Ed.*, Ch. 8) and 2,048 per peer are kept; empty names and names of more than 128 bytes are left out. A receiver keeps only what is within these limits.
 - **Standalone nodes** (Section 7.2) do not know the cables around them, so they never use an identity mapping for `1...9999` or `65000...65535`; these ranges always get an alias.
-- **Simultaneous peers:** All `P2PRouterPort`s on one router share a `NetworkAliasRegistry`. It adds every other port's claims to `claimed` and records the new claim under one lock, so two peers that advertise the same range at the same moment never receive the same alias, even before the router has installed either route. A port releases its claim when it closes.
+- **Simultaneous peers:** All `P2PRouterPort`s on one router share a `NetworkAliasRegistry`. It adds every other port's claims to `claimed` and records the new claim under one lock, so two peers that advertise the same range at the same moment never receive the same alias, even before the router has installed either route. When a port closes, its claim stays reserved for the same peer for 10 minutes (§7.3, Invariant 4).
 
 #### Directional Packet Rewriting Rules
 
@@ -851,14 +853,15 @@ Executed on every inbound DDP datagram in both `P2PRouterPort` and `P2PAppleTalk
 | `2` (NBP) | If both `allowAppleShare` and `allowPrinting` are `true`, accepted. Otherwise extracts the first NBP tuple's entity type Pascal string (case-insensitive): rejects `"afpserver"` substring when `!allowAppleShare`; rejects Classic Mac printer types (`"lq"`, `"laserwriter"`, `"imagewriter"`, `"deskwriter"`, `"stylewriter"`, `"grayshare"`, `"printer share"`, `"printershare"`) when `!allowPrinting`. A lookup for all types (`=`) passes; the `LkUp-Reply` packets sent to a peer leave out the services that it may not use. A `LkUp-Reply` from the peer is always accepted: it names what the peer offers, and the permissions cover only what it may use here. |
 | Any type to a socket known to be a printer's or a file server's | Rejected when `!allowPrinting` or `!allowAppleShare`. The node learns this from the packets it sends to the peer: NBP `LkUp-Reply`, and the replies to PAP `OpenConn` and ASP `OpenSess`, which name the socket of the connection. |
 | `3` (ATP) request to a socket that is not known | Rejected when `!allowPrinting` and the second user byte is a PAP `OpenConn` (1) or `SendStatus` (8), and when `!allowAppleShare` and the first is an ASP `GetStatus` (3) or `OpenSess` (4), so knowing an address does not help. Otherwise as in the next row. |
-| All other types (ATP/ASP/PAP `3`, ADSP `7`, MacIP `22`, games) | Accepted iff `allowAppleShare \|\| allowPrinting \|\| allowLocalLANBridge` |
+| `22` (MacIP) | Accepted iff `allowLocalLANBridge`, because a gateway leads to the networks here. `P2PAppleTalkService` never accepts it, nor anything to socket `72`, where a MacIP gateway hands out addresses: only a router port bridges. |
+| All other types (ATP/ASP/PAP `3`, ADSP `7`, games) | Accepted iff `allowAppleShare \|\| allowPrinting \|\| allowLocalLANBridge` |
 
 #### Invariant 4 — Fail-Closed Exterior Export & Synchronous AFP Origin Attribution
 
 - During `P2PRouterPort.open()` (before `activePorts[port.id]` is registered), `AppleTalkRouter.attachPort` passes `fallbackKind` and `fallbackPolicy` into `exportRoutesAndZones` so initial `routesSync` enforces identical isolation rules (and unknown ports fail closed with `([], [:])`).
 - **Source ownership:** An inbound datagram is dropped unless its source is a unicast node on a network that this peer advertised on `"ctrl"`, after remapping (standalone mode also accepts its key-derived virtual network). Source network 0 is dropped as well. Without this rule a guest could write the address of a trusted peer, or of the local LAN, into the source field and get that origin's access. The one addition is a router-bridged peer's own router, which sends NBP and ZIP datagrams, and only those, from its key-derived network although it advertises just the cables behind it.
 - **Reaching a standalone peer's server from a browser node:** The in-page machine answers AARP for the networks of standalone peers itself, although it also has a router. It treats the key-derived network of each connected peer, and only that one, as directly reachable, so the check that ties an AFP session to a verified hardware address asks for the peer's address and not the router's. The entry goes when the peer disconnects. Networks that a peer merely advertises are not included, so an AFP session to a server on one of them is refused in this mode.
-- `P2PManager.PeerOriginTable` maintains a lock-protected synchronous map from each peer's virtual network and remapped alias ranges to `AFPSessionOrigin`. The networks of a departed peer stay attributed to it for 10 minutes, because an ASP session can outlive the link. It powers both `AFPServerConfig.sessionOriginResolver` and `dynamicAccessResolver`.
+- `P2PManager.PeerOriginTable` maintains a lock-protected synchronous map from each peer's virtual network and remapped alias ranges to `AFPSessionOrigin`. The networks of a departed peer stay attributed to it for 10 minutes, because an ASP session can outlive the link. For the same time no other peer can get them: `DepartedNetworks` counts them as occupied, so that what a server still sends on that session does not reach somebody else. Of a guest only the key-derived network is kept, for at most 256 guests. `PeerOriginTable` powers both `AFPServerConfig.sessionOriginResolver` and `dynamicAccessResolver`.
 
 ---
 
@@ -1030,7 +1033,7 @@ The Lobby is one chat room that all nodes share which are connected through any 
 
 **What is passed on are chat lines, never AppleTalk packets.** The isolation rules of §7.3 stay as they are: a friend of a friend can read and write in the Lobby, and can't reach anything else. Public Guests (§2.4) take no part.
 
-Everything in the Lobby can be read by everyone in it and by each node that passes it on.
+Everything in the Lobby can be read by everyone in it and by each node that passes it on, except what is sealed for one node (§11.7).
 
 ### 11.1 Lobby ID
 
@@ -1045,7 +1048,7 @@ All keys follow from `lobbySeed` as in §2.1, and the **Lobby ID** is the hash o
 ### 11.2 Records
 
 ```text
-content   = kind (1B) || Lobby ID of the author (32B) || run (8B) || number (4B) || time (8B) || body (at most 4096B)
+content   = kind (1B) || Lobby ID of the author (32B) || run (8B) || number (4B) || time (8B) || body (at most 10240B)
 signature = composite signature (§3.2) of content, with the label "aftertalk.lobby.v1"
 ```
 
@@ -1054,7 +1057,7 @@ Integers are big-endian. Nodes pass on both as they are.
 | Kind | Meaning |
 | --- | --- |
 | `1` line | Part of the conversation. Numbers count up from 1 within a run. |
-| `2` presence | Who is at the author's node now. Its number counts the presences of the run, apart from the lines. Only the one with the highest number counts, whatever its time says, because the author's clock may have been set back. An empty body means nobody. Repeated every 5 minutes and forgotten after 15. |
+| `2` presence | Who is at the author's node now. Its number counts the presences of the run, apart from the lines. Only the one with the highest number counts, whatever its time says, because the author's clock may have been set back. An empty body means nobody. Repeated every 5 minutes and forgotten after 15. Of one author, the two runs with the highest stamps count. |
 
 - **Run:** a random number, new with each start of the program. So no number is used twice, even if a node lost its files or two computers have the same keys.
 - **Time:** milliseconds since 1970, later than every line that the author had received (a hybrid logical clock). The only exception are lines more than 20 minutes ahead, left from before a wrong clock was corrected, which other nodes don't show yet. `time || Lobby ID || run || number` is the line's **stamp**. Sorting by stamp gives the same order everywhere, in which an answer never comes before what it answers.
@@ -1095,7 +1098,7 @@ The body of a record is JSON:
 | line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna waves". |
 | presence | `{"node": "Anna's Mac", "people": [{"name": "Anna"}, {"name": "Ben", "computer": "Macintosh SE/30"}]}` |
 
-`computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked.
+`computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Only the first 32 people of a node count. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked.
 
 Before showing them, a node removes control and format characters and cuts names to 30 characters and texts to 500. It passes on bodies that it doesn't understand and doesn't show them.
 
@@ -1106,3 +1109,23 @@ While the Lobby is turned on, a node opens a room named `Lobby` on its own Apple
 - The Macs see people of other nodes as `node/person`, such as `Anna/Ben`. AfterTalk Chat lists them under their nodes instead. The room shortens the names to 30 characters, at least 12 for the node. A slash in the nickname of someone in the room itself becomes a hyphen, so nobody can look like a person at another node.
 - The first line that a Mac gets is a note that the room reaches people beyond the friends of this node. It is not a line of the Lobby.
 - Only Macs on the same cable as the node find the room or can log in. Requests from networks behind a router are not answered, because they can come from a peer, a Public Guest or a worldwide network, whose people would then speak in the name of this node. A cable's own networks are 0, the node's own number, the startup range and the range that the cable's router tells (*Inside AppleTalk*, 2nd Ed., Ch. 4 pp. 4-7 to 4-9 and Ch. 8 p. 8-9).
+
+### 11.7 Link Requests
+
+Someone in the Lobby can ask the node of someone else there to become a Trusted Peer (§2.4), also if neither is in the Directory: being in the Lobby is the choice to be seen. Only the node that is asked learns the peer ID of the one that asks.
+
+The request is a line (kind `1`) with a sealed body, so it also waits for a node that is switched off:
+
+```text
+body      = SealedMessage (§3.2) of plaintext to the Lobby keys of the recipient, with the label "aftertalk.lobby-sealed.v1"
+plaintext = type (1B) || Lobby ID of the author (32B) || payload
+payload   = SignedMessage (§3.2) of an inbox message (§3.4) with the sender's peer keys included,
+            recipient = Lobby ID of the recipient, label "aftertalk.lobby-link.v1"
+```
+
+- A sealed body begins with the byte `01`, which JSON never does. Each node tries to open every sealed line, because nothing says whom it is for. All can see who sent something sealed, when, and how long it is.
+- The Lobby ID in the plaintext must be that of the line's author, so nobody can send a copy as their own.
+- Type `1` is a link request. The inbox message has the kind `trust_request` and an `inviteToken` that the sender made for this request.
+- The recipient's user finds it among the other Trust Requests, and the same rules apply: no blocked peers, nothing twice, nothing older than 7 days. The token does **not** make the sender trusted there. A node handles one request from a Lobby ID in 10 minutes.
+- An approval is the usual `trust_accepted` through the Trust Inbox, with the same `inviteToken`. The sender has never seen the peer ID it comes from, so it accepts it only with a token that it made and that was not used yet. Any approval with the token uses it up. Tokens of link requests count for 90 days, because the request can wait for its user, and end when the sender revokes or blocks a peer.
+- The two nodes then reach each other like all Trusted Peers, so they need a relay in common (§3).

@@ -651,7 +651,9 @@ extension AFPSessionHandler {
             return .success(Data())
         }
 
-        let maxRead = Int64(max(session.maxReplyQuantum, 131_072))
+        // No fork goes past the largest signed 64-bit offset.
+        let maxRead = min(Int64(max(session.maxReplyQuantum, 131_072)), Int64.max - offset)
+        guard maxRead > 0 else { return r(.eofErr) }
         let actualCount = Int32(min(reqCount, maxRead))
 
         do {
@@ -735,6 +737,9 @@ extension AFPSessionHandler {
             let writeSlice = Int64(rawData.count) > reqCount
                 ? Data(rawData.prefix(Int(reqCount)))
                 : rawData
+            guard !actualOffset.addingReportingOverflow(Int64(writeSlice.count)).overflow else {
+                return r(.paramErr)
+            }
             // Inside AppleTalk p. 13-145: if part of the range is locked by another open fork,
             // kFPLockErr (-5013) and nothing is written.
             guard !shared.byteRangeLocks.hasConflictingLock(

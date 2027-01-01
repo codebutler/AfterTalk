@@ -70,8 +70,8 @@ public struct LobbyRecord: Sendable, Hashable, Codable {
     public let stamp: LobbyStamp
 
     public static let headerLength = 53
-    /// What a body may hold, enough for a sealed message.
-    public static let maxBodyLength = 4096
+    /// What a body may hold, enough for a sealed link request with the keys of its sender.
+    public static let maxBodyLength = 10_240
 
     public var body: Data { Data(content.dropFirst(Self.headerLength)) }
 
@@ -204,6 +204,10 @@ public protocol LobbyKeys: Sendable {
     /// - Returns: The Lobby ID that keys belong to, or `nil` if they are malformed.
     func author(of publicKeys: Data) -> Data?
     func isValid(_ signature: Data, for content: Data, publicKeys: Data) -> Bool
+    /// Encrypts something that only the owner of `publicKeys` can read.
+    func seal(_ plaintext: Data, to publicKeys: Data) throws -> Data
+    /// - Returns: `nil` if it is for somebody else.
+    func open(_ sealed: Data) -> Data?
 }
 
 extension Data {

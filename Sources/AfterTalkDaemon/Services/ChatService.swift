@@ -67,14 +67,23 @@ public enum ChatRoomActions {
     }
 
     /// Carries out one action in the Lobby that trusted peers share. A message needs the `nickname` under
-    /// which it is sent.
+    /// which it is sent. `request_link` asks a computer there to become a trusted peer.
     public static func perform(
         _ name: String, _ params: [String: DaemonValue], inLobbyOf manager: P2PManager, visitor: String? = nil
     ) async throws -> [String: DaemonValue]? {
         guard let server = await manager.lobbyRoom?.server else {
             throw DaemonError.invalidArgument("The Lobby is turned off, or the connection to peers is.")
         }
-        return try await perform(name, params, on: server, visitor: params["nickname"]?.stringValue ?? visitor)
+        let visitor = params["nickname"]?.stringValue ?? visitor
+        guard name == "request_link" else { return try await perform(name, params, on: server, visitor: visitor) }
+        guard let computer = params["computer"]?.stringValue else {
+            throw DaemonError.invalidArgument("'computer' is required for request_link.")
+        }
+        do {
+            return ["asked": .string(try await manager.requestLink(toLobbyNodeNamed: computer, from: visitor))]
+        } catch let error as any LocalizedError {
+            throw DaemonError.invalidArgument(error.localizedDescription)
+        }
     }
 }
 

@@ -328,8 +328,9 @@ extension P2PManager {
             guard let peer = trustStore.markOutgoingAccepted(
                 peerID: message.fromPeerID,
                 displayName: message.displayName,
-                zoneName: message.zoneName
-            ) else { return }
+                zoneName: message.zoneName,
+                inviteToken: message.inviteToken
+            ) ?? acceptedFromLobby(message) else { return }
             disconnectedPeers.remove(peer.peerID)
             await prepareBridge(for: peer)
             await openTrustedLink(to: peer)
@@ -353,6 +354,18 @@ extension P2PManager {
         }
     }
 
+    /// The peer that approved a request made in the Lobby. Its peer ID is new to us, but it has the token
+    /// that only the computer we asked could read (`docs/P2P_PROTOCOL.md` §11.7).
+    private func acceptedFromLobby(_ message: IncomingTrustMessage) -> TrustedPeerRecord? {
+        guard let token = message.inviteToken, trustStore.hasInvite(token) else { return nil }
+        let outcome = trustStore.recordIncomingRequest(
+            peerID: message.fromPeerID, displayName: message.displayName, zoneName: message.zoneName,
+            note: message.note, inviteToken: token, privacyPolicy: config.privacyPolicy
+        )
+        guard case .autoApprovedByInvite(let peer) = outcome else { return nil }
+        return peer
+    }
+
     private func handleTrustRequest(_ message: IncomingTrustMessage) async {
         let outcome = trustStore.recordIncomingRequest(
             peerID: message.fromPeerID,
@@ -363,6 +376,11 @@ extension P2PManager {
             privacyPolicy: config.privacyPolicy,
             viaDirectory: message.viaDirectory
         )
+        await handle(outcome)
+    }
+
+    /// Tells the peer and the user what became of a Trust Request.
+    func handle(_ outcome: IncomingRequestDisposition) async {
         switch outcome {
         case .queued(let request):
             notifCont.yield(.incomingTrustRequest(request))

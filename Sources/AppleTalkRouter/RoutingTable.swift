@@ -62,6 +62,7 @@ public struct RoutingTableDelta: Equatable, Sendable {
 /// - Split-horizon RTMP Data tuple generation (Ch. 5 pp. 5-11..5-13, 5-24)
 /// - Validity-timer aging: `Good -> Suspect -> Bad0 -> Bad1 -> Deleted` (never aging `distance == 0`)
 public struct RoutingTable: Sendable {
+    /// Sorted by network. No two ranges overlap.
     public private(set) var entries: [RouteEntry] = []
 
     public init() {}
@@ -69,15 +70,38 @@ public struct RoutingTable: Sendable {
     /// Look up the forwarding entry containing `network` (matches any range `start...end`).
     /// Bad entries are not returned for forwarding unless `includeBad` is true.
     public func lookup(network: UInt16, includeBad: Bool = false) -> RouteEntry? {
-        guard network != 0 else { return nil }
-        return entries.first { entry in
-            entry.networkRange.contains(network) && (includeBad || !entry.state.isBad)
+        guard network != 0, let index = lastIndex(startingAtOrBefore: network) else { return nil }
+        let entry = entries[index]
+        return entry.networkRange.contains(network) && (includeBad || !entry.state.isBad) ? entry : nil
+    }
+
+    /// The last entry whose range starts at `network` or before it. Found by halving, because a peer can offer
+    /// thousands of networks.
+    private func lastIndex(startingAtOrBefore network: UInt16) -> Int? {
+        var (low, high) = (0, entries.count)
+        while low < high {
+            let middle = (low + high) / 2
+            if entries[middle].networkRange.start <= network { low = middle + 1 } else { high = middle }
         }
+        return low > 0 ? low - 1 : nil
+    }
+
+    private func index(forExactRange range: AppleTalkNetworkRange) -> Int? {
+        lastIndex(startingAtOrBefore: range.start).flatMap { entries[$0].networkRange == range ? $0 : nil }
+    }
+
+    private func overlapsEntry(_ range: AppleTalkNetworkRange) -> Bool {
+        lastIndex(startingAtOrBefore: range.end).map { Self.rangesOverlap(entries[$0].networkRange, range) } ?? false
+    }
+
+    /// Adds an entry whose range overlaps no other.
+    private mutating func insert(_ entry: RouteEntry) {
+        entries.insert(entry, at: lastIndex(startingAtOrBefore: entry.networkRange.start).map { $0 + 1 } ?? 0)
     }
 
     /// Look up an entry by its exact range.
     public func entry(forExactRange range: AppleTalkNetworkRange) -> RouteEntry? {
-        entries.first { $0.networkRange == range }
+        index(forExactRange: range).map { entries[$0] }
     }
 
     /// The directly connected route of a port other than `portID` that overlaps `range`, if any.
@@ -103,7 +127,7 @@ public struct RoutingTable: Sendable {
             delta.removed.append(old.networkRange)
         }
         entries.removeAll { Self.rangesOverlap($0.networkRange, range) }
-        entries.append(RouteEntry(
+        insert(RouteEntry(
             networkRange: range,
             distance: 0,
             portID: portID,
@@ -111,7 +135,6 @@ public struct RoutingTable: Sendable {
             state: .good,
             isExtended: isExtended
         ))
-        sortEntries()
         delta.added.append(range)
         return delta
     }
@@ -138,7 +161,7 @@ public struct RoutingTable: Sendable {
         if clampedDist > RTMPConstants.maxDistance {
             return removeExteriorRoute(range: range, portID: portID)
         }
-        if let idx = entries.firstIndex(where: { $0.networkRange == range }) {
+        if let idx = index(forExactRange: range) {
             let existing = entries[idx]
             // Never override a directly connected local route with an exterior route
             if existing.distance == 0 {
@@ -161,10 +184,10 @@ public struct RoutingTable: Sendable {
             }
             return delta
         }
-        if entries.contains(where: { Self.rangesOverlap($0.networkRange, range) }) {
+        if overlapsEntry(range) {
             return delta
         }
-        entries.append(RouteEntry(
+        insert(RouteEntry(
             networkRange: range,
             distance: clampedDist,
             portID: portID,
@@ -172,7 +195,6 @@ public struct RoutingTable: Sendable {
             state: .good,
             isExtended: isExtended
         ))
-        sortEntries()
         delta.added.append(range)
         return delta
     }
@@ -181,7 +203,7 @@ public struct RoutingTable: Sendable {
     @discardableResult
     public mutating func removeExteriorRoute(range: AppleTalkNetworkRange, portID: String) -> RoutingTableDelta {
         var delta = RoutingTableDelta()
-        if let idx = entries.firstIndex(where: { $0.networkRange == range && $0.portID == portID }) {
+        if let idx = index(forExactRange: range), entries[idx].portID == portID {
             entries.remove(at: idx)
             delta.removed.append(range)
         }
@@ -203,7 +225,7 @@ public struct RoutingTable: Sendable {
             let range = tuple.networkRange
             let d = tuple.distance & 0x7F
 
-            if let idx = entries.firstIndex(where: { $0.networkRange == range }) {
+            if let idx = index(forExactRange: range) {
                 var existing = entries[idx]
                 // Never overwrite a directly connected route with a remote advertisement
                 if existing.distance == 0 {
@@ -243,11 +265,11 @@ public struct RoutingTable: Sendable {
                         }
                     }
                 }
-            } else if entries.contains(where: { Self.rangesOverlap($0.networkRange, range) }) {
+            } else if overlapsEntry(range) {
                 // Inside AppleTalk Ch. 5 p. 5-25: ignore overlapping tuples
                 continue
             } else if d < RTMPConstants.maxDistance {
-                entries.append(RouteEntry(
+                insert(RouteEntry(
                     networkRange: range,
                     distance: d + 1,
                     portID: portID,
@@ -259,9 +281,6 @@ public struct RoutingTable: Sendable {
             }
         }
 
-        if !delta.added.isEmpty {
-            sortEntries()
-        }
         return delta
     }
 
@@ -354,9 +373,5 @@ public struct RoutingTable: Sendable {
 
     static func rangesOverlap(_ a: AppleTalkNetworkRange, _ b: AppleTalkNetworkRange) -> Bool {
         a.start <= b.end && b.start <= a.end
-    }
-
-    private mutating func sortEntries() {
-        entries.sort { $0.networkRange.start < $1.networkRange.start }
     }
 }

@@ -22,10 +22,12 @@ public actor LobbyService {
         case line(LobbyLine)
         /// Someone came or went.
         case people
+        /// Something arrived that only this node can read.
+        case sealed(LobbySealed)
     }
 
     public enum Problem: Error, Sendable, Equatable {
-        case isOff, noText, tooLong, noName
+        case isOff, noText, tooLong, noName, hasLeft
     }
 
     /// Where the history stays while the program doesn't run.
@@ -56,6 +58,11 @@ public actor LobbyService {
     /// The name under which the others see this node.
     public private(set) var nodeName: String
     private var people: [LobbyPerson] = []
+    /// What the presences say, as long as they are there, so that each is read only once. `nil` for one that
+    /// can't be read.
+    private var readPresences: [LobbyRun: (stamp: LobbyStamp, node: LobbyNode?)] = [:]
+    /// The answer of ``nodes``, until something changes.
+    private var knownNodes: [LobbyNode]?
 
     private var links: [UUID: AsyncStream<LobbyMessage>.Continuation] = [:]
     /// Links on which something could not be sent, so that the exchange has to start again.
@@ -254,20 +261,36 @@ public actor LobbyService {
 
     /// The nodes with people in the Lobby, by name.
     public var nodes: [LobbyNode] {
+        if let knownNodes { return knownNodes }
+        let nodes = readNodes()
+        knownNodes = nodes
+        return nodes
+    }
+
+    private func readNodes() -> [LobbyNode] {
         // After a restart the earlier run is still there for a while. Its goodbye doesn't count for the others,
         // also if it looks newer because the clock was set back, or if two programs run with the same keys.
         let present = (mesh?.presences ?? []).filter { !$0.body.isEmpty }
         let newest = Dictionary(grouping: present, by: \.stamp.run.author)
             .compactMapValues { $0.max { $0.stamp < $1.stamp } }
-        return newest.compactMap { author, record -> LobbyNode? in
-            guard let content = try? JSONDecoder().decode(LobbyPeopleContent.self, from: record.body),
-                  let name = LobbyText.clean(content.node) else { return nil }
-            let people = content.people.compactMap { LobbyText.clean($0) }
-            return people.isEmpty ? nil : LobbyNode(id: author, name: name, isSelf: author == keys.author, people: people)
-        }.sorted {
+        var read: [LobbyRun: (stamp: LobbyStamp, node: LobbyNode?)] = [:]
+        for record in newest.values {
+            let old = readPresences[record.stamp.run]
+            read[record.stamp.run] = old?.stamp == record.stamp ? old : (record.stamp, node(of: record))
+        }
+        readPresences = read
+        return read.values.compactMap(\.node).sorted {
             let (a, b) = ($0.name.lowercased(), $1.name.lowercased())
             return a == b ? $0.id.lexicographicallyPrecedes($1.id) : a < b
         }
+    }
+
+    private func node(of record: LobbyRecord) -> LobbyNode? {
+        guard let content = try? JSONDecoder().decode(LobbyPeopleContent.self, from: record.body),
+              let name = LobbyText.clean(content.node) else { return nil }
+        let people = content.people.prefix(LobbyPeopleContent.maxPeople).compactMap { LobbyText.clean($0) }
+        let author = record.stamp.run.author
+        return people.isEmpty ? nil : LobbyNode(id: author, name: name, isSelf: author == keys.author, people: people)
     }
 
     /// Who is in the Lobby at this node, at its own computer and behind it. Empty when nobody is any more.
@@ -317,6 +340,14 @@ public actor LobbyService {
         return record.stamp
     }
 
+    /// Sends something that only the node with this Lobby ID can read.
+    public func post(_ kind: LobbySealed.Kind, _ payload: Data, toNode author: Data) throws {
+        guard let mesh else { throw Problem.isOff }
+        guard author != keys.author, let recipient = mesh.publicKeys(of: author) else { throw Problem.hasLeft }
+        try self.mesh?.post(LobbySealed.body(kind, payload, from: keys, to: recipient), now: Date())
+        send()
+    }
+
     /// What happens from now on.
     public func updates() -> AsyncStream<Update> {
         let id = UUID()
@@ -329,11 +360,18 @@ public actor LobbyService {
     private func removeListener(_ id: UUID) { listeners[id] = nil }
 
     private func take(_ news: LobbyMesh<UUID>.News) {
-        for line in news.lines { if let line = LobbyLine(line, own: keys.author) { tell(.line(line)) } }
+        for record in news.lines {
+            if let line = LobbyLine(record, own: keys.author) {
+                tell(.line(line))
+            } else if record.stamp.run.author != keys.author, let sealed = LobbySealed(record, keys: keys) {
+                tell(.sealed(sealed))
+            }
+        }
         if news.presence { tell(.people) }
     }
 
     private func tell(_ update: Update) {
+        if update == .people { knownNodes = nil }
         for listener in listeners.values { listener.yield(update) }
     }
 }
@@ -345,6 +383,7 @@ extension LobbyService.Problem: LocalizedError {
         case .noText: "There is nothing to say."
         case .tooLong: "The message is too long. A message has up to \(GlobalTalkChat.maxTextLength) characters."
         case .noName: "A name is needed in the Lobby."
+        case .hasLeft: "This computer is not in the Lobby any more."
         }
     }
 }

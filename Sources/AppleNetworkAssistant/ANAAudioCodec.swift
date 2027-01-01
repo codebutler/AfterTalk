@@ -770,9 +770,10 @@ public enum ANAWAVCodec {
         var offset = 12
         while offset + 8 <= data.count {
             let chunkID = readFourCC(data, at: offset)
-            let chunkSize = Int(readLE32(data, at: offset + 4))
             let bodyStart = offset + 8
-            let bodyEnd = min(data.count, bodyStart + chunkSize)
+            // The size can be more than the file holds, and more than an `Int` of the browser build.
+            let chunkSize = Int(min(UInt64(readLE32(data, at: offset + 4)), UInt64(data.count - bodyStart)))
+            let bodyEnd = bodyStart + chunkSize
 
             if chunkID == "fmt " {
                 guard bodyStart + 16 <= bodyEnd else {
@@ -790,7 +791,6 @@ public enum ANAWAVCodec {
             // RIFF chunks are word-aligned (padded with 1 byte if chunkSize is odd).
             let padded = chunkSize + (chunkSize & 1)
             offset = bodyStart + padded
-            if padded < 0 { break }
         }
 
         guard foundFmt else {

@@ -413,6 +413,8 @@ public actor MacIPGateway {
     private var claims: Set<IPv4Address> = []
 
     private var socket: (any AppleTalkServerSocket)?
+    /// Tells Macs here from those behind a tunnel or with a peer, which are not served.
+    private var members: CableMembers?
     private var isRunning = false
     private var startedAt: Date?
 
@@ -547,16 +549,19 @@ public actor MacIPGateway {
             await socket.close()
             throw CancellationError()
         }
+        let members = CableMembers(of: socket, link: link)
         let uplink = makeUplink { [weak self] packet in await self?.sendOutboundIPv4ToMac(packet) }
         do {
             try socket.answerNBPLookups { [configuration, addresses = uplink.addresses, number = socket.boundAddress.socket] request in
-                Self.names(answering: request, configuration: configuration, socket: number, addresses: addresses)
+                guard members.containsOrIsNext(to: request.network) else { return [] }
+                return Self.names(answering: request, configuration: configuration, socket: number, addresses: addresses)
             }
         } catch {
             await link.close(socket)
             throw error
         }
         self.socket = socket
+        self.members = members
 
         await uplink.start()
         addresses = uplink.addresses
@@ -598,7 +603,7 @@ public actor MacIPGateway {
         isRunning = false
         startedAt = nil
         let (open, oldUplink) = (socket, uplink)
-        (socket, uplink, addresses) = (nil, nil, nil)
+        (socket, uplink, addresses, members) = (nil, nil, nil, nil)
         maintenanceTask?.cancel()
         maintenanceTask = nil
         readerTask?.cancel()
@@ -642,7 +647,9 @@ public actor MacIPGateway {
     // MARK: - Main Receive Loop
 
     private func handleIncomingDatagram(_ datagram: AppleTalkDatagram) async {
-        guard socket != nil else { return }
+        // Only Macs here: a tunnel or a peer can lead to strangers, who would use this computer's connection and
+        // reach the computers of the local network.
+        guard socket != nil, members?.containsOrIsNext(to: datagram.sourceNet) == true else { return }
         switch datagram.protocolType {
         case DDPConstants.protocolATP:
             await handleKIPATPDatagram(datagram)
