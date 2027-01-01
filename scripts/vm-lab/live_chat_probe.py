@@ -68,6 +68,8 @@ def problems(server: Server, names: List[str], minutes: int, clean: bool) -> Lis
         for count in ("gaps", "stuck", *(("failed",) if clean else ())):
             if last[count]:
                 found.append(f"{name}: {count}={last[count]}")
+        if not last["shown"]:
+            found.append(f"{name}'s window doesn't show the last line")
         if last["repeats"] > failures:
             found.append(f"{name}: repeats={last['repeats']}, with {failures} failed requests")
         # Everything that was in the room before the last report must have arrived, and without a gap, so
@@ -149,7 +151,8 @@ def main() -> int:
                 drop_packets(network, args.loss)
             started = time.monotonic()
             unplugged = not args.unplug
-            while time.monotonic() - started < args.minutes * 60 + 60:
+            # The clock of an emulated Mac can be a few percent slow.
+            while time.monotonic() - started < args.minutes * 66 + 60:
                 time.sleep(30)
                 room.assert_alive()
                 if not unplugged and time.monotonic() - started > args.minutes * 30:

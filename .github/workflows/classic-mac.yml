@@ -143,7 +143,7 @@ jobs:
           - name: our own Mac program, from System 6.0.8
             id: probe
             snow: true
-            run: live_chat_probe.py --minutes 3 --print-screenshots
+            run: live_chat_probe.py --minutes 4 --interval 2 --print-screenshots
           - name: start from the network
             id: netboot
             run: live_netboot_test.py --print-screenshots

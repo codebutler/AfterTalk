@@ -19,8 +19,8 @@
 enum {
     kTicksPerSecond = 60,
     kWindowWidth = 460, kWindowHeight = 220,
-    kTranscriptLimit = 24000,  // TextEdit stops at 32,767 characters
-    kTranscriptCut = 6000,
+    kTranscriptLimit = 12000,  // TextEdit stops at 32,767 characters
+    kTranscriptCut = 4000,
     kMaxPeers = 8,
     kMaxText = 500,
     kMaxResults = 16,
@@ -123,9 +123,24 @@ static void AddField(Text *text, const char *name, long number) {
     AddNumber(text, number);
 }
 
+// The end of the text in the window's coordinates.
+static long TranscriptBottom(void) {
+    TEPtr record = *gTranscript;
+    return record->destRect.top + (long)record->nLines * record->lineHeight;
+}
+
+// Puts the last line at the bottom, or the first one at the top if all lines fit. That is upwards after a
+// new line, and far downwards after the oldest lines were cut.
+static void ScrollToEnd(void) {
+    TEPtr record = *gTranscript;
+    long distance = record->viewRect.bottom - TranscriptBottom();
+    long toTop = record->viewRect.top - record->destRect.top;
+    if (distance > toTop) distance = toTop;
+    if (distance != 0) TEScroll(0, distance, gTranscript);
+}
+
 // Shows a line in the window and appends it to the log file.
 static void Show(Text *line) {
-    TEPtr record;
     long count;
 
     Add(line, "\r");
@@ -135,12 +150,7 @@ static void Show(Text *line) {
     }
     TESetSelect(32767, 32767, gTranscript);
     TEInsert(line->text, line->length, gTranscript);
-    record = *gTranscript;
-    {
-        // Scroll so that the last line touches the bottom.
-        short bottom = record->destRect.top + record->nLines * record->lineHeight;
-        if (bottom > record->viewRect.bottom) TEScroll(0, record->viewRect.bottom - bottom, gTranscript);
-    }
+    ScrollToEnd();
     if (gLog != 0) {
         count = line->length;
         FSWrite(gLog, &count, line->text);
@@ -359,6 +369,8 @@ static void Report(void) {
     AddField(&text, " zone=", ApplicationLimit() - (long)ApplicationZone());
     AddField(&text, " wne=", gHasWaitNextEvent);
     AddField(&text, " back=", gInBackground);
+    AddField(&text, " shown=", TranscriptBottom() > (*gTranscript)->viewRect.top
+                                   && TranscriptBottom() <= (*gTranscript)->viewRect.bottom);
     if (gEnding != 0) {
         // The last report, with the last number of each probe that was seen.
         short i;
