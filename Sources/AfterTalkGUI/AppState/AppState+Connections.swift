@@ -496,15 +496,22 @@ extension AppState: LoginHost {
         activeDrag = nil
 
         // The task of `p2pService.stop` needs the main actor, which doesn't come back to it any more.
+        // The browser has no Lobby.
+        #if os(WASI)
+        guard !uniqueVolumes.isEmpty || !clientsToClose.isEmpty else { return }
+        #else
         let lobby = p2pService.manager?.lobby
         guard !uniqueVolumes.isEmpty || !clientsToClose.isEmpty || lobby != nil else { return }
+        #endif
 
         let volumesSnapshot = uniqueVolumes
         let clientsSnapshot = clientsToClose
         PlatformBridge.drainShutdownCleanup {
             // First, because a server that doesn't answer could use up the time. It saves what was said since the
             // last time, which nobody else may have.
+            #if !os(WASI)
             await lobby?.stop()
+            #endif
             for (client, volumeID) in volumesSnapshot {
                 try? await client.closeVolume(volumeID)
             }
