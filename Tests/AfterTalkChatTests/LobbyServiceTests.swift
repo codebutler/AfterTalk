@@ -149,7 +149,7 @@ struct LobbyServiceTests {
         await one.connect(id) { message in
             if case .records(_, let records) = message,
                records.contains(where: { String(decoding: $0.body, as: UTF8.self).contains("lost at first") }),
-               hasFailed.withLock({ defer { $0 = true }; return !$0 }) { throw Failure() }
+               hasFailed.withLock({ failed in defer { failed = true }; return !failed }) { throw Failure() }
             await two.receive(message, from: id)
         }
         await two.connect(id) { await one.receive($0, from: id) }
