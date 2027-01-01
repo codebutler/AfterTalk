@@ -620,6 +620,12 @@ public enum ClassicMacLocalUnpackWriter {
         return fallback
     }
 
+    /// The place of `componentName` in `parentURL`, which must exist, or an error when that is a link
+    /// or outside `canonicalRootPath`.
+    ///
+    /// The folder's path is resolved and not the new item's: on macOS Foundation shortens
+    /// `/private/var` to `/var` only for a path that exists, so an item still to be written looked as if
+    /// it were outside its folder.
     private static func resolveSafeURL(
         canonicalRootPath: String,
         parentURL: URL,
@@ -633,9 +639,10 @@ public enum ClassicMacLocalUnpackWriter {
             throw ClassicMacArchiveError.corruptedStructure("Unsafe local path component '\(componentName)'")
         }
         let candidate = parentURL.appendingPathComponent(componentName, isDirectory: isDirectory)
-        let resolved = candidate.standardizedFileURL.resolvingSymlinksInPath().path
+        let resolvedParent = parentURL.standardizedFileURL.resolvingSymlinksInPath().path
         let prefix = canonicalRootPath.hasSuffix("/") ? canonicalRootPath : canonicalRootPath + "/"
-        guard resolved.hasPrefix(prefix) else {
+        guard !candidate.isSymbolicLinkItself,
+              resolvedParent == canonicalRootPath || resolvedParent.hasPrefix(prefix) else {
             throw ClassicMacArchiveError.corruptedStructure("Path '\(componentName)' escapes extraction root")
         }
         return candidate
