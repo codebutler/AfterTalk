@@ -228,29 +228,33 @@ struct AirPrintJobRendererTests {
     @Test("A page fits the sheet of a Color StyleWriter 6500", arguments: [
         (3300, 3150, 2), (1800, 1800, 2), (3508, 3357, 26), (4200, 4050, 3),
     ])
-    func colorStyleWriter6500SheetHeight(_ rows: Int, _ expected: Int, _ paper: Int) throws {
-        var page = RasterPage(width: 80, height: rows, dpiX: 300, dpiY: 300)
-        for x in 0..<80 { page.setPixel(x: x, y: rows - 1, color: .pureBlack) }
-        let job = [UInt8](try AirPrintJobRenderer.render(
-            documentData: AppleURFCodec.encode([page], colorSpace: .sRGB), declaredMimeType: "image/urf",
-            title: "Footer", targetPrinterType: .colorStyleWriter6500, colorMode: false
-        ).wireData)
-        // `ESC * b 2 M` chooses the compression, and then every row is one `ESC * b n W`: there is only one plane.
-        let sent = job.indices.count { job[$0...].starts(with: Array("\u{1B}*b".utf8)) } - 1
-        #expect(sent == expected)
-        #expect(Data(job).range(of: Data("\u{1B}E\u{1B}&l\(paper)A\u{1B}&l1H".utf8)) != nil)
+    func colorStyleWriter6500SheetHeight(_ rows: Int, _ expected: Int, _ paper: Int) async throws {
+        try await onOwnThreads {
+            var page = RasterPage(width: 80, height: rows, dpiX: 300, dpiY: 300)
+            for x in 0..<80 { page.setPixel(x: x, y: rows - 1, color: .pureBlack) }
+            let job = [UInt8](try AirPrintJobRenderer.render(
+                documentData: AppleURFCodec.encode([page], colorSpace: .sRGB), declaredMimeType: "image/urf",
+                title: "Footer", targetPrinterType: .colorStyleWriter6500, colorMode: false
+            ).wireData)
+            // `ESC * b 2 M` chooses the compression, and then every row is one `ESC * b n W`: there is only one plane.
+            let sent = job.indices.count { job[$0...].starts(with: Array("\u{1B}*b".utf8)) } - 1
+            #expect(sent == expected)
+            #expect(Data(job).range(of: Data("\u{1B}E\u{1B}&l\(paper)A\u{1B}&l1H".utf8)) != nil)
+        }
     }
 
     /// 26 is A4 and 3 Legal: the long edge of the page names the paper.
     @Test("A landscape page keeps its paper on a Color StyleWriter 6500", arguments: [(877, 620, 26), (1050, 637, 3)])
-    func colorStyleWriter6500Landscape(_ width: Int, _ height: Int, _ paper: Int) throws {
-        let page = RasterPage(width: width, height: height, dpiX: 75, dpiY: 75)
-        let job = try AirPrintJobRenderer.render(
-            documentData: PWGRasterCodec.encode([page], colorSpace: .sRGB, bitsPerColor: 8),
-            declaredMimeType: "image/pwg-raster", title: "Landscape", targetPrinterType: .colorStyleWriter6500,
-            colorMode: false
-        ).wireData
-        #expect(job.range(of: Data("\u{1B}E\u{1B}&l\(paper)A".utf8)) != nil)
+    func colorStyleWriter6500Landscape(_ width: Int, _ height: Int, _ paper: Int) async throws {
+        try await onOwnThreads {
+            let page = RasterPage(width: width, height: height, dpiX: 75, dpiY: 75)
+            let job = try AirPrintJobRenderer.render(
+                documentData: PWGRasterCodec.encode([page], colorSpace: .sRGB, bitsPerColor: 8),
+                declaredMimeType: "image/pwg-raster", title: "Landscape", targetPrinterType: .colorStyleWriter6500,
+                colorMode: false
+            ).wireData
+            #expect(job.range(of: Data("\u{1B}E\u{1B}&l\(paper)A".utf8)) != nil)
+        }
     }
 
     @Test("Renders URF and PWG-Raster jobs into valid PostScript, ImageWriter II/LQ, and DeskWriter PCL3")
