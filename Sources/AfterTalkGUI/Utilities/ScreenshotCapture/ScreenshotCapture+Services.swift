@@ -832,6 +832,9 @@ extension ScreenshotCapture {
         appState.routerService.selectedTabIndex = 3
         await waitFrames(300)
         await snap("router-log.png", in: outputDir, focusedOnly: true)
+        appState.routerService.selectedTabIndex = 4
+        await waitFrames(300)
+        await snap("router-firewall.png", in: outputDir, focusedOnly: true)
         appState.showRouterActivity = false
 
         // 4. Settings — Router pane showing port configuration (with UDP Ethernet QEMU port selected)

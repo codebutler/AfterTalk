@@ -965,3 +965,29 @@ struct PPPProtocolAndSessionTests {
     }
     #endif
 }
+
+#if !os(WASI)
+@Suite("PPP callers")
+struct PPPCallerFirewallTests {
+    @Test("An attack from one caller does not reach another")
+    func attacksBetweenCallers() async throws {
+        let bridge = PPPNATBridge(subnet: IPv4Subnet(cidr: "192.168.200.0/24")!), log = PacketFirewallLog()
+        await bridge.setFirewallLog(log)
+        let (arrivals, arrived) = AsyncStream.makeStream(of: Data.self)
+        let a = try #require(await bridge.allocateIPv4(sessionID: "a", requestedIP: nil) { _ in }).clientIP
+        let b = try #require(await bridge.allocateIPv4(sessionID: "b", requestedIP: nil) { arrived.yield($0) }).clientIP
+        func ping(offset: Int) -> Data {
+            IPv4Packet(
+                identification: 1, fragmentOffsetBytes: offset, protocolNumber: IPProtocol.icmp.rawValue, source: a, destination: b,
+                payload: ICMPPacket(type: ICMPPacket.typeEchoRequest, identifier: 1, sequence: 1, payload: Data(count: 32)).serialize()
+            ).serialize()
+        }
+        await bridge.forwardInboundIPv4(ping(offset: 65_504), fromSessionID: "a")
+        await bridge.forwardInboundIPv4(ping(offset: 0), fromSessionID: "a")
+        var iterator = arrivals.makeAsyncIterator()
+        #expect(await iterator.next() == ping(offset: 0))
+        #expect(log.snapshot().map(\.rule) == [.pingOfDeath])
+        await bridge.stop()
+    }
+}
+#endif

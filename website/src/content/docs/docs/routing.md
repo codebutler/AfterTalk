@@ -54,12 +54,29 @@ To connect directly with another AfterTalk user without manual port forwarding, 
 
 ## Monitor ports, routes & zones
 
-Click **Activity…** in **Settings → Router** (or choose **Activity…** from the toolbar’s **Router** menu) to open **Router Activity**. Inspect live port status, the **Phase** column (`Phase 1`, `Phase 1/2`, or `Phase 2`), and packet counters under **Ports**; learned RTMP/AURP networks and their **Phase** (`Phase 1` or `Phase 2`) under **Routing Table**; ZIP zone mappings under **Zones**; and router lifecycle events under **Log**.
+Click **Activity…** in **Settings → Router** (or choose **Activity…** from the toolbar’s **Router** menu) to open **Router Activity**. Inspect live port status, the **Phase** column (`Phase 1`, `Phase 1/2`, or `Phase 2`), and packet counters under **Ports**; learned RTMP/AURP networks and their **Phase** (`Phase 1` or `Phase 2`) under **Routing Table**; ZIP zone mappings under **Zones**; router lifecycle events under **Log**; and what was blocked under **Firewall**.
 
 ![Router Activity window in AfterTalk showing active EtherTalk, LocalTalk over UDP, and AURP ports with the Phase column and live packet counters](/AfterTalk/gui/light/router-activity.png)
 ![Router Activity window in AfterTalk showing active EtherTalk, LocalTalk over UDP, and AURP ports with the Phase column and live packet counters](/AfterTalk/gui/dark/router-activity.png)
 
 *Router Activity showing live ports, Phase 1/2 status, routes, zones, and packet counters*
+
+## Protection for old Macs
+
+Classic Mac OS was written for networks where everyone could be trusted. AfterTalk therefore checks what comes from peers, AURP tunnels such as GlobalTalk, and dial-in callers before it reaches your Macs, and drops:
+
+- **Malformed packets:** DDP, NBP, RTMP, ZIP, AEP, ATP, ADSP, and MacIP packets with names, lengths, or numbers that the protocol doesn’t allow.
+- **Forged senders:** packets from a tunnel that claim to come from a Mac on your own network, or that send the answers to one.
+- **Changes to your network from outside:** routing tables and zone changes, which only a router on the same cable may send. A broken zone change also crashes Mac OS X 10.5.6 and earlier.
+- **Echo requests to a whole network**, which make every Mac answer at once.
+- **Known attacks inside MacIP and between dial-in callers:** the ping of death, which crashes System 7; packets with the same sender and receiver (LAND), which crash MacTCP and Mac OS 8.0; and floods of new TCP connections, which crash MacTCP.
+
+There is nothing to set up. **Router Activity → Firewall** shows the reason, sender, receiver, and number of blocked packets, also when the router is off. `aft router start` prints them with its status.
+
+![Router Activity window in AfterTalk with the Firewall tab open, listing the reason, sender, receiver, port and number of blocked packets](/AfterTalk/gui/light/router-firewall.png)
+![Router Activity window in AfterTalk with the Firewall tab open, listing the reason, sender, receiver, port and number of blocked packets](/AfterTalk/gui/dark/router-firewall.png)
+
+Only clear violations are blocked, because some old software bends the rules. A harmful packet that follows the rules and isn’t a known attack still gets through. Macs on the same cable can also reach each other without AfterTalk, so it can’t protect them from one another. MacIP and PPP Macs are behind network address translation, so computers on the internet can’t open connections to them.
 
 ## Start a router from Terminal
 

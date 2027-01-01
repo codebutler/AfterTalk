@@ -11,6 +11,7 @@
 #if !os(WASI)
 
 public import Foundation
+import AppleTalkCore
 import Logging
 public import MacIPGateway
 
@@ -35,6 +36,8 @@ public actor PPPNATBridge: PPPNetworkBridge {
     /// The largest packet a caller takes in one piece (RFC 1661 §6.1).
     private let linkMTU: Int
     private var isStopped = false
+    private let firewall = PacketFirewall()
+    private var firewallLog = PacketFirewallLog.shared
 
     public init(
         subnet: IPv4Subnet = PPPIPAddressPool.defaultSubnet,
@@ -60,6 +63,9 @@ public actor PPPNATBridge: PPPNetworkBridge {
         self.enableICMPProxy = enableICMPProxy
         self.linkMTU = max(MacIPMTU.defaultMTU, Int(mru))
     }
+
+    /// Keeps what a test blocks out of the log that every other test shares.
+    func setFirewallLog(_ log: PacketFirewallLog) { firewallLog = log }
 
     /// Lazily start the underlying `UserspaceNATEngine` when the first PPP session starts.
     public func start() async {
@@ -137,8 +143,20 @@ public actor PPPNATBridge: PPPNetworkBridge {
 
         pppNATLogger.debug("PPP NAT inbound IPv4 proto=\(packet.protocolNumber) \(packet.source) -> \(packet.destination) (\(packet.payload.count) B)")
 
+        // The NAT answers for the internet, so only another caller's Mac sees this packet as it is. The check
+        // for a flood is for that Mac alone: many connections through the NAT do no harm.
+        let peerDeliver = outboundByIP[packet.destination]
+        let rule = peerDeliver == nil
+            ? PacketFirewall.violation(inIPv4: packetData) : firewall.violation(inIPv4: packetData)
+        if let rule {
+            firewallLog.record(
+                rule, origin: "Dial-In", source: packet.source.description, destination: packet.destination.description
+            )
+            return
+        }
+
         // Direct PPP-to-PPP forwarding if the destination belongs to another connected PPP peer.
-        if let peerDeliver = outboundByIP[packet.destination], packet.destination != packet.source {
+        if let peerDeliver {
             peerDeliver.send(packetData)
             return
         }

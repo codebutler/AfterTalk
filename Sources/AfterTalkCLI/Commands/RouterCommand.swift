@@ -197,7 +197,14 @@ struct RouterCommand: AsyncParsableCommand {
             }
 
             printLine("Zones (\(snap.zones.count)): \(snap.zones.map(\.zoneName).joined(separator: ", "))")
-            print("Counters: forwarded=\(snap.stats.totalForwarded) dropped=\(snap.stats.totalDropped) (hopLimit=\(snap.stats.hopLimitDrops), noRoute=\(snap.stats.noRouteDrops), bogusSource=\(snap.stats.bogusSourceDrops)) local=\(snap.stats.totalLocalDelivered)")
+            print("Counters: forwarded=\(snap.stats.totalForwarded) dropped=\(snap.stats.totalDropped) (hopLimit=\(snap.stats.hopLimitDrops), noRoute=\(snap.stats.noRouteDrops), bogusSource=\(snap.stats.bogusSourceDrops), firewall=\(snap.stats.firewallDrops)) local=\(snap.stats.totalLocalDelivered)")
+            let blocked = PacketFirewallLog.shared.snapshot()
+            if !blocked.isEmpty {
+                print("Blocked by the firewall:")
+                for b in blocked.prefix(20) {
+                    printLine("  - \(b.rule.displayName) from \(b.source) to \(b.destination) on \(b.origin), \(b.count)x")
+                }
+            }
             fflush(nil)
         }
     }
