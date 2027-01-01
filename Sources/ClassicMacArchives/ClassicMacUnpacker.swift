@@ -966,8 +966,11 @@ public enum ClassicMacUnpacker {
         let maxEntry = budget.clampedSingleLimitInt()
         let maxEntries = max(1, min(MacZipArchive.defaultMaxEntries, budget.remainingEntries() * 2 + 16))
         // The parser keeps every entry in memory, so it gets the limit for the whole result, not the larger work
-        // limit. It leaves out the headers of `__MACOSX` files by itself (`MacZipArchive.sidecarAllowance`).
-        let maxTotal = Int(clamping: min(budget.options.maxTotalBytes, budget.remainingIntermediateBytes()))
+        // limit. The margin is for the headers of archives inside this one, which are not part of the result. Those
+        // of `__MACOSX` files are left out by the parser (`MacZipArchive.sidecarAllowance`).
+        let margin = min(budget.options.maxTotalBytes / 8, Int64(maxEntries) * 4096)
+        let (withMargin, overflow) = budget.options.maxTotalBytes.addingReportingOverflow(margin)
+        let maxTotal = Int(clamping: min(overflow ? Int64.max : withMargin, budget.remainingIntermediateBytes()))
 
         let archive: MacZipArchive
         var expandedBytes = 0

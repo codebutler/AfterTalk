@@ -409,11 +409,12 @@ struct MacCommand: AsyncParsableCommand {
                 )
                 // The parser lets each AppleDouble file be a little larger, for what is not part of a fork, so the
                 // exact limit is checked here.
-                if let given = sizeLimit.givenBytes {
-                    let total = archive.entries.reduce(0) { $0 + $1.dataFork.count + $1.resourceFork.count }
-                    guard total <= given else {
-                        throw CLIError.commandFailed("The files are larger than --max-size-mb allows.")
-                    }
+                let limit = sizeLimit.givenBytes ?? Int64(MacZipArchive.defaultMaxTotalBytes)
+                let total = archive.entries.reduce(0) { $0 + $1.dataFork.count + $1.resourceFork.count }
+                guard total <= limit else {
+                    throw CLIError.commandFailed(
+                        "The unpacked files are larger than \(limit / 1_048_576) MB. Set --max-size-mb to allow more."
+                    )
                 }
                 var destination = try ExtractionFolder(destDir)
                 var extractedFiles = 0

@@ -56,6 +56,22 @@ private func stuffIt5(_ names: [String]) -> Data {
 
 @Suite("Archives that are cut off, nested deeply or expand too far")
 struct ArchiveLimitsTests {
+    @Test("Archives inside a ZIP may fill the limit for the unpacked files exactly")
+    func nestedZipsAtTheLimit() throws {
+        let inner = try ["a", "b"].map { name in
+            MacZipEntry(
+                pathComponents: ["\(name).zip"], isDirectory: false,
+                dataFork: try MacZipArchive.encode(
+                    [MacZipEntry(pathComponents: [name], isDirectory: false, dataFork: Data(count: 50_000))], compress: false
+                )
+            )
+        }
+        let options = ClassicMacUnpackOptions(maxDepth: 4, maxTotalBytes: 100_000, maxSingleFileBytes: 100_000)
+        let outer = try MacZipArchive.encode(inner, compress: false)
+        let result = try ClassicMacUnpacker.unpack(dataFork: outer, filename: "outer.zip", options: options)
+        #expect(result.totalBytes == 100_000, "\(result.warnings)")
+    }
+
     private func unpackOnSmallStack(_ archive: Data) async -> Result<Int, any Error> {
         await onSmallStack {
             Result {
