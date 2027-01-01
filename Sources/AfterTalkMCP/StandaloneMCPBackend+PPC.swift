@@ -262,10 +262,13 @@ extension StandaloneMCPBackend {
     /// Converts an `MCP.Value` into an Apple Event descriptor, supporting both native JSON
     /// primitives and explicit typed descriptors (`{"type": "type"|"enum"|"raw", "value": "..."}`,
     /// or `{"reco": {...}}` for `AERecord`).
-    private static func valueToAEDesc(_ val: Value) -> PPCToolbox.AEDesc {
+    static func valueToAEDesc(_ val: Value) -> PPCToolbox.AEDesc {
         switch val {
         case .string(let s): return .text(s)
-        case .int(let i): return .int32(Int32(clamping: i))
+        // `typeSInt32` ('long'), or `typeSInt64` ('comp') for a number that does not fit
+        // (*Inside Macintosh: Interapplication Communication*, ch. 3, "Descriptor types").
+        case .int(let i): return Int32(exactly: i).map { .int32($0) } ?? .int64(Int64(i))
+        case .double(let d): return .float64(d)
         case .bool(let b): return .boolean(b)
         case .array(let arr): return .list(arr.map { valueToAEDesc($0) })
         case .object(let dict):
@@ -535,8 +538,8 @@ extension StandaloneMCPBackend {
             let data = try Data(contentsOf: URL(fileURLWithPath: imagePath))
             if MacPNGDecoder.looksLikePNG(data) {
                 pngData = data
-            } else if MacPICTDecoder.looksLikePICT(data) {
-                rawFlavors.append(MacScrapFlavor(type: MacScrapFlavor.typePICT, data: data))
+            } else if let picture = MacPICTDecoder.pictureData(in: data) {
+                rawFlavors.append(MacScrapFlavor(type: MacScrapFlavor.typePICT, data: picture))
             } else {
                 throw AfterTalkMCPError.invalidArgument("File at '\(imagePath)' is neither a PNG nor a QuickDraw PICT image.")
             }
@@ -546,8 +549,8 @@ extension StandaloneMCPBackend {
             }
             if MacPNGDecoder.looksLikePNG(decoded) {
                 pngData = decoded
-            } else if MacPICTDecoder.looksLikePICT(decoded) {
-                rawFlavors.append(MacScrapFlavor(type: MacScrapFlavor.typePICT, data: decoded))
+            } else if let picture = MacPICTDecoder.pictureData(in: decoded) {
+                rawFlavors.append(MacScrapFlavor(type: MacScrapFlavor.typePICT, data: picture))
             } else {
                 throw AfterTalkMCPError.invalidArgument("image_base64 payload is neither PNG nor QuickDraw PICT.")
             }

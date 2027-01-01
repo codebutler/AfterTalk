@@ -14,6 +14,9 @@ import Foundation
 /// encrypted credential vault) or `field_env` (an environment variable), in this order of
 /// precedence. The owner of this computer writes `daemon.json` and may name any variable. A program
 /// that sends configurations may not, because it also chooses the server that gets the password.
+///
+/// A client on another computer (``isRemote``) may name neither variables nor vault keys, and its
+/// configurations may not lead to the daemon's own files (``DaemonPrivateFiles``).
 public struct ServiceSecretSource: Sendable {
     /// Looks up an environment variable. The second argument is the configuration field that names
     /// it. Returns `nil` when the variable is not set, and throws when the caller may not use it.
@@ -21,14 +24,27 @@ public struct ServiceSecretSource: Sendable {
 
     private let credentialStore: EncryptedFileCredentialStore?
     private let environment: EnvironmentLookup
+    /// Whether a client on another computer sent the configuration.
+    public let isRemote: Bool
     /// Vault keys that other services use. A user of this service must not change their passwords.
     var keysOfOthers: Set<String> = []
     /// The same at the moment of a change: a reload can add a service that uses the key.
     var currentKeysOfOthers: (@Sendable () async -> Set<String>)?
 
-    public init(credentialStore: EncryptedFileCredentialStore?, environment: @escaping EnvironmentLookup) {
+    public init(
+        credentialStore: EncryptedFileCredentialStore?, isRemote: Bool = false, environment: @escaping EnvironmentLookup
+    ) {
         self.credentialStore = credentialStore
+        self.isRemote = isRemote
         self.environment = environment
+    }
+
+    /// The rules for a configuration that a remote administrator sent: only passwords in the
+    /// configuration itself. The services of `daemon.json` still use every password named there.
+    public static let remoteClient = ServiceSecretSource(credentialStore: nil, isRemote: true) { _, field in
+        throw DaemonError.unauthorized(
+            "A remote client cannot use the environment variables of this computer ('\(field)'). Send the password itself, or set the service up in daemon.json."
+        )
     }
 
     /// The rules for a configuration written by the owner of this computer: any variable.
@@ -80,6 +96,11 @@ public struct ServiceSecretSource: Sendable {
         }
         var problems: [String] = []
         if let key = config["\(field)_secret"]?.stringValue, !key.isEmpty {
+            guard !isRemote else {
+                throw DaemonError.unauthorized(
+                    "A remote client cannot use the credential vault of this computer ('\(field)_secret'). Send the password itself, or set the service up in daemon.json."
+                )
+            }
             if let credentialStore {
                 do {
                     if let value = try credentialStore.getSecret(forKey: key), !value.isEmpty { return value }

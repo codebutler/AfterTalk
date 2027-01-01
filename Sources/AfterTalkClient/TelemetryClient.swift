@@ -9,6 +9,7 @@ import Logging
 #if !os(WASI)
 import Crypto
 import OneShotHTTP
+public import Utilities
 #endif
 #if canImport(Darwin)
 import Darwin
@@ -666,6 +667,9 @@ public struct UserDefaultsTelemetryPreferencesStore: TelemetryPreferencesStore, 
     private let defaults: UserDefaults
     private let enabledKey: String
     private let installIDKey: String
+    #if !os(WASI)
+    private let optOut: OptOutMarker?
+    #endif
 
     /// Creates a store backed by the given `UserDefaults` suite.
     public init(
@@ -676,10 +680,26 @@ public struct UserDefaultsTelemetryPreferencesStore: TelemetryPreferencesStore, 
         self.defaults = defaults
         self.enabledKey = enabledKey
         self.installIDKey = installIDKey
+        #if !os(WASI)
+        optOut = defaults === UserDefaults.standard ? OptOutMarker(name: OptOutMarker.telemetryName) : nil
+        #endif
     }
+
+    #if !os(WASI)
+    /// Creates a store whose choice also reaches the other AfterTalk programs that use `optOut`.
+    public init(defaults: UserDefaults, optOut: OptOutMarker) {
+        self.defaults = defaults
+        self.enabledKey = Self.enabledDefaultsKey
+        self.installIDKey = Self.installIDDefaultsKey
+        self.optOut = optOut
+    }
+    #endif
 
     public var isTelemetryEnabled: Bool {
         get {
+            #if !os(WASI)
+            if optOut?.isSet == true { return false }
+            #endif
             // Opt-out model: enabled by default when the key has never been written.
             if defaults.object(forKey: enabledKey) == nil {
                 return true
@@ -687,6 +707,9 @@ public struct UserDefaultsTelemetryPreferencesStore: TelemetryPreferencesStore, 
             return defaults.bool(forKey: enabledKey)
         }
         set {
+            #if !os(WASI)
+            optOut?.isSet = !newValue
+            #endif
             defaults.set(newValue, forKey: enabledKey)
         }
     }

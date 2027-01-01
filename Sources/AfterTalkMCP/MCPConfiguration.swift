@@ -81,6 +81,9 @@ public struct MCPConfiguration: Sendable, Equatable {
     /// Whether tools may connect to other computers. False for a read-only client of a daemon's remote
     /// tunnel: it could otherwise look around in the daemon's network.
     public var allowsConnections = true
+    /// Whether the client is on another computer, connected through a daemon's remote tunnel. The services
+    /// it starts cannot use passwords or private files of this computer.
+    public var isRemoteTunnel = false
     /// Where folders shared by `afp_server` keep file IDs, comments and attributes between runs
     /// (`AFPServerConfig.volumeStateDirectory`); nil keeps them in memory.
     public var volumeStateDirectory: URL?

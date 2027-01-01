@@ -20,6 +20,8 @@ final class AFPServerService: WarningService {
     private let startSettings: DaemonValue
     /// Which peers may open which volume.
     private let audiences: LiveVolumeMetaRegistry
+    /// The daemon's own files, which no volume shows.
+    private let privatePaths: @Sendable () async -> [String]
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let parsed = try DaemonServiceConfigParser.parseAFPServer(
@@ -28,6 +30,7 @@ final class AFPServerService: WarningService {
         var config = parsed.config
         config.volumeStateDirectory = start.options.volumeStateDirectory
         var volumes: [any AFPServerVolume] = []
+        let privatePaths = await start.privatePaths()
         for (volumeID, settings) in zip(UInt16(1)..., parsed.volumes) {
             let share = try AFPVolumeFactory.makeShare(
                 from: settings,
@@ -35,7 +38,8 @@ final class AFPServerService: WarningService {
                 allowGuest: config.allowGuest,
                 requiresFolder: false,
                 macEncoding: config.macEncoding,
-                unicodeNormalization: config.unicodeNormalization
+                unicodeNormalization: config.unicodeNormalization,
+                privatePaths: privatePaths
             )
             volumes.append(share.volume)
             config.volumeAccess[volumeID] = share.access
@@ -71,6 +75,7 @@ final class AFPServerService: WarningService {
         await peers.offer(server)
         id = start.id
         self.audiences = audiences
+        self.privatePaths = start.privatePaths
         self.server = server
         self.task = task
         startSettings = DaemonServiceSnapshots.encodeAFPServerConfig(
@@ -164,7 +169,8 @@ final class AFPServerService: WarningService {
                 volumeID: await server.allocateVolumeID(),
                 allowGuest: config.allowGuest,
                 macEncoding: config.macEncoding,
-                unicodeNormalization: config.unicodeNormalization
+                unicodeNormalization: config.unicodeNormalization,
+                privatePaths: await privatePaths()
             )
         } catch where settings.isDiskImage {
             throw DaemonError.invalidArgument("Failed to open classic disk image '\(settings.path)': \(error)")

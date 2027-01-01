@@ -48,7 +48,7 @@ Click **Activity…** in **Settings → MCP** (or open it from the toolbar’s *
 Run in Terminal, then start Claude Code and approve it in **Settings → MCP**:
 
 ```bash
-claude mcp add aftertalk -- aft mcp
+claude mcp add --scope user aftertalk -- aft mcp
 ```
 
 ### Claude Desktop

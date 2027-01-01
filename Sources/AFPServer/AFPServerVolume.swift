@@ -762,6 +762,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     private var stateStore: AFPVolumeStateStore?
     /// Set when the store directory lies inside this folder.
     private var storeGuard: AFPStoreGuard?
+    /// Files and folders of this computer that clients never see, as far as they are in this folder.
+    private let privatePaths: AFPPrivatePaths
     /// A save is scheduled (``stateChanged()``).
     private var savePending = false
     /// The pause between a change and saving it, so a burst of changes is written once. Grows
@@ -784,8 +786,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
         macEncoding: MacScriptEncoding = .macRoman,
         unicodeNormalization: AFPUnicodeNormalization = .nfc,
-        autoRestoreTypeCreator: Bool = false
+        autoRestoreTypeCreator: Bool = false,
+        privatePaths: [String] = []
     ) {
+        self.privatePaths = AFPPrivatePaths(privatePaths, root: rootPath)
         self.metadata = LocalVolumeMetadataBox(
             name: name,
             isReadOnly: readOnly,
@@ -1760,12 +1764,14 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if let storeGuard, storeGuard.hides(resolved, below: root) {
             throw AFPVolumeError(.accessDenied, "AfterTalk's own data")
         }
+        if privatePaths.hides(resolved) { throw AFPVolumeError(.accessDenied, "AfterTalk's own files") }
         return url
     }
 
-    /// The folders around the store directory stay where they are (``AFPStoreGuard``).
+    /// The folders around the store directory (``AFPStoreGuard``) and around private files
+    /// (``AFPPrivatePaths``) stay where they are.
     private func refuseMovingStore(_ url: URL) throws {
-        if let storeGuard, storeGuard.needs(url) {
+        if storeGuard?.needs(url) == true || privatePaths.needs(url) {
             throw AFPVolumeError(.accessDenied, "holds AfterTalk's own data")
         }
     }
@@ -2162,9 +2168,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         return UInt16(clamping: contents.count { item in
             let name = item.lastPathComponent
             if AFPHostName.isHidden(name) || isShadowed(name) { return false }
-            // Only a link can lead out, only one name can be the hidden store, and checking every file would slow down large folders.
+            // Only a link can lead out, only a few names are hidden, and checking every file would slow down large folders.
             let isLink = (try? item.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? true
-            return !(isLink || name == storeGuard?.name) || (try? contained(join(relativePath, name))) != nil
+            return !(isLink || name == storeGuard?.name || privatePaths.names.contains(name)) || (try? contained(join(relativePath, name))) != nil
         })
     }
 

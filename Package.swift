@@ -806,6 +806,7 @@ var packageTargets: [Target] = [
 ]
 
 var crashReportingDependencies: [Target.Dependency] = [
+    "Utilities",
     .product(name: "Logging", package: "swift-log"),
 ]
 

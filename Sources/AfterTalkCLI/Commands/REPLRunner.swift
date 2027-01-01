@@ -142,6 +142,14 @@ enum TerminalHelpers {
 // MARK: - Command Helpers
 
 enum REPLRunner {
+    /// Puts `--` in front of the first negative number. ArgumentParser would take it for options, and
+    /// resource IDs are often negative (`resdump "Some App" icl8 -16455`).
+    static func protectingNegativeNumbers(_ words: [String]) -> [String] {
+        guard !words.contains("--"),
+              let index = words.firstIndex(where: { $0.hasPrefix("-") && Int($0) != nil }) else { return words }
+        return Array(words[..<index]) + ["--"] + Array(words[index...])
+    }
+
     /// Execute a CLI command
     static func executeCommand(_ input: String, state: CLIState) async throws -> Bool {
         let parts = parseCommandLine(input)
@@ -152,7 +160,10 @@ enum REPLRunner {
 
         // Use ArgumentParser's built-in dispatch
         do {
-            var cmd = try REPLCommands.Root.parseAsRoot(parts)
+            var cmd = try REPLCommands.Root.parseAsRoot(protectingNegativeNumbers(parts))
+            // Before, for a command that changes the volume, and after, for one that lists a folder first.
+            state.forgetCompletions()
+            defer { if !(cmd is Ls) { state.forgetCompletions() } }
             if var asyncCmd = cmd as? any AsyncParsableCommand {
                 try await asyncCmd.run()
             } else {

@@ -189,7 +189,7 @@ extension MCPToolRegistrar {
                 sessionID: try reqString(args, "session_id"),
                 volume: args["volume"]?.stringValue,
                 path: try reqString(args, "path"),
-                content: try reqString(args, "content"),
+                content: try reqString(args, "content", allowingEmpty: true),
                 encoding: args["encoding"]?.stringValue ?? "macroman",
                 fileType: args["file_type"]?.stringValue,
                 creator: args["creator"]?.stringValue,

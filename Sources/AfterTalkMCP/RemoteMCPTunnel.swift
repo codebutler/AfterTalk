@@ -120,6 +120,7 @@ public enum DaemonMCPTunnelFactory {
             allowedLocalRoots: roots
         )
         mcpConfig.allowsConnections = !effectiveReadOnly
+        mcpConfig.isRemoteTunnel = true
         mcpConfig.privateLocalPaths = DaemonPrivateFiles.paths(
             config: config, configURL: configURL, identityURL: identityURL
         )

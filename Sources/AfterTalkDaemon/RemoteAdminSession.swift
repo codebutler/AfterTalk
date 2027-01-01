@@ -315,7 +315,25 @@ public actor RemoteAdminDispatcher {
         let id = UUID()
         sessions[id] = LiveSession(peerID: peerID, role: role, close: close)
         startRevocationWatchdog()
+        Task { await recordVisit(of: peerID) }
         return id
+    }
+
+    /// Saves when a paired key was last used (``AuthorizedAdminKey/lastSeenAt``). A client that
+    /// reconnects all the time does not rewrite `daemon.json` each time.
+    func recordVisit(of peerID: String, at now: Date = Date()) async {
+        guard let known = AdminPairingAuthority.indexOfClient(peerID: peerID, in: configSnapshot) else { return }
+        if let seen = configSnapshot.remoteManagement.authorizedAdmins[known].lastSeenAt,
+           abs(now.timeIntervalSince(seen)) < 300 { return }
+        do {
+            try await editConfig { config in
+                // It may have been revoked meanwhile.
+                guard let index = AdminPairingAuthority.indexOfClient(peerID: peerID, in: config) else { return }
+                config.remoteManagement.authorizedAdmins[index].lastSeenAt = now
+            }
+        } catch {
+            logger.warning("Could not save when \(peerID.prefix(12)) was last seen: \(error.localizedDescription)")
+        }
     }
 
     func unregisterSession(_ id: UUID) {
@@ -549,7 +567,9 @@ public actor RemoteAdminDispatcher {
                 return .services(list)
 
             case .startService(let kind, let cfg, let sid):
-                let val = try await supervisor.startService(kind: kind, config: cfg, serviceID: sid)
+                let val = try await supervisor.startService(
+                    kind: kind, config: cfg, serviceID: sid, secrets: .remoteClient
+                )
                 return .value(val)
 
             case .startConfiguredService(let sid):
@@ -569,7 +589,9 @@ public actor RemoteAdminDispatcher {
                 return .value(val)
 
             case .serviceAction(let sid, let action, let params):
-                let val = try await supervisor.serviceAction(serviceID: sid, action: action, params: params)
+                let val = try await supervisor.serviceAction(
+                    serviceID: sid, action: action, params: params, secrets: .remoteClient
+                )
                 return .value(val)
 
             case .browseHostPath(let path):
