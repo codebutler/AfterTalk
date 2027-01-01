@@ -32,15 +32,15 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$VM_PASSWORD"\n' > "$ASKPASS"
 chmod 700 "$ASKPASS"
 
 printf 'VM password: ' >&2
-read -rs VM_PASSWORD
+IFS= read -rs VM_PASSWORD
 printf '\n' >&2
 
-PUBKEY="$(cat ~/.ssh/id_ed25519.pub)"
 VM_PASSWORD="$VM_PASSWORD" DISPLAY=:0 SSH_ASKPASS="$ASKPASS" SSH_ASKPASS_REQUIRE=force \
   ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
   -o PreferredAuthentications=keyboard-interactive,password \
   <vm-user>@<vm-host> \
-  "mkdir -p ~/.ssh && chmod 700 ~/.ssh && (grep -qxF '$PUBKEY' ~/.ssh/authorized_keys 2>/dev/null || echo '$PUBKEY' >> ~/.ssh/authorized_keys) && chmod 600 ~/.ssh/authorized_keys" </dev/null
+  'umask 077 && mkdir -p ~/.ssh && key=$(cat) && (grep -qxF "$key" ~/.ssh/authorized_keys 2>/dev/null || printf "%s\n" "$key" >> ~/.ssh/authorized_keys)' \
+  < ~/.ssh/id_ed25519.pub
 
 rm -f "$ASKPASS"
 unset VM_PASSWORD
@@ -114,7 +114,7 @@ end tell"
 # 3. Type ASCII text via an environment variable so secrets never appear in `ps` / shell history
 #    (optionally add `with modifiers {command}` / `{shift}` / `{option}` / `{control}`)
 printf 'Text to type: ' >&2
-read -rs UTM_TEXT
+IFS= read -rs UTM_TEXT
 printf '\n' >&2
 UTM_TEXT="$UTM_TEXT" osascript -e "tell application \"UTM\"
     set vm to virtual machine named \"$VM_NAME\"
@@ -138,7 +138,7 @@ end tell"
    ```
 2. **Capture the VM screen** with `capture screen vm to POSIX file "/tmp/utm-screen.png"` and inspect the PNG dimensions/pixel coordinates of the target row or toggle (for example, the info `(i)` button next to **By Category → File System Extensions**, the **AfterTalk File System** toggle, or the **Allow in the Background** toggle for `SMAppService`).
 3. **Click the target** with `input mouse click vm at {x, y}` using the exact PNG pixel coordinates.
-4. **Authenticate if prompted** by macOS (`Touch ID or enter password`): read the password into `UTM_TEXT` with `read -rs` and send it via `input keystroke vm text (system attribute "UTM_TEXT")` (never passing the literal password in `osascript -e` argv), followed by `input scan code vm codes {28, 156}` (Enter).
+4. **Authenticate if prompted** by macOS (`Touch ID or enter password`): reuse step 3 of the `osascript` examples above — read the password into `UTM_TEXT` with `IFS= read -rs UTM_TEXT` and pass it with the command-scoped `UTM_TEXT="$UTM_TEXT" osascript ...` assignment so `input keystroke vm text (system attribute "UTM_TEXT")` receives the value without exposing it in `osascript -e` argv — followed by `input scan code vm codes {28, 156}` (Enter).
 5. **Re-capture** `/tmp/utm-screen.png` and verify the UI state changed, then cross-check via SSH (`launchctl`, `FSClient`, `mount -F -t aft`).
 
 ---
@@ -151,18 +151,19 @@ Build on the host (never replacing the host's `/Applications/AfterTalk.app` or `
 
 ```bash
 # Copy signed AfterTalk.app and signed aft CLI into the VM staging directory
-rsync -az --delete /path/to/Build/Products/Release/AfterTalk.app/ <vm-user>@<vm-host>:/tmp/AfterTalk.app/
-scp -o BatchMode=yes /path/to/signed/aft <vm-user>@<vm-host>:/tmp/aft
+rsync -az --delete -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
+  /path/to/Build/Products/Release/AfterTalk.app/ <vm-user>@<vm-host>:/tmp/AfterTalk.app/
+scp -o BatchMode=yes -o ConnectTimeout=5 /path/to/signed/aft <vm-user>@<vm-host>:/tmp/aft
 ```
 
-Install into `/Applications/AfterTalk.app` inside the VM (or run `scripts/install-daemon.sh` inside the VM when testing the launchd daemon installer directly):
+Install into `/Applications/AfterTalk.app` inside the VM (or run `scripts/install-daemon.sh` inside the VM when testing the launchd daemon installer directly). Non-interactive `sudo -n` commands over `BatchMode=yes` SSH require a `NOPASSWD` sudo test account inside the disposable VM; otherwise run these commands in an interactive VM terminal where `sudo` can prompt normally:
 
 ```bash
 ssh -o BatchMode=yes <vm-user>@<vm-host> '
-  sudo rm -rf /Applications/AfterTalk.app
-  sudo cp -R /tmp/AfterTalk.app /Applications/AfterTalk.app
-  sudo chown -R root:wheel /Applications/AfterTalk.app
-  sudo xattr -rd com.apple.quarantine /Applications/AfterTalk.app 2>/dev/null || true
+  sudo -n rm -rf /Applications/AfterTalk.app
+  sudo -n cp -R /tmp/AfterTalk.app /Applications/AfterTalk.app
+  sudo -n chown -R root:wheel /Applications/AfterTalk.app
+  sudo -n xattr -rd com.apple.quarantine /Applications/AfterTalk.app 2>/dev/null || true
 '
 ```
 
