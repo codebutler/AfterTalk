@@ -13,6 +13,7 @@ import HybridCrypto
 import Logging
 import Utilities
 public import AppleTalkP2P
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOPosix
 
@@ -70,6 +71,28 @@ enum AdminSessionLimit {
         open.count < maximum
             && open.count(where: { $0.peerID == peerID }) < maximum / 4
             && (role == .admin || open.count(where: { $0.role != .admin }) < maximum * 3 / 4)
+    }
+}
+
+/// The places for admin sessions that are taken. A place is taken while a pairing is written to
+/// `daemon.json`, which is outside the dispatcher, so it has a lock.
+final class AdminSessionPlaces: Sendable {
+    private let taken = NIOLockedValueBox<[UUID: (peerID: String, role: AdminRole)]>([:])
+    private let maximum: Int
+
+    init(maximum: Int) { self.maximum = maximum }
+
+    /// Returns false when ``AdminSessionLimit`` does not admit one more session.
+    func take(_ id: UUID, peerID: String, role: AdminRole) -> Bool {
+        taken.withLockedValue { taken in
+            guard AdminSessionLimit.admits(peerID: peerID, role: role, open: Array(taken.values), maximum: maximum) else { return false }
+            taken[id] = (peerID, role)
+            return true
+        }
+    }
+
+    func release(_ id: UUID) {
+        taken.withLockedValue { _ = $0.removeValue(forKey: id) }
     }
 }
 
@@ -225,8 +248,8 @@ public actor RemoteAdminDispatcher {
     private var configRevision: UInt64 = 0
     /// Authenticated sessions, so that revoking a key can end them.
     private var sessions: [UUID: LiveSession] = [:]
-    /// The peer ID of each client whose invite is being checked, until its session is registered.
-    private var pairingClients: [String] = []
+    /// One for each of ``sessions``, and for each client that has paired and whose session is not registered yet.
+    private let places = AdminSessionPlaces(maximum: maximumSessions)
     private var pendingHandshakes: [PendingHandshake] = []
     private var revocationWatchdog: Task<Void, Never>?
     private let revocationCheckInterval: Duration
@@ -328,34 +351,21 @@ public actor RemoteAdminDispatcher {
     /// Records an authenticated session. Returns `nil` when too many are open.
     ///
     /// - Parameters:
-    ///   - hasPaired: Whether the client paired in this handshake. ``handlePairing(clientID:clientLabel:pairingProof:transcriptHash:)``
-    ///     has then checked the limit. Its invite is used up, so it is not refused here.
+    ///   - place: The place that ``handlePairing(clientID:clientLabel:pairingProof:transcriptHash:)`` took for
+    ///     a client that paired in this handshake. Its invite is used up, so it is not refused here.
     ///   - close: Closes the connection and with it every tunnel inside it.
     func registerSession(
         peerID: String,
         role: AdminRole,
-        hasPaired: Bool,
+        place: UUID?,
         close: @escaping @Sendable () async -> Void
     ) -> UUID? {
-        if hasPaired { endPairing(of: peerID) }
-        guard hasPaired || AdminSessionLimit.admits(
-            peerID: peerID, role: role, open: openSessions, maximum: Self.maximumSessions
-        ) else { return nil }
-        let id = UUID()
+        let id = place ?? UUID()
+        guard place != nil || places.take(id, peerID: peerID, role: role) else { return nil }
         sessions[id] = LiveSession(peerID: peerID, role: role, close: close)
         startRevocationWatchdog()
         Task { await recordVisit(of: peerID) }
         return id
-    }
-
-    /// The open sessions, and a place for each client that is pairing. Its role is not known yet, so it
-    /// counts as one that leaves room for administrators.
-    private var openSessions: [(peerID: String, role: AdminRole)] {
-        sessions.values.map { ($0.peerID, $0.role) } + pairingClients.map { ($0, .readOnly) }
-    }
-
-    private func endPairing(of peerID: String) {
-        if let index = pairingClients.firstIndex(of: peerID) { pairingClients.remove(at: index) }
     }
 
     /// Saves when a paired key was last used (``AuthorizedAdminKey/lastSeenAt``). A client that
@@ -377,6 +387,7 @@ public actor RemoteAdminDispatcher {
 
     func unregisterSession(_ id: UUID) {
         sessions.removeValue(forKey: id)
+        places.release(id)
     }
 
     /// Whether the session may still act with the role that it authenticated with.
@@ -398,6 +409,7 @@ public actor RemoteAdminDispatcher {
     private func endUnauthorizedSessions() {
         for (id, session) in sessions where !isSessionAuthorized(id) {
             sessions.removeValue(forKey: id)
+            places.release(id)
             logger.notice("Closing admin session of \(session.peerID.prefix(12)): its key was revoked, its role changed, or Remote Management was switched off.")
             Task {
                 // Lets the reply to a client that revoked its own key go out first. The session
@@ -495,33 +507,31 @@ public actor RemoteAdminDispatcher {
     /// Keeps the invite and refuses when there is no place for the client's session.
     ///
     /// - Parameter transcriptHash: Transcript hash of the handshake that carried the proof.
+    /// - Returns: The place taken is for ``registerSession(peerID:role:place:close:)``.
     func handlePairing(
         clientID: Data, clientLabel: String, pairingProof: Data, transcriptHash: Data
-    ) async throws -> AdminPairingResult {
+    ) async throws -> (result: AdminPairingResult, place: UUID) {
         let identity = daemonIdentity
-        let peerID = clientID.p2pHexString
-        let open = openSessions
-        // Holds the place while the configuration is saved. ``registerSession(peerID:role:hasPaired:close:)``
-        // gives it to the session.
-        pairingClients.append(peerID)
+        let place = UUID()
         var hasPaired = false
-        defer { if !hasPaired { endPairing(of: peerID) } }
-        var result = try await editConfig { config in
+        defer { if !hasPaired { places.release(place) } }
+        var result = try await editConfig { [places] config in
             var changed = config
             let result = try AdminPairingAuthority.verifyAndConsumePairing(
                 clientID: clientID, clientLabel: clientLabel, pairingProof: pairingProof,
                 transcriptHash: transcriptHash, daemonIdentity: identity, config: &changed
             )
-            guard AdminSessionLimit.admits(
-                peerID: peerID, role: result.role, open: open, maximum: Self.maximumSessions
-            ) else { throw DaemonError.unauthorized(Self.tooManySessions) }
+            // Only now, so that nobody without an invite can hold a place.
+            guard places.take(place, peerID: clientID.p2pHexString, role: result.role) else {
+                throw DaemonError.unauthorized(Self.tooManySessions)
+            }
             config = changed
             return result
         }
         hasPaired = true
         result.hostName = configSnapshot.hostName
         result.hostID = configSnapshot.hostID
-        return result
+        return (result, place)
     }
 
     /// Authorizes a peer ID against `configSnapshot.remoteManagement.authorizedAdmins`.
@@ -1025,7 +1035,7 @@ public actor LocalAdminControlServer {
         guard let sessionID = await dispatcher.registerSession(
             peerID: client.peerID,
             role: role,
-            hasPaired: client.hasPaired,
+            place: client.place,
             close: { await transport.close() }
         ) else {
             let rejection = AdminHandshakeAck.rejected(RemoteAdminDispatcher.tooManySessions)

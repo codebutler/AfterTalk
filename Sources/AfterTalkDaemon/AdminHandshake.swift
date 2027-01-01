@@ -360,8 +360,8 @@ enum AdminServerHandshake {
     struct AuthenticatedClient: Sendable {
         let peerID: String
         let role: AdminRole
-        /// Whether it used an invite in this handshake.
-        let hasPaired: Bool
+        /// The place for its session, if it used an invite in this handshake.
+        let place: UUID?
         let ack: AdminHandshakeAck
         let sender: AdminRecordSender
         var opener: RecordOpener
@@ -419,13 +419,13 @@ enum AdminServerHandshake {
             }
             let encrypted = AdminRecordSender(transport: transport, key: keys.send)
             sender = encrypted
-            let proof = try CBORCodableDecoder().decode(AdminHandshakeProof.self, from: proofFrame)
             let (client, ack) = try await admit(
-                proof, transcriptHash: transcriptHash, dispatcher: dispatcher, daemonIdentity: daemonIdentity,
+                CBORCodableDecoder().decode(AdminHandshakeProof.self, from: proofFrame),
+                transcriptHash: transcriptHash, dispatcher: dispatcher, daemonIdentity: daemonIdentity,
                 requiredClientID: requiredClientID
             )
             return AuthenticatedClient(
-                peerID: client.peerID, role: ack.role, hasPaired: proof.pairingProof != nil,
+                peerID: client.peerID, role: ack.role, place: ack.place,
                 ack: ack.frame, sender: encrypted, opener: opener
             )
         } catch {
@@ -444,7 +444,7 @@ enum AdminServerHandshake {
     private static func admit(
         _ proof: AdminHandshakeProof, transcriptHash: Data, dispatcher: RemoteAdminDispatcher,
         daemonIdentity: NodeIdentity, requiredClientID: String?
-    ) async throws -> (client: NodePublicKeys, ack: (role: AdminRole, frame: AdminHandshakeAck)) {
+    ) async throws -> (client: NodePublicKeys, ack: (role: AdminRole, place: UUID?, frame: AdminHandshakeAck)) {
         guard let client = NodePublicKeys(bundle: proof.clientKeys),
               HybridSignature.verify(
                   proof.signature,
@@ -460,11 +460,11 @@ enum AdminServerHandshake {
         }
 
         if let pairingProof = proof.pairingProof {
-            let result = try await dispatcher.handlePairing(
+            let (result, place) = try await dispatcher.handlePairing(
                 clientID: client.id, clientLabel: proof.clientLabel, pairingProof: pairingProof,
                 transcriptHash: transcriptHash
             )
-            return (client, (result.role, .accepted(
+            return (client, (result.role, place, .accepted(
                 hostName: result.hostName, hostID: result.hostID, daemonPeerID: result.daemonPeerID,
                 role: result.role, pairingResult: result
             )))
@@ -473,7 +473,7 @@ enum AdminServerHandshake {
             throw DaemonError.unauthorized("This client is not authorized on the daemon.")
         }
         let config = await dispatcher.currentConfig()
-        return (client, (role, .accepted(
+        return (client, (role, nil, .accepted(
             hostName: config.hostName, hostID: config.hostID, daemonPeerID: daemonIdentity.peerCode,
             role: role, pairingResult: nil
         )))
