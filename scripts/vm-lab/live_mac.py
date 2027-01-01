@@ -327,7 +327,7 @@ class Mac:
     def prepare(self) -> None:
         """Copy the pristine disk and write the emulator's configuration."""
         if self.sound is not None:
-            self._env.update(SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILE=str(self.sound))
+            self._env.update(SDL_AUDIODRIVER=os.environ.get("AFT_SOUND", "disk"), SDL_DISKAUDIOFILE=str(self.sound))
         shutil.rmtree(self.dir, ignore_errors=True)
         self.dir.mkdir(parents=True)
         self.shots_dir.mkdir(parents=True, exist_ok=True)
@@ -407,6 +407,8 @@ class Mac:
         for process in reversed(self._processes):
             if process.poll() is None:
                 process.kill()
+            elif process.returncode:
+                log(f"{self.id}: {process.args[0]} had ended with {process.returncode}")
             process.wait()
         self._processes.clear()
 

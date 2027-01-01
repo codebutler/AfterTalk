@@ -1,4 +1,4 @@
-# Temporary: runs only on this branch. Try 17.
+# Temporary: runs only on this branch. Try 18.
 name: Chat app
 permissions:
   contents: read
@@ -75,6 +75,10 @@ jobs:
         include:
           - run: live_chat_app.py --print-screenshots
           - run: live_mcp_script.py --print-screenshots
+          - {run: live_chat_app.py --print-screenshots --sound Grace Alan Edsger, sound: disk}
+          - {run: live_chat_app.py --print-screenshots --sound Grace Alan Edsger, sound: dummy}
+          - {run: live_chat_app.py --print-screenshots --sound Grace Alan Edsger, sound: disk}
+          - {run: live_chat_app.py --print-screenshots --sound Grace Alan Edsger, sound: dummy}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -88,4 +92,4 @@ jobs:
             libxrandr2 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libvulkan1 mesa-vulkan-drivers
           sudo cp sheepshaver/SheepShaver snowemu /usr/local/bin/
           sudo sysctl vm.mmap_min_addr=0
-      - run: sudo python3 -u scripts/vm-lab/${{ matrix.run }} --aft aft-bin/aft
+      - run: sudo AFT_SOUND=${{ matrix.sound || 'disk' }} python3 -u scripts/vm-lab/${{ matrix.run }} --aft aft-bin/aft

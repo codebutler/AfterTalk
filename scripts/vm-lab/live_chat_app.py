@@ -130,6 +130,7 @@ def main() -> int:
     parser.add_argument("--aft", type=Path, required=True)
     parser.add_argument("--program", type=Path, default=PROGRAM, help="AfterTalk Chat as MacBinary")
     parser.add_argument("--print-screenshots", action="store_true", help="also write screenshots to the log as base64")
+    parser.add_argument("--sound", action="store_true", help="record what Mac OS 9.0.4 says")
     parser.add_argument("people", nargs="*", help=f"default: {' '.join(PEOPLE)}")
     args = parser.parse_args()
     names = args.people or list(PEOPLE)
@@ -152,7 +153,7 @@ def main() -> int:
             for index, name in enumerate(names):
                 kind = SnowMac if PEOPLE[name] == "system-6.0.8" else Mac
                 macs[name] = kind(PEOPLE[name], network, work, ROOT / "assets", shots, 70 + index)
-                if name == "Edsger":
+                if name == "Edsger" and args.sound:
                     macs[name].sound = macs[name].dir / "sound.raw"
                 macs[name].prepare()
                 install(macs[name], program)
@@ -210,12 +211,12 @@ def main() -> int:
                 heard = macs["Edsger"].sound
                 macs["Edsger"].choose_menu((128, 10), (150, 82), "speak")
                 time.sleep(5)
-                before = heard.stat().st_size if heard.exists() else 0
+                before = heard.stat().st_size if heard and heard.exists() else 0
                 for text in ("This is a test", "And one more [[volm 0]] test"):
                     say(macs["Grace"], text, room, f"Grace: {text}")
                 time.sleep(12)
-                spoken = heard.read_bytes()[before:] if heard.exists() else b""
-                if save_sound(spoken, shots / "spoken.wav") < 500:
+                spoken = heard.read_bytes()[before:] if heard and heard.exists() else b""
+                if heard and save_sound(spoken, shots / "spoken.wav") < 500:
                     log("PROBLEM Edsger: nothing was spoken")
                     ok = False
                 macs["Edsger"].screenshot("spoken")
@@ -270,6 +271,8 @@ def main() -> int:
         finally:
             for mac in macs.values():
                 mac.stop()
+                if mac.sound:
+                    print("--- The emulator\n" + mac.dir.joinpath("emulator.log").read_text(errors="replace")[-3000:])
             room.stop()
     print("--- The last lines of the room\n" + "\n".join(line[:300] for line in room.text().splitlines()[-40:]))
     if args.print_screenshots:
