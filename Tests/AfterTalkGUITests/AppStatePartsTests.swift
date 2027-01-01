@@ -268,14 +268,19 @@ struct AppStatePartsTests {
         #expect(chooser.rows.last?.liveDisplayName == "Quadra")
         #expect(chooser.savedServer(for: discovery.nbp.afpServers[0]) != nil)
 
-        // Found over TCP/IP too, only that row stays, and the saved AppleTalk connection is offered again.
+        // Found over TCP/IP too, it can still be reached over AppleTalk, at the address it has now.
+        discovery.nbp.afpServers = [.init(
+            object: "Quadra", type: "AFPServer", zone: "*", network: 1, node: 9, socket: 128, interface: interface
+        )]
         discovery.slp.servers = [SLPAFPServer(
             id: "slp", serviceName: "Quadra", host: "10.0.0.2", port: 548, url: "afp://10.0.0.2", slpVersion: .v2,
             supportedUAMs: [], supportedAFPVersions: [], hasCompatibleUAM: true
         )]
-        #expect(chooser.rows.count == 4)
-        guard case .saved(let server)? = chooser.rows.last else { Issue.record("no saved row"); return }
-        #expect(server.transportType == transport)
+        #expect(chooser.rows.count == 3)
+        guard case .discovered(let server)? = chooser.rows.last else { Issue.record("no AppleTalk row"); return }
+        #expect(server.node == 9)
+        saved.seedDemo([])
+        #expect(chooser.rows.count == 2, "TCP/IP alone is enough for a server that is not saved")
     }
 
     @Test("A typed port is used although the server could not use the port before")

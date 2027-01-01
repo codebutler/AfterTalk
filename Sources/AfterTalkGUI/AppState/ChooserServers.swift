@@ -85,7 +85,10 @@ final class ChooserServers {
         // Deduplicate NBP AFPServer rows against live Bonjour and SLP servers, preferring TCP/IP.
         // When both report a ServerSignature, compare signatures directly so two distinct servers
         // sharing a name stay separate (and receive transport suffixes); otherwise match by name.
+        // A server that the user saved over AppleTalk keeps its row, which has its address of today.
+        let savedOverAppleTalk = saved.servers.filter { $0.transportType != "tcp" }
         let survivingNBP = discovered.filter { disc in
+            if savedOverAppleTalk.contains(where: { discoveredServer(disc, matchesSaved: $0) }) { return true }
             let matchedBonjour = bonjour.contains { b in
                 if let bSig = b.serverSignature, !bSig.isEmpty,
                    let dSig = disc.serverSignature, !dSig.isEmpty {
@@ -151,7 +154,6 @@ final class ChooserServers {
         let savedOnly = saved.servers.filter { saved in
             switch saved.transportType {
             case "ethertalk", "ltoudp", "tashtalk", "aurp":
-                // A server that is listed over TCP/IP does not stand in for the saved AppleTalk connection.
                 return !survivingNBP.contains { discoveredServer($0, matchesSaved: saved) }
             case "tcp":
                 return !bonjour.contains { bonjourServer($0, matchesSaved: saved) }
