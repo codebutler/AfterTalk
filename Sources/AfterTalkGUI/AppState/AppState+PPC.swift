@@ -108,7 +108,7 @@ extension AppState {
 
     /// AppleTalk interface(s) currently selected in Settings -> Network for Program Linking.
     ///
-    /// Uses `browseInterfaces` (respecting `links.browseScope` `.automatic` / `.interfaces(...)`
+    /// Uses `browseInterfaces` (respecting the networks that are off in Settings
     /// plus enabled LToUDP, TashTalk, and AURP transports). Falls back to
     /// `[links.defaultInterface]` only when `browseInterfaces` is empty (and the user has
     /// not explicitly disabled all interfaces) and `links.defaultInterface` is non-empty.
@@ -117,7 +117,7 @@ extension AppState {
         if !configured.isEmpty {
             return configured
         }
-        if case .interfaces(let selected) = links.browseScope, selected.isEmpty {
+        if !links.offInterfaces.isEmpty {
             return []
         }
         if !links.defaultInterface.isEmpty && links.defaultInterface != "(none)" {

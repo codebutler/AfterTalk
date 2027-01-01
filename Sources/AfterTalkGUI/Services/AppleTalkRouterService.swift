@@ -308,7 +308,7 @@ final class AppleTalkRouterService {
     @State var aurpModalPeer: String = ""
     @State var aurpModalLocalPort: String = "\(AppleTalkRouterConfig.Defaults.aurpLocalPort)"
     @State var aurpModalError: String = ""
-    @State var selectedTabIndex: Int32 = 0 // 0 = Ports, 1 = Routing Table, 2 = Zones, 3 = Log
+    @State var selectedTabIndex: Int32 = 0 // 0 = Ports, 1 = Routing Table, 2 = Zones, 3 = Log, 4 = Firewall
     @State var phase1TransitionRouting: Bool = false
     @State var autoStart: Bool = false
     @State var isRunning: Bool = false
@@ -316,6 +316,8 @@ final class AppleTalkRouterService {
     @State var errorMessage: String = ""
     @State var snapshot: RouterSnapshot = .stopped
     @State var activityLog: [RouterActivityLogEntry] = []
+    /// What the firewall blocked for the router, peers, MacIP and dial-in. Demos have a log of their own.
+    @State private(set) var firewallLog = PacketFirewallLog.shared
 
     private static let maxLogEntries = 250
     private var previousRouteStates: [String: RouteState] = [:]
@@ -1003,6 +1005,17 @@ final class AppleTalkRouterService {
             )
         )
         let now = Date()
+        let blocked = PacketFirewallLog()
+        func block(_ rule: PacketFirewallRule, _ origin: String, _ source: String, _ destination: String, _ count: Int, _ age: TimeInterval) {
+            for _ in 0..<count {
+                blocked.record(rule, origin: origin, source: source, destination: destination, at: now.addingTimeInterval(-age))
+            }
+        }
+        block(.malformedNBP, "aurp:air.globaltalk.example:387", "4204.17", "100.42.2", 12, 48)
+        block(.remoteZoneChange, "aurp:air.globaltalk.example:387", "5100.9", "100.42.6", 3, 410)
+        block(.broadcastEcho, "aurp:air.globaltalk.example:387", "4207.130", "200.255.4", 1, 1260)
+        block(.pingOfDeath, "MacIP", "192.168.199.14", "192.168.199.11", 45, 2105)
+        firewallLog = blocked
         activityLog = [
             RouterActivityLogEntry(timestamp: now.addingTimeInterval(-32), category: "Route", source: "aurp:air.globaltalk.example:387", message: "Net 5100 changed state Good to Suspect (missed RTMP keepalive)."),
             RouterActivityLogEntry(timestamp: now.addingTimeInterval(-185), category: "Zone", source: "aurp:air.globaltalk.example:387", message: "Learned zones \"GlobalTalk\", \"RetroNet\" via ZIP."),
@@ -1021,6 +1034,7 @@ final class AppleTalkRouterService {
         errorMessage = ""
         snapshot = .stopped
         activityLog.removeAll()
+        firewallLog = .shared
         customSerialPathPortIDs.removeAll()
         loadPersistedPorts()
     }

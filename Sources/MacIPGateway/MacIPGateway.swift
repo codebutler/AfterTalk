@@ -44,7 +44,7 @@ public enum MacIPGatewayConfigError: Error, LocalizedError, Equatable, Sendable 
 public struct MacIPGatewayConfiguration: Sendable, Equatable {
     /// Canonical single-source-of-truth defaults shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
     public enum Defaults {
-        public static let gatewayName = "AfterTalk MacIP"
+        public static var gatewayName: String { ComputerName.system }
         public static let zone = "*"
         public static let subnetCIDR = "192.168.199.0/24"
         public static let socket: UInt8 = MacIPConstants.defaultSocket
@@ -297,6 +297,8 @@ public actor MacIPGateway {
 
     private var leases: MacIPLeaseManager
     private var reassembler = IPv4Reassembler()
+    private let firewall = PacketFirewall()
+    private var firewallLog = PacketFirewallLog.shared
     private let makeUplink: MacIPUplinkFactory
     private var uplink: (any MacIPUplink)?
 
@@ -851,6 +853,12 @@ public actor MacIPGateway {
             return
         }
 
+        // Before the sender's address is learned, which an attack would forge.
+        if let rule = PacketFirewall.violation(inIPv4: rawPayload) {
+            recordBlocked(parsed, by: rule)
+            return
+        }
+
         let sourceAT = AppleTalkAddress(
             network: datagram.sourceNet,
             node: datagram.sourceNode,
@@ -877,6 +885,11 @@ public actor MacIPGateway {
         if packet.destination != configuration.gatewayIP,
            configuration.subnet.isUsableHost(packet.destination),
            let peer = leases.resolve(ip: packet.destination) {
+            // Only here: many connections to the gateway or the internet do no harm to a Mac.
+            if let rule = firewall.violation(inIPv4: parsed.isFragmented ? packet.serialize() : rawPayload) {
+                recordBlocked(packet, by: rule)
+                return
+            }
             // A packet put together from fragments has to be split again. One that came whole is
             // passed on whole: it fits DDP, also when it is longer than the MTU for our own packets.
             for fragment in packet.fragment(mtu: parsed.isFragmented ? configuration.mtu : MacIPMTU.maxDDPPayload) {
@@ -891,6 +904,15 @@ public actor MacIPGateway {
         }
 
         await uplink?.handleInboundPacket(packet)
+    }
+
+    /// Keeps what a test blocks out of the log that every other test shares.
+    func setFirewallLog(_ log: PacketFirewallLog) { firewallLog = log }
+
+    private func recordBlocked(_ packet: IPv4Packet, by rule: PacketFirewallRule) {
+        firewallLog.record(
+            rule, origin: "MacIP", source: packet.source.description, destination: packet.destination.description
+        )
     }
 
     /// Outbound path from the uplink back to a Classic Mac over DDP type 22.

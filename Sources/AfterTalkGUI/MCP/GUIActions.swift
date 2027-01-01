@@ -229,6 +229,9 @@ struct GUIActions {
     }
 
     private func patchSettings() -> Value {
+        if let name = params["computer_name"]?.stringValue {
+            app.computerName.choose(name)
+        }
         if let compact = params["compact_mode"]?.boolValue {
             app.setMainWindowCompact(compact)
         }

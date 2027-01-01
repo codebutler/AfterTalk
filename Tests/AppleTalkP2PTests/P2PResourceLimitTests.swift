@@ -2,7 +2,7 @@
 // What one peer may use up or reach at the expense of others (`docs/P2P_PROTOCOL.md` §7).
 
 @testable import AppleTalkP2P
-import AppleTalkCore
+@testable import AppleTalkCore
 import AppleTalkRouter
 import Foundation
 import HybridCrypto
@@ -188,5 +188,25 @@ struct P2PResourceLimitTests {
         #expect(request.zoneName.utf8.count <= 128)
         #expect(request.note.count == 140)
         #expect(request.inviteToken == nil)
+    }
+
+    @Test("A broken datagram from a peer does not get past the firewall")
+    func firewall() async throws {
+        let service = P2PAppleTalkService(virtualNetwork: 40000), log = PacketFirewallLog()
+        await service.setFirewallLog(log)
+        let (near, far) = InMemoryPeerChannelLink.makePair(peerA: "aa", peerB: "bb")
+        await service.attachPeer(
+            peerID: "bb", displayName: "B", isPublicGuest: false, remoteVirtualNetwork: 50002, policy: PortForwardingPolicy(), link: near
+        )
+        let (own, peer) = (AppleTalkAddress(network: 40000, node: 1, socket: 2), AppleTalkAddress(network: 50002, node: 1, socket: 0x90))
+        let good = NBPBuilder.lookupPacket(object: "=", type: "AFPServer", zone: "*", id: 1, address: peer)
+        for payload in [Data(good.dropLast()), good] {
+            try await far.sendDDP(DDPHelper.buildLongHeader(
+                destination: own, source: peer, protocolType: DDPConstants.protocolNBP, payload: payload
+            ))
+        }
+        #expect(try await service.readDDP()?.payload == good)
+        #expect(log.snapshot().map(\.rule) == [.malformedNBP])
+        await service.close()
     }
 }

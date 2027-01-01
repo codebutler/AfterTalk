@@ -219,12 +219,12 @@ struct P2PNetworkOwnershipTests {
         let (service, far) = await makeService()
         let total = P2PAppleTalkService.maxPendingDatagrams + 50
         for i in 0..<total {
-            try await far.sendDDP(datagram(from: 50000, payload: Data([UInt8(i >> 8), UInt8(i & 0xFF)])))
+            try await far.sendDDP(datagram(from: 50000, payload: Data([2, UInt8(i >> 8), UInt8(i & 0xFF)])))
             if i % 100 == 0 { try await Task.sleep(for: .milliseconds(5)) }
         }
         try await Task.sleep(for: .milliseconds(300))
         let first = try #require(try await service.readDDP())
-        #expect(first.payload == Data([0, 50]))
+        #expect(first.payload == Data([2, 0, 50]))
         await service.close()
     }
 

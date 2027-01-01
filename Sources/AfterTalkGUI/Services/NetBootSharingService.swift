@@ -35,7 +35,6 @@ final class NetBootSharingService {
             .value("serverIPText", get: { $0.serverIPText == $0.detectedServerIP ? "" : $0.serverIPText }, set: {
                 if !$1.isEmpty { $0.serverIPText = $1 }
             }),
-            .value("serverName", \.serverName),
             .value("tftpPortText", \.tftpPortText),
             .value("bsdpPortText", \.bsdpPortText),
             .value("afpPortText", \.afpPortText),
@@ -73,7 +72,8 @@ final class NetBootSharingService {
     @State var serverIPText: String = ""
     /// The computer's address when it was last looked up. `serverIPText` is the same unless the user changed it.
     private(set) var detectedServerIP = ""
-    @State var serverName: String = NetBootServerDefaults.serverName
+    /// The name to start with, from Settings > Network.
+    var computerName: () -> String = { ComputerName.system }
     @State var tftpPortText: String = "\(NetBootServerDefaults.tftpPort)"
     @State var bsdpPortText: String = "\(NetBootServerDefaults.bsdpPort)"
     @State var afpPortText: String = "\(NetBootServerDefaults.afpPort)"
@@ -408,7 +408,6 @@ final class NetBootSharingService {
         enablePowerPCNetBoot = true
         imagesDirectory = "/Users/classic/NetBoot"
         serverIPText = "192.168.1.42"
-        serverName = "AfterTalk NetBoot"
         tftpPortText = "69"
         bsdpPortText = "67"
         afpPortText = "548"
