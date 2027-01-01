@@ -869,6 +869,8 @@ def test_tashtalk(lab: Lab) -> None:
     copy_both_ways(lab, quiet=45)
 
 
+# Part of the Finder's progress window while it copies: left, top, right, bottom.
+COPY_WINDOW = (200, 100, 440, 170)
 SERVED, DATA, RESOURCE = payload(8, 700_001), payload(9, 500_003), payload(10, 40_001)
 
 
@@ -881,16 +883,21 @@ def add_files(lab: Lab) -> None:
 def copy_both_ways(lab: Lab, quiet: float = 8) -> None:
     """Copy the mounted volume to the Mac and a file from the Mac to it, then compare every byte.
 
-    A copy counts as finished when the screen has not changed for `quiet` seconds.
+    A copy counts as finished when the screen has not changed for `quiet` seconds and the Finder's progress window
+    is gone. On a slow line that window can stand still for longer than that in the middle of a copy.
     """
     mac = lab.mac
+
+    def copy(source: Point, target: Point, shot: str) -> None:
+        before = mac.region(*COPY_WINDOW)
+        mac.act(lambda: mac.drag(source, target), 120)
+        mac.wait_stable(quiet, 240)
+        wait_until("the Finder's copy window to close", lambda: mac.region(*COPY_WINDOW) == before, 240, 0.5)
+        mac.screenshot(shot)
+
     log("Copying the shared volume to the Mac's hard disk")
-    mac.act(lambda: mac.drag(lab.at.shared_volume, lab.at.hard_disk), 120)
-    mac.wait_stable(quiet, 240)
-    mac.screenshot("downloaded")
-    mac.act(lambda: mac.drag(lab.at.upload, lab.at.shared_volume), 120)
-    mac.wait_stable(quiet, 240)
-    mac.screenshot("uploaded")
+    copy(lab.at.shared_volume, lab.at.hard_disk, "downloaded")
+    copy(lab.at.upload, lab.at.shared_volume, "uploaded")
     expect_same("Uploaded data fork", (lab.share / "Upload Me").read_bytes(), DATA)
     expect_same("Uploaded resource fork", appledouble_resource((lab.share / "._Upload Me").read_bytes()), RESOURCE)
     lab.shut_down()
