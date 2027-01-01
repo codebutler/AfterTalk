@@ -292,7 +292,11 @@ static void Check(const unsigned char *text, short length) {
     if (length < 5 || text[0] != 'M' || text[1] != ' ') return;
     while (at < length && text[at] != ' ' && size < 31) name[size++] = text[at++];
     name[size] = 0;
-    for (at++; at < length && text[at] >= '0' && text[at] <= '9'; at++) number = number * 10 + text[at] - '0';
+    // Anyone in the room can write such a line. A number that no probe reaches in practice is not one.
+    for (at++; at < length && text[at] >= '0' && text[at] <= '9'; at++) {
+        if (number > 99999999) return;
+        number = number * 10 + text[at] - '0';
+    }
     for (i = 0; i < kMaxPeers; i++) {
         Peer *peer = &gPeers[i];
         short j = 0;
