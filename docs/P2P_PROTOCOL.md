@@ -149,6 +149,7 @@ AfterTalk defines two distinct P2P peer roles:
    - Ephemeral session permitted only while the host's `visibility == .publicOpen` and the peer is not blocked.
    - Fixed permissions (`PeerPermissions.publicGuest`): `allowAppleShare = true`, `allowPrinting = false`, `allowRouterBridge = false` (`PortForwardingPolicy.publicGuest` always forces `allowLocalLANBridge = false` and `isPublicGuest = true`).
    - At most **16** guests are served at once. A guest whose link is not up within **60 seconds** is dropped. All guests are disconnected when visibility changes from Public. A connected guest that becomes a Trusted Peer gets a new session, because permissions, bridging and AFP origin are fixed when a session starts.
+   - A node that visits a Public peer without being Public itself serves nothing to that peer: only answers to its own requests come in.
 
 #### Incoming Trust Request Disposition Order (`TrustStore.recordIncomingRequest`)
 
@@ -359,7 +360,7 @@ A signed message with the sender's keys, sealed to the recipient (§3.2), on `in
 
 - **`kind` values (`TrustInboxKind`):**
   - `"trust_request"` — request mutual trust (optionally carrying a single-use `inviteToken` for auto-approval).
-  - `"trust_accepted"` — recipient approved the request; triggers pairwise topic subscription and WebRTC connection. Without a relay, or without the peer's keys, it waits like a `trust_request`, and `trust_revoked` does too. The waiting ones are kept in the trust store (`unsentNotices`), so they also go out after a restart, until a relay answers `["OK", <event id>, true, ...]` (NIP-01).
+  - `"trust_accepted"` — recipient approved the request; triggers pairwise topic subscription and WebRTC connection. Without a relay, or without the peer's keys, it waits like a `trust_request`, and `trust_revoked` does too. The waiting ones are kept in the trust store (`unsentNotices`), so they also go out after a restart, until a relay answers `["OK", <event id>, true, ...]` (NIP-01). It undoes a Disconnect (§3.5) only if this node had asked for it, with a waiting request or an invite.
   - `"trust_revoked"` — sender revoked or blocked the peer; triggers immediate session teardown.
   - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen`.
 - **Field bounds:** `displayName` max `48` chars, `zoneName` max `32` chars, `note` max `140` chars.

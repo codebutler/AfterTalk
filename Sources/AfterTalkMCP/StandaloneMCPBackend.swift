@@ -32,7 +32,7 @@ import AFPFuse
 import AfterTalkClient
 public import AfterTalkDaemon
 import AppleTalkRouter
-import AppleTalkP2P
+public import AppleTalkP2P
 import AppleNetworkAssistant
 import ClassicMacArchives
 import MacIPGateway
@@ -97,8 +97,13 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
     var anaSessions: [String: ManagedANASession] = [:]
     var nextANASessionNumber: Int = 1
 
+    /// Closes sessions that nobody uses any more, see ``closeIdleSessionsLater()``.
+    var idleSessionTask: Task<Void, Never>?
+
     // MARK: - P2P Manager (lazy-initialized)
 
+    /// The node of the desktop app, when this backend belongs to one.
+    let appPeerManager: (@Sendable () async -> P2PManager?)?
     var p2pManager: P2PManager?
     var p2pStarted: Bool = false
 
@@ -116,8 +121,10 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         configuration: MCPConfiguration = MCPConfiguration(),
         eventBus: MCPEventBus = MCPEventBus(),
         coordinator: MachineCoordinator? = nil,
-        daemonSupervisor: DaemonSupervisor? = nil
+        daemonSupervisor: DaemonSupervisor? = nil,
+        appPeerManager: (@Sendable () async -> P2PManager?)? = nil
     ) {
+        self.appPeerManager = appPeerManager
         self.configuration = configuration
         self.eventBus = eventBus
         self.coordinator = coordinator ?? MachineCoordinator(pacingMilliseconds: configuration.perMachinePacingMilliseconds)
@@ -328,6 +335,8 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
     func closeClientState() async {
         isShuttingDown = true
         p2pDesiredEnabled = false
+        idleSessionTask?.cancel()
+        idleSessionTask = nil
 
         if let p2p = p2pManager {
             p2pStarted = false

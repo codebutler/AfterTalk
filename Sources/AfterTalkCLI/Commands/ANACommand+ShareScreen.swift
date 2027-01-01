@@ -135,7 +135,7 @@ extension ANACommand {
 
             let effectiveFPS = max(0.5, min(30.0, fps ?? (staticImage != nil ? 1.0 : 5.0)))
             let boundedDuration: Duration? = duration > 0
-                ? .milliseconds(Int((duration * 1000.0).rounded()))
+                ? .option(seconds: duration)
                 : nil
 
             let options = ANAShareScreenOptions(

@@ -198,7 +198,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "ana_command",
-            description: "Run a remote workstation admin/inspection command via Apple Network Assistant / ARD 1.x: read-only inspection (status, privileges, inventory, ping) or mutating admin actions (message, lock, unlock, launch, empty_trash, logout, restart, shutdown, sleep, wake, rename, wol, disconnect). Remote Mac requirement: **ANA 3.6-4.0 Client** or **ARD 1.0-1.2 Client** installed and enabled.",
+            description: "Run a remote workstation admin/inspection command via Apple Network Assistant / ARD 1.x: read-only inspection (status, privileges, inventory, ping) or mutating admin actions (message, lock, unlock, launch, empty_trash, logout, restart, shutdown, sleep, wake, rename, wol). disconnect closes a session, also for read-only clients. Remote Mac requirement: **ANA 3.6-4.0 Client** or **ARD 1.0-1.2 Client** installed and enabled.",
             inputSchema: objSchema(
                 properties: [
                     "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address (net.node[.sock]), or NBP 'MLS 2.0' workstation name."],
@@ -627,6 +627,16 @@ extension MCPToolRegistrar {
         }
     }
 
+    /// The actions of `gui_dispatch`. The app has other spellings of some, which need not be known.
+    public static let guiActions = [
+        "open_window", "focus_window", "close_window", "navigate", "select", "quick_look", "refresh", "patch_settings",
+        "set_view", "set_main_view", "toggle_compact_mode", "chooser.connect_saved", "network_map.set_orientation",
+        "network_map.select_node", "network_map.open_inspector", "network_map.close_inspector",
+        "network_map.refresh_inspector", "network_map.set_host_icon", "network_map.open_icon_picker", "dismiss_alert",
+        "clipboard_pull", "clipboard_push", "clipboard_type", "remote_send_key", "remote_screenshot",
+        "remote_record_start", "remote_record_stop",
+    ]
+
     static func registerGUI(_ ctx: Context) async {
         let backend = ctx.backend
 
@@ -643,11 +653,11 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "gui_dispatch",
-            description: "Dispatch a generic GUIAction onto the LOCAL host AfterTalk desktop app (open_window, focus_window, close_window, navigate, select, quick_look, refresh, patch_settings, set_view, dismiss_alert). Requires AfterTalk running with MCP Bridge enabled; controls the host GUI, not a remote Classic Mac (use ppc_send_event or ana_input for a remote Mac).",
+            description: "Dispatch a generic GUIAction onto the LOCAL host AfterTalk desktop app (windows, Finder navigation and selection, Quick Look, Chooser, Network Map, settings, clipboard and remote screens). Requires AfterTalk running with MCP Bridge enabled; controls the host GUI, not a remote Classic Mac (use ppc_send_event or ana_input for a remote Mac).",
             inputSchema: objSchema(
                 properties: [
-                    "action": ["type": "string", "enum": ["open_window", "focus_window", "close_window", "navigate", "select", "quick_look", "refresh", "patch_settings", "set_view", "dismiss_alert", "clipboard_pull", "clipboard_push", "clipboard_type", "remote_send_key", "remote_screenshot", "remote_record_start", "remote_record_stop"]],
-                    "params": ["type": "object"],
+                    "action": ["type": "string", "enum": .array(guiActions.map { .string($0) })],
+                    "params": ["type": "object", "description": "{window, tab} for open_window, focus_window and close_window; {view: 'map'|'chooser'} for set_main_view; {node_id} (or title) for network_map.select_node, .open_inspector, .open_icon_picker and .set_host_icon (+ {icon}, 'automatic' to reset); {orientation: 'topDown'|'leftToRight'} for network_map.set_orientation; {compact} for toggle_compact_mode; {item} or {step} or {close} for quick_look; {items} or {clear} for select; {view: 'icon'|'list'} for set_view."],
                 ],
                 required: ["action"]
             ),

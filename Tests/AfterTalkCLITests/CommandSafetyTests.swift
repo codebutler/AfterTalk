@@ -82,6 +82,30 @@ struct CommandSafetyTests {
         #expect(result.errorOutput.contains("--remote-endpoint"), "\(result)")
     }
 
+    @Test("A time that no number of seconds can hold does not end the command", arguments: ["inf", "1e30", "nan", "-5"])
+    func endlessTimeout(seconds: String) async throws {
+        defer { computer.remove() }
+        // It may really wait that long. A failed conversion would have ended it at once with a signal.
+        let command = try computer.start(["talk", "info", "127.0.0.1:1", "--timeout=\(seconds)"])
+        try await Task.sleep(for: .seconds(2))
+        let result = try await command.stop()
+        #expect(![SIGILL, SIGTRAP, SIGABRT, SIGSEGV].contains(result.exitCode), "\(result)")
+    }
+
+    @Test("A password can't be changed with a login method that has none", arguments: ["guest", "dhx2", "secret"])
+    func passwordMethod(name: String) async throws {
+        defer { computer.remove() }
+        let result = try await computer.aft(["afp", "passwd", "--host", "127.0.0.1", "--port", "1", "--user", "pat", "--uam", name])
+        #expect(result.exitCode == 64 && result.errorOutput.contains("dhcast128"), "\(result)")
+    }
+
+    @Test("A login without a password is an error")
+    func noPassword() async throws {
+        defer { computer.remove() }
+        let result = try await computer.aft(["afp", "connect", "--host", "127.0.0.1", "--port", "1", "--user", "pat", "--password-stdin", "-c", "ls"])
+        #expect(result.exitCode != 0 && !result.errorOutput.isEmpty, "\(result)")
+    }
+
     @Test("A server refuses a transport it does not know, instead of picking a network", arguments: ["ltupod", "slp"])
     func unknownTransport(name: String) async throws {
         defer { computer.remove() }

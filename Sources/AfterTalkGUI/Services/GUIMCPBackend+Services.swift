@@ -235,7 +235,8 @@ extension GUIMCPBackend {
                     return (false, s.isCapturing, s.errorMessage)
                 case "gui:backup":
                     let s = appState.backupService
-                    return (false, s.isSchedulerRunning, s.errorMessage)
+                    // The scheduler starts in a task of its own.
+                    return (!s.isSchedulerRunning && s.errorMessage.isEmpty, s.isSchedulerRunning, s.errorMessage)
                 default:
                     return (false, false, "")
                 }

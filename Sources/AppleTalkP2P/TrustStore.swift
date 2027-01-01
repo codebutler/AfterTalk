@@ -629,13 +629,13 @@ public final class TrustStore: @unchecked Sendable {
 
     // MARK: - Trust Request Lifecycle
 
-    /// Records whether an outgoing request was sent, or still waits for the peer's keys or a relay.
-    func setRequestSent(_ sent: Bool, peerID: String) {
+    /// Records that a relay has taken an outgoing request.
+    func markRequestSent(peerID: String) {
         let key = peerID.lowercased()
         change {
             guard let index = state.pendingRequests.firstIndex(where: { $0.peerID == key && $0.direction == .outgoing })
             else { return }
-            state.pendingRequests[index].sentAt = sent ? Date() : nil
+            state.pendingRequests[index].sentAt = Date()
             persistLocked()
         }
     }
@@ -667,6 +667,12 @@ public final class TrustStore: @unchecked Sendable {
             persistLocked()
             return req
         }
+    }
+
+    /// Whether the user asked for trust in this peer, and the peer has not answered yet.
+    func hasOutgoingRequest(to peerID: String) -> Bool {
+        let key = peerID.lowercased()
+        return lock.withLock { state.pendingRequests.contains { $0.peerID == key && $0.direction == .outgoing } }
     }
 
     public func cancelOutgoingRequest(peerID: String) {
@@ -862,6 +868,7 @@ public final class TrustStore: @unchecked Sendable {
 
     /// Called when a peer we sent an outgoing request to sends back `trust_accepted`.
     /// - Parameter inviteToken: The one in the answer, if it is to a request in the Lobby.
+    /// - Returns: The peer, or nil if there was no such request and the peer is not trusted.
     @discardableResult
     public func markOutgoingAccepted(
         peerID: String,

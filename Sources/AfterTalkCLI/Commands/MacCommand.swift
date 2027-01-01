@@ -331,9 +331,15 @@ struct MacCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Maximum nested archive layers when using --recursive (default: 4)")
         var maxDepth: Int = 4
 
+        @OptionGroup var sizeLimit: UnpackSizeOption
+
         /// Unpacks up to `maxDepth` layers of the file at `inputURL` into `folder`.
         private func unpack(_ inputURL: URL, maxDepth: Int, to folder: URL) throws {
-            let options = ClassicMacUnpackOptions(maxDepth: maxDepth)
+            let options = ClassicMacUnpackOptions(
+                maxDepth: maxDepth,
+                maxTotalBytes: sizeLimit.totalBytes,
+                maxSingleFileBytes: sizeLimit.singleFileBytes
+            )
             let result = try ClassicMacUnpacker.unpack(fileURL: inputURL, options: options)
             let summary = try ClassicMacLocalUnpackWriter.write(result, to: folder, wrapMultipleRoots: true)
             print("Unpacked [\(result.layerChainSummary)] -> \(folder.path)")
@@ -341,6 +347,7 @@ struct MacCommand: AsyncParsableCommand {
             for warning in result.warnings {
                 print("  Note: \(warning.sanitizedForDisplay())")
             }
+            try result.failIfIncomplete()
         }
 
         func run() async throws {

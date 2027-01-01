@@ -411,6 +411,30 @@ struct AFPWriteFileTests {
         }
     }
 
+    @Test("An item that is renamed stays in its folder")
+    func renameInFolder() async throws {
+        try await withApplication { backend, session, file in
+            let folder = file.deletingLastPathComponent().appendingPathComponent("Games")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("maze".utf8).write(to: folder.appendingPathComponent("Maze"))
+            _ = try await backend.manageEntry(
+                sessionID: session, action: "rename", path: "/Games/Maze", destination: "Labyrinth", volume: nil, recursive: false
+            )
+            #expect(try Data(contentsOf: folder.appendingPathComponent("Labyrinth")) == Data("maze".utf8))
+        }
+    }
+
+    @Test("A session that nobody uses is closed, and one that is used stays open")
+    func idleSession() async throws {
+        try await withApplication { backend, session, _ in
+            let limit = backend.configuration.sessionIdleTimeoutSeconds
+            await backend.closeIdleSessions(now: Date(timeIntervalSinceNow: limit / 2))
+            #expect(await backend.sessions[session] != nil)
+            await backend.closeIdleSessions(now: Date(timeIntervalSinceNow: limit + 1))
+            #expect(await backend.sessions[session] == nil)
+        }
+    }
+
     @Test("The checks of an open session go to its own server")
     func probeSession() async throws {
         try await withApplication { backend, session, _ in

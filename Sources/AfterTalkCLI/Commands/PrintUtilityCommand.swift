@@ -312,10 +312,10 @@ extension PrintCommand {
                     if let snippet = oneShotScript {
                         let result = try await lw.execute(snippet)
                         if !result.stdout.isEmpty {
-                            print(result.stdout)
+                            printText(result.stdout)
                         }
                         if !result.stderr.isEmpty {
-                            FileHandle.standardError.write(Data((result.stderr + "\n").utf8))
+                            FileHandle.standardError.write(Data((terminalText(result.stderr) + "\n").utf8))
                         }
                         if result.hasPostScriptError {
                             throw ExitCode(1)
@@ -342,10 +342,10 @@ extension PrintCommand {
                         do {
                             let result = try await lw.execute(trimmed)
                             if !result.stdout.isEmpty {
-                                print(result.stdout)
+                                printText(result.stdout)
                             }
                             if !result.stderr.isEmpty {
-                                FileHandle.standardError.write(Data((result.stderr + "\n").utf8))
+                                FileHandle.standardError.write(Data((terminalText(result.stderr) + "\n").utf8))
                             }
                         } catch {
                             FileHandle.standardError.write(Data("Error: \(error.localizedDescription)\n".utf8))
