@@ -264,7 +264,7 @@ aft talk info --tcp 192.168.1.50 --json
 ```
 Flags: `--zone <zone>`, `--tcp`, `--port <port>` (default `548`), `--ping-count <n>` (default `3`, `0` to skip), `--timeout <sec>` (default `2.5`), `--deep`, `-u, --user <name>`, `--password-stdin`, and `--json`.
 
-**Inspect live AppleTalk traffic** (real-time packet sniffer & dissector):
+**Inspect live AppleTalk traffic** (real-time packet sniffer & dissector; EtherTalk capture requires standalone BPF access rather than `--mode xpc`, while LToUDP/TashTalk/AURP need no privileges):
 ```bash
 aft talk sniff --interface vmenet0
 aft talk sniff --interface vmenet0 --filter nbp,asp,zip --hex
