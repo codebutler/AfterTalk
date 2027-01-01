@@ -178,6 +178,7 @@ static Chat *OpenChat(Connection *connection, long person, ConstStringPtr title,
     PlaceText(chat->transcript, &layout.transcript, line);
     PlaceText(chat->input, &layout.input, line);
     TEAutoView(true, chat->input);
+    AcceptDrops(chat->window);
     ShowWindow(chat->window);
     return chat;
 }
@@ -215,6 +216,7 @@ static void Destroy(Chat *chat) {
     while (*link != chat) link = &(*link)->next;
     *link = chat->next;
     SetPort(chat->window);
+    StopDrops(chat->window);
     if (chat->transcript != NULL) TEDispose(chat->transcript);
     if (chat->input != NULL) TEDispose(chat->input);
     if (chat->people != NULL) LDispose(chat->people);
@@ -672,6 +674,7 @@ void ClickInChatWindow(WindowPtr window, const EventRecord *event) {
         }
     } else if (PtInRect(where, &layout.transcript)) {
         if (chat->writes) FocusText(chat, false);
+        else if (!extends && DragSelection(chat->transcript, event)) return;
         TEClick(where, extends, chat->transcript);
         // A click that selected nothing
         if (!extends && (*chat->transcript)->selStart == (*chat->transcript)->selEnd) {
@@ -727,6 +730,23 @@ void TypeInChatWindow(WindowPtr window, char key) {
         if (!isArrow && !isDelete && input->teLength - (input->selEnd - input->selStart) >= kMaxText) SysBeep(5);
         else TEKey(key, chat->input);
     }
+}
+
+void GetInputFrame(WindowPtr window, Rect *frame) {
+    Layout layout;
+    MakeLayout(ChatOf(window), &layout);
+    *frame = layout.input;
+}
+
+void DropInChatWindow(WindowPtr window, Handle text, Point where) {
+    Chat *chat = ChatOf(window);
+    short offset;
+    // Dropped from another program, the window is not active.
+    if (gInBackground || window != FrontWindow()) chat->writes = true;
+    else if (!chat->writes) FocusText(chat, true);
+    offset = TEGetOffset(where, chat->input);
+    TESetSelect(offset, offset, chat->input);
+    InsertWords(chat->input, text, kMaxText);
 }
 
 void EditChatWindow(WindowPtr window, short item) {

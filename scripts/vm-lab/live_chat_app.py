@@ -185,6 +185,21 @@ def main() -> int:
                 time.sleep(10)
                 for name in away:
                     macs[name].screenshot("spoken")
+                # A word of the conversation, dragged into the field to write in.
+                for name in away:
+                    mac = macs[name]
+                    mac.click(105, 102, 2)
+                    time.sleep(1)
+                    mac._x(["xdotool", "mousedown", "1"])
+                    time.sleep(0.5)
+                    mac._glide((105, 102), (100, 288))
+                    mac.screenshot("drag")
+                    mac._x(["xdotool", "mouseup", "1"])
+                    time.sleep(2)
+                    mac.screenshot("dropped")
+                    since = room.size()
+                    mac.key("Return")
+                    room.wait_for(f"{name}: Hello", 20, since)
                 # The menu of a Control-click, on the first person.
                 for name in away:
                     show_menu(macs[name], 360, 52, "menu")

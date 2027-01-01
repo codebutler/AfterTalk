@@ -18,6 +18,20 @@ static Boolean gHasWaitNextEvent, gHasAppleEvents;
 
 // MARK: - Editing text
 
+void InsertWords(TEHandle text, Handle words, short limit) {
+    long i, length = GetHandleSize(words);
+    if (length > limit - (*text)->teLength + (*text)->selEnd - (*text)->selStart) {
+        SysBeep(5);
+        return;
+    }
+    // One message is one line.
+    for (i = 0; i < length; i++) if ((unsigned char)(*words)[i] < ' ') (*words)[i] = ' ';
+    HLock(words);
+    TEDelete(text);
+    TEInsert(*words, length, text);
+    HUnlock(words);
+}
+
 Boolean EditText(TEHandle text, short item, Boolean isReadOnly, short limit) {
     short selected = (*text)->selEnd - (*text)->selStart;
     Handle paste;
@@ -41,16 +55,7 @@ Boolean EditText(TEHandle text, short item, Boolean isReadOnly, short limit) {
         paste = NewHandle(0);
         if (isReadOnly || paste == NULL) return false;
         length = GetScrap(paste, 'TEXT', &offset);
-        if (length > limit - (*text)->teLength + selected) {
-            SysBeep(5);
-        } else if (length > 0) {
-            // One message is one line.
-            long i;
-            for (i = 0; i < length; i++) if ((unsigned char)(*paste)[i] < ' ') (*paste)[i] = ' ';
-            HLock(paste);
-            TEDelete(text);
-            TEInsert(*paste, length, text);
-        }
+        if (length > 0) InsertWords(text, paste, limit);
         DisposeHandle(paste);
         return length > 0;
     }

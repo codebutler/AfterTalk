@@ -8,6 +8,7 @@
 // - Connection.c    one chat room, over AppleTalk
 // - RoomList.c      the window with the rooms on the network
 // - ChatWindow.c    the window with a conversation
+// - Drag.c          text dragged in and out
 // - Links.c         web addresses in messages
 // - Script.c        commands for AppleScript
 // - Speech.c        messages read aloud
@@ -139,6 +140,19 @@ void Speak(const ChatEvent *event);
 void RunSpeech(void);
 void EndSpeech(void);
 
+// MARK: - Drag.c
+
+// Lets text be dropped in the input of a conversation.
+void AcceptDrops(WindowPtr window);
+void StopDrops(WindowPtr window);
+// Drags the selected text if the mouse went down on it and moves. Otherwise the click is still to be handled.
+Boolean DragSelection(TEHandle text, const EventRecord *event);
+
+// MARK: - ChatWindow.c, called by Drag.c
+
+void GetInputFrame(WindowPtr window, Rect *frame);
+void DropInChatWindow(WindowPtr window, Handle text, Point where);
+
 // MARK: - ChatWindow.c, called by Connection.c
 
 void ShowEvent(Connection *connection, const ChatEvent *event);
@@ -185,6 +199,8 @@ void TypeInRoomList(char key);
 void EditRoomList(short item);
 void IdleRoomList(void);
 
+// Puts text in place of the selection, as one line. Beeps if it is too long.
+void InsertWords(TEHandle text, Handle words, short limit);
 // Does an item of the Edit menu in a text. Returns whether it changed. With `limit`, a paste that would make
 // the text longer than that is refused with a beep.
 Boolean EditText(TEHandle text, short item, Boolean isReadOnly, short limit);
