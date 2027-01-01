@@ -191,6 +191,13 @@ def leave_alone(macs: Dict[str, Mac], room: Server) -> bool:
     if people_list(macs["Grace"], "idle") == before:
         log("PROBLEM Grace: nobody is idle")
         return False
+    for mac in macs.values():
+        if isinstance(mac, SnowMac):
+            # Without colors too one must see who is online, idle and away, also in the selected row.
+            mac.screenshot("idle")
+            mac.click(600, 135)  # Alan, who stays idle
+            time.sleep(4)
+            mac.screenshot("idle-selected")
     return True
 
 

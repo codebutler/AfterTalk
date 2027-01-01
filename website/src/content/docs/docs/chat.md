@@ -58,7 +58,7 @@ Open the [Chooser](/AfterTalk/docs/chooser/) and select **Chat** to see the room
 3. Open it. The rooms on your network show up in a few seconds.
 4. Select a room, enter your name and click **Join**.
 
-The list on the right shows who’s in the room, each with a small picture of their Mac. The gray bars are computers that run AfterTalk, and the people below one are connected through it. A green dot means online, orange means idle, and gray means that nobody is using AfterTalk there. On a black and white screen, those dots are full, half full and empty. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat. The list also shows who is typing, and you can mention people with `@` here too.
+The list on the right shows who’s in the room, each with a small picture of their Mac. The gray bars are computers that run AfterTalk, and the people below one are connected through it. A green dot means online, orange means idle, and gray means that nobody is using AfterTalk there. On a black and white screen, the dot is black for online, striped for idle, and nearly white for nobody. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat. The list also shows who is typing, and you can mention people with `@` here too.
 
 Emoji work too, even on System 6. Click the smiley next to the text field to pick one, or type a name between colons: `:tada:` turns into 🎉. Letters such as ł, й and λ also show up correctly. Only GlobalTalk Chat shows the name of an emoji instead of its picture.
 
