@@ -17,7 +17,8 @@ final class NativeMacSoundPlaybackBackend: MacSoundPlaybackBackend {
     private var audioPlayer: AVAudioPlayer?
     #else
     private var playerProcess: Process?
-    private var tempWAVURL: URL?
+    /// Holds the sound while a program plays it.
+    private var tempFolder: URL?
     private var playStartDate: Date?
     #endif
 
@@ -44,9 +45,11 @@ final class NativeMacSoundPlaybackBackend: MacSoundPlaybackBackend {
         guard let binary = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             return (false, nil, "No audio output utility found (install aplay/paplay/pw-play) — use Export WAV.")
         }
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-snd-\(UUID().uuidString).wav")
+        var folder: URL?
         do {
+            let made = try PrivateTemporaryFolder.make(prefix: "aftertalk-snd-")
+            folder = made
+            let tempURL = made.appendingPathComponent("sound.wav", isDirectory: false)
             try wavData.write(to: tempURL, options: .atomic)
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: binary)
@@ -55,11 +58,11 @@ final class NativeMacSoundPlaybackBackend: MacSoundPlaybackBackend {
             proc.standardError = FileHandle.nullDevice
             try proc.run()
             playerProcess = proc
-            tempWAVURL = tempURL
+            tempFolder = folder
             playStartDate = Date()
             return (true, sound.duration, nil)
         } catch {
-            try? FileManager.default.removeItem(at: tempURL)
+            if let folder { try? FileManager.default.removeItem(at: folder) }
             return (false, nil, "Playback failed: \(error.localizedDescription)")
         }
         #endif
@@ -76,9 +79,9 @@ final class NativeMacSoundPlaybackBackend: MacSoundPlaybackBackend {
             }
             playerProcess = nil
         }
-        if let url = tempWAVURL {
-            try? FileManager.default.removeItem(at: url)
-            tempWAVURL = nil
+        if let folder = tempFolder {
+            try? FileManager.default.removeItem(at: folder)
+            tempFolder = nil
         }
         playStartDate = nil
         #endif

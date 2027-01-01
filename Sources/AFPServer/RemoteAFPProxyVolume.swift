@@ -529,13 +529,19 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// can still be re-resolved from root (`2`) by walking their recorded path components, and an ID
     /// that the client already knows for another folder is replaced by one of our own (`localDirID(for:)`).
     private var localDirPath: [UInt32: [String]] = [2: []]
+    /// What is left for `localDirPath` and `localToUpstreamDirID`. A hostile server could list new folders for
+    /// ever, so a full table starts again (`forgetFolders()`).
+    private var knownDirectories: AFPTreeLimit
+    private let directoryLimit: AFPTreeLimit
+    private var hasForgottenFolders = false
     private var localToUpstreamDirID: [UInt32: UInt32] = [2: 2]
     /// The reverse of `localToUpstreamDirID`, for this connection.
     private var upstreamToLocalDirID: [UInt32: UInt32] = [2: 2]
     /// The next directory ID of our own. Servers count up from 16 (*Inside AppleTalk, 2nd Ed.*, Ch. 13,
     /// p. 13-14: IDs 1 to 16 are reserved), so these stay clear of theirs. Classic Mac OS keeps
     /// directory IDs in a signed long, so they stay positive.
-    private var nextOwnDirID: UInt32 = 0x3000_0000
+    private var nextOwnDirID = RemoteAFPProxyVolume.firstOwnDirID
+    private static let firstOwnDirID: UInt32 = 0x3000_0000
     /// The real names of listed items that AFP 2.x clients get under a `#ID` name
     /// (``AFPLongNameMangler``), by the item's ID and with its folder's ID.
     private var realNames: [UInt32: (directoryID: UInt32, name: String)] = [:]
@@ -555,6 +561,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     ///   - legacyVolumeSizeCap: Optional 2 GB / 4 GB legacy free-space cap for System 7 / Mac OS 8–9.
     ///   - macEncoding: Classic Mac script encoding for downstream AFP 1.1–2.x sessions.
     ///   - unicodeNormalization: Unicode canonical normalization policy.
+    ///   - directoryLimit: How many folders of the server are remembered at once.
     ///   - clientFactory: Optional factory for injecting a custom ``AFPClient`` (defaults to `AFPClient(host:port:)`).
     public init(
         config: RemoteAFPProxyConfig,
@@ -563,6 +570,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
         macEncoding: MacScriptEncoding = .macRoman,
         unicodeNormalization: AFPUnicodeNormalization = .nfc,
+        directoryLimit: AFPTreeLimit = AFPTreeLimit(),
         clientFactory: (@Sendable (RemoteAFPProxyConfig) -> AFPClient)? = nil
     ) {
         self.config = config
@@ -574,6 +582,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         )
         self.macEncoding = macEncoding
         self.unicodeNormalization = unicodeNormalization
+        knownDirectories = directoryLimit
+        self.directoryLimit = directoryLimit
         self.clientFactory = clientFactory ?? { cfg in
             AFPClient(host: cfg.host, port: cfg.port)
         }
@@ -784,6 +794,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             if upstreamToLocalDirID[currentDirID] == nil { upstreamToLocalDirID[currentDirID] = localDirID }
             return currentDirID
         }
+        // One of ours means nothing to the server. The client gets kFPDirNotFound and lists the parent again.
+        guard !refusesUnknownIDs, localDirID < Self.firstOwnDirID else { throw AFPVolumeError.dirNotFound }
         // Unknown prior mapping: pass the upstream CNID straight through.
         return localDirID
     }
@@ -803,15 +815,14 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             localID = known
         } else if sessionGeneration > 1, let path, let known = localDirPath.first(where: { $0.value == path })?.key {
             localID = known
-        } else if localDirPath[upstreamID] != nil || localToUpstreamDirID[upstreamID] != nil {
+        } else if refusesUnknownIDs || upstreamID >= Self.firstOwnDirID
+                    || localDirPath[upstreamID] != nil || localToUpstreamDirID[upstreamID] != nil {
             localID = nextOwnDirID
             nextOwnDirID += 1
         } else {
             localID = upstreamID
         }
-        localToUpstreamDirID[localID] = upstreamID
-        upstreamToLocalDirID[upstreamID] = localID
-        if let path { localDirPath[localID] = path }
+        remember(localID, for: upstreamID, path: path, in: parentLocalDirID)
         return localID
     }
 
@@ -823,10 +834,45 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         guard localDirPath[upstreamID] != nil || localToUpstreamDirID[upstreamID] != nil else { return upstreamID }
         let localID = nextOwnDirID
         nextOwnDirID += 1
-        localToUpstreamDirID[localID] = upstreamID
-        upstreamToLocalDirID[upstreamID] = localID
+        remember(localID, for: upstreamID)
         return localID
     }
+
+    /// How many items are remembered now.
+    var rememberedItems: Int { max(localDirPath.count, localToUpstreamDirID.count) }
+
+    /// Notes for this connection that the client knows `upstreamID` as `localID`, and the folder's `path` for the
+    /// connections after it. A full table starts again with the folder `parentLocalDirID`, whose items are being
+    /// listed.
+    private func remember(_ localID: UInt32, for upstreamID: UInt32, path: [String]? = nil, in parentLocalDirID: UInt32 = 2) {
+        if localDirPath[localID] == nil, path != nil || localToUpstreamDirID[localID] == nil {
+            do {
+                try knownDirectories.count(path)
+            } catch {
+                forgetFolders(except: parentLocalDirID)
+                knownDirectories = directoryLimit
+                // These few are kept whatever the limit is.
+                if parentLocalDirID != 2 { try? knownDirectories.count(localDirPath[parentLocalDirID]) }
+                try? knownDirectories.count(path)
+            }
+        }
+        localToUpstreamDirID[localID] = upstreamID
+        upstreamToLocalDirID[upstreamID] = localID
+        if let path { localDirPath[localID] = path }
+    }
+
+    /// Forgets all folders but the root and `folder`. Listing a folder remembers what is in it again.
+    private func forgetFolders(except folder: UInt32) {
+        localDirPath = localDirPath.filter { $0.key == 2 || $0.key == folder }
+        localToUpstreamDirID = localToUpstreamDirID.filter { $0.key == 2 || $0.key == folder }
+        upstreamToLocalDirID = upstreamToLocalDirID.filter { $0.value == 2 || $0.value == folder }
+        hasForgottenFolders = true
+    }
+
+    /// Whether a number that is not in the table can't be passed on to the server: the client may have it from an
+    /// earlier connection, for a folder that is forgotten, and the server may have given it to another one since.
+    /// From then on the client gets only IDs of our own, and has to list a folder again whose ID is unknown.
+    private var refusesUnknownIDs: Bool { hasForgottenFolders && sessionGeneration > 1 }
 
     /// `item` as the client sees it, with our IDs for the item and its parent.
     private func converted(_ item: AFPFileInfo, requestedIn directoryID: UInt32) -> ServerFileInfo {
@@ -842,6 +888,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         }
         if AFPLongNameMangler.mangledName(for: info.name, nodeID: info.nodeID, encoding: macEncoding) != info.name {
             let parent = info.parentDirectoryID >= 2 ? info.parentDirectoryID : directoryID
+            // Forgotten names are found again by listing the folder (`realName(of:in:)`).
+            if realNames.count >= AFPTreeLimit.maximumItems { realNames.removeAll() }
             realNames[info.nodeID] = (parent, info.name)
         }
         return info
@@ -1531,4 +1579,13 @@ public actor RemoteAFPForkHandle: ForkHandle {
         }
     }
 }
+
+private extension AFPTreeLimit {
+    /// Counts one folder and the path that is kept for it.
+    mutating func count(_ path: [String]?) throws {
+        try count(items: 1)
+        if let path { try count(path: path.last ?? "", names: path.count) }
+    }
+}
+
 #endif // !os(WASI)

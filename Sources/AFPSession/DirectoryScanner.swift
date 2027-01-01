@@ -164,7 +164,8 @@ public enum DirectoryScanner {
     ///   - localBasePath: Local base path for destination files
     ///   - progress: Optional progress handler for updates during scan
     /// - Returns: DirectoryScan with all files and directories found
-    /// - Throws: The error of a lost connection, or of a root folder that cannot be listed. A
+    /// - Throws: The error of a lost connection, or of a root folder that cannot be listed, or
+    ///   ``AFPTreeLimit/Exceeded``. A
     ///   folder below it that the server refuses to list goes to ``DirectoryScan/skippedDirs``.
     public static func scan(
         session: AFPSession,
@@ -173,6 +174,21 @@ public enum DirectoryScanner {
         skipSystemFolders: Bool = false,
         progress: (any ScanProgressHandler)? = nil
     ) async throws -> DirectoryScan {
+        try await scan(
+            session: session, remotePath: remotePath, localBasePath: localBasePath,
+            skipSystemFolders: skipSystemFolders, limit: AFPTreeLimit(), progress: progress
+        )
+    }
+
+    static func scan(
+        session: AFPSession,
+        remotePath: String,
+        localBasePath: String,
+        skipSystemFolders: Bool = false,
+        limit: AFPTreeLimit,
+        progress: (any ScanProgressHandler)? = nil
+    ) async throws -> DirectoryScan {
+        var limit = limit
         var scan = DirectoryScan()
         var visited: Set<UInt32> = []
         try await scanDirectory(
@@ -182,6 +198,7 @@ public enum DirectoryScanner {
             currentDirPath: [],
             skipSystemFolders: skipSystemFolders,
             visited: &visited,
+            limit: &limit,
             scan: &scan,
             progress: progress
         )
@@ -196,6 +213,7 @@ public enum DirectoryScanner {
         currentDirPath: [String],
         skipSystemFolders: Bool,
         visited: inout Set<UInt32>,
+        limit: inout AFPTreeLimit,
         scan: inout DirectoryScan,
         progress: (any ScanProgressHandler)?
     ) async throws {
@@ -207,7 +225,9 @@ public enum DirectoryScanner {
         scan.directories.append(localPath)
         scan.directoryComponents.append(currentDirPath)
 
-        for item in try await session.listDirectory(directoryID: directoryID) {
+        let items = try await session.listDirectory(directoryID: directoryID)
+        try limit.count(items: items.count)
+        for item in items {
             try Task.checkCancellation()
 
             if skipSystemFolders && item.isSystemFolder {
@@ -226,6 +246,8 @@ public enum DirectoryScanner {
                 continue
             }
             let localItemPath = localPath.hasSuffix("/") ? localPath + localItemName : localPath + "/" + localItemName
+            // All paths stay in memory. A folder also keeps the names of the folders around it.
+            try limit.count(path: localItemPath, names: item.isDirectory ? itemPath.count : 0)
 
             if item.isDirectory {
                 guard itemPath.count <= maximumDepth, !visited.contains(item.nodeID) else {
@@ -240,11 +262,14 @@ public enum DirectoryScanner {
                         currentDirPath: itemPath,
                         skipSystemFolders: skipSystemFolders,
                         visited: &visited,
+                        limit: &limit,
                         scan: &scan,
                         progress: progress
                     )
                 } catch is CancellationError {
                     throw CancellationError()
+                } catch let error as AFPTreeLimit.Exceeded {
+                    throw error
                 } catch {
                     // Skip a folder that cannot be listed, but not everything after a lost
                     // connection.

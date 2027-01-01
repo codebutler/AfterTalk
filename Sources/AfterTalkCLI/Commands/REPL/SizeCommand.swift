@@ -19,7 +19,18 @@ struct Size: AsyncParsableCommand {
         var dirCount: Int = 0
         var dataBytes: Int64 = 0
         var rsrcBytes: Int64 = 0
-        var totalBytes: Int64 { dataBytes + rsrcBytes }
+        var totalBytes: Int64 { dataBytes.saturatingAdd(rsrcBytes) }
+
+        /// Folders that were entered. A folder that contains itself would never end.
+        var visited: Set<UInt32> = []
+        var limit = AFPTreeLimit()
+
+        /// The sizes are the server's words, and their sum can be more than an `Int64` holds.
+        mutating func add(_ file: AFPFileInfo) {
+            fileCount += 1
+            dataBytes = dataBytes.saturatingAdd(file.dataForkLength)
+            rsrcBytes = rsrcBytes.saturatingAdd(file.resourceForkLength)
+        }
     }
 
     func run() async throws {
@@ -36,21 +47,7 @@ struct Size: AsyncParsableCommand {
             printLine("Calculating size of \(displayPath)...")
 
             var stats = SizeStats()
-            // List current directory and calculate sizes
-            let result = try await state.listDirectory()
-            for item in result.items {
-                if item.isDirectory {
-                    do {
-                        try await calculateDirectorySize(state: state, path: AFPPath(components: [item.name]), stats: &stats)
-                    } catch {
-                        printLine("  (skipped: \(item.name))")
-                    }
-                } else {
-                    stats.fileCount += 1
-                    stats.dataBytes += item.dataForkLength
-                    stats.rsrcBytes += item.resourceForkLength
-                }
-            }
+            try await addCurrentDirectory(state: state, depth: 0, stats: &stats)
 
             printStats(stats)
             return
@@ -64,7 +61,7 @@ struct Size: AsyncParsableCommand {
 
             var stats = SizeStats()
             try await state.inParent(of: afpPath) { folder in
-                try await calculateDirectorySize(state: state, path: folder, stats: &stats)
+                try await calculateDirectorySize(state: state, path: folder, depth: 0, stats: &stats)
             }
 
             printStats(stats)
@@ -79,7 +76,7 @@ struct Size: AsyncParsableCommand {
             }
             print("  Data fork:     \(REPLHelpers.formatSize(dataSize))")
             print("  Resource fork: \(REPLHelpers.formatSize(rsrcSize))")
-            print("  Total:         \(REPLHelpers.formatSize(dataSize + rsrcSize))")
+            print("  Total:         \(REPLHelpers.formatSize(dataSize.saturatingAdd(rsrcSize)))")
         }
     }
 
@@ -95,6 +92,7 @@ struct Size: AsyncParsableCommand {
     private func calculateDirectorySize(
         state: CLIState,
         path: AFPPath,
+        depth: Int,
         stats: inout SizeStats
     ) async throws {
         // Navigate into directory
@@ -102,33 +100,42 @@ struct Size: AsyncParsableCommand {
         stats.dirCount += 1
 
         do {
-            let result = try await state.listDirectory()
-
-            for item in result.items {
-                if item.isDirectory {
-                    do {
-                        try await calculateDirectorySize(
-                            state: state,
-                            path: AFPPath(components: [item.name]),
-                            stats: &stats
-                        )
-                    } catch {
-                        // Skip inaccessible directories
-                        printLine("  (skipped: \(item.name))")
-                    }
-                } else {
-                    stats.fileCount += 1
-                    stats.dataBytes += item.dataForkLength
-                    stats.rsrcBytes += item.resourceForkLength
-                }
-            }
-
+            try await addCurrentDirectory(state: state, depth: depth, stats: &stats)
             // Navigate back up
             try await state.changeDirectory(AFPPath(".."))
         } catch {
             // Ensure we navigate back up even on error
             try? await state.changeDirectory(AFPPath(".."))
             throw error
+        }
+    }
+
+    /// Adds everything in the current folder.
+    private func addCurrentDirectory(state: CLIState, depth: Int, stats: inout SizeStats) async throws {
+        stats.visited.insert(await state.currentDirectoryID)
+        let result = try await state.listDirectory()
+        try stats.limit.count(items: result.items.count)
+
+        for item in result.items {
+            guard item.isDirectory else {
+                stats.add(item)
+                continue
+            }
+            // As deep as `get` goes.
+            guard depth < 64, !stats.visited.contains(item.nodeID) else {
+                printLine("  (skipped: \(item.name))")
+                continue
+            }
+            do {
+                try await calculateDirectorySize(
+                    state: state, path: AFPPath(components: [item.name]), depth: depth + 1, stats: &stats
+                )
+            } catch let error as AFPTreeLimit.Exceeded {
+                throw error
+            } catch {
+                // Skip inaccessible directories
+                printLine("  (skipped: \(item.name))")
+            }
         }
     }
 }

@@ -321,6 +321,7 @@ extension BrowserSession {
         }
 
         startTransfer("Exporting Mac .zip...", fileName: targetItems.first?.name ?? "", totalBytes: 0) { onStatus in
+            var measureLimit = AFPTreeLimit()
             func measureItem(_ item: AFPFileInfo, depth: Int, visited: inout Set<UInt32>) async throws -> Int64 {
                 guard depth < Self.maxRecursionDepth else {
                     throw BrowserTransferError.maxDepthExceeded
@@ -329,6 +330,7 @@ extension BrowserSession {
                 if item.isDirectory {
                     guard visited.insert(item.nodeID).inserted else { return 0 }
                     let children = try await client.enumerate(volumeID: volumeID, directoryID: item.nodeID)
+                    try measureLimit.count(items: children.count)
                     var sum: Int64 = 0
                     for child in children {
                         let childBytes = try await measureItem(child, depth: depth + 1, visited: &visited)
@@ -339,6 +341,8 @@ extension BrowserSession {
                 return item.totalForkLength
             }
 
+            // The archive's directory, with all paths, stays in memory until the end.
+            var collectLimit = AFPTreeLimit()
             func collectEntries(
                 item: AFPFileInfo,
                 parentDirID: UInt32,
@@ -358,6 +362,7 @@ extension BrowserSession {
                 let components = LocalNaming.uniquePath(
                     for: DiskImageSession.safeLocalName(item.name), in: prefix, taken: &takenPaths
                 )
+                try collectLimit.count(path: components.joined(separator: "/"))
 
                 if item.isDirectory {
                     try append(MacZipEntry(
@@ -368,6 +373,7 @@ extension BrowserSession {
                         modificationDate: item.modificationDate
                     ))
                     let children = try await client.enumerate(volumeID: volumeID, directoryID: item.nodeID)
+                    try collectLimit.count(items: children.count)
                     for child in children {
                         try await collectEntries(
                             item: child,

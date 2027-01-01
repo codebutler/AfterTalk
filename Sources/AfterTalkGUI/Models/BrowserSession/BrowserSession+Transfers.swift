@@ -88,12 +88,13 @@ extension BrowserSession {
 
             var totalBytes: Int64 = 0
             var countVisited: Set<UInt32> = []
+            var countLimit = AFPTreeLimit()
             for pair in pairs {
                 if pair.item.isDirectory {
                     countVisited.insert(pair.item.nodeID)
                     let folderBytes = try await Self.measureDirectoryBytes(
                         client: client, volumeID: volumeID,
-                        directoryID: pair.item.nodeID, depth: 0, visited: &countVisited
+                        directoryID: pair.item.nodeID, depth: 0, visited: &countVisited, limit: &countLimit
                     )
                     totalBytes = ForkLengths.sum(totalBytes, folderBytes)
                 } else {
@@ -104,6 +105,8 @@ extension BrowserSession {
             let finalTotalBytes = totalBytes
             var doneBytes: Int64 = 0
             var dlVisited: Set<UInt32> = []
+            // Counted again: the server may list something else now.
+            var dlLimit = AFPTreeLimit()
             for pair in pairs {
                 try Task.checkCancellation()
                 let targetURL = try Self.newDownloadURL(
@@ -121,6 +124,7 @@ extension BrowserSession {
                         to: targetURL,
                         depth: 0,
                         visited: &dlVisited,
+                        limit: &dlLimit,
                         totalBytes: finalTotalBytes,
                         doneBytes: &doneBytes,
                         onStatus: onStatus
@@ -755,20 +759,22 @@ extension BrowserSession {
         volumeID: UInt16,
         directoryID: UInt32,
         depth: Int,
-        visited: inout Set<UInt32>
+        visited: inout Set<UInt32>,
+        limit: inout AFPTreeLimit
     ) async throws -> Int64 {
         guard depth < maxRecursionDepth else {
             throw BrowserTransferError.maxDepthExceeded
         }
         try Task.checkCancellation()
         let contents = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
+        try limit.count(items: contents.count)
         var total: Int64 = 0
         for item in contents {
             if item.isDirectory {
                 guard visited.insert(item.nodeID).inserted else { continue }
                 let folderBytes = try await measureDirectoryBytes(
                     client: client, volumeID: volumeID,
-                    directoryID: item.nodeID, depth: depth + 1, visited: &visited
+                    directoryID: item.nodeID, depth: depth + 1, visited: &visited, limit: &limit
                 )
                 total = ForkLengths.sum(total, folderBytes)
             } else {
@@ -786,6 +792,7 @@ extension BrowserSession {
         to localURL: URL,
         depth: Int,
         visited: inout Set<UInt32>,
+        limit: inout AFPTreeLimit,
         totalBytes: Int64,
         doneBytes: inout Int64,
         onStatus: @escaping @Sendable (String, Int64, Int64) -> Void
@@ -798,6 +805,7 @@ extension BrowserSession {
 
         let directoryID = folder.nodeID
         let contents = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
+        try limit.count(items: contents.count)
         for item in contents {
             try Task.checkCancellation()
             let itemURL = try newDownloadURL(
@@ -811,7 +819,7 @@ extension BrowserSession {
                 try await downloadDirectoryRecursive(
                     client: client, volumeID: volumeID,
                     folder: item, canonicalRoot: canonicalRoot,
-                    to: itemURL, depth: depth + 1, visited: &visited,
+                    to: itemURL, depth: depth + 1, visited: &visited, limit: &limit,
                     totalBytes: totalBytes, doneBytes: &doneBytes,
                     onStatus: onStatus
                 )

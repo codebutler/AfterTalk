@@ -774,7 +774,9 @@ var packageTargets: [Target] = [
     // Runs the built `aft` executable, which `swift test` and `swift build --build-tests` build too.
     .testTarget(
         name: "AfterTalkCLITests",
-        dependencies: ["TestSupport", "AfterTalkCLI", "AfterTalkClient", "AFPProtocol", "ClassicMacArchives", "Utilities"]
+        dependencies: [
+            "TestSupport", "AfterTalkCLI", "AfterTalkClient", "AFPProtocol", "AFPServer", "ClassicMacArchives", "Utilities",
+        ]
     ),
     .testTarget(
         name: "AfterTalkMCPTests",

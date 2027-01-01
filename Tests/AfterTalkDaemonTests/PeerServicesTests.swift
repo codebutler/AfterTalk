@@ -244,6 +244,63 @@ struct PeerServicesTests {
         await pair.stop()
     }
 
+    @Test("What is set for a single peer on a folder moves with the folder's new name and ends with the folder")
+    func renamedFolder() async throws {
+        let pair = try await Pair()
+        for kind in ["p2p", "afp_server"] { try await pair.start(kind) }
+        try await pair.connect(PeerPermissions(allowAppleShare: true, allowPrinting: false))
+        var found: [String: AppleTalkAddress] = [:]
+        try await Self.poll("the peer finds the server") {
+            found = try await pair.lookUp()
+            return found["AFPServer"] != nil
+        }
+        let server = try #require(found["AFPServer"])
+        func levels() -> [String: AFPShareAccessLevel]? {
+            pair.daemonPeers.trustStore.trustedPeers.first { $0.peerID == pair.peerID }?.shareOverrides
+        }
+        func act(_ action: String, _ params: [String: DaemonValue]) async throws {
+            _ = try await pair.supervisor.serviceAction(serviceID: "afp_server", action: action, params: params)
+        }
+
+        await pair.daemonPeers.setShareOverride(peerID: pair.peerID, shareName: "Friends", level: .hidden)
+        #expect(try await pair.volumes(at: server).isEmpty)
+        // Taking another folder's name would mix up what is set for both.
+        await #expect(throws: DaemonError.self) {
+            try await act("update_volume", ["name": .string("Friends"), "new_name": .string("mine")])
+        }
+        #expect(levels() == ["Friends": .hidden])
+
+        try await act("update_volume", ["name": .string("Friends"), "new_name": .string("Family")])
+        #expect(try await pair.volumes(at: server).isEmpty)
+        // The service starts again with the folder's old name, so that name keeps its level too.
+        #expect(levels() == ["Friends": .hidden, "Family": .hidden])
+        await #expect(throws: DaemonError.self) {
+            try await act("update_volume", ["name": .string("Mine"), "new_name": .string("Friends")])
+        }
+        try await act("update_volume", ["name": .string("Family"), "read_only": .bool(true)])
+        #expect(levels() == ["Friends": .hidden, "Family": .hidden])
+
+        try await act("remove_volume", ["name": .string("Family")])
+        #expect(levels() == ["Friends": .hidden])
+        // Another folder must not get what is set for that name. The same folder may come back.
+        let folder = pair.folder.path
+        await #expect(throws: DaemonError.self) {
+            try await act("add_volume", ["local_path": .string(folder + "/.."), "name": .string("friends")])
+        }
+        try await act("add_volume", ["local_path": .string(folder), "name": .string("Friends")])
+        try await act("remove_volume", ["name": .string("Friends")])
+        #expect(levels() == ["Friends": .hidden])
+        _ = try await pair.supervisor.restartService(serviceID: "afp_server")
+        #expect(await pair.daemonPeers.attachedAFPServer?.activeVolumes().contains { $0.name == "Friends" } == true)
+        #expect(levels() == ["Friends": .hidden])
+
+        // This service is not in the settings, so its names are free when it is stopped.
+        #expect(await pair.supervisor.peers.takesName(AFPSharedVolumeConfig(name: "Friends", path: "/other")))
+        _ = try await pair.supervisor.stopService(serviceID: "afp_server")
+        #expect(await !pair.supervisor.peers.takesName(AFPSharedVolumeConfig(name: "Friends", path: "/other")))
+        await pair.stop()
+    }
+
     @Test("A slow refresh of the peers' access does not undo a later one")
     func accessRefreshOrder() async {
         let registry = LiveVolumeMetaRegistry()

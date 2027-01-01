@@ -233,10 +233,10 @@ public actor FileTransferService {
         info: AFPFileInfo,
         destination: URL
     ) async throws {
-        let buffer = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("aftertalk-rsrc-\(UUID().uuidString)")
+        let folder = try PrivateTemporaryFolder.make(prefix: "aftertalk-rsrc-")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let buffer = folder.appendingPathComponent("fork", isDirectory: false)
         _ = FileManager.default.createFile(atPath: buffer.path, contents: nil)
-        defer { try? FileManager.default.removeItem(at: buffer) }
 
         let handle = try FileHandle(forWritingTo: buffer)
         _ = try await streamFork(

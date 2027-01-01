@@ -46,6 +46,15 @@ actor DaemonPeers {
     /// Their IDs in the order of their start. An ID stays here until ``forget(_:)``, so that peers don't get
     /// another server when one of them only restarts.
     private var places: [String] = []
+    /// The volumes that each file server had when it was started, by name. Renaming and removing a volume last only
+    /// until the service starts again, so these names come back. That is also true for a stopped service.
+    private var startVolumes: [String: [String: StartVolume]] = [:]
+
+    private struct StartVolume {
+        let volumeID: UInt16
+        /// What the volume shows, see ``DaemonPeers/source(of:)``.
+        let source: String
+    }
 
     /// The one that was added last.
     var offered: AFPServerCore? { places.last { servers[$0] != nil }.flatMap { servers[$0] } }
@@ -57,8 +66,18 @@ actor DaemonPeers {
     var manager: P2PManager? { link.manager }
 
     /// Lets peers open the volumes of `server` that are meant for them, while the peers' service runs.
-    func offer(_ server: AFPServerCore, of serviceID: String) async {
+    ///
+    /// - Parameter volumes: What the service was started with, in the order of the volume IDs 1, 2, ...
+    func offer(_ server: AFPServerCore, of serviceID: String, volumes: [AFPSharedVolumeConfig]) async {
         servers[serviceID] = server
+        startVolumes[serviceID] = Dictionary(
+            await server.activeVolumes().compactMap { volume in
+                let index = Int(volume.volumeID) - 1
+                guard volumes.indices.contains(index) else { return nil }
+                return (volume.name, StartVolume(volumeID: volume.volumeID, source: Self.source(of: volumes[index])))
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
         if !places.contains(serviceID) { places.append(serviceID) }
         await attachServer()
     }
@@ -68,8 +87,63 @@ actor DaemonPeers {
         await attachServer()
     }
 
+    /// What peers may do. Without a manager it is only on disk, where it stays until the peers' service starts.
+    private var trustStore: TrustStore? {
+        if let manager { return manager.trustStore }
+        let saved = TrustStore.defaultStorageURL
+        return FileManager.default.fileExists(atPath: saved.path) ? TrustStore(storageURL: saved) : nil
+    }
+
+    /// Whether a volume other than `volumeID` of `server` is named `name`, on any server, or will be when its
+    /// service starts again.
+    func isVolumeName(_ name: String, usedBesides volumeID: UInt16?, of server: AFPServerCore) async -> Bool {
+        for other in servers.values {
+            for volume in await other.activeVolumes() where !(other === server && volume.volumeID == volumeID) {
+                if volume.name.caseInsensitiveCompare(name) == .orderedSame { return true }
+            }
+        }
+        for (serviceID, volumes) in startVolumes {
+            for (startName, volume) in volumes where !(servers[serviceID] === server && volume.volumeID == volumeID) {
+                if startName.caseInsensitiveCompare(name) == .orderedSame { return true }
+            }
+        }
+        return false
+    }
+
+    /// Whether `volume` would get the name, and so the peers, of another volume that a service was started with.
+    /// What was set for those peers stays when that volume is removed, because it comes back.
+    func takesName(_ volume: AFPSharedVolumeConfig) -> Bool {
+        let source = Self.source(of: volume)
+        return startVolumes.values.contains { volumes in
+            volumes.contains { $0.key.caseInsensitiveCompare(volume.name) == .orderedSame && $0.value.source != source }
+        }
+    }
+
+    private static func source(of volume: AFPSharedVolumeConfig) -> String {
+        if let remote = volume.remoteAFPConfig { return "\(remote.host):\(remote.port)/\(remote.remoteVolume)" }
+        return URL(fileURLWithPath: volume.path).standardizedFileURL.path
+    }
+
+    /// Gives a volume that is being renamed what its owner set for single peers, which is kept by name. Call
+    /// ``dropPeerAccess(to:)`` for the old name after the change, so that no peer has the volume's general access
+    /// in between.
+    func copyPeerAccess(from oldName: String, to newName: String) {
+        trustStore?.copyShareOverrides(from: oldName, to: newName)
+    }
+
+    /// Forgets what was set for single peers on the volume `name`, unless a server still has one of that name
+    /// or will have it when its service starts again: that volume must not come back without its limits.
+    func dropPeerAccess(to name: String) async {
+        guard !startVolumes.values.contains(where: { $0[name] != nil }) else { return }
+        for server in servers.values where await server.activeVolumes().contains(where: { $0.name == name }) { return }
+        trustStore?.removeShareOverrides(shareName: name)
+    }
+
     /// Ends the place of a service that was stopped for good: its next start counts as a new one.
-    func forget(_ serviceID: String) {
+    ///
+    /// - Parameter isRemoved: It is not in the settings any more, so its volumes don't come back either.
+    func forget(_ serviceID: String, isRemoved: Bool) {
+        if isRemoved, servers[serviceID] == nil { startVolumes[serviceID] = nil }
         // It may have been started again already.
         if servers[serviceID] == nil { places.removeAll { $0 == serviceID } }
     }

@@ -36,10 +36,15 @@ struct AFPCatalogSnapshot: Sendable {
 actor AFPCatalogCache {
     /// Trees read faster than this are not kept.
     private let keepingThreshold: Duration
+    /// How much is read from a volume of another server.
+    private let remoteLimit: AFPTreeLimit
     private var kept: [UInt16: AFPCatalogSnapshot] = [:]
     private var walks: [UInt16: Task<AFPCatalogSnapshot, any Error>] = [:]
 
-    init(keepingThreshold: Duration = .milliseconds(500)) { self.keepingThreshold = keepingThreshold }
+    init(keepingThreshold: Duration = .milliseconds(500), remoteLimit: AFPTreeLimit = AFPTreeLimit()) {
+        self.keepingThreshold = keepingThreshold
+        self.remoteLimit = remoteLimit
+    }
 
     /// The tree of `volume`, no older than the last change made through AFP.
     func snapshot(
@@ -69,7 +74,9 @@ actor AFPCatalogCache {
         _ volume: any AFPServerVolume, encoding: MacScriptEncoding, counters: AFPCatalogSnapshot.Counters
     ) async throws -> AFPCatalogSnapshot {
         let started = ContinuousClock.now
-        let items = try await Self.collect(from: volume, encoding: encoding)
+        let items = try await Self.collect(
+            from: volume, encoding: encoding, limit: volume.isRemoteAFP ? remoteLimit : nil
+        )
         let stamp = await Self.stamp(counters, of: items)
         let elapsed = ContinuousClock.now - started
         let lifetime = min(elapsed * 10, .seconds(60))
@@ -94,11 +101,14 @@ actor AFPCatalogCache {
     /// Traverses the volume catalog breadth-first from root (`dirID = 2`) in a deterministic order
     /// (children sorted by folded MacRoman name, exact name, then `nodeID`).
     ///
+    /// A volume of another server has a `limit`, because that server may list new folders for ever.
+    ///
     /// Per *AFP Version 2.1* p. 23, unreadable subdirectories (`kFPAccessDenied`) are skipped
     /// rather than aborting the search.
     private static func collect(
-        from volume: any AFPServerVolume, encoding: MacScriptEncoding
+        from volume: any AFPServerVolume, encoding: MacScriptEncoding, limit: AFPTreeLimit?
     ) async throws -> [ServerFileInfo] {
+        var limit = limit
         var result: [ServerFileInfo] = []
         var queue: [UInt32] = [2]
         var visitedDirs: Set<UInt32> = [2]
@@ -119,6 +129,7 @@ actor AFPCatalogCache {
                 continue
             }
 
+            try limit?.count(items: children.count)
             let sorted = children.sorted { lhs, rhs in
                 let lhsFold = encoding.foldKey(lhs.name)
                 let rhsFold = encoding.foldKey(rhs.name)

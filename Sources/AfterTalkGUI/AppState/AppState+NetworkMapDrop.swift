@@ -863,8 +863,13 @@ extension AppState {
         from source: ActiveDragSource,
         completion: @escaping @MainActor (Result<(url: URL, size: Int64), any Error>) -> Void
     ) {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(StagedItem.folderPrefix)\(UUID().uuidString)", isDirectory: true)
+        let tempDir: URL
+        do {
+            tempDir = try PrivateTemporaryFolder.make(prefix: StagedItem.folderPrefix)
+        } catch {
+            completion(.failure(error))
+            return
+        }
         // The name comes from a server or disk image and may contain "/" or "..".
         let destURL = tempDir.appendingPathComponent(
             DiskImageSession.safeLocalName(item.name), isDirectory: false
@@ -876,7 +881,6 @@ extension AppState {
             let volID = session.volumeID
             Task.detached(priority: .userInitiated) {
                 do {
-                    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
                     try await BrowserSession.downloadSingleFile(
                         client: client,
                         volumeID: volID,
@@ -898,9 +902,11 @@ extension AppState {
             }
 
         case .diskImage(let diskSession):
-            guard let hfsItem = diskSession.volume.item(nodeID: item.nodeID) else { return }
+            guard let hfsItem = diskSession.volume.item(nodeID: item.nodeID) else {
+                StagedItem.remove(at: destURL)
+                return
+            }
             do {
-                try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
                 let macFile = try diskSession.volume.extractFile(hfsItem)
                 try DiskImageSession.writeClassicMacFileLocally(macFile, to: destURL)
                 completion(.success((destURL, item.totalForkLength)))

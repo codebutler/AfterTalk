@@ -104,15 +104,15 @@ struct ServiceReloadTests {
         }
         let peers = DaemonPeers(manager: nil)
         let (first, last, restarted) = (try await server(), try await server(), try await server())
-        await peers.offer(first, of: "first")
-        await peers.offer(last, of: "last")
+        await peers.offer(first, of: "first", volumes: [])
+        await peers.offer(last, of: "last", volumes: [])
         await peers.withdraw(first, of: "first")
-        await peers.offer(restarted, of: "first")
+        await peers.offer(restarted, of: "first", volumes: [])
         #expect(await peers.offered === last)
         // Stopped and started again, it is the last one.
         await peers.withdraw(restarted, of: "first")
-        await peers.forget("first")
-        await peers.offer(first, of: "first")
+        await peers.forget("first", isRemoved: false)
+        await peers.offer(first, of: "first", volumes: [])
         #expect(await peers.offered === first)
         await peers.withdraw(first, of: "first")
         #expect(await peers.offered === last)
@@ -145,11 +145,16 @@ struct ServiceReloadTests {
         }
         #expect(await offered() == "last")
 
+        let taker = AFPSharedVolumeConfig(name: "C", path: "/other")
         config.services[0].enabled = false
         _ = await supervisor.reloadConfig(config)
+        #expect(await supervisor.peers.takesName(taker), "a disabled service can come back with its volumes")
         config.services[0].enabled = true
         #expect(await supervisor.reloadConfig(config).startedIDs == ["first"])
         #expect(await offered() == "first")
+        config.services.removeFirst()
+        _ = await supervisor.reloadConfig(config)
+        #expect(await !supervisor.peers.takesName(taker))
         await supervisor.shutdown()
     }
 

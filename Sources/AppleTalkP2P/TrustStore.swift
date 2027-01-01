@@ -965,6 +965,7 @@ public final class TrustStore: @unchecked Sendable {
     public func copyShareOverrides(from oldName: String, to newName: String) {
         guard oldName != newName else { return }
         change {
+            guard hasShareOverridesLocked(oldName) || hasShareOverridesLocked(newName) else { return }
             for idx in state.trustedPeers.indices {
                 state.trustedPeers[idx].shareOverrides[newName] = state.trustedPeers[idx].shareOverrides[oldName]
             }
@@ -975,12 +976,19 @@ public final class TrustStore: @unchecked Sendable {
         }
     }
 
+    /// Forgets the levels of a share that is gone, so that the next share of that name does not get them.
     public func removeShareOverrides(shareName: String) {
         change {
+            guard hasShareOverridesLocked(shareName) else { return }
             for idx in state.trustedPeers.indices { state.trustedPeers[idx].shareOverrides[shareName] = nil }
             for idx in state.inviteTokens.indices { state.inviteTokens[idx].presetShareOverrides[shareName] = nil }
             persistLocked()
         }
+    }
+
+    private func hasShareOverridesLocked(_ shareName: String) -> Bool {
+        state.trustedPeers.contains { $0.shareOverrides[shareName] != nil }
+            || state.inviteTokens.contains { $0.presetShareOverrides[shareName] != nil }
     }
 
     public func touchLastSeen(peerID: String, displayName: String? = nil, zoneName: String? = nil) {
