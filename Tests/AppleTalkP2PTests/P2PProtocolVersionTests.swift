@@ -216,6 +216,17 @@ struct P2PProtocolVersionTests {
         await setup.node.stop()
     }
 
+    @Test("A card or message with an impossible version number is ignored", arguments: [0, 65536, 1 << 40])
+    func impossibleVersion(version: Int) async throws {
+        let setup = try await setUp()
+        try await setup.publishCard(version: version)
+        let content = try DirectoryCard(
+            displayName: "P", zoneName: "Z", note: "", accessMode: "public", services: [], version: version
+        ).content(signedBy: setup.peer, powDifficulty: 0)
+        #expect((try? DirectoryCard.open(content, minPowDifficulty: 0)) == nil)
+        await setup.node.stop()
+    }
+
     @Test("A request in another version is answered with a notice")
     func answersOtherVersion() async throws {
         let setup = try await setUp()

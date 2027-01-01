@@ -386,3 +386,39 @@ test('Disconnect holds for another tab and for a link made by hand, until the us
   a.stop();
   b.stop();
 });
+
+test('Removing a peer ends a link made by hand', async () => {
+  const peerId = 'b'.repeat(64);
+  const bridge = new BrowserP2PBridge({ peerId: 'a'.repeat(64), BroadcastChannelImpl: null, RTCPeerConnectionImpl: null, routedLinkMode: true });
+  bridge.start();
+  bridge._registerPairwisePeer(peerId, 'B', false);
+  let closed = 0;
+  let received = 0;
+  bridge.onPeerDDP = () => { received += 1; };
+  bridge._ensurePeer({ peerId, transport: 'webrtc-manual', close: () => { closed += 1; } });
+  await bridge.handleAction({ action: 'revoke_peer', peerID: peerId, notify: 'false' });
+  bridge._receiveDDP({ peerID: peerId }, new Uint8Array(20));
+  assert.deepEqual([bridge.snapshot().peers.length, closed, received], [0, 1, 0]);
+  bridge.stop();
+});
+
+test('A greeting counts only with valid numbers and text, and few addresses are remembered', () => {
+  const peerId = 'b'.repeat(64);
+  const bridge = new BrowserP2PBridge({ peerId: 'a'.repeat(64), BroadcastChannelImpl: null, RTCPeerConnectionImpl: null, routedLinkMode: true });
+  bridge.start();
+  bridge._ensurePeer({ peerId, displayName: 'B', zoneName: 'Z', transport: 'webrtc', close() {} });
+  const peer = bridge.peers.get(peerId);
+  const greet = (hello) => bridge._receiveControl({ peerID: peerId }, new TextEncoder().encode(JSON.stringify({ hello })));
+  greet({ virtualNetwork: 9, localNode: 1, displayName: 7, zoneName: { a: 1 } });
+  assert.deepEqual([peer.displayName, peer.zoneName], ['B', 'Z']);
+  assert.ok(peer.remoteKnownAddrs.has('9.1'));
+  greet({ virtualNetwork: 9, localNode: 2, displayName: 'n'.repeat(500), zoneName: 'z'.repeat(500) });
+  assert.deepEqual([peer.displayName.length, peer.zoneName.length], [48, 32]);
+  const before = peer.remoteKnownAddrs.size;
+  for (const [virtualNetwork, localNode] of [[1.5, 1], [0, 1], [70000, 1], [9, 0], [9, 255], ['9', 3]]) greet({ virtualNetwork, localNode });
+  assert.equal(peer.remoteKnownAddrs.size, before);
+  for (let n = 1; n <= 3000; n += 1) greet({ virtualNetwork: n, localNode: 3 });
+  assert.equal(peer.remoteKnownAddrs.size, 1024);
+  assert.ok(peer.remoteKnownAddrs.has('3000.3'));
+  bridge.stop();
+});

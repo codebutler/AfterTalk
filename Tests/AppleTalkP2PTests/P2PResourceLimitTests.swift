@@ -127,6 +127,81 @@ struct P2PResourceLimitTests {
         await service.close()
     }
 
+    @Test("Of the zones that a peer announces, only a limited number of valid ones is kept")
+    func zoneLimits() {
+        func advert(_ network: UInt16, _ zones: [String]) -> P2PRouteAdvertisement {
+            P2PRouteAdvertisement(networkStart: network, networkEnd: network, distance: 0, zones: zones)
+        }
+        let names = (0..<1000).map { "Zone \($0)" }
+        let kept = P2PNetworkOwnership.usableAdvertisements(
+            [advert(1, ["", String(repeating: "z", count: 129), "Büro"])] + (2..<20).map { advert($0, names) }
+        )
+        #expect(kept.count == 19, "The networks themselves stay")
+        #expect(kept[0].zones == ["Büro"])
+        #expect(kept[1].zones == Array(names.prefix(P2PNetworkOwnership.maxZonesPerRange)))
+        #expect(kept.map(\.zones.count).reduce(0, +) == P2PNetworkOwnership.maxZonesPerPeer)
+    }
+
+    @Test("Nobody gets the networks of a peer whose link has ended, until it is back")
+    func departedPeer() async throws {
+        let service = P2PAppleTalkService(virtualNetwork: 40000)
+        func attach(_ id: String, _ network: UInt16, guest: Bool) async -> InMemoryPeerChannelLink {
+            let (near, far) = InMemoryPeerChannelLink.makePair(peerA: "aa", peerB: id)
+            await service.attachPeer(
+                peerID: id, displayName: id, isPublicGuest: guest, remoteVirtualNetwork: network,
+                policy: PortForwardingPolicy(), link: near
+            )
+            return far
+        }
+        let friendsAddress = AppleTalkAddress(network: 50000, node: 7, socket: 200)
+        _ = await attach("friend", 50000, guest: false)
+        #expect(await service.resolveOrigin(for: friendsAddress)?.peerID == "friend")
+        await service.detachPeer(peerID: "friend")
+
+        let other = await attach("other", 30000, guest: true)
+        try await other.sendControl(JSONEncoder().encode(P2PControlMessage.routesSync(routes: [50000, 33333].map {
+            P2PRouteAdvertisement(networkStart: $0, networkEnd: $0, distance: 0, zones: [])
+        })))
+        // Once the second network has come through, the first was handled as well.
+        #expect(await poll { await service.resolveOrigin(for: AppleTalkAddress(network: 33333, node: 1, socket: 1)) != nil })
+        #expect(await service.resolveOrigin(for: friendsAddress) == nil)
+
+        _ = await attach("friend", 50000, guest: false)
+        #expect(await service.resolveOrigin(for: friendsAddress)?.peerID == "friend")
+        await service.close()
+    }
+
+    @Test("IP traffic is for peers bridged to the local network, and never for the node itself")
+    func macIP() async throws {
+        let own = AppleTalkAddress(network: 40000, node: 1, socket: 72)
+        let source = AppleTalkAddress(network: 50000, node: 1, socket: 72)
+        func packet(_ type: UInt8, to socket: UInt8) -> Data {
+            DDPHelper.buildLongHeader(
+                destination: AppleTalkAddress(network: own.network, node: own.node, socket: socket), source: source,
+                protocolType: type, payload: Data([0x40, 1, 0, 1, 0, 0, 0, 1])
+            )
+        }
+        let ip = packet(DDPConstants.protocolIP, to: 72)
+        let datagram = try #require(DDPHelper.parse(ip, lapType: 2))
+        #expect(P2PPacketPolicyFilter.shouldAcceptInbound(datagram, policy: printing))
+        #expect(!P2PPacketPolicyFilter.shouldAcceptInbound(
+            datagram, policy: .trustedPeer(allowAppleShare: true, allowPrinting: true, allowLocalLANBridge: false)
+        ))
+
+        let service = P2PAppleTalkService(virtualNetwork: 40000)
+        let (near, far) = InMemoryPeerChannelLink.makePair(peerA: "aa", peerB: "bb")
+        await service.attachPeer(
+            peerID: "bb", displayName: "B", isPublicGuest: false, remoteVirtualNetwork: 50000, policy: printing, link: near
+        )
+        // IP, a request for an address, and then something that is let through.
+        for wire in [ip, packet(DDPConstants.protocolATP, to: 72), packet(DDPConstants.protocolATP, to: 200)] {
+            try await far.sendDDP(wire)
+        }
+        let first = try await service.receiveDDP(timeoutMilliseconds: 5000)
+        #expect(first?.destination.socket == 200)
+        await service.close()
+    }
+
     @Test("A socket that this node used as a client does not let the peer open a session to it")
     func reusedClientSocket() async throws {
         let service = P2PAppleTalkService(virtualNetwork: 40000)

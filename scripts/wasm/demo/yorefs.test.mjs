@@ -532,3 +532,27 @@ test('an eject that fails is reported to AfterTalk\'s window', async () => {
   await new Promise((resolve) => setTimeout(resolve, 5));
   assert.deepEqual(calls, [[0, 0, 'Changes could not be saved.']]);
 });
+
+test('a server can only list names that are names', async () => {
+  const hostile = ['ok.txt', '..', '.', '', 'a\0b', '../.config/settings', 'Mac/Name'];
+  const backend = await createAFPMountBackend({
+    server: 'S',
+    volume: 'V',
+    callMCPTool: async (name) => ({
+      isError: false,
+      content: [{
+        type: 'text',
+        text: JSON.stringify(name === 'afp_ls'
+          ? { entries: hostile.map((entry) => ({ name: entry, is_directory: false })) }
+          : { session_id: 'afp-1', volumes: [{ name: 'V' }] }),
+      }],
+    }),
+  });
+  const names = ['..:.config:settings', 'Mac:Name', 'ok.txt'];
+  assert.deepEqual((await backend.list('/')).map((e) => e.name).sort(), names);
+
+  // The same holds for any other kind of volume.
+  const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(createWasiShim()) });
+  yorefs.mount('/Volumes/V', { list: async () => hostile.map((name) => ({ name, type: 'file' })), stat: async () => null });
+  assert.deepEqual((await yorefs.readdir('/Volumes/V')).map((e) => e.name), ['ok.txt']);
+});
