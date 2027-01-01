@@ -565,4 +565,22 @@ struct AirPrintLimitsTests {
             #expect(text.pageCount == 2)
         }
     }
+
+    @Test("A LaserWriter 300 gets its own page, and a sheet keeps its margins")
+    func laserWriter300Sheet() async throws {
+        try await onOwnThreads {
+            var sheet = RasterPage(width: 612, height: 792, dpiX: 72, dpiY: 72)
+            for y in 50..<60 { for x in 0..<612 { sheet.setPixel(x: x, y: y, color: .pureBlack) } }
+            let job = try AirPrintJobRenderer.render(
+                documentData: PWGRasterCodec.encode([sheet], colorSpace: .sRGB, bitsPerColor: 8),
+                declaredMimeType: "image/pwg-raster", title: "Sheet", targetPrinterType: .laserWriter300, colorMode: false
+            )
+            let file = try #require(StyleWriterPrintFile(dataFork: job.wireData))
+            #expect(file.model == .laserWriter300)
+            // The printable area starts 14 points below the top of the sheet.
+            let picture = try #require(MacPICTDecoder.decode(file.pages[0]))
+            let dark = (0..<picture.height).filter { picture.rgba[($0 * picture.width + 288) * 4] < 128 }
+            #expect(Set(37..<46).isSubset(of: dark) && dark.count <= 10, "\(dark)")
+        }
+    }
 }

@@ -1,7 +1,7 @@
 // StyleWriterPrinterDriver.swift
 // PAPProtocol
 //
-// Prints to a StyleWriter that a Mac shares.
+// Prints to a StyleWriter or LaserWriter 300 that a Mac shares.
 //
 // References:
 // - `Printer Share` 1.1.3 `CODE 12` and `13`: the requests, over ADSP
@@ -13,7 +13,7 @@ public import Foundation
 public import AppleTalkCore
 import Utilities
 
-/// Prints to StyleWriters that a Mac shares with Apple's Printer Share.
+/// Prints to StyleWriters and LaserWriters 300 that a Mac shares with Apple's Printer Share.
 ///
 /// These printers have no network port. The Mac takes a ``StyleWriterPrintFile`` over ADSP and prints it with its
 /// own driver, so this one never makes the printer's own data. A PAP `OpenConn` gets no answer from them.
@@ -21,21 +21,23 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
     public init() {}
 
     public func supports(nbpType: String) -> Bool {
-        ClassicPrinterType.from(nbpType: nbpType) == .styleWriter
+        ClassicPrinterType.from(nbpType: nbpType).flatMap { StyleWriterPrintFile.Model($0) } != nil
     }
 
     /// Makes both forks of a print file, as ``StyleWriterPrintFile/job(title:)`` puts them together.
     ///
     /// Takes text, images, and jobs that AfterTalk received for a StyleWriter.
+    /// Without `color`, and for a LaserWriter 300 always, images become black dots.
     public func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data {
+        guard let model = StyleWriterPrintFile.Model(printer) else { throw PrintBackendError.printerNotSupported(printer) }
         #if os(WASI)
-        return try Self.job(from: file, color: color)
+        return try Self.job(from: file, for: model, color: color)
         #else
-        return try await PrintToolRunner.runBlocking { try Self.job(from: file, color: color) }
+        return try await PrintToolRunner.runBlocking { try Self.job(from: file, for: model, color: color) }
         #endif
     }
 
-    private static func job(from file: URL, color: Bool) throws -> Data {
+    private static func job(from file: URL, for model: StyleWriterPrintFile.Model, color: Bool) throws -> Data {
         let data: Data
         do {
             data = try Data(contentsOf: file)
@@ -44,13 +46,13 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
         }
         if StyleWriterPrintFile.pageCount(ofDataFork: data) != nil { return data }
 
-        var pages = StyleWriterPrintFile()
+        var pages = StyleWriterPrintFile(for: model)
         #if os(WASI)
         let image = (try? MacPNGDecoder.decode(data)).map { RasterPage(onPaper: $0, dpi: 72) }
         #else
         // One pixel per point, or as many as the page has for a larger image.
         let image = PrintOutputBackend.loadRasterImage(
-            from: data, maxWidth: StyleWriterPrintFile.pageWidth * StyleWriterPrintFile.imageDPI(color: color) / 72
+            from: data, maxWidth: StyleWriterPrintFile.pageWidth * model.imageDPI(color: color) / 72
         )
         #endif
         if let image {

@@ -210,8 +210,9 @@ public enum AirPrintJobRenderer {
                 title: title,
                 colorMode: colorMode
             )
-        case .styleWriter:
-            return try renderForStyleWriter(
+        case .styleWriter, .laserWriter300:
+            return try renderForSharedPrinter(
+                targetPrinterType,
                 documentData: documentData,
                 format: format,
                 title: title,
@@ -317,7 +318,7 @@ public enum AirPrintJobRenderer {
                 wire = VintagePrinterEncoder.encodeTextForDeskWriter(text)
             case .epsonStylus:
                 wire = ESCP2Encoder.encodeText(text)
-            case .laserWriter, .styleWriter: // Not raster printers
+            case .laserWriter, .styleWriter, .laserWriter300: // Not raster printers
                 wire = PrintOutputBackend.wrapPlainTextAsPostScript(text)
             }
             return AirPrintRenderedJob(
@@ -384,7 +385,7 @@ public enum AirPrintJobRenderer {
                 )
             case .epsonStylus:
                 encoded = ESCP2Encoder.encodeImage(dithered, color: colorMode)
-            case .laserWriter, .styleWriter: // Not raster printers
+            case .laserWriter, .styleWriter, .laserWriter300: // Not raster printers
                 encoded = encodePagesAsPostScript([dithered], title: "AirPrint", colorMode: colorMode)
             }
             combined.append(encoded)
@@ -400,35 +401,36 @@ public enum AirPrintJobRenderer {
         )
     }
 
-    // MARK: - StyleWriter shared by a Mac
+    // MARK: - StyleWriter or LaserWriter 300 shared by a Mac
 
     /// Makes a print file. The Mac that shares the printer scales and dithers, so pages keep their grays and colors.
-    private static func renderForStyleWriter(
+    private static func renderForSharedPrinter(
+        _ printer: ClassicPrinterType,
         documentData: Data,
         format: AirPrintDocumentFormat,
         title: String,
         colorMode: Bool
     ) throws -> AirPrintRenderedJob {
-        var file = StyleWriterPrintFile()
+        let model = StyleWriterPrintFile.Model(printer) ?? .styleWriter
+        var file = StyleWriterPrintFile(for: model)
         if format == .plainText {
             try file.appendText(String(data: documentData, encoding: .utf8) ?? String(decoding: documentData, as: UTF8.self))
         } else {
             // A picture has no paper size, so it goes to the top left of the printable area.
             let isSheet = format != .png && format != .jpeg
             var size = 0
-            let dpi = StyleWriterPrintFile.imageDPI(color: colorMode)
+            let dpi = model.imageDPI(color: colorMode)
             try forEachPage(documentData: documentData, format: format, dpi: dpi) { page in
                 try file.appendImage(page, isSheet: isSheet, color: colorMode)
                 size += file.pages.last?.count ?? 0
                 try checkWireSize(size)
             }
         }
-        let printer = ClassicPrinterType.styleWriter.displayName
         return AirPrintRenderedJob(
             wireData: file.job(title: title),
             sourceFormat: format,
             pageCount: file.pages.count,
-            summary: "\(format.rawValue) (\(file.pages.count)p) -> \(printer)\(colorMode ? " Color" : "")"
+            summary: "\(format.rawValue) (\(file.pages.count)p) -> \(printer.displayName)\(colorMode ? " Color" : "")"
         )
     }
 

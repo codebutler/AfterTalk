@@ -810,7 +810,8 @@ public enum VintageHardwareIconCatalog {
         // PostScript LaserWriter / LaserJet
         if trimmed.contains("laserwriter")
             || trimmed.contains("laser writer")
-            || trimmed.contains("laserjet") {
+            || trimmed.contains("laserjet")
+            || trimmed == "lwselect300" {
             return .laserWriter
         }
 
