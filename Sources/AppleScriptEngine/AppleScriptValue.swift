@@ -519,7 +519,7 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
     /// Coerce this value to the requested AppleScript type name (*AppleScript Language Guide*, Ch. 4).
     public func coerced(to typeName: String, at location: AppleScriptSourceLocation? = nil) throws -> AppleScriptValue {
         switch typeName.lowercased() {
-        case "string", "text", "unicode":
+        case "string", "text", "unicode text":
             return .string(stringValue)
         case "integer":
             if let i = asInteger { return .integer(i) }

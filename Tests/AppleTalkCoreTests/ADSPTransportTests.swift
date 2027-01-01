@@ -607,6 +607,34 @@ struct ADSPTransportTests {
         await listener.close()
     }
 
+    @Test("One computer cannot take all connections, nor keep one without saying anything")
+    func connectionsOfOneNode() async throws {
+        let lan = VirtualEthernet()
+        let serverNode = lan.node(1), greedy = lan.node(2), other = lan.node(3)
+        defer { serverNode.close(); greedy.close(); other.close() }
+        let base = try await serverNode.start()
+        _ = try await greedy.start()
+        _ = try await other.start()
+        let config = fastADSPConfig()
+        let listener = try await ADSPListener.listen(
+            on: serverNode, socket: 247, configuration: config, maxConnections: 8, maxConnectionsPerNode: 2
+        )
+        let address = AppleTalkAddress(network: base.network, node: base.node, socket: 247)
+        let silent = try await ADSPConnection.connect(to: address, using: greedy, configuration: config)
+        let accepted = try await listener.accept()
+        let second = try await ADSPConnection.connect(to: address, using: greedy, configuration: config)
+        await #expect(throws: ADSPError.connectionDenied) {
+            _ = try await ADSPConnection.connect(to: address, using: greedy, configuration: config)
+        }
+        let third = try await ADSPConnection.connect(to: address, using: other, configuration: config)
+
+        let message = try? await accepted.closing(after: .milliseconds(100), unless: { try await accepted.receive() })
+        #expect(message == nil)
+        #expect(await accepted.state == .closed)
+        for connection in [silent, second, third] { await connection.close() }
+        await listener.close()
+    }
+
     @Test func listenerPendingAcceptBacklogDeniesExcessAndConnectionsStreamIsDemandDriven() async throws {
         let lan = VirtualEthernet()
         let serverNode = lan.node(1)

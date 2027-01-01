@@ -9,6 +9,14 @@ import Foundation
 typealias TransferStatusHandler = @Sendable (_ name: String, _ done: Int64, _ total: Int64) -> Void
 
 extension BrowserSession {
+    /// Tells the user that a copy can't start because another one of this window is running. Files can be
+    /// dropped on the window or on the Network Map at any time.
+    func refuseIfTransferring() -> Bool {
+        guard isTransferring else { return false }
+        onError?("\"\(volumeName)\" is still copying, so nothing more was copied. Try again when it has finished.")
+        return true
+    }
+
     /// Run `operation` off the main actor as this window's transfer. The progress panel shows what
     /// it reports, and an error it throws is shown to the user. Callers check `isTransferring` first.
     ///

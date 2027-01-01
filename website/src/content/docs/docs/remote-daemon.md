@@ -179,7 +179,7 @@ AFTERTALK_ADMIN_KEY=aftadmin1... aft mcp --pair -
 aft mcp --remote aft1...
 ```
 
-If the daemon [listens on your local network](#connect-over-your-local-network), add its address to connect directly, as in `--remote-endpoint 192.168.1.50:8749`. Put an IPv6 address in brackets: `[fe80::1]:8749`.
+If the daemon [listens on your local network](#connect-over-your-local-network), add its address to connect directly, as in `--remote-endpoint wss://192.168.1.50:8749/ws`, and the fingerprint of its certificate with `--tls-fingerprint`. Put an IPv6 address in brackets: `wss://[fe80::1]:8749/ws`.
 
 The daemon has to allow this with `allow_mcp_tunneling`. With a `read_only` key, the assistant gets only tools that read and that don’t connect to other computers. See [MCP](/AfterTalk/docs/mcp/) for what an assistant can do.
 

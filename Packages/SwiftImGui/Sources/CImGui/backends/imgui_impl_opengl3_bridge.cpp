@@ -9,6 +9,7 @@
 
 #include "imgui.h"
 #include "imgui_impl_opengl3_loader.h"
+#include "pixel_art.h"
 #include <SDL3/SDL.h>
 #include <png.h>
 #include <stdlib.h>
@@ -72,7 +73,8 @@ ImTextureID CImGui_CreateTextureRGBA(const void* pixels, int width, int height) 
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    const PixelArtTexture art(pixels, width, height);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, art.width, art.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, art.pixels);
 
     glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
     return (ImTextureID)(intptr_t)tex;

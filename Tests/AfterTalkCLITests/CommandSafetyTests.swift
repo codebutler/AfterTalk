@@ -27,6 +27,19 @@ struct CommandSafetyTests {
         #expect((status["status_file"] as? String)?.hasSuffix("no \"such\" file") == true)
     }
 
+    @Test("`aft mac decode` keeps to --max-size-mb for an archive of one layer", arguments: ["bin", "hqx", "zip"])
+    func decodeSizeLimit(format: String) async throws {
+        defer { computer.remove() }
+        try Data(count: 1_500_000).write(to: computer.home.appendingPathComponent("Big"))
+        let encoded = try await computer.aft(["mac", "encode", "Big", "--format", format, "-o", "Big.\(format)"])
+        #expect(encoded.exitCode == 0, "\(encoded)")
+        let refused = try await computer.aft(["mac", "decode", "Big.\(format)", "-o", "small", "--max-size-mb", "1"])
+        #expect(refused.exitCode != 0, "\(refused)")
+        #expect(!FileManager.default.fileExists(atPath: computer.home.appendingPathComponent("small/Big").path))
+        let allowed = try await computer.aft(["mac", "decode", "Big.\(format)", "-o", "large", "--max-size-mb", "2"])
+        #expect(allowed.exitCode == 0, "\(allowed)")
+    }
+
     @Test("An admin key can come from standard input or the environment", arguments: [
         ["daemon", "remote", "pair"], ["daemon", "remote", "pair", "-"],
         ["daemon", "remote", "ws-status", "ws://127.0.0.1:9/ws", "--pair", "-"],
@@ -74,12 +87,59 @@ struct CommandSafetyTests {
         #expect(result.exitCode == 64, "\(result)")
     }
 
+    @Test("`aft p2p run` approves every Trust Request only with relays on this computer", arguments: [
+        ["--auto-approve"],
+        ["--auto-approve", "--relay", "wss://relay.example.com"],
+        ["--auto-approve", "--relay", "ws://127.0.0.1:9", "--relay", "ws://127.0.0.1.example.com:9"],
+        ["--auto-approve", "--relay", "ws://127.0.0.1:9", "--bridge-lan"],
+        ["--auto-approve-peer", "A7F2-91C4", "--relay", "ws://127.0.0.1:9"],
+    ])
+    func blanketAutoApproval(options: [String]) async throws {
+        defer { computer.remove() }
+        let result = try await computer.aft(["p2p", "run", "--no-stun"] + options, timeout: .seconds(30))
+        #expect(result.exitCode == 64, "\(result)")
+        #expect(result.errorOutput.contains("--auto-approve"), "\(result)")
+    }
+
+    @Test("`aft p2p id --seed-hex` names the identity that `aft p2p run --seed-hex` uses")
+    func seededIdentity() async throws {
+        defer { computer.remove() }
+        let result = try await computer.aft(["p2p", "id", "--seed-hex", String(repeating: "a1", count: 32)])
+        #expect(result.exitCode == 0, "\(result)")
+        #expect(result.output.contains("Peer ID (hex):"), "\(result)")
+        #expect(!FileManager.default.fileExists(atPath: computer.home.appendingPathComponent(".config/aftertalk").path))
+    }
+
     @Test("`aft mcp --remote` explains that it takes a peer, not an address")
     func remoteAddress() async throws {
         defer { computer.remove() }
         let result = try await computer.aft(["mcp", "--remote", "192.0.2.1:8749"])
         #expect(result.exitCode == 64, "\(result)")
         #expect(result.errorOutput.contains("--remote-endpoint"), "\(result)")
+    }
+
+    @Test("A time that no number of seconds can hold does not end the command", arguments: ["inf", "1e30", "nan", "-5"])
+    func endlessTimeout(seconds: String) async throws {
+        defer { computer.remove() }
+        // It may really wait that long. A failed conversion would have ended it at once with a signal.
+        let command = try computer.start(["talk", "info", "127.0.0.1:1", "--timeout=\(seconds)"])
+        try await Task.sleep(for: .seconds(2))
+        let result = try await command.stop()
+        #expect(![SIGILL, SIGTRAP, SIGABRT, SIGSEGV].contains(result.exitCode), "\(result)")
+    }
+
+    @Test("A password can't be changed with a login method that has none", arguments: ["guest", "dhx2", "secret"])
+    func passwordMethod(name: String) async throws {
+        defer { computer.remove() }
+        let result = try await computer.aft(["afp", "passwd", "--host", "127.0.0.1", "--port", "1", "--user", "pat", "--uam", name])
+        #expect(result.exitCode == 64 && result.errorOutput.contains("dhcast128"), "\(result)")
+    }
+
+    @Test("A login without a password is an error")
+    func noPassword() async throws {
+        defer { computer.remove() }
+        let result = try await computer.aft(["afp", "connect", "--host", "127.0.0.1", "--port", "1", "--user", "pat", "--password-stdin", "-c", "ls"])
+        #expect(result.exitCode != 0 && !result.errorOutput.isEmpty, "\(result)")
     }
 
     @Test("A server refuses a transport it does not know, instead of picking a network", arguments: ["ltupod", "slp"])

@@ -339,6 +339,7 @@ aft p2p run --interface en0 --interface ltoudp   # bridge specific local AppleTa
 aft p2p run --no-auto-lan-bridge                 # opt out of automatic soft-seed local LAN bridging
 AFTERTALK_TURN_PASSWORD=... aft p2p run --turn-server turn.example.com:3478 --turn-username alice   # TURN relay; add --relay-only to never connect directly
 aft p2p run --trust aft1...                      # send a Trust Request on startup (repeatable)
+aft p2p run --auto-approve-peer aft1... --bridge-lan   # approve Trust Requests from these peers only (repeatable); `--auto-approve` alone approves everyone and works only with loopback --relay test relays
 aft p2p run --lobby-name Ada                     # chat in the Lobby with everyone linked through peers ("/link Anna" asks Anna to become one,
                                                  # "/msg Anna Hello" writes to Anna alone, "/block Anna" hides what comes from there)
 aft p2p run --lobby-name Ada --no-lobby-messages-from-anyone   # only peers may write to Ada alone
@@ -431,13 +432,13 @@ In AfterTalk, configure router ports in **Settings → Router** and monitor live
 | Rule | What is blocked |
 |------|-----------------|
 | `malformed_ddp`, `_nbp`, `_rtmp`, `_zip`, `_aep`, `_atp`, `_adsp`, `_ip` | Names over 32 characters, lengths that do not fit, and numbers that the protocol does not have |
-| `forged_sender` | A tunnel's datagram from an address of a cable here, a lookup whose answers would go to a cable here, IP from a loopback, multicast, or broadcast address |
+| `forged_sender` | A tunnel's datagram from an address of a cable here or of another tunnel, a lookup whose answers would go there, IP from a loopback, multicast, or broadcast address |
 | `sent_to_itself` | Same sender and receiver (LAND, CVE-1999-0016) |
 | `remote_routing` | RTMP Data to socket 1 from another network |
 | `remote_zone_change` | ZIP Notify (also CVE-2009-1236) or GetNetInfo Reply to socket 6 from another network |
 | `broadcast_echo` | Echo requests to a whole network, lookups answered to one |
 | `ping_of_death` | IP fragments that end beyond 65,535 bytes (CVE-1999-0128) |
-| `syn_flood` | More than 100 new TCP connections to one Mac in a second |
+| `syn_flood` | More than 100 new TCP connections to one Mac in a second, or more than 50 of them from one sender |
 | `unsolicited_from_internet` | MacIP connected directly to the network: new TCP connections, UDP, and pings from an internet address that the Mac did not contact in the last 10 minutes |
 
 ### Apple Network Assistant (`aft ana`)
@@ -480,6 +481,7 @@ aft ana input --transport udp --password-stdin 192.168.10.21 --action type --tex
 aft ana share-screen --list-sources
 aft ana share-screen --transport udp --password-stdin --display 1 --fps 5 --duration 30 192.168.10.21
 aft ana share-screen --transport udp --password-stdin --window "Keynote" --fps 5 --duration 30 192.168.10.21
+# One window on Linux never shows what covers it: X11 needs the Composite extension; on Sway and Hyprland the picture stands still meanwhile (menus and notifications can show)
 aft ana share-screen --interface vmenet0 --password-stdin --image slide.png --duration 15 "Lab PowerMac G3"
 aft ana share-screen --interface vmenet0 --password-stdin --image photo.png --encoding 8bit "Lab PowerMac G3"
 
@@ -654,7 +656,7 @@ aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
 
 - A room name has at most 26 characters and a nickname at most 30, all of the Mac's character set (MacRoman). A message has at most 500, of any language.
 - AfterTalk Chat on a classic Mac shows emoji and the letters of most European languages, and picks emoji from a palette or by name (`:tada:`). Macs with GlobalTalk Chat get the names.
-- The desktop app shows emoji as pictures wherever it shows text, and takes them in text fields. Chat windows have the same palette, with a search field, and turn a typed `:tada:` into the emoji. One picture stands for all skin colors, a flag shows as its two letters, and the 20 newest emoji show their name.
+- The desktop app shows emoji as pictures wherever it shows text, with the same 12 by 12 dots as AfterTalk Chat on a color Mac, never smoothed, and takes them in text fields. Chat windows have the same palette, with a search field, and turn a typed `:tada:` into the emoji. One picture stands for all skin colors, a flag shows as its two letters, and the 20 newest emoji show their name.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
 - Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
 - People with AfterTalk or AfterTalk Chat see who is typing, in the room and in messages to one person, and who is idle (five minutes without mouse or keyboard). Both are live only and never saved. Nobody is told who types to the Lobby as a whole; in its messages to one person, only directly linked peers tell each other. `@nickname` mentions someone: bold for them, and an alert when the window isn't in front. In the browser and on Linux, idle counts input in AfterTalk's own windows only.
@@ -827,7 +829,8 @@ aft afp unpack ~/Downloads/Marathon.img.sit.hqx --output-dir ./unpacked
 AFTERTALK_PASSWORD="<password>" aft afp unpack ~/Downloads/Marathon.img.sit.hqx "/Games" \
   --host 192.168.1.100 --user <username> --volume "Macintosh HD"
 
-# Configurable guards: --max-depth (default 4), --max-size-mb (default 256), --max-files (default 4096),
+# Configurable guards: --max-depth (default 4), --max-size-mb (default 256 in total and 128 for one file; a value
+# applies to both), --max-files (default 4096),
 # --no-disk-images, --no-zip, --strict-depth, --no-wrap
 ```
 
@@ -978,7 +981,8 @@ aft mac encode SimpleText --output SimpleText.zip --format maczip
 aft mac decode ClassicApp.sit --output-dir ./extracted
 aft mac decode ClassicApp.zip --output-dir ./extracted
 aft mac decode Games.dsk --output-dir ./extracted
-# Peel all nested layers recursively (e.g., .img inside .sit inside .bin inside .hqx)
+# Peel all nested layers recursively (e.g., .img inside .sit inside .bin inside .hqx). --max-size-mb allows more than
+# 128 MiB for one file. The command fails if a part of the archive could not be unpacked.
 aft mac decode ClassicApp.img.sit.bin.hqx --recursive --max-depth 4 --output-dir ./extracted
 
 # Browse and extract files from Classic HFS disk images (.dsk/.img/.smi)
@@ -1025,10 +1029,10 @@ aft mac hypercard Home.stak --scripts
     - `ana_udp` (`TunneledANADatagramTransport` for ANA UDP 3283 + audio)
     - `packet_monitor` (`TunneledPacketMonitorStream` batched CBOR packet streaming)
 - **Single-Key Pairing (`aftadmin1…` / `aftertalk://admin/…`):** Encodes `daemonPeerID` + 256-bit `oneTimeSecret`. The daemon persists only `SHA256(oneTimeSecret)` + role (`admin` or `read_only`), verifies constant-time HMAC-SHA256 + hybrid signature, burns the invite immediately on use, and records the client's persistent `aft1…` ID in `authorized_admins`. The secret is never sent. Every connection starts with handshake version 3 ([`P2P_PROTOCOL.md`](P2P_PROTOCOL.md), Section 10): the daemon proves its keys first, and everything after that is encrypted independently of WebRTC or TLS; older clients and daemons are refused. One key can have 16 sessions open at once (8 over P2P), and a quarter of all places is kept for the `admin` role.
-- **Roles:** `read_only` sessions get no AFP, DDP, Timbuktu, Program Linking or ANA tunnels, and see and download files only below configured `allowed_browse_roots`. Their tunnelled MCP session has no tools that connect to other computers. Tools of a tunnelled MCP session follow the same folders for local files; without configured folders an `admin` session gets the home folder of the daemon's user. The daemon's own configuration, keys and passwords are never listed, read or changed this way, whatever the role. Revoking a key ends its open sessions. Turning Remote Management off (`remote_management.enabled`) ends all of them, and the `--listen` port then accepts none.
+- **Roles:** `read_only` sessions get no AFP, DDP, Timbuktu, Program Linking, ANA or Packet Monitor tunnels, and see and download files only below configured `allowed_browse_roots`. Their tunnelled MCP session has no tools that connect to other computers. Tools of a tunnelled MCP session follow the same folders for local files; without configured folders an `admin` session gets the home folder of the daemon's user. The daemon's own configuration, keys and passwords are never listed, read or changed this way, whatever the role. Revoking a key ends its open sessions. Turning Remote Management off (`remote_management.enabled`) ends all of them, and the `--listen` port then accepts none.
 - **AFP service options:** `guest_write` (default `false`, server-wide or per volume), `allow_cleartext_password` (default `false`, on a bridged AFP volume), `p2p_audience` (per volume: `local_only`, `trusted_ro`, `trusted_rw` or `public_ro`; default `local_only`), which peers may open it while the `p2p` service runs. Printers of `print_server` are open to peers with the Printing permission; `"transport": {"type": "p2p"}` offers them on the links to peers instead of a local AppleTalk network, for a computer without access to one. LPR (`enable_lpr`, off by default) is separate and takes jobs from the local TCP/IP network. A configured user without a password is an error.
 - **Services that cannot start:** With `auto_restart` (default `true`), the daemon tries again after 5 s, doubling the delay up to 5 minutes, unless the settings are wrong. A dial-in service with a `router_service_id` joins that router whenever it runs and follows it through restarts; an unknown ID is an error.
-- **Direct LAN HTTPS/WSS Connections (`--listen`):** Serves `/ws` (identical CBOR + binary tunnel frames), `/healthz`, and optional static Browser Admin GUI assets (`/admin/`) over TLS with persistent pure-Swift RFC 5280 self-signed X.509 v3 ECDSA P-384 certificates (`--tls-mode auto|custom|proxy`) and SHA-256 fingerprint pinning.
+- **Direct LAN HTTPS/WSS Connections (`--listen`):** Serves `/ws` (identical CBOR + binary tunnel frames), `/healthz`, and optional static Browser Admin GUI assets (`/admin/`) over TLS with persistent pure-Swift RFC 5280 self-signed X.509 v3 ECDSA P-384 certificates (`--tls-mode auto|custom|proxy`) and SHA-256 fingerprint pinning. Every `aft daemon remote` command, and `aft mcp --remote-endpoint`, takes either this listener's address (`wss://host:port/ws` with `--tls-fingerprint`) or plain `host:port` for a daemon started with `--admin-port`. Without an endpoint they connect through the peer relays.
 
 ```bash
 # Initialize daemon.json and 0600 encrypted vault, store a secret, add a service, and run
@@ -1044,11 +1048,11 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 # Remote CLI operations, MCP tunneling, and local AFP mount forwarding
 # (asks for the single-use key, or reads it from AFTERTALK_ADMIN_KEY: other users see a command's arguments)
-aft daemon remote pair --endpoint 192.168.1.50:8749 --identity-path ~/.config/aftertalk/client-id.json
+aft daemon remote pair --endpoint wss://192.168.1.50:8749/ws --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json
 aft daemon remote ws-status wss://192.168.1.50:8749/ws --peer aft1... --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json
-aft daemon remote upload ./MacOS9.iso /srv/vintage/MacOS9.iso --peer aft1... --endpoint 192.168.1.50:8749 --identity-path ~/.config/aftertalk/client-id.json
+aft daemon remote upload ./MacOS9.iso /srv/vintage/MacOS9.iso --peer aft1... --endpoint wss://192.168.1.50:8749/ws --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json
 aft daemon remote mount-proxy --peer aft1... --endpoint wss://192.168.1.50:8749/ws --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json --volume "Vintage"
-aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749 --identity-path ~/.config/aftertalk/client-id.json
+aft mcp --remote aft1... --remote-endpoint wss://192.168.1.50:8749/ws --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json
 ```
 
 In the desktop app, use **Switch Host → Add → Direct LAN Connection** with the daemon's `wss://` URL and a single-use Admin Key. Check the certificate fingerprint against the daemon before trusting it. The app saves the paired identity and certificate pin. Connecting to that saved host verifies access again. Desktop service controls still operate locally. Use the browser admin page or `aft daemon remote` to manage the daemon. The admin page lists the services of `daemon.json` and starts, stops and restarts them until the daemon restarts; settings are changed on the host.

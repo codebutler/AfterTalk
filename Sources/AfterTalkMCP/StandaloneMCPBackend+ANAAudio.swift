@@ -59,7 +59,7 @@ extension StandaloneMCPBackend {
             guard FileManager.default.fileExists(atPath: url.path) else {
                 throw AfterTalkMCPError.invalidArgument("Audio WAV file not found at '\(expanded)'.")
             }
-            wavData = try Data(contentsOf: url)
+            wavData = try Self.readLocalFile(url.path)
             sourceKind = "wav:\(url.lastPathComponent)"
         } else if let toneHz {
             guard toneHz.isFinite, (1.0...22_050.0).contains(toneHz) else {

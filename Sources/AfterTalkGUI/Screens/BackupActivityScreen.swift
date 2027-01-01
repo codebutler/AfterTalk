@@ -84,9 +84,9 @@ struct BackupActivityScreen: Screen {
                         }
                         SameLine(spacing: 0)
                         let iconTex = (row.health == .overdue || row.health == .failing)
-                            ? SystemIconTextures.shared.stop32
+                            ? SystemIconTextures.shared.stop16
                             : SystemIconTextures.shared.volume16
-                        Image(textureID: iconTex, size: ImVec2(14, 14))
+                        Image(textureID: iconTex, size: ImVec2(16, 16))
                         SameLine(spacing: 5)
                         Text(row.job.name)
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)

@@ -327,7 +327,7 @@ struct QuickLookDialog: Screen {
     private func buildHeaderActions() -> [QuickLookHeaderAction] {
         var result: [QuickLookHeaderAction] = []
         switch controller.content {
-        case .loading, .custom, .styledText:
+        case .loading, .custom:
             break
 
         case .image(let img):
@@ -355,7 +355,7 @@ struct QuickLookDialog: Screen {
                 ))
             }
 
-        case .plainText(let doc):
+        case .plainText(let doc), .styledText(let doc):
             if doc.isTruncated, let item = controller.currentItem {
                 result.append(QuickLookHeaderAction(
                     id: "##ql_load_all",

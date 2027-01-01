@@ -449,6 +449,7 @@ def build_plates(repo_root: Path) -> list[PlateSpec]:
                 sprite("modem_32.png", "32x32, ARAP Dial-In Service"),
                 sprite("modem_16.png", "16x16, Dial-In Service 16px"),
                 sprite("stop_32.png", "32x32, kAlertStopIcon Alert"),
+                sprite("stop_16.png", "16x16, Error Messages and Lists"),
                 IconItem(label="appleScript_32.png", meta1="32x32, Website Compat Matrix", meta2="website/public/icons/", light_path="website/public/icons/appleScript_32.png", dark_path="website/public/icons/appleScript_32.png", mode="sprite", zoom=4),
             ],
         ),

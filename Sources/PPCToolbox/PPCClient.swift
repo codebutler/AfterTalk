@@ -221,24 +221,28 @@ public actor PPCSession {
     /// Prepends the 12-byte (`blockCreator`, `blockType`, `userData`) header ONLY when starting a
     /// new logical message (`atMessageStart == true`). Continuation writes while `more == true`
     /// transmit raw payload bytes without repeating the header. Sets ADSP `eom = !block.more`.
-    public func writeBlock(_ block: PPCMessageBlock) async throws {
+    ///
+    /// A Mac that stops reading closes its ADSP receive window (*Inside AppleTalk*, Ch. 12, "Flow control"), and
+    /// sending then waits for it. If nothing moves for `stallTimeout`, the session ends and
+    /// ``PPCError/timedOut`` is thrown.
+    public func writeBlock(_ block: PPCMessageBlock, stallTimeout: Duration = PPCConstants.phaseTimeout) async throws {
         guard !isEnded else { throw PPCError.sessionClosed }
         let payload = atMessageStart ? block.encode() : block.data
         let isFinal = !block.more
 
-        // Classic PPC Toolbox (`FUN_10009044` -> `FUN_1000915c`) caps each `dspWrite` at 0x7FFF bytes.
-        let maxChunk = 0x7FFF
-        if payload.count <= maxChunk {
-            try await connection.send(payload, eom: isFinal)
-        } else {
-            var offset = payload.startIndex
-            while offset < payload.endIndex {
-                let end = min(payload.endIndex, offset + maxChunk)
-                let isLastChunk = (end == payload.endIndex)
-                try await connection.send(Data(payload[offset..<end]), eom: isLastChunk && isFinal)
-                offset = end
+        // Small pieces, so that a slow link that still moves is not taken for a stalled one. The Mac only sees
+        // where the message ends. Its own PPC Toolbox sends at most 0x7FFF bytes at once (`FUN_1000915c`).
+        let maxChunk = 8 * ADSPConstants.maxDataPayloadSize
+        var offset = payload.startIndex
+        repeat {
+            let end = min(payload.endIndex, offset + maxChunk)
+            let chunk = Data(payload[offset..<end])
+            let isLast = end == payload.endIndex
+            try await withPPCDeadline(stallTimeout, onTimeout: { await self.end(abort: true) }) { [connection] in
+                try await connection.send(chunk, eom: isLast && isFinal)
             }
-        }
+            offset = end
+        } while offset < payload.endIndex
         atMessageStart = isFinal
     }
 
@@ -309,7 +313,7 @@ public actor PPCSession {
             more: false,
             data: encodedEvent
         )
-        try await writeBlock(block)
+        try await writeBlock(block, stallTimeout: replyTimeout)
 
         guard expectReply else { return nil }
 
@@ -406,10 +410,12 @@ public actor PPCSession {
     /// Verified in System 7.6.1 `lpch 31` & Mac OS 9.2.2 `nlib -20987` (`FUN_10007810` ->
     /// `FUN_100073fc` -> `FUN_100028c8`): `PPCEnd` closes the underlying ADSP connection
     /// directly with NO `'PEND'` wire message and NO ADSP attention packet.
-    public func end() async {
+    ///
+    /// - Parameter abort: Whether to close without waiting for data that the Mac has not taken yet.
+    public func end(abort: Bool = false) async {
         guard !isEnded else { return }
         isEnded = true
-        await connection.close()
+        await connection.close(abort: abort)
     }
 
     private func allocateReturnID() -> UInt16 {
@@ -1466,9 +1472,11 @@ public actor EPPCClient {
     }
 
     /// Write a single 12-byte-header ``PPCMessageBlock`` over the `eppc://` COBS-ZPE session.
-    public func writeBlock(_ block: PPCMessageBlock) async throws {
+    ///
+    /// If the Mac takes no data for `stallTimeout`, the connection is closed and ``PPCError/timedOut`` is thrown.
+    public func writeBlock(_ block: PPCMessageBlock, stallTimeout: Duration = PPCConstants.phaseTimeout) async throws {
         guard !isClosed else { throw PPCError.sessionClosed }
-        try await sendCOBSFrame(block.encode(), authenticated: sessionKey != nil)
+        try await sendCOBSFrame(block.encode(), authenticated: sessionKey != nil, stallTimeout: stallTimeout)
     }
 
     /// Read the next 12-byte-header ``PPCMessageBlock`` from the `eppc://` COBS-ZPE session.
@@ -1521,7 +1529,7 @@ public actor EPPCClient {
             more: false,
             data: payload
         )
-        try await writeBlock(block)
+        try await writeBlock(block, stallTimeout: replyTimeout)
 
         guard expectReply else { return nil }
         var deadline = ContinuousClock.now + replyTimeout
@@ -1585,7 +1593,9 @@ public actor EPPCClient {
     /// COBS-ZPE frame transmission (`nlib -20987` `FUN_100029fc @ 0x10002ac8`):
     /// ALWAYS appends a 20-byte trailer before the `0x00` delimiter — 20 zero bytes prior to
     /// `'SAPT'`, or the chained 20-byte Mac OS 9 HMAC-SHA1 after `'SAPT'`.
-    private func sendCOBSFrame(_ payload: Data, authenticated: Bool) async throws {
+    private func sendCOBSFrame(
+        _ payload: Data, authenticated: Bool, stallTimeout: Duration = PPCConstants.phaseTimeout
+    ) async throws {
         var wireBody = payload
         if authenticated, let key = sessionKey {
             let mac = PPCCrypto.eppcV0ChainedMAC(sessionKey: key, message: payload, previousDigest: sendChainMAC)
@@ -1594,7 +1604,15 @@ public actor EPPCClient {
         } else {
             wireBody.append(contentsOf: repeatElement(UInt8(0), count: PPCConstants.eppcTrailerLength))
         }
-        try await writeRaw(COBSZPE.encodeFrame(wireBody))
+        // In pieces, each with the whole time, so that a large event over a slow link is not cut off.
+        var rest = COBSZPE.encodeFrame(wireBody)
+        while !rest.isEmpty {
+            let piece = Data(rest.prefix(16 * 1024))
+            rest = rest.dropFirst(piece.count)
+            try await withPPCDeadline(stallTimeout, onTimeout: { await self.close() }) { [stream] in
+                try await stream.write(piece)
+            }
+        }
     }
 
     /// COBS-ZPE frame reception:

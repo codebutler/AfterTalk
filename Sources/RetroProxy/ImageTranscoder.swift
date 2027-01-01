@@ -12,6 +12,7 @@
 
 #if !os(WASI)
 public import Foundation
+import Utilities
 #if canImport(ImageIO) && canImport(CoreGraphics)
 import ImageIO
 import CoreGraphics
@@ -180,7 +181,10 @@ public enum RetroImageTranscoder {
               let sourceHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.int64Value,
               (1...maxSourceSide).contains(sourceWidth), (1...maxSourceSide).contains(sourceHeight),
               sourceWidth * sourceHeight <= maxSourcePixels,
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+              // One call of the system's image code can't be stopped, so the time limit is checked between them.
+              !WorkLimit.isOver,
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              !WorkLimit.isOver else {
             return ImageTranscodeResult(data: data, contentType: contentType, wasTranscoded: false)
         }
 
@@ -201,7 +205,8 @@ public enum RetroImageTranscoder {
         let targetMime = hasAlpha ? "image/gif" : "image/jpeg"
 
         let outData = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(outData, targetUTI, 1, nil) else {
+        guard !WorkLimit.isOver,
+              let destination = CGImageDestinationCreateWithData(outData, targetUTI, 1, nil) else {
             return ImageTranscodeResult(data: data, contentType: contentType, wasTranscoded: false)
         }
 

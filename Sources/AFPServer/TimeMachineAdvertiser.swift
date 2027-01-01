@@ -173,6 +173,25 @@ public enum AFPTimeMachineAdvertisement {
         return formatMACAddress(bytes) ?? "02:00:00:00:00:01"
     }
 
+    /// Build an `avahi-publish-service` argv publishing `name` as `serviceType` on `port`.
+    ///
+    /// `avahi-publish-service` parses its arguments with GNU `getopt_long`, which permutes them and
+    /// reads any argument starting with `-` as an option. `--` ends option parsing so the server
+    /// name and TXT records are always taken as the positional
+    /// `<name> <type> <port> [<txt> ...]` arguments.
+    static func avahiPublishArguments(
+        name: String,
+        serviceType: String,
+        port: UInt16,
+        txtRecords: [(key: String, value: String)] = []
+    ) -> [String] {
+        var args = ["--", name, serviceType, "\(port)"]
+        for pair in txtRecords {
+            args.append("\(pair.key)=\(pair.value)")
+        }
+        return args
+    }
+
     /// Build ordered `(key, value)` TXT record pairs for `_adisk._tcp.`.
     ///
     /// Returns an empty array when `volumes` is empty (servers with no Time Machine volumes
@@ -433,7 +452,14 @@ final class LinuxAvahiAdvertiser: @unchecked Sendable {
         }
         queue.async { [weak self] in
             guard let self else { return }
-            let proc = Self.spawn(binary: binary, arguments: [name, "_afpovertcp._tcp", "\(port)"])
+            let proc = Self.spawn(
+                binary: binary,
+                arguments: AFPTimeMachineAdvertisement.avahiPublishArguments(
+                    name: name,
+                    serviceType: "_afpovertcp._tcp",
+                    port: port
+                )
+            )
             self.afpProcess = proc
             if proc != nil {
                 self.logger.info("Advertising Avahi _afpovertcp._tcp '\(name)' on port \(port)")
@@ -506,10 +532,12 @@ final class LinuxAvahiAdvertiser: @unchecked Sendable {
         )
         guard !txtPairs.isEmpty else { return }
 
-        var args = [name, "_adisk._tcp", "\(AFPTimeMachineAdvertisement.port)"]
-        for pair in txtPairs {
-            args.append("\(pair.key)=\(pair.value)")
-        }
+        let args = AFPTimeMachineAdvertisement.avahiPublishArguments(
+            name: name,
+            serviceType: "_adisk._tcp",
+            port: AFPTimeMachineAdvertisement.port,
+            txtRecords: txtPairs
+        )
         let proc = Self.spawn(binary: binary, arguments: args)
         adiskProcess = proc
         if proc != nil {

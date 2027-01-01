@@ -171,9 +171,12 @@ extension P2PManager {
         // Publish the own keys, and look for those that waiting Trust Requests need.
         await publishKeyCardIfNeeded()
         for request in trustStore.outgoingRequests where request.sentAt == nil {
-            try? await signalTrustRequest(request)
+            await subscribePairwise(with: request.peerID)
+            if publicKeys(of: request.peerID) == nil { await requestKeys(of: request.peerID) }
             guard isRunning, lifecycleGeneration == gen else { return }
         }
+        // A relay can take seconds to answer, which the links below don't wait for.
+        Task { [weak self] in await self?.sendWaitingRequests() }
 
         // Publish initial presence if Discoverable/Public, and kick off trusted peer handshakes
         await publishPresenceIfVisible()
@@ -221,6 +224,7 @@ extension P2PManager {
         await room?.stop()
         lobbyWatchTask?.cancel()
         lobbyWatchTask = nil
+        await lobbyMail.flush()
         // Before the peers' networks are released: without them their file sessions count as local.
         await stopAppleTalkNode()
         let hbTask = heartbeatTask
@@ -301,8 +305,13 @@ extension P2PManager {
     /// requests only by peer code or invite link.
     func dropInboundGuestsUnlessPublic() async {
         guard config.effectiveVisibility != .publicOpen else { return }
-        for key in publicGuests.filter({ $0.value.isInbound }).keys {
-            await endSession(peerID: key)
+        for (key, guest) in publicGuests {
+            if guest.isInbound {
+                await endSession(peerID: key)
+            } else {
+                // The user's own visit goes on, without access to the files here.
+                await attachedAFPServer?.disconnectPeer(peerID: key)
+            }
         }
     }
 

@@ -408,7 +408,7 @@ extension P2PManager {
             }
         case "trust_request_sent":
             // Not from the peer: the page has found its keys and sent our request.
-            trustStore.setRequestSent(true, peerID: msg.fromPeerID)
+            trustStore.markRequestSent(peerID: msg.fromPeerID)
             notifCont.yield(.snapshotChanged)
         case "trust_accepted_sent", "trust_revoked_sent":
             // From the page as well.
@@ -441,17 +441,20 @@ extension P2PManager {
     ) throws -> PendingTrustRequest? {
         guard let pairingCode = P2PManualPairingCode(reference) else { return nil }
         // A code that the user enters counts as Connect.
-        disconnectedPeers.remove(try pairingCode.checkVersion())
+        let peerID = try pairingCode.checkVersion()
+        disconnectedPeers.remove(peerID)
         Self.browserHooks?.onAcceptSignal(reference)
+        // It goes away when the peer connects (``activateBrowserSession(for:)``).
         let request = trustStore.recordOutgoingRequest(
-            peerID: reference,
+            peerID: peerID,
             displayName: "WebRTC Peer",
             zoneName: config.zoneName,
             note: note,
-            permissions: permissions
+            permissions: permissions,
+            isForVisit: true
         )
         // The code carries the keys, and the user carries the code.
-        trustStore.setRequestSent(true, peerID: request.peerID)
+        trustStore.markRequestSent(peerID: request.peerID)
         notifCont.yield(.snapshotChanged)
         return request
     }
@@ -688,6 +691,8 @@ extension P2PManager {
         let remotePub = Data(p2pHexString: key) ?? Data()
         let remoteVNet = remotePub.count == 32 ? NodeIdentity.defaultVirtualNetwork(for: remotePub) : 40001
         let isLocalRoom = (info.transport == "broadcast-channel" || info.transport == "webrtc-manual")
+        // The pairing code has been used: nobody answers the request that stands for it.
+        if info.transport == "webrtc-manual" { trustStore.cancelOutgoingRequest(peerID: key) }
 
         let session = PeerSession(
             peerID: key,

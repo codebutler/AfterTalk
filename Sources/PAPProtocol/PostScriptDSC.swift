@@ -61,55 +61,58 @@ public struct PostScriptMetadata: Equatable, Sendable {
     /// Upper bound kept for a client-declared `%%Pages:` value (Ch. 14 p. 14-27).
     static let maxDeclaredPages = 100_000
 
+    /// The comments that ``parse(_:)`` reads a value from.
+    private static let keysWithValues = ["%%Title", "%%Creator", "%%For", "%%CreationDate", "%%Pages"]
+
     /// Parse DSC 2.0 structure comments from raw PostScript bytes (handles CR, LF, and CRLF line endings)
     /// per *Inside AppleTalk, 2nd Ed.*, Ch. 14 (pp. 14-18–14-33).
     public static func parse(_ data: Data) -> PostScriptMetadata {
-        let text = decodePostScriptText(data)
-        let lines = splitLines(text)
-
         var meta = PostScriptMetadata()
         var inHeader = true
         var inTrailer = false
         var deferredKeys: Set<String> = []
         var pageCommentCount = 0
 
-        for (index, rawLine) in lines.enumerated() {
-            let line = trimDSCWhitespace(rawLine)
+        PostScriptLines.forEach(in: data) { rawLine in
             // Line 0: DSC job-type comment (`%!PS-Adobe-2.0`, `Query`, or `Exitserver`; Ch. 14 pp. 14-20, 14-41–14-43).
-            if index == 0, line.hasPrefix("%!") {
-                let lowered = line.lowercased()
+            if rawLine.index == 0, rawLine.hasPrefix("%!") {
+                let lowered = rawLine.text.lowercased()
                 if lowered.contains("query") {
                     meta.isQueryJob = true
                 }
                 if lowered.contains("exitserver") {
                     meta.isExitServerJob = true
                 }
-                continue
-            }
-
-            // Ch. 14 p. 14-27: `%%EndComments` explicitly terminates the DSC header section.
-            if line == "%%EndComments" {
-                inHeader = false
-                continue
-            }
-            // Ch. 14 p. 14-31: `%%Trailer` begins the trailer where `(atend)` values are resolved.
-            if line == "%%Trailer" {
-                inHeader = false
-                inTrailer = true
-                continue
-            }
-            // Ch. 14 p. 14-29: count `%%Page:` markers as fallback if `%%Pages:` is absent.
-            if line.hasPrefix("%%Page:") {
-                pageCommentCount += 1
+                return true
             }
 
             // Ch. 14 p. 14-27: any non-comment line implicitly terminates the header section.
-            if inHeader && !line.hasPrefix("%") {
+            guard rawLine.firstByte == PostScriptLines.percent else {
                 inHeader = false
+                return true
+            }
+            guard rawLine.hasPrefix("%%") else { return true }
+
+            // Ch. 14 p. 14-27: `%%EndComments` explicitly terminates the DSC header section.
+            if rawLine.hasPrefix("%%EndComments"), rawLine.text == "%%EndComments" {
+                inHeader = false
+                return true
+            }
+            // Ch. 14 p. 14-31: `%%Trailer` begins the trailer where `(atend)` values are resolved.
+            if rawLine.hasPrefix("%%Trailer"), rawLine.text == "%%Trailer" {
+                inHeader = false
+                inTrailer = true
+                return true
+            }
+            // Ch. 14 p. 14-29: count `%%Page:` markers as fallback if `%%Pages:` is absent.
+            if rawLine.hasPrefix("%%Page:") {
+                pageCommentCount += 1
+                return true
             }
 
-            guard inHeader || inTrailer else { continue }
-            guard line.hasPrefix("%%"), let colonIdx = line.firstIndex(of: ":") else { continue }
+            guard inHeader || inTrailer, keysWithValues.contains(where: rawLine.hasPrefix) else { return true }
+            let line = rawLine.text
+            guard let colonIdx = line.firstIndex(of: ":") else { return true }
 
             let key = String(line[..<colonIdx])
             let rawValue = trimDSCWhitespace(String(line[line.index(after: colonIdx)...]))
@@ -120,11 +123,11 @@ public struct PostScriptMetadata: Equatable, Sendable {
                 if inHeader {
                     deferredKeys.insert(key)
                 }
-                continue
+                return true
             }
 
             let allowWrite: Bool = inHeader || deferredKeys.contains(key)
-            guard allowWrite else { continue }
+            guard allowWrite else { return true }
 
             switch key {
             case "%%Title":
@@ -156,6 +159,7 @@ public struct PostScriptMetadata: Equatable, Sendable {
             default:
                 break
             }
+            return true
         }
 
         if meta.pages == nil && pageCommentCount > 0 {
@@ -293,57 +297,44 @@ public struct PostScriptQueryResponder: Sendable {
     /// Returns true if the document is a DSC query job (`%!PS-Adobe-2.0 Query`, Ch. 14 pp. 14-34, 14-42)
     /// or consists solely of DSC comments and `%%?Begin...%%?End...` query blocks.
     public func isQueryDocument(_ data: Data) -> Bool {
-        let text = decodePostScriptText(data)
-        let lines = splitLines(text)
         var sawQueryBlock = false
         var inQueryBlock = false
+        var isQuery: Bool?
 
-        for (index, rawLine) in lines.enumerated() {
-            let trimmed = trimDSCWhitespace(rawLine)
-            if trimmed.isEmpty { continue }
-
-            if index == 0, trimmed.hasPrefix("%!") {
-                if trimmed.lowercased().contains("query") {
-                    return true
-                }
-                continue
+        PostScriptLines.forEach(in: data) { line in
+            guard let firstByte = line.firstByte else { return true }
+            guard firstByte == PostScriptLines.percent else {
+                // Executable PostScript outside a query block -> regular print job.
+                if !inQueryBlock, line.text != "\u{04}" { isQuery = false }
+                return isQuery == nil
             }
 
-            if trimmed.hasPrefix("%%?Begin") {
+            if line.index == 0, line.hasPrefix("%!") {
+                if line.text.lowercased().contains("query") { isQuery = true }
+            } else if line.hasPrefix("%%?Begin") {
                 sawQueryBlock = true
                 inQueryBlock = true
-                continue
-            }
-            if trimmed.hasPrefix("%%?End") {
+            } else if line.hasPrefix("%%?End") {
                 inQueryBlock = false
-                continue
             }
-            if inQueryBlock {
-                continue
-            }
-            if trimmed.hasPrefix("%") || trimmed == "\u{04}" {
-                continue
-            }
-            // Executable PostScript outside a query block -> regular print job.
-            return false
+            return isQuery == nil
         }
+        if let isQuery { return isQuery }
         return sawQueryBlock
     }
 
     /// Returns true if the buffer contains at least one complete paired `%%?Begin...%%?End...` block.
     public func hasCompleteQueryBlock(_ data: Data) -> Bool {
-        let text = decodePostScriptText(data)
-        let lines = splitLines(text)
         var inQueryBlock = false
         var completed = false
-        for rawLine in lines {
-            let trimmed = trimDSCWhitespace(rawLine)
-            if trimmed.hasPrefix("%%?Begin") {
+        PostScriptLines.forEach(in: data) { line in
+            if line.hasPrefix("%%?Begin") {
                 inQueryBlock = true
-            } else if trimmed.hasPrefix("%%?End"), inQueryBlock {
+            } else if line.hasPrefix("%%?End"), inQueryBlock {
                 inQueryBlock = false
                 completed = true
             }
+            return true
         }
         return completed && !inQueryBlock
     }
@@ -354,41 +345,58 @@ public struct PostScriptQueryResponder: Sendable {
     /// Evaluate all DSC 2.0 query blocks in `queryData` and return the concatenated
     /// CR-delimited response bytes to send back over PAP (Ch. 14 pp. 14-35–14-40).
     public func respond(to queryData: Data) -> Data {
-        let text = decodePostScriptText(queryData)
-        let rawLines = splitLines(text)
-        // Ch. 14 p. 14-21: merge `%%+` continuation lines before parsing query arguments.
-        let lines = joinContinuationLines(rawLines)
-
         var output = ""
         var currentKeyword: String?
         var currentArgs: String = ""
-        var currentBodyLines: [String] = []
+        var currentBody = ""
 
-        for rawLine in lines {
-            let trimmed = trimDSCWhitespace(rawLine)
+        /// Evaluates one line whose `%%+` continuations are joined. Returns false when the answers are long enough.
+        func evaluate(_ trimmed: String) -> Bool {
             if trimmed.hasPrefix("%%?Begin") {
                 let (keyword, args) = parseDirective(trimmed)
                 currentKeyword = keyword
                 currentArgs = args
-                currentBodyLines.removeAll(keepingCapacity: true)
+                currentBody = ""
             } else if trimmed.hasPrefix("%%?End"), let keyword = currentKeyword {
                 let (_, defaultVal) = parseDirective(trimmed)
                 let answer = answerQuery(
                     keyword: keyword,
                     args: currentArgs,
-                    body: currentBodyLines.joined(separator: "\n"),
+                    body: currentBody,
                     defaultResponse: defaultVal
                 )
                 // A short query for the font list has a long answer, so a job of nothing else could ask for gigabytes.
-                guard output.utf8.count + answer.utf8.count <= Self.maxReplyBytes else { break }
+                guard output.utf8.count + answer.utf8.count <= Self.maxReplyBytes else { return false }
                 output += answer
                 currentKeyword = nil
                 currentArgs = ""
-                currentBodyLines.removeAll(keepingCapacity: true)
-            } else if currentKeyword != nil {
-                currentBodyLines.append(trimmed)
+                currentBody = ""
+            } else if currentKeyword != nil, !trimmed.isEmpty,
+                      currentBody.utf8.count + trimmed.utf8.count < PostScriptLines.maxTextBytes {
+                currentBody += trimmed + "\n"
             }
+            return true
         }
+
+        // Ch. 14 p. 14-21: merge `%%+` continuation lines before parsing query arguments.
+        var pending: String?
+        var isFinished = false
+        PostScriptLines.forEach(in: queryData) { line in
+            if let start = pending, line.hasPrefix("%%+") {
+                let tail = trimDSCWhitespace(String(line.text.dropFirst(3)))
+                if !tail.isEmpty, start.utf8.count + tail.utf8.count < PostScriptLines.maxTextBytes {
+                    pending = start + " " + tail
+                }
+                return true
+            }
+            if let complete = pending, !evaluate(complete) {
+                isFinished = true
+                return false
+            }
+            pending = line.firstByte == nil ? "" : line.text
+            return true
+        }
+        if !isFinished, let pending { _ = evaluate(pending) }
 
         return Data(output.utf8)
     }
@@ -564,22 +572,6 @@ public struct PostScriptQueryResponder: Sendable {
         return (line, "")
     }
 
-    /// Join DSC `%%+` continuation lines onto the preceding directive line (Ch. 14 p. 14-21).
-    private func joinContinuationLines(_ lines: [String]) -> [String] {
-        var merged: [String] = []
-        merged.reserveCapacity(lines.count)
-        for line in lines {
-            if line.hasPrefix("%%+"), !merged.isEmpty {
-                let tail = trimDSCWhitespace(String(line.dropFirst(3)))
-                if !tail.isEmpty {
-                    merged[merged.count - 1] += " " + tail
-                }
-            } else {
-                merged.append(line)
-            }
-        }
-        return merged
-    }
 }
 
 // MARK: - Text Helpers
@@ -596,37 +588,63 @@ private func trimDSCWhitespace(_ text: String) -> String {
     return String(slice)
 }
 
-private func decodePostScriptText(_ data: Data) -> String {
-    if let utf8 = String(data: data, encoding: .utf8) {
-        return utf8
-    }
-    return MacRomanCodec.decode(data) ?? String(decoding: data, as: UTF8.self)
-}
+/// Walks over the lines of a job, which end in CR, LF or CRLF (Ch. 14 p. 14-19).
+///
+/// A job can be hundreds of megabytes long, and as little as one byte a line. So nothing is kept per line, and only the
+/// few lines whose text matters become a `String`.
+private enum PostScriptLines {
+    static let percent = UInt8(ascii: "%")
+    /// The most text used of one line. DSC lines have at most 255 characters, but a font query can be longer.
+    static let maxTextBytes = 65_536
 
-private func splitLines(_ text: String) -> [String] {
-    var lines: [String] = []
-    var current = ""
-    var previousWasCR = false
-    for scalar in text.unicodeScalars {
-        if scalar == "\r" {
-            lines.append(current)
-            current = ""
-            previousWasCR = true
-        } else if scalar == "\n" {
-            if !previousWasCR {
-                lines.append(current)
-                current = ""
-            }
-            previousWasCR = false
-        } else {
-            previousWasCR = false
-            current.unicodeScalars.append(scalar)
+    struct Line {
+        let index: Int
+        /// The first byte that isn't a space or tab, or `nil` in a blank line.
+        let firstByte: UInt8?
+        fileprivate let data: Data
+        fileprivate let range: Range<Data.Index>
+
+        /// Whether the line starts with `prefix`, after spaces and tabs.
+        func hasPrefix(_ prefix: String) -> Bool {
+            guard firstByte == prefix.utf8.first else { return firstByte != nil && prefix.isEmpty }
+            return data[range].starts(with: prefix.utf8)
+        }
+
+        /// The line without spaces and tabs around it. Each line is UTF-8 or else MacRoman, as Classic Mac OS sends it.
+        var text: String {
+            let bytes = Data(data[range].prefix(PostScriptLines.maxTextBytes))
+            return trimDSCWhitespace(
+                String(data: bytes, encoding: .utf8) ?? MacRomanCodec.decode(bytes) ?? String(decoding: bytes, as: UTF8.self)
+            )
         }
     }
-    if !current.isEmpty {
-        lines.append(current)
+
+    /// Calls `body` with each line until it returns false.
+    static func forEach(in data: Data, _ body: (Line) -> Bool) {
+        var index = 0
+        var offset = data.startIndex
+        var start = offset
+        var firstByte: UInt8?
+        var previousWasCR = false
+        for byte in data {
+            let isCR = byte == 0x0D
+            if byte == 0x0A, previousWasCR {
+                start = offset + 1
+            } else if isCR || byte == 0x0A {
+                guard body(Line(index: index, firstByte: firstByte, data: data, range: start..<offset)) else { return }
+                index += 1
+                start = offset + 1
+                firstByte = nil
+            } else if firstByte == nil {
+                if byte == 0x20 || byte == 0x09 { start = offset + 1 } else { firstByte = byte }
+            }
+            previousWasCR = isCR
+            offset += 1
+        }
+        if start < offset {
+            _ = body(Line(index: index, firstByte: firstByte, data: data, range: start..<offset))
+        }
     }
-    return lines
 }
 
 /// The text of a comment's value, which may be a PostScript string with escapes, such as `(Report \(1\))`

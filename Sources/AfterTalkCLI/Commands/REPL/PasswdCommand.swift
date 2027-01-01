@@ -20,8 +20,12 @@ struct Passwd: AsyncParsableCommand {
     @Option(name: .shortAndLong, help: "Username (defaults to currently logged-in user)")
     var user: String?
 
-    @Option(name: .long, help: "Specific UAM to use (DHCAST128, Randnum Exchange, Cleartxt Passwrd)")
+    @Option(name: .long, help: "Specific UAM to use (cleartext, randnum, 2way, dhcast128)")
     var uam: String?
+
+    func validate() throws {
+        try AFPLoginMethod.validate(passwordChangeUAM: uam)
+    }
 
     func run() async throws {
         let state = REPLCommands.state

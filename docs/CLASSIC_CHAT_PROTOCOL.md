@@ -86,7 +86,7 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   again after a minute at the earliest, so that the list doesn't change all the time.
 - **Mentions.** `@` and a nickname, whole and in any case, mention that person: `@Grace`, and for people at other
   computers in the Lobby also `@Anna/Ben`. The room looks for them and sets bit 1 of the event for that Mac. The Mac
-  shows the name in bold, and calls for attention if the window isn't in front.
+  shows the message in bold, and calls for attention if the window isn't in front.
 - Macs with GlobalTalk Chat neither send nor get any of this.
 
 ## 6. Limits and safety

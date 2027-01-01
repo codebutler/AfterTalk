@@ -32,8 +32,8 @@ extension TalkCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            let probeMs = max(250, Int((timeout * 350.0).rounded()))
-            let queryMs = max(600, Int((timeout * 650.0).rounded()))
+            let probeMs = wholeMilliseconds(seconds: timeout * 0.35, atLeast: 0.25)
+            let queryMs = wholeMilliseconds(seconds: timeout * 0.65, atLeast: 0.6)
             let (localAddr, discovery) = try await withAppleTalkClient(
                 transport: parent.resolveTransport(),
                 mode: parent.root.globalOptions.mode,

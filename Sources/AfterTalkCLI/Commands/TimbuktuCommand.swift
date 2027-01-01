@@ -167,7 +167,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
         func run() async throws {
             root.globalOptions.configureLogging()
             let endpoints = try await transport.connector(mode: root.globalOptions.mode).discoverHosts(
-                zone: transport.zone, timeout: .seconds(max(0.5, transport.timeout))
+                zone: transport.zone, timeout: .option(seconds: transport.timeout, atLeast: 0.5)
             )
 
             if endpoints.isEmpty {
@@ -211,7 +211,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
                 let info = try await TimbuktuClient.queryHostInfo(
                     provider: provider,
                     service: svc,
-                    timeout: .seconds(max(1.0, transport.timeout))
+                    timeout: .option(seconds: transport.timeout, atLeast: 1)
                 )
                 printLine("Host Name:        \(info.hostName)")
                 printLine("Machine Info:     \(info.machineInfo)")
@@ -260,7 +260,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
                         provider: provider,
                         credentials: credentials,
                         clientDisplayName: auth.clientName,
-                        timeout: .seconds(max(2.0, transport.timeout)),
+                        timeout: .option(seconds: transport.timeout, atLeast: 2),
                         settleDuration: .milliseconds(max(50, settleMs))
                     )
                 }
@@ -329,12 +329,12 @@ struct TimbuktuCommand: AsyncParsableCommand {
                         mode: .control,
                         credentials: credentials,
                         clientDisplayName: auth.clientName,
-                        timeout: .seconds(max(2.0, transport.timeout))
+                        timeout: .option(seconds: transport.timeout, atLeast: 2)
                     )
                 }
                 try await withCleanup({ await session.close() }) {
                     // Wait for initial screen paint burst to settle before injecting Control input.
-                    let initialFrame = try await session.waitForFrame(afterSequence: 0, timeout: .seconds(max(2.0, transport.timeout)))
+                    let initialFrame = try await session.waitForFrame(afterSequence: 0, timeout: .option(seconds: transport.timeout, atLeast: 2))
                     var seq = initialFrame.sequenceNumber
                     for _ in 0..<8 {
                         if let next = try? await session.waitForFrame(afterSequence: seq, timeout: .milliseconds(350)) {
@@ -452,7 +452,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
                         note: TimbuktuFlashNote(message: message, attachments: attachments),
                         credentials: credentials,
                         clientDisplayName: auth.clientName,
-                        timeout: .seconds(max(2.0, transport.timeout))
+                        timeout: .option(seconds: transport.timeout, atLeast: 2)
                     )
                 }
                 printLine("FlashNote delivered to \(host)\(attachments.isEmpty ? "" : " with \(attachments.count) attachment(s)").")
@@ -493,7 +493,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
                             provider: provider,
                             credentials: credentials,
                             clientDisplayName: auth.clientName,
-                            timeout: .seconds(max(5.0, transport.timeout))
+                            timeout: .option(seconds: transport.timeout, atLeast: 5)
                         )
                     }
                     if content.isEmpty {
@@ -586,7 +586,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
                             provider: provider,
                             credentials: credentials,
                             clientDisplayName: auth.clientName,
-                            timeout: .seconds(max(5.0, transport.timeout))
+                            timeout: .option(seconds: transport.timeout, atLeast: 5)
                         )
                     }
                     printLine("Pushed \(content.summaryDescription) to \(host).")

@@ -35,9 +35,3 @@ scripts/wasm/**/*.wasm
 __pycache__/
 *.pyc
 classic/build/
-# Books and standards that may not be passed on; docs/specs/README.md lists them
-/docs/specs/*
-!/docs/specs/README.md
-!/docs/specs/appletalk/
-/docs/specs/appletalk/*
-!/docs/specs/appletalk/Apple_Network_Assistant_Protocol.md

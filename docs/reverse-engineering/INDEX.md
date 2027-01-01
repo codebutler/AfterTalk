@@ -1,8 +1,7 @@
 # AfterTalk Classic Mac OS Reverse Engineering Vault — Master Index
 
-These pages describe what we found in Apple's and other vendors' own software. The programs themselves
-are not in this repository. Paths such as `extracted/` and `disassembly/` are in a folder outside it,
-`~/AfterTalkRE/` by default.
+Central vault: `~/AfterTalkRE/`
+Source media (strictly read-only): `/Volumes/mediaz/Retro Mac/`
 
 ## Shared Tooling & References
 - **Apple Universal Interfaces 3.4.2 Headers (444 files, LF-normalized):** `headers/UniversalInterfaces3.4.2/CIncludes/` & `RIncludes/`

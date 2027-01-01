@@ -66,7 +66,7 @@ struct ErrorText: Screen {
     }
 
     @UIBuilder var body: Void {
-        Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(16, 16))
+        Image(textureID: SystemIconTextures.shared.stop16, size: ImVec2(16, 16))
         SameLine(spacing: Self.textIndent - 16)
         Caption(message, wrapped: wrapped)
     }
