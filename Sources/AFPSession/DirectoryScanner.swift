@@ -151,7 +151,7 @@ public enum DirectoryScanner {
 
     /// The deepest folder that is scanned. Classic Mac paths are far shorter; a server that
     /// reports more is broken or hostile.
-    static let maximumDepth = 64
+    public static let maximumDepth = 64
 
     /// Scan a directory tree to build a complete file list
     ///

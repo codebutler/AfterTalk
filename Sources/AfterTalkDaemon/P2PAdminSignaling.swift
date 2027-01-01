@@ -187,6 +187,8 @@ public actor P2PAdminSignalingServer {
     private var keyCardTask: Task<Void, Never>?
     private var offers = AdminOfferLog()
     private var activeTransports: [String: WebRTCDataChannelTransport] = [:]
+    /// The client of each of them, with its role if it has one yet.
+    private var sessionClients: [String: (peerID: String, role: AdminRole?)] = [:]
     private var sessionTasks: [String: Task<Void, Never>] = [:]
     private var isStopped = false
 
@@ -276,7 +278,8 @@ public actor P2PAdminSignalingServer {
     ) async {
         // The signature proves that the sender holds these keys, so its role can be looked up. Anyone
         // can make up keys, so an unknown client has to show that it has an invite.
-        if await dispatcher.roleForPeer(sender.peerID) == nil {
+        let role = await dispatcher.roleForPeer(sender.peerID)
+        if role == nil {
             guard let proof = offer.inviteProof,
                   await dispatcher.holdsInvite(
                       proof, clientID: sender.id, daemonID: daemonIdentity.keys.publicKeys.id, sdp: offer.sdp
@@ -285,7 +288,9 @@ public actor P2PAdminSignalingServer {
                 return
             }
         }
-        guard !isStopped, activeTransports.count < Self.maximumSessions else {
+        guard !isStopped, AdminSessionLimit.admits(
+            peerID: sender.peerID, role: role, open: Array(sessionClients.values), maximum: Self.maximumSessions
+        ) else {
             p2pAdminLogger.warning("Ignored a WebRTC offer: too many admin connections are open.")
             return
         }
@@ -299,6 +304,7 @@ public actor P2PAdminSignalingServer {
             enableSTUN: enableSTUN
         )
         activeTransports[sessionID] = rtc
+        sessionClients[sessionID] = (sender.peerID, role)
 
         let disp = dispatcher
         let identity = daemonIdentity
@@ -339,6 +345,7 @@ public actor P2PAdminSignalingServer {
 
     private func finishSession(sessionID: String, rtc: WebRTCDataChannelTransport) async {
         activeTransports.removeValue(forKey: sessionID)
+        sessionClients.removeValue(forKey: sessionID)
         sessionTasks.removeValue(forKey: sessionID)
         await rtc.close()
     }

@@ -173,7 +173,7 @@ Claude, Codex, Cursor, VS Code and other apps that support MCP can work with a r
 
 ```bash
 # The first time, with a new key
-aft mcp --pair aftadmin1...
+AFTERTALK_ADMIN_KEY=aftadmin1... aft mcp --pair -
 
 # After that, with the daemon’s Peer ID
 aft mcp --remote aft1...
@@ -210,10 +210,12 @@ Then, on your computer:
 
 ```bash
 aft daemon remote ws-status wss://192.168.1.50:8749/ws \
-  --pair aftadmin1... \
+  --pair - \
   --tls-fingerprint AA:BB:CC:... \
   --identity-path ~/.config/aftertalk/client-id.json
 ```
+
+The command asks for the key. You can also write the key in place of the `-`, but then other people with an account on your computer can see it while the command runs.
 
 `--tls-mode` sets where the certificate comes from:
 

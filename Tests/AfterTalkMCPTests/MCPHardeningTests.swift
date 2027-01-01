@@ -28,6 +28,42 @@ import PPCToolbox
 import Utilities
 @testable import AfterTalkMCP
 
+/// A volume whose every folder holds one folder, "Dir". Its ID is `step` above that of the folder around it,
+/// so that with 0 it is the same folder.
+private actor EndlessVolume: AFPServerVolume {
+    nonisolated let name = "V"
+    nonisolated let volumeID: UInt16 = 1
+    nonisolated let isReadOnly = false
+    private let step: UInt32
+    private(set) var listings = 0
+    private(set) var deletions = 0
+
+    init(step: UInt32) { self.step = step }
+
+    func getVolumeInfo() async -> VolumeInfo { VolumeInfo() }
+    func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
+        listings += 1
+        return [try await getFileDirParams(directoryID: directoryID, path: "Dir")]
+    }
+    func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
+        var info = ServerFileInfo()
+        info.isDirectory = true
+        info.name = path.isEmpty ? (directoryID == 2 ? name : "Dir") : path
+        info.nodeID = path.isEmpty ? directoryID : max(directoryID, 99) + step
+        info.parentDirectoryID = path.isEmpty ? (directoryID == 2 ? 1 : 2) : directoryID
+        return info
+    }
+    func createFile(directoryID: UInt32, name: String) async throws {}
+    func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 { 50 }
+    func delete(directoryID: UInt32, path: String) async throws { deletions += 1 }
+    func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {}
+    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
+        throw AFPVolumeError(.objectNotFound, path)
+    }
+    func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws {}
+    func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {}
+}
+
 @Suite("MCP Hardening", .timeLimit(.minutes(2)))
 struct MCPHardeningTests {
 
@@ -647,6 +683,28 @@ struct MCPHardeningTests {
             )
             #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Top").path))
             #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("A/B/outside").path))
+            await backend.shutdown()
+        }
+    }
+
+    @Test("Folders that contain themselves or never end are an error when measured or deleted", arguments: [0, 1] as [UInt32])
+    func endlessFolders(step: UInt32) async throws {
+        let volume = EndlessVolume(step: step)
+        try await withAFPServer(volumes: [volume]) { spec in
+            let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+            let session = try await connectGuest(backend, spec)
+            await #expect(throws: AfterTalkMCPError.self) {
+                _ = try await backend.statFile(
+                    target: .afp(sessionID: session, volume: "V", path: "/Dir"), includeRecursiveSize: true
+                )
+            }
+            await #expect(throws: AfterTalkMCPError.self) {
+                _ = try await backend.manageEntry(
+                    sessionID: session, action: "delete", path: "/Dir", destination: nil, volume: "V", recursive: true
+                )
+            }
+            #expect(await volume.listings < 200)
+            #expect(await volume.deletions == 0)
             await backend.shutdown()
         }
     }

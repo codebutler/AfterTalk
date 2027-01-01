@@ -495,8 +495,12 @@ final class AdminInboundBudget: @unchecked Sendable {
     /// Bytes that arrived before the peer authenticated; nil afterwards.
     private var unauthenticatedBytes: Int? = 0
 
-    init(limit: Int = handshakeLimit) {
+    private let onAuthenticated: @Sendable () -> Void
+
+    /// - Parameter onAuthenticated: Called once the peer has authenticated.
+    init(limit: Int = handshakeLimit, onAuthenticated: @escaping @Sendable () -> Void = {}) {
         self.limit = limit
+        self.onAuthenticated = onAuthenticated
     }
 
     /// Largest amount of data that may be queued now.
@@ -532,6 +536,7 @@ final class AdminInboundBudget: @unchecked Sendable {
             limit = Self.sessionLimit
             unauthenticatedBytes = nil
         }
+        onAuthenticated()
     }
 }
 

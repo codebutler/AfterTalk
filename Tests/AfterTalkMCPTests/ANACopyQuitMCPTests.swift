@@ -10,6 +10,7 @@ import Testing
 import TestSupport
 import MCP
 @testable import AfterTalkMCP
+import AfterTalkDaemon
 import AppleNetworkAssistant
 import ClassicMacArchives
 import Utilities
@@ -131,6 +132,47 @@ struct ANACopyQuitMCPTests {
             "credentials": credVal,
         ])
         #expect(badQuit.isError == true)
+    }
+
+    @Test("A remote client's ana_copy_items leaves out the daemon's own files and what lies outside its folders")
+    func copyItemsStaysInAllowedFolders() async throws {
+        let base = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("shared"), settings = root.appendingPathComponent("settings")
+        try FileManager.default.createDirectory(at: settings, withIntermediateDirectories: true)
+        let outside = base.appendingPathComponent("outside.txt")
+        for (url, text) in [
+            (settings.appendingPathComponent("daemon.json"), "{}"), (settings.appendingPathComponent("daemon-identity.json"), "KEY"),
+            (settings.appendingPathComponent("notes.txt"), "notes"), (root.appendingPathComponent("a.txt"), "a"), (outside, "OUTSIDE"),
+        ] { try Data(text.utf8).write(to: url) }
+        for (link, target) in [
+            ("outside-link.txt", outside), ("key-link.txt", settings.appendingPathComponent("daemon-identity.json")),
+            ("inside-link.txt", root.appendingPathComponent("a.txt")), ("._a.txt", outside),
+        ] { try FileManager.default.createSymbolicLink(at: root.appendingPathComponent(link), withDestinationURL: target) }
+
+        var config = DaemonConfig(hostName: "Test")
+        config.remoteManagement.allowedBrowseRoots = [root.path]
+        let backend = StandaloneMCPBackend(configuration: DaemonMCPTunnelFactory.configuration(
+            for: .admin, config: config, configURL: settings.appendingPathComponent("daemon.json"), keyFiles: []
+        ))
+        let agent = ANAMockClientAgent(configuration: .init(
+            computerName: "Workstation", username: "admin", password: "xyzzy", authProfile: .classicANA4
+        ))
+        let port = try await agent.startUDP(bindHost: "127.0.0.1", port: 0)
+        _ = try await backend.anaCopyItems(ANACopyItemsRequest([
+            "target": .string("127.0.0.1:\(port)"), "local_paths": .array([.string(root.path)]),
+            "transport": .object(["type": .string("udp"), "port": .int(Int(port))]),
+            "credentials": .object(["password": .string("xyzzy")]),
+        ]))
+        var received: [String: String] = [:]
+        func walk(_ item: ANACopyItem) {
+            if !item.isDirectory { received[item.name] = String(decoding: item.dataFork, as: UTF8.self) }
+            item.children.forEach(walk)
+        }
+        await agent.snapshotLog().copiedTransfers.flatMap { $0.items }.forEach(walk)
+        #expect(received == ["a.txt": "a", "inside-link.txt": "a", "notes.txt": "notes"])
+        await agent.stop()
+        await backend.shutdown()
     }
 
     @Test("Read-only MCP mode blocks mutating ana_copy_items and ana_quit_apps")

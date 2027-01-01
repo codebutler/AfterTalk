@@ -851,7 +851,7 @@ struct RemoteAdminAssetTests {
         await server.stop()
     }
 
-    @Test("Connections over the limit are closed")
+    @Test("Connections over the limit take the place of the oldest")
     func connectionLimit() {
         let tracker = AdminConnectionTracker()
         let closed = NIOLockedValueBox<[Int]>([])
@@ -860,12 +860,10 @@ struct RemoteAdminAssetTests {
             channel.closeFuture.whenComplete { _ in closed.withLockedValue { $0.append(number) } }
             return channel
         }
-        for channel in channels {
-            tracker.add(channel)
-            channel.embeddedEventLoop.run()
-        }
-        #expect(closed.withLockedValue { $0 } == [AdminConnectionTracker.maximumConnections])
-        for channel in channels.dropLast() { _ = try? channel.finish() }
+        for channel in channels { tracker.add(channel) }
+        for channel in channels { channel.embeddedEventLoop.run() }
+        #expect(closed.withLockedValue { $0 } == [0])
+        for channel in channels.dropFirst() { _ = try? channel.finish() }
     }
 }
 

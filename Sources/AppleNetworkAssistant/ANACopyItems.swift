@@ -516,11 +516,15 @@ public struct ANACopyItem: Sendable, Equatable {
     /// Load a local file or directory from disk into an `ANACopyItem`, automatically preserving
     /// native macOS resource forks (`..namedfork/rsrc`) & `com.apple.FinderInfo` xattrs, as well
     /// as AppleDouble (`._*`) sidecars on both macOS and Linux.
+    ///
+    /// - Parameter mayRead: Asked for each file and folder inside `path`, for the target of each link, and
+    ///   for each sidecar. What it refuses is left out.
     public static func load(
         fromLocalPath path: String,
         overrideName: String? = nil,
         overrideType: UInt32? = nil,
-        overrideCreator: UInt32? = nil
+        overrideCreator: UInt32? = nil,
+        mayRead: (_ path: String) -> Bool = { _ in true }
     ) throws -> ANACopyItem {
         guard FileManager.default.fileExists(atPath: path) else {
             throw ANAClientError.transportError("Local path not found: \(path)")
@@ -532,7 +536,8 @@ public struct ANACopyItem: Sendable, Equatable {
             name: overrideName?.isEmpty == false ? overrideName! : url.lastPathComponent,
             overrideType: overrideType,
             overrideCreator: overrideCreator,
-            readsDataForkLater: false
+            readsDataForkLater: false,
+            mayRead: mayRead
         )
     }
 
@@ -542,7 +547,8 @@ public struct ANACopyItem: Sendable, Equatable {
         name itemName: String,
         overrideType: UInt32? = nil,
         overrideCreator: UInt32? = nil,
-        readsDataForkLater: Bool
+        readsDataForkLater: Bool,
+        mayRead: (_ path: String) -> Bool
     ) throws -> ANACopyItem {
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let isDir = attrs?[.type] as? FileAttributeType == .typeDirectory
@@ -565,7 +571,11 @@ public struct ANACopyItem: Sendable, Equatable {
                     logger.info("Copy Items skips \(entry): not a file or folder")
                     continue
                 }
-                kids.append(try load(from: isLink ? target : child, name: entry, readsDataForkLater: true))
+                guard mayRead(target.path) else {
+                    logger.notice("Copy Items skips \(entry): it may not be read")
+                    continue
+                }
+                kids.append(try load(from: isLink ? target : child, name: entry, readsDataForkLater: true, mayRead: mayRead))
             }
             return ANACopyItem(
                 directoryName: itemName,
@@ -584,11 +594,13 @@ public struct ANACopyItem: Sendable, Equatable {
 
         // Check for standalone AppleDouble sidecar file (`._*`) or sibling AppleDouble sidecar.
         var dataFork = rawData
-        var resourceFork = MetadataPreserver.readResourceFork(at: url.path) ?? Data()
-        var finderInfo = MetadataPreserver.getFinderInfo(at: url.path)
+        // On Linux, all of these read the sidecar.
+        let sidecarURL = url.deletingLastPathComponent().appendingPathComponent("._" + url.lastPathComponent)
+        let mayReadSidecar = mayRead(sidecarURL.path)
+        var resourceFork = mayReadSidecar ? MetadataPreserver.readResourceFork(at: url.path) ?? Data() : Data()
+        var finderInfo = mayReadSidecar ? MetadataPreserver.getFinderInfo(at: url.path) : nil
 
-        if resourceFork.isEmpty || finderInfo == nil {
-            let sidecarURL = url.deletingLastPathComponent().appendingPathComponent("._" + url.lastPathComponent)
+        if mayReadSidecar, resourceFork.isEmpty || finderInfo == nil {
             if let adRaw = try? Data(contentsOf: sidecarURL),
                let ad = AppleDouble.parse(adRaw) {
                 if resourceFork.isEmpty, let rsrc = ad.resourceFork {

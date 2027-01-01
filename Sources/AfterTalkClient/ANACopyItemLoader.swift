@@ -17,12 +17,15 @@ public enum ANACopyItemLoader {
     /// MacBinary (`.bin`) and BinHex 4.0 (`.hqx`) files when `unwrapArchives` is `true`,
     /// and preserving native macOS resource forks (`..namedfork/rsrc`), FinderInfo xattrs,
     /// and AppleDouble (`._*`) sidecars.
+    ///
+    /// - Parameter mayRead: See ``ANACopyItem/load(fromLocalPath:overrideName:overrideType:overrideCreator:mayRead:)``.
     public static func load(
         fromLocalPath path: String,
         overrideName: String? = nil,
         overrideType: String? = nil,
         overrideCreator: String? = nil,
-        unwrapArchives: Bool = true
+        unwrapArchives: Bool = true,
+        mayRead: (_ path: String) -> Bool = { _ in true }
     ) throws -> ANACopyItem {
         let expandedPath = (path as NSString).expandingTildeInPath
         let url = URL(fileURLWithPath: expandedPath)
@@ -59,7 +62,8 @@ public enum ANACopyItemLoader {
             fromLocalPath: url.path,
             overrideName: overrideName,
             overrideType: type4CC,
-            overrideCreator: creator4CC
+            overrideCreator: creator4CC,
+            mayRead: mayRead
         )
     }
 

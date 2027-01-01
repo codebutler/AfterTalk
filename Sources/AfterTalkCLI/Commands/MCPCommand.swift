@@ -72,7 +72,7 @@ struct MCPCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Tunnel MCP stdio to a paired remote daemon by peer code (aft1...) or host:port")
     var remote: String?
 
-    @Option(name: .long, help: "Pair using a single-use aftadmin1... key and tunnel MCP stdio to the remote daemon")
+    @Option(name: .long, help: "Pair using a single-use aftadmin1... key and tunnel MCP stdio to the remote daemon. With '-', the key is read from AFTERTALK_ADMIN_KEY, where other users of this computer cannot see it")
     var pair: String?
 
     @Option(name: .long, help: "Direct host:port endpoint for --remote / --pair (omit to connect over P2P WebRTC)")
@@ -208,6 +208,10 @@ struct MCPCommand: AsyncParsableCommand {
         }
         let endpointRaw = remoteEndpoint ?? (isRemoteAnAddress ? remote : nil)
 
+        // Standard input belongs to the MCP client.
+        var pairKey: String?
+        if let pair { pairKey = try await AdminKeyInput.resolve(pair, readsInput: false) }
+
         let client: RemoteAdminClient
         if let ep = endpointRaw, !ep.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             // RFC 3986, §3.2: an IPv6 address stands in brackets, as in [fe80::1]:8749.
@@ -217,7 +221,7 @@ struct MCPCommand: AsyncParsableCommand {
                 throw ValidationError("Invalid remote endpoint '\(ep)'. Expected host:port or [IPv6 address]:port.")
             }
             let host = bracketed.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-            if let pairKey = pair {
+            if let pairKey {
                 let parsed = try AdminPairingKey.parse(pairKey)
                 let (c, _) = try await LocalAdminControlClientConnector.connectAndPair(
                     host: host,
@@ -240,7 +244,7 @@ struct MCPCommand: AsyncParsableCommand {
             }
         } else {
             let relayList = P2PAdminSignalingConfig.resolveRelays(explicit: relays)
-            if let pairKey = pair {
+            if let pairKey {
                 let (c, _) = try await P2PAdminSignalingClient.connectWithPairingKey(
                     adminKey: pairKey,
                     clientIdentity: clientIdentity,

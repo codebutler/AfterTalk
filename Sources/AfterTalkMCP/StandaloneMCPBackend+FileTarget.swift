@@ -16,6 +16,24 @@ import ClassicMacArchives
 import Shared
 import Utilities
 
+/// Ends the walk through the folders of a server that reports a folder inside itself, or folders without
+/// end. No real volume comes near these limits.
+private struct AFPTreeWalk {
+    private static let maximumFolders = 1_000_000
+    private var visited: Set<UInt32> = []
+
+    /// Call it before a folder is listed.
+    mutating func enter(_ directoryID: UInt32, depth: Int) throws {
+        try Task.checkCancellation()
+        guard depth <= DirectoryScanner.maximumDepth, visited.count < Self.maximumFolders,
+              visited.insert(directoryID).inserted else {
+            throw AfterTalkMCPError.operationFailed(
+                "The server's folders contain themselves, or are nested too deeply (more than \(DirectoryScanner.maximumDepth) levels)."
+            )
+        }
+    }
+}
+
 extension StandaloneMCPBackend {
 
     // MARK: - Unified FileTarget Operations (AFP, Local, Disk Image, Archive)
@@ -885,9 +903,19 @@ extension StandaloneMCPBackend {
     /// Folders are addressed by directory ID and never by a joined path, because a Mac name may contain
     /// "/", so a path could name a different, nested item.
     private func deleteAFPTree(client: AFPClient, volumeID: UInt16, parentID: UInt32, item: AFPFileInfo) async throws {
+        var walk = AFPTreeWalk()
+        try await deleteAFPTree(client: client, volumeID: volumeID, parentID: parentID, item: item, depth: 0, walk: &walk)
+    }
+
+    private func deleteAFPTree(
+        client: AFPClient, volumeID: UInt16, parentID: UInt32, item: AFPFileInfo, depth: Int, walk: inout AFPTreeWalk
+    ) async throws {
         if item.isDirectory {
+            try walk.enter(item.nodeID, depth: depth)
             for child in try await client.enumerate(volumeID: volumeID, directoryID: item.nodeID) {
-                try await deleteAFPTree(client: client, volumeID: volumeID, parentID: item.nodeID, item: child)
+                try await deleteAFPTree(
+                    client: client, volumeID: volumeID, parentID: item.nodeID, item: child, depth: depth + 1, walk: &walk
+                )
             }
         }
         try await client.delete(volumeID: volumeID, directoryID: parentID, path: item.name)
@@ -896,10 +924,20 @@ extension StandaloneMCPBackend {
     /// Bytes in both forks of every file below the folder `directoryID`, addressed as in
     /// ``deleteAFPTree(client:volumeID:parentID:item:)``.
     private func afpTreeSize(client: AFPClient, volumeID: UInt16, directoryID: UInt32) async throws -> Int64 {
+        var walk = AFPTreeWalk()
+        return try await afpTreeSize(client: client, volumeID: volumeID, directoryID: directoryID, depth: 0, walk: &walk)
+    }
+
+    private func afpTreeSize(
+        client: AFPClient, volumeID: UInt16, directoryID: UInt32, depth: Int, walk: inout AFPTreeWalk
+    ) async throws -> Int64 {
+        try walk.enter(directoryID, depth: depth)
         var total: Int64 = 0
         for item in try await client.enumerate(volumeID: volumeID, directoryID: directoryID) {
             total = total.saturatingAdd(item.isDirectory
-                ? try await afpTreeSize(client: client, volumeID: volumeID, directoryID: item.nodeID)
+                ? try await afpTreeSize(
+                    client: client, volumeID: volumeID, directoryID: item.nodeID, depth: depth + 1, walk: &walk
+                )
                 : item.dataForkLength.saturatingAdd(item.resourceForkLength))
         }
         return total

@@ -497,17 +497,17 @@ struct DaemonCommand: AsyncParsableCommand {
 
             let uptimeSeconds = max(0, Int(Date().timeIntervalSince(status.startedAt)))
             print("AfterTalk daemon: RUNNING")
-            print("  Host Name:  \(status.hostName)")
-            print("  Host ID:    \(status.hostID)")
+            printLine("  Host Name:  \(status.hostName)")
+            printLine("  Host ID:    \(status.hostID)")
             print("  PID:        \(status.pid)")
-            print("  Platform:   \(status.platform)")
-            print("  Version:    \(status.version)")
+            printLine("  Platform:   \(status.platform)")
+            printLine("  Version:    \(status.version)")
             print("  Uptime:     \(uptimeSeconds)s")
             if let cfgPath = status.configPath {
                 print("  Config:     \(cfgPath)")
             }
             if let peer = status.p2pPeerCode {
-                print("  P2P Peer:   \(peer)")
+                printLine("  P2P Peer:   \(peer)")
             }
             print("  Services:   \(status.services.count)")
             for svc in status.services {
@@ -515,7 +515,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 if let err = svc.lastError, !err.isEmpty {
                     line += " (\(err))"
                 }
-                print(line)
+                printLine(line)
             }
         }
     }
@@ -629,7 +629,7 @@ struct DaemonCommand: AsyncParsableCommand {
                     return
                 }
                 for a in admins {
-                    print("  \(a.label) [\(a.role.displayName)]  \(a.fingerprint)  \(a.peerID)")
+                    printLine("  \(a.label) [\(a.role.displayName)]  \(a.fingerprint)  \(a.peerID)")
                 }
             }
         }
@@ -729,7 +729,9 @@ struct DaemonCommand: AsyncParsableCommand {
         struct Pair: AsyncParsableCommand {
             static let configuration = CommandConfiguration(commandName: "pair", abstract: "Pair using a single-use aftadmin1... key")
             @OptionGroup var root: AFTCommand
-            @Argument(help: "Single-use aftadmin1... key or aftertalk://admin/... URI") var adminKey: String
+            @Argument(help: ArgumentHelp(
+                "Single-use aftadmin1... key or aftertalk://admin/... URI. Without it, or with '-', the key is read from AFTERTALK_ADMIN_KEY or standard input, where other users of this computer cannot see it"
+            )) var adminKey: String?
             @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
             @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
             @Option(name: .long, help: "Client label shown in Authorized Admin Keys") var label: String = "CLI Client"
@@ -737,6 +739,7 @@ struct DaemonCommand: AsyncParsableCommand {
 
             func run() async throws {
                 root.globalOptions.configureLogging()
+                let adminKey = try await AdminKeyInput.resolve(adminKey)
                 let parsedKey = try AdminPairingKey.parse(adminKey)
                 let clientIdentity = try Remote.loadIdentity(at: identityPath)
                 let (client, ack): (RemoteAdminClient, AdminHandshakeAck)
@@ -759,10 +762,10 @@ struct DaemonCommand: AsyncParsableCommand {
                 }
                 let statusResp = try await withCleanup({ await client.close() }) { try await client.call(.getStatus) }
                 if case .accepted(let hostName, _, let daemonPeerID, let role, _) = ack {
-                    print("Paired with '\(hostName)' (\(daemonPeerID)) as \(role.displayName).")
+                    printLine("Paired with '\(hostName)' (\(daemonPeerID)) as \(role.displayName).")
                 }
                 if case .status(let st) = statusResp {
-                    print("Remote services: \(st.services.count), platform: \(st.platform)")
+                    printLine("Remote services: \(st.services.count), platform: \(st.platform)")
                 }
             }
         }
@@ -780,7 +783,7 @@ struct DaemonCommand: AsyncParsableCommand {
                     enc.outputFormatting = [.prettyPrinted, .sortedKeys]
                     enc.dateEncodingStrategy = .iso8601
                     let data = try enc.encode(st)
-                    if let s = String(data: data, encoding: .utf8) { print(s) }
+                    if let s = String(data: data, encoding: .utf8) { printText(s) }
                 } else {
                     throw ValidationError("Unexpected remote status response: \(resp)")
                 }
@@ -798,9 +801,9 @@ struct DaemonCommand: AsyncParsableCommand {
                 let resp = try await remote.withClient { try await $0.call(.browseHostPath(path: path)) }
                 switch resp {
                 case .hostDirectory(let listing):
-                    print("Path: \(listing.path)")
+                    printLine("Path: \(listing.path)")
                     for e in listing.entries {
-                        print("  \(e.isDirectory ? "[DIR] " : "[FILE]") \(e.name)")
+                        printLine("  \(e.isDirectory ? "[DIR] " : "[FILE]") \(e.name)")
                     }
                     if listing.omittedEntries > 0 {
                         print("  (\(listing.omittedEntries) more items are not shown)")
@@ -828,7 +831,7 @@ struct DaemonCommand: AsyncParsableCommand {
                         try await ChunkedFileTransfer.uploadFile(localURL: localURL, toRemotePath: remotePath, via: $0)
                     }
                 }
-                print("Uploaded \(summary.bytesTransferred) bytes to \(summary.path) (sha256: \(summary.sha256Hex))")
+                printLine("Uploaded \(summary.bytesTransferred) bytes to \(summary.path) (sha256: \(summary.sha256Hex))")
             }
         }
 
@@ -847,7 +850,7 @@ struct DaemonCommand: AsyncParsableCommand {
                         try await ChunkedFileTransfer.downloadFile(fromRemotePath: remotePath, toLocalURL: localURL, via: $0)
                     }
                 }
-                print("Downloaded \(summary.bytesTransferred) bytes to \(summary.path) (sha256: \(summary.sha256Hex))")
+                printLine("Downloaded \(summary.bytesTransferred) bytes to \(summary.path) (sha256: \(summary.sha256Hex))")
             }
         }
 
@@ -879,7 +882,7 @@ struct DaemonCommand: AsyncParsableCommand {
                             try await afpClient.loginGuest()
                             let volID = try await afpClient.openVolume(name: volume)
                             let items = try await afpClient.enumerate(volumeID: volID, directoryID: 2)
-                            print("Tunneled AFP server '\(serverName)', volume '\(volume)', items: \(items.map(\.name).joined(separator: ", "))")
+                            printLine("Tunneled AFP server '\(serverName)', volume '\(volume)', items: \(items.map(\.name).joined(separator: ", "))")
                             if let name = testFile, !name.isEmpty {
                                 let payload = Data("Tunneled AFP write proof via AfterTalk Phase 3!\n".utf8)
                                 try await afpClient.createFile(volumeID: volID, directoryID: 2, name: name)
@@ -909,7 +912,7 @@ struct DaemonCommand: AsyncParsableCommand {
             @OptionGroup var root: AFTCommand
             @Argument(help: "WebSocket URL (e.g. wss://192.168.1.50:8749/ws)") var wsURL: String
             @Option(name: .long, help: "Daemon peer ID (aft1...) for authenticated reconnect") var peer: String?
-            @Option(name: .long, help: "Single-use aftadmin1... pairing key (first-time pairing over WSS)") var pair: String?
+            @Option(name: .long, help: "Single-use aftadmin1... pairing key (first-time pairing over WSS), or '-' to read it from AFTERTALK_ADMIN_KEY or standard input") var pair: String?
             @Option(name: .long, help: "Expected SHA-256 TLS certificate fingerprint for pinning") var tlsFingerprint: String?
             @Option(name: .long, help: "Client label shown in Authorized Admin Keys") var label: String = "LAN CLI Client"
             @Option(name: .long, help: "Path to client identity JSON file") var identityPath: String
@@ -920,7 +923,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 let client: RemoteAdminClient
                 let ack: AdminHandshakeAck
                 if let keyStr = pair, !keyStr.isEmpty {
-                    let parsed = try AdminPairingKey.parse(keyStr)
+                    let parsed = try AdminPairingKey.parse(try await AdminKeyInput.resolve(keyStr))
                     (client, ack) = try await LANWebSocketClientConnector.connectAndPair(
                         webSocketURL: wsURL,
                         clientIdentity: clientIdentity,
@@ -941,10 +944,10 @@ struct DaemonCommand: AsyncParsableCommand {
                 try await withCleanup({ await client.close() }) {
                     let resp = try await client.call(.getStatus)
                     if case .accepted(let hostName, _, let daemonPeer, let role, _) = ack {
-                        print("LAN WSS connected to '\(hostName)' (\(daemonPeer)) as \(role.displayName).")
+                        printLine("LAN WSS connected to '\(hostName)' (\(daemonPeer)) as \(role.displayName).")
                     }
                     if case .status(let st) = resp {
-                        print("Remote host '\(st.hostName)' (\(st.platform), PID \(st.pid)): \(st.services.count) service(s)")
+                        printLine("Remote host '\(st.hostName)' (\(st.platform), PID \(st.pid)): \(st.services.count) service(s)")
                     }
                 }
             }

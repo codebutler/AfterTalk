@@ -54,6 +54,25 @@ extension SocketAddress {
     }
 }
 
+/// Shares the places for admin sessions among the keys, so that nobody can take them all.
+enum AdminSessionLimit {
+    /// Whether the key `peerID` may open one more session.
+    ///
+    /// One key gets a quarter of the places. Keys that are not for administrators get three quarters
+    /// together, which leaves the rest to administrators.
+    ///
+    /// - Parameters:
+    ///   - role: nil for a client that has an invite but no role yet.
+    ///   - open: The key and role of every open session.
+    static func admits(
+        peerID: String, role: AdminRole?, open: [(peerID: String, role: AdminRole?)], maximum: Int
+    ) -> Bool {
+        open.count < maximum
+            && open.count(where: { $0.peerID == peerID }) < maximum / 4
+            && (role == .admin || open.count(where: { $0.role != .admin }) < maximum * 3 / 4)
+    }
+}
+
 /// Adapts any ``PeerChannelLink`` (such as `WebRTCDataChannelTransport` or
 /// `InMemoryPeerChannelLink`) so its dedicated `"admin"` DataChannel acts as
 /// an ``AdminFrameTransport`` without disturbing `"ddp"` or `"ctrl"`.
@@ -311,7 +330,8 @@ public actor RemoteAdminDispatcher {
         role: AdminRole,
         close: @escaping @Sendable () async -> Void
     ) -> UUID? {
-        guard sessions.count < Self.maximumSessions else { return nil }
+        let open = sessions.values.map { (peerID: $0.peerID, role: Optional($0.role)) }
+        guard AdminSessionLimit.admits(peerID: peerID, role: role, open: open, maximum: Self.maximumSessions) else { return nil }
         let id = UUID()
         sessions[id] = LiveSession(peerID: peerID, role: role, close: close)
         startRevocationWatchdog()
@@ -763,6 +783,9 @@ public actor RemoteAdminClient {
         let reqID = nextRequestID
         nextRequestID += 1
         let frame = try AdminWireFraming.encodeControl(.request(id: reqID, request: request))
+        guard frame.count <= AdminWireFraming.maximumRequestByteCount else {
+            throw DaemonError.invalidArgument("The request is too large (\(frame.count) bytes).")
+        }
 
         let deadline = Task {
             try await Task.sleep(for: timeout)
@@ -857,7 +880,7 @@ public actor LocalAdminControlServer {
             .childChannelInitializer { channel in
                 tracker.add(channel)
                 let (stream, cont) = AsyncStream.makeStream(of: Data.self)
-                let budget = AdminInboundBudget()
+                let budget = AdminInboundBudget { tracker.authenticated(channel) }
                 let handler = LengthPrefixedFrameHandler(continuation: cont, budget: budget)
                 return channel.pipeline.addHandler(handler).map {
                     let transport = NIOAdminFrameTransport(channel: channel, incomingFrames: stream, budget: budget)
@@ -1023,6 +1046,7 @@ public actor LocalAdminControlServer {
                 guard let kind = AdminWireFraming.peekKind(frame) else { continue }
                 switch kind {
                 case .cborControl:
+                    guard frame.count <= AdminWireFraming.maximumRequestByteCount else { break receiving }
                     guard let envelope = try? AdminWireFraming.decodeControl(frame),
                           case .request(let id, let request) = envelope else { continue }
                     if unfinished >= maximumConcurrentRequests {

@@ -745,6 +745,8 @@ public enum ANAWAVError: Error, Sendable, Equatable, CustomStringConvertible {
 /// - IEEE Float (`audioFormat == 3`): 32-bit float LE
 /// - Mono or multi-channel (averaged down to mono for ANA 4.0's mono Sound Manager pipeline)
 public enum ANAWAVCodec {
+    /// Longest sound that is read. All of it is held in memory as samples of four bytes.
+    static let maximumSeconds = 3_600
 
     /// Decode a RIFF WAVE file into normalized mono floating-point samples.
     public static func decode(_ data: Data) throws -> ANADecodedWAV {
@@ -797,7 +799,8 @@ public enum ANAWAVCodec {
         guard let range = dataRange else {
             throw ANAWAVError.invalidHeader("Missing 'data' chunk")
         }
-        guard channels >= 1 && channels <= 8, sampleRate > 0 else {
+        // A rate far below any real one would make the sound grow thousands of times when it is resampled.
+        guard channels >= 1 && channels <= 8, (1_000...384_000).contains(sampleRate) else {
             throw ANAWAVError.unsupportedFormat("Invalid channel count \(channels) or sample rate \(sampleRate)")
         }
         guard audioFormat == 1 || audioFormat == 3 else {
@@ -810,6 +813,9 @@ public enum ANAWAVCodec {
         }
         let frameStride = bytesPerSample * channels
         let frameCount = (range.upperBound - range.lowerBound) / frameStride
+        guard frameCount / Int(sampleRate) <= maximumSeconds else {
+            throw ANAWAVError.unsupportedFormat("Longer than \(maximumSeconds / 60) minutes")
+        }
         var mono = [Float](repeating: 0, count: frameCount)
         let invChannels = 1.0 / Float(channels)
 

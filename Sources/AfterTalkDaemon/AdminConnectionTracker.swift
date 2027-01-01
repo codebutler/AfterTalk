@@ -61,21 +61,43 @@ final class AdminConnectionTracker: @unchecked Sendable {
 
     private let lock = NSLock()
     private var channels: [ObjectIdentifier: any Channel] = [:]
+    /// Connections whose peer has not authenticated, oldest first, with the peer's address
+    /// (``AdminFrameTransport/remoteAddress``).
+    private var unauthenticated: [(id: ObjectIdentifier, address: String?)] = []
     private var runningTasks = 0
     private var isShutDown = false
 
-    /// Remembers an accepted connection until it closes. After ``shutDown(_:)``, or when there are
-    /// already ``maximumConnections``, it is closed at once.
+    /// Remembers an accepted connection until it closes. After ``shutDown(_:)`` it is closed at once.
+    ///
+    /// When there are already ``maximumConnections``, the oldest unauthenticated connection of the address
+    /// that has the most is closed, so that one computer cannot keep the others out. Without the address
+    /// of the peer, as behind a reverse proxy, that is the oldest of all.
     func add(_ channel: any Channel) {
-        let id = ObjectIdentifier(channel)
-        let isLate = lock.withLock {
+        let id = ObjectIdentifier(channel), address = channel.remoteAddress?.adminClientAddress
+        let surplus: (any Channel)? = lock.withLock {
             channels[id] = channel
-            return isShutDown || channels.count > Self.maximumConnections
+            unauthenticated.append((id, address))
+            if isShutDown { return channel }
+            guard channels.count > Self.maximumConnections else { return nil }
+            let counts = Dictionary(grouping: unauthenticated, by: \.address).mapValues(\.count)
+            let most = counts.values.max()
+            guard let index = unauthenticated.firstIndex(where: { counts[$0.address] == most }) else { return channel }
+            // Its place is free now, although it takes a moment to close.
+            return channels.removeValue(forKey: unauthenticated.remove(at: index).id)
         }
-        if isLate { channel.close(promise: nil) }
+        surplus?.close(promise: nil)
         channel.closeFuture.whenComplete { [self] _ in
-            lock.withLock { _ = channels.removeValue(forKey: id) }
+            lock.withLock {
+                channels.removeValue(forKey: id)
+                unauthenticated.removeAll { $0.id == id }
+            }
         }
+    }
+
+    /// Keeps the connection when others need its place, because its peer has authenticated.
+    func authenticated(_ channel: any Channel) {
+        let id = ObjectIdentifier(channel)
+        lock.withLock { unauthenticated.removeAll { $0.id == id } }
     }
 
     /// Runs `work` in a task that ``shutDown(_:)`` waits for.

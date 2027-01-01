@@ -278,8 +278,9 @@ public enum AdminPairingAuthority {
 
         // 3. Record (or upgrade) the client in `authorizedAdmins`.
         let canonicalPeerCode = NodeIdentity.peerCode(for: clientID)
-        let label = !clientLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? clientLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ownLabel = displayLabel(clientLabel)
+        let label = !ownLabel.isEmpty
+            ? ownLabel
             : (!consumedInvite.label.isEmpty ? consumedInvite.label : "Admin Client")
 
         let authorized: AuthorizedAdminKey
@@ -311,6 +312,12 @@ public enum AdminPairingAuthority {
             role: authorized.role,
             authorizedKey: authorized
         )
+    }
+
+    /// The label that a client chose for itself, fit for the list of keys: one short line without control
+    /// characters, which could hide its row or make it look like another.
+    private static func displayLabel(_ text: String) -> String {
+        String(text.trimmingCharacters(in: .whitespacesAndNewlines).sanitizedForDisplay().unicodeScalars.prefix(64))
     }
 
     /// Looks up the authorized ``AdminRole`` of a client by its peer code or peer ID.
