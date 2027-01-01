@@ -249,6 +249,7 @@ final class AppState {
         chooserServers = ChooserServers(discovery: discovery, saved: savedServerStore)
         let defaults = UserDefaults.standard
         macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
+        macIPGatewayService.usesHelper = { [weak self] in self?.shouldUseHelper(forInterface: $0) ?? false }
         arapService.routerProvider = { [weak self] in self?.routerService.activeRouter }
         routerService.onRouterWillStop = { [weak self] in await self?.arapService.followRouter().value }
         arapService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }

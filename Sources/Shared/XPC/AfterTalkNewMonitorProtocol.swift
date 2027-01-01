@@ -29,8 +29,8 @@ public import Foundation
 
 /// Combined protocol for the helper service.
 /// A single XPC connection can use any of these sub-protocols.
-/// DSI and DDP are mutually exclusive per connection.
-@objc public protocol AfterTalkCombinedProtocol: AfterTalkDSIProtocol, AfterTalkDDPProtocol, AfterTalkNewMonitorProtocol {
+/// DSI, DDP and LAN are mutually exclusive per connection.
+@objc public protocol AfterTalkCombinedProtocol: AfterTalkDSIProtocol, AfterTalkDDPProtocol, AfterTalkLANProtocol, AfterTalkNewMonitorProtocol {
 }
 
 /// Helper for creating NSXPCInterface for the combined protocol
@@ -76,6 +76,8 @@ public enum AfterTalkCombinedXPC {
             argumentIndex: 0,
             ofReply: true
         )
+
+        AfterTalkLANXPC.registerClasses(in: iface)
 
         // Register monitor types for subscribeToLogs
         iface.setClasses(

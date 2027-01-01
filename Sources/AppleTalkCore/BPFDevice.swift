@@ -5,7 +5,7 @@ import NIOConcurrencyHelpers
 
 /// Berkeley Packet Filter device for raw Ethernet I/O on macOS.
 /// Conforms to RawEthernetIO for use with NIO.
-public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
+public final class BPFDevice: RawEthernetIO, IPv4FilteringDevice, @unchecked Sendable {
     public enum BPFError: Swift.Error {
         case noAvailableDevice
         case openFailed(Int32)
@@ -192,6 +192,23 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         if ioctl(fd, BIOCPROMISC, 0) < 0 {
             if errno != EINVAL {
                 throw BPFError.ioctlFailed("BIOCPROMISC", errno)
+            }
+        }
+    }
+
+    public func setFilter(_ filter: IPv4FrameFilter) throws {
+        var instructions = filter.instructions.map {
+            bpf_insn(code: $0.code, jt: $0.ifTrue, jf: $0.ifFalse, k: $0.operand)
+        }
+        let count = UInt32(instructions.count)
+        try lock.withLock {
+            guard fd >= 0 else { throw BPFError.notOpen }
+            try unsafe withMutableBufferPointerCompat(&instructions) { buffer in
+                // Takes the place of the filter before it, and drops what was received under that one (bpf(4)).
+                var program = unsafe bpf_program(bf_len: count, bf_insns: buffer.baseAddress)
+                guard unsafe ioctl(fd, BIOCSETF, &program) >= 0 else {
+                    throw BPFError.ioctlFailed("BIOCSETF", errno)
+                }
             }
         }
     }

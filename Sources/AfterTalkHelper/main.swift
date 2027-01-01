@@ -8,7 +8,7 @@ import Foundation
 import Logging
 import CrashReporting
 
-let helperVersion = 10  // Increment when making changes to verify deployment
+let helperVersion = 11  // Increment when making changes to verify deployment
 
 // Configure logging FIRST - before any Logger instances are created
 // This installs our broadcast handler that sends to both OSLog and XPC subscribers

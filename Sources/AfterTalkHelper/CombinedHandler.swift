@@ -1,7 +1,7 @@
 // CombinedHandler.swift
 // AfterTalkHelper
 //
-// Combined XPC handler that multiplexes DSI, DDP, and Monitor protocols.
+// Combined XPC handler that multiplexes DSI, DDP, LAN, and Monitor protocols.
 // Each XPC connection gets its own CombinedHandler instance.
 // DSI and DDP are lazily created on first use and are mutually exclusive.
 
@@ -20,6 +20,9 @@ final class CombinedHandler: NSObject, AfterTalkCombinedProtocol, @unchecked Sen
 
     /// Lazily created DDP handler
     private var ddpHandler: DDPHandler?
+
+    /// Lazily created LAN handler
+    private var lanHandler: LANHandler?
 
     /// Reference to the XPC connection for monitor callbacks
     weak var xpcConnection: NSXPCConnection?
@@ -123,6 +126,48 @@ final class CombinedHandler: NSObject, AfterTalkCombinedProtocol, @unchecked Sen
         getDDPHandler().unbind(reply: reply)
     }
 
+    // MARK: - LAN Protocol
+
+    private func getLANHandler() -> LANHandler {
+        lock.withLock {
+            if let handler = lanHandler { return handler }
+            let connID = connectionID
+            let handler = LANHandler(
+                onOpened: { interface in
+                    LogStore.shared.registerConnection(
+                        XPCConnectionInfo(
+                            connectionID: connID, transportType: "lan", serverAddress: interface, username: "",
+                            connectedAt: Date(), isSessionOpen: true
+                        )
+                    )
+                },
+                onClosed: { LogStore.shared.unregisterConnection(id: connID) }
+            )
+            lanHandler = handler
+            return handler
+        }
+    }
+
+    func openLAN(interface: String, reply: @escaping @Sendable ((any Error)?) -> Void) {
+        getLANHandler().openLAN(interface: interface, reply: reply)
+    }
+
+    func setLANAddresses(_ addresses: [NSNumber], reply: @escaping @Sendable ((any Error)?) -> Void) {
+        getLANHandler().setLANAddresses(addresses, reply: reply)
+    }
+
+    func sendLANFrame(_ frame: Data, reply: @escaping @Sendable ((any Error)?) -> Void) {
+        getLANHandler().sendLANFrame(frame, reply: reply)
+    }
+
+    func receiveLANFrames(reply: @escaping @Sendable ([Data]?, (any Error)?) -> Void) {
+        getLANHandler().receiveLANFrames(reply: reply)
+    }
+
+    func closeLAN(reply: @escaping @Sendable ((any Error)?) -> Void) {
+        getLANHandler().closeLAN(reply: reply)
+    }
+
     // MARK: - Monitor Protocol
 
     func subscribeToLogs(reply: @escaping @Sendable ([XPCLogMessage]) -> Void) {
@@ -155,12 +200,13 @@ final class CombinedHandler: NSObject, AfterTalkCombinedProtocol, @unchecked Sen
         logger.info("XPC connection invalidated: \(connectionID)")
 
         // Clean up any active handlers
-        let (dsi, ddp) = lock.withLock { (dsiHandler, ddpHandler) }
+        let (dsi, ddp, lan) = lock.withLock { (dsiHandler, ddpHandler, lanHandler) }
         if let dsi {
             dsi.disconnect { _ in }
         }
         if let ddp {
             ddp.unbind { _ in }
         }
+        lan?.closeLAN { _ in }
     }
 }

@@ -273,6 +273,31 @@ public struct MacIPLeaseManager: Sendable {
         return .success(lease)
     }
 
+    /// Records the address that `client` has from somewhere else than this table (``MacIPAddressSource``), in the
+    /// place of any other.
+    public mutating func record(
+        _ ip: IPv4Address, for client: AppleTalkAddress, kind: MacIPLeaseKind, linkSource: [UInt8]? = nil,
+        now: Date = Date()
+    ) -> MacIPLease {
+        for (other, lease) in leasesByIP where other != ip && Self.sameNode(lease.appleTalkAddress, client) {
+            leasesByIP[other] = nil
+        }
+        var lease = leasesByIP[ip] ?? MacIPLease(ipAddress: ip, appleTalkAddress: client, kind: kind, assignedAt: now)
+        lease.appleTalkAddress = client
+        lease.kind = kind
+        lease.lastSeen = now
+        lease.expiresAt = now.addingTimeInterval(leaseDuration)
+        if let linkSource { lease.linkSource = linkSource }
+        leasesByIP[ip] = lease
+        return lease
+    }
+
+    /// Forgets the addresses that `isGone` names.
+    public mutating func remove(where isGone: (IPv4Address) -> Bool) {
+        for ip in leasesByIP.keys where isGone(ip) { leasesByIP[ip] = nil }
+        for ip in formerLeases.keys where isGone(ip) { formerLeases[ip] = nil }
+    }
+
     /// Release a dynamic (or explicitly requested) lease.
     @discardableResult
     public mutating func release(

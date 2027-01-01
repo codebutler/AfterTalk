@@ -3,7 +3,7 @@ title: Dial-In & MacIP
 description: Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
 ---
 
-AfterTalk gives Macs without Ethernet — or Macs on AppleTalk-only networks — full network and internet connectivity in two ways: **Dial-In** (ARAP 1.0/2.0 and PPP over serial, modem, or TCP) and **MacIP** (IPv4 over AppleTalk with zero-root userspace NAT).
+AfterTalk gives Macs without Ethernet — or Macs on AppleTalk-only networks — full network and internet connectivity in two ways: **Dial-In** (ARAP 1.0/2.0 and PPP over serial, modem, or TCP) and **MacIP** (IPv4 over AppleTalk, sharing this computer's connection or directly on your network).
 
 ## Dial-In (ARAP & PPP)
 
@@ -48,7 +48,7 @@ See [`aft talk dialin`](/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--di
 
 ## MacIP
 
-**MacIP** carries IPv4 over AppleTalk (DDP type `22`), giving LocalTalk-only Macs (such as a Mac Plus, SE, or PowerBook connected via TashTalk) or AppleTalk-only Ethernet Macs an IP address and internet access without root privileges or kernel `tun`/`tap` devices.
+**MacIP** carries IPv4 over AppleTalk (DDP type `22`), giving LocalTalk-only Macs (such as a Mac Plus, SE, or PowerBook connected via TashTalk) or AppleTalk-only Ethernet Macs an IP address and internet access. By default they share this computer's connection, without root privileges or kernel `tun`/`tap` devices.
 
 ### Start the gateway
 
@@ -60,6 +60,20 @@ See [`aft talk dialin`](/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--di
 ![MacIP settings in AfterTalk with the gateway running](/AfterTalk/gui/dark/06-macip.png)
 
 *MacIP settings in AfterTalk*
+
+### Connect directly to your network
+
+With **Share this computer's connection**, Macs are in a small network of their own, which other computers can't reach. Choose **Connect directly to the network** to give each Mac an address of your own network instead, so other computers can reach it, for example to open its Personal Web Sharing page.
+
+- **Addresses:** Leave the field empty to get them from your network's DHCP server, which is usually your router. Or enter a range that nothing else uses, such as `192.168.1.200-192.168.1.220`.
+- **Rights:** On a Mac, the AfterTalk helper does this. On Linux, AfterTalk needs to run as root.
+- **Wi-Fi:** AfterTalk sends everything from this computer's own hardware address, which most Wi-Fi networks accept. Guest networks and access points that isolate their clients may not. Use a cable or **Share this computer's connection** then.
+- **This computer** can't open connections to the Macs itself. Other computers can, and Macs reach AfterTalk's services at this computer's own address.
+- **Internet:** Computers on the internet can't open connections to the Macs. See [Protection for old Macs](/AfterTalk/docs/routing/#protection-for-old-macs).
+
+```bash
+sudo aft macip start --direct
+```
 
 ### Set up the Mac
 

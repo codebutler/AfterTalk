@@ -6,7 +6,7 @@ import NIOConcurrencyHelpers
 
 /// AF_PACKET raw socket device for raw Ethernet I/O on Linux.
 /// Conforms to RawEthernetIO for use with NIO.
-public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
+public final class AFPacketDevice: RawEthernetIO, IPv4FilteringDevice, @unchecked Sendable {
     public enum AFPacketError: Swift.Error {
         case socketCreationFailed(Int32)
         case bindFailed(Int32)
@@ -251,6 +251,26 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
         }
     }
 
+    public func setFilter(_ filter: IPv4FrameFilter) throws {
+        var filter = filter.instructions.map {
+            sock_filter(code: $0.code, jt: $0.ifTrue, jf: $0.ifFalse, k: $0.operand)
+        }
+        try lock.withLock {
+            guard fd >= 0 else { throw AFPacketError.notOpen }
+            // Takes the place of the filter before it (socket(7), SO_ATTACH_FILTER).
+            guard attach(&filter) >= 0 else { throw AFPacketError.filterFailed(errno) }
+        }
+    }
+
+    private func attach(_ filter: inout [sock_filter]) -> Int32 {
+        var prog = sock_fprog()
+        prog.len = UInt16(filter.count)
+        return filter.withUnsafeMutableBufferPointer { bufferPtr -> Int32 in
+            unsafe prog.filter = bufferPtr.baseAddress
+            return unsafe setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER, &prog, socklen_t(MemoryLayout<sock_fprog>.size))
+        }
+    }
+
     private func configureSNAPFilter() throws {
         // BPF filter to accept:
         // 1. Ethernet II EtherType 0x809B (AppleTalk DDP) or 0x80F3 (AARP)
@@ -277,12 +297,7 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
             sock_filter(code: UInt16(BPF_RET | BPF_K), jt: 0, jf: 0, k: 0)
         ]
 
-        var prog = sock_fprog()
-        prog.len = UInt16(filter.count)
-        let result = filter.withUnsafeMutableBufferPointer { bufferPtr -> Int32 in
-            unsafe prog.filter = bufferPtr.baseAddress
-            return unsafe setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER, &prog, socklen_t(MemoryLayout<sock_fprog>.size))
-        }
+        let result = attach(&filter)
 
         if result < 0 {
             logger.warning("Failed to attach BPF SNAP filter on \(interfaceName): errno=\(errno)")

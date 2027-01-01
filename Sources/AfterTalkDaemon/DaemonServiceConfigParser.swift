@@ -750,6 +750,9 @@ public enum DaemonServiceConfigParser {
         }
         let enableICMP = cfg["enable_icmp_proxy"]?.boolValue ?? MacIPGatewayConfiguration.Defaults.enableICMPProxy
 
+        let mode = (cfg["mode"]?.stringValue ?? "shared").lowercased()
+        guard ["shared", "direct"].contains(mode) else { throw MacIPGatewayConfigError.invalidMode(mode) }
+
         let config = try MacIPGatewayConfiguration.build(
             gatewayName: cfg["gateway_name"]?.stringValue ?? cfg["name"]?.stringValue,
             zone: cfg["zone"]?.stringValue,
@@ -764,7 +767,9 @@ public enum DaemonServiceConfigParser {
             leaseDuration: leaseDuration,
             enableICMPProxy: enableICMP,
             additionalHostPorts: hostPorts,
-            serviceTCPPorts: serviceHostPorts
+            serviceTCPPorts: serviceHostPorts,
+            direct: mode == "direct",
+            lanInterface: cfg["lan_interface"]?.stringValue
         )
         return ParsedMacIPConfig(config: config, transportSpec: try DaemonTransportSpec.decodeChecked(from: cfg["transport"]))
     }
