@@ -296,18 +296,32 @@ public actor MCPApprovalStore {
     /// Returns the client token for an approved client, minting one (and replacing any earlier token) when
     /// this run has not issued one yet. Only the token's hash is persisted.
     public func clientToken(for clientID: String) -> String? {
-        guard var record = approved[clientID] else { return nil }
-        if let token = issuedTokens[clientID], record.tokenHash == Self.hashClientToken(token) {
+        guard approved[clientID] != nil else { return nil }
+        if let token = issuedTokens[clientID], approved[clientID]?.tokenHash == Self.hashClientToken(token) {
             return token
         }
-        var bytes = SystemRandomNumberGenerator()
-        let token = "aftmcp_" + (0..<32).map { _ in String(format: "%02x", UInt8.random(in: 0...255, using: &bytes)) }.joined()
+        let token = Self.makeClientToken()
+        return assignClientToken(token, to: clientID) ? token : nil
+    }
+
+    /// Creates a new random client token (256 bits from the system CSPRNG). It does nothing until
+    /// ``assignClientToken(_:to:)`` binds it to an approved client.
+    public nonisolated static func makeClientToken() -> String {
+        var rng = SystemRandomNumberGenerator()
+        return "aftmcp_" + (0..<32).map { _ in String(format: "%02x", UInt8.random(in: 0...255, using: &rng)) }.joined()
+    }
+
+    /// Makes `token` the approved client's only valid token, replacing any earlier one.
+    /// Returns `false` when the client is no longer approved.
+    @discardableResult
+    public func assignClientToken(_ token: String, to clientID: String) -> Bool {
+        guard var record = approved[clientID] else { return false }
         record.tokenHash = Self.hashClientToken(token)
         approved[clientID] = record
         issuedTokens[clientID] = token
         persist()
         emitChange()
-        return token
+        return true
     }
 
     static func hashClientToken(_ token: String) -> String {

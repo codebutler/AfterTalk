@@ -58,6 +58,8 @@ final class MCPBridgeService {
     @State var selectedApprovedID: ApprovedMCPClient.ID?
 
     var selectedPending: PendingMCPApproval? { pendingApprovals.first { $0.id == selectedPendingID } }
+    /// Client tokens issued from this window during this launch, by client ID.
+    private var copiedClientTokens: [String: String] = [:]
     var selectedApproved: ApprovedMCPClient? { approvedClients.first { $0.id == selectedApprovedID } }
     @State var socketPathCopied: Bool = false
     @State var httpTokenCopied: Bool = false
@@ -337,6 +339,7 @@ final class MCPBridgeService {
             approvedClients.removeAll { $0.id == client.id }
             return
         }
+        copiedClientTokens[client.id] = nil
         Task {
             await approvalStore.revoke(clientID: client.id)
             await refreshApprovalSnapshot()
@@ -345,11 +348,22 @@ final class MCPBridgeService {
 
     /// Copies the selected client's token, which it presents as its HTTP bearer token or in
     /// `AFTERTALK_MCP_CLIENT_TOKEN` for `aft mcp`, so AfterTalk recognizes it without asking again.
+    /// The copy happens synchronously inside the menu action: the clipboard belongs to the ImGui
+    /// context of the window being drawn, so a copy from a later task can be lost. Only the hash of
+    /// a token is stored, so a token from an earlier launch cannot be shown again; copying then
+    /// issues a new one and the old one stops working.
     func copySelectedApprovedToken() {
         guard let client = selectedApproved, !isDemoSeeded else { return }
+        if let token = copiedClientTokens[client.id] {
+            PlatformBridge.copyToClipboard(token)
+            return
+        }
+        let token = MCPApprovalStore.makeClientToken()
+        PlatformBridge.copyToClipboard(token)
+        copiedClientTokens[client.id] = token
         Task {
-            if let token = await approvalStore.clientToken(for: client.id) {
-                PlatformBridge.copyToClipboard(token)
+            if await !approvalStore.assignClientToken(token, to: client.id) {
+                copiedClientTokens[client.id] = nil
             }
             await refreshApprovalSnapshot()
         }
