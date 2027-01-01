@@ -705,6 +705,9 @@ final class WASIVirtualEnvironment {
             if !MacIPGatewayService.settings.areStored() {
                 appState.macIPGatewayService.subnetCIDR = "10.0.2.0/24"
                 appState.macIPGatewayService.gatewayIPDisplay = "10.0.2.1"
+                appState.macIPGatewayService.dnsServer = ""
+            }
+            if appState.macIPGatewayService.dnsServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 appState.macIPGatewayService.dnsServer = "10.0.2.1"
             }
         }
@@ -823,8 +826,8 @@ final class WASIVirtualEnvironment {
                 sharing.selectedVolumeIndex = 0
 
                 // 3. Start the AFP server. Passwords are not kept, so without guests nobody could log in to it
-                //    after a page reload: a normal start then says which password to enter.
-                if sharing.allowGuest {
+                //    after a page reload: a normal start then says which password to enter, or that the port is wrong.
+                if sharing.allowGuest, !(sharing.enableTCP && sharing.parsedTCPPort == 0) {
                     try await self.startGuestServer(
                         appState: appState, nodeAddress: nodeAddr, serverName: serverName, volume: volume, builtin: builtinConfig
                     )
@@ -896,7 +899,7 @@ final class WASIVirtualEnvironment {
     ) async throws {
         let sharing = appState.fileSharingService
         let usesTCP = Self.isVirtualLANMode && sharing.enableTCP
-        let tcpPort = UInt16(sharing.tcpPort).flatMap { $0 > 0 ? $0 : nil } ?? 548
+        let tcpPort = sharing.parsedTCPPort
         let tcpAddress = tcpPort == 548 ? "10.0.2.1" : "10.0.2.1:\(tcpPort)"
         let isReadOnly = sharing.effectiveReadOnly(for: builtin)
         volume.updateVolumeMetadata(name: builtin.name, isReadOnly: isReadOnly)

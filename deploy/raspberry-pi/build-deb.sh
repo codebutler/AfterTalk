@@ -87,8 +87,8 @@ fi
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
   systemctl enable aftertalk-daemon.service || true
-  # Also after an upgrade, where the old program is still running.
-  systemctl restart aftertalk-daemon.service || true
+  # Also after an upgrade, where the old program is still running. Respects a policy-rc.d.
+  deb-systemd-invoke restart aftertalk-daemon.service || true
 fi
 exit 0
 EOF
@@ -98,7 +98,8 @@ cat > "$PKG_ROOT/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
 if [ "$1" = remove ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  systemctl disable --now aftertalk-daemon.service || true
+  deb-systemd-invoke stop aftertalk-daemon.service || true
+  systemctl disable aftertalk-daemon.service || true
 fi
 exit 0
 EOF
