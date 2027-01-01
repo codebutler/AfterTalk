@@ -42,6 +42,8 @@ final class NBPBrowseService {
     var generation: UInt64 = 0
     var zoneSelectionVersion: UInt64 = 0
     var peerLookupVersion: UInt64 = 0
+    private var publishTask: Task<Void, Never>?
+    private var nextPublish = ContinuousClock.now
 
     /// Per-interface live entity table keyed by `entity.id`.
     var entriesByInterface: [String: [String: DiscoveredServer]] = [:]
@@ -259,6 +261,47 @@ final class NBPBrowseService {
         st.state = state
         statusByInterface[interface] = st
         recomputePublished()
+    }
+
+    /// Remembers what was heard on `interface`. Anyone on the network can send answers, with names and
+    /// addresses they make up, so more names than a network has are not taken.
+    ///
+    /// - Returns: Whether the list has a new entry.
+    @discardableResult
+    func add(_ entry: DiscoveredServer, heardOn interface: String) -> Bool {
+        let known = entriesByInterface[interface] ?? [:]
+        let isNew = known[entry.id] == nil
+        if isNew {
+            guard known.count < Self.maxEntries else { return false }
+            // One peer must not take the room of the others, which share `interface`.
+            var ofLink = 0, ofNode = 0
+            for other in known.values where other.interface == entry.interface {
+                ofLink += 1
+                if other.network == entry.network, other.node == entry.node { ofNode += 1 }
+            }
+            guard ofNode < Self.maxEntriesPerNode,
+                  ofLink < (entry.interface == interface ? Self.maxEntries : Self.maxEntriesPerPeer) else { return false }
+        }
+        entriesByInterface[interface, default: [:]][entry.id] = entry
+        return isNew
+    }
+
+    static let maxEntries = 2_000
+    static let maxEntriesPerPeer = 250
+    static let maxEntriesPerNode = 64
+
+    /// Updates the lists soon, for all changes until then together. A long list takes time to sort, and the
+    /// app must still react: the pause grows with it, so that sorting takes a tenth of the time at most.
+    func publishSoon() {
+        guard publishTask == nil else { return }
+        publishTask = Task { [weak self] in
+            if let next = self?.nextPublish { try? await Task.sleep(until: next, clock: .continuous) }
+            guard let self else { return }
+            publishTask = nil
+            let start = ContinuousClock.now
+            recomputePublished()
+            nextPublish = .now + max(.milliseconds(500), (ContinuousClock.now - start) * 9)
+        }
     }
 
     func pruneStaleEntries(for interface: String, now: Date) -> Bool {

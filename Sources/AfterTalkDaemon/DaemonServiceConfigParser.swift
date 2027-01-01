@@ -966,7 +966,7 @@ public enum DaemonServiceConfigParser {
                     } else {
                         iface = rawIface
                     }
-                    let seedMode = obj["seed_mode"]?.stringValue.flatMap { RouterSeedMode(rawValue: $0.lowercased()) } ?? .softSeed
+                    let seedMode = try Self.parseRouterSeedMode(obj["seed_mode"], ofPort: name)
                     let range: AppleTalkNetworkRange?
                     if let rangeStr = obj["network_range"]?.stringValue {
                         range = try RouterPortConfig.parseNetworkRange(rangeStr)
@@ -1028,6 +1028,21 @@ public enum DaemonServiceConfigParser {
             throw DaemonError.invalidArgument("router requires config.ports (e.g. ['vmenet0:100-105:Engineering', 'udp://127.0.0.1:15000:110-115:QEMU', 'ltoudp:200:LocalTalk']).")
         }
         return config
+    }
+
+    /// A mistake must not turn a port into a soft-seed one, which can give the network its own range and zones.
+    private static func parseRouterSeedMode(_ value: DaemonValue?, ofPort name: String) throws -> RouterSeedMode {
+        guard let value, value != .null else { return .softSeed }
+        let raw = value.stringValue ?? ""
+        // Also as the app writes them: "Non-Seed", "Soft-Seed".
+        let plain = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().filter { $0 != "-" && $0 != "_" }
+        guard let mode = RouterSeedMode(rawValue: plain) else {
+            throw DaemonError.invalidArgument(
+                "Router port\(name) needs a valid 'seed_mode', not '\(raw)'. "
+                    + "Use one of: \(RouterSeedMode.allCases.map(\.rawValue).joined(separator: ", "))."
+            )
+        }
+        return mode
     }
 
     private static func parseRouterPortKind(_ raw: String) -> RouterPortKind? {
@@ -1125,6 +1140,7 @@ public enum DaemonServiceConfigParser {
             shadowVolumeName: cfg["shadow_volume_name"]?.stringValue,
             afpUsername: cfg["afp_username"]?.stringValue,
             afpPassword: afpPassword,
+            allowedClientMACs: cfg["allowed_macs"]?.arrayValue?.compactMap(\.stringValue) ?? [],
             defaultShadowSizeBytes: shadowBytes,
             enableNetBoot1: enableNB1,
             netBoot1IPRange: nb1Range,

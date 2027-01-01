@@ -13,6 +13,14 @@ import AppleTalkRouter
 
 /// Editable port configuration row persisted in UserDefaults.
 struct RouterPortDraft: Identifiable, Codable, Equatable {
+    static let aurpLocalPortError = "Enter a local UDP port from 1 to 65535."
+
+    /// The local UDP port that the user typed. An empty field means the default (387).
+    static func aurpLocalPort(_ text: String) -> UInt16? {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? AURPConstants.defaultPort : UInt16(text).flatMap { $0 > 0 ? $0 : nil }
+    }
+
     let id: UUID
     var kind: RouterPortKind
     var interface: String
@@ -59,7 +67,7 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
         case .aurp:
             return interface.isEmpty ? "Peer" : interface
         case .p2p:
-            return interface.isEmpty ? "P2P Peer" : interface
+            return interface.isEmpty ? "Peer" : interface
         case .arap:
             return interface.isEmpty ? "ARAP Dial-In" : interface
         }
@@ -200,9 +208,11 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
 
         case .aurp:
             guard !trimmedIface.isEmpty else {
-                throw RouterConfigError.invalidPortSpec("AURP port requires a peer host or IP address.")
+                throw RouterConfigError.invalidPortSpec("AURP port requires the host name or IP address of the remote router.")
             }
-            let localPortNum = UInt16(localPort.trimmingCharacters(in: .whitespaces)) ?? AppleTalkRouterConfig.Defaults.aurpLocalPort
+            guard let localPortNum = Self.aurpLocalPort(localPort) else {
+                throw RouterConfigError.invalidPortSpec(Self.aurpLocalPortError)
+            }
             return try RouterPortConfig.parseAURPPeerSpec(trimmedIface, localPort: localPortNum)
 
         case .p2p:
@@ -423,7 +433,7 @@ final class AppleTalkRouterService {
     func addAURPTunnel(peer raw: String, localPort rawLocalPort: String = "\(AURPConstants.defaultPort)") {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsed = AURPConstants.parseSpec(trimmed) else {
-            errorMessage = "Enter a valid AURP peer host or IP (optional :port)."
+            errorMessage = "Enter a valid host name or IP address for the remote router (optional :port)."
             return
         }
         let normalized = parsed.peerPort == AURPConstants.defaultPort
@@ -433,8 +443,10 @@ final class AppleTalkRouterService {
             aurpPeerDraft = ""
             return
         }
-        let cleanLocalPort = String(rawLocalPort.filter(\.isNumber).prefix(5))
-        let resolvedLocalPort = cleanLocalPort.isEmpty ? "\(AURPConstants.defaultPort)" : cleanLocalPort
+        guard let localPort = RouterPortDraft.aurpLocalPort(rawLocalPort) else {
+            errorMessage = RouterPortDraft.aurpLocalPortError
+            return
+        }
         ports.append(RouterPortDraft(
             kind: .aurp,
             interface: normalized,
@@ -442,7 +454,7 @@ final class AppleTalkRouterService {
             rangeStart: "",
             rangeEnd: "",
             zones: "",
-            localPort: resolvedLocalPort
+            localPort: "\(localPort)"
         ))
         selectedAURPIndex = Int32(max(0, aurpPortIndices.count - 1))
         aurpPeerDraft = ""
@@ -581,18 +593,20 @@ final class AppleTalkRouterService {
     func saveAURPModal() -> Bool {
         let trimmed = aurpModalPeer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsed = AURPConstants.parseSpec(trimmed) else {
-            aurpModalError = "Enter a valid AURP peer host or IP (optional :port)."
+            aurpModalError = "Enter a valid host name or IP address for the remote router (optional :port)."
             return false
         }
         let normalized = parsed.peerPort == AURPConstants.defaultPort
             ? parsed.peerHost
             : "\(parsed.peerHost):\(parsed.peerPort)"
-        let cleanLocalPort = String(aurpModalLocalPort.filter(\.isNumber).prefix(5))
-        let resolvedLocalPort = cleanLocalPort.isEmpty ? "\(AURPConstants.defaultPort)" : cleanLocalPort
+        guard let localPort = RouterPortDraft.aurpLocalPort(aurpModalLocalPort) else {
+            aurpModalError = RouterPortDraft.aurpLocalPortError
+            return false
+        }
 
         if let editIdx = ports.firstIndex(where: { $0.id == editingAURPPortID }) {
             ports[editIdx].interface = normalized
-            ports[editIdx].localPort = resolvedLocalPort
+            ports[editIdx].localPort = "\(localPort)"
         } else {
             if !ports.contains(where: { $0.kind == .aurp && $0.interface.caseInsensitiveCompare(normalized) == .orderedSame }) {
                 ports.append(RouterPortDraft(
@@ -602,7 +616,7 @@ final class AppleTalkRouterService {
                     rangeStart: "",
                     rangeEnd: "",
                     zones: "",
-                    localPort: resolvedLocalPort
+                    localPort: "\(localPort)"
                 ))
                 selectedAURPIndex = Int32(max(0, aurpPortIndices.count - 1))
             }

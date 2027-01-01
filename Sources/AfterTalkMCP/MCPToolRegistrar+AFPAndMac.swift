@@ -105,7 +105,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "afp_ls",
-            description: "List entries in an AFP folder (requires active afp_connect session), local host directory, local HFS/NDIF disk image (.dsk/.img/.smi/.iso — no remote Mac needed), or Classic Mac archive (.sit/.sitx/.bin/.hqx) using unified FileTarget. Accepts both '/' and HFS ':' path separators. In a '/' path, write a '/' that is part of a name as ':' (e.g. '/Reports/May 1:2' for 'May 1/2').",
+            description: "List entries in an AFP folder (requires active afp_connect session), local host directory, local HFS/NDIF disk image (.dsk/.img/.smi/.iso — no remote Mac needed), or Classic Mac archive (.sit/.bin/.hqx) using unified FileTarget. Accepts both '/' and HFS ':' path separators. In a '/' path, write a '/' that is part of a name as ':' (e.g. '/Reports/May 1:2' for 'May 1/2').",
             inputSchema: objSchema(properties: [
                 "target": fileTargetSchema(),
                 "session_id": ["type": "string", "description": "Shorthand for FileTarget(kind:'afp')."],
@@ -241,7 +241,7 @@ extension MCPToolRegistrar {
                     "session_id": ["type": "string"],
                     "action": ["type": "string", "enum": ["mkdir", "rename", "move", "copy", "delete"]],
                     "path": ["type": "string"],
-                    "destination": ["type": "string"],
+                    "destination": ["type": "string", "description": "For rename: the new name, and the item stays in its folder. For move and copy: the full path on the volume, with the item's new name at the end, e.g. '/Archive/Old Report'."],
                     "volume": ["type": "string"],
                     "recursive": ["type": "boolean"],
                 ],

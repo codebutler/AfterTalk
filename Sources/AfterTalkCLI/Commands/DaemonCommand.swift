@@ -133,6 +133,11 @@ struct DaemonCommand: AsyncParsableCommand {
             root.globalOptions.configureLogging()
             let configURL = resolveConfigURL(config)
 
+            // Before anything else: until SIGHUP is caught it ends the process, and starting the services can
+            // take a while. A signal that comes during the start or a reload is for the file as it is after that.
+            let (reloadRequests, reloadRequest) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+            let sighupSource = installSignalSource(signalNumber: SIGHUP) { reloadRequest.yield() }
+
             var daemonConfig: DaemonConfig
             if FileManager.default.fileExists(atPath: configURL.path) {
                 daemonConfig = try DaemonConfigStore.load(from: configURL)
@@ -369,9 +374,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 }
             }
 
-            // One after the other. A signal during a reload is for the file as it is after that.
-            let (reloadRequests, reloadRequest) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
-            let sighupSource = installSignalSource(signalNumber: SIGHUP) { reloadRequest.yield() }
+            // One after the other.
             let reloadTask = Task {
                 for await _ in reloadRequests {
                     do {
@@ -677,10 +680,27 @@ struct DaemonCommand: AsyncParsableCommand {
             ]
         )
 
+        /// The address of a host that is reached directly.
+        struct DirectEndpointOptions: ParsableArguments {
+            @Option(name: .long, help: "Direct address: wss://host:port/ws for a daemon that runs with --listen, or host:port for its --admin-port (omit to connect over P2P WebRTC)")
+            var endpoint: String?
+            @Option(name: .long, help: "Expected SHA-256 fingerprint of the daemon's TLS certificate, for a wss:// address") var tlsFingerprint: String?
+
+            func resolve() throws -> RemoteAdminEndpoint? {
+                guard let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    guard tlsFingerprint == nil else {
+                        throw ValidationError("--tls-fingerprint needs --endpoint wss://host:port/ws.")
+                    }
+                    return nil
+                }
+                return try Remote.parseEndpoint(endpoint, tlsFingerprint: tlsFingerprint)
+            }
+        }
+
         /// Which paired host to connect to, and how.
         struct RemoteHostOptions: ParsableArguments {
             @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
-            @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
+            @OptionGroup var direct: DirectEndpointOptions
             @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
             @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
 
@@ -688,8 +708,8 @@ struct DaemonCommand: AsyncParsableCommand {
             func withClient<Result>(_ body: (RemoteAdminClient) async throws -> Result) async throws -> Result {
                 let identity = try Remote.loadIdentity(at: identityPath)
                 let client: RemoteAdminClient
-                if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    client = try await Remote.connectDirectly(to: endpoint, peer: peer, identity: identity)
+                if let endpoint = try direct.resolve() {
+                    client = try await endpoint.connectAuthenticated(clientIdentity: identity, daemonPeerID: peer).client
                 } else {
                     (client, _) = try await P2PAdminSignalingClient.connectAuthenticated(
                         daemonPeerID: peer,
@@ -705,17 +725,13 @@ struct DaemonCommand: AsyncParsableCommand {
             try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(path)))
         }
 
-        /// Connects to a paired host at `endpoint` ("host:port"), without P2P.
-        private static func connectDirectly(
-            to endpoint: String, peer: String, identity: NodeIdentity
-        ) async throws -> RemoteAdminClient {
-            let (host, port) = try parseHostPort(endpoint)
-            return try await LocalAdminControlClientConnector.connectAuthenticated(
-                host: host,
-                port: port,
-                clientIdentity: identity,
-                daemonPeerID: peer
-            ).client
+        /// A mistake in the address is a mistake in the command's options.
+        fileprivate static func parseEndpoint(_ text: String, tlsFingerprint: String?) throws -> RemoteAdminEndpoint {
+            do {
+                return try RemoteAdminEndpoint(text, tlsFingerprint: tlsFingerprint)
+            } catch {
+                throw ValidationError(error.localizedDescription)
+            }
         }
 
         /// Runs `body` with tunnels through the remote host, and has closed them when it returns or throws.
@@ -732,7 +748,7 @@ struct DaemonCommand: AsyncParsableCommand {
             @Argument(help: ArgumentHelp(
                 "Single-use aftadmin1... key or aftertalk://admin/... URI. Without it, or with '-', the key is read from AFTERTALK_ADMIN_KEY or standard input, where other users of this computer cannot see it"
             )) var adminKey: String?
-            @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
+            @OptionGroup var direct: DirectEndpointOptions
             @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
             @Option(name: .long, help: "Client label shown in Authorized Admin Keys") var label: String = "CLI Client"
             @Option(name: .long, help: "Path to client identity JSON file") var identityPath: String
@@ -743,14 +759,9 @@ struct DaemonCommand: AsyncParsableCommand {
                 let parsedKey = try AdminPairingKey.parse(adminKey)
                 let clientIdentity = try Remote.loadIdentity(at: identityPath)
                 let (client, ack): (RemoteAdminClient, AdminHandshakeAck)
-                if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let (host, port) = try parseHostPort(endpoint)
-                    (client, ack) = try await LocalAdminControlClientConnector.connectAndPair(
-                        host: host,
-                        port: port,
-                        clientIdentity: clientIdentity,
-                        clientLabel: label,
-                        pairingKey: parsedKey
+                if let endpoint = try direct.resolve() {
+                    (client, ack) = try await endpoint.connectAndPair(
+                        clientIdentity: clientIdentity, clientLabel: label, pairingKey: parsedKey
                     )
                 } else {
                     (client, ack) = try await P2PAdminSignalingClient.connectWithPairingKey(
@@ -860,9 +871,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 abstract: "Connect to a Classic Mac or AFP server through a remote host"
             )
             @OptionGroup var root: AFTCommand
-            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
-            @Option(name: .long, help: "Direct host:port admin endpoint") var endpoint: String
-            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
+            @OptionGroup var remote: RemoteHostOptions
             @Option(name: .long, help: "AFP server host behind the remote daemon") var afpHost: String = "127.0.0.1"
             @Option(name: .long, help: "AFP server TCP port behind the remote daemon") var afpPort: UInt16 = 548
             @Option(name: .long, help: "Volume name to open") var volume: String
@@ -870,9 +879,7 @@ struct DaemonCommand: AsyncParsableCommand {
 
             func run() async throws {
                 root.globalOptions.configureLogging()
-                let clientIdentity = try Remote.loadIdentity(at: identityPath)
-                let client = try await Remote.connectDirectly(to: endpoint, peer: peer, identity: clientIdentity)
-                try await withCleanup({ await client.close() }) {
+                try await remote.withClient { client in
                     try await Remote.withTunnels(through: client) { mux in
                         let transport = TunneledAFPTransport(mux: mux, host: afpHost, port: afpPort, transportType: "tcp")
                         let afpClient = AFPClient(transport: transport)
@@ -920,23 +927,17 @@ struct DaemonCommand: AsyncParsableCommand {
             func run() async throws {
                 root.globalOptions.configureLogging()
                 let clientIdentity = try Remote.loadIdentity(at: identityPath)
+                let endpoint = try Remote.parseEndpoint(wsURL, tlsFingerprint: tlsFingerprint)
                 let client: RemoteAdminClient
                 let ack: AdminHandshakeAck
                 if let keyStr = pair, !keyStr.isEmpty {
                     let parsed = try AdminPairingKey.parse(try await AdminKeyInput.resolve(keyStr))
-                    (client, ack) = try await LANWebSocketClientConnector.connectAndPair(
-                        webSocketURL: wsURL,
-                        clientIdentity: clientIdentity,
-                        clientLabel: label,
-                        pairingKey: parsed,
-                        expectedTLSFingerprint: tlsFingerprint
+                    (client, ack) = try await endpoint.connectAndPair(
+                        clientIdentity: clientIdentity, clientLabel: label, pairingKey: parsed
                     )
                 } else if let peerID = peer, !peerID.isEmpty {
-                    (client, ack) = try await LANWebSocketClientConnector.connectAuthenticated(
-                        webSocketURL: wsURL,
-                        clientIdentity: clientIdentity,
-                        daemonPeerID: peerID,
-                        expectedTLSFingerprint: tlsFingerprint
+                    (client, ack) = try await endpoint.connectAuthenticated(
+                        clientIdentity: clientIdentity, daemonPeerID: peerID
                     )
                 } else {
                     throw ValidationError("Pass either --pair <aftadmin1...> or --peer <aft1...>.")
@@ -959,10 +960,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 abstract: "Expose a remote daemon's AFP server on 127.0.0.1 for local macOS Finder FSKit or Linux FUSE 3 mounting"
             )
             @OptionGroup var root: AFTCommand
-            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
-            @Option(name: .long, help: "Direct host:port admin endpoint or ws:// / wss:// URL") var endpoint: String
-            @Option(name: .long, help: "Expected SHA-256 TLS fingerprint when endpoint is wss://") var tlsFingerprint: String?
-            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
+            @OptionGroup var remote: RemoteHostOptions
             @Option(name: .long, help: "Remote AFP server host behind the daemon") var afpHost: String = "127.0.0.1"
             @Option(name: .long, help: "Remote AFP server TCP port behind the daemon") var afpPort: UInt16 = 548
             @Option(name: .long, help: "Local loopback port to bind (0 = ephemeral)") var localPort: UInt16 = 0
@@ -970,19 +968,8 @@ struct DaemonCommand: AsyncParsableCommand {
 
             func run() async throws {
                 root.globalOptions.configureLogging()
-                let clientIdentity = try Remote.loadIdentity(at: identityPath)
-                let client: RemoteAdminClient
-                if endpoint.hasPrefix("ws://") || endpoint.hasPrefix("wss://") {
-                    (client, _) = try await LANWebSocketClientConnector.connectAuthenticated(
-                        webSocketURL: endpoint,
-                        clientIdentity: clientIdentity,
-                        daemonPeerID: peer,
-                        expectedTLSFingerprint: tlsFingerprint
-                    )
-                } else {
-                    client = try await Remote.connectDirectly(to: endpoint, peer: peer, identity: clientIdentity)
-                }
-                try await withCleanup({ await client.close() }) {
+                let shutdown = ShutdownSignal()
+                try await remote.withClient { client in
                     try await Remote.withTunnels(through: client) { mux in
                         let forwarder = RemoteAFPMountForwarder(
                             mux: mux,
@@ -999,24 +986,16 @@ struct DaemonCommand: AsyncParsableCommand {
                             print("Press Ctrl-C to stop.")
                             fflush(nil)
 
-                            var intSrc: (any DispatchSourceSignal)?
-                            var termSrc: (any DispatchSourceSignal)?
-                            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                                let lock = NSLock()
-                                nonisolated(unsafe) var resumed = false
-                                let resumeOnce: @Sendable () -> Void = {
-                                    let go = lock.withLock {
-                                        if resumed { return false }
-                                        resumed = true
-                                        return true
-                                    }
-                                    if go { continuation.resume() }
-                                }
-                                intSrc = installSignalSource(signalNumber: SIGINT, onSignal: resumeOnce)
-                                termSrc = installSignalSource(signalNumber: SIGTERM, onSignal: resumeOnce)
+                            let isLost = await withTaskGroup(of: Bool.self) { group in
+                                group.addTask { await shutdown.wait(); return false }
+                                group.addTask { await client.waitUntilConnectionEnds(); return true }
+                                let first = await group.next() ?? false
+                                group.cancelAll()
+                                return first
                             }
-                            intSrc?.cancel()
-                            termSrc?.cancel()
+                            if isLost {
+                                throw CLIError.commandFailed("The connection to the remote host was lost, so \(url) no longer works.")
+                            }
                         }
                     }
                 }

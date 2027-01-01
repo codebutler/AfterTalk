@@ -130,6 +130,17 @@ struct PeerPermissionTests {
         }
     }
 
+    @Test("Without the AppleShare permission an OpenSess shaped like a PAP OpenConn opens no usable session")
+    func openSessionShapedLikeOpenConnection() async throws {
+        let peer = try await PeerOnRouterPort(noFiles)
+        // `04 01 00 00` reads as PAP OpenConn with connection ID 4, and passes.
+        #expect(try await peer.deliver([request(id: 5, [4, 1, 0, 0])], to: 0xFA) == 1)
+        // Had the ASP server opened a session, its OpenSessReply (no body) names session socket 0x91.
+        try await peer.reply(atp(0x90, id: 5, user: [0x91, 1, 0, 0]), from: 0xFA)
+        let session = [request([2, 1, 0, 0], data: [2, 0, 0, 1]), request([5, 1, 0, 0])]
+        #expect(try await peer.deliver(session, to: 0x91) == 0)
+    }
+
     @Test("Taking a permission away also ends what is open")
     func permissionTakenAway() async throws {
         let peer = try await PeerOnRouterPort(noPrinting)

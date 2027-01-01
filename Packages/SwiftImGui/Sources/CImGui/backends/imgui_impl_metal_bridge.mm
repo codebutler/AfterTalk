@@ -7,6 +7,7 @@
 
 #include "imgui_impl_metal.h"
 #include "imgui_impl_osx.h"
+#include "pixel_art.h"
 
 #import <Metal/Metal.h>
 #import <AppKit/AppKit.h>
@@ -81,7 +82,8 @@ void ImGui_ImplMetal_Bridge_DestroyTexture(ImTextureID texID) {
 }
 
 ImTextureID CImGui_CreateTextureRGBA(const void* pixels, int width, int height) {
-    return ImGui_ImplMetal_Bridge_CreateTextureRGBA(pixels, width, height);
+    const PixelArtTexture art(pixels, width, height);
+    return ImGui_ImplMetal_Bridge_CreateTextureRGBA(art.pixels, art.width, art.height);
 }
 
 void CImGui_DestroyTexture(ImTextureID texID) {

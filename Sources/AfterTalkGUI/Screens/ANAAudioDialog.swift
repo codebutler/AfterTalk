@@ -41,15 +41,19 @@ struct ANAAudioDialog: Screen {
         Window(
             title,
             style: .dialog,
-            open: audio.$isOpen,
+            open: Binding(get: { [audio] in audio.isOpen }, set: { [audio] in $0 ? () : audio.close() }),
             size: ImVec2(contentW + 37, 0),
             sizeCondition: .always
         ) { [self] in
+            OnWindowFocused {
+                appState._focusedWindow = .dialog(id: Self.windowID) { audio.close() }
+            }
+
             // Classic Mac header row: 32×32 icon + workstation name & address
             Image(textureID: SystemIconTextures.shared.remoteControl32, size: ImVec2(32, 32))
             SameLine(spacing: 12)
             Group {
-                Text(audio.targetMachineName.isEmpty ? "Classic Mac Workstation" : audio.targetMachineName)
+                Text(audio.targetMachineName.isEmpty ? "Vintage Mac" : audio.targetMachineName)
                 Caption(
                     audio.targetAddress.isEmpty
                         ? "Network Assistant 4.0 Audio (Opcodes 0x32 / 0x33)"
@@ -142,10 +146,7 @@ struct ANAAudioDialog: Screen {
             }()
             DialogButtonBar(
                 trailing: [
-                    DialogButton("Close", minWidth: 80) { [self] in
-                        audio.stop()
-                        audio.isOpen = false
-                    },
+                    DialogButton("Close", minWidth: 80) { [self] in audio.close() },
                     primaryButton,
                 ],
                 width: contentW

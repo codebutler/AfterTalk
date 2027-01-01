@@ -44,7 +44,7 @@ struct AppMenuBar {
     private func canChangeFiles() -> Bool { session?.isReadOnly == false }
     private func canStartUpload() -> Bool { canChangeFiles() && session?.isTransferring == false }
     private func canPasteFiles() -> Bool {
-        canChangeFiles() && appState.fileClipboard != nil && !UI.isWantTextInput
+        canStartUpload() && appState.fileClipboard != nil && !UI.isWantTextInput
     }
     private func canCopyFiles() -> Bool { hasSelection() && !UI.isWantTextInput }
     private func canEjectOrDisconnect() -> Bool {
@@ -392,10 +392,10 @@ struct AppMenuBar {
             MenuBarItem("Printing Settings...") {
                 appState.openPrintingSettingsWindow()
             }
-            MenuBarItem("MacIP Gateway Settings...") {
+            MenuBarItem("MacIP Settings...") {
                 appState.openMacIPSettingsWindow()
             }
-            MenuBarItem("Network Time Settings...") {
+            MenuBarItem("Time Settings...") {
                 appState.openTimeSettingsWindow()
             }
             MenuBarItem("Time Activity...") {

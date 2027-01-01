@@ -305,9 +305,13 @@ public actor BSDPServer {
         }
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let pending = ConnectionLimiter(limit: NetBootServerDefaults.maxPendingDatagrams)
         let handler = BSDPDatagramHandler { [weak self] remoteAddress, payload, interface in
+            // Datagrams can come faster than they are handled. BOOTP clients ask again (RFC 951 section 7.2).
+            guard pending.acquire() else { return }
             Task { [weak self] in
                 await self?.handleIncomingDatagram(from: remoteAddress, data: payload, interface: interface)
+                pending.release()
             }
         }
 

@@ -503,7 +503,7 @@ final class BackupService {
                 throw AFPBackupError.invalidConfiguration("Invalid AppleTalk address '\(tx.host)'.")
             }
             guard let parsed = tx.interface.flatMap({ AURPConstants.parseSpec($0) }) else {
-                throw AFPBackupError.invalidConfiguration("Invalid AURP peer '\(tx.interface ?? "")'.")
+                throw AFPBackupError.invalidConfiguration("Invalid remote router '\(tx.interface ?? "")'.")
             }
             selectionTransport = .aurp(
                 peerHost: parsed.peerHost,
@@ -584,12 +584,14 @@ final class BackupService {
         return saved
     }
 
-    func removeJob(id: String) async {
+    /// - Returns: Whether there was one with that ID.
+    @discardableResult
+    func removeJob(id: String) async -> Bool {
         let removed = await manager.listJobs().first { $0.id == id }
         await manager.removeJob(id: id)
-        if let removed {
-            PasswordSlots.login.forgetOwnPassword(of: removed)
-        }
+        guard let removed else { return false }
+        PasswordSlots.login.forgetOwnPassword(of: removed)
+        return true
     }
 
     private func upsertAndSelect(job: AFPBackupJobConfig, password: String?) {

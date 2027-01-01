@@ -52,7 +52,7 @@ struct PPCTransportOptions: ParsableArguments {
     /// The address of `host`, either `net.node.socket` or the name of a Mac with Program Linking.
     func address(of host: String, using client: AppleTalkClient) async throws -> AppleTalkAddress {
         if let address = try await PPCClient.findHost(
-            host, zone: zone, using: client, timeout: .seconds(max(0.5, timeout))
+            host, zone: zone, using: client, timeout: .option(seconds: timeout, atLeast: 0.5)
         ) { return address }
         let place = zone == "*" ? "" : " in zone '\(zone)'"
         throw ValidationError("Could not find PPCToolBox host '\(host)'\(place). Run 'aft ppc hosts' to list available hosts.")
@@ -122,7 +122,7 @@ struct PPCCommand: AsyncParsableCommand {
             let client = try await tx.open(mode: parent.root.globalOptions.mode, replySocket: replySocket)
             try await withCleanup({ await client.io.close() }) {
                 let hosts = try await PPCClient.discoverHosts(
-                    zone: tx.zone, using: client, timeout: .seconds(max(0.5, tx.timeout))
+                    zone: tx.zone, using: client, timeout: .option(seconds: tx.timeout, atLeast: 0.5)
                 )
 
                 if hosts.isEmpty {

@@ -58,7 +58,7 @@ extension SettingsScreen {
     @UIBuilder func renderAppleShareBody(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Username:"],
+            labels: ["User Name:"],
             startX: 0,
             gap: 10
         )
@@ -126,7 +126,7 @@ extension SettingsScreen {
                     get: { sharing.authUsername },
                     set: { sharing.authUsername = $0; sharing.persistConfig() }
                 )
-                Text("Username:").alignTextToFramePadding()
+                Text("User Name:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(userW)
                 InputTextWithHint("##fs_user", hint: sharing.allowGuest ? "optional" : "required", text: userBinding)
@@ -142,7 +142,7 @@ extension SettingsScreen {
 
         Spacing()
 
-        let shareErrorReserve: Float = (sharing.errorMessage + sharing.networkWarning).isEmpty ? 0 : 24
+        let shareErrorReserve: Float = (sharing.errorMessage + sharing.warning).isEmpty ? 0 : 24
         // Shared Volumes box chrome + button row (~68) + bottom ClassicSoftwareLinks (~26)
         let foldersTableH = max(84, (UI.contentRegionAvail.y - 96 - shareErrorReserve).rounded(.down))
 
@@ -180,7 +180,7 @@ extension SettingsScreen {
                         let tmDisplay: (label: String, tooltip: String?) = {
                             if isDiskImg {
                                 return (
-                                    "Read-Only",
+                                    "Read-only",
                                     "Classic Mac disk image served read-only (CNIDs, data/resource forks, and FinderInfo preserved)."
                                 )
                             }
@@ -202,7 +202,7 @@ extension SettingsScreen {
                             if let cap = v.quotaDisplayLabel {
                                 return ("Cap: \(cap)", "Maximum volume size cap of \(cap) enforced on writes.")
                             }
-                            return (isFolderRO ? "Read-Only" : "Read & Write", nil)
+                            return (isFolderRO ? "Read-only" : "Read & Write", nil)
                         }()
                         let audienceDisplay: (label: String, tooltip: String?) = {
                             switch v.p2pAudience {
@@ -217,23 +217,23 @@ extension SettingsScreen {
                                 return ("LAN Only", nil)
                             case .trustedReadOnly:
                                 return (
-                                    "Read-Only",
+                                    "Read-only",
                                     isGlobalRO ? "Global Read-only access is enabled for all shared volumes." : nil
                                 )
                             case .trustedReadWrite:
                                 if isDiskImg {
                                     return (
-                                        "Read-Only (image)",
+                                        "Read-only (image)",
                                         "Disk image volumes are always read-only."
                                     )
                                 } else if isGlobalRO {
                                     return (
-                                        "Read-Only (global)",
+                                        "Read-only (global)",
                                         "Peer Access is set to Read & Write, but global Read-only access clamps all shared volumes to read-only."
                                     )
                                 } else if isFolderRO {
                                     return (
-                                        "Read-Only (volume)",
+                                        "Read-only (volume)",
                                         "Peer Access is set to Read & Write, but this volume is set to read-only."
                                     )
                                 }
@@ -346,7 +346,7 @@ extension SettingsScreen {
                 }
             )
             .addMenu { [self] in
-                MenuItem("Folder...##fs_add_folder", enabled: canAddFolder) { [self] in
+                MenuItem("Folder...", enabled: canAddFolder) { [self] in
                     PlatformBridge.pickSharedFolders(readOnly: sharing.readOnly) { picked in
                         for folder in picked {
                             sharing.addVolume(
@@ -357,14 +357,14 @@ extension SettingsScreen {
                         }
                     }
                 }
-                MenuItem("Disk Image...##fs_add_image", enabled: canAddImage) { [self] in
+                MenuItem("Disk Image...", enabled: canAddImage) { [self] in
                     PlatformBridge.pickDiskImages { urls in
                         for url in urls {
                             _ = sharing.addDiskImage(url: url)
                         }
                     }
                 }
-                MenuItem("Remote AFP Server...##fs_add_remote_afp", enabled: canAddRemoteAFP) { [self] in
+                MenuItem("Remote AFP Server...", enabled: canAddRemoteAFP) { [self] in
                     sharing.openAddProxyVolumeModal(compatibleServers: compatibleTCPSavedServers)
                 }
             }
@@ -373,10 +373,10 @@ extension SettingsScreen {
             renderProxyVolumeModal()
         }
 
-        renderPaneError(sharing.errorMessage.isEmpty ? sharing.networkWarning : sharing.errorMessage)
+        renderPaneError(sharing.errorMessage.isEmpty ? sharing.warning : sharing.errorMessage)
 
         renderBottomSoftwareLinks(
-            prefix: "Classic Mac software:",
+            prefix: "Vintage Mac software:",
             links: [
                 ExternalLinkItem(label: "AppleShare Client 3.x", url: "https://macintoshgarden.org/apps/appleshare-client-372"),
             ]
@@ -526,7 +526,7 @@ extension SettingsScreen {
                             items: AFPP2PAudience.allCases.map(\.displayLabel)
                         )
                         .itemWidth(fldW)
-                        .tooltip(isDiskImg ? "Disk image volumes are always served read-only." : "Effective peer access is clamped to Read-Only while read-only access is enabled.")
+                        .tooltip(isDiskImg ? "Disk image volumes are always served read-only." : "Effective peer access is clamped to read-only while read-only access is enabled.")
                     } else {
                         Combo(
                             "##fs_modal_p2p_audience",
@@ -625,7 +625,7 @@ extension SettingsScreen {
             let padX: Float = UI.cursorPos.x
             let modalW: Float = 456
             let lblX = PlatinumForm.labelColumnX(
-                labels: ["Server:", "Server Host:", "Remote Volume:", "Display Name:", "Access:", "Options:", "Guests:", "Username:", "Password:", "Peer Access:"],
+                labels: ["Server:", "Server Host:", "Remote Volume:", "Display Name:", "Access:", "Options:", "Guests:", "User Name:", "Password:", "Peer Access:"],
                 startX: padX,
                 gap: 10
             )
@@ -635,7 +635,7 @@ extension SettingsScreen {
             SameLine(spacing: 12)
             Group {
                 Dummy(size: ImVec2(0, 1))
-                Text("Bridge an AFP-over-TCP server to Classic Macs and peers.")
+                Text("Bridge an AFP-over-TCP server to vintage Macs and peers.")
                 Caption("Zero host mounting, preserves resource forks and FinderInfo.")
             }
 
@@ -721,7 +721,7 @@ extension SettingsScreen {
                 Checkbox("Read-only", value: sharing.$proxyIsReadOnly)
 
                 if !sharing.proxyIsGuest {
-                    Text("Username:").alignTextToFramePadding()
+                    Text("User Name:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: lblX)
                     SetNextItemWidth(fldW)
                     InputTextWithHint("##fs_proxy_user", hint: "Registered user", text: sharing.$proxyUsername)

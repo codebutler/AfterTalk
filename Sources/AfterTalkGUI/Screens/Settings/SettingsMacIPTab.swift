@@ -37,7 +37,7 @@ extension SettingsScreen {
             if !macip.statusMessage.isEmpty && macip.statusMessage != "MacIP Gateway is off." {
                 subtitle = macip.statusMessage
             } else {
-                subtitle = "Provides TCP/IP access to Classic Macs over AppleTalk."
+                subtitle = "Provides TCP/IP access to vintage Macs over AppleTalk."
             }
             control = .stopped(canStart: macip.canStart) { [self] in
                 macip.start(on: appState.serviceNetworks)
@@ -99,7 +99,7 @@ extension SettingsScreen {
         renderPaneError(macip.errorMessage.isEmpty ? macip.networkWarning : macip.errorMessage)
 
         renderBottomSoftwareLinks(
-            prefix: "Classic Mac software:",
+            prefix: "Vintage Mac software:",
             links: [
                 ExternalLinkItem(label: "MacTCP", url: "https://macintoshgarden.org/apps/mactcp-206"),
                 ExternalLinkItem(label: "Open Transport", url: "https://macintoshgarden.org/apps/open-transport"),

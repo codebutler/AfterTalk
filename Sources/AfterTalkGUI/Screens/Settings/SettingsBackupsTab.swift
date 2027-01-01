@@ -96,9 +96,9 @@ extension SettingsScreen {
                         }
                         SameLine(spacing: 0)
                         let rowIcon = row.health == .overdue || row.health == .failing
-                            ? SystemIconTextures.shared.stop32
+                            ? SystemIconTextures.shared.stop16
                             : SystemIconTextures.shared.volume16
-                        Image(textureID: rowIcon, size: ImVec2(14, 14))
+                        Image(textureID: rowIcon, size: ImVec2(16, 16))
                         SameLine(spacing: 5)
                         Text(row.job.name)
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
@@ -154,7 +154,7 @@ extension SettingsScreen {
             let startX = UI.cursorPos.x
             let modalW: Float = 456
             let lblX = PlatinumForm.labelColumnX(
-                labels: ["Server:", "Target Name:", "Transport:", "Address:", "Volume:", "Destination:", "Schedule:", "Username:", "Subpath:"],
+                labels: ["Server:", "Target Name:", "Transport:", "Address:", "Volume:", "Destination:", "Schedule:", "User Name:", "Subpath:"],
                 startX: startX,
                 gap: 10
             )
@@ -255,7 +255,7 @@ extension SettingsScreen {
                 Checkbox("Guest Access##bk_modal_guest", value: backups.$draftIsGuest)
 
                 if !backups.draftIsGuest {
-                    Text("Username:").alignTextToFramePadding()
+                    Text("User Name:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: lblX)
                     SetNextItemWidth(fldW)
                     InputText("##bk_modal_user", text: backups.$draftUsername)

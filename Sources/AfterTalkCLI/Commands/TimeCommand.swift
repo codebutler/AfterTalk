@@ -1,7 +1,7 @@
 // TimeCommand.swift
 // AfterTalkCLI
 //
-// Network Time Server CLI (`aft time serve` & `aft time query`):
+// Time Server CLI (`aft time serve` & `aft time query`):
 // - TimeLord over AppleTalk ATP (`<name>:TimeLord@<zone>`) for System 6–8.1 / Apple IIgs
 // - Local RFC 4330 SNTP/NTP responder (UDP port 123, configurable) for Mac OS 8.5–9
 
@@ -180,7 +180,7 @@ struct TimeCommand: AsyncParsableCommand {
                 await CLIServerTelemetry.withHeartbeat {
                     await shutdown.wait()
                 }
-                print("\nShutting down Network Time Server...")
+                print("\nShutting down Time Server...")
                 fflush(nil)
                 await activeSNTP?.stop()
                 await activeTimeLord?.stop()
@@ -237,7 +237,7 @@ struct TimeCommand: AsyncParsableCommand {
                     host: host,
                     port: port,
                     version: ntpVersion,
-                    timeout: .milliseconds(max(200, Int(timeout * 1000)))
+                    timeout: Duration.option(seconds: timeout, atLeast: 0.2)
                 )
                 print("SNTP Server: \(host):\(port)")
                 print("  Version:   NTPv\(result.reply.version) (stratum \(result.reply.stratum))")
@@ -265,7 +265,7 @@ struct TimeCommand: AsyncParsableCommand {
                         object: server,
                         type: TimeLordConstants.nbpType,
                         zone: zone,
-                        timeout: .milliseconds(max(500, Int(timeout * 1000)))
+                        timeout: Duration.option(seconds: timeout, atLeast: 0.5)
                     )
                     guard let first = tuples.first else {
                         throw ValidationError("No TimeLord server matching '\(server):\(TimeLordConstants.nbpType)@\(zone)' found on \(client.interface).")
@@ -278,7 +278,7 @@ struct TimeCommand: AsyncParsableCommand {
                     io: client.io,
                     localSocket: client.socket,
                     serverAddress: targetAddr,
-                    timeout: .milliseconds(max(200, Int(timeout * 1000)))
+                    timeout: Duration.option(seconds: timeout, atLeast: 0.2)
                 )
                 return (targetLabel, result)
             }

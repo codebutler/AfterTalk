@@ -128,18 +128,20 @@ extension AppState {
            let direct = remoteControlHosts.first(where: { $0.id == id }) {
             return direct
         }
+        // By address, never by name: every computer chooses its own name, also one that another already has.
         if let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
-            if let byAddr = remoteControlHosts.first(where: { host in
+            return remoteControlHosts.first { host in
                 let hNet = host.anaEndpoint?.network ?? host.timbuktuEndpoint?.network ?? host.programLinkingEndpoint?.network
                 let hNode = host.anaEndpoint?.node ?? host.timbuktuEndpoint?.node ?? host.programLinkingEndpoint?.node
-                return hNet == net && hNode == nd
-            }) {
-                return byAddr
+                return hNet == net && hNode == nd && (node.interfaceName == nil || host.primaryInterface == node.interfaceName)
             }
         }
-        let needle = node.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !needle.isEmpty else { return nil }
-        return remoteControlHosts.first { $0.name.lowercased() == needle }
+        // A router can forward one IP address to several Macs, so the name has to fit as well.
+        guard let ip = node.tcpHost, !ip.isEmpty else { return nil }
+        return remoteControlHosts.first { host in
+            host.name.caseInsensitiveCompare(node.title) == .orderedSame
+                && [host.anaEndpoint?.ipAddress, host.timbuktuEndpoint?.ipAddress, host.programLinkingEndpoint?.ipAddress].contains(ip)
+        }
     }
 
     /// Resolves a Program Linking clipboard target (AppleTalk ADSP or `eppc://` TCP) for a Network Map node.
@@ -170,11 +172,10 @@ extension AppState {
                 return .ppcAppleTalk(host: entry, auth: ppcService.currentAuth)
             }
         }
-        if let matched = matchingPPCHost(forComputerName: node.title) {
-            return .ppcAppleTalk(host: matched, auth: ppcService.currentAuth)
-        }
         if node.services.contains(.ppc), let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
-            if let byAddr = ppcService.hosts.first(where: { $0.address.network == net && $0.address.node == nd }) {
+            if let byAddr = ppcService.hosts.first(where: {
+                $0.address.network == net && $0.address.node == nd && (node.interfaceName == nil || $0.interface == node.interfaceName)
+            }) {
                 return .ppcAppleTalk(host: byAddr, auth: ppcService.currentAuth)
             }
             let entry = PPCHostEntry(

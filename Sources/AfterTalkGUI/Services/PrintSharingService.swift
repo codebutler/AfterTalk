@@ -163,7 +163,7 @@ final class PrintSharingService {
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
-    @State var statusMessage: String = "Virtual printers are off."
+    @State var statusMessage: String = "Virtual Printers are off."
     @State var errorMessage: String = ""
     /// The AppleTalk networks that the virtual printers are on.
     @State var networks: [AppleTalkServedNetwork] = []
@@ -378,21 +378,24 @@ final class PrintSharingService {
         }
     }
 
+    /// The folder for print jobs, or `nil` if none is set. A typed "~" is the user's home folder.
+    var outputDirectoryURL: URL? {
+        let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        return path.isEmpty ? nil : URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
     var currentOutputMode: PrintOutputMode? {
         let kind = PrintDestinationKind(rawValue: destinationKind) ?? .savePDF
         switch kind {
         case .savePDF:
-            let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !path.isEmpty else { return nil }
-            return .savePDF(directory: URL(fileURLWithPath: path))
+            guard let directory = outputDirectoryURL else { return nil }
+            return .savePDF(directory: directory)
         case .savePNG:
-            let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !path.isEmpty else { return nil }
-            return .savePNG(directory: URL(fileURLWithPath: path))
+            guard let directory = outputDirectoryURL else { return nil }
+            return .savePNG(directory: directory)
         case .savePostScript:
-            let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !path.isEmpty else { return nil }
-            return .savePostScript(directory: URL(fileURLWithPath: path))
+            guard let directory = outputDirectoryURL else { return nil }
+            return .savePostScript(directory: directory)
         case .cupsPrinter:
             let name = cupsPrinterName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return nil }
@@ -435,7 +438,7 @@ final class PrintSharingService {
         let configuration = serverConfiguration(lprPort: port)
         printerName = configuration.printerName
         isStarting = true
-        statusMessage = "Starting virtual printer(s)..."
+        statusMessage = "Starting Virtual Printers..."
         runner.start { [self] run in
             try await serve(run, configuration: configuration, networks: networks)
         } ended: { [self] error in
@@ -443,7 +446,7 @@ final class PrintSharingService {
             if let error {
                 errorMessage = PlatinumForm.friendlyError(error)
             }
-            statusMessage = errorMessage.isEmpty ? "Virtual printers are off." : "Virtual printers stopped."
+            statusMessage = errorMessage.isEmpty ? "Virtual Printers are off." : "Virtual Printers stopped."
         }
     }
 
@@ -452,9 +455,9 @@ final class PrintSharingService {
             autoStart = false
             persistConfig()
         }
-        statusMessage = runner.isActive ? "Stopping virtual printers..." : "Virtual printers are off."
+        statusMessage = runner.isActive ? "Stopping Virtual Printers..." : "Virtual Printers are off."
         showStopped()
-        runner.stop { [self] in statusMessage = "Virtual printers are off." }
+        runner.stop { [self] in statusMessage = "Virtual Printers are off." }
     }
 
     /// The settings of the virtual printers as the servers take them.
@@ -654,9 +657,7 @@ final class PrintSharingService {
     }
 
     func openOutputFolder() {
-        let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !path.isEmpty else { return }
-        let url = URL(fileURLWithPath: path)
+        guard let url = outputDirectoryURL else { return }
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         PlatformBridge.openURL(url)
     }

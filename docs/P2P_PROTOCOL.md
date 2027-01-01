@@ -149,6 +149,7 @@ AfterTalk defines two distinct P2P peer roles:
    - Ephemeral session permitted only while the host's `visibility == .publicOpen` and the peer is not blocked.
    - Fixed permissions (`PeerPermissions.publicGuest`): `allowAppleShare = true`, `allowPrinting = false`, `allowRouterBridge = false` (`PortForwardingPolicy.publicGuest` always forces `allowLocalLANBridge = false` and `isPublicGuest = true`).
    - At most **16** guests are served at once. A guest whose link is not up within **60 seconds** is dropped. All guests are disconnected when visibility changes from Public. A connected guest that becomes a Trusted Peer gets a new session, because permissions, bridging and AFP origin are fixed when a session starts.
+   - A node that visits a Public peer without being Public itself serves nothing to that peer: only answers to its own requests come in.
 
 #### Incoming Trust Request Disposition Order (`TrustStore.recordIncomingRequest`)
 
@@ -359,7 +360,7 @@ A signed message with the sender's keys, sealed to the recipient (§3.2), on `in
 
 - **`kind` values (`TrustInboxKind`):**
   - `"trust_request"` — request mutual trust (optionally carrying a single-use `inviteToken` for auto-approval).
-  - `"trust_accepted"` — recipient approved the request; triggers pairwise topic subscription and WebRTC connection. Without a relay, or without the peer's keys, it waits like a `trust_request`, and `trust_revoked` does too. The waiting ones are kept in the trust store (`unsentNotices`), so they also go out after a restart, until a relay answers `["OK", <event id>, true, ...]` (NIP-01).
+  - `"trust_accepted"` — recipient approved the request; triggers pairwise topic subscription and WebRTC connection. Without a relay, or without the peer's keys, it waits like a `trust_request`, and `trust_revoked` does too. The waiting ones are kept in the trust store (`unsentNotices`), so they also go out after a restart, until a relay answers `["OK", <event id>, true, ...]` (NIP-01). It undoes a Disconnect (§3.5) only if this node had asked for it, with a waiting request or an invite.
   - `"trust_revoked"` — sender revoked or blocked the peer; triggers immediate session teardown.
   - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen`.
 - **Field bounds:** `displayName` max `48` chars, `zoneName` max `32` chars, `note` max `140` chars.
@@ -872,7 +873,7 @@ Executed on every inbound DDP datagram in both `P2PRouterPort` and `P2PAppleTalk
 | `1` (RTMP Data), `4` (AEP Echo), `5` (RTMP Req), `6` (ZIP) | Always accepted |
 | `2` (NBP) | If both `allowAppleShare` and `allowPrinting` are `true`, accepted. Otherwise extracts the first NBP tuple's entity type Pascal string (case-insensitive): rejects `"afpserver"` substring when `!allowAppleShare`; rejects Classic Mac printer types (`"lq"`, `"laserwriter"`, `"imagewriter"`, `"deskwriter"`, `"stylewriter"`, `"grayshare"`, `"printer share"`, `"printershare"`) when `!allowPrinting`. A lookup for all types (`=`) passes; the `LkUp-Reply` packets sent to a peer leave out the services that it may not use. A `LkUp-Reply` from the peer is always accepted: it names what the peer offers, and the permissions cover only what it may use here. |
 | Any type to a socket known to be a printer's or a file server's | Rejected when `!allowPrinting` or `!allowAppleShare`. The node learns this from the packets it sends to the peer: NBP `LkUp-Reply`, and the replies to PAP `OpenConn` and ASP `OpenSess`, which name the socket of the connection. |
-| `3` (ATP) request to a socket that is not known | Rejected when `!allowPrinting` and the second user byte is a PAP `OpenConn` (1) or `SendStatus` (8), and when `!allowAppleShare` and the first is an ASP `GetStatus` (3) or `OpenSess` (4), so knowing an address does not help. Otherwise as in the next row. |
+| `3` (ATP) request to a socket that is not known | Rejected when `!allowPrinting` and the second user byte is a PAP `OpenConn` (1) or `SendStatus` (8), and when `!allowAppleShare` and the first is an ASP `GetStatus` (3) or `OpenSess` (4) whose bytes do not also read as a PAP `OpenConn` (`x, 1, 0, 0`), so knowing an address does not help. An `OpenSess` of that shape names ASP version 0, which `ASPServer` refuses with `aspBadVersNum` (−1066); a reply that opened an ASP session marks its socket a file server's all the same. Otherwise as in the next row. |
 | `22` (MacIP) | Accepted iff `allowLocalLANBridge`, because a gateway leads to the networks here. `P2PAppleTalkService` never accepts it, nor anything to socket `72`, where a MacIP gateway hands out addresses: only a router port bridges. |
 | All other types (ATP/ASP/PAP `3`, ADSP `7`, games) | Accepted iff `allowAppleShare \|\| allowPrinting \|\| allowLocalLANBridge` |
 
@@ -1086,8 +1087,8 @@ Integers are big-endian. Nodes pass on both as they are.
 
 ### 11.3 What a Node Keeps
 
-- The lines with the **2,000** highest stamps, of the last **7 days**. Which ones are dropped depends on the stamps only, so nodes that have received the same lines keep the same ones. For the age, a node takes its own clock or the corrected one (below), whichever is behind, because a dropped line never comes back.
-- A line that it still has, or that is older than the last one dropped, is refused. This stops loops and repetitions without a hop count.
+- Up to **2,000** lines, of the last **7 days**. When there are more, the oldest line of the author who has most is dropped, and of several such authors the one with the lowest stamp. So nobody pushes out what the others said, and nodes that have received the same lines keep the same ones. For the age, a node takes its own clock or the corrected one (below), whichever is behind, because a dropped line never comes back.
+- A line that it still has, that is older than 7 days, or that is not later than a dropped one of the same author is refused. This stops loops and repetitions without a hop count.
 - A line more than **10 minutes** ahead of the node's clock waits until its time has come, and is neither shown nor passed on before. An answer to it has a later time and so waits as well. A line more than a day ahead is refused.
 - A node compares its clock with those of its peers (`hello`) and uses the middle of all, its own included, if that is more than a minute away. Of two it takes the one ahead, but not if that is more than about a day, because one peer alone may be wrong. Nor does one alone change what several agreed on. Without peers, the last correction stays. If its clock was set, it starts the exchange again with a new `hello`.
 
@@ -1098,13 +1099,14 @@ Two nodes speak over an ordered, reliable channel. Messages are the JSON encodin
 | Message | Contents | When |
 | --- | --- | --- |
 | `hello` | version `1`, a random session number, the session that it answers (if any), the sender's time | First, and once in answer to each new session. A side takes nothing else before a `hello` that answers its session. |
-| `have` | the floor (the newest stamp that it refuses as too old) and for each run (the first 16 bytes of the author, and the number) the ranges of numbers that it has, ascending | After `hello`, and every 10 minutes in case something was missed |
+| `have` | the floor (the newest stamp that it refuses as too old) and for each run (the first 16 bytes of the author, and the number) the ranges of numbers that it has or has dropped, ascending | After `hello`, and every 10 minutes in case something was missed |
 | `records` | records, and the keys of their authors where they are new on this link | |
 | `received` | how many records arrived in this session | After `records` |
 | `leave` | | The Lobby was turned off |
 
 - **Order:** a node sends the lines that the peer lacks in the order in which it received them itself, old ones and new ones alike. So whoever gets a line has got what its author had seen, or gets it first, unless the sender has dropped that to make room. When a message could not be sent, nothing more goes out on that link until the exchange starts again with a new hello.
 - **Flow control:** once 256 KiB of records are on the way, no more are added until `received` comes. A node delays it for a peer that sends more than 20 records a second after the first 4,000, and takes nothing more from one that doesn't wait. A line that pushes out another one counts as 4 records, a new session or a `have` as 200. Until the peer has waited, a node doesn't answer a new session and ignores further `have`.
+- **New authors:** a peer can bring 200 authors of whom the node has nothing, and one more every 10 seconds. `received` waits for that too, and once the peer is 100 ahead, records of more such authors are not taken and come again with a later `have`. Anyone can make new Lobby IDs, and without this limit a few thousand would push out everybody. What a peer has used up still counts when it connects again.
 - **Verification:** the hash of an author's keys must be its Lobby ID, and the signature must be valid. Anything else is dropped.
 
 Nobody can be removed from the Lobby as a whole. A node that doesn't want to show someone's lines still passes them on, so that the others don't miss any.
@@ -1164,6 +1166,7 @@ A message to one person is a sealed line too (§11.7), with the type `2`. Its pa
 - It is encrypted to the recipient's **node**, so that node's user can read it, also where `to` names a person at a Mac behind it. AfterTalk only writes to its own users so far, because GlobalTalk Chat has no messages to one person.
 - Whether somebody is writing is never part of a line, as all nodes would see and keep it. Two nodes with a link of their own tell each other with the control message `lobbyTyping` (§5), only between Trusted Peers, and say it again every 4 seconds. It ends after 8 seconds without a word and when the message arrives, and is ignored from a blocked node. Nobody is told who writes to the room as a whole.
 - All can see who wrote to someone, when, and how long the message is, but not to whom or what.
-- The sender can't open its own sealed line again. Each node keeps the messages that it sent and received for 7 days, at most 2,000, in `lobby-messages.json` beside its keys, which only the user can read.
+- The sender can't open its own sealed line again. Each node keeps the messages that it sent and received for 7 days, at most 2,000 with Trusted Peers and people to whom the user wrote, and apart from those 200 from others. Of each, the node with most messages makes room first. They are in `lobby-messages.json` beside its keys, which only the user can read.
+- Names are not unique. Where the user writes to a node by name (`/msg`, MCP), Trusted Peers that are away count too, so that a stranger who took the name of one doesn't get the message. If several nodes fit, the user has to give the Lobby ID.
 - A user can refuse messages from people who are no trusted peers. Who got a message from the user may still answer.
-- A user can block a node by its Lobby ID. Its lines, messages and link requests are then not shown, and Macs behind the user's node don't see them either. What it sent to the user alone during the block also stays hidden after it ends. It is not told, and the node still passes its lines on to others. A new identity has a new Lobby ID, so a block doesn't hold someone who starts over.
+- A user can block a node by its Lobby ID, whether it says that somebody is there or not. Its lines, messages and link requests are then not shown, and Macs behind the user's node don't see them either. What it sent to the user alone during the block also stays hidden after it ends. It is not told, and the node still passes its lines on to others. A new identity has a new Lobby ID, so a block doesn't hold someone who starts over.

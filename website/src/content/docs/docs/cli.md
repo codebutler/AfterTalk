@@ -178,7 +178,7 @@ Recursively peel nested Classic Mac archives (`.hqx` → `.bin` → `.sit` → `
 
 - **Arguments:** `<archive>` (local path, required), `[<remote-dir>]` (AFP destination directory; omit with `--dry-run` or `--output-dir`)
 - **Local modes:** `--dry-run`, `-o, --output-dir <dir>`
-- **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>`, `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`
+- **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>` (in total; without it, one file can have 128 MiB), `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`
 - **AFP connection & auth:** Same host, transport, authentication, and volume flags as [`aft afp connect`](#aft-afp-connect) (`-H/--host`, `-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `-u/--user`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`)
 
 ```bash
@@ -195,7 +195,7 @@ AFTERTALK_PASSWORD="secret" aft afp unpack ~/Downloads/Marathon.img.sit.hqx "/Ga
 
 ### `aft afp passwd` & `aft afp mount`
 
-- **`aft afp passwd`** changes an account password on a remote AFP server (`-H/--host`, `-u/--user`, current password in `AFTERTALK_PASSWORD`, new one in `AFTERTALK_NEW_PASSWORD`, or both at the prompt, `--uam`, `--allow-cleartext-password` for a server that accepts passwords only unencrypted, plus transport flags).
+- **`aft afp passwd`** changes an account password on a remote AFP server (`-H/--host`, `-u/--user`, current password in `AFTERTALK_PASSWORD`, new one in `AFTERTALK_NEW_PASSWORD`, or both at the prompt, `--uam <cleartext|randnum|2way|dhcast128>`, `--allow-cleartext-password` for a server that accepts passwords only unencrypted, plus transport flags).
 - **`aft afp mount <mount-point>`** mounts a remote AFP volume via **FUSE 3** on Linux (accepts the same host/auth/transport/volume flags as `connect` except `--uam`, plus `--allow-cleartext-password`, `--read-only` and `--allow-other`, which lets other local users read the volume but not write to it). On macOS 26+, use `mount -F -t aft` as shown in [Mounting shared disks](/AfterTalk/docs/file-sharing/#mounting-shared-disks).
 
 ```bash
@@ -398,7 +398,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 
 | Subcommand | Description | Key flags / arguments |
 | --- | --- | --- |
-| `aft p2p id` | Print your Peer Code (`aft1…`), invite URI, and fingerprint | — |
+| `aft p2p id` | Print your Peer Code (`aft1…`), invite URI, and fingerprint | `--seed-hex <64-hex>` (the identity of `p2p run --seed-hex`) |
 | `aft p2p invite` | Generate a single-use auto-approve invite link | `--apple-share` / `--no-apple-share`, `--printing`, `--bridge`, `--name <name>`, `--expires-hours <168>` |
 | `aft p2p trust <ref>` | Send a signed Trust Request to a Peer Code or Invite URI | `--note <text>`, `--name <name>`, `--zone <AfterTalk>` |
 | `aft p2p approve <peer>` | Approve a pending incoming request | `--printing`, `--bridge` |
@@ -409,7 +409,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft p2p directory` | Browse peers advertising on the public directory, including which ones run an incompatible version of AfterTalk | `--wait <4>` |
 | `aft p2p status` | Show local identity, trusted peers, pending requests, and blocks | — |
 | `aft p2p export` / `import <file>` | Back up or restore your encrypted peer identity | `export`: `--out <file>`; both: `--passphrase-stdin` (or `AFTERTALK_P2P_PASSPHRASE`, or the prompt) |
-| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve`, `--trust <aft1...>` (repeatable), `--lobby-name <name>`, `--lobby` / `--no-lobby`, `--no-lobby-messages-from-anyone`, `--status-json` |
+| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve-peer <aft1...>` (repeatable), `--auto-approve` (loopback `--relay` only, never with `--bridge-lan`), `--trust <aft1...>` (repeatable), `--lobby-name <name>`, `--lobby` / `--no-lobby`, `--no-lobby-messages-from-anyone`, `--status-json` |
 
 ---
 
@@ -449,7 +449,7 @@ See [Chat Rooms](/AfterTalk/docs/chat/) for how to join from a vintage Mac.
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
-| `aft netboot serve` | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <computer name + NetBoot>`, `--afp-user <netboot>`, `--afp-password-stdin` (or `AFTERTALK_PASSWORD`), `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <A2BOOT>`, `--a2-guest` / `--no-a2-guest`, `--a2-afp-user <user>`, `--a2-afp-password-stdin` (or `AFTERTALK_APPLE2_PASSWORD`) |
+| `aft netboot serve` | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <computer name + NetBoot>`, `--allow-mac <MAC>` (repeatable), `--afp-user <netboot>` and `--afp-password-stdin` (or `AFTERTALK_PASSWORD`), both only with `--no-afp`, `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <A2BOOT>`, `--a2-guest` / `--no-a2-guest`, `--a2-afp-user <user>`, `--a2-afp-password-stdin` (or `AFTERTALK_APPLE2_PASSWORD`) |
 | `aft netboot list` | Scan and list discovered PowerPC `.nbi` boot sets and Apple II `a2boot` files | `--images-dir <dir>` (required) |
 | `aft netboot shadows` | Inspect per-client writable PowerPC shadow `.img` files | `--clients-dir <dir>` (required) |
 
@@ -463,7 +463,7 @@ Inspect, encode, decode, and extract Classic Mac files locally without a network
 | --- | --- | --- |
 | `aft mac inspect` | `aft mac inspect <file>` | Identify and summarize `.bin`, `.hqx`, `.sit`, lossless Mac `.zip`, MacPaint (`PNTG`), HyperCard (`STAK`), HFS disk images (`.dsk`/`.img`/`.smi`/DC42/NDIF/APM), AppleDouble (`._*`), resource forks, or local files |
 | `aft mac encode` | `aft mac encode <input> -o <out> -f <macbinary\|binhex\|maczip> [--macbinary-version <1\|2\|3>] [--type <4CC>] [--creator <4CC>]` | Encode a local file (with its resource fork and FinderInfo) to MacBinary, BinHex 4.0, or lossless `__MACOSX` Mac `.zip` |
-| `aft mac decode` | `aft mac decode <input> [-o <output-dir>] [-r, --recursive] [--max-depth <4>]` | Decode `.bin`, `.hqx`, `.sit`, lossless Mac `.zip` or an HFS disk image preserving forks and FinderInfo. Files that are already in the folder stay as they are, and a new one with the same name gets a number, such as `Read Me 2`. Fails after unpacking what it can if an archive was cut off (pass `-r`/`--recursive` to peel all nested archive & disk-image layers) |
+| `aft mac decode` | `aft mac decode <input> [-o <output-dir>] [-r, --recursive] [--max-depth <4>] [--max-size-mb <n>]` | Decode `.bin`, `.hqx`, `.sit`, lossless Mac `.zip` or an HFS disk image preserving forks and FinderInfo. Files that are already in the folder stay as they are, and a new one with the same name gets a number, such as `Read Me 2`. Fails after unpacking what it can if an archive was cut off (pass `-r`/`--recursive` to peel all nested archive & disk-image layers) |
 | `aft mac diskimage list` | `aft mac diskimage list <image> [-p <path>]` | List files and folders inside a Classic HFS disk image |
 | `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]` | Extract a file from an HFS disk image preserving forks and FinderInfo |
 | `aft mac resources` | `aft mac resources <file> [-t <4CC>] [--id <int16>] [--disasm] [--hex] [-e <path>]` | List, decode, disassemble, or export resources (`DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `CURS`/`crsr`, `PAT `/`ppat`, `cicn`, `NFNT`/`FONT`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `CODE`/`DRVR`, `PICT`, `snd `, `styl`, `TEXT`) |

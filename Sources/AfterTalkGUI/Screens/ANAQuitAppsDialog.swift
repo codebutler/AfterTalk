@@ -37,7 +37,7 @@ struct ANAQuitAppsModal: Screen {
             let machine = targetMachine
             return Alert(
                 icon: .caution,
-                message: "Are you sure you want to quit all the applications running on workstation \"\(machine?.endpoint.name ?? "Classic Mac")\"?",
+                message: "Are you sure you want to quit all the applications running on \"\(machine?.endpoint.name ?? "Vintage Mac")\"?",
                 detail: "Sends a Quit Apple Event to every running application on Classic Mac OS (Finder stays open). On Mac OS X ARD, logs out the current console user.",
                 action: Alert.Action(title: "Quit", isEnabled: machine != nil) { [self] in
                     guard let machine else { return }

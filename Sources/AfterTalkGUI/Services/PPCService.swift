@@ -93,7 +93,6 @@ final class PPCService {
     @State var hosts: [PPCHostEntry] = []
     @State var manualEPPCHosts: [RemoteControlProgramLinkingEndpoint] = []
     @State var selectedHostIndex: Int32 = -1
-    @State var ports: [PortInfoRec] = []
     @State var selectedPortIndex: Int32 = -1
     @State var isDemoMode: Bool = false
 
@@ -114,7 +113,6 @@ final class PPCService {
     var actionToConfirm: PPCRemoteAction = .restart
     @State var showConfirmModal: Bool = false
 
-    @State var dictionaries: [AETEDictionary] = []
     @State var selectedSuiteIndex: Int32 = 0 // 0 = All Suites, 1..N = individual suite
     @State var dictionarySearchText: String = ""
     @State var selectedDictionaryRowIndex: Int32 = -1
@@ -131,8 +129,36 @@ final class PPCService {
     @State var errorMessage: String = ""
     @State var eventLog: [PPCEventLogEntry] = []
 
-    /// The Mac that ``ports`` and ``dictionaries`` are from.
+    /// The Mac that the two lists below are from.
     private var listedTarget: String?
+    @State private var listedPorts: [PortInfoRec] = []
+    @State private var fetchedDictionaries: [AETEDictionary] = []
+
+    /// Applications of the chosen Mac. Empty when they were listed for another one: an action must not go
+    /// to this Mac with an application of the other.
+    var ports: [PortInfoRec] {
+        get { listedTarget == target ? listedPorts : [] }
+        set {
+            forgetApplications(ofOtherThan: target)
+            listedPorts = newValue
+        }
+    }
+
+    /// Scripting dictionaries of an application on the chosen Mac.
+    var dictionaries: [AETEDictionary] {
+        get { listedTarget == target ? fetchedDictionaries : [] }
+        set {
+            forgetApplications(ofOtherThan: target)
+            fetchedDictionaries = newValue
+        }
+    }
+
+    /// Identifies the Mac that is chosen now.
+    private var target: String {
+        guard activeTransportMode == .eppcTCP else { return selectedHost?.id ?? "" }
+        let host = eppcHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(host):\(UInt16(eppcPort) ?? PPCConstants.defaultEPPCPort)"
+    }
 
     private var activeTask: Task<Void, Never>?
     private var chooserScanTask: Task<Void, Never>?
@@ -165,7 +191,7 @@ final class PPCService {
         var items = ["All Suites"]
         for dict in dictionaries {
             for suite in dict.suites {
-                items.append(suite.name)
+                items.append(suite.name.isEmpty ? "(unnamed)" : suite.name)
             }
         }
         return items
@@ -452,7 +478,7 @@ final class PPCService {
 
         guard !targets.isEmpty else {
             errorMessage = "No AppleTalk interfaces are enabled in Settings."
-            statusMessage = "Enable one or more interfaces in Settings -> Network."
+            statusMessage = "Enable one or more interfaces in Settings > Network."
             return
         }
 
@@ -503,9 +529,9 @@ final class PPCService {
     private func forgetApplications(ofOtherThan target: String) {
         guard listedTarget != target else { return }
         listedTarget = target
-        ports = []
+        listedPorts = []
         selectedPortIndex = -1
-        dictionaries = []
+        fetchedDictionaries = []
         selectedSuiteIndex = 0
         selectedDictionaryRowIndex = -1
     }
@@ -541,7 +567,7 @@ final class PPCService {
         }
 
         let targetUseXPC = targetHost.map { useHelper($0.interface) } ?? false
-        forgetApplications(ofOtherThan: mode == .eppcTCP ? "\(eppcHostVal):\(eppcPortVal)" : targetHost?.id ?? "")
+        forgetApplications(ofOtherThan: target)
 
         statusMessage = mode == .eppcTCP
             ? "Listing applications on eppc://\(eppcHostVal):\(eppcPortVal)..."
@@ -570,7 +596,8 @@ final class PPCService {
                 }
 
                 guard !Task.isCancelled, self.listPortsGeneration == gen else { return }
-                self.ports = listed
+                // The user may have chosen another Mac meanwhile.
+                self.listedPorts = listed
                 self.selectedPortIndex = listed.isEmpty ? -1 : 0
                 if let first = listed.first, first.authRequired && self.authMode == 0 {
                     self.authMode = 1
@@ -583,7 +610,7 @@ final class PPCService {
             } catch {
                 guard self.listPortsGeneration == gen else { return }
                 self.errorMessage = error.localizedDescription
-                self.statusMessage = "Failed to list linkable applications."
+                self.statusMessage = "Could not list linkable applications."
             }
         }
     }
@@ -729,7 +756,7 @@ final class PPCService {
             } catch {
                 self.errorMessage = error.localizedDescription
                 self.clipboardStatusText = "Pull failed: \(error.localizedDescription)"
-                self.statusMessage = "Failed to pull clipboard."
+                self.statusMessage = "Could not pull clipboard."
                 onComplete?(.failure(error))
             }
         }
@@ -823,7 +850,7 @@ final class PPCService {
             } catch {
                 self.errorMessage = error.localizedDescription
                 self.clipboardStatusText = "Push failed: \(error.localizedDescription)"
-                self.statusMessage = "Failed to push clipboard."
+                self.statusMessage = "Could not push clipboard."
                 onComplete?(.failure(error))
             }
         }
@@ -887,6 +914,7 @@ final class PPCService {
         let eppcHostVal = eppcHost.trimmingCharacters(in: .whitespacesAndNewlines)
         let eppcPortVal = UInt16(eppcPort) ?? PPCConstants.defaultEPPCPort
         let auth = currentAuth
+        let target = target
 
         activeTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -913,7 +941,8 @@ final class PPCService {
                     }
                 }
 
-                self.dictionaries = dicts
+                guard self.listedTarget == target else { return }
+                self.fetchedDictionaries = dicts
                 self.selectedSuiteIndex = 0
                 self.selectedDictionaryRowIndex = dicts.isEmpty ? -1 : 0
                 self.selectedTabIndex = 1
@@ -924,7 +953,7 @@ final class PPCService {
                 return
             } catch {
                 self.errorMessage = error.localizedDescription
-                self.statusMessage = "Failed to fetch dictionary from \(targetPort.name)."
+                self.statusMessage = "Could not fetch dictionary from \(targetPort.name)."
             }
         }
     }

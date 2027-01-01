@@ -28,6 +28,8 @@ final class GetInfoEntry {
     /// Values being saved. Enter ends the field and submits it, which are two events for one change.
     var savingName: String?
     var savingTypeCreator: [String]?
+    /// How many changes the server has not answered yet.
+    fileprivate var changesUnderWay = 0
     @State var isLocked: Bool
     @State var isInvisible: Bool
     @State var selectedLabelPos: Int32
@@ -50,6 +52,21 @@ final class GetInfoEntry {
             || (item.finderInfo?.finderFlags.contains(.isInvisible) == true)
         let colorVal = item.finderInfo?.finderFlags.labelColor ?? 0
         self.selectedLabelPos = Int32(classicFinderLabels.firstIndex { $0.index == colorVal } ?? 0)
+    }
+
+    /// Call when a change is sent, and the returned function with the answer: what the server has now, or
+    /// `nil` after an error. While a later change is under way, the window keeps showing what was chosen.
+    func beginChange(undo: @escaping @MainActor () -> Void = {}) -> @MainActor (AFPFileInfo?) -> Void {
+        changesUnderWay += 1
+        return { [self] refreshed in
+            changesUnderWay -= 1
+            guard let refreshed else { return undo() }
+            if changesUnderWay == 0 {
+                refreshFrom(item: refreshed)
+            } else {
+                item = refreshed
+            }
+        }
     }
 
     func refreshFrom(item updated: AFPFileInfo) {
@@ -209,13 +226,8 @@ struct GetInfoDialog: Screen {
                     let _ = {
                         if entry.isLocked != prevLocked {
                             let newVal = entry.isLocked
-                            entry.session.setLocked(entry.item, locked: newVal) { refreshed in
-                                if let refreshed {
-                                    entry.refreshFrom(item: refreshed)
-                                } else {
-                                    entry.isLocked = prevLocked
-                                }
-                            }
+                            let finish = entry.beginChange { entry.isLocked = prevLocked }
+                            entry.session.setLocked(entry.item, locked: newVal, completion: finish)
                         }
                     }()
                     SameLine(spacing: 24)
@@ -226,13 +238,8 @@ struct GetInfoDialog: Screen {
                 let _ = {
                     if entry.isInvisible != prevInvisible {
                         let newVal = entry.isInvisible
-                        entry.session.setInvisible(entry.item, invisible: newVal) { refreshed in
-                            if let refreshed {
-                                entry.refreshFrom(item: refreshed)
-                            } else {
-                                entry.isInvisible = prevInvisible
-                            }
-                        }
+                        let finish = entry.beginChange { entry.isInvisible = prevInvisible }
+                        entry.session.setInvisible(entry.item, invisible: newVal, completion: finish)
                     }
                 }()
             }
@@ -280,13 +287,8 @@ struct GetInfoDialog: Screen {
                 let newPos = Int(entry.selectedLabelPos)
                 if newPos >= 0 && newPos < classicFinderLabels.count {
                     let colorIdx = classicFinderLabels[newPos].index
-                    entry.session.setLabelColor(entry.item, colorIndex: colorIdx) { refreshed in
-                        if let refreshed {
-                            entry.refreshFrom(item: refreshed)
-                        } else {
-                            entry.selectedLabelPos = prevPos
-                        }
-                    }
+                    let finish = entry.beginChange { entry.selectedLabelPos = prevPos }
+                    entry.session.setLabelColor(entry.item, colorIndex: colorIdx, completion: finish)
                 }
             }
         }()
@@ -299,20 +301,21 @@ struct GetInfoDialog: Screen {
     }
 
     private func applyTypeCreator() {
-        let currentType = GetInfoEntry.editableFourCharCode(entry.item.finderInfo?.fileType)
-        let currentCreator = GetInfoEntry.editableFourCharCode(entry.item.finderInfo?.creator)
-        guard entry.editType != currentType || entry.editCreator != currentCreator,
-              entry.savingTypeCreator != [entry.editType, entry.editCreator] else { return }
-        entry.savingTypeCreator = [entry.editType, entry.editCreator]
+        let current = entry.savingTypeCreator ?? [
+            GetInfoEntry.editableFourCharCode(entry.item.finderInfo?.fileType),
+            GetInfoEntry.editableFourCharCode(entry.item.finderInfo?.creator),
+        ]
+        let typed = [entry.editType, entry.editCreator]
+        guard typed != current else { return }
+        entry.savingTypeCreator = typed
+        let finish = entry.beginChange()
         entry.session.setTypeCreator(
             entry.item,
-            type: entry.editType == currentType ? nil : entry.editType,
-            creator: entry.editCreator == currentCreator ? nil : entry.editCreator
+            type: typed[0] == current[0] ? nil : typed[0],
+            creator: typed[1] == current[1] ? nil : typed[1]
         ) { refreshed in
-            entry.savingTypeCreator = nil
-            if let refreshed {
-                entry.refreshFrom(item: refreshed)
-            }
+            if entry.savingTypeCreator == typed { entry.savingTypeCreator = nil }
+            finish(refreshed)
         }
     }
 
@@ -325,7 +328,9 @@ struct GetInfoDialog: Screen {
         guard entry.savingName != newName else { return }
         entry.savingName = newName
         let oldItem = entry.item
+        entry.changesUnderWay += 1
         entry.session.renameItem(oldItem, to: newName) { succeeded in
+            entry.changesUnderWay -= 1
             entry.savingName = nil
             if succeeded {
                 entry.item.name = newName

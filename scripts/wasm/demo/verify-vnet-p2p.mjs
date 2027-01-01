@@ -500,7 +500,7 @@ async function main() {
       }
       await sleep(200);
     }
-    console.log('==> ZERO-CLICK Multi-Tab P2P Peering (Tab A <-> Tab B):', JSON.stringify({
+    console.log('==> ZERO-CLICK Multi-Tab Peer Sharing (Tab A <-> Tab B):', JSON.stringify({
       p2pRunning: peerCheck.status.p2pRunning,
       p2pPeerCount: peerCheck.status.p2pPeerCount,
       p2pRelayCount: peerCheck.status.p2pRelayCount,

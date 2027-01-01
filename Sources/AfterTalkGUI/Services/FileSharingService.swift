@@ -109,6 +109,15 @@ final class FileSharingService {
     var networks: [AppleTalkServedNetwork] = []
     /// Why the server is not on some of the networks, or "".
     var networkWarning: String { NetworkInterfaceDisplay.problems(of: networks) }
+    /// Shared folders that were not there when the server started. They work once they are, for example
+    /// when their disk is connected.
+    var missingFolders: [String] = []
+    /// What the user should know about the running server, or "".
+    var warning: String {
+        var warnings = missingFolders.isEmpty ? [] : ["Not found: \(missingFolders.joined(separator: ", "))."]
+        if !networkWarning.isEmpty { warnings.append(networkWarning) }
+        return warnings.joined(separator: " ")
+    }
     var boundTCPAddress: String = ""
     var boundTCPPort: UInt16 = 0
     var slpActive: Bool = false
@@ -365,6 +374,8 @@ final class FileSharingService {
     ) {
         guard let idx = volumes.firstIndex(where: { $0.id == id }) else { return }
         let sanitized = rawConfig.withoutSecrets()
+        let replaced = volumes[idx]
+        let isOtherVolume = !sanitized.hasSameVolume(as: replaced.remoteAFPConfig)
         let previousName = renameShare(at: idx, to: sanitized.effectiveDisplayName)
         volumes[idx].path = sanitized.formattedURL(includeCredentials: false)
         volumes[idx].kind = .remoteAFP
@@ -387,6 +398,8 @@ final class FileSharingService {
 
         // A bridged volume keeps its connection's settings, so the server gets a new one.
         unshareOnServer(id)
+        // What single peers may do was set for the volume that was shared before.
+        if isOtherVolume { dropPeerOverrides(of: volumes[idx].name, evenIfInUse: true) }
         shareOnServer(id)
         dropPeerOverrides(of: previousName)
     }
@@ -670,6 +683,27 @@ final class FileSharingService {
         }
         persistConfig()
         unshareOnServer(removed.id)
+        dropPeerOverrides(of: removed.name)
+    }
+
+    /// Shares the folder at `path` in place of the volume `id`, which the Setup Assistant shows in its
+    /// Shared Folder field. The caller restarts a running server.
+    func replaceVolume(_ id: UUID, withFolderAt path: String, name: String) {
+        guard let index = volumes.firstIndex(where: { $0.id == id }) else { return }
+        let removed = volumes[index]
+        if removed.isRemoteAFP {
+            proxyVolumePasswords.removeValue(forKey: id)
+            GUIKeychain.deleteProxyVolumePassword(account: id.uuidString)
+        }
+        unshareOnServer(id)
+        if volumes.contains(where: { $0.path == path }) {
+            volumes.remove(at: index)
+        } else {
+            volumes[index] = SharedVolumeConfig(name: freeShareName(name, besides: index), path: path)
+        }
+        selectedVolumeIndex = 0
+        // Also when the new share has the same name: it is another folder.
+        dropPeerOverrides(of: removed.name, evenIfInUse: true)
     }
 
     /// Finds a volume by the ID that ``activeVolumeSnapshots()`` gives it, or by name when there is no ID.
@@ -703,7 +737,9 @@ final class FileSharingService {
             selectedVolumeIndex = Int32(volumes.count) - 1
         }
         persistConfig()
-        _ = await unshareOnServer(removed.id)?.value
+        let removal = unshareOnServer(removed.id)
+        dropPeerOverrides(of: removed.name)
+        _ = await removal?.value
         return true
     }
 
@@ -738,10 +774,13 @@ final class FileSharingService {
         return old
     }
 
-    /// Removes what was set for single peers under a share name that is no longer used.
-    private func dropPeerOverrides(of name: String?) {
+    /// Removes what was set for single peers under a share name that is no longer used. Otherwise it would
+    /// apply to the next share that gets this name.
+    ///
+    /// - Parameter evenIfInUse: The name now belongs to something else.
+    private func dropPeerOverrides(of name: String?, evenIfInUse: Bool = false) {
         guard let name else { return }
-        if !volumes.contains(where: { $0.name == name }) {
+        if evenIfInUse || !volumes.contains(where: { $0.name == name }) {
             p2pManagerProvider?()?.trustStore.removeShareOverrides(shareName: name)
         }
         onPeerOverridesMoved?()
@@ -756,6 +795,12 @@ final class FileSharingService {
         volumeNameDraft = nil
         guard let index = volumes.firstIndex(where: { $0.id == draft.volumeID }) else { return }
         updateVolume(at: index, name: draft.name)
+    }
+
+    private func setReadOnly(_ isReadOnly: Bool, at index: Int) {
+        volumes[index].isReadOnly = volumes[index].isDiskImage || isReadOnly
+        // A bridged volume is opened with its connection's settings.
+        volumes[index].remoteAFPConfig?.isReadOnly = isReadOnly
     }
 
     /// Update a shared folder's name, per-folder read-only flag, guest access, P2P audience, Time Machine
@@ -773,7 +818,7 @@ final class FileSharingService {
         guard index >= 0, index < volumes.count else { return }
         let isImage = volumes[index].isDiskImage
         let previousName = name.flatMap { renameShare(at: index, to: $0) }
-        if let isReadOnly { volumes[index].isReadOnly = isImage ? true : isReadOnly }
+        if let isReadOnly { setReadOnly(isReadOnly, at: index) }
         if let p2pAudience { volumes[index].p2pAudience = p2pAudience }
         if let guestReadOnly { volumes[index].guestReadOnly = guestReadOnly }
         if let isTimeMachineTarget { volumes[index].isTimeMachineTarget = isImage ? false : isTimeMachineTarget }
@@ -802,7 +847,7 @@ final class FileSharingService {
         guard let idx = volumeIndex(volumeID: volumeID, name: name) else { return false }
         let isImage = volumes[idx].isDiskImage
         let previousName = newName.flatMap { renameShare(at: idx, to: $0) }
-        if let isReadOnly { volumes[idx].isReadOnly = isImage ? true : isReadOnly }
+        if let isReadOnly { setReadOnly(isReadOnly, at: idx) }
         if let p2pAudience { volumes[idx].p2pAudience = p2pAudience }
         if let guestReadOnly { volumes[idx].guestReadOnly = guestReadOnly }
         if let isTimeMachineTarget { volumes[idx].isTimeMachineTarget = isImage ? false : isTimeMachineTarget }
@@ -893,7 +938,7 @@ final class FileSharingService {
             return user
         }
         if !allowGuest && users.isEmpty {
-            errorMessage = "Disabling guest access requires a username."
+            errorMessage = "Disabling guest access requires a user name."
             return
         }
 

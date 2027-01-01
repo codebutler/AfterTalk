@@ -63,6 +63,10 @@ final class LaserWriterUtilityService {
 
     @State var selectedPrinterIndex: Int32 = 0
     var selectedPrinterID: String?
+    /// The selected printer as it was last listed.
+    private var selectedPrinter: LaserWriterTargetPrinter?
+    /// The printer that the Rename window was opened for.
+    private(set) var renameTarget: LaserWriterTargetPrinter?
 
     // MARK: - Diagnostics & Fonts State
 
@@ -237,21 +241,37 @@ final class LaserWriterUtilityService {
     }
 
     /// Resolve the currently selected printer, reconciling `selectedPrinterIndex` and `selectedPrinterID`.
+    ///
+    /// A printer that left the list is never replaced by another, which Rename or Startup Page would then
+    /// change for good. The first printer is selected only while none has been. After a Rename the same
+    /// printer comes back with another ID, so it is also found by its address.
     func resolveSelectedPrinter(from printers: [LaserWriterTargetPrinter]) -> LaserWriterTargetPrinter? {
-        guard !printers.isEmpty else {
-            selectedPrinterIndex = 0
-            selectedPrinterID = nil
+        let index: Int? = if let targetID = selectedPrinterID {
+            printers.firstIndex { $0.id == targetID } ?? printers.firstIndex {
+                targetID == selectedPrinter?.id && $0.address == selectedPrinter?.address
+                    && $0.interface == selectedPrinter?.interface
+            }
+        } else {
+            printers.isEmpty ? nil : 0
+        }
+        guard let index else {
+            selectedPrinterIndex = -1
+            // The details of a printer that is gone would look like those of the next one.
+            if selectedPrinterID != nil { clearDetails() }
             return nil
         }
-        if let targetID = selectedPrinterID,
-           let idx = printers.firstIndex(where: { $0.id == targetID }) {
-            selectedPrinterIndex = Int32(idx)
-            return printers[idx]
-        }
-        let clamped = max(0, min(printers.count - 1, Int(selectedPrinterIndex)))
-        selectedPrinterIndex = Int32(clamped)
-        selectedPrinterID = printers[clamped].id
-        return printers[clamped]
+        selectedPrinterIndex = Int32(index)
+        selectedPrinter = printers[index]
+        selectedPrinterID = printers[index].id
+        return printers[index]
+    }
+
+    private func clearDetails() {
+        queriedPrinterID = nil
+        diagnostics = nil
+        fonts = []
+        selectedFontIndex = -1
+        doStartPageToggle = false
     }
 
     /// Select a specific printer from Chooser or Printing Activity and immediately query it.
@@ -288,7 +308,8 @@ final class LaserWriterUtilityService {
         let printers = availablePrinters(from: appState)
         guard let target = resolveSelectedPrinter(from: printers) else {
             errorMessage = ""
-            statusMessage = "No AppleTalk PostScript printers found."
+            statusMessage = printers.isEmpty
+                ? "No AppleTalk PostScript printers found." : "The printer is no longer on the network."
             return
         }
         guard !target.interface.isEmpty else {
@@ -299,11 +320,8 @@ final class LaserWriterUtilityService {
 
         // The printer chosen now may not answer, and must not be shown with the details of another.
         if queriedPrinterID != target.id {
+            clearDetails()
             queriedPrinterID = target.id
-            diagnostics = nil
-            fonts = []
-            selectedFontIndex = -1
-            doStartPageToggle = false
         }
 
         let useXPC = appState.shouldUseHelper(forInterface: target.interface)
@@ -399,6 +417,7 @@ final class LaserWriterUtilityService {
     func beginRename(appState: AppState) {
         let printers = availablePrinters(from: appState)
         guard let target = resolveSelectedPrinter(from: printers) else { return }
+        renameTarget = target
         renameDraft = diagnostics?.printerName ?? target.name
         renameError = ""
         triggerRenameModal = true
@@ -414,8 +433,7 @@ final class LaserWriterUtilityService {
             return false
         }
 
-        let printers = availablePrinters(from: appState)
-        guard let target = resolveSelectedPrinter(from: printers) else {
+        guard let target = renameTarget else {
             renameError = "No printer selected."
             return false
         }

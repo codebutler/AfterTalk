@@ -68,7 +68,7 @@ struct DiskImageBrowserScreen: Screen {
         let freeText = Formatters.formatSize(session.volume.freeBytes)
         let formatLabel = session.volume.containerFormat.rawValue
         let prefix = session.pathComponents.isEmpty ? "" : "\(session.hfsPath), "
-        StatusBar("\(prefix)\(itemText), \(freeText) available, Read-Only (\(formatLabel))")
+        StatusBar("\(prefix)\(itemText), \(freeText) available, Read-only (\(formatLabel))")
     }
 
     // MARK: - Icon View
@@ -542,6 +542,7 @@ struct DiskImageBrowserScreen: Screen {
                 return
             }
         }
+        guard dy != 0 else { return }
         let curIdx = rows.firstIndex(where: { session.selectedNodeIDs.contains($0.item.nodeID) }) ?? -1
         let nextIdx = dy > 0 ? min(rows.count - 1, curIdx + 1) : max(0, curIdx - 1)
         session.selectedNodeIDs = [rows[nextIdx].item.nodeID]

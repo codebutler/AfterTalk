@@ -1509,9 +1509,8 @@ public final class TimbuktuQDPDecoder {
 
         let area = drawingArea()
         if srcBpp == 0 {
-            // 1-bit using active port ForeColor (1) / BackColor (0); srcOr (1) skips 0-bits
+            // 1-bit using active port ForeColor (1) / BackColor (0)
             let p = ports[activePortIndex]
-            let transparentZero = (srcMode == 1 || srcMode == 36)
             try blitIndexedBytes(
                 rawBytes,
                 packedBPR: bpr,
@@ -1520,12 +1519,12 @@ public final class TimbuktuQDPDecoder {
                 to: dstRect,
                 leftBitOffset: leftBitOff,
                 area: area,
-                transparentZero: transparentZero
+                mode: .oneBit(srcMode)
             )
         } else if let pal = localPal {
-            try blitIndexedBytes(rawBytes, packedBPR: bpr, indexBits: effBpp, palette: pal, to: dstRect, leftBitOffset: leftBitOff, area: area)
+            try blitIndexedBytes(rawBytes, packedBPR: bpr, indexBits: effBpp, palette: pal, to: dstRect, leftBitOffset: leftBitOff, area: area, mode: .color(srcMode))
         } else {
-            try blitNativeBytes(rawBytes, bytesPerRow: bpr, bpp: effBpp, to: dstRect, area: area)
+            try blitNativeBytes(rawBytes, bytesPerRow: bpr, bpp: effBpp, to: dstRect, area: area, mode: .color(srcMode))
         }
     }
 
@@ -2205,7 +2204,8 @@ public final class TimbuktuQDPDecoder {
         bytesPerRow bpr: Int,
         bpp: Int,
         to rect: TimbuktuCoordCoder.Rect,
-        area: DrawingArea? = nil
+        area: DrawingArea? = nil,
+        mode: CopyMode = .color(0)
     ) throws {
         let area = area ?? DrawingArea(minX: 0, minY: 0, maxX: width, maxY: height)
         let w = rect.width
@@ -2217,9 +2217,66 @@ public final class TimbuktuQDPDecoder {
             let fbRow = py * width
             for px in try spans(onRow: py, from: Int(rect.left), to: Int(rect.left) + w, in: area).joined() {
                 let col = px - Int(rect.left)
-                nativePixels[fbRow + px] = extractNativePixel(bytes, rowOffset: rowOff, col: col, bpp: bpp)
+                let color = extractNativePixel(bytes, rowOffset: rowOff, col: col, bpp: bpp)
+                nativePixels[fbRow + px] = pixel(color, bit: 0, over: nativePixels[fbRow + px], mode: mode)
             }
         }
+    }
+
+    /// The transfer mode of `CopyBits`, as QuickDraw numbers it: 0...3 `srcCopy`, `srcOr`, `srcXor` and `srcBic`, 4...7
+    /// the same with the source inverted, 36 `transparent` (*Inside Macintosh: Imaging With QuickDraw*, Ch. 3, "Boolean
+    /// Transfer Modes With 1-Bit Pixels", and Ch. 4, "Boolean Transfer Modes With Color Pixels" and "Arithmetic").
+    private enum CopyMode {
+        /// A bitmap, whose bits are drawn in the port's two colors.
+        case oneBit(Int)
+        /// Pixels with colors of their own.
+        case color(Int)
+    }
+
+    /// The pixel that results from drawing one source pixel over `destination`.
+    ///
+    /// - Parameters:
+    ///   - color: The source pixel's color on this screen.
+    ///   - bit: The source pixel of a bitmap, where 1 is black.
+    private func pixel(_ color: UInt32, bit: Int, over destination: UInt32, mode: CopyMode) -> UInt32 {
+        switch mode {
+        case .oneBit(0), .color(0):
+            return color
+        case .oneBit(36):
+            return bit == 0 ? destination : color
+        case .color(36):
+            return color == ports[activePortIndex].bgColor ? destination : color
+        case .oneBit(let mode) where (1...7).contains(mode):
+            let port = ports[activePortIndex]
+            let isBlack = (bit != 0) != (mode & 4 != 0)
+            switch mode & 3 {
+            case 0: return isBlack ? port.fgColor : port.bgColor
+            case 1: return isBlack ? port.fgColor : destination
+            case 2: return isBlack ? destination ^ pixelMask : destination
+            default: return isBlack ? port.bgColor : destination
+            }
+        case .color(let mode) where (1...7).contains(mode):
+            // The modes work on values in which black has all bits set. In direct colors that is white, so QuickDraw
+            // inverts those before and after.
+            let inversion = pixelDepth >= 16 ? pixelMask : 0
+            let old = (destination ^ inversion) & pixelMask
+            let new = (color ^ inversion ^ (mode & 4 != 0 ? pixelMask : 0)) & pixelMask
+            let result = switch mode & 3 {
+            case 0: new
+            case 1: old | new
+            case 2: old ^ new
+            default: old & ~new
+            }
+            return (result ^ inversion) | (mode & 3 == 0 ? 0 : destination & Self.undrawnFlag)
+        default:
+            // The arithmetic modes, which depend on the screen's color table, are drawn as a copy.
+            return color
+        }
+    }
+
+    /// The bits of a pixel that hold its color.
+    private var pixelMask: UInt32 {
+        pixelDepth == 16 ? 0x7FFF : (pixelDepth == 32 ? 0x00FF_FFFF : UInt32((1 << pixelDepth) - 1))
     }
 
     private func blitIndexedBytes(
@@ -2230,7 +2287,7 @@ public final class TimbuktuQDPDecoder {
         to rect: TimbuktuCoordCoder.Rect,
         leftBitOffset: Int = 0,
         area: DrawingArea? = nil,
-        transparentZero: Bool = false
+        mode: CopyMode = .color(0)
     ) throws {
         let area = area ?? DrawingArea(minX: 0, minY: 0, maxX: width, maxY: height)
         let w = rect.width
@@ -2243,8 +2300,8 @@ public final class TimbuktuQDPDecoder {
             for px in try spans(onRow: py, from: Int(rect.left), to: Int(rect.left) + w, in: area).joined() {
                 let col = px - Int(rect.left)
                 let idx = extractPackedIndex(bytes, rowOffset: rowOff, pixelIndex: col + leftBitOffset, bitsPerPixel: indexBits)
-                if transparentZero && idx == 0 { continue }
-                nativePixels[fbRow + px] = idx < palette.count ? palette[idx] : 0
+                let color = idx < palette.count ? palette[idx] : 0
+                nativePixels[fbRow + px] = pixel(color, bit: idx, over: nativePixels[fbRow + px], mode: mode)
             }
         }
     }
@@ -2555,14 +2612,13 @@ public final class TimbuktuQDPDecoder {
         }
         let isXor = (mode & 0x07 == 2) // QuickDraw patXor (10 & 7 == 2) or srcXor (2)
         let isOr  = (mode & 0x07 == 1) // QuickDraw patOr (9 & 7 == 1)
-        let xorMask: UInt32 = (pixelDepth == 16) ? 0x7FFF : (pixelDepth == 32 ? 0x00FF_FFFF : UInt32((1 << pixelDepth) - 1))
         for y in y0..<y1 {
             let patByte = pattern[y & 7]
             let fbRow = y * width
             for x in try spans(onRow: y, from: x0, to: x1, in: area).joined() {
                 let bit = (patByte >> (7 - (x & 7))) & 1
                 if isXor {
-                    if bit != 0 { nativePixels[fbRow + x] ^= xorMask }
+                    if bit != 0 { nativePixels[fbRow + x] ^= pixelMask }
                 } else if isOr {
                     if bit != 0 { nativePixels[fbRow + x] = port.fgColor }
                 } else {

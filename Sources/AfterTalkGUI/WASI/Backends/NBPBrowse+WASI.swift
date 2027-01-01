@@ -108,7 +108,7 @@ extension NBPBrowseService {
                             lastSeen: now,
                             isUnavailable: false
                         )
-                        entriesByInterface[interface, default: [:]][entity.id] = entity
+                        add(entity, heardOn: interface)
                         dirty = true
                     }
                     let expired = pruneStaleEntries(for: interface, now: now)
@@ -225,7 +225,7 @@ extension NBPBrowseService {
                             lastSeen: now,
                             isUnavailable: false
                         )
-                        entriesByInterface[interface, default: [:]][entity.id] = entity
+                        add(entity, heardOn: interface)
                         dirty = true
                     }
                 }

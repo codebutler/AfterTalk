@@ -175,20 +175,36 @@ private final class Simulation {
         flush(node)
     }
 
-    func show(_ news: LobbyMesh<Int>.News, at index: Int, from sender: Int? = nil) {
+    func show(_ news: LobbyMesh<Int>.News, at index: Int) {
         for record in news.lines {
             if !nodes[index].shown.insert(record.stamp).inserted { problems.append("Node \(index) shows a line twice.") }
             nodes[index].lastShown = record.stamp
             if let answered = try? JSONDecoder().decode(Text.self, from: record.body).answers,
                !early.contains(answered) {
-// Unless the sender has dropped the question to make room.
-                if !nodes[index].shown.contains(answered),
-                   sender.map({ nodes[$0].mesh.records.contains { $0.stamp == answered } }) ?? true {
-                    unanswered.append((index, answered))
+if !nodes[index].shown.contains(answered) {
+                    let early = Early(node: index, run: nodes[index].mesh.run, question: answered)
+                    if answeredFirst.insert(early).inserted { unanswered.append((index, answered)) }
                 }
             }
         }
     }
+
+    /// Notes answers that come without their question because a node on the way had dropped that to make room.
+    /// Then the sender has no question, or got it later too.
+    func noteDropped(_ message: LobbyMessage, from sender: Int, to index: Int) {
+        guard case .records(_, let records) = message else { return }
+        for record in records where record.kind == .line {
+            guard let question = try? JSONDecoder().decode(Text.self, from: record.body).answers,
+                  !nodes[index].shown.contains(question),
+                  !nodes[sender].mesh.records.contains(where: { $0.stamp == question })
+                    || answeredFirst.contains(Early(node: sender, run: nodes[sender].mesh.run, question: question))
+            else { continue }
+            answeredFirst.insert(Early(node: index, run: nodes[index].mesh.run, question: question))
+        }
+    }
+    struct Early: Hashable { let node: Int, run: LobbyRun, question: LobbyStamp }
+    /// Who showed an answer without its question.
+    var answeredFirst: Set<Early> = []
     /// Answers that were shown without their question. It must not come later.
     var unanswered: [(node: Int, question: LobbyStamp)] = []
 
@@ -233,8 +249,9 @@ private final class Simulation {
             while let delivery = underway.last, delivery.time <= next {
                 underway.removeLast()
                 now = delivery.time
+                noteDropped(delivery.message, from: delivery.from, to: delivery.to)
                 let news = nodes[delivery.to].mesh.receive(delivery.message, from: delivery.link, now: date(delivery.to))
-                show(news, at: delivery.to, from: delivery.from)
+                show(news, at: delivery.to)
                 flush(delivery.to)
             }
             now = next
@@ -270,17 +287,19 @@ private final class Simulation {
 
     // MARK: Checks
 
-    /// The lines of all nodes are the same: those with the highest stamps.
+    /// The lines of all nodes are the same. When there are too many, those who wrote most have lost their oldest.
     func check() {
         let all = nodes.map { Set($0.mesh.records.map(\.stamp)) }
         let union = all.reduce(into: Set()) { $0.formUnion($1) }
         for (index, lines) in all.enumerated() where lines != union {
             problems.append("Node \(index) has \(lines.count) of \(union.count) lines.")
         }
-        let oldest = union.min() ?? .zero
+        let byAuthor = Dictionary(grouping: union, by: \.run.author)
+        let most = byAuthor.values.map(\.count).max() ?? 0
         let limit = Int64((now - 7 * 86_400) * 1_000)
         for post in posted where !union.contains(post.stamp) && !crashedAfterPosting.contains(post.stamp) {
-            let isTooMany = union.count >= limits.lines && post.stamp < oldest
+            let others = byAuthor[post.stamp.run.author] ?? []
+            let isTooMany = union.count >= limits.lines && others.count >= most - 1 && others.allSatisfy { $0 > post.stamp }
             if !isTooMany, post.stamp.time > limit + 10_000_000 { problems.append("A line of node \(post.by) is lost.") }
         }
         for item in unanswered where nodes[item.node].shown.contains(item.question) {

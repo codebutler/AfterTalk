@@ -122,6 +122,19 @@ public struct NetBootShadowAllocation: Sendable, Equatable {
     public let machineName: String
     /// True if a new shadow file was freshly cloned/created; false if an existing client shadow was reused.
     public let freshlyCreated: Bool
+    /// The client's own folder (`client-<mac>`), shared over AFP to this client only.
+    public let clientDirectoryURL: URL
+    /// AFP user name of this client alone (`netboot-<mac>`), sent only to this MAC in DHCP tag `232`.
+    public let afpUsername: String
+    /// Random AFP password of this client (8 characters), sent only to this MAC in DHCP tag `233`.
+    public let afpPassword: String
+}
+
+extension NetBootShadowAllocation: CustomStringConvertible {
+    /// Leaves out the password, so an allocation can be logged.
+    public var description: String {
+        "NetBootShadowAllocation(\(clientMAC), \(relativePath), user: \(afpUsername))"
+    }
 }
 
 #if !os(WASI)
@@ -324,8 +337,9 @@ public actor NetBootImageManager {
 
     /// Make sure another client folder fits, deleting the oldest unused one if necessary.
     ///
-    /// Only folders that hold nothing but the image and its AppleDouble file (`._shadow.img`,
-    /// written by `ensureDiskImageFinderInfo`) qualify, so files put there by hand are kept.
+    /// Only folders that hold nothing but the image, its AppleDouble file (`._shadow.img`,
+    /// written by `ensureDiskImageFinderInfo`) and the client's login qualify, so files put there
+    /// by hand are kept.
     private nonisolated func makeRoomForClient() throws {
         let fm = FileManager.default
         let folders = try fm.contentsOfDirectory(
@@ -340,7 +354,7 @@ public actor NetBootImageManager {
         let cutoff = Date().addingTimeInterval(-Self.unusedShadowLifetime)
         let unused = folders.compactMap { folder -> (url: URL, created: Date)? in
             guard let names = try? fm.contentsOfDirectory(atPath: folder.path),
-                  Set(names).isSubset(of: ["shadow.img", "._shadow.img"]),
+                  Set(names).isSubset(of: ["shadow.img", "._shadow.img", Self.clientLoginFileName]),
                   modificationDate(folder.appendingPathComponent("shadow.img")) == Self.unusedShadowDate,
                   let created = modificationDate(folder), created < cutoff else { return nil }
             return (folder, created)
@@ -375,12 +389,16 @@ public actor NetBootImageManager {
         if fm.fileExists(atPath: shadowURL.path) {
             // Ensure existing shadow images also have HFS type `'dimg'` so `.LANDisk` never aborts mount.
             Self.ensureDiskImageFinderInfo(at: shadowURL)
+            let login = try Self.clientLogin(for: mac, in: clientDir)
             return NetBootShadowAllocation(
                 clientMAC: mac.description,
                 fileURL: shadowURL,
                 relativePath: relativePath,
                 machineName: machineName,
-                freshlyCreated: false
+                freshlyCreated: false,
+                clientDirectoryURL: clientDir,
+                afpUsername: login.username,
+                afpPassword: login.password
             )
         }
 
@@ -419,14 +437,64 @@ public actor NetBootImageManager {
         // Stamp HFS File Type `'dimg'` / Creator `'ddsk'` via `com.apple.FinderInfo` (macOS) or
         // AppleDouble `._shadow.img` (Linux) per `.LANDisk` `.OpenImageFile @ 0x10001f08`.
         Self.ensureDiskImageFinderInfo(at: shadowURL)
+        let login = try Self.clientLogin(for: mac, in: clientDir)
 
         return NetBootShadowAllocation(
             clientMAC: mac.description,
             fileURL: shadowURL,
             relativePath: relativePath,
             machineName: machineName,
-            freshlyCreated: true
+            freshlyCreated: true,
+            clientDirectoryURL: clientDir,
+            afpUsername: login.username,
+            afpPassword: login.password
         )
+    }
+
+    // MARK: - Per-Client AFP Login
+
+    /// File in a client folder holding that client's AFP password. It is owner-only (0600) and
+    /// hidden from the client's AFP volume.
+    public static let clientLoginFileName = ".afp-login"
+    /// Characters of a generated password: letters and digits that are not easily confused.
+    private static let passwordAlphabet = Array("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789")
+
+    /// The AFP user name of one client. It fits the 31 bytes of DHCP tag `232`.
+    public static func clientUsername(for mac: NetBootMACAddress) -> String {
+        "netboot-\(mac.compactHex)"
+    }
+
+    /// The client's login, made the first time its folder is used. BSDP sends it only to this
+    /// MAC (DHCP tags `232`/`233`). `Mac OS ROM` sends the password with `"Cleartxt Passwrd"`
+    /// from an 8-byte buffer (docs/reverse-engineering/07-netboot-slp.md), so it has 8 random
+    /// characters from the system random generator (about 46 bits).
+    private static func clientLogin(
+        for mac: NetBootMACAddress,
+        in clientDir: URL
+    ) throws -> (username: String, password: String) {
+        let fm = FileManager.default
+        let loginURL = clientDir.appendingPathComponent(clientLoginFileName, isDirectory: false)
+        if let stored = try? String(contentsOf: loginURL, encoding: .utf8) {
+            let password = stored.trimmingCharacters(in: .whitespacesAndNewlines)
+            if password.count == 8, password.allSatisfy({ passwordAlphabet.contains($0) }) {
+                return (clientUsername(for: mac), password)
+            }
+        }
+        var generator = SystemRandomNumberGenerator()
+        let password = String((0..<8).map { _ in passwordAlphabet.randomElement(using: &generator)! })
+        // Written under another name with owner-only permissions, then moved into place.
+        let partialURL = clientDir.appendingPathComponent("\(clientLoginFileName).partial", isDirectory: false)
+        try? fm.removeItem(at: partialURL)
+        guard fm.createFile(
+            atPath: partialURL.path,
+            contents: Data(password.utf8),
+            attributes: [.posixPermissions: 0o600]
+        ) else {
+            throw NetBootImageError.shadowCreationFailed(loginURL.path)
+        }
+        try? fm.removeItem(at: loginURL)
+        try fm.moveItem(at: partialURL, to: loginURL)
+        return (clientUsername(for: mac), password)
     }
 
     /// Ensure the file at `url` carries HFS File Type `'dimg'` (`0x64696D67`) in its persisted FinderInfo.
@@ -653,6 +721,8 @@ public enum NetBootConfigError: Error, LocalizedError, Equatable, Sendable {
     case invalidApple2AFPUsername(String)
     /// The user name or password for Mac OS 9 contains characters that Mac Roman does not have.
     case afpLoginNotMacRoman
+    /// An entry of the list of computers that may start up is not a MAC address.
+    case invalidClientMAC(String)
 
     public var errorDescription: String? {
         switch self {
@@ -670,6 +740,8 @@ public enum NetBootConfigError: Error, LocalizedError, Equatable, Sendable {
             return "Apple II NetBoot AFP username '\(name)' contains characters not representable in MacRoman (required by AFP 1.1/2.0)."
         case .afpLoginNotMacRoman:
             return "The NetBoot user name and password can only contain characters that Classic Mac OS has (Mac Roman)."
+        case .invalidClientMAC(let raw):
+            return "Invalid NetBoot client MAC address '\(raw)'. Expected 'AA:BB:CC:DD:EE:FF'."
         }
     }
 }
@@ -759,7 +831,8 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     public var tftpPort: UInt16
     /// BSDP/BOOTP UDP port (default `67`).
     public var bsdpPort: UInt16
-    /// Whether to start an integrated TCP/DSI `AFPServerCore` exporting `NetBootImages` & `NetBootClients`.
+    /// Whether to start an integrated TCP/DSI `AFPServerCore` exporting `NetBootImages` and one
+    /// volume per client (`<shadowVolumeName>-<mac>`), each opened only with that client's own login.
     public var startAFPServer: Bool
     /// TCP/DSI port for the integrated `AFPServerCore` (default `548`).
     /// Note: Classic Mac OS 9 `.LANDisk` (`LANDisk_922.pef` `.afp_login @ 0x10002840`) hardcodes
@@ -769,9 +842,12 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     public var serverName: String
     /// Shared read-only AFP volume name (default `"NetBootImages"`).
     public var sharedVolumeName: String
-    /// Writable per-client shadow AFP volume name (default `"NetBootClients"`).
+    /// Writable shadow AFP volume name (default `"NetBootClients"`). With the integrated AFP
+    /// server, each client gets its own volume named `<first 14 characters>-<mac>` (27 bytes at most).
     public var shadowVolumeName: String
-    /// AFP username for `"Cleartxt Passwrd"` login (emitted in DHCP tag `232`, default `"netboot"`).
+    /// AFP username for `"Cleartxt Passwrd"` login (emitted in DHCP tag `232`, default `"netboot"`)
+    /// when the shadow images are on another AFP server (`startAFPServer == false`). The integrated
+    /// AFP server never registers it: every client gets its own random login instead.
     ///
     /// Verified against `Mac OS ROM 9.6.1` (`0x1064DB`) and `.LANDisk` (`.afp_login @ 0x10002840`):
     /// Classic Mac OS 9 NetBoot unconditionally uses `"Cleartxt Passwrd"` with NO guest fallback.
@@ -781,6 +857,10 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     public var afpPassword: String
     /// Optional Classic NetBoot 1.0 BOOTP configuration (disabled by default for LAN safety).
     public var netBoot1: NetBoot1Config
+    /// The computers that may start up, by MAC address; empty lets any computer start up.
+    /// BSDP cannot prove a MAC address, so a device that copies an allowed Mac's address still
+    /// gets that one Mac's shadow image and login, but never another client's.
+    public var allowedClientMACs: Set<NetBootMACAddress>
     /// Default sparse shadow image size in bytes (default 64 MiB).
     public var defaultShadowSizeBytes: UInt64
     /// Optional Apple IIgs / Apple IIe `a2boot` AppleTalk diskless boot configuration.
@@ -998,6 +1078,7 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         shadowVolumeName: String? = nil,
         afpUsername: String? = nil,
         afpPassword: String? = nil,
+        allowedClientMACs: [String] = [],
         defaultShadowSizeBytes: UInt64 = Defaults.defaultShadowSizeBytes,
         enableNetBoot1: Bool = false,
         netBoot1IPRange: String? = nil,
@@ -1039,6 +1120,16 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
             clientsURL = URL(fileURLWithPath: Self.expandTilde(rawClients), isDirectory: true)
         } else {
             clientsURL = nil
+        }
+
+        var allowedMACs = Set<NetBootMACAddress>()
+        for raw in allowedClientMACs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            guard let mac = NetBootMACAddress(string: trimmed) else {
+                throw NetBootConfigError.invalidClientMAC(trimmed)
+            }
+            allowedMACs.insert(mac)
         }
 
         let resolvedServerIP: NetBootIPv4
@@ -1126,6 +1217,7 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
             afpUsername: trimmedUser.isEmpty ? Defaults.afpUsername : trimmedUser,
             afpPassword: trimmedUser.isEmpty ? Defaults.afpPassword : (afpPassword ?? Defaults.afpPassword),
             netBoot1: nb1,
+            allowedClientMACs: allowedMACs,
             defaultShadowSizeBytes: max(4 * 1024 * 1024, defaultShadowSizeBytes),
             apple2: apple2Config,
             hasExplicitTopLevelAFPPassword: !trimmedUser.isEmpty && afpPassword != nil
@@ -1237,6 +1329,7 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         afpUsername: String = Defaults.afpUsername,
         afpPassword: String = Defaults.afpPassword,
         netBoot1: NetBoot1Config = NetBoot1Config(),
+        allowedClientMACs: Set<NetBootMACAddress> = [],
         defaultShadowSizeBytes: UInt64 = Defaults.defaultShadowSizeBytes,
         apple2: A2BootConfiguration = A2BootConfiguration(),
         hasExplicitTopLevelAFPPassword: Bool = true
@@ -1256,6 +1349,7 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         self.afpUsername = afpUsername
         self.afpPassword = afpPassword
         self.netBoot1 = netBoot1
+        self.allowedClientMACs = allowedClientMACs
         self.defaultShadowSizeBytes = defaultShadowSizeBytes
         self.apple2 = apple2
         self.hasExplicitTopLevelAFPPassword = hasExplicitTopLevelAFPPassword
@@ -1295,6 +1389,86 @@ public struct NetBootServerSnapshot: Sendable, Equatable {
         self.afpPort = afpPort
         self.afpConnectedClients = afpConnectedClients
         self.apple2 = apple2
+    }
+}
+
+/// The AFP accounts of PowerPC NetBoot clients: one per computer, each opening only that
+/// computer's own volume (and the read-only boot images).
+///
+/// A Mac OS 9 client logs in with the user name and password from DHCP tags `232`/`233` of its
+/// own BSDP reply (`.LANDisk` `.afp_login @ 0x10002840`), so no login is shared between clients.
+/// Passwords are set by the server: `FPChangePassword` is refused.
+final class NetBootClientAccounts: AFPServerUserStore, @unchecked Sendable {
+    private struct Account {
+        var user: AFPServerUser
+        let volumeID: UInt16
+        let directory: URL
+    }
+
+    private let lock = NSLock()
+    private var accounts: [NetBootMACAddress: Account] = [:]
+    private var owners: [UInt16: NetBootMACAddress] = [:]
+    /// Volume 1 is the shared boot images.
+    private var nextVolumeID: UInt16 = 2
+
+    func findUser(macRomanName: [UInt8]) async -> AFPServerUser? {
+        let wanted = MacRomanCodec.decode(macRomanName) ?? String(decoding: macRomanName, as: UTF8.self)
+        return lock.withLock {
+            accounts.values.first { MacRomanFastRelString.equal($0.user.username, wanted) }?.user
+        }
+    }
+
+    func allUsers() async -> [AFPServerUser] {
+        lock.withLock { accounts.values.map(\.user) }
+    }
+
+    func updatePassword(username: String, newPasswordBytes: [UInt8]) async throws {
+        // kFPAccessDenied (-5000), *Inside AppleTalk* p. 13-112.
+        throw AFPVolumeError(resultCode: -5000, message: "NetBoot client passwords are set by the server")
+    }
+
+    /// Access to a client volume: its owner may write, everyone else does not see it.
+    /// `nil` for the other volumes, which keep their own rules.
+    func access(volumeID: UInt16, username: String?, isGuest: Bool) -> AFPShareAccessLevel? {
+        lock.withLock {
+            guard let owner = owners[volumeID] else { return nil }
+            guard !isGuest, let username, let account = accounts[owner],
+                  MacRomanFastRelString.equal(account.user.username, username) else {
+                return .hidden
+            }
+            return .readWrite
+        }
+    }
+
+    /// Add or update the account of `mac`. Returns its volume ID and whether the volume is new.
+    func register(mac: NetBootMACAddress, user: AFPServerUser, directory: URL) -> (volumeID: UInt16, isNew: Bool) {
+        lock.withLock {
+            if var existing = accounts[mac] {
+                existing.user = user
+                accounts[mac] = existing
+                return (existing.volumeID, false)
+            }
+            var volumeID = nextVolumeID
+            while volumeID < 2 || owners[volumeID] != nil {
+                volumeID = volumeID == UInt16.max ? 2 : volumeID + 1
+            }
+            nextVolumeID = volumeID == UInt16.max ? 2 : volumeID + 1
+            accounts[mac] = Account(user: user, volumeID: volumeID, directory: directory)
+            owners[volumeID] = mac
+            return (volumeID, true)
+        }
+    }
+
+    /// Forget the clients whose folders are gone, returning their volume IDs.
+    func removeDeletedClients() -> [UInt16] {
+        lock.withLock {
+            let gone = accounts.filter { !FileManager.default.fileExists(atPath: $0.value.directory.path) }
+            for (mac, account) in gone {
+                accounts.removeValue(forKey: mac)
+                owners.removeValue(forKey: account.volumeID)
+            }
+            return gone.map(\.value.volumeID)
+        }
     }
 }
 
@@ -1397,23 +1571,21 @@ public actor NetBootServerCoordinator {
                 try FileManager.default.createDirectory(at: clientsDir, withIntermediateDirectories: true)
 
                 var effectiveAFPPort = configuration.afpPort
+                // Each client logs in with its own account and opens only its own folder, as a
+                // volume of its own that is added when the client is first seen.
+                let clientAccounts = NetBootClientAccounts()
                 if configuration.startAFPServer {
                     let roVol = LocalFilesystemVolume(
                         name: configuration.sharedVolumeName,
                         volumeID: 1,
                         rootPath: configuration.imagesDirectory,
                         readOnly: true,
-                        synthesizeDiskImageFinderInfo: true
-                    )
-                    let rwVol = LocalFilesystemVolume(
-                        name: configuration.shadowVolumeName,
-                        volumeID: 2,
-                        rootPath: clientsDir,
-                        readOnly: false,
-                        synthesizeDiskImageFinderInfo: true
+                        synthesizeDiskImageFinderInfo: true,
+                        // The clients folder sits in the images folder by default: its shadow
+                        // images hold what each client saved.
+                        privatePaths: [clientsDir.path]
                     )
 
-                    let users = [AFPServerUser(username: effectiveUser, password: effectivePass)]
                     let uams = ["Cleartxt Passwrd", "Randnum Exchange", "2-Way Randnum exchange"]
 
                     var afpConfig = AFPServerConfig(
@@ -1428,17 +1600,20 @@ public actor NetBootServerCoordinator {
                         supportedVersions: ["AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0"],
                         supportedUAMs: uams,
                         allowGuest: false,
-                        users: users
+                        users: [],
+                        userStore: clientAccounts
                     )
+                    afpConfig.dynamicAccessResolver = { volumeID, _, username, isGuest in
+                        clientAccounts.access(volumeID: volumeID, username: username, isGuest: isGuest)
+                    }
                     // TCP normally leaves out unencrypted passwords, but the Mac OS 9 boot client has no
                     // alternative: `Mac OS ROM` (0x1064DB) hardcodes "Cleartxt Passwrd" and `.LANDisk`
                     // (`afp_login` @ 0x10002840) sends it to TCP port 548
                     // (docs/reverse-engineering/07-netboot-slp.md). This server holds only the boot images.
                     afpConfig.transportUAMPolicy = AFPTransportUAMPolicy(tcpUAMs: uams)
                     afpConfig.volumeAccess[1] = AFPVolumeAccess(guestAllowed: false, guestReadOnly: true)
-                    afpConfig.volumeAccess[2] = AFPVolumeAccess(guestAllowed: false, guestReadOnly: false)
 
-                    let core = try await AFPServerCore(config: afpConfig, volumes: [roVol, rwVol])
+                    let core = try await AFPServerCore(config: afpConfig, volumes: [roVol])
                     let startupBox = AFPStartupErrorBox()
                     let runTask = Task {
                         do {
@@ -1488,14 +1663,38 @@ public actor NetBootServerCoordinator {
                 let shadowVolName = configuration.shadowVolumeName
                 let afpUser = effectiveUser
                 let afpPass = effectivePass
+                let afpCore = startedAFP
+                let allowedMACs = configuration.allowedClientMACs
 
                 let bsdp = BSDPServer(
                     configuration: bsdpConfig,
                     shadowProvisioner: { [weak self] mac, advImage in
+                        guard allowedMACs.isEmpty || allowedMACs.contains(mac) else {
+                            netbootLogger.notice("NetBoot client \(mac) is not in the list of computers that may start up")
+                            return nil
+                        }
                         // Look the image up now: `reloadImages()` may have added or changed it.
                         let imageSet = await self?.discoveredImages.first { $0.id == advImage.id }
                         do {
                             let alloc = try await mgr.provisionShadowImage(forClientMAC: mac, image: imageSet)
+                            if let afpCore {
+                                let volumeName = await Self.publishClientVolume(
+                                    core: afpCore,
+                                    accounts: clientAccounts,
+                                    mac: mac,
+                                    allocation: alloc,
+                                    volumePrefix: shadowVolName
+                                )
+                                return NetBootShadowReplyInfo(
+                                    sharedVolumeName: sharedVolName,
+                                    shadowVolumeName: volumeName,
+                                    shadowFileRelativePath: alloc.fileURL.lastPathComponent,
+                                    machineName: alloc.machineName,
+                                    afpUsername: alloc.afpUsername,
+                                    afpPassword: alloc.afpPassword
+                                )
+                            }
+                            // The shadow images are on another AFP server, with the configured login.
                             return NetBootShadowReplyInfo(
                                 sharedVolumeName: sharedVolName,
                                 shadowVolumeName: shadowVolName,
@@ -1625,6 +1824,52 @@ public actor NetBootServerCoordinator {
             self.boundAFPPort = nil
             throw error
         }
+    }
+
+    /// AFP volume of one client: `<prefix>-<mac>`, 27 bytes at most (*Inside AppleTalk* Ch. 13;
+    /// `Mac OS ROM` `FUN_0020c788` clamps volume names in DHCP tags `238`/`239` to 27 bytes).
+    static func clientVolumeName(prefix: String, mac: NetBootMACAddress) -> String {
+        let trimmed = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = trimmed.isEmpty ? NetBootServerDefaults.shadowVolumeName : trimmed
+        // 14 characters, a hyphen and 12 hex digits: 27 Mac Roman bytes.
+        return "\(base.prefix(14))-\(mac.compactHex)"
+    }
+
+    /// Share the folder of one client as a volume only its own account opens, and register the
+    /// account. Volumes of clients whose folders were deleted to make room are removed first.
+    /// Returns the volume name.
+    static func publishClientVolume(
+        core: AFPServerCore,
+        accounts: NetBootClientAccounts,
+        mac: NetBootMACAddress,
+        allocation: NetBootShadowAllocation,
+        volumePrefix: String
+    ) async -> String {
+        for staleVolumeID in accounts.removeDeletedClients() {
+            await core.removeVolume(volumeID: staleVolumeID)
+        }
+        let volumeName = clientVolumeName(prefix: volumePrefix, mac: mac)
+        let user = AFPServerUser(
+            username: allocation.afpUsername,
+            password: allocation.afpPassword,
+            canChangePassword: false
+        )
+        let (volumeID, isNew) = accounts.register(mac: mac, user: user, directory: allocation.clientDirectoryURL)
+        if isNew {
+            let volume = LocalFilesystemVolume(
+                name: volumeName,
+                volumeID: volumeID,
+                rootPath: allocation.clientDirectoryURL,
+                readOnly: false,
+                synthesizeDiskImageFinderInfo: true,
+                privatePaths: [
+                    allocation.clientDirectoryURL
+                        .appendingPathComponent(NetBootImageManager.clientLoginFileName).path,
+                ]
+            )
+            await core.addVolume(volume, access: AFPVolumeAccess(guestAllowed: false, guestReadOnly: true))
+        }
+        return volumeName
     }
 
     /// Who may do what on the Apple II startup volume. Guests only read: every Apple II runs the programs on it,

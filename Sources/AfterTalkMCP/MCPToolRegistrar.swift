@@ -14,6 +14,7 @@
 #if !os(WASI)
 import AfterTalkDaemon
 import Foundation
+import Utilities
 public import MCP
 
 /// Registers all enabled MCP tools on an official `MCP.Server` instance.
@@ -68,18 +69,21 @@ public enum MCPToolRegistrar {
                 let effectiveMutating = isMutating?(args) ?? mutating
                 let clientReadOnly = await approvalStore?.isClientReadOnly(resolvedClientName) ?? false
                 let isReadOnly = readOnly || clientReadOnly
-                if effectiveMutating && isReadOnly {
-                    throw AfterTalkMCPError.readOnlyMode(tool.name)
-                }
-                guard isAllowed || staysOnThisComputer?(args) == true else { throw AfterTalkMCPError.connectionsNotAllowed(tool.name) }
+                let summary = MCPToolRegistrar.summarizeArgs(args.filter { !unrecorded.contains($0.key) })
                 do {
+                    if effectiveMutating && isReadOnly {
+                        throw AfterTalkMCPError.readOnlyMode(tool.name)
+                    }
+                    guard isAllowed || staysOnThisComputer?(args) == true else {
+                        throw AfterTalkMCPError.connectionsNotAllowed(tool.name)
+                    }
                     let result = try await MCPStoredSecrets.$areAllowed.withValue(!isReadOnly) {
                         try await handler(args, ctx)
                     }
                     await approvalStore?.recordActivity(
                         clientName: resolvedClientName,
                         operation: tool.name,
-                        detail: MCPToolRegistrar.summarizeArgs(args.filter { !unrecorded.contains($0.key) }),
+                        detail: summary,
                         succeeded: !result.isError
                     )
                     return result
@@ -88,7 +92,8 @@ public enum MCPToolRegistrar {
                     await approvalStore?.recordActivity(
                         clientName: resolvedClientName,
                         operation: tool.name,
-                        detail: error.localizedDescription,
+                        detail: [summary, ToolCallSummary.line(error.localizedDescription, limit: 300)]
+                            .filter { !$0.isEmpty }.joined(separator: ": "),
                         succeeded: false
                     )
                     throw error
@@ -241,17 +246,22 @@ public enum MCPToolRegistrar {
         throw AfterTalkMCPError.invalidArgument("Provide 'target' (FileTarget), 'session_id' (+ optional 'path'), or local 'path'.")
     }
 
+    /// What the list of recent calls shows of a call's arguments.
     static func summarizeArgs(_ args: [String: Value]) -> String {
-        guard !args.isEmpty else { return "" }
-        let safeKeys = args.keys.sorted().filter { !$0.lowercased().contains("password") }
-        let parts = safeKeys.prefix(4).compactMap { key -> String? in
-            guard let v = args[key] else { return nil }
-            if let s = v.stringValue { return "\(key)=\(s)" }
-            if let i = v.intValue { return "\(key)=\(i)" }
-            if let b = v.boolValue { return "\(key)=\(b)" }
-            return nil
-        }
-        return parts.joined(separator: ", ")
+        ToolCallSummary.text(ToolCallSummary.shownNames(args.keys).compactMap { name in
+            args[name].flatMap(shownValue).map { (name, $0) }
+        })
+    }
+
+    /// A plain value, or a ``FileTarget`` as text. Other objects are left out: they can hold passwords.
+    private static func shownValue(_ value: Value) -> String? {
+        if let text = value.stringValue { return text }
+        if let number = value.intValue { return String(number) }
+        if let number = value.doubleValue { return String(number) }
+        if let flag = value.boolValue { return String(flag) }
+        guard let target = value.objectValue, let kind = target["kind"]?.stringValue else { return nil }
+        let place = [target["source"].flatMap(shownValue), target["volume"]?.stringValue, target["path"]?.stringValue]
+        return ([kind] + place.compactMap { $0 }).joined(separator: ":")
     }
 }
 

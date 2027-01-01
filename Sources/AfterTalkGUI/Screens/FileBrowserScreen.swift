@@ -71,6 +71,7 @@ struct FileBrowserScreen: Screen {
                     }
                 }
 
+                let _ = cancelDragReleasedWithoutItems()
                 switch session.viewMode {
                 case .icon:
                     iconGridView
@@ -449,6 +450,15 @@ struct FileBrowserScreen: Screen {
         }
     }
 
+    /// Ends a drag whose mouse button is up while the folder loads or could not be loaded. The items are not
+    /// drawn then, and once they are back the pointer is somewhere else.
+    private func cancelDragReleasedWithoutItems() {
+        guard session.isLoading || !session.error.isEmpty,
+              !UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue)) else { return }
+        session.cancelDrag()
+        if appState?.activeDrag?.sourceSession === session { appState?.activeDrag = nil }
+    }
+
     private func updateListDragState() {
         let mouseDown = UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
         if !session.isDraggingFromListView,
@@ -585,8 +595,8 @@ struct FileBrowserScreen: Screen {
                 }
                 if let archiveFormat {
                     let title = switch archiveFormat {
-                    case .macBinary, .binHex: "Decode MacBinary/BinHex..."
-                    case .stuffIt: "Extract StuffIt Archive..."
+                    case .macBinary, .binHex: "Unpack MacBinary/BinHex..."
+                    case .stuffIt: "Unpack StuffIt Archive..."
                     case .macZip: "Unpack Mac .zip..."
                     case .diskImage: "Browse Disk Image..."
                     }

@@ -602,6 +602,59 @@ struct ANAShareScreenTests {
 
     // MARK: - Linux Wayland & X11 Display/Window Enumeration Parser Tests
 
+    /// The terminal (1) is the back one of two tiled windows, or under the floating window 3.
+    @Test("A window of Sway is shown only while nothing covers it", arguments: [
+        ("1", "", true), ("2", "", true), ("3", "", true), ("9", "", false),
+        ("1", #"{"id":3,"type":"floating_con","visible":true,"rect":{"x":50,"y":50,"width":20,"height":20}}"#, false),
+        ("3", #"{"id":3,"type":"floating_con","visible":true,"rect":{"x":50,"y":50,"width":20,"height":20}}"#, true),
+        ("2", #"{"id":3,"type":"floating_con","visible":true,"rect":{"x":50,"y":50,"width":20,"height":20}}"#, true),
+    ])
+    func placeInSway(id: String, floating: String, isVisible: Bool) throws {
+        let tree = Data("""
+        {"id":0,"type":"root","nodes":[{"id":5,"type":"workspace","nodes":[
+          {"id":1,"type":"con","name":"Terminal","visible":true,"rect":{"x":0,"y":0,"width":100,"height":100}},
+          {"id":2,"type":"con","name":"Mail","visible":true,"rect":{"x":100,"y":0,"width":100,"height":100}},
+          {"id":9,"type":"con","name":"Elsewhere","visible":false,"rect":{"x":0,"y":0,"width":100,"height":100}}
+        ],"floating_nodes":[\(floating)]}]}
+        """.utf8)
+        let place = ANALinuxCaptureParser.placeOfSwayWindow(id: id, tree: tree)
+        if id == "3", floating.isEmpty {
+            #expect(place == .closed)
+        } else if isVisible {
+            guard case .visible(let window)? = place else { Issue.record("\(String(describing: place))"); return }
+            #expect(window.id == id)
+        } else {
+            #expect(place == .hidden)
+        }
+    }
+
+    @Test("A window of Hyprland is shown only while nothing covers it", arguments: [
+        ("0xa", #""floating":false,"fullscreen":0,"workspace":{"id":2}"#, true),
+        ("0xa", #""floating":true,"fullscreen":0,"workspace":{"id":1}"#, false),
+        ("0xa", #""floating":false,"fullscreen":true,"workspace":{"id":1}"#, false),
+        ("0xa", #""floating":false,"fullscreen":0,"workspace":{"id":-98}"#, false),
+        ("0xb", #""floating":true,"fullscreen":0,"workspace":{"id":1}"#, true),
+        ("0xb", #""floating":false,"fullscreen":0,"workspace":{"id":2}"#, false),
+    ])
+    func placeInHyprland(id: String, other: String, isVisible: Bool) throws {
+        let clients = Data("""
+        [{"address":"0xa","mapped":true,"hidden":false,"at":[0,0],"size":[100,100],"title":"Terminal","floating":false,
+          "fullscreen":0,"workspace":{"id":1}},
+         {"address":"0xb","mapped":true,"hidden":false,"at":[50,50],"size":[100,100],"title":"Mail",\(other)}]
+        """.utf8)
+        let monitors = Data("""
+        [{"id":0,"name":"DP-1","width":800,"height":600,"x":0,"y":0,"activeWorkspace":{"id":1},"specialWorkspace":{"id":-98}}]
+        """.utf8)
+        let place = ANALinuxCaptureParser.placeOfHyprlandWindow(id: id, clients: clients, monitors: monitors)
+        if isVisible {
+            guard case .visible(let window)? = place else { Issue.record("\(String(describing: place))"); return }
+            #expect(window.id == id)
+        } else {
+            #expect(place == .hidden)
+        }
+        #expect(ANALinuxCaptureParser.placeOfHyprlandWindow(id: "0xc", clients: clients, monitors: monitors) == .closed)
+    }
+
     @Test("ANALinuxCaptureParser parses swaymsg, hyprctl, wlr-randr, xrandr, and wmctrl accurately")
     func linuxCaptureParsers() throws {
         // 1. Sway outputs + tree

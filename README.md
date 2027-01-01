@@ -9,6 +9,7 @@
   <a href="docs/REFERENCE.md">Technical reference</a> ·
   <a href="docs/test-matrix/">Compatibility tests</a> ·
   <a href="https://github.com/codebutler/AfterTalk/releases">Releases</a> ·
+  <a href="AGENTS.md">Agent Rules</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="LICENSE">License</a>
 </p>
@@ -161,42 +162,41 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 
 ## All features & reference guides
 
-| Feature | Reference |
+| Capability | Reference |
 | --- | --- |
-| File sharing with AFP 1.1 to 3.2, as client and server | [Client](docs/REFERENCE.md#afp-client-aft-afp-connect), [Server](docs/REFERENCE.md#afp-server-aft-afp-serve) |
-| Scheduled backups of a vintage Mac | [`aft afp backup`](docs/REFERENCE.md#scheduled-incremental-afp-backups-aft-afp-backup) |
-| Volumes in Finder and in Linux file managers | [macOS](docs/REFERENCE.md#fskit-extension-macos-26), [Linux](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) |
-| Printing over AppleTalk, LPR and AirPrint | [`aft print`](docs/REFERENCE.md#appletalk-printing-aft-print) |
-| Remote control with Apple Network Assistant | [`aft ana`](docs/REFERENCE.md#apple-network-assistant-aft-ana) |
-| Remote control with Timbuktu Pro | [`aft timbuktu`](docs/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) |
-| Program Linking, AppleScript and a shared clipboard | [`aft ppc`](docs/REFERENCE.md#program-linking--remote-apple-events-aft-ppc) |
-| Web proxy for old browsers, and TLS for old mail and chat apps | [`aft proxy`](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) |
-| Internet access over AppleTalk (MacIP) | [`aft macip`](docs/REFERENCE.md#macip-gateway-aft-macip) |
-| Encrypted links to friends’ networks | [`aft p2p`](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p) |
-| Chat rooms, with our own app for System 6 to Mac OS 9 | [`aft chat`](docs/REFERENCE.md#chat-rooms-aft-chat) |
-| Network Map, Chooser, ping and packet monitor | [`aft talk`](docs/REFERENCE.md#appletalk-operations-aft-talk) |
-| AppleTalk router for EtherTalk, LocalTalk and AURP tunnels, with a firewall for old Macs | [`aft router`](docs/REFERENCE.md#built-in-appletalk-router-aft-router) |
-| Dial-in with Apple Remote Access and PPP | [`aft talk arap`](docs/REFERENCE.md#appletalk-operations-aft-talk) |
-| NetBoot for Macs and the Apple II | [`aft netboot`](docs/REFERENCE.md#classic-mac-netboot-server-aft-netboot) |
-| Time server | [`aft time`](docs/REFERENCE.md#network-time-server-aft-time) |
-| Archives, disk images, resources and 68K code | [`aft mac`](docs/REFERENCE.md#classic-mac-archives-disk-images--resources-aft-mac) |
-| Headless daemon with remote management | [`aft daemon`](docs/REFERENCE.md#headless-daemon--remote-management-aft-daemon) |
-| MCP server for AI agents | [`aft mcp`](docs/REFERENCE.md#model-context-protocol-server-aft-mcp) |
-| Automatic updates | [Updates](docs/REFERENCE.md#channel-aware-auto-updates--release-automation) |
-| The app in a browser, and an embeddable WebAssembly module | [Web demo](docs/REFERENCE.md#webassembly-browser-app-webgl2), [Embedding](docs/WASM_EMBED.md) |
+| File sharing (AFP 1.1–3.2 client & server, live shared folders, read-only classic disk images, AFP-over-AppleTalk to AFP-over-TCP proxy volumes, native Time Machine `_adisk._tcp` targets) | [AFP Client](docs/REFERENCE.md#afp-client-aft-afp-connect) · [AFP Server](docs/REFERENCE.md#afp-server-aft-afp-serve) |
+| Scheduled incremental AFP backups (timestamped hard-linked snapshots, dual-fork + FinderInfo preservation, JSON manifests, overdue health alerts) | [Scheduled Backups (`aft afp backup`)](docs/REFERENCE.md#scheduled-incremental-afp-backups-aft-afp-backup) |
+| Native Finder mounts (macOS FSKit & Linux FUSE 3) | [macOS FSKit](docs/REFERENCE.md#fskit-extension-macos-26) · [Linux FUSE 3](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) |
+| AppleTalk, LPR & AirPrint printing (virtual & physical printers, AirPrint / IPP 2.0 & IPP Everywhere bridge, LaserWriter Utility) | [AppleTalk Printing (`aft print`)](docs/REFERENCE.md#appletalk-printing-aft-print) |
+| Remote control — ANA 4.0 / ARD 1.x (Observe, Control, 1× Screenshot, GIF Recording, Special Keys, Lock, Chat, Copy Items, Quit, Audio Announce/Talk, Share Screen) | [Apple Network Assistant (`aft ana`)](docs/REFERENCE.md#apple-network-assistant-aft-ana) |
+| Remote control — Timbuktu Pro 3.0–5.0 (System 7.5+ Observe, Control, 1× Screenshot, GIF Recording, Special Keys, FlashNote, Service 4 Clipboard Sync) | [Timbuktu Pro (`aft timbuktu`)](docs/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) |
+| Program Linking, Bidirectional Clipboard Sync, AppleScript Engine & Platinum Script Editor | [Program Linking (`aft ppc`)](docs/REFERENCE.md#program-linking--remote-apple-events-aft-ppc) |
+| Retro Web Proxy & TLS Bridge (HTTPS, HTML/CSS rewriting, Wayback, IRC/mail) | [Retro HTTP Proxy & TLS Bridge (`aft proxy`)](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) |
+| MacIP Gateway (IPv4 over AppleTalk for MacTCP & Open Transport, with NAT or directly on your network) | [MacIP Gateway (`aft macip`)](docs/REFERENCE.md#macip-gateway-aft-macip) |
+| Internet Peering / Trusted Peers (serverless encrypted P2P AppleTalk with automatic safe local LAN bridging, low-latency game DDP priority & Web Demo `wasm0` peering) | [Serverless P2P Trusted Peers (`aft p2p`)](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p) |
+| Headless Daemon & Remote Management (multi-service `aft daemon`, `aftadmin1…` pairing, Browser Admin `/admin/`, `aft mcp --remote`, protocol tunnels & direct LAN HTTPS/WSS) | [Headless Daemon & Remote Control (`aft daemon`)](docs/REFERENCE.md#headless-daemon--remote-management-aft-daemon) |
+| Live Network Map & Chooser (vintage Mac & printer icons, live TX/RX LEDs & direct `Node A → Node B` packet pulses, drag-and-drop upload/print/share, LAN game lobbies, Remote Computer Get Info `⌘I`), zones, AEP ping & Packet Monitor | [AppleTalk Operations (`aft talk`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
+| AppleTalk Phase 1 ↔ Phase 2 Router (EtherTalk, UDP Ethernet / QEMU, LToUDP, TashTalk, AURP), with a firewall for old Macs | [AppleTalk Router (`aft router`)](docs/REFERENCE.md#built-in-appletalk-router-aft-router) |
+| Dial-In Server (ARAP 1.0/2.0 & PPP with auto-detection) | [ARAP & PPP Dial-In (`aft talk arap`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
+| Classic Mac & Apple II NetBoot Server (PowerPC BSDP/TFTP/AFP + Apple IIgs/IIe `a2boot` ATP & AFP 1.1/2.0) | [Classic Mac & Apple II NetBoot (`aft netboot`)](docs/REFERENCE.md#classic-mac-netboot-server-aft-netboot) |
+| Chat rooms for classic Macs, with our own AfterTalk Chat for System 6 to Mac OS 9 or with GlobalTalk Chat, and a Lobby that linked friends share | [Chat Rooms (`aft chat`)](docs/REFERENCE.md#chat-rooms-aft-chat) |
+| Time Server (TimeLord & SNTP/NTP) | [Time Server (`aft time`)](docs/REFERENCE.md#time-server-aft-time) |
+| Classic Mac Archives, Recursive Unpacker, HFS Disk Images, ResEdit Resource Viewer & 68K Disassembler (`.bin`, `.hqx`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`, `DLOG`/`DITL`, `MENU`, `CURS`/`PAT `, `cicn`, `NFNT`, `clut`, `CODE` 68K, `PICT`, `PNTG`, `STAK`, `snd `, `styl`) | [Classic Mac Archives & Resources (`aft mac`)](docs/REFERENCE.md#classic-mac-archives-disk-images--resources-aft-mac) · [Recursive AFP Unpack (`aft afp unpack`)](docs/REFERENCE.md#afp-client-aft-afp-connect) |
+| AI Agents / MCP Server (`aft mcp`) | [Model Context Protocol Server (`aft mcp`)](docs/REFERENCE.md#model-context-protocol-server-aft-mcp) |
+| Channel-Aware Auto-Updates (`aft update`, Sparkle 2, APT/Pacman/AppImage) | [Auto-Updates & Release Automation](docs/REFERENCE.md#channel-aware-auto-updates--release-automation) |
+| WebAssembly Browser App, Virtual LAN Demo & Embed (live Platinum app + Classic Mac emulators on an in-browser AppleTalk LAN, plus WASI embed & browser P2P) | [WebAssembly Browser App & Virtual LAN Demo](docs/REFERENCE.md#webassembly-browser-app-webgl2) · [WebAssembly Embed (`docs/WASM_EMBED.md`)](docs/WASM_EMBED.md) |
+| Full Technical, CLI, REPL, Protocol & Packaging Reference | [Technical, CLI & Protocol Reference](docs/REFERENCE.md) |
 
 ## Development
 
-AfterTalk is written in Swift. Each protocol has its own library in [`Sources/`](Sources/), and the
-desktop app, the `aft` command and the MCP server all use the same ones.
-
+- [`Sources/`](Sources/) contains the Swift libraries, app, command-line tools and browser support.
 - [`Packages/SwiftImGui/`](Packages/SwiftImGui/) draws the classic Mac windows and controls.
-- [`classic/`](classic/) is the chat app for classic Macs, written in C.
-- [`docs/reverse-engineering/`](docs/reverse-engineering/) describes what we learned from Apple’s own software.
-- [`docs/test-matrix/`](docs/test-matrix/) has the results of tests with emulated Macs.
+- [`scripts/`](scripts/) contains the build, packaging and test tools.
+- [`docs/`](docs/) includes screenshots, research notes and the [full technical reference](docs/REFERENCE.md).
 
-[CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send a change. Coding agents also
-follow [AGENTS.md](AGENTS.md).
+Run `swift test` for the Swift test suite. For Classic Mac VM verification, see
+[VM Lab Setup](docs/testing/VM_LAB_SETUP.md), the [Compatibility tests](docs/test-matrix/),
+and [`AGENTS.md`](AGENTS.md).
 
 ## Privacy & telemetry
 
