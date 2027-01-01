@@ -158,6 +158,7 @@ extension ANACommand {
                     }
                     totalSamples += scaled.count
                 }
+                if let failure = capture.failure { throw failure }
             } catch {
                 _ = try? await session.stopAudio()
                 throw error
@@ -328,6 +329,7 @@ extension ANACommand {
                             }
                             txSamples += chunk.count
                         }
+                        if let failure = capture.failure { throw failure }
                     }
                 } catch {
                     rxTask.cancel()

@@ -74,6 +74,7 @@ extension ANAAudioController {
         }
         defer { receiveTask.cancel() }
 
+        var captureError: String?
         try await endingAudio(of: session) {
             if source == 1 && !wavPath.isEmpty {
                 try await sendWAVFile(at: wavPath, session: session, config: config)
@@ -82,9 +83,10 @@ extension ANAAudioController {
                 defer { if streamGeneration == generation { devices.stopCapture() } }
                 statusLine = activeStatus
                 try await sendCapturedAudio(microphone, session: session, config: config)
+                captureError = devices.captureError
             }
         }
-        statusLine = "Talk ended (TX \(packetsSent) pkts, RX \(packetsReceived) pkts)."
+        statusLine = captureError ?? "Talk ended (TX \(packetsSent) pkts, RX \(packetsReceived) pkts)."
     }
 
     private func startMicrophone(config: ANAAudioConfiguration) async throws -> AsyncStream<[Float]> {

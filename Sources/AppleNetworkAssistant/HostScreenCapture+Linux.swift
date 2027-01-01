@@ -7,7 +7,7 @@
 // - **Wayland (`WAYLAND_DISPLAY`)**:
 //   - Enumeration: `swaymsg -t get_outputs` + `swaymsg -t get_tree`, `hyprctl monitors -j`
 //     + `hyprctl clients -j`, or `wlr-randr`.
-//   - Fast capture: `grim -t ppm [-o <output> | -g "<x>,<y> <w>x<h>"] [-s <scale>] -`
+//   - Fast capture (one window: see `HostWindowCapture+Linux.swift`): `grim -t ppm [-o <output> | -g "<x>,<y> <w>x<h>"] [-s <scale>] -`
 //     streaming uncompressed binary `P6` PPM over stdout pipe directly into `ANAPPMDecoder`
 //     (zero disk I/O, zero PNG compression/Inflate overhead!), with clean fallback to
 //     `spectacle` / `gnome-screenshot` on GNOME/KDE Wayland.
@@ -189,8 +189,20 @@ extension ANAHostScreenCapture {
         let sources = try await listCaptureSourcesLinux()
         let env = ProcessInfo.processInfo.environment
         let isWayland = !(env["WAYLAND_DISPLAY"] ?? "").isEmpty
-        let resolved = try resolveLinuxTarget(configuration.target, in: sources, isWayland: isWayland)
+        let resolved = try resolveTarget(configuration.target, in: sources)
         let x11Display = env["DISPLAY"] ?? ""
+
+        // The server keeps the window's own picture while this lives.
+        let windowPicture: X11WindowPicture?
+        if !isWayland, !x11Display.isEmpty, let window = resolved.window {
+            windowPicture = try await withCheckedThrowingContinuation { continuation in
+                linuxCaptureQueue.async {
+                    continuation.resume(with: Result { try X11WindowPicture(window: window.windowID, display: x11Display) })
+                }
+            }
+        } else {
+            windowPicture = nil
+        }
 
         let initialSize: (width: Int, height: Int)? = (resolved.width > 0 && resolved.height > 0)
             ? (resolved.width, resolved.height)
@@ -198,16 +210,16 @@ extension ANAHostScreenCapture {
 
         // Prefer persistent `ffmpeg -f x11grab` raw RGBA stream on X11 when geometry is known!
         if !isWayland, !x11Display.isEmpty, let ffmpegPath = SubprocessRunner.findExecutable("ffmpeg") {
-            let srcX = resolved.window?.x ?? resolved.display?.x ?? 0
-            let srcY = resolved.window?.y ?? resolved.display?.y ?? 0
             let srcW = resolved.width
             let srcH = resolved.height
             if srcW >= 32 && srcH >= 32 {
                 return startFFmpegX11Stream(
                     ffmpegPath: ffmpegPath,
                     x11Display: x11Display,
-                    x: srcX,
-                    y: srcY,
+                    x: resolved.display?.x ?? 0,
+                    y: resolved.display?.y ?? 0,
+                    window: resolved.window?.windowID,
+                    windowPicture: windowPicture,
                     sourceWidth: srcW,
                     sourceHeight: srcH,
                     configuration: configuration
@@ -231,9 +243,11 @@ extension ANAHostScreenCapture {
             qos: .userInitiated
         )
         streamQueue.async {
+            defer { windowPicture?.end() }
             while !controller.isStopped {
                 let startTime = Date()
                 do {
+                    // Nothing while a window can't be shown: the vintage Mac keeps the last picture.
                     let frame = try captureLinuxFrameSync(
                         resolved: resolved,
                         maxWidth: configuration.maxWidth,
@@ -241,7 +255,7 @@ extension ANAHostScreenCapture {
                         isWayland: isWayland
                     )
                     if controller.isStopped { break }
-                    controller.yield(frame)
+                    if let frame { controller.yield(frame) }
                 } catch {
                     controller.finish(throwing: error)
                     return
@@ -271,6 +285,8 @@ extension ANAHostScreenCapture {
         x11Display: String,
         x: Int,
         y: Int,
+        window: UInt32?,
+        windowPicture: X11WindowPicture?,
         sourceWidth: Int,
         sourceHeight: Int,
         configuration: ANAHostCaptureConfiguration
@@ -290,10 +306,14 @@ extension ANAHostScreenCapture {
             "-f", "x11grab",
             "-draw_mouse", configuration.showsCursor ? "1" : "0",
             "-framerate", fpsString,
-            "-video_size", "\(sourceWidth)x\(sourceHeight)",
-            "-i", "\(x11Display)+\(max(0, x)),\(max(0, y))",
         ]
-        if outSize.width != sourceWidth || outSize.height != sourceHeight {
+        if let window {
+            // The window itself, wherever it is, and not the area of the screen where it was.
+            args += ["-window_id", "\(window)", "-i", x11Display]
+        } else {
+            args += ["-video_size", "\(sourceWidth)x\(sourceHeight)", "-i", "\(x11Display)+\(max(0, x)),\(max(0, y))"]
+        }
+        if window != nil || outSize.width != sourceWidth || outSize.height != sourceHeight {
             args.append(contentsOf: ["-vf", "scale=\(outSize.width):\(outSize.height):flags=bilinear"])
         }
         args.append(contentsOf: [
@@ -316,6 +336,7 @@ extension ANAHostScreenCapture {
             qos: .userInitiated
         )
         readerQueue.async {
+            defer { windowPicture?.end() }
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: ffmpegPath)
             proc.arguments = ffmpegArgs
@@ -378,17 +399,6 @@ extension ANAHostScreenCapture {
         )
     }
 
-    private static func resolveLinuxTarget(
-        _ target: ANAHostCaptureTarget, in sources: ANAHostCaptureSources, isWayland: Bool
-    ) throws -> ANAResolvedCaptureTarget {
-        let resolved = try resolveTarget(target, in: sources)
-        if isWayland { return resolved }
-        guard let visible = ANALinuxCaptureParser.visiblePart(of: resolved, displays: sources.displays) else {
-            throw ANAHostCaptureError.sourceNotFound("\(resolved.label) is outside the screen.")
-        }
-        return visible
-    }
-
     // MARK: - Linux One-Shot Capture
 
     /// Synchronous single-frame Linux capture executed strictly on a dedicated `DispatchQueue`.
@@ -397,14 +407,18 @@ extension ANAHostScreenCapture {
         maxWidth: Int?,
         maxHeight: Int?,
         isWayland: Bool
-    ) throws -> ANARGBAImage {
+    ) throws -> ANARGBAImage? {
+        if isWayland, let window = resolved.window {
+            guard let grim = SubprocessRunner.findExecutable("grim") else {
+                throw ANAHostCaptureError.unsupportedPlatform("Install `grim` to share one window.")
+            }
+            return try captureWaylandWindow(id: window.id, grim: grim, maxWidth: maxWidth, maxHeight: maxHeight)
+        }
         if isWayland {
             // 1. Preferred fast path: `grim -t ppm -` (uncompressed binary P6 PPM directly over stdout, zero disk I/O).
             if let grim = SubprocessRunner.findExecutable("grim") {
                 var args: [String] = ["-t", "ppm"]
-                if let win = resolved.window, win.width > 0 && win.height > 0 {
-                    args.append(contentsOf: ["-g", "\(win.x),\(win.y) \(win.width)x\(win.height)"])
-                } else if let disp = resolved.display, !disp.nativeID.isEmpty {
+                if let disp = resolved.display, !disp.nativeID.isEmpty {
                     args.append(contentsOf: ["-o", disp.nativeID])
                 }
                 // Ask `grim` to downscale natively when capturing large monitors to smaller Classic Mac sizes.
@@ -449,12 +463,12 @@ extension ANAHostScreenCapture {
             }
         }
 
-        // X11 fast path 2: single-frame `ffmpeg -f x11grab -frames:v 1 -f rawvideo -pix_fmt rgba pipe:1`.
-        if let ffmpegBin = SubprocessRunner.findExecutable("ffmpeg"),
+        // X11 fast path 2, for a display only: single-frame `ffmpeg -f x11grab -frames:v 1 -f rawvideo -pix_fmt rgba pipe:1`.
+        if resolved.window == nil, let ffmpegBin = SubprocessRunner.findExecutable("ffmpeg"),
            let x11Display = ProcessInfo.processInfo.environment["DISPLAY"], !x11Display.isEmpty,
            resolved.width > 0 && resolved.height > 0 {
-            let x = resolved.window?.x ?? resolved.display?.x ?? 0
-            let y = resolved.window?.y ?? resolved.display?.y ?? 0
+            let x = resolved.display?.x ?? 0
+            let y = resolved.display?.y ?? 0
             let outSize = ANAPixelConverter.computeCaptureSize(
                 sourceWidth: resolved.width,
                 sourceHeight: resolved.height,

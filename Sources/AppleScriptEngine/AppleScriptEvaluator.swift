@@ -185,6 +185,14 @@ private final class ExecutionContext {
         } catch let err as AppleScriptError {
             recordEvent(kind: .error, target: currentTargetLabel, summary: "Error (\(err.errorNumber))", detail: err.localizedDescription)
             throw err
+        } catch {
+            // Program Linking and network errors. They end the log and have a number like every other error.
+            let failure = AppleScriptError.transportError(message: error.localizedDescription)
+            recordEvent(
+                kind: .error, target: currentTargetLabel, summary: "Error (\(failure.errorNumber))",
+                detail: failure.localizedDescription
+            )
+            throw failure
         }
 
         return AppleScriptExecutionResult(
@@ -1784,7 +1792,7 @@ private final class ExecutionContext {
         }
         guard let resolved = target.resolver.resolveVerb(named: verb) else {
             throw AppleScriptError.runtimeError(
-                message: "Application '\(target.spec.application)' does not understand command '\(verb)'.",
+                message: "Application '\(EPPCURL.redactingPassword(in: target.spec.application))' does not understand command '\(verb)'.",
                 number: -1708,
                 location: loc
             )
@@ -1877,6 +1885,9 @@ private final class ExecutionContext {
             throw AppleScriptError.appleEventError(
                 code: -1712, message: "AppleEvent timed out.", target: target.spec.displayLabel
             )
+        } catch let error as AEDescCodecError where error.isUnencodableText {
+            // errAECoercionFail: the value can't be made into the text that classic programs understand.
+            throw AppleScriptError.runtimeError(message: error.localizedDescription + ".", number: -1700)
         }
         guard let reply else {
             recordEvent(
@@ -1934,7 +1945,7 @@ private final class ExecutionContext {
     // MARK: - Variable Scope & Utilities
 
     private func lookupVariable(_ name: String) -> AppleScriptValue? {
-        let key = name.lowercased()
+        let key = AppleScriptToken.bareName(name).lowercased()
         if let scope = localScopes.last, !scope.globals.contains(key), let val = scope.variables[key] {
             return val
         }
@@ -1943,14 +1954,14 @@ private final class ExecutionContext {
 
     /// Whether the script itself uses `name`: it has a value or was declared.
     private func isVariable(_ name: String) -> Bool {
-        let key = name.lowercased()
+        let key = AppleScriptToken.bareName(name).lowercased()
         if lookupVariable(name) != nil || scriptGlobals.contains(key) { return true }
         guard let scope = localScopes.last else { return scriptLocals.contains(key) }
         return scope.globals.contains(key) || scope.locals.contains(key)
     }
 
     private func setVariable(_ name: String, value: AppleScriptValue) {
-        let key = name.lowercased()
+        let key = AppleScriptToken.bareName(name).lowercased()
         if let scope = localScopes.last, !scope.globals.contains(key) {
             localScopes[localScopes.count - 1].variables[key] = value
         } else {

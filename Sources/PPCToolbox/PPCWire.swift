@@ -1432,17 +1432,16 @@ public struct EPPCURL: Equatable, Sendable {
     }
 
     /// `raw` without the password of an `eppc://` address, for logs and labels. Text that isn't such an
-    /// address comes back unchanged. The user name and password are split the way `parse(_:)` splits them,
-    /// but nothing is rejected, so an address that doesn't parse is safe to show as well.
+    /// address comes back unchanged. Nothing is rejected, so an address that doesn't parse is safe
+    /// to show as well. A password may have been typed with a `/`, `:` or `@` in it, so everything from the first
+    /// `:` to the last `@` is left out, also where `parse(_:)` would end the password earlier.
     public static func redactingPassword(in raw: String) -> String {
         let prefix = "eppc://"
         guard let start = raw.firstIndex(where: { !$0.isWhitespace }),
               raw[start...].prefix(prefix.count).lowercased() == prefix else { return raw }
         let authorityStart = raw.index(start, offsetBy: prefix.count)
-        let authorityEnd = raw[authorityStart...].firstIndex(of: "/") ?? raw.endIndex
-        let authority = raw[authorityStart..<authorityEnd]
-        guard let at = authority.lastIndex(of: "@"),
-              let colon = authority[..<at].firstIndex(of: ":") else { return raw }
+        guard let at = raw[authorityStart...].lastIndex(of: "@"),
+              let colon = raw[authorityStart..<at].firstIndex(of: ":") else { return raw }
         return String(raw[..<colon]) + String(raw[at...])
     }
 

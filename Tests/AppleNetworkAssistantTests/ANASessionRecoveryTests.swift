@@ -409,20 +409,6 @@ struct ANASessionRecoveryTests {
         #expect(ANALinuxCaptureParser.grimScale(for: small, maxWidth: 1024, maxHeight: 768) == 1)
     }
 
-    @Test("Only the part of a window that is on the screen is captured")
-    func windowOffScreen() {
-        let displays = [ANAHostDisplay(index: 1, name: "HDMI-1", width: 1000, height: 800)]
-        func visible(x: Int, y: Int) -> ANAHostWindow? {
-            let window = ANAHostWindow(id: "1", title: "Notes", appName: "Notes", x: x, y: y, width: 400, height: 300)
-            return ANALinuxCaptureParser.visiblePart(
-                of: ANAResolvedCaptureTarget(window: window, width: 400, height: 300, label: "Notes"), displays: displays
-            )?.window
-        }
-        #expect(visible(x: 10, y: 20).map { [$0.x, $0.y, $0.width, $0.height] } == [10, 20, 400, 300])
-        #expect(visible(x: -100, y: 700).map { [$0.x, $0.y, $0.width, $0.height] } == [0, 700, 300, 100])
-        #expect(visible(x: 1000, y: 0) == nil)
-    }
-
     private func copy(diskTime: Duration, waitLimit: Duration) async throws -> UInt64 {
         let session = ANASession(
             endpoint: ANAClientEndpoint(name: "Mac", host: "127.0.0.1"),

@@ -480,6 +480,7 @@ aft ana input --transport udp --password-stdin 192.168.10.21 --action type --tex
 aft ana share-screen --list-sources
 aft ana share-screen --transport udp --password-stdin --display 1 --fps 5 --duration 30 192.168.10.21
 aft ana share-screen --transport udp --password-stdin --window "Keynote" --fps 5 --duration 30 192.168.10.21
+# One window on Linux never shows what covers it: X11 needs the Composite extension; on Sway and Hyprland the picture stands still meanwhile (menus and notifications can show)
 aft ana share-screen --interface vmenet0 --password-stdin --image slide.png --duration 15 "Lab PowerMac G3"
 aft ana share-screen --interface vmenet0 --password-stdin --image photo.png --encoding 8bit "Lab PowerMac G3"
 
