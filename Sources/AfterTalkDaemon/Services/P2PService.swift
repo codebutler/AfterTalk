@@ -95,7 +95,7 @@ final class P2PService: ManagedService {
     static let kind = DaemonServiceKind.p2p
 
     let id: String
-    private let manager: P2PManager
+    let manager: P2PManager
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let config = start.config
@@ -120,6 +120,7 @@ final class P2PService: ManagedService {
                 settings.relays = relays
             }
             settings.turnServer = turnServer
+            if let lobby = config["lobby"]?.boolValue { settings.lobbyEnabled = lobby }
             if let autoBridge = config["auto_lan_bridge"]?.boolValue { settings.autoLANBridge.enabled = autoBridge }
             if let interfaces = config["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue) {
                 settings.autoLANBridge.interfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(interfaces)

@@ -13,6 +13,7 @@ import Glibc
 import Logging
 import Utilities
 import AFPServer
+import AfterTalkChat
 import AppleTalkCore
 import AppleTalkP2P
 import AppleTalkRouter
@@ -622,8 +623,21 @@ struct P2PCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Optional Peer Code (aft1...) or Invite URI to send a Trust Request to on startup (repeatable)")
         var trust: [String] = []
 
+        @Flag(inversion: .prefixedNo, help: "Take part in the chat Lobby that peers share, by passing on what its people say (default: --lobby)")
+        var lobby: Bool = true
+
+        @Option(name: .long, help: "Enter the Lobby under this name: shows what people say, and sends each line you type ('/me waves' tells what you do)")
+        var lobbyName: String?
+
         @Flag(name: .long, help: "Emit newline-delimited JSON status events on stdout")
         var statusJson: Bool = false
+
+        func validate() throws {
+            if lobbyName != nil, !lobby { throw ValidationError("--lobby-name needs the Lobby. Leave out --no-lobby.") }
+            if let lobbyName, lobbyName.trimmingCharacters(in: .whitespaces).isEmpty {
+                throw ValidationError("--lobby-name must not be empty.")
+            }
+        }
 
         func run() async throws {
             globalOptions.configureLogging()
@@ -669,7 +683,8 @@ struct P2PCommand: AsyncParsableCommand {
                     enabled: autoLanBridge,
                     interfaces: interface,
                     fallbackZoneName: zone
-                )
+                ),
+                lobbyEnabled: lobby
             )
             let manager = P2PManager(
                 identity: identity,
@@ -753,8 +768,8 @@ struct P2PCommand: AsyncParsableCommand {
                       let line = String(data: data, encoding: .utf8) else {
                     return
                 }
-                print(line)
-                fflush(nil)
+                // Not with `fflush(nil)`, which waits for a thread that reads what someone types.
+                printAtOnce(line)
             }
 
             if !trust.isEmpty {
@@ -925,14 +940,67 @@ struct P2PCommand: AsyncParsableCommand {
                     }
                 }
             }
+            let chat = await enterLobby(of: manager, emitJSON: emitJSON)
             await CLIServerTelemetry.withHeartbeat {
                 await shutdown.wait()
             }
 
+            for task in chat { task.cancel() }
             // The file server goes first, while its clients can still hear it say goodbye.
             events.cancel()
             await afpServer?.stop()
             await manager.stop()
+        }
+
+        /// Shows the conversation in the Lobby and sends what the person types, if they want to be there.
+        private func enterLobby(
+            of manager: P2PManager, emitJSON: @escaping @Sendable ([String: Any]) -> Void
+        ) async -> [Task<Void, Never>] {
+            guard let lobbyName else { return [] }
+            let (lobby, statusJson, me) = (manager.lobby, statusJson, LobbyPerson(name: lobbyName))
+            @Sendable func show(_ line: LobbyLine) {
+                if statusJson {
+                    emitJSON([
+                        "event": "lobby_line", "name": line.person.name, "node": line.node, "text": line.text,
+                        "isAction": line.isAction, "isOwn": line.isOwn,
+                    ])
+                } else {
+                    let time = line.date.formatted(date: .omitted, time: .shortened)
+                    let name = "\(line.person.name)/\(line.node)"
+                    printAtOnce("[\(time)] " + (line.isAction ? "* \(name) \(line.text)" : "\(name): \(line.text)"))
+                }
+            }
+            if !statusJson {
+                printAtOnce("You are in the Lobby as \(lobbyName). People beyond your own peers can see you and read what you write.")
+            }
+            let updates = await lobby.updates()
+            for line in await lobby.lines.suffix(20) { show(line) }
+            await lobby.setPeople([me])
+            return [
+                Task {
+                    for await update in updates {
+                        switch update {
+                        case .line(let line): show(line)
+                        case .people:
+                            let nodes = await lobby.nodes
+                            emitJSON([
+                                "event": "lobby_people",
+                                "nodes": nodes.map { ["name": $0.name, "people": $0.people.map(\.name)] as [String: Any] },
+                            ])
+                        }
+                    }
+                },
+                Task {
+                    while let line = await TerminalHelpers.readLineAsync() {
+                        let isAction = line.hasPrefix("/me ")
+                        do {
+                            try await lobby.post(isAction ? String(line.dropFirst(4)) : line, as: me, isAction: isAction)
+                        } catch {
+                            complain(error)
+                        }
+                    }
+                },
+            ]
         }
     }
 }

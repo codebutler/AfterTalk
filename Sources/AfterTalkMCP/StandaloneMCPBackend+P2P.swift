@@ -8,13 +8,16 @@
 import Foundation
 public import MCP
 import AFPServer
+import AfterTalkDaemon
 public import AppleTalkP2P
 
 extension StandaloneMCPBackend {
 
     // MARK: - P2P Trusted Peers (`p2p_*`)
 
-    func ensureP2PManager() throws -> P2PManager {
+    /// The node of the daemon's `p2p` service if that runs, otherwise this backend's own.
+    func ensureP2PManager() async throws -> P2PManager {
+        if let running = await daemonSupervisor.peerManager { return running }
         if let existing = p2pManager { return existing }
         let identity = try NodeIdentity.loadOrCreate()
         let store = TrustStore()
@@ -24,7 +27,7 @@ extension StandaloneMCPBackend {
     }
 
     public func p2pStatus(includeDirectory: Bool, query: String?, accessFilter: String?) async throws -> Value {
-        let mgr = try ensureP2PManager()
+        let mgr = try await ensureP2PManager()
         let cfg = await mgr.currentConfig()
         let snap = await mgr.snapshot()
         return Self.encodeP2PSnapshot(
@@ -150,8 +153,14 @@ extension StandaloneMCPBackend {
     }
 
     public func p2pConfigure(params: [String: Value]) async throws -> Value {
-        let mgr = try ensureP2PManager()
-        let enabled = params["enabled"]?.boolValue
+        let mgr = try await ensureP2PManager()
+        var enabled = params["enabled"]?.boolValue
+        if await daemonSupervisor.peerManager != nil {
+            guard enabled != false else {
+                throw AfterTalkMCPError.invalidArgument("Peer Sharing runs as the service 'p2p'. Use service_stop to turn it off.")
+            }
+            enabled = nil
+        }
         if let enabled { p2pDesiredEnabled = enabled }
         if enabled == false && p2pStarted {
             p2pStarted = false
@@ -175,6 +184,7 @@ extension StandaloneMCPBackend {
             if let relays = params["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty { cfg.relays = relays }
             cfg.turnServer = turnServer
             if let autoBridge = params["auto_lan_bridge"]?.boolValue { cfg.autoLANBridge.enabled = autoBridge }
+            if let lobby = params["lobby"]?.boolValue { cfg.lobbyEnabled = lobby }
             if let bridgeIfaces = params["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue) {
                 cfg.autoLANBridge.interfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(bridgeIfaces)
             }
@@ -204,7 +214,7 @@ extension StandaloneMCPBackend {
         permissions: [String: Value]?,
         shareOverrides: [String: String]?
     ) async throws -> Value {
-        let mgr = try ensureP2PManager()
+        let mgr = try await ensureP2PManager()
         let result = try await Self.executeP2PPeerAction(
             on: mgr,
             action: action,

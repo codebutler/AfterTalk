@@ -45,6 +45,7 @@ extension MCPToolRegistrar {
                 "turn_username": ["type": "string"],
                 "turn_password": ["type": "string"],
                 "relay_only": ["type": "boolean", "description": "Connect to peers only through the TURN relay."],
+                "lobby": ["type": "boolean", "description": "Take part in the chat Lobby that trusted peers share, by passing on what its people say (default true)."],
                 "auto_lan_bridge": ["type": "boolean", "description": "Automatically attach a safe soft-seed local AppleTalk LAN bridge when trusted peers have bridge_local_macs enabled (default true)."],
                 "auto_lan_bridge_interfaces": ["type": "array", "items": ["type": "string"], "description": "Optional explicit local AppleTalk interfaces (e.g. en0, ltoudp, tashtalk@/dev/...) for automatic soft-seed LAN bridging."],
             ]),
