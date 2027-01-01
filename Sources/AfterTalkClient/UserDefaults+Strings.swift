@@ -1,7 +1,7 @@
 // UserDefaults+Strings.swift
 // AfterTalkClient
 
-import Foundation
+public import Foundation
 
 /// Lists of strings in `UserDefaults`, as JSON. In the browser version `UserDefaults` crashes when it is given an array.
 extension UserDefaults {
