@@ -12,10 +12,10 @@ import ServiceManagement
 #elseif os(Linux)
 import Glibc
 import AFPFuse
-import AFPProtocol
 #endif
 import Foundation
 import Dispatch
+import AFPProtocol
 import AfterTalkClient
 import AppleTalkCore
 import Shared
