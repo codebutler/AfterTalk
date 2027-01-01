@@ -465,7 +465,9 @@ export function createWasiShim(options = {}) {
       if (!entry) return ERRNO_BADF;
       const node = vfs.get(entry.path);
       if (!node || node.type !== 'dir') return ERRNO_NOTDIR;
-      const children = listChildren(entry.path);
+      // One listing serves the whole walk, else deleting entries during it would skip others.
+      if (Number(cookie) === 0 || !entry.listing) entry.listing = listChildren(entry.path);
+      const children = entry.listing;
       const dv = view();
       const mem = u8();
       let pos = 0;

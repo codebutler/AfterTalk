@@ -63,6 +63,19 @@ export function parseNostrEventFrame(text) {
   };
 }
 
+const CONFIRMATION_TIMEOUT_MS = 5000;
+
+/** A relay's answer to a published event: `["OK", <event id>, <true|false>, <message>]` (NIP-01). */
+function parseNostrOKFrame(text) {
+  try {
+    const frame = JSON.parse(text);
+    if (!Array.isArray(frame) || frame[0] !== 'OK' || typeof frame[1] !== 'string') return null;
+    return { id: frame[1], accepted: frame[2] === true };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Multi-relay NIP-01 Nostr signaling pool matching `Sources/AppleTalkP2P/TrysteroSignaling.swift`.
  */
@@ -102,6 +115,8 @@ export class NostrRelayPool {
     this._slots = new Map();
     this._seenIds = new Set();
     this._seenOrder = [];
+    /** @type {Map<string, { slots: Set<object>, settle: (accepted: boolean) => void }>} event id -> relays that have not answered */
+    this._confirmations = new Map();
 
     for (const url of this.relays) {
       this._slots.set(url, this._makeSlot(url));
@@ -160,6 +175,7 @@ export class NostrRelayPool {
   stop() {
     if (!this.running) return;
     this.running = false;
+    for (const waiting of Array.from(this._confirmations.values())) waiting.settle(false);
     for (const slot of this._slots.values()) {
       if (slot.reconnectTimer) {
         clearTimeout(slot.reconnectTimer);
@@ -216,6 +232,31 @@ export class NostrRelayPool {
     });
   }
 
+  /**
+   * Publishes an event that relays store. Resolves to whether a relay said that it took it
+   * (NIP-01, `["OK", <event id>, true, ...]`).
+   */
+  publishConfirmed(topicTag, content) {
+    const { id, slots } = this._publish({ secretKey32: this._ephemeralSecret, kind: 30078, topicTag, content });
+    if (slots.length === 0) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const settle = (accepted) => {
+        clearTimeout(timer);
+        this._confirmations.delete(id);
+        resolve(accepted);
+      };
+      const timer = setTimeout(() => settle(false), CONFIRMATION_TIMEOUT_MS);
+      timer.unref?.();
+      this._confirmations.set(id, { slots: new Set(slots), settle });
+    });
+  }
+
+  /** The event fails once no relay is left that could still take it. */
+  _refuse(id, slot) {
+    const waiting = this._confirmations.get(id);
+    if (waiting?.slots.delete(slot) && waiting.slots.size === 0) waiting.settle(false);
+  }
+
   /** Publishes content that relays store and that replaces what `secretKey32` published there before. */
   publishReplacing(topicTag, content, secretKey32) {
     return this._publish({ secretKey32, kind: 30078, topicTag, content, dTag: topicTag });
@@ -224,17 +265,17 @@ export class NostrRelayPool {
   _publish(fields) {
     const built = buildSignedNostrEvent(fields);
     this._recordSeen(built.id);
-    let sent = 0;
+    const slots = [];
     for (const slot of this._slots.values()) {
       if (slot.state === 'connected' && slot.ws) {
         if (this._sendRaw(slot, built.frame)) {
           slot.eventsPublished++;
-          sent++;
+          slots.push(slot);
         }
       }
     }
-    if (sent > 0) this._emitStatus();
-    return { id: built.id, sentCount: sent, event: built.event };
+    if (slots.length > 0) this._emitStatus();
+    return { id: built.id, sentCount: slots.length, slots, event: built.event };
   }
 
   connectedRelayCount() {
@@ -309,6 +350,11 @@ export class NostrRelayPool {
       if (!this.running || slot.ws !== ws) return;
       const text = typeof ev?.data === 'string' ? ev.data : '';
       if (!text || text.length > MAX_MESSAGE_CHARS) return;
+      if (this._confirmations.size > 0) {
+        const answer = parseNostrOKFrame(text);
+        if (answer?.accepted) this._confirmations.get(answer.id)?.settle(true);
+        else if (answer) this._refuse(answer.id, slot);
+      }
       const parsed = parseNostrEventFrame(text);
       if (!parsed) return;
       slot.eventsReceived++;
@@ -335,6 +381,7 @@ export class NostrRelayPool {
     ws.onclose = () => {
       if (slot.ws !== ws) return;
       slot.ws = null;
+      for (const id of Array.from(this._confirmations.keys())) this._refuse(id, slot);
       if (!this.running) {
         slot.state = 'disconnected';
         this._emitStatus();
