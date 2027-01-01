@@ -25,6 +25,7 @@
 
 #if os(Linux)
 import Foundation
+import Glibc
 import Utilities
 
 extension ANAHostScreenCapture {
@@ -316,7 +317,8 @@ extension ANAHostScreenCapture {
                     size = newSize
                     continue
                 }
-                controller.finish(throwing: failure)
+                let isClosed = windowPicture.map { $0.size() == nil } ?? false
+                controller.finish(throwing: isClosed ? .sourceNotFound("The shared window was closed.") : failure)
                 return
             }
         }
@@ -391,7 +393,19 @@ extension ANAHostScreenCapture {
         let readHandle = outPipe.fileHandleForReading
         var frameBuf = [UInt8]()
         frameBuf.reserveCapacity(frameByteCount)
-        var nextSizeCheck = ContinuousClock.now + .milliseconds(500)
+        // ffmpeg keeps waiting for a window that was closed, and cuts off one that grows.
+        let sizeCheck = windowPicture.map { picture in
+            let timer = DispatchSource.makeTimerSource(queue: linuxCaptureQueue)
+            timer.schedule(deadline: .now() + .milliseconds(500), repeating: .milliseconds(500))
+            timer.setEventHandler {
+                if let now = picture.size(), now == size { return }
+                // Not terminate(): ffmpeg can take seconds to act on it.
+                if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+            }
+            timer.resume()
+            return timer
+        }
+        defer { sizeCheck?.cancel() }
         while !controller.isStopped {
             let chunk = readHandle.availableData
             if chunk.isEmpty { break }
@@ -402,10 +416,6 @@ extension ANAHostScreenCapture {
                 if let image = try? ANARGBAImage(width: outSize.width, height: outSize.height, rgba: pixels) {
                     controller.yield(image)
                 }
-            }
-            if let windowPicture, .now >= nextSizeCheck {
-                nextSizeCheck = .now + .milliseconds(500)
-                if let now = windowPicture.size(), now != size { break }
             }
         }
 
