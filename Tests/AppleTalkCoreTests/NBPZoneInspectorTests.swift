@@ -5,113 +5,10 @@
 // zone grouping, entity filtering/sorting, service categorization, CLI `--type`/`--all`
 // query resolution, and tabular output formatting.
 
-import Testing
 import Foundation
+import TestSupport
+import Testing
 @testable import AppleTalkCore
-
-// MARK: - Deterministic Scripted Datagram IO
-
-private actor ScriptedInspectorIO: AppleTalkDatagramIO {
-    struct SentDatagram: Sendable {
-        let destination: AppleTalkAddress
-        let sourceSocket: UInt8
-        let protocolType: UInt8
-        let payload: Data
-    }
-
-    private var sent: [SentDatagram] = []
-    private var incoming: [AppleTalkDatagram] = []
-    private var waiter: CheckedContinuation<AppleTalkDatagram?, Never>?
-    private var closed = false
-    private let responder: @Sendable (SentDatagram) -> [AppleTalkDatagram]
-
-    init(responder: @escaping @Sendable (SentDatagram) -> [AppleTalkDatagram]) {
-        self.responder = responder
-    }
-
-    func open(interface: String, promiscuous: Bool) async throws {}
-    func close() async {
-        closed = true
-        if let w = waiter {
-            waiter = nil
-            w.resume(returning: nil)
-        }
-    }
-    func setLocalAddress(network: UInt16, node: UInt8) async throws {}
-
-    func sendDDP(
-        destination: AppleTalkAddress,
-        sourceSocket: UInt8,
-        protocolType: UInt8,
-        payload: Data
-    ) async throws {
-        let record = SentDatagram(
-            destination: destination,
-            sourceSocket: sourceSocket,
-            protocolType: protocolType,
-            payload: payload
-        )
-        sent.append(record)
-        let responses = responder(record)
-        guard !responses.isEmpty else { return }
-        if let w = waiter {
-            waiter = nil
-            incoming.append(contentsOf: responses.dropFirst())
-            w.resume(returning: responses[0])
-        } else {
-            incoming.append(contentsOf: responses)
-        }
-    }
-
-    func sendDDPBatch(
-        destination: AppleTalkAddress,
-        sourceSocket: UInt8,
-        protocolType: UInt8,
-        payloads: [Data]
-    ) async throws {
-        for payload in payloads {
-            try await sendDDP(
-                destination: destination,
-                sourceSocket: sourceSocket,
-                protocolType: protocolType,
-                payload: payload
-            )
-        }
-    }
-
-    func readDDP() async throws -> AppleTalkDatagram? {
-        if !incoming.isEmpty {
-            return incoming.removeFirst()
-        }
-        if closed || Task.isCancelled {
-            return nil
-        }
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { cont in
-                if !self.incoming.isEmpty {
-                    cont.resume(returning: self.incoming.removeFirst())
-                    return
-                }
-                if self.closed || Task.isCancelled {
-                    cont.resume(returning: nil)
-                    return
-                }
-                self.waiter = cont
-            }
-        } onCancel: {
-            Task { await self.cancelWaiter() }
-        }
-    }
-
-    private func cancelWaiter() {
-        if let w = waiter {
-            waiter = nil
-            w.resume(returning: nil)
-        }
-    }
-
-    func sentDatagrams() -> [SentDatagram] { sent }
-}
 
 @Suite("NBP & Zone Inspector Tests")
 struct NBPZoneInspectorTests {
@@ -151,7 +48,7 @@ struct NBPZoneInspectorTests {
             NBPTuple(network: 65280, node: 199, socket: 249, object: "Marathon Arena", type: "Marathon Infinity", zone: "*"),
         ]
 
-        let io = ScriptedInspectorIO { sent in
+        let io = ScriptedDatagramIO { sent in
             guard sent.protocolType == DDPConstants.protocolNBP,
                   let (id, req) = NBPParser.parseLookupRequest(sent.payload),
                   req.object == "=",
@@ -204,7 +101,7 @@ struct NBPZoneInspectorTests {
 
     @Test("Zoneless lookup rejects concrete non-wildcard zone without sending packets")
     func testZonelessRejectsConcreteZone() async throws {
-        let io = ScriptedInspectorIO { _ in [] }
+        let io = ScriptedDatagramIO { _ in [] }
         let results = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
             io: io,
             localAddress: AppleTalkAddress(network: 65280, node: 1, socket: 0),
@@ -251,7 +148,7 @@ struct NBPZoneInspectorTests {
             isExtended: true,
             defaultZone: "Engineering"
         )
-        let io = ScriptedInspectorIO { sent in
+        let io = ScriptedDatagramIO { sent in
             guard let parsed = NBPParser.parseSingleTupleRequest(sent.payload) else { return [] }
             let macs: [String: (UInt16, [String])] = [
                 "Accounting": (400, ["Quadra", "Archive Mac"]), "Engineering": (100, ["Quadra", "Other"]),
@@ -287,7 +184,7 @@ struct NBPZoneInspectorTests {
         (String(repeating: "a", count: 33), String(repeating: "a", count: 32), false),
     ])
     func comparesHostNames(name: String, host: String, isFound: Bool) async throws {
-        let io = ScriptedInspectorIO { sent in
+        let io = ScriptedDatagramIO { sent in
             // A host compares names by Table D-2.
             guard let parsed = NBPParser.parseSingleTupleRequest(sent.payload),
                   AppleTalkNameCodec.matchesNBPField(pattern: parsed.tuple.object, value: host) else { return [] }
@@ -317,7 +214,7 @@ struct NBPZoneInspectorTests {
             address: AppleTalkAddress(network: 1, node: 1, socket: 0),
             networkRange: AppleTalkNetworkRange(start: 1, end: 1), isExtended: false, defaultZone: nil
         )
-        let io = ScriptedInspectorIO { sent in
+        let io = ScriptedDatagramIO { sent in
             guard let parsed = NBPParser.parseSingleTupleRequest(sent.payload) else { return [] }
             return (hosts[parsed.tuple.zone] ?? []).enumerated().map { index, host in
                 AppleTalkDatagram(
@@ -346,7 +243,7 @@ struct NBPZoneInspectorTests {
             defaultZone: "Engineering"
         )
 
-        let io = ScriptedInspectorIO { sent in
+        let io = ScriptedDatagramIO { sent in
             guard sent.protocolType == DDPConstants.protocolNBP,
                   let parsed = NBPParser.parseSingleTupleRequest(sent.payload),
                   parsed.function == NBPConstants.brRq else {
@@ -416,7 +313,7 @@ struct NBPZoneInspectorTests {
 
     @Test("End-to-end inspectNetwork fetches ZIP GetZoneList and queries every zone")
     func testInspectNetworkEndToEnd() async throws {
-        let io = ScriptedInspectorIO { sent in
+        let io = ScriptedDatagramIO { sent in
             // 1. ZIP GetNetInfo Request -> reply with router & defaultZone
             if sent.protocolType == ZIPConstants.ddpProtocolType,
                ZIPParser.parseGetNetInfoRequest(sent.payload) != nil {
@@ -676,7 +573,7 @@ struct NBPZoneInspectorTests {
         )
         let zones = (1...260).map { String(format: "Zone-%03d", $0) }
 
-        let io = ScriptedInspectorIO { sent in
+        let io = ScriptedDatagramIO { sent in
             guard sent.protocolType == DDPConstants.protocolNBP,
                   let parsed = NBPParser.parseSingleTupleRequest(sent.payload),
                   parsed.function == NBPConstants.brRq else {
@@ -733,7 +630,7 @@ struct NBPZoneInspectorTests {
         )
         let zones = (1...260).map { String(format: "Zone-%03d", $0) }
 
-        let io = ScriptedInspectorIO { sent in
+        let io = ScriptedDatagramIO { sent in
             guard sent.protocolType == DDPConstants.protocolNBP,
                   let parsed = NBPParser.parseSingleTupleRequest(sent.payload),
                   parsed.function == NBPConstants.brRq else {
@@ -782,7 +679,7 @@ struct NBPZoneInspectorTests {
         let localAddr = AppleTalkAddress(network: 100, node: 5, socket: 0)
         let replySocket: UInt8 = 0x26
 
-        let io = ScriptedInspectorIO { sent in
+        let io = ScriptedDatagramIO { sent in
             guard sent.protocolType == DDPConstants.protocolNBP,
                   let (id, _) = NBPParser.parseLookupRequest(sent.payload) else {
                 return []

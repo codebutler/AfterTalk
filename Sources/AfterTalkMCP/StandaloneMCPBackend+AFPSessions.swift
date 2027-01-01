@@ -362,9 +362,12 @@ extension StandaloneMCPBackend {
         }
     }
 
-    /// Host path for a caller-supplied `rawPath`, limited to `configuration.allowedLocalRoots`.
+    /// Host path for a caller-supplied `rawPath`, limited to `configuration.allowedLocalRoots` and never one
+    /// of `configuration.privateLocalPaths`.
     nonisolated func resolveLocalPath(_ rawPath: String) throws -> String {
-        try MCPLocalPathGuard.resolve(rawPath, allowedRoots: configuration.allowedLocalRoots)
+        try MCPLocalPathGuard.resolve(
+            rawPath, allowedRoots: configuration.allowedLocalRoots, privatePaths: configuration.privateLocalPaths
+        )
     }
 
     /// Like ``resolveLocalPath(_:)``, for a file that is read with its resource fork. On Linux that comes from

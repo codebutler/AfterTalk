@@ -1207,6 +1207,7 @@ public final class DaemonProtocolTunnelHandler: Sendable {
 
     // MARK: Shared Non-Blocking SwiftNIO Raw TCP Proxy
 
+    /// Carries a TCP connection to `host` over `channel` until either side is done, then closes both.
     private static func bridgeRawTCPStream(
         host: String,
         port: UInt16,
@@ -1226,6 +1227,8 @@ public final class DaemonProtocolTunnelHandler: Sendable {
             throw error
         }
         await TunnelTCPBridge.run(connection, tunnel: channel, endsWithTCP: false)
+        // Nobody reads the channel from here on. The client may be waiting for credit to send more.
+        await channel.close()
         try? await group.shutdownGracefully()
     }
 }
