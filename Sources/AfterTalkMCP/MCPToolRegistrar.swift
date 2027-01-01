@@ -62,10 +62,11 @@ public enum MCPToolRegistrar {
                 let resolvedClientName: String
                 let clientReadOnly: Bool
                 if let approvalStore {
-                    resolvedClientName = identity?.displayName ?? defaultClientName
                     if let identity {
+                        resolvedClientName = await approvalStore.activityName(for: identity)
                         clientReadOnly = await approvalStore.isClientReadOnly(identity.clientID)
                     } else {
+                        resolvedClientName = defaultClientName
                         clientReadOnly = true
                     }
                 } else {

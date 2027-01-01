@@ -902,8 +902,12 @@ struct MCPHardeningTests {
         #expect(firstToken != secondToken)
         #expect(await store.isClientReadOnly(first.clientID) == false)
         #expect(await store.isClientReadOnly(second.clientID))
+        let firstName = await store.activityName(for: first)
+        let secondName = await store.activityName(for: second)
+        #expect(firstName.hasPrefix("Agent #") && secondName.hasPrefix("Agent #") && firstName != secondName)
 
         await store.revoke(clientID: first.clientID)
+        #expect(await store.activityName(for: second) == "Agent")
         #expect(await store.identity(forClientToken: firstToken) == nil)
         #expect(await store.identity(forClientToken: secondToken) == second)
         #expect(await store.isClientReadOnly(second.clientID))

@@ -46,6 +46,9 @@ public struct ApprovedMCPClient: Codable, Equatable, Identifiable, Sendable {
     /// A record from before per-client tokens, which only named its client. It grants nothing; it is kept
     /// so its settings stay visible until the user approves the client again or removes the record.
     public var needsReapproval: Bool { tokenHash == nil }
+
+    /// A short, non-secret piece of the record ID that tells apart approvals with the same name.
+    public var shortTag: String { "#" + id.replacingOccurrences(of: "mcp-", with: "").prefix(6) }
 }
 
 /// The approved client a connection or request was admitted as.
@@ -297,6 +300,14 @@ public actor MCPApprovalStore {
     /// Whether `clientID` still has an approval record.
     public func isApproved(clientID: String) -> Bool {
         approved[clientID] != nil
+    }
+
+    /// The name to show for a client, with its `shortTag` when another approval has the same name.
+    public func activityName(for identity: MCPClientIdentity) -> String {
+        guard let record = approved[identity.clientID],
+              approved.values.contains(where: { $0.id != record.id && $0.displayName == record.displayName })
+        else { return identity.displayName }
+        return "\(record.displayName) \(record.shortTag)"
     }
 
     /// Returns the client token for an approved client, minting one (and replacing any earlier token) when

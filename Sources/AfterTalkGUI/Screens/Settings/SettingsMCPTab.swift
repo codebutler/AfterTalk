@@ -270,7 +270,7 @@ extension SettingsScreen {
                             // Approvals are separate even when clients share a name; a short piece of the
                             // record's random ID (not its token) tells them apart.
                             if approved.filter({ $0.displayName == row.displayName }).count > 1 {
-                                label += " #\(row.id.replacingOccurrences(of: "mcp-", with: "").prefix(6))"
+                                label += " \(row.shortTag)"
                             }
                         }()
                         Selectable(
