@@ -59,7 +59,8 @@ extension SettingsScreen {
         let fieldX = PlatinumForm.labelColumnX(labels: ["Room Name:"], startX: 0, gap: 10)
         let fieldWidth = max(140, innerWidth - fieldX)
 
-        PlatinumGroupBox("Chat Room", width: width) { [self] in
+        BottomDockedLayout("##settings_chat_pane", spacing: 8) { [self] _ in
+            PlatinumGroupBox("Chat Room", width: width) { [self] in
             BeginDisabled(chat.isRunning || chat.isStarting) { [self] in
                 Text("Room Name:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: fieldX)
@@ -96,13 +97,14 @@ extension SettingsScreen {
         }
         #endif
 
-        renderPaneError(chat.errorMessage.isEmpty ? chat.networkWarning : chat.errorMessage)
-
-        renderBottomSoftwareLinks(
-            prefix: "Classic Mac software:",
-            links: [
-                ExternalLinkItem(label: "GlobalTalk Chat (System 7+)", url: "https://github.com/kalleboo/GlobalTalk-Chat/releases"),
-            ]
-        )
+            renderPaneError(chat.errorMessage.isEmpty ? chat.networkWarning : chat.errorMessage)
+        } footer: { [self] in
+            renderPaneFooter(
+                linksPrefix: "Classic Mac software:",
+                links: [
+                    ExternalLinkItem(label: "GlobalTalk Chat (System 7+)", url: "https://github.com/kalleboo/GlobalTalk-Chat/releases"),
+                ]
+            )
+        }
     }
 }

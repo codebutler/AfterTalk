@@ -142,16 +142,19 @@ extension SettingsScreen {
 
         Spacing()
 
-        let shareErrorReserve: Float = (sharing.errorMessage + sharing.warning).isEmpty ? 0 : 24
-        // Shared Volumes box chrome + button row (~68) + bottom ClassicSoftwareLinks (~26)
-        let foldersTableH = max(84, (UI.contentRegionAvail.y - 96 - shareErrorReserve).rounded(.down))
-
-        PlatinumGroupBox("Shared Volumes", width: width) { [self] in
-            ListTable(
-                "##shared_folders_table",
-                columns: 4,
-                size: ImVec2(boxInnerWidth, foldersTableH)
-            ) { [self] in
+        BottomDockedLayout("##appleshare_pane", spacing: 8, minContentHeight: 140) { [self] boxAvailH in
+            PlatinumGroupBox("Shared Volumes", width: width, height: boxAvailH) { [self] in
+                BottomDockedLayout(
+                    "##appleshare_volumes",
+                    spacing: 8,
+                    minContentHeight: 84,
+                    anchorFooterToBottom: false
+                ) { [self] foldersTableH in
+                    ListTable(
+                        "##shared_folders_table",
+                        columns: 4,
+                        size: ImVec2(boxInnerWidth, foldersTableH)
+                    ) { [self] in
                 TableSetupColumn("Volume", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.27)
                 TableSetupColumn("Source / Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.33)
                 TableSetupColumn("Status / Backup", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
@@ -311,76 +314,76 @@ extension SettingsScreen {
                 }
             }
 
-            Spacing()
+                } footer: { [self] in
+                    let canRemoveSelected = hasSelectedVolume && (!sharing.isRunning || sharing.volumes.count > 1)
+                    let canAddFolder = PlatformBridge.supportsSharedFolderPicker
+                    let canAddImage = PlatformBridge.supportsDiskImagePicker
+                    #if os(WASI)
+                    let canAddRemoteAFP = false
+                    #else
+                    let canAddRemoteAFP = true
+                    #endif
+                    let canAddAny = canAddFolder || canAddImage || canAddRemoteAFP
+                    ListButtonBar(
+                        id: "fs",
+                        add: .init(
+                            enabled: canAddAny && !sharing.isStarting,
+                            tooltip: "Add a local folder, classic disk image, or bridged remote AFP-over-TCP server."
+                        ),
+                        edit: .init(enabled: hasSelectedVolume && !sharing.isStarting) { [self] in
+                            let idx = Int(sharing.selectedVolumeIndex)
+                            if idx >= 0, idx < sharing.volumes.count, sharing.volumes[idx].isRemoteAFP {
+                                sharing.openEditProxyVolumeModal(at: idx, compatibleServers: compatibleTCPSavedServers)
+                            } else {
+                                sharing.volumeNameDraft = nil
+                                appState.p2pService.showFolderEditModal = true
+                            }
+                        },
+                        remove: .init(
+                            enabled: canRemoveSelected && !sharing.isStarting,
+                            tooltip: sharing.isRunning && hasSelectedVolume && sharing.volumes.count <= 1
+                                ? "AppleShare requires at least one shared volume while running." : nil
+                        ) { [self] in
+                            sharing.removeSelectedVolume()
+                        }
+                    )
+                    .addMenu { [self] in
+                        MenuItem("Folder...", enabled: canAddFolder) { [self] in
+                            PlatformBridge.pickSharedFolders(readOnly: sharing.readOnly) { picked in
+                                for folder in picked {
+                                    sharing.addVolume(
+                                        name: folder.name,
+                                        path: folder.path,
+                                        isReadOnly: folder.readOnly
+                                    )
+                                }
+                            }
+                        }
+                        MenuItem("Disk Image...", enabled: canAddImage) { [self] in
+                            PlatformBridge.pickDiskImages { urls in
+                                for url in urls {
+                                    _ = sharing.addDiskImage(url: url)
+                                }
+                            }
+                        }
+                        MenuItem("Remote AFP Server...", enabled: canAddRemoteAFP) { [self] in
+                            sharing.openAddProxyVolumeModal(compatibleServers: compatibleTCPSavedServers)
+                        }
+                    }
+                }
 
-            let canRemoveSelected = hasSelectedVolume && (!sharing.isRunning || sharing.volumes.count > 1)
-            let canAddFolder = PlatformBridge.supportsSharedFolderPicker
-            let canAddImage = PlatformBridge.supportsDiskImagePicker
-            #if os(WASI)
-            let canAddRemoteAFP = false
-            #else
-            let canAddRemoteAFP = true
-            #endif
-            let canAddAny = canAddFolder || canAddImage || canAddRemoteAFP
-            ListButtonBar(
-                id: "fs",
-                add: .init(
-                    enabled: canAddAny && !sharing.isStarting,
-                    tooltip: "Add a local folder, classic disk image, or bridged remote AFP-over-TCP server."
-                ),
-                edit: .init(enabled: hasSelectedVolume && !sharing.isStarting) { [self] in
-                    let idx = Int(sharing.selectedVolumeIndex)
-                    if idx >= 0, idx < sharing.volumes.count, sharing.volumes[idx].isRemoteAFP {
-                        sharing.openEditProxyVolumeModal(at: idx, compatibleServers: compatibleTCPSavedServers)
-                    } else {
-                        sharing.volumeNameDraft = nil
-                        appState.p2pService.showFolderEditModal = true
-                    }
-                },
-                remove: .init(
-                    enabled: canRemoveSelected && !sharing.isStarting,
-                    tooltip: sharing.isRunning && hasSelectedVolume && sharing.volumes.count <= 1
-                        ? "AppleShare requires at least one shared volume while running." : nil
-                ) { [self] in
-                    sharing.removeSelectedVolume()
-                }
-            )
-            .addMenu { [self] in
-                MenuItem("Folder...", enabled: canAddFolder) { [self] in
-                    PlatformBridge.pickSharedFolders(readOnly: sharing.readOnly) { picked in
-                        for folder in picked {
-                            sharing.addVolume(
-                                name: folder.name,
-                                path: folder.path,
-                                isReadOnly: folder.readOnly
-                            )
-                        }
-                    }
-                }
-                MenuItem("Disk Image...", enabled: canAddImage) { [self] in
-                    PlatformBridge.pickDiskImages { urls in
-                        for url in urls {
-                            _ = sharing.addDiskImage(url: url)
-                        }
-                    }
-                }
-                MenuItem("Remote AFP Server...", enabled: canAddRemoteAFP) { [self] in
-                    sharing.openAddProxyVolumeModal(compatibleServers: compatibleTCPSavedServers)
-                }
+                renderFolderEditModal()
+                renderProxyVolumeModal()
             }
-
-            renderFolderEditModal()
-            renderProxyVolumeModal()
+        } footer: { [self] in
+            renderPaneFooter(
+                error: sharing.errorMessage.isEmpty ? sharing.warning : sharing.errorMessage,
+                linksPrefix: "Vintage Mac software:",
+                links: [
+                    ExternalLinkItem(label: "AppleShare Client 3.x", url: "https://macintoshgarden.org/apps/appleshare-client-372"),
+                ]
+            )
         }
-
-        renderPaneError(sharing.errorMessage.isEmpty ? sharing.warning : sharing.errorMessage)
-
-        renderBottomSoftwareLinks(
-            prefix: "Vintage Mac software:",
-            links: [
-                ExternalLinkItem(label: "AppleShare Client 3.x", url: "https://macintoshgarden.org/apps/appleshare-client-372"),
-            ]
-        )
     }
 
     // MARK: - Helpers

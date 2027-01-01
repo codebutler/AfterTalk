@@ -51,9 +51,11 @@ struct RemoteServicesView: Screen {
                 wrapped: true
             )
             Spacing()
-            renderTable(size: ImVec2(size.x, max(120, UI.contentRegionAvail.y - UI.frameHeight - UI.itemSpacing.y * 2)))
-            Spacing()
-            renderButtons(width: size.x)
+            BottomDockedLayout("##remote_services_layout", spacing: 8, minContentHeight: 120) { [self] tableH in
+                renderTable(size: ImVec2(size.x, tableH))
+            } footer: { [self] in
+                renderButtons(width: size.x)
+            }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
     }

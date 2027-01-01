@@ -66,7 +66,8 @@ extension SettingsScreen {
         )
         let fieldWidth = max(120, boxInnerWidth - labelColX)
 
-        PlatinumGroupBox("Gateway Configuration", width: width) { [self] in
+        BottomDockedLayout("##settings_macip_pane", spacing: 8) { [self] _ in
+            PlatinumGroupBox("Gateway Configuration", width: width) { [self] in
             BeginDisabled(macip.isRunning || macip.isStarting) { [self] in
                 renderMacIPConnectionChoice(labelColX: labelColX)
                 if macip.connectsDirectly {
@@ -96,15 +97,16 @@ extension SettingsScreen {
             }
         }
 
-        renderPaneError(macip.errorMessage.isEmpty ? macip.networkWarning : macip.errorMessage)
-
-        renderBottomSoftwareLinks(
-            prefix: "Vintage Mac software:",
-            links: [
-                ExternalLinkItem(label: "MacTCP", url: "https://macintoshgarden.org/apps/mactcp-206"),
-                ExternalLinkItem(label: "Open Transport", url: "https://macintoshgarden.org/apps/open-transport"),
-            ]
-        )
+            renderPaneError(macip.errorMessage.isEmpty ? macip.networkWarning : macip.errorMessage)
+        } footer: { [self] in
+            renderPaneFooter(
+                linksPrefix: "Vintage Mac software:",
+                links: [
+                    ExternalLinkItem(label: "MacTCP", url: "https://macintoshgarden.org/apps/mactcp-206"),
+                    ExternalLinkItem(label: "Open Transport", url: "https://macintoshgarden.org/apps/open-transport"),
+                ]
+            )
+        }
     }
 
     /// Two radio buttons. The browser has no local network to connect to, and so no choice.

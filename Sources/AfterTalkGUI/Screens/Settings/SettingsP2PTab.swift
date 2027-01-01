@@ -64,34 +64,31 @@ extension SettingsScreen {
         let reqTabTitle = snap.pendingRequestCount > 0 ? "Requests (\(snap.pendingRequestCount))" : "Requests"
         let dirTabTitle = snap.directoryCount > 0 ? "Directory (\(snap.directoryCount))" : "Directory"
         let tabInnerW = max(320, width - 24)
-        // Storage errors name a file, so they can take more than one line.
         let statusError = p2p.statusError
-        let errorReserve: Float = statusError.isEmpty
-            ? 0 : max(24, UI.calcTextSize(statusError, wrapWidth: width).y + 10)
-        let tabHeight: Float = errorReserve > 0
-            ? max(200, (UI.contentRegionAvail.y - errorReserve - 2).rounded(.down))
-            : -2
 
-        PlatinumTabView(
-            "##settings_p2p_peers_tabs",
-            tabs: ["Settings", "Trusted", reqTabTitle, dirTabTitle],
-            selection: p2p.$selectedPeersTab,
-            width: width,
-            height: tabHeight
-        ) { [self] in
-            switch p2p.selectedPeersTab {
-            case 0:
-                renderP2PSettingsTab(snap: snap, innerWidth: tabInnerW)
-            case 1:
-                renderP2PTrustedTab(snap: snap, innerWidth: tabInnerW)
-            case 2:
-                renderP2PRequestsTab(snap: snap, innerWidth: tabInnerW)
-            default:
-                renderP2PDirectoryTab(snap: snap, innerWidth: tabInnerW)
+        BottomDockedLayout("##settings_p2p_pane", spacing: 8, minContentHeight: 200) { [self] tabsAvailH in
+            let tabHeight = statusError.isEmpty ? -2 : max(200, tabsAvailH - 2)
+            PlatinumTabView(
+                "##settings_p2p_peers_tabs",
+                tabs: ["Settings", "Trusted", reqTabTitle, dirTabTitle],
+                selection: p2p.$selectedPeersTab,
+                width: width,
+                height: tabHeight
+            ) { [self] in
+                switch p2p.selectedPeersTab {
+                case 0:
+                    renderP2PSettingsTab(snap: snap, innerWidth: tabInnerW)
+                case 1:
+                    renderP2PTrustedTab(snap: snap, innerWidth: tabInnerW)
+                case 2:
+                    renderP2PRequestsTab(snap: snap, innerWidth: tabInnerW)
+                default:
+                    renderP2PDirectoryTab(snap: snap, innerWidth: tabInnerW)
+                }
             }
+        } footer: { [self] in
+            renderPaneFooter(error: statusError)
         }
-
-        renderPaneError(statusError)
 
         // Detail & action modals
         renderP2PTrustedDetailModal(snap: snap)
@@ -244,13 +241,13 @@ extension SettingsScreen {
     // MARK: - Tab 1: Trusted (Clean List -> Double-Click for Details Dialog)
 
     @UIBuilder private func renderP2PTrustedTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
-        let tableHeight = max(140, (UI.contentRegionAvail.y - 34).rounded(.down))
         let selectedTrustedPeer = snap.trustedPeers.first { $0.peerID == p2p.selectedPeerID }
-        ListTable(
-            "##p2p_trusted_table",
-            columns: 3,
-            size: ImVec2(innerWidth, tableHeight)
-        ) { [self] in
+        BottomDockedLayout("##p2p_trusted_tab", spacing: 8, minContentHeight: 140) { [self] tableHeight in
+            ListTable(
+                "##p2p_trusted_table",
+                columns: 3,
+                size: ImVec2(innerWidth, tableHeight)
+            ) { [self] in
             TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
             TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.24)
             TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
@@ -302,35 +299,36 @@ extension SettingsScreen {
             }
         }
 
-        Spacing()
-        ListButtonBar(
-            id: "p2p_trusted",
-            width: innerWidth,
-            add: .init { [self] in
-                p2p.errorMessage = ""
-                p2p.showAddPeerModal = true
-            },
-            remove: .init(enabled: selectedTrustedPeer != nil) { [self] in
-                if let peer = selectedTrustedPeer {
-                    p2p.revokePeer(peer)
-                    p2p.selectedPeerID = nil
-                }
-            },
-            others: [.init("Create Invite Link...") { [self] in p2p.openCreateInviteModal() }]
-        )
+        } footer: { [self] in
+            ListButtonBar(
+                id: "p2p_trusted",
+                width: innerWidth,
+                add: .init { [self] in
+                    p2p.errorMessage = ""
+                    p2p.showAddPeerModal = true
+                },
+                remove: .init(enabled: selectedTrustedPeer != nil) { [self] in
+                    if let peer = selectedTrustedPeer {
+                        p2p.revokePeer(peer)
+                        p2p.selectedPeerID = nil
+                    }
+                },
+                others: [.init("Create Invite Link...") { [self] in p2p.openCreateInviteModal() }]
+            )
+        }
     }
 
     // MARK: - Tab 2: Requests (N) (Clean List -> Double-Click for Verification Dialog)
 
     @UIBuilder private func renderP2PRequestsTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
         let allRequests = snap.incomingRequests + snap.outgoingRequests
-        let tableHeight = max(140, (UI.contentRegionAvail.y - 34).rounded(.down))
 
-        ListTable(
-            "##p2p_requests_table",
-            columns: 4,
-            size: ImVec2(innerWidth, tableHeight)
-        ) { [self] in
+        BottomDockedLayout("##p2p_requests_tab", spacing: 8, minContentHeight: 140) { [self] tableHeight in
+            ListTable(
+                "##p2p_requests_table",
+                columns: 4,
+                size: ImVec2(innerWidth, tableHeight)
+            ) { [self] in
             TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
             TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
             TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 74)
@@ -389,27 +387,27 @@ extension SettingsScreen {
             }
         }
 
-        Spacing()
-
-        let selectedRequest = allRequests.first { $0.id == p2p.selectedRequestID }
-        let selectedIncoming: PendingTrustRequest? = (selectedRequest?.direction == .incoming) ? selectedRequest : nil
-        let actionOriginX = UI.cursorPos.x
-        let acceptW: Float = 84
-        let rejectW: Float = 84
-        let totalBtnsW = acceptW + rejectW + 8
-        SetCursorPosX(max(actionOriginX, actionOriginX + innerWidth - totalBtnsW))
-        BeginDisabled(selectedIncoming == nil) { [self] in
-            Button("Trust##p2p_req_accept", size: ImVec2(acceptW, 0)) { [self] in
-                if let req = selectedIncoming {
-                    p2p.approveRequest(req)
-                    p2p.selectedRequestID = nil
+        } footer: { [self] in
+            let selectedRequest = allRequests.first { $0.id == p2p.selectedRequestID }
+            let selectedIncoming: PendingTrustRequest? = (selectedRequest?.direction == .incoming) ? selectedRequest : nil
+            let actionOriginX = UI.cursorPos.x
+            let acceptW: Float = 84
+            let rejectW: Float = 84
+            let totalBtnsW = acceptW + rejectW + 8
+            SetCursorPosX(max(actionOriginX, actionOriginX + innerWidth - totalBtnsW))
+            BeginDisabled(selectedIncoming == nil) { [self] in
+                Button("Trust##p2p_req_accept", size: ImVec2(acceptW, 0)) { [self] in
+                    if let req = selectedIncoming {
+                        p2p.approveRequest(req)
+                        p2p.selectedRequestID = nil
+                    }
                 }
-            }
-            SameLine(spacing: 8)
-            Button("Decline##p2p_req_reject", size: ImVec2(rejectW, 0)) { [self] in
-                if let req = selectedIncoming {
-                    p2p.ignoreRequest(req)
-                    p2p.selectedRequestID = nil
+                SameLine(spacing: 8)
+                Button("Decline##p2p_req_reject", size: ImVec2(rejectW, 0)) { [self] in
+                    if let req = selectedIncoming {
+                        p2p.ignoreRequest(req)
+                        p2p.selectedRequestID = nil
+                    }
                 }
             }
         }
@@ -434,12 +432,12 @@ extension SettingsScreen {
 
         Spacing()
 
-        let dirTableHeight = max(120, (UI.contentRegionAvail.y - 34).rounded(.down))
-        ListTable(
-            "##p2p_directory_table",
-            columns: 4,
-            size: ImVec2(innerWidth, dirTableHeight)
-        ) { [self] in
+        BottomDockedLayout("##p2p_directory_tab", spacing: 8, minContentHeight: 120) { [self] dirTableHeight in
+            ListTable(
+                "##p2p_directory_table",
+                columns: 4,
+                size: ImVec2(innerWidth, dirTableHeight)
+            ) { [self] in
             TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
             TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.24)
             TableSetupColumn("Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 80)
@@ -502,16 +500,17 @@ extension SettingsScreen {
             }
         }
 
-        Spacing()
-        let selectedCard = filtered.indices.contains(Int(p2p.selectedDirectoryIndex))
-            ? filtered[Int(p2p.selectedDirectoryIndex)] : nil
-        ListButtonBar(
-            id: "p2p_directory",
-            width: innerWidth,
-            others: [.init("Connect...", enabled: selectedCard != nil) { [self] in
-                if let selectedCard { openDirectoryPeer(selectedCard) }
-            }]
-        )
+        } footer: { [self] in
+            let selectedCard = filtered.indices.contains(Int(p2p.selectedDirectoryIndex))
+                ? filtered[Int(p2p.selectedDirectoryIndex)] : nil
+            ListButtonBar(
+                id: "p2p_directory",
+                width: innerWidth,
+                others: [.init("Connect...", enabled: selectedCard != nil) { [self] in
+                    if let selectedCard { openDirectoryPeer(selectedCard) }
+                }]
+            )
+        }
     }
 
     /// Shows the dialog that connects to a peer from the Directory, or asks to.

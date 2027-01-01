@@ -102,15 +102,13 @@ extension SettingsScreen {
         Spacing()
 
         // Full-height multi-select interface table with live per-interface status
-        ContentRegion { [self] rem in
-            let helperErrorText: String? = (needsHelperRow && fskit.helperErrorMessage?.isEmpty == false)
-                ? fskit.helperErrorMessage
-                : nil
-            let helperReserve: Float = (needsHelperRow ? 32 : 0) + (helperErrorText != nil ? 28 : 0)
-            let tableH = max(120, rem.y - helperReserve)
-            let items = appState.links.interfaceItems
-                + (labels.supportsLToUDP ? NetworkInterfaceDisplay.items(for: [LToUDPConstants.interfaceString()]) : [])
+        let helperErrorText: String? = (needsHelperRow && fskit.helperErrorMessage?.isEmpty == false)
+            ? fskit.helperErrorMessage
+            : nil
+        let items = appState.links.interfaceItems
+            + (labels.supportsLToUDP ? NetworkInterfaceDisplay.items(for: [LToUDPConstants.interfaceString()]) : [])
 
+        BottomDockedLayout("##network_interfaces_tab", spacing: 8, minContentHeight: 120) { [self] tableH in
             ListTable(
                 "##network_interfaces_table",
                 columns: 3,
@@ -194,9 +192,9 @@ extension SettingsScreen {
                 }
             }
 
+        } footer: { [self] in
             // Inline Helper action directly where needed (macOS only)
             if needsHelperRow {
-                Spacing()
                 let helperOriginX = UI.cursorPos.x
                 let canEnableHelper: Bool = {
                     switch fskit.helperStatus {
@@ -208,8 +206,7 @@ extension SettingsScreen {
                 }()
                 if canEnableHelper {
                     let btnW: Float = 164
-                    Dummy(size: ImVec2(0, 0))
-                    SameLine(offsetFromStartX: max(0, helperOriginX + innerWidth - btnW))
+                    SetCursorPosX(max(helperOriginX, helperOriginX + innerWidth - btnW))
                     BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
                         Button("Enable Helper", size: ImVec2(btnW, 0)) { [self] in
                             fskit.registerHelperDaemon()
@@ -218,8 +215,7 @@ extension SettingsScreen {
                 } else if fskit.helperStatus == .requiresApproval {
                     let btnLabel = "Open System Settings..."
                     let btnW = max(164, ceil(UI.calcTextSize(btnLabel).x + 24))
-                    Dummy(size: ImVec2(0, 0))
-                    SameLine(offsetFromStartX: max(0, helperOriginX + innerWidth - btnW))
+                    SetCursorPosX(max(helperOriginX, helperOriginX + innerWidth - btnW))
                     BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
                         Button(btnLabel, size: ImVec2(btnW, 0)) { [self] in
                             fskit.openSystemExtensionSettings()

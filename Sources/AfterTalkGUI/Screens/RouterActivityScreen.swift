@@ -111,11 +111,8 @@ struct RouterActivityScreen: Screen {
         let snapPorts = router.snapshot.ports
         let stats = router.snapshot.stats
 
-        ContentRegion { [self] avail in
-            let tableW = max(240, avail.x)
-            let footerReserve: Float = 21
-            let tableH = max(120, avail.y - footerReserve)
-
+        let tableW = max(240, UI.contentRegionAvail.x)
+        BottomDockedLayout("##router_act_ports_layout", spacing: 8, minContentHeight: 120) { [self] tableH in
             if snapPorts.isEmpty {
                 ListWell("##router_act_ports_empty", size: ImVec2(tableW, tableH)) {
                     TextDisabled(router.isRunning
@@ -190,8 +187,8 @@ struct RouterActivityScreen: Screen {
                 }
             }
 
-            Spacing()
-            Caption("Forwarded: \(stats.totalForwarded), Dropped: \(stats.totalDropped), Local: \(stats.totalLocalDelivered)")
+        } footer: {
+            Caption("Forwarded: \(stats.totalForwarded), Dropped: \(stats.totalDropped), Local: \(stats.totalLocalDelivered)", wrapped: true)
         }
     }
 
@@ -199,15 +196,17 @@ struct RouterActivityScreen: Screen {
 
     @UIBuilder private func renderRoutingTableTab() -> Void {
         let stats = router.snapshot.stats
-        let listSize = ImVec2(-1, -24)
         let routes = router.snapshot.routes
-        if routes.isEmpty {
-            ListWell("##router_act_routes_empty", size: listSize) {
-                TextDisabled(router.isRunning ? "No routes learned yet." : "Start the router to view live routing table entries.")
-            }
-        } else {
-            ListTable(
-                "##router_act_routes_table",
+        let tableW = max(240, UI.contentRegionAvail.x)
+        BottomDockedLayout("##router_act_routes_layout", spacing: 8, minContentHeight: 120) { [self] tableH in
+            let listSize = ImVec2(tableW, tableH)
+            if routes.isEmpty {
+                ListWell("##router_act_routes_empty", size: listSize) {
+                    TextDisabled(router.isRunning ? "No routes learned yet." : "Start the router to view live routing table entries.")
+                }
+            } else {
+                ListTable(
+                    "##router_act_routes_table",
                 columns: 7,
                 size: listSize
             ) {
@@ -260,9 +259,10 @@ struct RouterActivityScreen: Screen {
                     Text(r.zones.isEmpty ? "Querying..." : r.zones.joined(separator: ", "))
                 }
             }
+            }
+        } footer: {
+            Caption("Forwarded: \(stats.totalForwarded), Dropped: \(stats.totalDropped), Hop Limit: \(stats.hopLimitDrops), No Route: \(stats.noRouteDrops), Local: \(stats.totalLocalDelivered)", wrapped: true)
         }
-        Spacing()
-        Caption("Forwarded: \(stats.totalForwarded), Dropped: \(stats.totalDropped), Hop Limit: \(stats.hopLimitDrops), No Route: \(stats.noRouteDrops), Local: \(stats.totalLocalDelivered)")
     }
 
     // MARK: - Tab 2: Zones
@@ -309,11 +309,8 @@ struct RouterActivityScreen: Screen {
     // MARK: - Tab 3: Log
 
     @UIBuilder private func renderLogTab() -> Void {
-        ContentRegion { [self] avail in
-            let tableW = max(240, avail.x)
-            let footerReserve: Float = 30
-            let tableH = max(120, avail.y - footerReserve)
-
+        let tableW = max(240, UI.contentRegionAvail.x)
+        BottomDockedLayout("##router_act_log_layout", spacing: 8, minContentHeight: 120) { [self] tableH in
             ListTable(
                 "##router_act_log_table",
                 columns: 4,
@@ -350,8 +347,7 @@ struct RouterActivityScreen: Screen {
                 }
             }
 
-            Spacing()
-
+        } footer: { [self] in
             let originX = UI.cursorPos.x
             let summaryText = router.activityLog.isEmpty
                 ? "Start the AppleTalk Router to record port, route, and zone events."
@@ -373,11 +369,8 @@ struct RouterActivityScreen: Screen {
 
     @UIBuilder private func renderFirewallTab() -> Void {
         let blocked = router.firewallLog.snapshot()
-        ContentRegion { [self] avail in
-            let tableW = max(240, avail.x)
-            let footerReserve: Float = 30
-            let tableH = max(120, avail.y - footerReserve)
-
+        let tableW = max(240, UI.contentRegionAvail.x)
+        BottomDockedLayout("##router_act_firewall_layout", spacing: 8, minContentHeight: 120) { tableH in
             if blocked.isEmpty {
                 ListWell("##router_act_firewall_empty", size: ImVec2(tableW, tableH)) {
                     TextDisabled("Nothing was blocked.")
@@ -412,8 +405,7 @@ struct RouterActivityScreen: Screen {
                 }
             }
 
-            Spacing()
-
+        } footer: { [self] in
             let originX = UI.cursorPos.x
             Caption("Traffic from peers, GlobalTalk, MacIP and Dial-In is checked before it reaches your Macs.")
                 .alignTextToFramePadding()

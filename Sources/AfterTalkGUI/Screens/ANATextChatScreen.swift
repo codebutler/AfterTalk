@@ -43,17 +43,16 @@ struct ANATextChatView: Screen {
                minSize: ImVec2(400, 260)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .anaTextChat(window) }
 
-            // Recessed Classic Mac Platinum scrolling transcript well
-            // Exact reserve: Spacing + compose row + Spacing/Separator/Spacing + single Geneva status row
-            let itemGap = UI.itemSpacing.y
-            let statusRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y)
-            let footerReserve = (itemGap * 6 + UI.frameHeight + 1 + statusRowH + 2).rounded(.up)
-            let transcriptHeight = max(120, UI.contentRegionAvail.y - footerReserve)
-
-            ListWell(
-                "##ana_chat_transcript_\(window.id.uuidString)",
-                size: ImVec2(0, transcriptHeight)
-            ) { [self] in
+            // Recessed Classic Mac Platinum scrolling transcript well above compose + status footer
+            BottomDockedLayout(
+                "##ana_chat_layout_\(window.id.uuidString)",
+                spacing: 8,
+                minContentHeight: 120
+            ) { [self] transcriptHeight in
+                ListWell(
+                    "##ana_chat_transcript_\(window.id.uuidString)",
+                    size: ImVec2(0, transcriptHeight)
+                ) { [self] in
                 GenevaScope { [self] in
                     if window.messages.isEmpty && window.peerLiveText.isEmpty {
                         TextDisabled("Begin typing your message below. Messages appear live in the remote Mac's \"Text Chat With Administrator\" window.")
@@ -91,61 +90,61 @@ struct ANATextChatView: Screen {
                 }
             }
 
-            Spacing()
-
-            // Message compose row (InputText + Send default button)
-            let sendButtonWidth: Float = 78
-            let inputWidth = max(140, UI.contentRegionAvail.x - sendButtonWidth - 8)
-            BeginDisabled(!window.isActive) { [self] in
-                SetNextItemWidth(inputWidth)
-                InputTextWithHint(
-                    "##ana_chat_input_\(window.id.uuidString)",
-                    hint: window.isActive ? "Type a message and press Return..." : "Chat session ended",
-                    text: window.$inputDraft
-                )
-                .onSubmit { [self] in
-                    ana.sendChatMessage(in: window)
-                }
-                SameLine(spacing: 8)
-                let canSend = window.isActive && !window.inputDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                BeginDisabled(!canSend) { [self] in
-                    Button("Send", size: ImVec2(sendButtonWidth, 0)) { [self] in
+            } footer: { [self] in
+                // Message compose row (InputText + Send default button)
+                let sendButtonWidth: Float = 78
+                let inputWidth = max(140, UI.contentRegionAvail.x - sendButtonWidth - 8)
+                BeginDisabled(!window.isActive) { [self] in
+                    SetNextItemWidth(inputWidth)
+                    InputTextWithHint(
+                        "##ana_chat_input_\(window.id.uuidString)",
+                        hint: window.isActive ? "Type a message and press Return..." : "Chat session ended",
+                        text: window.$inputDraft
+                    )
+                    .onSubmit { [self] in
                         ana.sendChatMessage(in: window)
                     }
-                    .isDefault(canSend)
+                    SameLine(spacing: 8)
+                    let canSend = window.isActive && !window.inputDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    BeginDisabled(!canSend) { [self] in
+                        Button("Send", size: ImVec2(sendButtonWidth, 0)) { [self] in
+                            ana.sendChatMessage(in: window)
+                        }
+                        .isDefault(canSend)
+                    }
                 }
-            }
 
-            Spacing()
-            Separator()
-            Spacing()
+                Spacing()
+                Separator()
+                Spacing()
 
-            // Fixed single-line status footer: typing/connection status on left, subtle zone/address on right
-            // (Closing the window via the close box or Cmd+W cleanly ends the chat session.)
-            let footerStatus: String = {
-                if !window.isActive {
+                // Fixed single-line status footer: typing/connection status on left, subtle zone/address on right
+                // (Closing the window via the close box or Cmd+W cleanly ends the chat session.)
+                let footerStatus: String = {
+                    if !window.isActive {
+                        return window.statusText
+                    }
+                    if !window.peerLiveText.isEmpty {
+                        return "\(window.computerName) is typing..."
+                    }
                     return window.statusText
-                }
-                if !window.peerLiveText.isEmpty {
-                    return "\(window.computerName) is typing..."
-                }
-                return window.statusText
-            }()
-            let addressMeta = window.zone.isEmpty || window.zone == "*"
-                ? window.addressString
-                : "\(window.zone), \(window.addressString)"
+                }()
+                let addressMeta = window.zone.isEmpty || window.zone == "*"
+                    ? window.addressString
+                    : "\(window.zone), \(window.addressString)"
 
-            ContentRegion { avail in
-                let originX = UI.cursorPos.x
-                GenevaScope {
-                    TextDisabled(footerStatus)
-                    if !addressMeta.isEmpty {
-                        let metaW = UI.calcTextSize(addressMeta).x
-                        let targetX = originX + avail.x - metaW
-                        if targetX >= UI.cursorPos.x + 12 {
-                            SameLine(spacing: 0)
-                            SetCursorPosX(targetX)
-                            TextDisabled(addressMeta)
+                ContentRegion { avail in
+                    let originX = UI.cursorPos.x
+                    GenevaScope {
+                        TextDisabled(footerStatus)
+                        if !addressMeta.isEmpty {
+                            let metaW = UI.calcTextSize(addressMeta).x
+                            let targetX = originX + avail.x - metaW
+                            if targetX >= UI.cursorPos.x + 12 {
+                                SameLine(spacing: 0)
+                                SetCursorPosX(targetX)
+                                TextDisabled(addressMeta)
+                            }
                         }
                     }
                 }

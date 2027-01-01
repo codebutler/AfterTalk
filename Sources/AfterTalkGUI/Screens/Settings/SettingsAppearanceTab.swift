@@ -269,35 +269,37 @@ extension SettingsScreen {
             }
         )
 
-        let availForBox = UI.contentRegionAvail.y
-        let boxChromeAndCaption: Float = isLinuxUI ? 76 : 52
-        let listHeight: Float = max(140, (availForBox - boxChromeAndCaption).rounded(.down))
-
-        PlatinumGroupBox("Platinum Variation", width: innerWidth) {
+        PlatinumGroupBox("Platinum Variation", width: innerWidth, height: max(180, LayoutBounds.availableHeight())) {
             Caption("Choose the Classic Mac OS 9 highlight and accent color scheme:", wrapped: true)
             Spacing()
             let boxInnerWidth = innerWidth - 20
-            PlainList(
-                "##settings_schemes_list",
-                count: totalSchemeRows,
-                selection: schemeBinding,
-                size: ImVec2(boxInnerWidth, listHeight)
-            ) { i in
-                let scheme = (i == 0) ? appState.appearance.systemAccentScheme : platinumSchemes[i - 2]
-                platinumSwatch(c0: scheme.c0, c4: scheme.c4)
-                Text(scheme.name)
-            }
-            .rowIsDivider { $0 == 1 }
-            .typeAheadLabels { i in
-                guard i != 1 else { return nil }
-                return (i == 0) ? appState.appearance.systemAccentScheme.name : platinumSchemes[i - 2].name
-            }
-
-            if isLinuxUI {
-                Spacing()
-                Caption(appState.appearance.omarchyThemeAccent.map {
-                    "System accent (Omarchy): \($0.summaryDescription)"
-                } ?? "The system accent follows your Omarchy theme or desktop accent color.")
+            BottomDockedLayout(
+                "##settings_schemes_box",
+                spacing: 8,
+                minContentHeight: 140,
+                anchorFooterToBottom: false
+            ) { listHeight in
+                PlainList(
+                    "##settings_schemes_list",
+                    count: totalSchemeRows,
+                    selection: schemeBinding,
+                    size: ImVec2(boxInnerWidth, listHeight)
+                ) { i in
+                    let scheme = (i == 0) ? appState.appearance.systemAccentScheme : platinumSchemes[i - 2]
+                    platinumSwatch(c0: scheme.c0, c4: scheme.c4)
+                    Text(scheme.name)
+                }
+                .rowIsDivider { $0 == 1 }
+                .typeAheadLabels { i in
+                    guard i != 1 else { return nil }
+                    return (i == 0) ? appState.appearance.systemAccentScheme.name : platinumSchemes[i - 2].name
+                }
+            } footer: {
+                if isLinuxUI {
+                    Caption(appState.appearance.omarchyThemeAccent.map {
+                        "System accent (Omarchy): \($0.summaryDescription)"
+                    } ?? "The system accent follows your Omarchy theme or desktop accent color.", wrapped: true)
+                }
             }
         }
     }

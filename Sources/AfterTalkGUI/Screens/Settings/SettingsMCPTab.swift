@@ -126,15 +126,20 @@ extension SettingsScreen {
         // Group 2: Approved Clients & Pending Approvals
         let hasPendingSelection = mcp.selectedPending != nil
         let hasApprovedSelection = !hasPendingSelection && mcp.selectedApproved != nil
-        let mcpErrorReserve: Float = mcp.errorMessage.isEmpty ? 0 : 24
-        let clientsTableH = max(130, (UI.contentRegionAvail.y - 68 - mcpErrorReserve).rounded(.down))
 
-        PlatinumGroupBox("Clients", width: width) {
-            ListTable(
-                "##mcp_clients_table",
-                columns: 4,
-                size: ImVec2(boxInnerWidth, clientsTableH)
-            ) {
+        BottomDockedLayout("##mcp_pane", spacing: 8, minContentHeight: 170) { [self] boxAvailH in
+            PlatinumGroupBox("Clients", width: width, height: boxAvailH) { [self] in
+                BottomDockedLayout(
+                    "##mcp_clients_box",
+                    spacing: 8,
+                    minContentHeight: 130,
+                    anchorFooterToBottom: false
+                ) { clientsTableH in
+                    ListTable(
+                        "##mcp_clients_table",
+                        columns: 4,
+                        size: ImVec2(boxInnerWidth, clientsTableH)
+                    ) {
                 TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
                 TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
                 TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.42)
@@ -246,40 +251,41 @@ extension SettingsScreen {
                 }
             }
 
-            Spacing()
+                } footer: { [self] in
+                    let footerOriginX = UI.cursorPos.x
+                    let approveW: Float = 80
+                    let denyW: Float = 68
+                    let revokeW: Float = 74
+                    let buttonsW = approveW + denyW + revokeW + 16
 
-            let footerOriginX = UI.cursorPos.x
-            let approveW: Float = 80
-            let denyW: Float = 68
-            let revokeW: Float = 74
-            let buttonsW = approveW + denyW + revokeW + 16
+                    let agentLabel = "Agent Instructions\u{2026}"
+                    let agentBtnW = max(150, ceil(UI.calcTextSize(agentLabel).x + 24))
+                    Button("\(agentLabel)##mcp_agent_instructions", size: ImVec2(agentBtnW, 0)) { [self] in
+                        appState.openMCPAgentInstructions()
+                    }
+                    .tooltip("Step-by-step setup for Claude, Codex, Cursor, VS Code, and other AI assistants")
 
-            let agentLabel = "Agent Instructions\u{2026}"
-            let agentBtnW = max(150, ceil(UI.calcTextSize(agentLabel).x + 24))
-            Button("\(agentLabel)##mcp_agent_instructions", size: ImVec2(agentBtnW, 0)) { [self] in
-                appState.openMCPAgentInstructions()
-            }
-            .tooltip("Step-by-step setup for Claude, Codex, Cursor, VS Code, and other AI assistants")
-
-            SameLine(spacing: 0)
-            SetCursorPosX(max(UI.cursorPos.x + 8, footerOriginX + boxInnerWidth - buttonsW))
-            BeginDisabled(!hasPendingSelection) {
-                Button("Approve##mcp_approve", size: ImVec2(approveW, 0)) {
-                    mcp.approveSelectedPending()
-                }
-                SameLine(spacing: 8)
-                Button("Deny##mcp_deny", size: ImVec2(denyW, 0)) {
-                    mcp.denySelectedPending()
-                }
-            }
-            SameLine(spacing: 8)
-            BeginDisabled(!hasApprovedSelection) {
-                Button("Revoke##mcp_revoke", size: ImVec2(revokeW, 0)) {
-                    mcp.revokeSelectedApproved()
+                    SameLine(spacing: 0)
+                    SetCursorPosX(max(UI.cursorPos.x + 8, footerOriginX + boxInnerWidth - buttonsW))
+                    BeginDisabled(!hasPendingSelection) {
+                        Button("Approve##mcp_approve", size: ImVec2(approveW, 0)) {
+                            mcp.approveSelectedPending()
+                        }
+                        SameLine(spacing: 8)
+                        Button("Deny##mcp_deny", size: ImVec2(denyW, 0)) {
+                            mcp.denySelectedPending()
+                        }
+                    }
+                    SameLine(spacing: 8)
+                    BeginDisabled(!hasApprovedSelection) {
+                        Button("Revoke##mcp_revoke", size: ImVec2(revokeW, 0)) {
+                            mcp.revokeSelectedApproved()
+                        }
+                    }
                 }
             }
+        } footer: { [self] in
+            renderPaneFooter(error: mcp.errorMessage)
         }
-
-        renderPaneError(mcp.errorMessage)
     }
 }
