@@ -61,6 +61,8 @@ public actor P2PManager {
     /// When an approval or revocation that no relay took may be sent again, by peer.
     var noticeRetries: [String: ContinuousClock.Instant] = [:]
     var noticeRetryDelay: Duration = .seconds(30)
+    /// Trusted peers that the user disconnected. They stay so until ``connectPeer(peerID:)`` or the next start.
+    var disconnectedPeers: Set<String> = []
     weak var attachedAFPServer: AFPServerCore?
     /// This computer's AppleTalk node on the links to peers (``startAppleTalkNode()``).
     var appleTalkNode: AppleTalkSocketHost?
@@ -145,8 +147,6 @@ public actor P2PManager {
     var pendingPresenceReplyTask: Task<Void, Never>?
     var publicGuests: [String: PublicGuest] = [:]
     var linkFailures: [String: LinkFailure] = [:]
-    /// Trusted peers that the user disconnected. They stay so until ``connectPeer(peerID:)`` or the next start.
-    var disconnectedPeers: Set<String> = []
     /// Digests of signals already handled, per peer, with the time each may be forgotten.
     var handledSignals: [String: [Data: ContinuousClock.Instant]] = [:]
     var pendingWebRTCTransports: [String: PendingWebRTC] = [:]
