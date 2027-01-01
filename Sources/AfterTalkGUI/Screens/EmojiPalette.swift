@@ -113,6 +113,10 @@ private struct EmojiPalette: Screen {
         let groups = EmojiNames.groups
         let isSearch = !input.search.isEmpty
         let shown = isSearch ? EmojiNames.search(input.search) : groups[input.group].emoji
+        SetNextItemWidth(Self.gridSize.x)
+        if UI.isWindowAppearing { SetKeyboardFocusHere() }
+        InputTextWithHint("##emoji_search", hint: "Search", text: input.$search)
+            .onSubmit { if isSearch, let first = shown.first { pick(first.scalar) } }
         SegmentedControl(
             "##emoji_groups",
             segmentSize: ImVec2((Self.gridSize.x / Float(groups.count)).rounded(.down), 24),
@@ -124,24 +128,13 @@ private struct EmojiPalette: Screen {
                 }
             }
         )
-        SetNextItemWidth(Self.gridSize.x)
-        if UI.isWindowAppearing { SetKeyboardFocusHere() }
-        InputTextWithHint("##emoji_search", hint: "Search", text: input.$search)
-            .onSubmit { if isSearch, let first = shown.first { pick(first.scalar) } }
-        let pointed = Box<EmojiNames.Emoji>()
         ListWell("##emoji_grid\(isSearch ? -1 : input.group)", size: Self.gridSize, padding: ImVec2(1, 1)) {
-            grid(shown, pointed: pointed)
+            if shown.isEmpty { TextDisabled("No emoji has this name.") }
+            grid(shown)
         }
-        Caption(
-            pointed.value.map { ":\($0.names[0]):" }
-                ?? (!isSearch ? groups[input.group].name : shown.isEmpty ? "No emoji has this name." : "Found: \(shown.count)")
-        )
     }
 
-    /// Set while the grid is drawn, and read below it.
-    private final class Box<Value> { var value: Value? }
-
-    @UIBuilder private func grid(_ shown: [EmojiNames.Emoji], pointed: Box<EmojiNames.Emoji>) -> Void {
+    @UIBuilder private func grid(_ shown: [EmojiNames.Emoji]) -> Void {
         let origin = UI.cursorPos
         ForEachIndex(shown.indices) { i in
             let emoji = shown[i]
@@ -150,12 +143,12 @@ private struct EmojiPalette: Screen {
             ))
             TapArea("##emoji\(i)", size: ImVec2(Self.cell, Self.cell)) {
                 let isPointed = UI.isItemHovered() || ImGui.IsItemFocused()
-                let _ = { if isPointed { pointed.value = emoji } }()
                 Canvas(width: Self.cell, height: Self.cell) { dl, rect in
                     draw(emoji, isPointed: isPointed, dl: dl, rect: rect)
                 }
             }
             .onTap { pick(emoji.scalar) }
+            .tooltip(":\(emoji.names[0]):")
         }
     }
 

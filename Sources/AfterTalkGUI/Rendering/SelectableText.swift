@@ -91,6 +91,7 @@ struct SelectableText: Screen {
     private let width: Float
     private let state: SelectableTextState
     private var extraMenuItems: (() -> Void)?
+    private var hangs = false
 
     init(_ id: String, _ content: SelectableTextContent, width: Float, state: SelectableTextState) {
         self.id = id
@@ -103,6 +104,14 @@ struct SelectableText: Screen {
     func menu(@UIBuilder _ items: @escaping () -> Void) -> SelectableText {
         var copy = self
         copy.extraMenuItems = items
+        return copy
+    }
+
+    /// The further lines of a paragraph start below its second run instead of at the left edge, so that its first run,
+    /// such as the time of a chat message, stands alone in the margin.
+    func hangsBelowSecondRun() -> SelectableText {
+        var copy = self
+        copy.hangs = true
         return copy
     }
 
@@ -387,16 +396,19 @@ struct SelectableText: Screen {
         var characters: [Character] = []
         var line = Line(start: 0, end: 0)
         var penX: Float = 0
+        /// Where the further lines of this paragraph start. `nil` until its second run.
+        var indent: Float?
 
         func endLine() {
             line.end = characters.count
             lines.append(line)
-            penX = 0
+            penX = indent ?? 0
         }
 
         for run in runs() {
             // Dear ImGui starts a text at a whole point, so a piece for each word would leave uneven gaps.
             penX = penX.rounded(.up)
+            if hangs, indent == nil, penX > 0 { indent = min(penX, (width / 2).rounded(.down)) }
             var startsPiece = true
             func add(_ source: ArraySlice<Character>, width: Float) {
                 if !startsPiece, let last = line.pieces.indices.last {
@@ -423,6 +435,7 @@ struct SelectableText: Screen {
             for (index, paragraph) in runCharacters.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 if index > 0 {
                     line.height = max(line.height, run.lineHeight)
+                    indent = nil
                     endLine()
                     characters.append("\n")
                     line = Line(start: characters.count, end: characters.count)
@@ -436,10 +449,10 @@ struct SelectableText: Screen {
                     // A word that is wider than the whole line goes on several lines. Never measure
                     // all of it, because a file can be one long word.
                     while true {
-                        let count = max(1, Self.longestPrefix(of: rest.count) { measured(rest.prefix($0)) <= width })
+                        let count = max(1, Self.longestPrefix(of: rest.count) { measured(rest.prefix($0)) <= width - (indent ?? 0) })
                         let part = rest.prefix(count)
                         let partWidth = measured(part)
-                        if penX > 0, count < rest.count || penX + partWidth > width {
+                        if penX > (indent ?? 0), count < rest.count || penX + partWidth > width {
                             endLine()
                             line = Line(start: characters.count, end: characters.count)
                         }
