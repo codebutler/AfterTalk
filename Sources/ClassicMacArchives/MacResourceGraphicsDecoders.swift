@@ -125,12 +125,15 @@ public struct MacPLTTResource: Sendable, Equatable, Codable {
                 if (base & 0x04) != 0 { parts.append("Animated") }
                 if (base & 0x08) != 0 { parts.append("Explicit") }
             }
-            if (usage & 0x0010) != 0 { parts.append("InhibitG2") }
-            if (usage & 0x0020) != 0 { parts.append("InhibitC2") }
-            if (usage & 0x0040) != 0 { parts.append("InhibitG4") }
-            if (usage & 0x0080) != 0 { parts.append("InhibitC4") }
-            if (usage & 0x0100) != 0 { parts.append("InhibitG8") }
-            if (usage & 0x0200) != 0 { parts.append("InhibitC8") }
+            // `pmWhite`, `pmBlack` and `pmInhibitG2` to `pmInhibitC8` (Universal Interfaces 3.4.2 `Palettes.h`).
+            if (usage & 0x0010) != 0 { parts.append("White") }
+            if (usage & 0x0020) != 0 { parts.append("Black") }
+            if (usage & 0x0100) != 0 { parts.append("InhibitG2") }
+            if (usage & 0x0200) != 0 { parts.append("InhibitC2") }
+            if (usage & 0x0400) != 0 { parts.append("InhibitG4") }
+            if (usage & 0x0800) != 0 { parts.append("InhibitC4") }
+            if (usage & 0x1000) != 0 { parts.append("InhibitG8") }
+            if (usage & 0x2000) != 0 { parts.append("InhibitC8") }
             return parts.joined(separator: " | ")
         }
     }

@@ -1881,6 +1881,8 @@ extension ANASession {
         guard !packets.isEmpty, packets.count <= ANACopyConstants.maxWindowSize else {
             throw ANAClientError.wireError(.invalidField("Invalid ARQ window size \(packets.count)"))
         }
+        // A cancelled copy ends between two windows. The caller then tells the workstation to discard it.
+        try Task.checkCancellation()
         let maxIdx = UInt16(packets.count - 1)
         let probePayload = ANAWireCodec.encodeFileTransferProbe(
             sessionID: sessionID,

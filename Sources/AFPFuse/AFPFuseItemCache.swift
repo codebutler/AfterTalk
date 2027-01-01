@@ -52,23 +52,25 @@ public struct AFPFuseItem: Sendable {
 ///
 /// The bound applies to items that the kernel does not know. The kernel may use a node ID that
 /// it got in a reply at any time until it sends FORGET, so those items must stay.
+///
+/// Names are compared exactly. AFP compares them without regard to case (*Inside AppleTalk, 2nd Ed.*,
+/// Ch. 13), but a server on a disk that tells case apart, such as AfterTalk or Netatalk on Linux, can have
+/// `README` and `readme` in one folder. On other servers the kernel can look up `readme` and get the item
+/// `README`, so an item is also found under each name that led to it.
 public struct AFPFuseItemCache: Sendable {
     public static let defaultMaxEntries = 10_000
     private let maxEntries: Int
 
     private struct CacheKey: Hashable, Sendable {
         let parentAFPDirID: UInt32
-        let lowercaseName: String
-
-        init(parentAFPDirID: UInt32, name: String) {
-            self.parentAFPDirID = parentAFPDirID
-            self.lowercaseName = name.lowercased()
-        }
+        let name: String
     }
 
     private struct Entry: Sendable {
         var item: AFPFuseItem
         var cachedAt: Date
+        /// The names that lead to the item: its own, and others that the server took for it.
+        var keys: Set<CacheKey> = []
     }
 
     private var byFuseID: [UInt64: Entry] = [:]
@@ -85,22 +87,37 @@ public struct AFPFuseItemCache: Sendable {
         fuseNodeID == FuseProtocolConstants.rootNodeID ? 2 : UInt32(truncatingIfNeeded: fuseNodeID)
     }
 
-    public mutating func upsert(_ item: AFPFuseItem) {
+    /// Adds an item or brings it up to date.
+    ///
+    /// - Parameter name: The name that the kernel asked for, if it is not the item's own.
+    public mutating func upsert(_ item: AFPFuseItem, lookedUpAs name: String? = nil) {
         let fid = item.fuseNodeID
+        var keys: Set<CacheKey> = []
         if let existing = byFuseID[fid] {
-            let oldKey = CacheKey(parentAFPDirID: existing.item.parentDirectoryID, name: existing.item.name)
-            let newKey = CacheKey(parentAFPDirID: item.parentDirectoryID, name: item.name)
-            if oldKey != newKey, byParentAndName[oldKey] == fid {
-                byParentAndName.removeValue(forKey: oldKey)
+            if existing.item.parentDirectoryID == item.parentDirectoryID, existing.item.name == item.name {
+                keys = existing.keys
+            } else {
+                // The item moved, so no old name leads to it any more.
+                removeKeys(existing.keys, of: fid)
             }
         } else if byFuseID.count >= maxEntries + kernelLookups.count {
             evictOldest()
         }
 
-        byFuseID[fid] = Entry(item: item, cachedAt: Date())
         if fid != FuseProtocolConstants.rootNodeID {
-            let key = CacheKey(parentAFPDirID: item.parentDirectoryID, name: item.name)
-            byParentAndName[key] = fid
+            for name in [item.name, name ?? item.name] {
+                let key = CacheKey(parentAFPDirID: item.parentDirectoryID, name: name)
+                keys.insert(key)
+                byParentAndName[key] = fid
+            }
+        }
+        byFuseID[fid] = Entry(item: item, cachedAt: Date(), keys: keys)
+    }
+
+    /// Forgets names of an item, except those that lead to another item by now.
+    private mutating func removeKeys(_ keys: Set<CacheKey>, of fuseNodeID: UInt64) {
+        for key in keys where byParentAndName[key] == fuseNodeID {
+            byParentAndName.removeValue(forKey: key)
         }
     }
 
@@ -129,17 +146,14 @@ public struct AFPFuseItemCache: Sendable {
     public mutating func remove(fuseNodeID: UInt64) {
         guard fuseNodeID != FuseProtocolConstants.rootNodeID else { return }
         if let existing = byFuseID.removeValue(forKey: fuseNodeID) {
-            let key = CacheKey(parentAFPDirID: existing.item.parentDirectoryID, name: existing.item.name)
-            if byParentAndName[key] == fuseNodeID {
-                byParentAndName.removeValue(forKey: key)
-            }
+            removeKeys(existing.keys, of: fuseNodeID)
         }
     }
 
     public mutating func remove(parentAFPDirID: UInt32, name: String) {
         let key = CacheKey(parentAFPDirID: parentAFPDirID, name: name)
-        if let fid = byParentAndName.removeValue(forKey: key) {
-            byFuseID.removeValue(forKey: fid)
+        if let fid = byParentAndName[key] {
+            remove(fuseNodeID: fid)
         }
     }
 
@@ -170,10 +184,7 @@ public struct AFPFuseItemCache: Sendable {
             .sorted { $0.value.cachedAt < $1.value.cachedAt }
         for (fid, entry) in sorted.prefix(evictCount) {
             byFuseID.removeValue(forKey: fid)
-            let key = CacheKey(parentAFPDirID: entry.item.parentDirectoryID, name: entry.item.name)
-            if byParentAndName[key] == fid {
-                byParentAndName.removeValue(forKey: key)
-            }
+            removeKeys(entry.keys, of: fid)
         }
     }
 }

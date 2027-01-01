@@ -1,11 +1,11 @@
 ---
 title: Retro Proxy & TLS Bridge
-description: Browse modern HTTPS websites in Netscape, Internet Explorer, or Classilla and connect classic email, IRC, and Usenet apps to TLS 1.3 and STARTTLS servers.
+description: Browse today’s websites on a vintage Mac, and use classic email, chat and news programs with modern servers.
 ---
 
-AfterTalk bridges the gap between classic Mac internet software and the modern web: **Retro Proxy** fetches HTTPS pages and converts them for vintage browsers, while **Retro TLS Bridge** upgrades plaintext email, IRC, and Usenet clients to TLS 1.2/1.3 and STARTTLS.
+Vintage browsers can’t open most of today’s websites, and old email programs can’t sign in to modern servers, because encryption has changed too much. AfterTalk can stand in between: **Retro Proxy** fetches web pages and simplifies them for old browsers, and **Retro TLS Bridge** does the encryption for email, chat and news programs.
 
-Both services require a TCP/IP connection from the vintage Mac to the computer running AfterTalk — over Ethernet, [MacIP](/AfterTalk/docs/dial-in/#macip), or [Dial-In](/AfterTalk/docs/dial-in/). Because the leg between the vintage Mac and AfterTalk is plaintext, run them only on a private network you trust.
+The Mac needs a TCP/IP connection to the computer running AfterTalk, over Ethernet, [MacIP](/AfterTalk/docs/dial-in/#macip) or [Dial-In](/AfterTalk/docs/dial-in/). What they send each other isn’t encrypted, so use this only on a network you trust.
 
 ## Retro HTTP Proxy
 
@@ -51,7 +51,7 @@ Or configure per browser:
 
 Pages that depend on modern client-side JavaScript may still render blank.
 
-In **Retro (Simplify)** mode, pages in Cyrillic, Japanese, and other older character sets are converted so that the browser shows the right letters if it has the fonts, and pages built from frames keep their frames. What you type into a form reaches the site in the character set it expects.
+In **Retro / Readability** mode, pages in Cyrillic, Japanese, and other older character sets are converted so that the browser shows the right letters if it has the fonts, and pages built from frames keep their frames. What you type into a form reaches the site in the character set it expects.
 
 ### What the proxy refuses
 
@@ -64,7 +64,7 @@ To check that the proxy is reachable, open its address, such as `http://192.168.
 
 ## Retro TLS Bridge
 
-Classic Mac mail, chat, and news clients — such as **[Eudora](https://macintoshgarden.org/apps/eudora-4)**, **[Outlook Express](https://macintoshgarden.org/apps/outlook-express)**, **[Ircle](https://macintoshgarden.org/apps/ircle)**, and **[MT-NewsWatcher](https://macintoshgarden.org/apps/mt-newswatcher-3x)** — speak plaintext TCP or obsolete SSL versions that modern servers reject. **Retro TLS Bridge** listens on local plaintext ports and upgrades each connection upstream to TLS 1.2/1.3 or `STARTTLS`. It serves only computers on your own network. The browser version of AfterTalk does not have it, because a web page can't make these TLS connections; use the macOS or Linux app.
+Classic Mac mail, chat, and news clients — such as **[Eudora](https://macintoshgarden.org/apps/eudora-4)**, **[Outlook Express](https://macintoshgarden.org/apps/outlook-express)**, **[Ircle](https://macintoshgarden.org/apps/ircle)**, and **[MT-NewsWatcher](https://macintoshgarden.org/apps/mt-newswatcher-3x)** — use no encryption, or a kind that modern servers reject. With **Retro TLS Bridge**, they connect to your computer instead, and AfterTalk passes everything on over an encrypted connection. Only computers on your own network can use it. The browser version of AfterTalk does not have the bridge; use the macOS or Linux app.
 
 ### Enable the bridge
 
@@ -109,4 +109,4 @@ aft proxy tls --preset irc --preset imaps \
 aft proxy serve --port 1984 --transform retro --preset irc
 ```
 
-See [`aft proxy`](/AfterTalk/docs/cli/#aft-proxy--retro-http-proxy--tls-bridge) in the [CLI reference](/AfterTalk/docs/cli/) for all transform, Wayback, preset, and TLS forwarding options.
+See [`aft proxy`](/AfterTalk/docs/cli/#aft-proxy--retro-http-proxy--tls-bridge) in the [CLI reference](/AfterTalk/docs/cli/) for all options.

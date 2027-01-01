@@ -1096,12 +1096,14 @@ public enum HyperCardStackDecoder {
         let createdBy = formatBCDVersion(stak.readUInt32(at: 96))
         let modifiedBy = formatBCDVersion(stak.readUInt32(at: 104))
 
-        // Card dimensions: HyperCard 1.x is fixed 512x342; HyperCard 2.x stores height at +436, width at +438.
+        // Card dimensions: HyperCard 1.x is fixed 512x342. HyperCard 2.x stores the height at +440 and the width
+        // at +442, and 0 in both means 512x342 (HyperCardPreview `StackFormat.md`; checked with its real stacks,
+        // where +432 and +436 hold the IDs of the font and style tables).
         var cardHeight = defaultCardHeight
         var cardWidth = defaultCardWidth
-        if isHC2 && stak.count >= 440 {
-            let h = Int(stak.readUInt16(at: 436))
-            let w = Int(stak.readUInt16(at: 438))
+        if isHC2 && stak.count >= 444 {
+            let h = Int(stak.readUInt16(at: 440))
+            let w = Int(stak.readUInt16(at: 442))
             if w >= 64 && w <= 2048 && h >= 64 && h <= 2048 {
                 cardWidth = w
                 cardHeight = h
@@ -2396,8 +2398,8 @@ public enum HyperCardStackDecoder {
         put32(96, createdByBCD)
         put32(104, createdByBCD)
         if isHC2 {
-            put16(436, UInt16(cardHeight))
-            put16(438, UInt16(cardWidth))
+            put16(440, UInt16(cardHeight))
+            put16(442, UInt16(cardWidth))
         }
         if !stackScript.isEmpty {
             stakHeader.append(MacRomanCodec.encodeWithReplacement(normalizeLineEndingsToCR(stackScript)))

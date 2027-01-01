@@ -311,7 +311,7 @@ public actor AirPrintBridge {
     }
 
     /// Render `job` and send it to its printer once the reply socket is free.
-    func renderAndForwardViaAppleTalk(_ job: AirPrintSubmittedJob) async throws -> (forwardedBytes: Int, detail: String) {
+    func renderAndForwardViaAppleTalk(_ job: AirPrintSubmittedJob) async throws -> (forwardedBytes: Int, pages: Int?, detail: String) {
         guard networkService != nil || !givenClients.isEmpty else {
             throw AirPrintServerError.notStarted
         }
@@ -335,7 +335,7 @@ public actor AirPrintBridge {
         _ rendered: AirPrintRenderedJob,
         for job: AirPrintSubmittedJob,
         with driver: any PrinterDriver
-    ) async throws -> (forwardedBytes: Int, detail: String) {
+    ) async throws -> (forwardedBytes: Int, pages: Int?, detail: String) {
         let (client, resolved) = try await locate(job.printer, with: driver)
         let link = Self.printerLink(client)
         let copyCount = max(1, job.copies)
@@ -347,7 +347,8 @@ public actor AirPrintBridge {
 
         let copySuffix = copyCount > 1 ? " ×\(copyCount)" : ""
         let detail = "\(rendered.summary) -> \(resolved.name)\(copySuffix)"
-        return (rendered.wireData.count * copyCount, detail)
+        let pages = rendered.pageCount > 0 ? rendered.pageCount * copyCount : nil
+        return (rendered.wireData.count * copyCount, pages, detail)
     }
 
     /// Finds the network that the printer is on.

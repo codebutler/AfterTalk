@@ -22,12 +22,13 @@ extension RetroProxyService {
 
     func updateLiveHTTPServerConfiguration(_ cfg: RetroHTTPProxyConfiguration) {
         if let httpServer {
-            Task { await httpServer.updateConfiguration(cfg) }
+            // `cfg` was made with `build`, which has checked it.
+            Task { try? await httpServer.updateConfiguration(cfg) }
         }
     }
 
     func updateLiveHTTPServerConfigurationAsync(_ cfg: RetroHTTPProxyConfiguration) async {
-        await httpServer?.updateConfiguration(cfg)
+        try? await httpServer?.updateConfiguration(cfg)
     }
 
     /// Runs the HTTP proxy until it is stopped.

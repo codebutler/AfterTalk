@@ -12,6 +12,7 @@ import Testing
 import TestSupport
 import MCP
 import AfterTalkDaemon
+import AfterTalkClient
 @testable import AfterTalkMCP
 import AFPProtocol
 import AFPServer
@@ -49,7 +50,7 @@ struct SharedConfigAndParityTests {
             enableAppleTalk: true,
             enableTCP: true,
             users: users,
-            allowChangePassword: AFPServerConfig.Defaults.allowChangePassword,
+            savePassword: { _, _ in },
             minimumPasswordLength: 6,
             disallowSamePassword: true,
             loginMessage: "Welcome to AfterTalk"
@@ -63,7 +64,7 @@ struct SharedConfigAndParityTests {
         #expect(cfg.disallowSamePassword == true)
         #expect(cfg.loginMessage == "Welcome to AfterTalk")
 
-        let noChg = AFPServerConfig.build(users: users, allowChangePassword: false)
+        let noChg = AFPServerConfig.build(users: users, allowChangePassword: false, savePassword: { _, _ in })
         #expect(noChg.supportsPasswordChange == false)
         #expect(noChg.userStore == nil)
     }
@@ -196,7 +197,6 @@ struct SharedConfigAndParityTests {
             physicalModemInit: "ATZ",
             network: 510,
             zone: "Remote",
-            banner: "Hello ARAP",
             allowGuest: false,
             users: [ARAPUserAccount(username: "pb", password: "pw")],
             maxConnectTimeSeconds: 3600
@@ -342,7 +342,7 @@ struct SharedConfigAndParityTests {
         #expect(retro.enableTLS == true)
         #expect(retro.tlsRules.count == 1)
 
-        // AFP Server defaults allow_change_password to true when users are provided
+        // A password in the configuration can't be replaced, so nobody is offered to change it
         let afp = try MCPServiceConfigParser.parseAFPServer(
             [
                 "auth_user": .string("macuser"),
@@ -351,8 +351,7 @@ struct SharedConfigAndParityTests {
                 "volumes": .array([.object(["local_path": .string("/tmp"), "name": .string("Tmp")])]),
             ]
         )
-        #expect(afp.allowChangePassword == true)
-        #expect(afp.config.supportsPasswordChange == true)
+        #expect(afp.config.supportsPasswordChange == false)
         #expect(afp.config.loginMessage == "Hi Classic Mac")
 
         // Print Server supports all 5 types + green_bar + png output mode
@@ -385,7 +384,11 @@ struct SharedConfigAndParityTests {
         try FileManager.default.createDirectory(at: volDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: volDir) }
 
-        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        let vault = EncryptedFileCredentialStore(vaultURL: volDir.appendingPathComponent(".vault/credentials.enc"))
+        try vault.setSecret("oldpass1", forKey: "afp.alice")
+        let backend = StandaloneMCPBackend(
+            configuration: MCPConfiguration(mode: .standalone), daemonSupervisor: DaemonSupervisor(credentialStore: vault)
+        )
         defer { Task { await backend.shutdown() } }
 
         let started = try await backend.startService(
@@ -400,7 +403,7 @@ struct SharedConfigAndParityTests {
                 "enable_slp": .bool(false),
                 "allow_guest": .bool(false),
                 "auth_user": .string("alice"),
-                "auth_pass": .string("oldpass1"),
+                "auth_pass_secret": .string("afp.alice"),
             ],
             serviceID: "afp_chgpw"
         )
@@ -424,6 +427,8 @@ struct SharedConfigAndParityTests {
             uam: nil
         )
         #expect(res.objectValue?["changed"]?.boolValue == true)
+        // The next start uses the new password.
+        #expect(try vault.getSecret(forKey: "afp.alice") == "newpass2")
 
         // Verify login now succeeds with the new password
         let conn = try await backend.connectAFP(

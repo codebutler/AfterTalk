@@ -26,6 +26,27 @@ struct GUIActionsTests {
         #expect(throws: AfterTalkMCPError.self) { try run("no_such_action") }
     }
 
+    @Test("Closing names a window as opening does, and an unknown name closes nothing")
+    func closingByName() throws {
+        for (name, isOpen) in [
+            ("helper_monitor", \AppState.showHelperMonitor), ("ppc", \.showProgramLinking), ("router_settings", \.showSettings),
+            ("backups_settings", \.showSettings), ("network_inspector", \.showAppleTalkTools),
+            ("check_for_updates", \.showUpdateDialog), ("network_map", \.showMainWindow), ("p2p_settings", \.showSettings),
+        ] as [(String, ReferenceWritableKeyPath<AppState, Bool>)] {
+            app[keyPath: isOpen] = true
+            app.showTimeActivity = true
+            app._focusedWindow = .timeActivity
+            _ = try run("close_window", ["window": .string(name)])
+            #expect(!app[keyPath: isOpen], "\(name)")
+            #expect(app.showTimeActivity, "\(name) closed the front window")
+        }
+        #expect(throws: AfterTalkMCPError.self) { try run("close_window", ["window": "no_such_window"]) }
+        #expect(throws: AfterTalkMCPError.self) { try run("open_window", ["window": "no_such_window"]) }
+        #expect(app.showTimeActivity)
+        _ = try run("close_window")
+        #expect(!app.showTimeActivity)
+    }
+
     @Test("A chat window is closed by its ID, and an unknown ID closes nothing")
     func chatWindows() throws {
         let service = app.chatRoomService

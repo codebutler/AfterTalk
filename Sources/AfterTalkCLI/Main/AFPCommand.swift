@@ -3,6 +3,15 @@
 //
 // AFP command-line client for Classic Mac OS file servers
 
+// `stdout` is a variable, which is only read here. These come before Foundation, which would bring it in
+// without `@preconcurrency`.
+#if canImport(Darwin)
+@preconcurrency import Darwin
+#elseif canImport(Glibc)
+@preconcurrency import Glibc
+#elseif canImport(Musl)
+@preconcurrency import Musl
+#endif
 public import ArgumentParser
 import Foundation
 import Logging
@@ -99,4 +108,14 @@ struct AFTCommand: AsyncParsableCommand {
     )
 
     @OptionGroup var globalOptions: GlobalOptions
+
+    /// Runs `aft`.
+    ///
+    /// Each line of output is written as soon as it is complete, as on a terminal. Otherwise C holds back
+    /// what goes to a file, a pipe or a service's log until some kilobytes have gathered, and a command
+    /// that runs for days seems to do nothing.
+    static func main() async {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        await main(nil)
+    }
 }

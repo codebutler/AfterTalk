@@ -134,3 +134,132 @@ struct RetroMarkupTests {
         #expect(result.contains("value=\"e&#8212;f\"") && result.contains("e--f"))
     }
 }
+
+@Suite("Odd pages and answers of old sites")
+struct OddOldSitesTests {
+    private func retro(_ page: String) -> String { HTMLRewriter.simplifyHTMLForRetroBrowser(page) }
+
+    @Test("Retro mode keeps a page that only forwards")
+    func metaRefresh() {
+        func page(_ content: String, body: String = "<body></body>") -> String {
+            "<html><head><title>Moved</title><meta http-equiv=\"REFRESH\" content=\"\(content)\"></head>\(body)</html>"
+        }
+        #expect(retro(page("0; URL=https://new.example/a?b=1&amp;c=é"))
+            .contains("<meta http-equiv=\"Refresh\" content=\"0;url=http://new.example/a?b=1&amp;c=%C3%A9\">"))
+        #expect(retro(page("5; url=/new.html", body: "<frameset><frame src=a.html></frameset>")).contains("5;url=/new.html"))
+        #expect(retro(page("30")).contains("content=\"30\""))
+        #expect(!retro(page("0; url=javascript:alert(1)")).lowercased().contains("refresh"))
+    }
+
+    @Test("The Refresh header is rewritten like the tag")
+    func refreshHeader() {
+        var authorities: [HTTPSAuthorityKey] = []
+        let headers = HTMLRewriter.rewriteResponseHeaders(
+            [("Refresh", "0; url=https://a.example/x")], mode: .passthrough, onDowngradedAuthority: { authorities.append($0) }
+        )
+        #expect(headers.first?.value == "0;url=http://a.example/x")
+        #expect(authorities == [HTTPSAuthorityKey(host: "a.example", port: 80)])
+    }
+
+    @Test("The proxy remembers where forms go with https://, apart from links", arguments: [
+        (#"<a href="https://a.example/x">x</a>"#, nil),
+        (#"<form action="https://a.example/login?next=1"><input name=q></form>"#, "/login"),
+        (#"<form action="/y"><input type=submit formaction="https://a.example/z"></form>"#, "/z"),
+        (#"<form action="https://a.example/a/../b"><input name=q></form>"#, ""),
+        (#"<form action="https://a.example/~joe/in"><input name=q></form>"#, "/~joe/in"),
+        (#"<form action="https://a.example/%7ejoe/in"><input name=q></form>"#, "/~joe/in"),
+        (#"<form action="https://a.example/{x}"><input name=q></form>"#, ""),
+        (#"<form action="https://a.example/"# + String(repeating: "x", count: 300) + #""><input name=q></form>"#, ""),
+        (#"<base href="https://a.example/dir/"><form action="y"><input name=q></form>"#, ""),
+    ] as [(String, String?)])
+    func httpsForms(body: String, path: String?) throws {
+        for mode in [RetroTransformMode.passthrough, .retro] {
+            var found: [HTTPSAuthorityKey] = []
+            _ = try RetroHTTPProxyServer.transformResponse(
+                HTTPResponse(
+                    statusCode: 200, headers: [("Content-Type", "text/html")], body: Data("<html><body>\(body)</body></html>".utf8)
+                ),
+                originalEndpoint: #require(HTTPTargetEndpoint.parse(absoluteURL: "http://a.example/")),
+                clientHTTPVersion: "HTTP/1.0", isHeadRequest: false,
+                configuration: RetroHTTPProxyConfiguration(transformMode: mode), onDowngradedAuthority: { found.append($0) }
+            )
+            #expect(found.contains(HTTPSAuthorityKey(host: "a.example", port: 80, formPath: path)), "\(mode)")
+            if path == nil { #expect(found.allSatisfy { $0.formPath == nil }) }
+        }
+    }
+
+    @Test("A long comment before the page changes nothing")
+    func longComment() {
+        let comment = "<!-- " + String(repeating: "licence ", count: 1000) + "-->\n"
+        let frames = comment + "<HTML><frameset cols=\"20%,80%\"><frame src=\"https://a.example/b.html\"></frameset></HTML>"
+        #expect(retro(frames).contains("http://a.example/b.html"))
+        #expect(HTMLRewriter.rewriteHTMLForTLSDowngrade(frames).contains("http://a.example/b.html"))
+        let body = comment + "<BODY bgcolor=\"#000000\"><p>x</p></BODY>"
+        #expect(HTMLRewriter.rewriteHTMLForTLSDowngrade(body).contains("bgcolor=\"#000000\""))
+    }
+
+    @Test("Header bytes that are not UTF-8 pass unchanged, and so do those that are", arguments: [
+        [0x63, 0xE9], [0x93, 0xFA, 0x96, 0x7B], [0xC3, 0xA9], [0xEF, 0x9F, 0xA9], [0xE6, 0x97], [0xFF, 0x41, 0xC3],
+    ] as [[UInt8]])
+    func headerBytes(bytes: [UInt8]) throws {
+        #expect(HTTPHeaderText.bytes(of: HTTPHeaderText.text(of: bytes)) == bytes)
+        var reader = HTTPRequestReader()
+        let request = try #require(try reader.feed(
+            Data("GET http://a.example/".utf8) + Data(bytes) + Data(".html HTTP/1.0\r\nCookie: n=".utf8) + Data(bytes)
+                + Data("\r\n\r\n".utf8)
+        ))
+        let sent = request.serializeUpstreamRequest(endpoint: try request.resolvedEndpoint())
+        #expect(sent.range(of: Data("GET /".utf8) + Data(bytes) + Data(".html ".utf8)) != nil)
+        #expect(sent.range(of: Data("Cookie: n=".utf8) + Data(bytes) + Data("\r\n".utf8)) != nil)
+        let answer = try #require(try HTTPWireParser.parseResponse(
+            from: Data("HTTP/1.0 302 Found\r\nLocation: /".utf8) + Data(bytes) + Data("\r\nContent-Length: 0\r\n\r\n".utf8),
+            eofReached: true
+        ))
+        #expect(answer.serializeForClassicClient().range(of: Data("Location: /".utf8) + Data(bytes) + Data("\r\n".utf8)) != nil)
+    }
+
+    @Test("Odd header lines and status numbers don't hide a page")
+    func oddHeaders() throws {
+        let odd = try #require(try HTTPWireParser.parseResponse(
+            from: Data("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nbogus line\r\n more of it\r\n: x\r\nX-A: b\r\n\r\nhi".utf8),
+            eofReached: true
+        ))
+        #expect(odd.body == Data("hi".utf8))
+        #expect(odd.headers.map(\.name) == ["Content-Type", "X-A"])
+        #expect(odd.headerValue(named: "Content-Type") == "text/html")
+        let refused = try HTTPWireParser.parseResponse(from: Data("HTTP/1.1 999 Denied\r\n\r\nhi".utf8), eofReached: true)
+        #expect(refused?.statusCode == 999)
+        // In a request such a line is an error.
+        #expect(throws: HTTPParseError.self) {
+            try HTTPWireParser.parseRequest(from: Data("GET / HTTP/1.0\r\nbogus line\r\n\r\n".utf8))
+        }
+    }
+
+    @Test("Impossible Wayback dates are refused", arguments: ["19991331", "abc", "1980", "١٩٩٩"])
+    func waybackDate(date: String) async throws {
+        #expect(throws: RetroProxyConfigError.self) {
+            try RetroHTTPProxyConfiguration.build(transformMode: .wayback, waybackDate: date)
+        }
+        let proxy = RetroHTTPProxyServer()
+        var changed = RetroHTTPProxyConfiguration()
+        changed.transformMode = .wayback
+        changed.waybackDate = date
+        await #expect(throws: RetroProxyServerError.self) { try await proxy.updateConfiguration(changed) }
+        #expect(await proxy.configuration.transformMode == .passthrough)
+    }
+
+    @Test("SVG sizes in percent refer to the picture, and symbols are not drawn")
+    func svgPercent() throws {
+        func scene(_ content: String) throws -> SVGRasterizer.ParsedScene {
+            let svg = "<svg viewBox=\"0 0 40 30\" width=\"40\" height=\"30\">\(content)</svg>"
+            return try #require(SVGRasterizer.parseSVGDocument(data: Data(svg.utf8), maxWidth: 640))
+        }
+        let filled = try scene("<rect width=\"100%\" height=\"50%\" fill=\"#ff0000\"/>")
+        let pixels = SVGRasterizer.rasterizeSoftwareRGBA(scene: filled)
+        // Opaque in the upper half, up to the right edge, and empty below
+        #expect(pixels[(14 * 40 + 39) * 4 + 3] == 255)
+        #expect(pixels[(16 * 40 + 39) * 4 + 3] == 0)
+        #expect(try scene("<circle cx=\"50%\" cy=\"50%\" r=\"10%\"/>").shapes.count == 1)
+        #expect(try scene("<symbol id=\"a\"><path d=\"M0 0h24v24H0z\"/></symbol>").shapes.isEmpty)
+    }
+}

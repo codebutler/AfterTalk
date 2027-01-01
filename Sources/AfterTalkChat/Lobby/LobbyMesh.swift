@@ -46,6 +46,10 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         /// How many records a peer may send at once, and how many a second after that.
         public var burst = 4_000
         public var rate = 20
+        /// What counts as more than one of these records: a new session or comparison, for which this node
+        /// sends much in return, and a line that pushes out another one.
+        public var comparisonCost = 200
+        public var replacementCost = 4
 
         public init() {}
     }
@@ -173,6 +177,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     private var ownPresenceTime: Int64 = 0
     private var nextPresence: UInt32 = 1
     private var clockCorrection: Int64 = 0
+    /// Whether more than one peer agreed to it, since this computer's clock was last set.
+    private var isCorrectionConfirmed = false
     private var comparedAt: Int64 = 0
     private var allowancesAt: Int64 = 0
 
@@ -233,7 +239,18 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         // Without peers the last correction stays. The lines that are here were judged by it.
         guard !peers.isEmpty else { return }
         let clocks = (peers + [0]).sorted()
-        let middle = clocks[clocks.count / 2]
+        var middle = clocks[clocks.count / 2]
+        if peers.count == 1 {
+            // One alone may be wrong, so it doesn't change what several said. And it doesn't count if it is so
+            // far ahead that the others would refuse what this node says.
+            if isCorrectionConfirmed { return }
+            // It may be one of them, after a restart or when the computer woke up.
+            let tolerance = Self.milliseconds(limits.clockTolerance)
+            if clockCorrection != 0, abs(peers[0] - clockCorrection) <= tolerance { return }
+            let limit = Self.milliseconds(limits.waitingTime) - 2 * Self.milliseconds(limits.clockTolerance)
+            if middle > limit { middle = 0 }
+        }
+        isCorrectionConfirmed = peers.count > 1
         clockCorrection = abs(middle) > 60_000 ? middle : 0
     }
 
@@ -292,7 +309,10 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         return state
     }
 
-    public mutating func close(_ link: Link) { links[link] = nil }
+    public mutating func close(_ link: Link) {
+        links[link] = nil
+        correctClock()
+    }
 
     /// Takes in what a peer sent.
     public mutating func receive(_ message: LobbyMessage, from link: Link, now date: Date) -> News {
@@ -305,6 +325,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
                 // The peer started again, so this side does too.
                 state = LinkState(session: state.session, allowance: state.allowance)
                 state.peer = peer
+                state.allowance -= Double(limits.comparisonCost)
                 let now = Self.milliseconds(date)
                 state.clockDifference = min(max(time, now - Self.year), now + Self.year) - now
                 state.hello = .some(peer)
@@ -318,6 +339,9 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
             // From before the peer knew this session.
             return news
         case .have(let holdings):
+            // Too many. The regular one comes again later.
+            guard state.allowance >= 0 || state.peerLines == nil else { return news }
+            state.allowance -= Double(limits.comparisonCost)
             guard let ranges = holdings.ranges() else { return news }
             var known = Set(state.underway.compactMap(\.line))
             // What waits is sent later, unless the peer has it already.
@@ -357,14 +381,18 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
                 if publicKeys[record.stamp.run.author] == nil {
                     isMissingKeys = true
                 } else {
+                    let replaces = lines.count >= limits.lines && !has(record.stamp)
                     take(record, date, &news)
+                    // Otherwise one peer could replace the whole conversation at once. What waits does it later.
+                    if replaces, has(record.stamp) { state.allowance -= Double(limits.replacementCost - 1) }
                 }
             }
-            // Nobody who waits for acknowledgements gets this far.
-            if state.allowance < -Double(limits.window / LobbyRecord.headerLength) { state.isShut = true }
             // This node has forgotten the keys since it got them. Start over to get them again.
             if isMissingKeys { state = newState(allowance: state.allowance) }
         }
+        // Nobody who waits for acknowledgements and answers gets this far.
+        let most = limits.window / LobbyRecord.headerLength * limits.replacementCost + 20 * limits.comparisonCost
+        if state.allowance < -Double(most) { state.isShut = true }
         // This also takes back what `take` queued for this link: the peer has it.
         links[link] = state
         correctClock()
@@ -396,6 +424,9 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
             }
         }
     }
+
+    /// Whether the line is here, shown or waiting.
+    private func has(_ stamp: LobbyStamp) -> Bool { stamps.contains(stamp) || waiting.contains { $0.stamp == stamp } }
 
     private func isAuthentic(_ record: LobbyRecord) -> Bool {
         guard let publicKeys = publicKeys[record.stamp.run.author] else { return false }
@@ -490,6 +521,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         let uncorrected = Self.milliseconds(date)
         // Someone set the clock, or the computer slept. Starting over compares the clocks again.
         if !(-1_000...120_000).contains(uncorrected - allowancesAt) {
+            isCorrectionConfirmed = false
             for (link, state) in links where state.peer != nil { links[link] = newState(allowance: state.allowance) }
         }
         var news = News()
@@ -536,6 +568,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         guard var state = links[link] else { return [] }
         defer { links[link] = state }
         var messages: [LobbyMessage] = []
+        // A peer that starts again and again has to wait for the answer.
+        if state.hello != nil, state.allowance < 0 { return [] }
         if let answering = state.hello {
             messages = [.hello(
                 version: Self.version, session: state.session, answering: answering, time: Self.milliseconds(now)

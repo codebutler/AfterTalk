@@ -25,6 +25,21 @@ struct AFPMountRequestTests {
         #expect(etherTalk.keychainKey == "65280.12.250")
     }
 
+    @Test("The extension gets the host back as it was given", arguments: [
+        "fd00::5", "::1", "fe80::1%en0", "10.0.0.7", "mac.local",
+    ])
+    func hostRoundTrip(host: String) throws {
+        let request = try AFPMountRequest(
+            network: .tcp(host: host, port: 5480), address: nil, volumeName: "A B", username: "Anna", readOnly: false
+        )
+        // As `mount` passes it on.
+        let url = try #require(URL(string: request.url.absoluteString))
+        #expect(AFPMountRequest.tcpHost(of: url) == host)
+        #expect(url.port == 5480)
+        #expect(url.pathComponents == ["/", "A B"])
+        #expect(request.keychainKey == "\(host):5480")
+    }
+
     @Test("An EtherTalk server needs an address, because the extension can't look up names")
     func missingAddress() {
         #expect(throws: AFPMountRequest.Failure.missingAddress) {

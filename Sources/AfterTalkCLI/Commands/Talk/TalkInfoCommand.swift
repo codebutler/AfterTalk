@@ -201,9 +201,7 @@ extension TalkCommand {
         ///    `--interface`, `--ltoudp`, `--ltoudp-group`, `--serial-device`, `--aurp`) always selects
         ///    AppleTalk so NBP names (e.g., `AfterTalk-922`) and 2-part AppleTalk node addresses
         ///    (`65280.128`) are never misrouted to TCP/IP.
-        /// 3. Valid 2-part (`net.node`) or 3-part (`net.node.socket`) AppleTalk addresses and NBP
-        ///    entity specifications (`object:type@zone`) default to AppleTalk.
-        /// 4. Otherwise fall back to `NetworkInterfaces.detectTransport(from:)`.
+        /// 3. Otherwise the form of the target decides (``NetworkInterfaces/isAppleTalkTarget(_:)``).
         static func shouldUseTCP(
             explicitTCPFlag: Bool,
             explicitTransport: String?,
@@ -220,16 +218,7 @@ extension TalkCommand {
             if hasAppleTalkTransportOption {
                 return false
             }
-            // Recognize both 3-part (net.node.socket) and 2-part (net.node) AppleTalk addresses.
-            if (try? AddressParser.parseAddress(target)) != nil
-                || (try? AddressParser.parseAddressWithoutSocket(target)) != nil {
-                return false
-            }
-            // Recognize explicit NBP zone qualification (`Mac9@Zone` or `Mac9:AFPServer@*`).
-            if target.contains("@") {
-                return false
-            }
-            return NetworkInterfaces.detectTransport(from: target) == "tcp"
+            return !NetworkInterfaces.isAppleTalkTarget(target)
         }
 
         private static func splitHostPort(_ raw: String, defaultPort: UInt16) -> (String, UInt16) {
