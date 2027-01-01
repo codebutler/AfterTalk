@@ -24,7 +24,7 @@ final class RetroProxyService {
             .value("transcodeModernImages", \.transcodeModernImages),
             .value("maxImageWidth", \.maxImageWidth),
             .value("waybackDate", \.waybackDate),
-            .value("tlsRules", get: { $0.tlsRules }, set: { if !$1.isEmpty { $0.tlsRules = $1 } }),
+            .value("tlsRules", \.tlsRules),
             .value("autoStartHTTP", \.autoStartHTTP),
             .value("autoStartTLS", \.autoStartTLS),
         ]

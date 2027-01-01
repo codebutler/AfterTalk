@@ -668,7 +668,7 @@ extension AppState {
                NetworkMapDroppedFileClassifier.classify(filename: $0.name, isDirectory: $0.isDirectory) == .diskImage
            }) {
             if case .afpBrowser(let srcSession) = payload.source {
-                srcSession.openDiskImageItem(item, appState: self)
+                srcSession.openDiskImages([item], appState: self)
             } else {
                 stageInAppSingleFile(item: item, from: payload.source) { [weak self] result in
                     guard let self else { return }

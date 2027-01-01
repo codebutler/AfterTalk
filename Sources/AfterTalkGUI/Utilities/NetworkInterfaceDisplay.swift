@@ -72,7 +72,7 @@ enum NetworkInterfaceDisplay {
             return "LocalTalk over UDP"
         }
         if bsdName.lowercased().hasPrefix("aurp://") {
-            let host = String(bsdName.dropFirst("aurp://".count))
+            let host = bsdName.dropFirst("aurp://".count).prefix { $0 != "?" } // without `?localPort=`
             return "AURP (\(host))"
         }
         if bsdName.lowercased().hasPrefix("tashtalk://") {
@@ -95,7 +95,7 @@ enum NetworkInterfaceDisplay {
             return "LToUDP"
         }
         if bsdName.lowercased().hasPrefix("aurp://") {
-            let host = String(bsdName.dropFirst("aurp://".count))
+            let host = bsdName.dropFirst("aurp://".count).prefix { $0 != "?" } // without `?localPort=`
             return "AURP (\(host))"
         }
         if bsdName.lowercased().hasPrefix("tashtalk://") {

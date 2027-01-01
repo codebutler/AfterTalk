@@ -49,7 +49,7 @@ typedef enum { kFinding, kJoining, kJoined, kDraining, kLeaving, kGone } State;
 struct Connection {
     Connection *next;
     Str32 room;
-    Str31 nickname;             // The settings may have another by the time of a new session
+    Str63 nickname;             // In UTF-8, as it is sent. The settings may have another by the time of a new session
     ATAddress address;
     State state;
     Boolean isOver;             // The room does not want us. No more tries
@@ -107,13 +107,24 @@ static unsigned long Get(Reader *reader, short bytes) {
     return value;
 }
 
-static void GetName(Reader *reader, Str31 name) {
-    short length = Get(reader, 1);
+static void GetName(Reader *reader, StringPtr name, short limit) {
+    short length = Get(reader, 1), fits = length > limit ? limit : length;
     name[0] = 0;
     if (!Has(reader, length)) return;
-    name[0] = length > 31 ? 31 : length;
-    BlockMove((Ptr)reader->at, (Ptr)name + 1, name[0]);
+    // Not in the middle of a character of UTF-8.
+    while (fits > 0 && fits < length && (reader->at[fits] & 0xC0) == 0x80) fits--;
+    name[0] = fits;
+    BlockMove((Ptr)reader->at, (Ptr)name + 1, fits);
     reader->at += length;
+}
+
+static void TakeNickname(Connection *connection) {
+    // A longer one than that becomes shorter in the room too.
+    unsigned char text[3 * 31];
+    long length = RomanToText(gSettings.nickname + 1, gSettings.nickname[0], text, sizeof text);
+    while (length > 63 || (length > 0 && length < (long)sizeof text && (text[length] & 0xC0) == 0x80)) length--;
+    connection->nickname[0] = length;
+    BlockMove((Ptr)text, (Ptr)connection->nickname + 1, length);
 }
 
 static const unsigned char *GetText(Reader *reader, short *length) {
@@ -219,7 +230,7 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     connection->next = gFirst;
     gFirst = connection;
     CopyString(connection->room, room, 32);
-    CopyString(connection->nickname, gSettings.nickname, 31);
+    TakeNickname(connection);
     connection->address = address;
     connection->state = kJoining;
     connection->nextNumber = 1;
@@ -422,7 +433,7 @@ static void ReadNews(Connection *connection, Reader *answer) {
         event.flags = Get(answer, 1);
         event.from = Get(answer, 4);
         event.to = Get(answer, 4);
-        GetName(answer, event.name);
+        GetName(answer, event.name, 63);
         event.text = GetText(answer, &event.length);
         if (answer->isBad) return;
         // Never twice, whatever the room sends.
@@ -456,8 +467,8 @@ static void ReadPeople(Connection *connection, Reader *answer) {
         person.id = Get(answer, 4);
         person.level = Get(answer, 1);
         person.flags = Get(answer, 1);
-        GetName(answer, person.name);
-        GetName(answer, person.machine);
+        GetName(answer, person.name, 63);
+        GetName(answer, person.machine, 31);
         if (answer->isBad) return;
         ((Person *)*connection->loading)[connection->peopleLoading++] = person;
     }
@@ -556,7 +567,7 @@ static void RunJoined(Connection *connection) {
 // With the old nonce, so that the room still knows which messages it has.
 void JoinAgain(Connection *connection, ATAddress address) {
     if (!connection->isOver) return;
-    CopyString(connection->nickname, gSettings.nickname, 31);
+    TakeNickname(connection);
     connection->address = address;
     connection->isOver = false;
     connection->state = kJoining;

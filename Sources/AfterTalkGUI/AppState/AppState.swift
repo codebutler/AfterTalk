@@ -34,6 +34,11 @@ final class AppState {
 
     /// Unified main "AfterTalk" window visibility (houses top toolbar strip + collapsible Map/Chooser body).
     @State var showMainWindow: Bool = true
+    /// Whether the main window draws the dialogs of Network Assistant (`ANAActionModals`). Otherwise
+    /// the remote screen windows do.
+    var mainWindowShowsANADialogs: Bool {
+        showMainWindow && !isMainWindowCompact && remoteHost.sessionMode.remoteSession == nil
+    }
     /// Active expanded body view mode inside the main window (`.map` default, or `.chooser`; persisted).
     @State var mainWindowViewMode: MainWindowViewMode = .map
     /// Live camera, selection, and traffic-pulse state for the interactive Network Map view.

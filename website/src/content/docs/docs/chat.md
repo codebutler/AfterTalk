@@ -45,6 +45,8 @@ Open the [Chooser](/AfterTalk/docs/chooser/) and select **Chat** to see the room
 
 The list on the right shows who’s in the room and which Mac they’re using. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat.
 
+Emoji work too, even on System 6. Click the smiley next to the text field to pick one, or type a name between colons: `:tada:` turns into 🎉. Letters such as ł, й and λ also show up correctly. AfterTalk’s own window and GlobalTalk Chat show the name of an emoji instead of its picture.
+
 When someone writes while you’re busy in another program, the AfterTalk Chat icon blinks in the menu bar. Newer Macs can do more:
 
 | Feature | What the Mac needs |

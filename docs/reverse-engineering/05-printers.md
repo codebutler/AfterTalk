@@ -222,6 +222,7 @@ Verified from `StyleWriter 1200` / `Color SW 1500` / `Color SW 2500` `CODE_-8224
 | `Color SW 2500` (and 2200 / 2400 series) | 2.2.1 | `STR -9001` | **`"ColorStyleWriter2400"`** |
 | `Color SW Pro` | 1.5.2 | `PSEL -8192` | **`"ColorStyleWriterPro"`** |
 | `StyleWriter II` (System 7.5.5) | 1.2 | seen on the network | **`"StyleWriterII"`** |
+| `LaserWriter 300` (System 7.5.5) | 1.2 | `STR -4096`, and seen on the network | **`"LWSelect300"`** |
 
 None of AfterTalk's current NBP types (`"Color StyleWriter"`, `"StyleWriter"`, `"GrayShare"` in `ClassicPrinterType.swift:59,71,88-90`) match any real Classic Mac Chooser driver!
 
@@ -324,6 +325,30 @@ The pictures use points, from the top left of the printable area. For US Letter 
 **How far it was tried** (emulated Macs, January 2027). On the serial port was a pretend printer that answers as a `StyleWriter II`. `StyleWriter II` 1.2 printed a letter of three pages to it completely; the raster, turned back into a picture, shows the whole text. `Color SW 1500` and `2500` reach "Capturing Page #1" and `Pro` "Identifying printer", and then stop because the pretend printer doesn't know their commands.
 
 **Grays need memory.** PrintMonitor 7.1's `SIZE` gives it 160 KB. That is too little for `StyleWriter II` 1.2 to turn a wide gray image (8 bits per pixel) into dots: 200 × 150 pixels print, 576 × 150 stop with "There is not enough memory to print … Do you want PrintMonitor to adjust its memory size and try again?". With 1.5 MB a page of grays prints. An image of black dots (`BitMap`, 1 bit per pixel) prints in the 160 KB, also as a full page, so AfterTalk sends pictures without color that way. How much the Color StyleWriter drivers need for color is not known.
+
+### 4.5 LaserWriter 300
+
+The `LaserWriter 300` driver 1.2 (`PRER` / `LWL2`, 318,156 bytes, June 30, 1993) is for the QuickDraw laser printers on a serial cable: Personal LaserWriter LS and 300, and LaserWriter Select 300. Its Setup dialog has "Share this Printer", and `Printer Share` offers the printer over ADSP like a StyleWriter (§4.3). Read from the System 7.5.5 disk of the emulated Macs (`System-7.5-v2.HD.dsk`, SHA-256 `c1b8ce42effb052007cbbdc735e67c8582ae1a23f1f2ce610ea894edc002a089`), and recorded between two such Macs in January 2027.
+
+The requests and the print file are those of §4.4. These values differ:
+
+| | `StyleWriter II` 1.2 | `LaserWriter 300` 1.2 |
+|---|---|---|
+| `STR -4096` (NBP type) | `StyleWriterII` | `LWSelect300` |
+| `PREC 124` | `StyleWriter II` | `LaserWriter 300` |
+| Creator in `PREC 126` | `IJR2` | `LWL2` |
+| `rPage`, US Letter | 0, 0, 752, 576 | 0, 0, 762, 576 |
+| `rPaper` | -19, -17, 772, 594 | -14, -17, 777, 594 |
+| `wDev` | `6402` | `2A02` |
+| `prInfoPT`: dpi and page | 360; 3760 × 2880 | 300; 3175 × 2400 |
+| `prXInfo`, fourth and fifth word | `0001 0000` | `0000 0101` |
+| `printX`, the paper in dots | -99, -89, 3860, 2970 | -61, -74, 3237, 2475 |
+
+The driver's own `PREC 0` has a taller page (792 × 576), but no job used it.
+
+**Images.** 300 dots per inch are 25 dots for 6 points, so AfterTalk cuts an image at multiples of 25 dots and into bands of 50 rows. Then all pieces start and end on whole points.
+
+**How far it was tried** (emulated Macs, January 2027). A text of three pages and a picture from `aft print send` appear in PrintMonitor, and when they are printed, the driver says "Identifying printer" and sends `84 01 85 81 00 81 83 40 C3` to the serial port. It does the same with a job from Apple's driver on another Mac. Then it waits for an answer. The printers' serial protocol is not known, so no page was printed.
 
 ---
 

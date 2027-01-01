@@ -675,6 +675,7 @@ final class FSKitMountService {
                 if readOnly { await client.setReadOnly(true) }
                 let effectiveGuest = isGuest || username.isEmpty
                 let volID: UInt16
+                let mountPointURL: URL
                 do {
                     try await client.connect()
                     if effectiveGuest {
@@ -683,12 +684,12 @@ final class FSKitMountService {
                         try await client.login(username: username, password: password)
                     }
                     volID = try await client.openVolume(name: volumeName, password: volumePassword)
+                    mountPointURL = try Self.createLinuxMountPoint(volumeName: volumeName, baseDirectory: mountBaseDir)
                 } catch {
                     await client.disconnect()
                     throw error
                 }
 
-                let mountPointURL = try Self.createLinuxMountPoint(volumeName: volumeName, baseDirectory: mountBaseDir)
                 let mountPath = mountPointURL.path
                 let reconnectCreds = AFPFuseReconnectCredentials(
                     username: username,

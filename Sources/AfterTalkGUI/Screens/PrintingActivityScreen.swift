@@ -256,8 +256,10 @@ struct PrintingActivityScreen: Screen {
                         TableSetupScrollFreeze(cols: 0, rows: 1)
                         TableHeadersRow()
 
-                        ForEachIndex(0..<printing.receivedJobs.count) { [self] i in
-                            let job = printing.receivedJobs[i]
+                        // A menu of a row can clear the list while the rows are drawn.
+                        let jobs = printing.receivedJobs
+                        ForEachIndex(0..<jobs.count) { [self] i in
+                            let job = jobs[i]
                             let isSelected = (printing.selectedJobIndex == Int32(i))
                             let textCol = UI.platinumRowTextColor(selected: isSelected)
 

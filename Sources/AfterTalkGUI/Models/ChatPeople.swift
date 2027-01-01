@@ -28,14 +28,16 @@ struct ChatPersonRow: Equatable {
     /// The people in the Lobby under their AfterTalk computers, this one first. A computer with one person has
     /// a row of its own too: "Radia, Studio" would look like someone at a Mac called Studio.
     static func tree(_ nodes: [LobbyNode]) -> [ChatPersonRow] {
+        let shown = EmojiNames.spellOut
         (nodes.filter(\.isSelf) + nodes.filter { !$0.isSelf }).flatMap { node -> [ChatPersonRow] in
-            let place = node.isSelf ? "this computer" : node.name
-            let title = node.isSelf ? "This computer" : node.name
+            let place = node.isSelf ? "this computer" : shown(node.name)
+            let title = node.isSelf ? "This computer" : shown(node.name)
             return [ChatPersonRow(kind: .computer, name: title, detail: "\(title) runs AfterTalk. \(PlatinumForm.plural(node.people.count, "person", "people")) here.")]
                 + (node.people.filter { $0.computer == nil } + node.people.filter { $0.computer != nil }).map { person in
-                    ChatPersonRow(
-                        kind: .member, name: [person.name, person.computer].compactMap(\.self).joined(separator: ", "),
-                        detail: "\(person.name) uses \(person.computer.map { "a \($0) behind \(place)" } ?? "AfterTalk on \(place)")."
+                    let (name, computer) = (shown(person.name), person.computer.map(shown))
+                    return ChatPersonRow(
+                        kind: .member, name: [name, computer].compactMap(\.self).joined(separator: ", "),
+                        detail: "\(name) uses \(computer.map { "a \($0) behind \(place)" } ?? "AfterTalk on \(place)")."
                     )
                 }
         }

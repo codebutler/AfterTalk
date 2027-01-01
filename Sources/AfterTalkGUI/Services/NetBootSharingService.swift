@@ -32,7 +32,10 @@ final class NetBootSharingService {
         fields: [
             .value("enablePowerPCNetBoot", \.enablePowerPCNetBoot),
             .value("imagesDirectory", \.imagesDirectory),
-            .nonEmpty("serverIPText", \.serverIPText),
+            // The computer's own address is not stored, because it can change until the next start.
+            .value("serverIPText", get: { $0.serverIPText == $0.detectedServerIP ? "" : $0.serverIPText }, set: {
+                if !$1.isEmpty { $0.serverIPText = $1 }
+            }),
             .value("tftpPortText", \.tftpPortText),
             .value("bsdpPortText", \.bsdpPortText),
             .value("afpPortText", \.afpPortText),
@@ -54,13 +57,22 @@ final class NetBootSharingService {
         ]
     )
 
+    /// Looks up the computer's address again, and uses it unless the user entered another one.
+    func detectServerIP() {
+        let isOwnChoice = serverIPText != detectedServerIP
+        detectedServerIP = Self.defaultServerIP
+        if !isOwnChoice { serverIPText = detectedServerIP }
+    }
+
     /// Settings NetBoot sub-tab selection (`0` = PowerPC Macs, `1` = Apple IIgs / IIe).
     @State var selectedModeTab: Int32 = 0
 
     // PowerPC New World Mac NetBoot configuration
     @State var enablePowerPCNetBoot: Bool = true
     @State var imagesDirectory: String = NetBootSharingService.defaultFolder("NetBoot")
-    @State var serverIPText: String = NetBootSharingService.defaultServerIP
+    @State var serverIPText: String = ""
+    /// The computer's address when it was last looked up. `serverIPText` is the same unless the user changed it.
+    private(set) var detectedServerIP = ""
     /// The name to start with, from Settings > Network.
     var computerName: () -> String = { ComputerName.system }
     @State var tftpPortText: String = "\(NetBootServerDefaults.tftpPort)"
@@ -183,6 +195,7 @@ final class NetBootSharingService {
         self.persistsSettings = persistsSettings
         self.loadApple2Secret = loadApple2Secret
         self.saveApple2Secret = saveApple2Secret
+        detectServerIP()
         if persistsSettings {
             loadPersistedConfig()
         }

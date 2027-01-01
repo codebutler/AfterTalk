@@ -52,7 +52,7 @@ struct RoomProtocolTests {
         let a = try await ada.join("Ada"), b = try await ben.join("Ben")
         let sent = try await ada.post("Hello \u{201C}Ben\u{201D}", 1, a.session)
         let news = try await room.roomAnswer(ben.poll(b.session, after: b.start))
-        // Ada came in with the message, and Ben with this request. The room's clock stands at 1970, an hour ahead of UTC. Curly quotes are one byte each in MacRoman.
+        // Ada came in with the message, and Ben with this request. The room's clock stands at 1970, an hour ahead of UTC.
         let hello = RoomEvent(
             number: try #require(sent.event), time: 2_082_844_800 + 3_600, kind: .message,
             isMine: false, from: 1, nickname: "Ada", text: "Hello \u{201C}Ben\u{201D}"
@@ -242,5 +242,70 @@ struct RoomProtocolTests {
         #expect(first.readUInt16(at: 4) == 100 && count > 50 && count < 100 && first.count <= 2312)
         #expect(RoomAnswer.people(people, version: 3, from: count, limit: 2312).readUInt16(at: 6) == UInt16(min(100 - count, count)))
         #expect(RoomAnswer.people(people, version: 3, from: 500, limit: 2312).readUInt16(at: 6) == 0)
+    }
+
+    @Test func textIsInUTF8() async throws {
+        let room = try await ChatServerFixture()
+        let ada = Mac(room: room, node: 10), ben = Mac(room: room, node: 11)
+        let a = try await ada.join("Żaneta 🎉"), b = try await ben.join("Ελένη")
+        // An accent of its own joins its letter.
+        let sent = try await ada.post("Zaz\u{307}o\u{301}łć 👩‍💻", 1, a.session)
+        let news = try await room.roomAnswer(ben.poll(b.session, after: 0))
+        let expected = Array("Zażółć 👩‍💻".utf8)
+        #expect(sent.result == 0 && news.data.range(of: Data([0, UInt8(expected.count)] + expected)) != nil)
+        #expect(news.data.range(of: Data("Żaneta 🎉".utf8)) != nil && news.data.range(of: Data("Ελένη".utf8)) != nil)
+        // Not UTF-8
+        let (result, _) = try await room.roomAnswer(
+            ada.ask(4, long(a.session), long(2), long(0), Data([0, 0, 2, 0xC3, 0x28]))
+        )
+        #expect(result == RoomProtocol.Result.request.rawValue)
+    }
+
+    @Test func namesThatMacRomanLacksAreDifferent() async throws {
+        let room = try await ChatServerFixture()
+        let names = ["Ελένη", "Νίκος", "🎉", "🎃"]
+        for (index, name) in names.enumerated() {
+            let mac = Mac(room: room, node: UInt8(10 + index))
+            let session = try await mac.join(name)
+            _ = try await room.roomAnswer(mac.poll(session.session, after: 0))
+        }
+        let snapshot = await room.server.snapshot()
+        #expect(Set(snapshot.users.map(\.nickname)) == Set(names))
+    }
+
+    @Test func textIsCutBetweenCharacters() {
+        #expect(RoomAnswer.string(String(repeating: "🎉", count: 20)).count == 1 + 60)
+        #expect(RoomAnswer.text(String(repeating: "🎉", count: 500)).count == 2 + 2_000)
+        let longest = RoomEvent(
+            number: 1, time: 1, kind: .message, isMine: false, from: 1,
+            nickname: String(repeating: "🎉", count: 20), text: String(repeating: "🎉", count: 500)
+        )
+        #expect(longest.encoded.count + 10 <= 4 * 578)
+    }
+
+    @Test func emojiHaveNamesWhereTheyCannotBeShown() {
+        #expect(EmojiNames.spellOut("Done 🎉, 👩🏽‍💻 🇨🇦 ❤️ é") == "Done :tada:, :woman::computer: :flag_ca: :heart: é")
+        let line = ChatWireLine(id: 1, time: 0, event: .message, user: 1, text: "🎉")
+        #expect(line.encoded.range(of: Data(":tada:".utf8)) != nil)
+        // An ellipsis tells that the names made the line too long.
+        let long = ChatWireLine(id: 1, time: 0, event: .message, user: 1, text: String(repeating: "🎉", count: 100))
+        #expect(long.encoded.last(where: { $0 != 0 }) == 0xC9)
+    }
+
+    @Test(arguments: [("Éva 🎉", "éva 🎉"), ("Eva", "Eva\u{200D}"), ("Eva", "E\u{FE0F}va"), ("Eva 🎉", "Eva :tada:"), ("Eva 1", "Eva 1\u{FE0F}")])
+    func namesThatLookTheSameAreOnePerson(first: String, second: String) throws {
+        var room = ChatRoom()
+        for name in [first, second] { _ = try room.logIn(ChatLogin(nickname: name), from: nil, date: Date()) }
+        #expect(room.users.count == 1)
+    }
+
+    @Test func longNamesThatEndDifferentlyAreTwoPeople() throws {
+        var room = ChatRoom()
+        for name in ["👍👍👍👍 Ada", "👍👍👍👍 Bea"] { _ = try room.logIn(ChatLogin(nickname: name), from: nil, date: Date()) }
+        #expect(room.users.count == 2)
+    }
+
+    @Test func joinersStayInEmoji() {
+        #expect(ChatRoom.clean("👩🏽‍💻 ❤️\u{200D}🔥 a\u{200D}b", limit: .max) == "👩🏽‍💻 ❤️\u{200D}🔥 ab")
     }
 }

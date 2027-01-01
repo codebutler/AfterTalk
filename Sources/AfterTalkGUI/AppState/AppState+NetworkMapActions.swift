@@ -254,20 +254,12 @@ extension AppState {
 
         // Prefer an already-open ANA Control/Observe window, or open ANA Control mode
         if let machine = host.flatMap({ anaMachine(for: $0) }) {
-            if let existing = anaService.remoteWindows.first(where: { $0.machineID == machine.id && $0.isOpen }),
-               machine.activeSession != nil || anaService.isDemoMode {
-                if !existing.isControlMode {
-                    existing.isControlMode = true
-                }
-                SetWindowFocus.now(existing.windowID)
-                anaService.typeClipboard(to: existing)
-                networkMapState.clipboardStatusText = existing.clipboardStatusText
-                return
-            }
             let iface = machine.endpoint.interface
             let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
             anaService.openRemoteScreenTypingClipboard(for: machine, useHelper: useXPC)
-            networkMapState.clipboardStatusText = "Opening Control session to type clipboard..."
+            let window = anaService.remoteWindows.first { $0.machineID == machine.id && $0.isOpen }
+            networkMapState.clipboardStatusText = window?.clipboardStatusText
+                ?? "Opening Control session to type clipboard..."
             return
         }
 

@@ -15,7 +15,7 @@ enum {
     kPeopleWidth = 160,
     kInputHeight = 31,           // Two lines of text
     kMargin = 4,
-    kFontSize = 9,
+    kPaletteIcon = 0,            // The first emoji, a smiling face
     kZoomWindow = 8,             // A document window with a zoom box (Toolbox Essentials, p. 4-9)
     // TextEdit stops at 32,767 characters, and at as many dots from top to bottom.
     kTranscriptLimit = 20000, kTranscriptCut = 5000,
@@ -55,7 +55,7 @@ static Chat *FindChat(const Connection *connection, long person) {
 
 // MARK: - Layout
 
-typedef struct { Rect transcript, bar, people, input; } Layout;
+typedef struct { Rect transcript, bar, people, input, palette; } Layout;
 
 static void MakeLayout(const Chat *chat, Layout *to) {
     Rect all = chat->window->portRect;
@@ -66,6 +66,8 @@ static void MakeLayout(const Chat *chat, Layout *to) {
     SetRect(&to->people, right, 0, all.right - kScrollBarWidth, split - 1);
     // The grow box is in the corner, and the line above it goes on across the window.
     SetRect(&to->input, 0, split, all.right - kScrollBarWidth - 1, all.bottom);
+    // Above the grow box.
+    SetRect(&to->palette, all.right - kScrollBarWidth, split + 1, all.right, split + 1 + kEmojiDots + 2);
 }
 
 static short LineHeight(void) {
@@ -155,11 +157,11 @@ static Chat *OpenChat(Connection *connection, long person, ConstStringPtr title,
     chat->writes = true;
     SetPort(chat->window);
     TextFont(kGeneva);
-    TextSize(kFontSize);
+    TextSize(kGlyphSize);
     line = LineHeight();
     MakeLayout(chat, &layout);
     chat->transcript = TEStyleNew(&layout.transcript, &layout.transcript);
-    chat->input = TENew(&layout.input, &layout.input);
+    chat->input = TEStyleNew(&layout.input, &layout.input);
     chat->bar = NewControl(chat->window, &layout.bar, "\p", true, 0, 0, 0, scrollBarProc, 0);
     if (person == 0) chat->people = NewPeopleList(chat->window, &layout.people, connection);
     chat->next = gFirst;
@@ -172,6 +174,8 @@ static Chat *OpenChat(Connection *connection, long person, ConstStringPtr title,
     PlaceText(chat->transcript, &layout.transcript, line);
     PlaceText(chat->input, &layout.input, line);
     TEAutoView(true, chat->input);
+    ShowColorEmoji(chat->transcript);
+    ShowColorEmoji(chat->input);
     AcceptDrops(chat->window);
     ShowWindow(chat->window);
     return chat;
@@ -207,6 +211,7 @@ TEHandle WindowTranscript(WindowPtr window) { return ChatOf(window)->transcript;
 
 static void Destroy(Chat *chat) {
     Chat **link = &gFirst;
+    ClosePalette();  // It can be for this window
     while (*link != chat) link = &(*link)->next;
     *link = chat->next;
     SetPort(chat->window);
@@ -243,24 +248,14 @@ void CloseAllChatWindows(void) {
 
 // MARK: - Adding lines
 
-enum { kMaxRuns = 16 };  // A line break, the time, the name, a colon and the text need five. The others are for links
-
+// A line for the transcript, which goes in piece by piece.
 typedef struct {
-    unsigned char text[kMaxText + 120];
-    short length;
-    short runs;
-    struct { short start; Style face; Boolean isGray; } run[kMaxRuns];  // Underlined: a link
+    Chat *chat;
+    GlyphLine glyphs;
+    GrafPtr port;
+    short start, end, position;      // The selection, and what is at the top
+    Boolean follows;
 } ChatLine;
-
-static void AddRun(ChatLine *line, const unsigned char *text, short length, Style face, Boolean isGray) {
-    if (length > (short)sizeof line->text - line->length) length = sizeof line->text - line->length;
-    if (length <= 0 || line->runs == kMaxRuns) return;
-    line->run[line->runs].start = line->length;
-    line->run[line->runs].face = face;
-    line->run[line->runs++].isGray = isGray;
-    BlockMove((Ptr)text, (Ptr)line->text + line->length, length);
-    line->length += length;
-}
 
 // Takes the oldest lines away before TextEdit has too much.
 static void CutOldLines(Chat *chat) {
@@ -278,77 +273,57 @@ static void CutOldLines(Chat *chat) {
     TESetSelect(selected > 0 ? selected : 0, end > 0 ? end : 0, chat->transcript);
 }
 
-static void AddLine(Chat *chat, const ChatLine *line) {
-    StScrpHandle styles = (StScrpHandle)NewHandle(sizeof(short) + line->runs * sizeof(ScrpSTElement));
-    FontInfo font;
-    short i, start, end, position;
-    Boolean follows;
-    GrafPtr port;
-
-    if (styles == NULL) return;
-    GetPort(&port);
+static void BeginLine(Chat *chat, ChatLine *line) {
+    GetPort(&line->port);
     SetPort(chat->window);
+    line->chat = chat;
     // Whoever reads further up stays there.
-    position = Position(chat);
-    follows = position >= LastPosition(chat);
-    start = (*chat->transcript)->selStart;
-    end = (*chat->transcript)->selEnd;
+    line->position = Position(chat);
+    line->follows = line->position >= LastPosition(chat);
     if ((*chat->transcript)->teLength > kTranscriptLimit || (*chat->transcript)->nLines > kLineLimit) {
         short before = (*chat->transcript)->nLines;
         CutOldLines(chat);
-        position -= before - (*chat->transcript)->nLines;
-        start = (*chat->transcript)->selStart;
-        end = (*chat->transcript)->selEnd;
+        line->position -= before - (*chat->transcript)->nLines;
     }
-
-    GetFontInfo(&font);
-    (*styles)->scrpNStyles = line->runs;
-    for (i = 0; i < line->runs; i++) {
-        ScrpSTElement *style = &(*styles)->scrpStyleTab[i];
-        unsigned short shade = line->run[i].isGray && gHasColor ? 0x7777 : 0;
-        style->scrpStartChar = line->run[i].start;
-        style->scrpHeight = font.ascent + font.descent + font.leading;
-        style->scrpAscent = font.ascent;
-        style->scrpFont = kGeneva;
-        style->scrpFace = line->run[i].face;
-        style->filler = 0;
-        style->scrpSize = kFontSize;
-        style->scrpColor.red = style->scrpColor.green = style->scrpColor.blue = shade;
-        if ((line->run[i].face & underline) != 0 && gHasColor) style->scrpColor.blue = 0xCCCC;
-    }
+    line->start = (*chat->transcript)->selStart;
+    line->end = (*chat->transcript)->selEnd;
     TESetSelect(32767, 32767, chat->transcript);
-    TEStyleInsert((Ptr)line->text, line->length, styles, chat->transcript);
-    DisposeHandle((Handle)styles);
-    TESetSelect(start, end, chat->transcript);
-    ScrollTo(chat, follows ? 32767 : position);
-    SetPort(port);
+    BeginGlyphs(&line->glyphs, chat->transcript);
+    // Between two lines and not after each, because TextEdit doesn't count an empty line at the end.
+    if ((*chat->transcript)->teLength > 0) AddText(&line->glyphs, "\p\r" + 1, 1, normal, false);
+}
+
+static void EndLine(ChatLine *line) {
+    EndGlyphs(&line->glyphs);
+    TESetSelect(line->start, line->end, line->chat->transcript);
+    ScrollTo(line->chat, line->follows ? 32767 : line->position);
+    SetPort(line->port);
 }
 
 // What somebody wrote, with the web addresses in it underlined.
 static void AddWords(ChatLine *line, const unsigned char *text, short length, Style face) {
     short from = 0, start, end;
-    while (line->runs + 3 <= kMaxRuns && CanOpenLinks() && FindLink(text, length, from, &start, &end)) {
-        AddRun(line, text + from, start - from, face, false);
-        AddRun(line, text + start, end - start, face | underline, false);
+    while (CanOpenLinks() && FindLink(text, length, from, &start, &end)) {
+        AddText(&line->glyphs, text + from, start - from, face, false);
+        AddText(&line->glyphs, text + start, end - start, face | underline, false);
         from = end;
     }
-    AddRun(line, text + from, length - from, face, false);
+    AddText(&line->glyphs, text + from, length - from, face, false);
 }
 
-static void BeginLine(const Chat *chat, ChatLine *line) {
-    line->length = line->runs = 0;
-    // Between two lines and not after each, because TextEdit doesn't count an empty line at the end.
-    if ((*chat->transcript)->teLength > 0) AddRun(line, "\r", 1, normal, false);
+static void AddString(ChatLine *line, ConstStringPtr text, Style face) {
+    AddText(&line->glyphs, text + 1, text[0], face, false);
 }
+
+static void AddGray(ChatLine *line, ConstStringPtr text) { AddText(&line->glyphs, text + 1, text[0], normal, true); }
 
 static void AddTime(ChatLine *line, unsigned long time) {
-    Str255 text;
-    IUTimeString(time, false, text);
-    AppendString(text, "\p  ", 255);
-    AddRun(line, text + 1, text[0], normal, true);
+    Str255 roman;
+    unsigned char text[64];
+    IUTimeString(time, false, roman);
+    AppendString(roman, "\p  ", 255);
+    AddText(&line->glyphs, text, RomanToText(roman + 1, roman[0], text, sizeof text), normal, true);
 }
-
-static void AddString(ChatLine *line, ConstStringPtr text, Style face) { AddRun(line, text + 1, text[0], face, false); }
 
 void ShowEvent(Connection *connection, const ChatEvent *event) {
     long person = event->to == 0 ? 0 : event->flags & kEventIsMine ? event->to : event->from;
@@ -360,11 +335,13 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     if (chat == NULL && person != 0 && isTalk) {
         // What the person wrote in a window that is closed by now.
         if (event->flags & kEventIsMine) return;
-        chat = OpenChat(connection, person, event->name, false);
+        NameToRoman(event->name, words);
+        chat = OpenChat(connection, person, words, false);
     }
     if (chat == NULL) chat = FindChat(connection, 0);
     if (chat == NULL) return;
     if (event->kind >= kEventCame && event->kind <= kEventLost && !gSettings.showsPresence) return;
+    if (event->kind < kEventMessage || event->kind > kEventNote) return;  // From a later version of the protocol
 
     BeginLine(chat, &line);
     if (event->kind != kEventNote) AddTime(&line, event->time);
@@ -382,20 +359,18 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
         AddWords(&line, event->text, event->length, italic);
         break;
     case kEventCame: case kEventLeft: case kEventLost:
-        CopyString(words, event->name, 31);
-        AppendString(words, event->kind == kEventCame ? "\p came in"
-                     : event->kind == kEventLeft ? "\p left" : "\p lost the connection", 255);
-        AddRun(&line, words + 1, words[0], normal, true);
+        AddGray(&line, event->name);
+        AddGray(&line, event->kind == kEventCame ? "\p came in"
+                : event->kind == kEventLeft ? "\p left" : "\p lost the connection");
         break;
     case kEventNote:
-        AddRun(&line, event->text, event->length, normal, true);
+        AddText(&line.glyphs, event->text, event->length, normal, true);
         break;
-    default: return;  // From a later version of the protocol
     }
-    AddLine(chat, &line);
+    EndLine(&line);
     if (isTalk && (event->flags & kEventIsMine) == 0) {
         if (person != 0 && chat->person == person && !chat->isUnread && chat->window != FrontWindow()) {
-            CopyString(words, event->name, 31);
+            CopyString(words, event->name, 63);
             AppendString(words, "\p wrote to you in another window.", 255);
             ShowNote(connection, 0, words);
             chat->isUnread = true;
@@ -411,8 +386,8 @@ void ShowNote(Connection *connection, long person, ConstStringPtr text) {
     if (chat == NULL) chat = FindChat(connection, 0);
     if (chat == NULL) return;
     BeginLine(chat, &line);
-    AddRun(&line, text + 1, text[0], normal, true);
-    AddLine(chat, &line);
+    AddGray(&line, text);
+    EndLine(&line);
 }
 
 void ShowPeople(Connection *connection) {
@@ -439,10 +414,12 @@ Boolean CanOpenDirect(WindowPtr window) {
 void OpenDirectWindow(WindowPtr window) {
     Chat *chat = ChatOf(window), *direct;
     Person person;
+    Str255 title;
     if (!SelectedPerson(chat, &person)) return;
+    NameToRoman(person.name, title);
     direct = FindChat(chat->connection, person.id);
     if (direct != NULL) SelectWindow(direct->window);
-    else if (OpenChat(chat->connection, person.id, person.name, true) == NULL) {
+    else if (OpenChat(chat->connection, person.id, title, true) == NULL) {
         Tell("\pThere is not enough memory for another window.", "\p");
     }
 }
@@ -455,6 +432,7 @@ static void DrawLines(const Chat *chat) {
     MoveTo(0, layout.input.top - 1);
     LineTo(chat->window->portRect.right, layout.input.top - 1);
     FrameRect(&layout.bar);  // Also when the scroll bar is hidden
+    DrawEmoji(kPaletteIcon, layout.palette.left + 1, layout.palette.top + 1);
 }
 
 void DrawChatWindow(WindowPtr window) {
@@ -506,28 +484,24 @@ void ActivateChatWindow(WindowPtr window, Boolean active) {
     InvalRect(&box);
 }
 
-// The web address at a place in the transcript, if there is one. Only the program underlines text there.
-static Boolean GetLinkAt(Chat *chat, short offset, StringPtr link) {
-    unsigned char line[kMaxText + 120];
-    const unsigned char *text;
+static Boolean IsLink(short offset, TEHandle transcript) {
     TextStyle style;
-    short height, ascent, first = offset, last = offset, start, end = 0, all = (*chat->transcript)->teLength;
-    if (offset >= all) return false;
-    TEGetStyle(offset, &style, &height, &ascent, chat->transcript);
-    if ((style.tsFace & underline) == 0) return false;
-    text = (const unsigned char *)*(*chat->transcript)->hText;
-    while (first > 0 && text[first - 1] != '\r') first--;
-    while (last < all && text[last] != '\r') last++;
-    if (last - first > (short)sizeof line) return false;
-    BlockMove((Ptr)text + first, (Ptr)line, last - first);
-    while (FindLink(line, last - first, end, &start, &end)) {
-        if (offset - first >= start && offset - first < end) {
-            link[0] = end - start;  // At most `kMaxLink`
-            BlockMove((Ptr)line + start, (Ptr)link + 1, link[0]);
-            return true;
-        }
-    }
-    return false;
+    short height, ascent;
+    TEGetStyle(offset, &style, &height, &ascent, transcript);
+    return (style.tsFace & underline) != 0;
+}
+
+// The web address at a place in the transcript, if there is one. Only the program underlines text there, and between
+// two addresses is always something else.
+static Boolean GetLinkAt(Chat *chat, short offset, StringPtr link) {
+    TEHandle text = chat->transcript;
+    short first = offset, end = offset;
+    if (offset >= (*text)->teLength || !IsLink(offset, text)) return false;
+    while (first > 0 && end - first < kMaxLink && IsLink(first - 1, text)) first--;
+    while (end < (*text)->teLength && end - first < kMaxLink && IsLink(end, text)) end++;
+    link[0] = end - first;
+    BlockMove(*(*text)->hText + first, (Ptr)link + 1, link[0]);
+    return true;
 }
 
 // MARK: - Contextual menus
@@ -545,9 +519,60 @@ static void Offer(MenuHandle menu, unsigned char *choices, ContextChoice choice,
     choices[item] = choice;
 }
 
-static void Copy(const unsigned char *text, short length) {
+static void Copy(ConstStringPtr text) {
+    Str255 roman;
+    NameToRoman(text, roman);
     ZeroScrap();
-    PutScrap(length, 'TEXT', (Ptr)text);
+    PutScrap(roman[0], 'TEXT', (Ptr)roman + 1);
+    PutScrap(text[0], kTextFlavor, (Ptr)text + 1);
+}
+
+// Returns false if nothing was copied.
+static Boolean CopySelection(TEHandle field) {
+    Handle text, roman;
+    OSErr error;
+    if ((*field)->selStart >= (*field)->selEnd) return false;
+    if (!GetFieldTexts(field, (*field)->selStart, (*field)->selEnd, &text, &roman)) {
+        SysBeep(5);
+        return false;
+    }
+    ZeroScrap();
+    HLock(text);
+    HLock(roman);
+    error = PutScrap(GetHandleSize(roman), 'TEXT', *roman);
+    if (error == noErr) error = PutScrap(GetHandleSize(text), kTextFlavor, *text);
+    DisposeHandle(text);
+    DisposeHandle(roman);
+    if (error != noErr) SysBeep(5);
+    return error == noErr;
+}
+
+// Puts words in place of the selection, as one line. Beeps and returns false if they are too long.
+static Boolean InsertInto(TEHandle field, Handle words, Boolean isText) {
+    short spare = SpareBytes(field, kMaxText);
+    unsigned char text[kMaxText];
+    long length = GetHandleSize(words), i;
+    HLock(words);
+    if (!isText) length = RomanToText((unsigned char *)*words, length, text, spare);
+    else if (length <= spare) BlockMove(*words, (Ptr)text, length);
+    HUnlock(words);
+    if (length < 0 || length > spare) {
+        SysBeep(5);
+        return false;
+    }
+    for (i = 0; i < length; i++) if (text[i] < ' ') text[i] = ' ';
+    InsertText(field, text, length);
+    return true;
+}
+
+static void Paste(TEHandle field) {
+    Handle words = NewHandle(0);
+    long offset;
+    Boolean isText;
+    if (words == NULL) return;
+    isText = GetScrap(words, kTextFlavor, &offset) > 0;
+    if (isText || GetScrap(words, 'TEXT', &offset) > 0) InsertInto(field, words, isText);
+    DisposeHandle(words);
 }
 
 // Selects the row under the pointer, as the menu is about it, and returns its number or -1.
@@ -612,9 +637,9 @@ static void ClickForMenu(Chat *chat, Point where, const Layout *layout) {
     switch (choices[choice & 0xFFFF]) {
     case kNoChoice: break;
     case kOpenLink: OpenLink(link + 1, link[0]); break;
-    case kCopyLink: Copy(link + 1, link[0]); break;
+    case kCopyLink: Copy(link); break;
     case kMessagePerson: OpenDirectWindow(chat->window); break;
-    case kCopyPerson: Copy(person.name + 1, person.name[0]); break;
+    case kCopyPerson: Copy(person.name); break;
     default: EditChatWindow(chat->window, choices[choice & 0xFFFF] - kEditChoice);
     }
 }
@@ -656,27 +681,44 @@ void ClickInChatWindow(WindowPtr window, const EventRecord *event) {
     } else if (PtInRect(where, &layout.input)) {
         if (!chat->writes) FocusText(chat, true);
         TEClick(where, extends, chat->input);
+    } else if (PtInRect(where, &layout.palette)) {
+        ToggleChatPalette(window);
     }
+}
+
+void ToggleChatPalette(WindowPtr window) {
+    Layout layout;
+    Point corner;
+    SetPort(window);
+    MakeLayout(ChatOf(window), &layout);
+    SetPt(&corner, layout.palette.right, layout.palette.top - 4);
+    LocalToGlobal(&corner);
+    TogglePalette(window, corner);
+}
+
+void InsertEmoji(WindowPtr window, short index) {
+    Chat *chat = ChatOf(window);
+    unsigned char text[4];
+    short length = GetEmoji(index, text);
+    if (chat == NULL) return;
+    SetPort(window);
+    chat->writes = true;             // The window comes to the front now
+    if (length > SpareBytes(chat->input, kMaxText)) SysBeep(5);
+    else InsertText(chat->input, text, length);
 }
 
 // Sends what is in the input. `/me waves` is an action, as in other chat programs.
 static void Send(Chat *chat) {
-    TEPtr input = *chat->input;
-    const unsigned char *text;
-    short length = input->teLength, i;
-    Boolean isAction, sent;
-    HLock(input->hText);
-    text = (const unsigned char *)*input->hText;
+    static unsigned char draft[4 * kMaxText];  // The name of an emoji without a picture is longer than what is sent
+    unsigned char text[kMaxText];
+    long length = FieldToText(chat->input, 0, (*chat->input)->teLength, draft, sizeof draft), i;
+    Boolean isAction;
+    if (length > 0) length = ReadNames(draft, length, text, sizeof text);
+    isAction = length > 4 && text[0] == '/' && text[1] == 'm' && text[2] == 'e' && text[3] == ' ';
     for (i = 0; i < length && text[i] == ' '; i++) {}
-    if (i < length) {
-        isAction = length > 4 && text[0] == '/' && text[1] == 'm' && text[2] == 'e' && text[3] == ' ';
-        sent = SendText(chat->connection, chat->person, isAction, isAction ? text + 4 : text,
-                        isAction ? length - 4 : length);
-    } else {
-        sent = true;
-    }
-    HUnlock((*chat->input)->hText);
-    if (!sent) {
+    if (i < length && !SendText(chat->connection, chat->person, isAction, isAction ? text + 4 : text,
+                                isAction ? length - 4 : length)) length = -1;
+    if (length < 0) {
         SysBeep(5);
         return;
     }
@@ -698,9 +740,8 @@ void TypeInChatWindow(WindowPtr window, char key) {
     if (key == '\r' || key == 3) {
         Send(chat);
     } else if (isArrow || isDelete || (unsigned char)key >= ' ') {
-        TEPtr input = *chat->input;
-        if (!isArrow && !isDelete && input->teLength - (input->selEnd - input->selStart) >= kMaxText) SysBeep(5);
-        else TEKey(key, chat->input);
+        if (!isArrow && !isDelete && SpareBytes(chat->input, kMaxText) < KeyBytes(key)) SysBeep(5);
+        else TypeGlyph(chat->input, key);
     }
 }
 
@@ -710,23 +751,32 @@ void GetInputFrame(WindowPtr window, Rect *frame) {
     *frame = layout.input;
 }
 
-Boolean DropInChatWindow(WindowPtr window, Handle text, Point where) {
+Boolean DropInChatWindow(WindowPtr window, Handle words, Boolean isText, Point where) {
     Chat *chat = ChatOf(window);
     short offset;
-    if (GetHandleSize(text) > kMaxText - (*chat->input)->teLength) return false;
     // Dropped from another program, the window is not active.
     if (gInBackground || window != FrontWindow()) chat->writes = true;
     else if (!chat->writes) FocusText(chat, true);
     offset = TEGetOffset(where, chat->input);
     TESetSelect(offset, offset, chat->input);
-    return InsertWords(chat->input, text, kMaxText);
+    return InsertInto(chat->input, words, isText);
 }
 
 void EditChatWindow(WindowPtr window, short item) {
     Chat *chat = ChatOf(window);
+    TEHandle field;
     SetPort(window);
     if (item == kPasteItem && !chat->writes) FocusText(chat, true);
-    EditText(chat->writes ? chat->input : chat->transcript, item, !chat->writes, kMaxText);
+    field = chat->writes ? chat->input : chat->transcript;
+    switch (item) {
+    case kSelectAllItem: TESetSelect(0, 32767, field); break;
+    case kCopyItem: CopySelection(field); break;
+    case kCutItem:
+        if (CopySelection(field) && chat->writes) TEDelete(field);
+        break;
+    case kPasteItem: Paste(field); break;
+    case kClearItem: if (chat->writes) TEDelete(field); break;
+    }
 }
 
 static void LayOutAgain(Chat *chat) {

@@ -512,18 +512,7 @@ struct FileBrowserScreen: Screen {
     }
 
     private func openItem(_ item: AFPFileInfo) {
-        if item.isDirectory {
-            if let appState { session.openFolderInNewWindow(item, appState: appState) }
-        } else if let appState,
-                  ClassicMacArchiveFormat.detect(
-                      filename: item.name,
-                      fileType: item.finderInfo?.fileType,
-                      creator: item.finderInfo?.creator
-                  ) == .diskImage {
-            session.openDiskImageItem(item, appState: appState)
-        } else {
-            session.openContentViewer(for: item)
-        }
+        session.openItems([item], appState: appState)
     }
 
     // MARK: - Status Bar (CDEF 21 Window Header)

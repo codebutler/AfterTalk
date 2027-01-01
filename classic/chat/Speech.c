@@ -14,14 +14,14 @@ enum {
 };
 
 typedef struct {
-    Str31 name;
+    Str63 name;
     short voice;                  // For `GetIndVoice`, which counts from 1. 0 is the voice of the system
 } Speaker;
 
 typedef struct {
     short voice;
     short length;
-    unsigned char text[kMaxText + 40];
+    unsigned char text[kMaxText + 250];  // Emoji become longer. What is too long is not said to its end
 } Speech;
 
 static Speaker gSpeakers[kSpeakers];
@@ -29,7 +29,7 @@ static short gSpeakerCount, gVoiceCount;
 static Speech *gQueue;            // The first is being spoken while there is a channel: it must not move
 static short gQueued;
 static SpeechChannel gChannel;
-static Str31 gLastSpeaker;        // Whose name need not be said again
+static Str63 gLastSpeaker;        // Whose name need not be said again
 
 Boolean CanSpeak(void) {
     static char known;            // 1 for no, 2 for yes
@@ -80,7 +80,7 @@ static short VoiceOf(ConstStringPtr name) {
     }
     if (gSpeakerCount == kSpeakers) gSpeakerCount = 0;  // Starts again. Most get the same voice
     i = ChooseVoice(name);
-    CopyString(gSpeakers[gSpeakerCount].name, name, 31);
+    CopyString(gSpeakers[gSpeakerCount].name, name, 63);
     gSpeakers[gSpeakerCount++].voice = i;
     return i;
 }
@@ -88,11 +88,11 @@ static short VoiceOf(ConstStringPtr name) {
 // MARK: - Speaking
 
 static void AddSpeech(Speech *speech, const unsigned char *text, short length) {
-    short i;
-    for (i = 0; i < length && speech->length < (short)sizeof speech->text; i++) {
-        unsigned char c = text[i];
+    short i = speech->length;
+    speech->length += TextToRoman(text, length, speech->text + i, sizeof speech->text - i, true);
+    for (; i < speech->length; i++) {
         // "[[" begins a command to the synthesizer (p. 4-23), which is not for others to give.
-        speech->text[speech->length++] = c == '[' || c == ']' || c < ' ' ? ' ' : c;
+        if (speech->text[i] == '[' || speech->text[i] == ']' || speech->text[i] < ' ') speech->text[i] = ' ';
     }
 }
 
@@ -124,8 +124,8 @@ void Speak(const ChatEvent *event) {
         AddSpeech(speech, event->name + 1, event->name[0]);
         AddSpeech(speech, event->kind == kEventAction ? "\p " + 1 : "\p: " + 1, event->kind == kEventAction ? 1 : 2);
     }
-    CopyString(gLastSpeaker, event->name, 31);
-    // Nobody wants to hear an address spelled out. The word is shorter than any, so the whole message fits.
+    CopyString(gLastSpeaker, event->name, 63);
+    // Nobody wants to hear an address spelled out. 
     while (FindLink(event->text, event->length, from, &start, &end)) {
         AddSpeech(speech, event->text + from, start - from);
         AddSpeech(speech, "\plink" + 1, 4);

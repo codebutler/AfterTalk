@@ -261,12 +261,7 @@ struct ANARemoteScreenView: Screen {
 
             // Keyboard-accessible toggle out of Control Mode back to Observe Mode (Cmd+Shift+O)
             KeyboardShortcut(ImGuiKey(ImGuiKey_O.rawValue), modifiers: [.command, .shift]) { [self] in
-                if window.isControlMode {
-                    window.isControlMode = false
-                    if !window.isScreenLocked {
-                        window.statusText = "Observing"
-                    }
-                }
+                if window.isControlMode { ana.setControlMode(false, of: window) }
             }
             // 1× native PNG screenshot (Cmd+Shift+S) and live GIF recording toggle (Cmd+Shift+R)
             KeyboardShortcut(ImGuiKey(ImGuiKey_S.rawValue), modifiers: [.command, .shift]) { [self] in
@@ -293,10 +288,7 @@ struct ANARemoteScreenView: Screen {
                 canSendKeys: window.isControlMode && !window.isScreenLocked,
                 sunkenContentWell: true,
                 onSelectMode: { [self] control in
-                    window.isControlMode = control
-                    if !window.isScreenLocked {
-                        window.statusText = control ? "Controlling" : "Observing"
-                    }
+                    ana.setControlMode(control, of: window)
                 },
                 onSendKeyCombo: { [self] combo in
                     ana.sendSpecialKeyCombo(combo, to: window)
@@ -474,7 +466,7 @@ struct ANARemoteScreenView: Screen {
                     trigger: window.$showInventoryModal,
                     report: ana.inventoryModalReport
                 )
-                if !appState.showMainWindow {
+                if !appState.mainWindowShowsANADialogs {
                     ANAShareScreenModal(appState: appState)
                 }
             }

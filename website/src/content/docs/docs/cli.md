@@ -38,6 +38,7 @@ Passwords are never command-line options, because every user of the computer can
 | `AFTERTALK_ARAP_PASSWORD` | `aft talk arap` and `aft talk dialin` |
 | `AFTERTALK_PROXY_PASSWORD` | `aft afp serve --proxy-volume` (first volume; `AFTERTALK_PROXY_PASSWORD_2` for the second, and so on) |
 | `AFTERTALK_PROXY_VOLUME_PASSWORD` | Volume password for `--proxy-volume`, numbered the same way |
+| `AFTERTALK_TURN_PASSWORD` | `aft p2p run --turn-server` |
 | `AFTERTALK_P2P_PASSPHRASE` | `aft p2p export` and `aft p2p import` |
 
 ## Common AppleTalk transport options
@@ -237,12 +238,12 @@ Discover classic AppleTalk printers, send files to vintage printers, host virtua
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
-| `aft print list` *(alias: `discover`)* | Discover AppleTalk printers via NBP and query live PAP status | `--zone <zone>`, `--timeout <sec>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|epson\|csw6500\|stylewriter>` |
+| `aft print list` *(alias: `discover`)* | Discover AppleTalk printers via NBP and query live PAP status | `--zone <zone>`, `--timeout <sec>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|epson\|csw6500\|stylewriter\|lw300>` |
 | `aft print status <printer>` | Query PAP status string from a printer | `--type <kind>`, `--zone <zone>` |
 | `aft print send <file>` | Send `.txt`, image, or raw stream to a vintage printer, or `.ps` and `.pdf` to a LaserWriter | `-p, --printer <name\|addr>` (required), `--type <kind>`, `--color`, `--zone <zone>` |
 | `aft print serve` | Host virtual AppleTalk printers and/or RFC 1179 LPR spooler | `--name <name>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|all>`, `--green-bar`, `--output-dir <dir>`, `--output-format <pdf\|png\|raw>`, `--cups-printer <queue>`, `--pdf` / `--no-pdf`, `--zone <zone>`, `--max-jobs <n>`, `--lpr`, `--lpr-only`, `--lpr-host <ip>`, `--lpr-port <515>` |
-| `aft print airprint` *(default: `start`)* | Bridge AppleTalk printers to AirPrint / IPP 2.0 & IPP Everywhere over HTTP & Bonjour (`_ipp._tcp`) | `--bind <0.0.0.0>`, `--port <8631>`, `-p, --printer <name\|object:Type\|net.node.socket>` (repeatable; skips auto-discovery unless `--all` is passed), `--all`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|epson\|csw6500>` (repeatable), `--name <name>`, `--color` / `--no-color`, `--bonjour` / `--no-bonjour`, `--zone <*>`, `--timeout <3.0>` |
-| `aft print airprint list` | Discover AppleTalk printers and preview their AirPrint URIs and Bonjour TXT keys | `--zone <*>`, `--timeout <3.0>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|epson\|csw6500>`, `--port <8631>` |
+| `aft print airprint` *(default: `start`)* | Bridge AppleTalk printers to AirPrint / IPP 2.0 & IPP Everywhere over HTTP & Bonjour (`_ipp._tcp`) | `--bind <0.0.0.0>`, `--port <8631>`, `-p, --printer <name\|object:Type\|net.node.socket>` (repeatable; skips auto-discovery unless `--all` is passed), `--all`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|epson\|csw6500\|lw300>` (repeatable), `--name <name>`, `--color` / `--no-color`, `--bonjour` / `--no-bonjour`, `--zone <*>`, `--timeout <3.0>` |
+| `aft print airprint list` | Discover AppleTalk printers and preview their AirPrint URIs and Bonjour TXT keys | `--zone <*>`, `--timeout <3.0>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|epson\|csw6500\|lw300>`, `--port <8631>` |
 | `aft print cups` | List local CUPS printer queues available for `--cups-printer` | *(global options only)* |
 | `aft print utility info [<target>]` | Query PostScript LaserWriter diagnostics (product, PS version, page count, VM, startup page, PAP status) | `-p/--printer <name\|addr>`, `--zone <zone>`, `--password <0>`, `--json` |
 | `aft print utility fonts [<target>]` | List installed ROM, RAM, and disk PostScript fonts on a LaserWriter | `-p/--printer <name\|addr>`, `--zone <zone>`, `--password <0>`, `--json` |
@@ -408,7 +409,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft p2p directory` | Browse peers advertising on the public directory, including which ones run an incompatible version of AfterTalk | `--wait <4>` |
 | `aft p2p status` | Show local identity, trusted peers, pending requests, and blocks | — |
 | `aft p2p export` / `import <file>` | Back up or restore your encrypted peer identity | `export`: `--out <file>`; both: `--passphrase-stdin` (or `AFTERTALK_P2P_PASSPHRASE`, or the prompt) |
-| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve`, `--trust <aft1...>` (repeatable), `--lobby-name <name>`, `--lobby` / `--no-lobby`, `--status-json` |
+| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve`, `--trust <aft1...>` (repeatable), `--lobby-name <name>`, `--lobby` / `--no-lobby`, `--status-json` |
 
 ---
 

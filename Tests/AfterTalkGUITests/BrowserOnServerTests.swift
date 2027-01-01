@@ -5,7 +5,9 @@ import AFPProtocol
 import AFPServer
 import ClassicMacArchives
 import Foundation
+import SwiftImGui
 import Testing
+import Utilities
 @testable import AfterTalkGUI
 
 /// The app's login and file windows against AfterTalk's own file server, over TCP on this computer.
@@ -208,6 +210,130 @@ struct BrowserOnServerTests {
             try await waitUntil { !window.isOperationRunning }
             #expect(!window.operationError.isEmpty)
             #expect(window.items.isEmpty)
+            await window.close(closeVolume: true)
+        }
+    }
+
+    @Test("Quit stops a running upload and removes the unfinished file")
+    func quitDuringUpload() async throws {
+        try await keepingSettings {
+            try await withServer { setup in
+                let source = FileManager.default.temporaryDirectory.appendingPathComponent("big \(UUID().uuidString.prefix(8))")
+                try Data().write(to: source)
+                defer { try? FileManager.default.removeItem(at: source) }
+                let file = try FileHandle(forWritingTo: source)
+                try file.truncate(atOffset: 1_000_000_000)
+                try file.close()
+
+                let window = try await setup.openWindow()
+                let app = AppState()
+                app.browserSessions = [window]
+                app.managedClients[ObjectIdentifier(window.client)] = window.client
+                let target = setup.root.appendingPathComponent(source.lastPathComponent).path
+                window.uploadURLs([source])
+                try await waitUntil { FileManager.default.fileExists(atPath: target) }
+                app.disconnectServers()
+                #expect(!FileManager.default.fileExists(atPath: target))
+            }
+        }
+    }
+
+    @Test("Cancel stops a running delete")
+    func cancelledDelete() async throws {
+        try await withServer { setup in
+            for number in 0..<400 {
+                try Data().write(to: setup.root.appendingPathComponent("File \(number)"))
+            }
+            let window = try await setup.openWindow()
+            window.beginDialog()
+            window.deleteItems(window.items)
+            try await waitUntil {
+                ((try? FileManager.default.contentsOfDirectory(atPath: setup.root.path))?.count ?? 0) < 400
+            }
+            window.cancelDelete()
+            try await waitUntil { !window.isOperationRunning }
+            #expect(!window.items.isEmpty && window.items.count < 400)
+            #expect(window.operationError.isEmpty)
+            await window.close(closeVolume: true)
+        }
+    }
+
+    @Test("A change closes only the dialog that asked for it")
+    func lateAnswer() async throws {
+        try await withServer { setup in
+            let window = try await setup.openWindow()
+            window.beginDialog()
+            window.createFolder(name: " Spaces ")
+            window.beginDialog() // another dialog, opened meanwhile
+            try await waitUntil { !window.isOperationRunning }
+            #expect(!window.isDialogFinished.value)
+            #expect(window.items.map(\.name) == [" Spaces "])
+
+            window.createFolder(name: "Second")
+            try await waitUntil { !window.isOperationRunning }
+            #expect(window.isDialogFinished.value)
+            await window.close(closeVolume: true)
+        }
+    }
+
+    @Test("Sorting keeps the places that Clean Up gave the icons")
+    func cleanUpThenSort() async throws {
+        try await withServer { setup in
+            for name in ["A", "B", "C"] { try Data().write(to: setup.root.appendingPathComponent(name)) }
+            let window = try await setup.openWindow()
+            window.cleanUpIcons()
+            let places = window.items.map { $0.finderInfo?.location.h }
+            window.resort()
+            #expect(places == [16, 106, 196])
+            #expect(window.items.map { $0.finderInfo?.location.h } == places)
+            await window.close(closeVolume: true)
+        }
+    }
+
+    @Test("Moving a folder's window keeps a label set meanwhile")
+    func moveAfterLabel() async throws {
+        try await withServer { setup in
+            try FileManager.default.createDirectory(
+                at: setup.root.appendingPathComponent("Sub"), withIntermediateDirectories: false
+            )
+            let window = try await setup.openWindow()
+            let client = window.client, volume = window.volumeID
+            func sub() async throws -> AFPFileInfo {
+                try await client.getFileDirParams(volumeID: volume, directoryID: 2, path: "Sub")
+            }
+            window.currentDirectoryID = try await sub().nodeID
+            try await window.loadDirectory()
+            var info = try await sub().finderInfo ?? FinderInfo(isDirectory: true)
+            info.finderFlags = FinderFlags(rawValue: 6 << 1)
+            try await client.setFileDirParams(volumeID: volume, directoryID: 2, path: "Sub", finderInfo: info)
+            let before = try #require(try await sub().finderInfo)
+            window.updateWindowRect(pos: .init(50, 60), size: .init(300, 200))
+            for _ in 0..<1_000 where try await sub().finderInfo?.windowRect?.left != 50 {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let after = try #require(try await sub().finderInfo)
+            #expect(after.windowRect?.left == 50)
+            #expect(after.finderFlags == before.finderFlags)
+            await window.close(closeVolume: true)
+        }
+    }
+
+    @Test("Get Info keeps a Creator with characters outside ASCII when only the Type changes")
+    func typeAlone() async throws {
+        try await withServer { setup in
+            try Data().write(to: setup.root.appendingPathComponent("File"))
+            let window = try await setup.openWindow()
+            var saved: [AFPFileInfo] = []
+            window.setTypeCreator(try #require(window.items.first), type: "TEXT", creator: "AB™D") {
+                if let item = $0 { saved.append(item) }
+            }
+            try await waitUntil { saved.count == 1 }
+            let info = GetInfoEntry(item: saved[0], session: window)
+            #expect(info.editType == "TEXT" && info.editCreator == "AB™D")
+            window.setTypeCreator(saved[0], type: "PICT", creator: nil) { if let item = $0 { saved.append(item) } }
+            try await waitUntil { saved.count == 2 }
+            #expect(saved[1].finderInfo?.creator.bytes == [0x41, 0x42, 0xAA, 0x44])
+            #expect(saved[1].finderInfo?.fileType.stringValue == "PICT")
             await window.close(closeVolume: true)
         }
     }

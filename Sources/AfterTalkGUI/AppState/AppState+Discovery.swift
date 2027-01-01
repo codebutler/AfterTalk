@@ -41,9 +41,7 @@ extension AppState {
 
     /// The configured AURP peers as interface names.
     var aurpInterfaces: [String] {
-        aurpPeers.compactMap(AURPConstants.parseSpec).map {
-            AURPConstants.interfaceString(peerHost: $0.peerHost, peerPort: $0.peerPort, localPort: $0.localPort)
-        }
+        aurpPeers
     }
 
     /// Interfaces scanned by Chooser discovery for the current browse scope.

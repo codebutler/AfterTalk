@@ -49,7 +49,7 @@ struct RouterNeighborTests {
         try await router.start()
 
         let server = Self.program(on: studio), near = studio.node(7), far = workshop.node(8)
-        let address = try await server.start(networkRange: 100...105)
+        _ = try await server.start(networkRange: 100...105)
         #expect(try await server.discoverRouterAndZones(probeTimeout: .seconds(10)).myZone == "Studio")
         let socket = try await server.openSocket()
         try socket.registerNBPName(object: "SameHost", type: "Test", zone: "*")
@@ -68,7 +68,7 @@ struct RouterNeighborTests {
         studio.tap { frame in
             guard let parsed = EtherTalkFramer.parse(frame), parsed.isAppleTalk,
                   let ddp = DDPHelper.parse(parsed.payload, lapType: 2),
-                  ddp.destination.node == address.node, ddp.protocolType == 200 else { return }
+                  ddp.destination == socket.boundAddress, ddp.protocolType == 200 else { return }
             requests.withLock { $0[ddp.payload, default: 0] += 1 }
         }
         for (client, range, name) in [(near, UInt16(100)...105, "near"), (far, 200...205, "far")] {

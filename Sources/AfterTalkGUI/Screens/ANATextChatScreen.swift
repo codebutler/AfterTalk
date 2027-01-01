@@ -101,8 +101,7 @@ struct ANATextChatView: Screen {
                 InputTextWithHint(
                     "##ana_chat_input_\(window.id.uuidString)",
                     hint: window.isActive ? "Type a message and press Return..." : "Chat session ended",
-                    text: window.$inputDraft,
-                    flags: ImGuiInputTextFlags(ImGuiInputTextFlags_EnterReturnsTrue.rawValue)
+                    text: window.$inputDraft
                 )
                 .onSubmit { [self] in
                     ana.sendChatMessage(in: window)

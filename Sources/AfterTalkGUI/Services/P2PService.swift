@@ -56,7 +56,8 @@ final class P2PService {
                 $0.privacyPolicyIndex = Int32(RequestPrivacyPolicy.allCases.firstIndex(of: $1) ?? 0)
             }),
             .value("relaysText", \.relaysText),
-            .value("turnHost", \.turnHost),
+            // A pasted address can have a password, which belongs in the keychain.
+            .value("turnHost", get: { $0.turnHostWithoutLogin }, set: { $0.turnHost = $1 }),
             .value("turnPort", \.turnPort),
             .value("turnUsername", \.turnUsername),
             .value("turnRelayOnly", \.turnRelayOnly),
@@ -138,6 +139,7 @@ final class P2PService {
         if !errorMessage.isEmpty { return errorMessage }
         if demoMode { return "" }
         if !identityError.isEmpty { return identityError }
+        if !turnError.isEmpty { return turnError }
         return manager?.trustStore.lastStorageError ?? ""
     }
 
@@ -254,11 +256,13 @@ final class P2PService {
             .split(whereSeparator: { $0.isNewline || $0 == "," })
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        // An address that makes no sense stays as it is: without one, "Relay Only" would be ignored.
+        let turnAddress = TURNServerConfig.parseAddress(turnHost)
         let turn = TURNServerConfig(
-            host: turnHost.trimmingCharacters(in: .whitespacesAndNewlines),
-            port: UInt16(turnPort.trimmingCharacters(in: .whitespaces)) ?? 3478,
-            username: turnUsername.trimmingCharacters(in: .whitespacesAndNewlines),
-            password: turnPassword,
+            host: turnAddress?.host ?? turnHost.trimmingCharacters(in: .whitespacesAndNewlines),
+            port: turnAddress?.port ?? UInt16(turnPort) ?? 3478,
+            username: turnAddress?.username ?? turnUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+            password: turnAddress?.password ?? turnPassword,
             relayOnly: turnRelayOnly
         )
         #if os(WASI)
@@ -283,6 +287,36 @@ final class P2PService {
             ),
             lobbyEnabled: lobbyEnabled
         )
+    }
+
+    /// Moves the port and login out of an address such as `turn.example:5349` to their own fields,
+    /// once the user has finished typing it.
+    func splitTURNAddress() {
+        guard let address = TURNServerConfig.parseAddress(turnHost) else { return }
+        turnHost = address.host
+        if let port = address.port { turnPort = "\(port)" }
+        if let name = address.username { turnUsername = name }
+        if let password = address.password { turnPassword = password }
+        applySettingsChanges()
+    }
+
+    /// The typed address without the login in front of an "@".
+    var turnHostWithoutLogin: String {
+        turnHost.lastIndex(of: "@").map { String(turnHost[turnHost.index(after: $0)...]) } ?? turnHost
+    }
+
+    /// What is wrong with the TURN relay's settings.
+    var turnError: String {
+        if turnHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return turnRelayOnly ? "Relay Only needs a TURN server." : ""
+        }
+        if TURNServerConfig.parseAddress(turnHost) == nil {
+            return "\"\(turnHostWithoutLogin)\" is not the address of a TURN server."
+        }
+        if !turnPort.isEmpty, UInt16(turnPort) ?? 0 == 0 {
+            return "The port of the TURN server must be from 1 to 65535."
+        }
+        return ""
     }
 
     /// Password as last read from or written to the credential store.
@@ -1089,7 +1123,7 @@ final class P2PService {
                 try restored.save()
                 self.identity = restored
                 self.identityError = ""
-                let wasRunning = snapshot.isRunning
+                let wasRunning = snapshot.isRunning || isStarting
                 let store = TrustStore()
                 let newMgr = makeManager(identity: restored, trustStore: store)
                 self.notificationTask?.cancel()

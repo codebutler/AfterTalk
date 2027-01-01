@@ -162,6 +162,15 @@ extension StandaloneMCPBackend {
             }
             enabled = nil
         }
+        // First, so that a request with a wrong address changes nothing.
+        var newTURNServer = await mgr.currentConfig().turnServer
+        try newTURNServer.update(
+            server: params["turn_server"]?.stringValue,
+            username: params["turn_username"]?.stringValue,
+            password: params["turn_password"]?.stringValue,
+            relayOnly: params["relay_only"]?.boolValue
+        )
+        let turnServer = newTURNServer
         if let enabled { p2pDesiredEnabled = enabled }
         if enabled == false && p2pStarted {
             p2pStarted = false
@@ -175,7 +184,7 @@ extension StandaloneMCPBackend {
             if let zone = params["zone"]?.stringValue { cfg.zoneName = zone }
             if let note = params["note"]?.stringValue { cfg.note = note }
             if let relays = params["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty { cfg.relays = relays }
-            if let relayOnly = params["relay_only"]?.boolValue { cfg.turnServer.relayOnly = relayOnly }
+            cfg.turnServer = turnServer
             if let autoBridge = params["auto_lan_bridge"]?.boolValue { cfg.autoLANBridge.enabled = autoBridge }
             if let lobby = params["lobby"]?.boolValue { cfg.lobbyEnabled = lobby }
             if let bridgeIfaces = params["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue) {

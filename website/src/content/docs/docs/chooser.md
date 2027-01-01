@@ -13,7 +13,7 @@ AfterTalk’s **Chooser** works like the one in the Apple menu of a classic Mac:
 ## Choose a service
 
 - **AppleShare** lists file servers, whether they use AppleTalk or TCP/IP, and the ones your [linked friends](/AfterTalk/docs/peers/) share with you. Double-click one to sign in and open its disks.
-- **Printers** lists AppleTalk printers. Select one to check its status or click **Print File…** to print on it. Right-click a LaserWriter to open [LaserWriter Utility](/AfterTalk/docs/printing/#laserwriter-utility-pap). You’ll also see StyleWriters that a Mac shares; that Mac does the printing, so it has to stay on.
+- **Printers** lists AppleTalk printers. Select one to check its status or click **Print File…** to print on it. Right-click a LaserWriter to open [LaserWriter Utility](/AfterTalk/docs/printing/#laserwriter-utility-pap). You’ll also see StyleWriters and LaserWriters 300 that a Mac shares; that Mac does the printing, so it has to stay on.
 - **Remote Control** lists the Macs you can control with Apple Network Assistant, Apple Remote Desktop or Timbuktu, and the ones that accept [Program Linking](/AfterTalk/docs/linking/). Click **Observe…** to watch a screen or **Control…** to use it. See [Remote control](/AfterTalk/docs/remote/).
 - **Chat** lists [chat rooms](/AfterTalk/docs/chat/), including your own. Double-click one to join.
 

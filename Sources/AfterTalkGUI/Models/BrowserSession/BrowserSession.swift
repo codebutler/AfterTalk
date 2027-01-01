@@ -159,6 +159,9 @@ final class BrowserSession: Identifiable {
     private var loadTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
     var transferTask: Task<Void, Never>?
+    /// The part of ``transferTask`` that talks to the server. It ends without the main actor, which
+    /// waits for it when the app quits.
+    var transferWork: Task<Void, any Error>?
     /// Where the running copy reads from. That volume stays open until the copy ends.
     var transferSource: (client: AFPClient, volumeID: UInt16)?
     var viewerTask: Task<Void, Never>?
@@ -267,7 +270,7 @@ final class BrowserSession: Identifiable {
         loadTask = nil
         windowRectSaveTask?.cancel()
         windowRectSaveTask = nil
-        let cancelled = [transferTask, viewerTask, resourceTask].compactMap { $0 }
+        let cancelled = [transferTask, viewerTask, resourceTask, deleteTask].compactMap { $0 }
         for task in cancelled { task.cancel() }
         transferTask = nil
         viewerTask = nil
@@ -409,14 +412,18 @@ final class BrowserSession: Identifiable {
 
             // Refresh any currently expanded subfolders in List View
             if !expandedFolders.isEmpty {
+                let foldersToRefresh = expandedFolders
                 var refreshedChildren: [UInt32: [AFPFileInfo]] = [:]
-                for folderID in expandedFolders {
+                for folderID in foldersToRefresh {
                     if let sub = try? await client.enumerate(volumeID: volumeID, directoryID: folderID) {
                         refreshedChildren[folderID] = sub
                     }
                 }
+                // The user may have opened or closed folders meanwhile.
                 if gen == loadGeneration {
-                    expandedChildren = refreshedChildren
+                    for folderID in foldersToRefresh where expandedFolders.contains(folderID) {
+                        expandedChildren[folderID] = refreshedChildren[folderID]
+                    }
                 }
             }
             rebuildListRows()
@@ -680,6 +687,7 @@ final class BrowserSession: Identifiable {
         let cols = lastScreenRect.map { max(1, Int(($0.maxX - $0.minX) / 90)) } ?? 5
         let targetDirID = currentDirectoryID
         var updates: [(name: String, finderInfo: FinderInfo)] = []
+        var cleanedUp: [UInt32: FinderInfo] = [:]
 
         for idx in 0..<items.count {
             let row = idx / cols
@@ -690,6 +698,11 @@ final class BrowserSession: Identifiable {
             fi.location = (v: v, h: h)
             items[idx].finderInfo = fi
             updates.append((name: items[idx].name, finderInfo: fi))
+            cleanedUp[items[idx].nodeID] = fi
+        }
+        // `items` is made from these again when the order or the filter changes.
+        for idx in allItems.indices {
+            if let fi = cleanedUp[allItems[idx].nodeID] { allItems[idx].finderInfo = fi }
         }
 
         Task { @MainActor [weak self] in
@@ -739,8 +752,12 @@ final class BrowserSession: Identifiable {
         windowRectSaveTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled, targetDirID == currentDirectoryID else { return }
-            guard directoryFinderInfoOwner == targetDirID, var fi = directoryFinderInfo else { return }
+            // The folder's label or other Finder data may have changed since the window opened.
+            guard var fi = try? await client.getFileDirParams(
+                volumeID: volumeID, directoryID: targetDirID, path: ""
+            ).finderInfo, !Task.isCancelled else { return }
             fi.windowRect = newRect
+            if directoryFinderInfoOwner == targetDirID { directoryFinderInfo = fi }
             try? await client.setFileDirParams(
                 volumeID: volumeID,
                 directoryID: targetDirID,
@@ -761,7 +778,39 @@ final class BrowserSession: Identifiable {
     @State var renameName: String = ""
     @State var operationError: String = ""
     @State var isOperationRunning: Bool = false
-    @State var shouldCloseActiveModal: Bool = false
+    /// Which opening of the New Folder, Rename or Delete dialog is on screen. A change that was
+    /// started in an earlier one, and goes on after Cancel, must not close it or show its error there.
+    private(set) var dialogNumber = 0
+    private var finishedDialogNumber: Int?
+    var deleteTask: Task<Void, Never>?
+
+    /// The change that was started in the open dialog is done, so the dialog closes.
+    var isDialogFinished: Binding<Bool> {
+        Binding(
+            get: { [self] in finishedDialogNumber == dialogNumber },
+            set: { [self] in if !$0 { finishedDialogNumber = nil } }
+        )
+    }
+
+    /// Call when one of the dialogs opens, and when it is cancelled.
+    func beginDialog() {
+        dialogNumber += 1
+        operationError = ""
+    }
+
+    /// - Parameter dialog: ``dialogNumber`` when the change was started, or `nil` if it has no dialog.
+    func finishChange(inDialog dialog: Int?) {
+        if dialog == dialogNumber { finishedDialogNumber = dialog }
+    }
+
+    /// Shows the error in the dialog that started the change, or in an alert if that is gone.
+    func changeFailed(_ error: any Error, inDialog dialog: Int?) {
+        if dialog == dialogNumber {
+            operationError = error.localizedDescription
+        } else {
+            onError?(error.localizedDescription)
+        }
+    }
 
     /// Unified Finder-style Quick Look controller (PICT, images, SimpleText, plain text, sound, archives, fallback info)
     let quickLook = QuickLookController()

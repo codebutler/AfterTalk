@@ -151,7 +151,7 @@ struct ScriptEditorScreen: Screen {
         Text("Target:").alignTextToFramePadding()
         SameLine(spacing: 6)
         SetNextItemWidth(active.kind == .customEPPC ? 210 : 280)
-        Combo("##script_target_host", currentItem: editor.$selectedTargetIndex, items: labels)
+        Combo("##script_target_host", currentItem: editor.targetIndex(in: choices), items: labels)
 
         if active.kind == .customEPPC {
             SameLine(spacing: 8)

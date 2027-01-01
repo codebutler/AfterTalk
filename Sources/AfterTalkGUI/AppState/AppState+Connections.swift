@@ -450,6 +450,9 @@ extension AppState: LoginHost {
         arapService.stop(persistStop: false)
         retroProxyService.stopAll(persistStop: false)
         routerService.stop(persistStop: false)
+        #if !os(WASI)
+        let lobby = p2pService.manager?.lobby
+        #endif
         p2pService.stop(persistStop: false)
         fskitService.stopAllManagedMounts()
         helperMonitor.disconnect()
@@ -457,6 +460,17 @@ extension AppState: LoginHost {
         resolverService.cancel()
         pingService.stop()
         packetMonitor.stop()
+        // Before the servers, which can use up the time. It saves what was said since the last time, which nobody else
+        // may have. The task of `p2pService.stop` needs the main actor, which doesn't come back to it any more.
+        // The browser has no Lobby.
+        #if !os(WASI)
+        if let lobby { PlatformBridge.drainShutdownCleanup(waitingUpTo: .milliseconds(1500)) { await lobby.stop() } }
+        #endif
+        disconnectServers()
+    }
+
+    /// The part of ``disconnectAll()`` for the servers whose volumes are open here.
+    func disconnectServers() {
         login.cancelConnecting()
         openVolumeTask?.cancel()
         openVolumeTask = nil
@@ -465,7 +479,10 @@ extension AppState: LoginHost {
         // Capture Sendable actor handles before clearing UI state so detached shutdown never deadlocks @MainActor
         var uniqueVolumes: [(AFPClient, UInt16)] = []
         var seenKeys: Set<String> = []
-        for session in browserSessions {
+        // A cancelled copy removes the file it did not finish, which needs the volume and the connection.
+        let transfers = (browserSessions + closingSessions).compactMap(\.transferWork)
+        for transfer in transfers { transfer.cancel() }
+        for session in browserSessions + closingSessions {
             let key = "\(ObjectIdentifier(session.client)):\(session.volumeID)"
             if seenKeys.insert(key).inserted {
                 uniqueVolumes.append((session.client, session.volumeID))
@@ -495,23 +512,12 @@ extension AppState: LoginHost {
         fileClipboard = nil
         activeDrag = nil
 
-        // The task of `p2pService.stop` needs the main actor, which doesn't come back to it any more.
-        // The browser has no Lobby.
-        #if os(WASI)
         guard !uniqueVolumes.isEmpty || !clientsToClose.isEmpty else { return }
-        #else
-        let lobby = p2pService.manager?.lobby
-        guard !uniqueVolumes.isEmpty || !clientsToClose.isEmpty || lobby != nil else { return }
-        #endif
 
         let volumesSnapshot = uniqueVolumes
         let clientsSnapshot = clientsToClose
-        PlatformBridge.drainShutdownCleanup {
-            // First, because a server that doesn't answer could use up the time. It saves what was said since the
-            // last time, which nobody else may have.
-            #if !os(WASI)
-            await lobby?.stop()
-            #endif
+        PlatformBridge.drainShutdownCleanup(waitingUpTo: transfers.isEmpty ? .milliseconds(1500) : .seconds(6)) {
+            for transfer in transfers { _ = await transfer.result }
             for (client, volumeID) in volumesSnapshot {
                 try? await client.closeVolume(volumeID)
             }

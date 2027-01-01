@@ -1974,6 +1974,92 @@ struct KeyboardNavigationTests {
         }
     }
 
+    @Test("Escape closes an open pop-up menu, and only the next one the dialog around it")
+    func escapeClosesMenuFirst() {
+        withHeadlessImGuiContext {
+            @MainActor final class Scene {
+                @State var choice: Int32 = 0
+                @State var opensModal = false
+                var dismissed = 0
+                var menuIsOpen = false
+                var menuButton = ImVec2(0, 0)
+            }
+            let scene = Scene()
+
+            @MainActor @UIBuilder func render() -> Void {
+                Window("MenuInDialog", size: ImVec2(500, 300), sizeCondition: .always) {
+                    OpenPopupTrigger("Edit###edit", trigger: scene.$opensModal)
+                    PopupModal("Edit###edit", size: ImVec2(320, 0), onDismiss: { scene.dismissed += 1 }) {
+                        Combo("##schedule", currentItem: scene.$choice, items: ["Manual", "Hourly", "Daily"])
+                        let _ = {
+                            let low = ImGui.GetItemRectMin(), high = ImGui.GetItemRectMax()
+                            scene.menuButton = ImVec2((low.x + high.x) / 2, (low.y + high.y) / 2)
+                            scene.menuIsOpen = ImGui.IsPopupOpen("", ImGuiPopupFlags(ImGuiPopupFlags_AnyPopupId.rawValue))
+                        }()
+                        Button("OK") { CloseCurrentPopup.now() }.isDefault(true)
+                    }
+                }
+            }
+            @MainActor func frames(_ count: Int) { for _ in 0..<count { runHeadlessFrame(render) } }
+            @MainActor func pressEscape() {
+                UI.injectKeyPress(ImGuiKey_Escape)
+                frames(3)
+            }
+
+            frames(2)
+            scene.opensModal = true
+            frames(4)
+            let io = ImGui.GetIO()
+            io.pointee.AddMousePosEvent(scene.menuButton.x, scene.menuButton.y)
+            frames(2)
+            io.pointee.AddMouseButtonEvent(0, true)
+            frames(1)
+            io.pointee.AddMouseButtonEvent(0, false)
+            frames(3)
+            io.pointee.AddMousePosEvent(2, 2)
+            frames(2)
+            #expect(scene.menuIsOpen)
+
+            pressEscape()
+            #expect(!scene.menuIsOpen && scene.dismissed == 0)
+            pressEscape()
+            #expect(scene.dismissed == 1)
+        }
+    }
+
+    @Test("A menu item's action sees the new state of its check mark")
+    func menuItemActionSeesNewValue() {
+        withHeadlessImGuiContext {
+            @MainActor final class Scene {
+                @State var isOn = false
+                var seen: [Bool] = []
+                var place = ImVec2(0, 0)
+            }
+            let scene = Scene()
+
+            @MainActor @UIBuilder func render() -> Void {
+                Window("CheckedItem", size: ImVec2(300, 200), sizeCondition: .always) {
+                    MenuItem("Show Invisible Files", selected: scene.$isOn) { scene.seen.append(scene.isOn) }
+                    let _ = {
+                        let low = ImGui.GetItemRectMin(), high = ImGui.GetItemRectMax()
+                        scene.place = ImVec2((low.x + high.x) / 2, (low.y + high.y) / 2)
+                    }()
+                }
+            }
+            for _ in 0..<2 { runHeadlessFrame(render) }
+            let io = ImGui.GetIO()
+            for _ in 0..<2 {
+                io.pointee.AddMousePosEvent(scene.place.x, scene.place.y)
+                for _ in 0..<2 { runHeadlessFrame(render) }
+                io.pointee.AddMouseButtonEvent(0, true)
+                runHeadlessFrame(render)
+                io.pointee.AddMouseButtonEvent(0, false)
+                for _ in 0..<2 { runHeadlessFrame(render) }
+            }
+            #expect(scene.seen == [true, false])
+        }
+    }
+
     @Test("PlatinumTabView switches tabs with Left/Right/Home/End arrows")
     func platinumTabViewArrowNavigation() {
         withHeadlessImGuiContext {

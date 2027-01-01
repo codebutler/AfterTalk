@@ -473,7 +473,7 @@ extension P2PManager {
                 localPeerID: identity.peerID,
                 remotePeerID: peerID,
                 sessionNonce: signal.sessionNonce,
-                turnConfig: config.turnServer.isConfigured ? config.turnServer : nil,
+                turnConfig: config.turnServer.forConnections,
                 enableSTUN: enableSTUN
             )
             pendingWebRTCTransports[peerID] = PendingWebRTC(

@@ -41,6 +41,11 @@ public enum ResourceFork {
     /// Maximum resource map or individual resource size for streaming reads (16 MiB)
     public static let maxStreamingSize: Int = 16 * 1024 * 1024
 
+    /// Largest resource fork that is read whole. Offsets of resource data have 24 bits (*Inside
+    /// Macintosh: More Macintosh Toolbox*, Resource Manager, "Resource File Format"), so the data
+    /// ends near 16 MB, with the map usually after it.
+    public static let maxForkSize: Int = 2 * maxStreamingSize
+
     /// Maximum total bytes expanded from compressed resources (`0xA89F6572`) in one ``parse(_:)`` call.
     ///
     /// Reference entries hold 24-bit data offsets (*Inside Macintosh: More Macintosh Toolbox*, Chapter 1

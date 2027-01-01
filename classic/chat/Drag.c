@@ -24,12 +24,16 @@ static Boolean CanDrag(void) {
 
 // MARK: - Dropping
 
-static Boolean FindText(DragRef drag, DragItemRef *item, Size *size) {
+// Finds words, in UTF-8 if there are some.
+static Boolean FindWords(DragRef drag, DragItemRef *item, Size *size, FlavorType *type) {
     UInt16 count = 0, i;
     CountDragItems(drag, &count);
     for (i = 1; i <= count; i++) {
-        if (GetDragItemReferenceNumber(drag, i, item) == noErr
-            && GetFlavorDataSize(drag, *item, 'TEXT', size) == noErr && *size > 0) return true;
+        if (GetDragItemReferenceNumber(drag, i, item) != noErr) continue;
+        *type = kTextFlavor;
+        if (GetFlavorDataSize(drag, *item, *type, size) == noErr && *size > 0) return true;
+        *type = 'TEXT';
+        if (GetFlavorDataSize(drag, *item, *type, size) == noErr && *size > 0) return true;
     }
     return false;
 }
@@ -37,6 +41,7 @@ static Boolean FindText(DragRef drag, DragItemRef *item, Size *size) {
 static pascal OSErr Track(DragTrackingMessage message, WindowRef window, void *reference, DragRef drag) {
     DragItemRef item;
     Size size;
+    FlavorType type;
     Point where;
     Rect frame;
     RgnHandle region;
@@ -45,7 +50,7 @@ static pascal OSErr Track(DragTrackingMessage message, WindowRef window, void *r
     switch (message) {
     case kDragTrackingEnterHandler:
         gIsLit = false;
-        return FindText(drag, &item, &size) ? noErr : dragNotAcceptedErr;
+        return FindWords(drag, &item, &size, &type) ? noErr : dragNotAcceptedErr;
     case kDragTrackingInWindow:
         SetPort(window);
         GetInputFrame(window, &frame);
@@ -73,9 +78,10 @@ static pascal OSErr Track(DragTrackingMessage message, WindowRef window, void *r
 static pascal OSErr Receive(WindowRef window, void *reference, DragRef drag) {
     DragItemRef item;
     Size size;
+    FlavorType type;
     Point where;
     Rect frame;
-    Handle text;
+    Handle words;
     OSErr error;
     (void)reference;
     SetPort(window);
@@ -83,16 +89,16 @@ static pascal OSErr Receive(WindowRef window, void *reference, DragRef drag) {
     GetDragMouse(drag, &where, NULL);
     GlobalToLocal(&where);
     // The Drag Manager lets the outline fly back then.
-    if (!PtInRect(where, &frame) || !FindText(drag, &item, &size) || size > kLongestDrop) return dragNotAcceptedErr;
+    if (!PtInRect(where, &frame) || !FindWords(drag, &item, &size, &type) || size > kLongestDrop) return dragNotAcceptedErr;
     if (gIsLit) HideDragHilite(drag);
     gIsLit = false;
-    text = NewHandle(size);
-    if (text == NULL) return memFullErr;
-    HLock(text);
-    error = GetFlavorData(drag, item, 'TEXT', *text, &size, 0);
-    HUnlock(text);
-    if (error == noErr && !DropInChatWindow(window, text, where)) error = dragNotAcceptedErr;
-    DisposeHandle(text);
+    words = NewHandle(size);
+    if (words == NULL) return memFullErr;
+    HLock(words);
+    error = GetFlavorData(drag, item, type, *words, &size, 0);
+    HUnlock(words);
+    if (error == noErr && !DropInChatWindow(window, words, type == kTextFlavor, where)) error = dragNotAcceptedErr;
+    DisposeHandle(words);
     return error;
 }
 
@@ -154,17 +160,31 @@ Boolean DragSelection(TEHandle text, const EventRecord *event) {
     Rect bounds;
     DragRef drag;
     OSErr error;
+    Handle words, roman;
 
     if (!CanDrag() || length == 0 || (region = NewRgn()) == NULL) return false;
     GlobalToLocal(&where);
     SelectionRegion(text, region);
-    if (!PtInRgn(where, region) || !WaitMouseMoved(event->where) || NewDrag(&drag) != noErr) {
+    if (!PtInRgn(where, region) || !WaitMouseMoved(event->where)
+        || !GetFieldTexts(text, start, start + length, &words, &roman)) {
         DisposeRgn(region);
         return false;
     }
-    HLock((*text)->hText);
-    error = AddDragItemFlavor(drag, kTheText, 'TEXT', *(*text)->hText + start, length, 0);
-    HUnlock((*text)->hText);
+    error = NewDrag(&drag);
+    if (error == noErr) {
+        HLock(words);
+        HLock(roman);
+        error = AddDragItemFlavor(drag, kTheText, 'TEXT', *roman, GetHandleSize(roman), 0);
+        if (error == noErr) AddDragItemFlavor(drag, kTheText, kTextFlavor, *words, GetHandleSize(words), 0);
+    } else {
+        drag = 0;
+    }
+    DisposeHandle(words);
+    DisposeHandle(roman);
+    if (drag == 0) {
+        DisposeRgn(region);
+        return false;
+    }
     LocalToGlobal(&origin);
     OffsetRgn(region, origin.h, origin.v);
     bounds = (*region)->rgnBBox;

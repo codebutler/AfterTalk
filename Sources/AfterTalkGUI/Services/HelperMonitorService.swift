@@ -32,6 +32,8 @@ final class HelperMonitorService {
     @State var activeConnections: [HelperConnectionRow] = []
     @State var logs: [HelperLogRow] = []
     @State var errorMessage: String = ""
+    /// When the user last chose Clear. The helper keeps the older messages and sends them each time.
+    private var logsClearedAt: Date?
 
     #if os(macOS)
     private var connection: NSXPCConnection?
@@ -107,7 +109,7 @@ final class HelperMonitorService {
                 }
                 self.isConnected = true
                 self.errorMessage = ""
-                self.logs = Array(rows.suffix(500))
+                self.show(rows)
             }
         }
 
@@ -137,7 +139,14 @@ final class HelperMonitorService {
         #endif
     }
 
+    /// Lists the newest messages of the helper, without those that the user cleared.
+    func show(_ rows: [HelperLogRow]) {
+        let wanted = logsClearedAt.map { cleared in rows.filter { $0.timestamp > cleared } } ?? rows
+        logs = Array(wanted.suffix(500))
+    }
+
     func clearLogs() {
+        logsClearedAt = Date()
         logs.removeAll()
     }
 
