@@ -738,6 +738,29 @@ test('a trusted link starts when the keys come with another message than the key
   bridge.stop();
 });
 
+test('a peer that the user disconnected stays so until the user connects it', async () => {
+  const peer = seededIdentity(1);
+  const { bridge, send, session } = makePairedBridge(seededIdentity(2), peer);
+  await bridge.handleAction({ action: 'connect_trusted', peerID: peer.peerID });
+  assert.ok(session());
+  let byes = 0;
+  bridge._publishSignal = async () => { byes += 1; return true; };
+  await bridge.handleAction({ action: 'disconnect_peer', peerID: peer.peerID, stay: 'true' });
+  await until(() => byes === 1);
+  await bridge.initiateWebRTCConnection(peer.peerID, 'P', false);
+  assert.equal(session(), undefined);
+  await send({ kind: 'offer', sessionNonce: 'again' });
+  assert.equal(session(), undefined);
+  assert.equal(byes, 2, 'the peer is told');
+  await bridge.handleAction({ action: 'connect_trusted', peerID: peer.peerID });
+  assert.ok(session());
+  // Without the user's wish, for example when a link failed, the peer may come back.
+  await bridge.handleAction({ action: 'disconnect_peer', peerID: peer.peerID, stay: 'false' });
+  await send({ kind: 'offer', sessionNonce: 'back' });
+  assert.equal(session()?.sessionNonce, 'back');
+  bridge.stop();
+});
+
 test('an offer that no relay got, or nobody answered, is replaced', async () => {
   const peer = seededIdentity(1);
   const { bridge, session } = makePairedBridge(seededIdentity(2), peer);

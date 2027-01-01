@@ -186,6 +186,7 @@ extension P2PManager {
     public func start() async {
         guard !isRunning else { return }
         isRunning = true
+        disconnectedPeers.removeAll()
 
         let table = peerOriginTable
         let netCache = standaloneNetworkCache
@@ -439,7 +440,8 @@ extension P2PManager {
         _ reference: String, note: String, permissions: PeerPermissions
     ) throws -> PendingTrustRequest? {
         guard let pairingCode = P2PManualPairingCode(reference) else { return nil }
-        try pairingCode.checkVersion()
+        // A code that the user enters counts as Connect.
+        disconnectedPeers.remove(try pairingCode.checkVersion())
         Self.browserHooks?.onAcceptSignal(reference)
         let request = trustStore.recordOutgoingRequest(
             peerID: reference,
@@ -481,6 +483,7 @@ extension P2PManager {
     }
 
     func openTrustedLink(to peer: TrustedPeerRecord) async {
+        guard !disconnectedPeers.contains(peer.peerID) else { return }
         emitAction("connect_trusted", for: peer)
         await syncSessionBridging(for: peer.peerID)
     }
@@ -513,7 +516,11 @@ extension P2PManager {
     }
 
     func endSession(peerID key: String) async {
-        emitAction(["action": "disconnect_peer", "peerID": key])
+        // The page makes and answers the offers, so it has to know when the peer is to stay away.
+        emitAction([
+            "action": "disconnect_peer", "peerID": key,
+            "stay": disconnectedPeers.contains(key) ? "true" : "false",
+        ])
         await dropSession(peerID: key)
     }
 

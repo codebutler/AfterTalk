@@ -62,7 +62,9 @@ struct P2PManualPairingCode {
     }
 
     /// Throws if the code cannot be read or has another protocol version.
-    func checkVersion() throws {
+    /// - Returns: Who made the code.
+    @discardableResult
+    func checkVersion() throws -> String {
         var base64 = String(body.map { $0 == "-" ? "+" : $0 == "_" ? "/" : $0 })
         base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
         guard let json = Data(base64Encoded: base64),
@@ -75,6 +77,7 @@ struct P2PManualPairingCode {
         guard let message = fields.message.flatMap({ Data(base64Encoded: $0) }), !message.isEmpty else {
             throw P2PIdentityError.unreadablePairingCode
         }
+        return fields.peerId.lowercased()
     }
 }
 

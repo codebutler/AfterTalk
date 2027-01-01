@@ -164,7 +164,7 @@ extension P2PManager {
         if !isPublicGuest {
             await endGuestSession(peerID: key)
         }
-        guard isRunning, activeSessions[key] == nil else { return }
+        guard isRunning, activeSessions[key] == nil, !disconnectedPeers.contains(key) else { return }
         guard let keys = publicKeys(of: key) else {
             // The link is opened once they arrive.
             await requestKeys(of: key)
