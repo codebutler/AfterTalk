@@ -253,9 +253,13 @@ public enum HTMLRewriter {
     /// 6. Downgrades remaining `https://` URLs to `http://`, translates smart typography,
     ///    and encodes remaining non-ASCII scalars as HTML numeric character references
     ///    (`&#...;`) so emitted bytes strictly agree with `charset=iso-8859-1`.
+    ///
+    /// - Parameter formCharset: The character set in which the site expects the page's forms. The
+    ///   browser will send Latin-1, so ``RetroFormCharset`` marks the forms to be converted back.
     public static func simplifyHTMLForRetroBrowser(
         _ html: String,
         pageURL: String? = nil,
+        formCharset: String = "iso-8859-1",
         onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)? = nil
     ) -> String {
         do {
@@ -283,7 +287,8 @@ public enum HTMLRewriter {
 
             if let frameset = try doc.select("frameset").first(), try doc.select("body").first() == nil {
                 return try retroFramesetDocument(
-                    frameset, title: title, baseHref: preservedBaseHref, onDowngradedAuthority: onDowngradedAuthority
+                    frameset, title: title, baseHref: preservedBaseHref, formCharset: formCharset,
+                    onDowngradedAuthority: onDowngradedAuthority
                 )
             }
 
@@ -301,6 +306,7 @@ public enum HTMLRewriter {
                 onDowngradedAuthority: onDowngradedAuthority
             )
             try prepareCharactersForRetro(in: body)
+            try RetroFormCharset.markForms(in: body, pageCharset: formCharset)
 
             // 7. Serialize WITHOUT SwiftSoup raw source-range reuse so that EVERY parsed
             //    hex/decimal/named HTML entity (`&#x2F;`, `&#x27;`, `&ndash;`, `&mdash;`,
@@ -396,6 +402,7 @@ public enum HTMLRewriter {
         _ frameset: Element,
         title: String,
         baseHref: String?,
+        formCharset: String,
         onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)?
     ) throws -> String {
         for element in try frameset.getAllElements().array() {
@@ -420,6 +427,7 @@ public enum HTMLRewriter {
             try cleanForRetro(body)
             try downgradeDOMURLs(in: body, unwrapWayback: false, onDowngradedAuthority: onDowngradedAuthority)
             try prepareCharactersForRetro(in: body)
+            try RetroFormCharset.markForms(in: body, pageCharset: formCharset)
             noFrames += String(decoding: try body.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
         }
         if !noFrames.isEmpty { noFrames = "<noframes><body>\(noFrames)</body></noframes>" }

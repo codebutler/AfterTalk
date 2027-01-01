@@ -23,104 +23,198 @@ import Utilities
 public enum HTMLTextDecoder {
     /// The text of `data`, which was served as `contentType`.
     public static func decode(_ data: Data, contentType: String) -> String {
-        let bytes = [UInt8](data)
-        if bytes.starts(with: [0xEF, 0xBB, 0xBF]) { return String(decoding: bytes.dropFirst(3), as: UTF8.self) }
-        if bytes.starts(with: [0xFE, 0xFF]) { return decodeUTF16(bytes.dropFirst(2), isBigEndian: true) }
-        if bytes.starts(with: [0xFF, 0xFE]) { return decodeUTF16(bytes.dropFirst(2), isBigEndian: false) }
+        decodeDocument(data, contentType: contentType).text
+    }
 
-        if let name = charsetParameter(of: contentType), let text = decode(bytes, charset: name) { return text }
+    /// The text of `data`, and the name of the character set in which the site expects the page's
+    /// forms. That is the page's own, but UTF-8 for UTF-16 (WHATWG Encoding Standard section 4.3,
+    /// "get an output encoding").
+    static func decodeDocument(_ data: Data, contentType: String) -> (text: String, formCharset: String) {
+        let bytes = [UInt8](data)
+        if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
+            return (String(decoding: bytes.dropFirst(3), as: UTF8.self), "utf-8")
+        }
+        if bytes.starts(with: [0xFE, 0xFF]) { return (decodeUTF16(bytes.dropFirst(2), isBigEndian: true), "utf-8") }
+        if bytes.starts(with: [0xFF, 0xFE]) { return (decodeUTF16(bytes.dropFirst(2), isBigEndian: false), "utf-8") }
+
+        if let name = charsetParameter(of: contentType), let charset = Charset(name: name),
+           let text = decode(bytes, charset) {
+            if case .utf16 = charset { return (text, "utf-8") }
+            return (text, asciiTrimmed(name).lowercased())
+        }
         let isCSS = contentType.lowercased().contains("text/css")
         if var name = isCSS ? cssCharset(in: bytes) : metaCharset(in: bytes) {
             // A document whose ASCII declaration could be read is not UTF-16 (section 13.2.3.2, prescan).
             if name.lowercased().hasPrefix("utf-16") { name = "utf-8" }
-            if let text = decode(bytes, charset: name) { return text }
+            if let charset = Charset(name: name), let text = decode(bytes, charset) {
+                if case .utf16 = charset { return (text, "utf-8") }
+                return (text, asciiTrimmed(name).lowercased())
+            }
         }
-        return String(validating: bytes, as: UTF8.self) ?? decodeSingleByte(bytes, SingleByteCharsets.windows1252)
+        // Browsers take a page that is silent about it for windows-1252, so its forms come in that unless
+        // the page shows that it is something else.
+        if let text = String(validating: bytes, as: UTF8.self) {
+            return (text, bytes.contains { $0 > 0x7F } ? "utf-8" : "windows-1252")
+        }
+        return (decodeSingleByte(bytes, SingleByteCharsets.windows1252), "windows-1252")
     }
 
     // MARK: - Character sets
 
-    private static func decode(_ bytes: [UInt8], charset name: String) -> String? {
-        switch asciiTrimmed(name).lowercased() {
-        case "utf-8", "utf8", "unicode-1-1-utf-8", "x-unicode20utf8":
-            return String(decoding: bytes, as: UTF8.self)
-        case "utf-16", "utf-16le", "ucs-2", "unicode", "iso-10646-ucs-2":
-            return decodeUTF16(bytes[...], isBigEndian: false)
-        case "utf-16be":
-            return decodeUTF16(bytes[...], isBigEndian: true)
+    /// A character set of the WHATWG Encoding Standard (section 4.2).
+    enum Charset {
+        case utf8
+        case utf16(isBigEndian: Bool)
+        /// The characters of the bytes from 0x80.
+        case singleByte([UInt16])
+        case macRoman
+        case multiByte(MultiByteCharset)
+        case eucJP
+        case iso2022JP
 
-        // Browsers read Latin-1 and ASCII as windows-1252, which only adds characters to them.
-        case "windows-1252", "cp1252", "x-cp1252", "iso-8859-1", "iso8859-1", "iso88591", "iso_8859-1", "latin1",
-             "latin-1", "l1", "us-ascii", "ascii", "ansi_x3.4-1968":
-            return decodeSingleByte(bytes, SingleByteCharsets.windows1252)
-        case "macintosh", "mac", "x-mac-roman", "macroman", "csmacintosh":
-            return MacRomanCodec.decode(bytes)
-        case "x-mac-cyrillic", "x-mac-ukrainian":
-            return decodeSingleByte(bytes, SingleByteCharsets.macCyrillic)
-        case "ibm866", "cp866", "866", "csibm866":
-            return decodeSingleByte(bytes, SingleByteCharsets.ibm866)
-        case "iso-8859-2", "iso8859-2", "iso_8859-2", "latin2", "l2":
-            return decodeSingleByte(bytes, SingleByteCharsets.iso8859_2)
-        case "iso-8859-3", "iso8859-3", "iso_8859-3", "latin3", "l3":
-            return decodeSingleByte(bytes, SingleByteCharsets.iso8859_3)
-        case "iso-8859-4", "iso8859-4", "iso_8859-4", "latin4", "l4":
-            return decodeSingleByte(bytes, SingleByteCharsets.iso8859_4)
-        case "iso-8859-5", "iso8859-5", "iso_8859-5", "cyrillic":
-            return decodeSingleByte(bytes, SingleByteCharsets.iso8859_5)
-        case "iso-8859-6", "iso8859-6", "iso_8859-6", "arabic":
-            return decodeSingleByte(bytes, SingleByteCharsets.iso8859_6)
-        case "iso-8859-7", "iso8859-7", "iso_8859-7", "greek", "greek8":
-            return decodeSingleByte(bytes, SingleByteCharsets.iso8859_7)
-        case "iso-8859-8", "iso8859-8", "iso_8859-8", "iso-8859-8-i", "iso-8859-8-e", "hebrew", "visual", "logical":
-            return decodeSingleByte(bytes, SingleByteCharsets.iso8859_8)
-        case "iso-8859-10", "iso8859-10", "latin6", "l6":
-            return decodeSingleByte(bytes, SingleByteCharsets.iso8859_10)
-        case "iso-8859-13", "iso8859-13":
-            return decodeSingleByte(bytes, SingleByteCharsets.iso8859_13)
-        case "iso-8859-14", "iso8859-14":
-            return decodeSingleByte(bytes, SingleByteCharsets.iso8859_14)
-        case "iso-8859-15", "iso8859-15", "iso_8859-15", "latin9", "l9":
-            return decodeSingleByte(bytes, SingleByteCharsets.iso8859_15)
-        case "iso-8859-16", "iso8859-16":
-            return decodeSingleByte(bytes, SingleByteCharsets.iso8859_16)
-        case "koi8-r", "koi8_r", "koi8", "koi", "cskoi8r":
-            return decodeSingleByte(bytes, SingleByteCharsets.koi8R)
-        case "koi8-u", "koi8-ru":
-            return decodeSingleByte(bytes, SingleByteCharsets.koi8U)
-        case "windows-874", "tis-620", "iso-8859-11", "iso8859-11", "dos-874":
-            return decodeSingleByte(bytes, SingleByteCharsets.windows874)
-        case "windows-1250", "cp1250", "x-cp1250":
-            return decodeSingleByte(bytes, SingleByteCharsets.windows1250)
-        case "windows-1251", "cp1251", "x-cp1251":
-            return decodeSingleByte(bytes, SingleByteCharsets.windows1251)
-        case "windows-1253", "cp1253", "x-cp1253":
-            return decodeSingleByte(bytes, SingleByteCharsets.windows1253)
-        case "windows-1254", "cp1254", "x-cp1254", "iso-8859-9", "iso8859-9", "iso_8859-9", "latin5", "l5":
-            return decodeSingleByte(bytes, SingleByteCharsets.windows1254)
-        case "windows-1255", "cp1255", "x-cp1255":
-            return decodeSingleByte(bytes, SingleByteCharsets.windows1255)
-        case "windows-1256", "cp1256", "x-cp1256":
-            return decodeSingleByte(bytes, SingleByteCharsets.windows1256)
-        case "windows-1257", "cp1257", "x-cp1257":
-            return decodeSingleByte(bytes, SingleByteCharsets.windows1257)
-        case "windows-1258", "cp1258", "x-cp1258":
-            return decodeSingleByte(bytes, SingleByteCharsets.windows1258)
+        /// - Parameter name: One of the names a page can use, in any case. `nil` for an unknown one.
+        init?(name: String) {
+            switch asciiTrimmed(name).lowercased() {
+            case "utf-8", "utf8", "unicode-1-1-utf-8", "x-unicode20utf8":
+                self = .utf8
+            case "utf-16", "utf-16le", "ucs-2", "unicode", "iso-10646-ucs-2":
+                self = .utf16(isBigEndian: false)
+            case "utf-16be":
+                self = .utf16(isBigEndian: true)
 
-        case "shift_jis", "shift-jis", "sjis", "x-sjis", "windows-31j", "ms_kanji", "ms932", "csshiftjis":
-            return decodeMultiByte(bytes, .shiftJIS)
-        case "euc-jp", "x-euc-jp", "eucjp", "cseucpkdfmtjapanese":
-            return decodeMultiByte(shiftJIS(fromEUC: bytes), .shiftJIS)
-        case "iso-2022-jp", "csiso2022jp":
-            return decodeMultiByte(shiftJIS(fromISO2022: bytes), .shiftJIS)
-        case "gb2312", "gbk", "x-gbk", "gb_2312-80", "gb_2312", "gb18030", "chinese", "csgb2312", "cp936":
-            return decodeMultiByte(bytes, .gb18030)
-        case "big5", "big5-hkscs", "x-x-big5", "cn-big5", "csbig5", "cp950":
-            return decodeMultiByte(bytes, .big5)
-        case "euc-kr", "ks_c_5601-1987", "ks_c_5601-1989", "ksc5601", "ksc_5601", "korean", "windows-949", "cseuckr":
-            return decodeMultiByte(bytes, .korean)
-        default:
-            return nil
+            // Browsers read Latin-1 and ASCII as windows-1252, which only adds characters to them.
+            case "windows-1252", "cp1252", "x-cp1252", "iso-8859-1", "iso8859-1", "iso88591", "iso_8859-1", "latin1",
+                 "latin-1", "l1", "us-ascii", "ascii", "ansi_x3.4-1968":
+                self = .singleByte(SingleByteCharsets.windows1252)
+            case "macintosh", "mac", "x-mac-roman", "macroman", "csmacintosh":
+                self = .macRoman
+            case "x-mac-cyrillic", "x-mac-ukrainian":
+                self = .singleByte(SingleByteCharsets.macCyrillic)
+            case "ibm866", "cp866", "866", "csibm866":
+                self = .singleByte(SingleByteCharsets.ibm866)
+            case "iso-8859-2", "iso8859-2", "iso_8859-2", "latin2", "l2":
+                self = .singleByte(SingleByteCharsets.iso8859_2)
+            case "iso-8859-3", "iso8859-3", "iso_8859-3", "latin3", "l3":
+                self = .singleByte(SingleByteCharsets.iso8859_3)
+            case "iso-8859-4", "iso8859-4", "iso_8859-4", "latin4", "l4":
+                self = .singleByte(SingleByteCharsets.iso8859_4)
+            case "iso-8859-5", "iso8859-5", "iso_8859-5", "cyrillic":
+                self = .singleByte(SingleByteCharsets.iso8859_5)
+            case "iso-8859-6", "iso8859-6", "iso_8859-6", "arabic":
+                self = .singleByte(SingleByteCharsets.iso8859_6)
+            case "iso-8859-7", "iso8859-7", "iso_8859-7", "greek", "greek8":
+                self = .singleByte(SingleByteCharsets.iso8859_7)
+            case "iso-8859-8", "iso8859-8", "iso_8859-8", "iso-8859-8-i", "iso-8859-8-e", "hebrew", "visual", "logical":
+                self = .singleByte(SingleByteCharsets.iso8859_8)
+            case "iso-8859-10", "iso8859-10", "latin6", "l6":
+                self = .singleByte(SingleByteCharsets.iso8859_10)
+            case "iso-8859-13", "iso8859-13":
+                self = .singleByte(SingleByteCharsets.iso8859_13)
+            case "iso-8859-14", "iso8859-14":
+                self = .singleByte(SingleByteCharsets.iso8859_14)
+            case "iso-8859-15", "iso8859-15", "iso_8859-15", "latin9", "l9":
+                self = .singleByte(SingleByteCharsets.iso8859_15)
+            case "iso-8859-16", "iso8859-16":
+                self = .singleByte(SingleByteCharsets.iso8859_16)
+            case "koi8-r", "koi8_r", "koi8", "koi", "cskoi8r":
+                self = .singleByte(SingleByteCharsets.koi8R)
+            case "koi8-u", "koi8-ru":
+                self = .singleByte(SingleByteCharsets.koi8U)
+            case "windows-874", "tis-620", "iso-8859-11", "iso8859-11", "dos-874":
+                self = .singleByte(SingleByteCharsets.windows874)
+            case "windows-1250", "cp1250", "x-cp1250":
+                self = .singleByte(SingleByteCharsets.windows1250)
+            case "windows-1251", "cp1251", "x-cp1251":
+                self = .singleByte(SingleByteCharsets.windows1251)
+            case "windows-1253", "cp1253", "x-cp1253":
+                self = .singleByte(SingleByteCharsets.windows1253)
+            case "windows-1254", "cp1254", "x-cp1254", "iso-8859-9", "iso8859-9", "iso_8859-9", "latin5", "l5":
+                self = .singleByte(SingleByteCharsets.windows1254)
+            case "windows-1255", "cp1255", "x-cp1255":
+                self = .singleByte(SingleByteCharsets.windows1255)
+            case "windows-1256", "cp1256", "x-cp1256":
+                self = .singleByte(SingleByteCharsets.windows1256)
+            case "windows-1257", "cp1257", "x-cp1257":
+                self = .singleByte(SingleByteCharsets.windows1257)
+            case "windows-1258", "cp1258", "x-cp1258":
+                self = .singleByte(SingleByteCharsets.windows1258)
+
+            case "shift_jis", "shift-jis", "sjis", "x-sjis", "windows-31j", "ms_kanji", "ms932", "csshiftjis":
+                self = .multiByte(.shiftJIS)
+            case "euc-jp", "x-euc-jp", "eucjp", "cseucpkdfmtjapanese":
+                self = .eucJP
+            case "iso-2022-jp", "csiso2022jp":
+                self = .iso2022JP
+            case "gb2312", "gbk", "x-gbk", "gb_2312-80", "gb_2312", "chinese", "csgb2312", "cp936":
+                self = .multiByte(.gbk)
+            case "gb18030":
+                self = .multiByte(.gb18030)
+            case "big5", "big5-hkscs", "x-x-big5", "cn-big5", "csbig5", "cp950":
+                self = .multiByte(.big5)
+            case "euc-kr", "ks_c_5601-1987", "ks_c_5601-1989", "ksc5601", "ksc_5601", "korean", "windows-949", "cseuckr":
+                self = .multiByte(.korean)
+            default:
+                return nil
+            }
         }
+    }
+
+    /// `nil` if this platform does not know the character set.
+    static func decode(_ bytes: [UInt8], _ charset: Charset) -> String? {
+        switch charset {
+        case .utf8: String(decoding: bytes, as: UTF8.self)
+        case .utf16(let isBigEndian): decodeUTF16(bytes[...], isBigEndian: isBigEndian)
+        case .singleByte(let upperHalf): decodeSingleByte(bytes, upperHalf)
+        case .macRoman: MacRomanCodec.decode(bytes)
+        case .multiByte(let charset): decodeMultiByte(bytes, charset)
+        case .eucJP: decodeMultiByte(shiftJIS(fromEUC: bytes), .shiftJIS)
+        case .iso2022JP: decodeMultiByte(shiftJIS(fromISO2022: bytes), .shiftJIS)
+        }
+    }
+
+    /// `text` in `charset`, as a browser sends it in a form: a character that `charset` does not have
+    /// becomes a reference such as `&#8364;` (WHATWG Encoding Standard section 4.3, "encode or fail"
+    /// with error mode "html").
+    static func encode(_ text: String, _ charset: Charset) -> [UInt8] {
+        if case .utf8 = charset { return Array(text.utf8) }
+        var result: [UInt8] = []
+        var isInKanji = false // Only ISO-2022-JP (RFC 1468) has such a state.
+        for scalar in text.unicodeScalars {
+            var bytes: [UInt8]? = scalar.isASCII ? [UInt8(scalar.value)] : nil
+            if bytes == nil {
+                switch charset {
+                case .utf8, .utf16:
+                    break
+                case .singleByte(let upperHalf):
+                    if scalar.value != 0xFFFD, let index = upperHalf.firstIndex(where: { UInt32($0) == scalar.value }) {
+                        bytes = [UInt8(0x80 + index)]
+                    }
+                case .macRoman:
+                    bytes = MacRomanCodec.encode(String(scalar)).map { [UInt8]($0) }
+                case .multiByte(let charset):
+                    bytes = charset.encode(scalar)
+                case .eucJP:
+                    bytes = MultiByteCharset.shiftJIS.encode(scalar).flatMap(jisX0208(fromShiftJIS:))
+                case .iso2022JP:
+                    // It has no half-width katakana, so they become full-width ones (section 12.2.2).
+                    var character = scalar
+                    if (0xFF61...0xFF9F).contains(scalar.value) { character = fullWidthKatakana[Int(scalar.value) - 0xFF61] }
+                    bytes = MultiByteCharset.shiftJIS.encode(character).flatMap(jisX0208(fromShiftJIS:))
+                }
+            }
+            var encoded = bytes ?? Array("&#\(scalar.value);".utf8)
+            let isKanji = encoded.count == 2 && !scalar.isASCII
+            if case .eucJP = charset, bytes != nil, !scalar.isASCII {
+                // Half-width katakana are one byte after 0x8E (JIS X 0201).
+                encoded = isKanji ? encoded.map { $0 | 0x80 } : [0x8E] + encoded
+            } else if case .iso2022JP = charset {
+                if isKanji != isInKanji { result += isKanji ? [0x1B, 0x24, 0x42] : [0x1B, 0x28, 0x42] }
+                isInKanji = isKanji
+            }
+            result += encoded
+        }
+        if isInKanji { result += [0x1B, 0x28, 0x42] }
+        return result
     }
 
     private static func decodeUTF16(_ bytes: ArraySlice<UInt8>, isBigEndian: Bool) -> String {
@@ -141,8 +235,10 @@ public enum HTMLTextDecoder {
 
     // MARK: - East Asian character sets
 
-    private enum MultiByteCharset {
-        case shiftJIS, gb18030, big5, korean
+    enum MultiByteCharset {
+        /// GBK is GB18030 without the characters of four bytes. Browsers read both alike, but write only
+        /// what the site can read (WHATWG Encoding Standard section 10).
+        case shiftJIS, gbk, gb18030, big5, korean
 
         /// How many bytes the character that starts `bytes` has.
         func characterLength(_ bytes: ArraySlice<UInt8>) -> Int {
@@ -150,7 +246,7 @@ public enum HTMLTextDecoder {
             switch self {
             case .shiftJIS:
                 return (0x81...0x9F).contains(lead) || (0xE0...0xFC).contains(lead) ? 2 : 1
-            case .gb18030:
+            case .gbk, .gb18030:
                 guard (0x81...0xFE).contains(lead) else { return 1 }
                 return bytes.dropFirst().first.map { (0x30...0x39).contains($0) } == true ? 4 : 2
             case .big5, .korean:
@@ -163,13 +259,17 @@ public enum HTMLTextDecoder {
         func decode(_ bytes: some Collection<UInt8>) -> String? {
             self == .shiftJIS ? ShiftJISCodec.decode(bytes) : nil
         }
+
+        func encode(_ character: Unicode.Scalar) -> [UInt8]? {
+            self == .shiftJIS ? ShiftJISCodec.encode(String(character)).map { [UInt8]($0) } : nil
+        }
         #else
         /// Foundation's encoding: 0x80000000 with the number from Core Foundation's
         /// `CFStringEncodingExt.h`. These are Microsoft's supersets, as browsers use them.
         private var encoding: String.Encoding {
             switch self {
             case .shiftJIS: String.Encoding(rawValue: 0x8000_0000 | 0x0420) // kCFStringEncodingDOSJapanese
-            case .gb18030: String.Encoding(rawValue: 0x8000_0000 | 0x0632) // kCFStringEncodingGB_18030_2000
+            case .gbk, .gb18030: String.Encoding(rawValue: 0x8000_0000 | 0x0632) // kCFStringEncodingGB_18030_2000
             case .big5: String.Encoding(rawValue: 0x8000_0000 | 0x0423) // kCFStringEncodingDOSChineseTrad
             case .korean: String.Encoding(rawValue: 0x8000_0000 | 0x0422) // kCFStringEncodingDOSKorean
             }
@@ -177,6 +277,13 @@ public enum HTMLTextDecoder {
 
         func decode(_ bytes: some Collection<UInt8>) -> String? {
             String(data: Data(bytes), encoding: encoding)
+        }
+
+        /// `nil` if the character set does not have `character`.
+        func encode(_ character: Unicode.Scalar) -> [UInt8]? {
+            if self == .gbk, character == "€" { return [0x80] }
+            guard let bytes = String(character).data(using: encoding) else { return nil }
+            return self == .gbk && bytes.count > 2 ? nil : [UInt8](bytes)
         }
         #endif
     }
@@ -293,6 +400,21 @@ public enum HTMLTextDecoder {
         let lead = (row - 0x21) / 2 + (row < 0x5F ? 0x81 : 0xC1)
         let trail = row % 2 == 1 ? cell + (cell < 0x60 ? 0x1F : 0x20) : cell + 0x7E
         return [lead, trail]
+    }
+
+    /// The full-width forms of U+FF61 to U+FF9F (WHATWG Encoding Standard, "index ISO-2022-JP katakana").
+    private static let fullWidthKatakana = Array(
+        "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン゛゜".unicodeScalars
+    )
+
+    /// The row and cell, 0x21 to 0x7E each, of a Shift_JIS character, or the one byte of a half-width
+    /// katakana. `nil` for Microsoft's additions beyond row 94, which the other arrangements do not have.
+    private static func jisX0208(fromShiftJIS bytes: [UInt8]) -> [UInt8]? {
+        guard bytes.count == 2 else { return bytes }
+        let (lead, trail) = (bytes[0], bytes[1])
+        guard (0x81...0x9F).contains(lead) || (0xE0...0xEF).contains(lead) else { return nil }
+        let row = (lead - (lead < 0xA0 ? 0x81 : 0xC1)) * 2 + 0x21
+        return trail < 0x9F ? [row, trail - (trail < 0x80 ? 0x1F : 0x20)] : [row + 1, trail - 0x7E]
     }
 
     // MARK: - Finding the declaration

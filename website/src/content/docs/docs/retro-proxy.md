@@ -51,7 +51,7 @@ Or configure per browser:
 
 Pages that depend on modern client-side JavaScript may still render blank.
 
-In **Retro (Simplify)** mode, pages in Cyrillic, Japanese, and other older character sets are converted so that the browser shows the right letters if it has the fonts, and pages built from frames keep their frames.
+In **Retro (Simplify)** mode, pages in Cyrillic, Japanese, and other older character sets are converted so that the browser shows the right letters if it has the fonts, and pages built from frames keep their frames. What you type into a form reaches the site in the character set it expects.
 
 ### What the proxy refuses
 
