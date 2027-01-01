@@ -210,7 +210,7 @@ public enum SetupWizardDefaults {
                 existsOnDisk: exists,
                 originNote: exists
                     ? "Your Linux XDG Public directory."
-                    : "Will be created automatically when File Sharing starts."
+                    : "Will be created automatically when AppleShare starts."
             )
         }
 
@@ -222,11 +222,11 @@ public enum SetupWizardDefaults {
         if platform == .macOS {
             originNote = exists
                 ? "macOS creates ~/Public automatically for sharing files."
-                : "~/Public was not found; AfterTalk will create it when File Sharing starts."
+                : "~/Public was not found; AfterTalk will create it when AppleShare starts."
         } else {
             originNote = exists
                 ? "Default ~/Public folder for sharing files."
-                : "~/Public does not exist yet; AfterTalk will create it when File Sharing starts."
+                : "~/Public does not exist yet; AfterTalk will create it when AppleShare starts."
         }
         return DefaultSharedFolderResolution(
             path: publicPath,
