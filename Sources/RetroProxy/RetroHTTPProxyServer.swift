@@ -119,6 +119,8 @@ public actor RetroHTTPProxyServer {
     private var linkedHTTPSAuthorities: Set<HTTPSAuthorityKey> = []
     /// Where pages send forms with `https://`. These are never sent in the clear. Other forms of the same site may be.
     private var httpsForms: Set<HTTPSAuthorityKey> = []
+    /// Whether `httpsForms` has become too long to tell the forms of a site apart.
+    private var remembersWholeSites = false
     /// Hosts with port that recently took no HTTPS connection, and pages whose HTTPS site sent the client back to HTTP, with
     /// the time until which that is believed. Without this, every request to a host that ignores port 443 would
     /// first wait for the connect timeout.
@@ -147,6 +149,8 @@ public actor RetroHTTPProxyServer {
         var lingeringClose: TimeAmount = .seconds(2)
         var httpPort: UInt16 = 80
         var httpsPort: UInt16 = 443
+        /// How many places that take forms over HTTPS are remembered.
+        var rememberedForms = 65_536
     }
 
     /// Creates a new ``RetroHTTPProxyServer`` with the given configuration and shared log buffer.
@@ -304,14 +308,22 @@ public actor RetroHTTPProxyServer {
         if linkedHTTPSAuthorities.count >= 4096 { linkedHTTPSAuthorities.removeAll(keepingCapacity: true) }
         linkedHTTPSAuthorities.insert(authority.withoutForm)
         guard authority.formPath != nil else { return }
-        if httpsForms.count >= 4096 { httpsForms.removeAll(keepingCapacity: true) }
-        httpsForms.insert(authority)
+        // Forgetting a form could send it in the clear. So a full list first stops telling the forms of a site apart,
+        // and then only gives up one site for each new one.
+        if httpsForms.count >= limits.rememberedForms, !remembersWholeSites {
+            remembersWholeSites = true
+            httpsForms = Set(httpsForms.map(\.withAnyForm))
+        }
+        let form = remembersWholeSites ? authority.withAnyForm : authority
+        guard !httpsForms.contains(form) else { return }
+        if httpsForms.count >= limits.rememberedForms, let other = httpsForms.first { httpsForms.remove(other) }
+        httpsForms.insert(form)
     }
 
     /// Whether a page or redirect named `endpoint` with `https://` as the place to send a form to.
     private func isHTTPSForm(_ endpoint: HTTPTargetEndpoint) -> Bool {
         httpsForms.contains(HTTPSAuthorityKey(formAt: endpoint))
-            || httpsForms.contains(HTTPSAuthorityKey(host: endpoint.host, port: endpoint.port, formPath: ""))
+            || httpsForms.contains(HTTPSAuthorityKey(formAt: endpoint).withAnyForm)
     }
 
     /// Whether the host has answered over HTTPS.
@@ -635,6 +647,13 @@ public actor RetroHTTPProxyServer {
                 configuration: cfg
             )
             for authority in discoveredHTTPSAuthorities { rememberHTTPSLink(to: authority) }
+            // The relative addresses of a page that came over HTTPS mean HTTPS too. That matters for an error page with
+            // a form, such as a refused login, which does not count as proof that the host uses HTTPS.
+            if cfg.transformMode != .wayback, currentEndpoint.scheme == "https", originalEndpoint.scheme == "http",
+               !usesHTTPS(host: originalEndpoint.host, port: originalEndpoint.port),
+               transformed.body.range(of: Data("<form".utf8)) != nil {
+                rememberHTTPSLink(to: HTTPSAuthorityKey(formAt: originalEndpoint).withAnyForm)
+            }
 
             let byteCount = UInt64(transformed.body.count)
             recordRequest(bytes: byteCount)

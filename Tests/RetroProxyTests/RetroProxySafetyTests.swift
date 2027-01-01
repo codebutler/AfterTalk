@@ -438,6 +438,53 @@ struct RetroProxyAccessControlTests {
         }
     }
 
+    @Test("A form on an error page that came over HTTPS is never sent in the clear")
+    func formOnSecureErrorPage() async throws {
+        let sslContext = try LoopbackTestCerts.makeServerSSLContext()
+        let page = "<form method=post action=/login><input name=p></form>"
+        let secure = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers([
+                        NIOSSLServerHandler(context: sslContext),
+                        Scripted { _ in
+                            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\n\r\n\(page)"
+                        },
+                    ])
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let securePort = UInt16(secure.localAddress!.port!)
+        try await withProxy(
+            allowLocal: true, limits: { .init(httpPort: $0, httpsPort: securePort) }, allowInsecureTLS: true
+        ) { _, _, originPort, log, send in
+            let site = "http://2130706433:\(originPort)"
+            #expect(try await send("GET \(site)/login HTTP/1.0\r\n\r\n").contains(" 403 "))
+            try await secure.close().get()
+            let login = try await send("POST \(site)/login HTTP/1.0\r\nContent-Length: 6\r\n\r\nsecret")
+            #expect(login.contains(" 502 "))
+            #expect(!log.text.contains("secret"))
+        }
+    }
+
+    @Test("Many forms on one site do not make the proxy forget that they use HTTPS")
+    func manyForms() async throws {
+        let closed = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton).bind(host: "127.0.0.1", port: 0).get()
+        let closedPort = UInt16(closed.localAddress!.port!)
+        try await closed.close().get()
+        try await withProxy(
+            allowLocal: true, limits: { .init(httpPort: $0, httpsPort: closedPort, rememberedForms: 4) }
+        ) { proxy, _, originPort, log, send in
+            await proxy.rememberHTTPSLink(to: HTTPSAuthorityKey(host: "127.0.0.1", port: originPort, formPath: "/login"))
+            for index in 0..<20 {
+                await proxy.rememberHTTPSLink(to: HTTPSAuthorityKey(host: "other.example", port: 80, formPath: "/\(index)"))
+            }
+            let login = try await send("POST http://127.0.0.1:\(originPort)/login HTTP/1.0\r\nContent-Length: 6\r\n\r\nsecret")
+            #expect(login.contains(" 502 "))
+            #expect(!log.text.contains("secret"))
+        }
+    }
+
     @Test("A host known to use HTTPS never gets the request in the clear")
     func noCleartextFallbackForHTTPSHost() async throws {
         try await withProxy(allowLocal: true) { proxy, _, originPort, log, send in

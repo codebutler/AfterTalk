@@ -43,16 +43,22 @@ public struct HTTPSAuthorityKey: Hashable, Sendable {
 
     /// The key for a form that is sent to `endpoint`.
     ///
-    /// Browsers may write a path with dots, percent signs or other characters in another way than the page did, so
-    /// such a path stands for every form on the authority.
+    /// Browsers may write a path with dot segments or with characters that can be escaped in another way than the page
+    /// did (RFC 3986 §6.2.2), so only letters, digits, `-`, `_` and single dots are compared. Any other path stands for
+    /// every form on the authority.
     init(formAt endpoint: HTTPTargetEndpoint) {
         let path = String(endpoint.pathAndQuery.prefix { $0 != "?" && $0 != "#" })
-        let isPlain = path.utf8.allSatisfy { $0 > 0x20 && $0 < 0x7F && $0 != UInt8(ascii: "%") } && !path.contains("/.")
+        let isPlain = !path.contains("/.") && path.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || "/-_.".unicodeScalars.contains($0)
+        }
         self.init(host: endpoint.host, port: endpoint.port, formPath: isPlain ? path : "")
     }
 
     /// The same authority without a form.
     var withoutForm: HTTPSAuthorityKey { HTTPSAuthorityKey(host: host, port: port) }
+
+    /// Any form on the same authority.
+    var withAnyForm: HTTPSAuthorityKey { HTTPSAuthorityKey(host: host, port: port, formPath: "") }
 }
 
 // MARK: - DOM-Based HTML & Header Rewriter
