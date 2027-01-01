@@ -21,13 +21,13 @@ enum RoomProtocol {
 
     /// The first byte of an answer's user bytes.
     enum Result: UInt8, Error {
-        case done, version, session, nickname, tooFast, full, empty, person, request
+        case done, version, session, nickname, tooFast, full, text, person, request
 
         init(_ problem: ChatRoom.Problem) {
             self = switch problem {
             case .nickname: .nickname
             case .session: .session
-            case .empty: .empty
+            case .text: .text
             case .tooFast: .tooFast
             case .full: .full
             }

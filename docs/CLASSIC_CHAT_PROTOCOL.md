@@ -36,7 +36,7 @@ get direct messages); name (`pstr`); Mac model (`pstr`), empty for a computer an
 it. The people after a computer with a higher level are behind it. Every computer has its entry, also with one
 person. The one that hosts the room comes first.
 
-Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast, 5 full, 6 empty text,
+Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast, 5 full, 6 text empty or too long,
 7 no such person, 8 bad request.
 
 ## 3. Nothing twice, nothing lost

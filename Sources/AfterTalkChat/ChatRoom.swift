@@ -298,12 +298,12 @@ public struct ChatRoom: Sendable {
         _ text: String, in session: UInt32, now: ContinuousClock.Instant, date: Date
     ) throws(Problem) -> (number: UInt32, text: String) {
         guard let session = sessionsByID[session] else { throw .session }
-        let text = Self.clean(text, limit: GlobalTalkChat.maxTextLength)
-        guard !text.isEmpty else { throw .empty }
+        let line: String
+        do { line = try Self.message(text) } catch { throw .text(error) }
         try spend(session.node, now: now)
         usersByID[session.user]?.lastActive = date
         defer { nextLine += 1 }
-        return (nextLine, text)
+        return (nextLine, line)
     }
 
     // MARK: - Private
