@@ -269,6 +269,12 @@ struct RoomProtocolTests {
         #expect(room.users.count == 1)
     }
 
+    @Test func longNamesThatEndDifferentlyAreTwoPeople() throws {
+        var room = ChatRoom()
+        for name in ["👍👍👍👍 Ada", "👍👍👍👍 Bea"] { _ = try room.logIn(ChatLogin(nickname: name), from: nil, date: Date()) }
+        #expect(room.users.count == 2)
+    }
+
     @Test func joinersStayInEmoji() {
         #expect(ChatRoom.clean("👩🏽‍💻 ❤️\u{200D}🔥 a\u{200D}b", limit: .max) == "👩🏽‍💻 ❤️\u{200D}🔥 ab")
     }

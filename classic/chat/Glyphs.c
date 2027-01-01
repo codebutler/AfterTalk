@@ -227,16 +227,15 @@ static short WriteNamed(Output *output, const unsigned char *text, long length) 
     return size;
 }
 
-// An emoji never needs more room than its name.
-short ReadNames(unsigned char *text, short length) {
-    Output output = {text, 0, length, false};
+long ReadNames(const unsigned char *text, short length, unsigned char *to, long limit) {
+    Output output = {to, 0, limit, false};
     short i = 0;
     while (i < length) {
         short size = WriteNamed(&output, text + i, length - i);
         if (size == 0) Write(&output, text + i++, 1);
         else i += size;
     }
-    return output.length;
+    return output.isFull ? -1 : output.length;
 }
 
 // MARK: - To glyphs

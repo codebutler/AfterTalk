@@ -709,10 +709,11 @@ void InsertEmoji(WindowPtr window, short index) {
 
 // Sends what is in the input. `/me waves` is an action, as in other chat programs.
 static void Send(Chat *chat) {
+    static unsigned char draft[4 * kMaxText];  // The name of an emoji without a picture is longer than what is sent
     unsigned char text[kMaxText];
-    long length = FieldToText(chat->input, 0, (*chat->input)->teLength, text, sizeof text), i;
+    long length = FieldToText(chat->input, 0, (*chat->input)->teLength, draft, sizeof draft), i;
     Boolean isAction;
-    if (length > 0) length = ReadNames(text, length);  // Pasted names, and those of emoji that we have no picture of
+    if (length > 0) length = ReadNames(draft, length, text, sizeof text);
     isAction = length > 4 && text[0] == '/' && text[1] == 'm' && text[2] == 'e' && text[3] == ' ';
     for (i = 0; i < length && text[i] == ' '; i++) {}
     if (i < length && !SendText(chat->connection, chat->person, isAction, isAction ? text + 4 : text,

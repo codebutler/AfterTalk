@@ -84,7 +84,7 @@ public actor ChatClient {
         let (text, isAction) = ChatText.parse(text)
         let clean = try ChatRoom.message(text)
         // The names of emoji, which the room gets, are longer than the emoji.
-        guard EmojiNames.spellOut(clean).unicodeScalars.count <= GlobalTalkChat.maxTextLength else {
+        guard MacRomanCodec.encodeWithReplacement(EmojiNames.spellOut(clean)).count <= GlobalTalkChat.maxTextLength else {
             throw ChatServerError.messageTooLong
         }
         guard let session else { throw ChatErrorCode.session }

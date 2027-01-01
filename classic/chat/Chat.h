@@ -118,7 +118,8 @@ Boolean GetFieldTexts(TEHandle field, short start, short end, Handle *text, Hand
 // How many bytes of text can still take the place of the selection.
 short SpareBytes(TEHandle field, short limit);
 short KeyBytes(unsigned char key);
-short ReadNames(unsigned char *text, short length);  // Names such as `:tada:` become emoji. Returns the new length
+// Names such as `:tada:` become emoji. Returns the new length, or -1 if there is not enough room.
+long ReadNames(const unsigned char *text, short length, unsigned char *to, long limit);
 void InsertText(TEHandle field, const unsigned char *text, short length);
 // Types a letter, an arrow or Delete. The last colon of a name such as `:tada:` makes it an emoji.
 void TypeGlyph(TEHandle field, unsigned char key);

@@ -343,7 +343,8 @@ public struct ChatRoom: Sendable {
             return EmojiNames.spellOut(String(String.UnicodeScalarView(seen)))
         }
         if names.allSatisfy({ MacRomanCodec.encode($0) != nil }) {
-            return AppleTalkNameCodec.equalsCaseInsensitive(names[0], names[1])
+            return AppleTalkNameCodec.normalizedBytes(names[0], maxBytes: .max)
+                == AppleTalkNameCodec.normalizedBytes(names[1], maxBytes: .max)
         }
         return names[0].lowercased() == names[1].lowercased()
     }
