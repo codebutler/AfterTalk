@@ -133,6 +133,23 @@ struct PrintLimitsTests {
         #expect(deskWriter.isTruncated)
     }
 
+    @Test("A single page larger than the per-page cap is refused, even as the first page")
+    func perPageCap() {
+        // maxPixelsPerPage bounds one page's RGBA buffer, applied even to the first page (which the
+        // job-wide total always accepts). A 100-px page fits; a 101-px one does not.
+        var budget = RasterJobBudget(limits: RasterJobLimits(maxPages: 10, maxTotalPixels: .max, maxPixelsPerPage: 100))
+        let atCap = budget.reservePage(width: 10, height: 10)    // 100 px, exactly the cap
+        let overCap = budget.reservePage(width: 11, height: 10)  // 110 px, over the cap
+        #expect(atCap)
+        #expect(!overCap)
+        #expect(budget.isExhausted)
+
+        // A first page alone, over the cap, is refused rather than allocated.
+        var firstPageBudget = RasterJobBudget(limits: RasterJobLimits(maxPages: 10, maxTotalPixels: .max, maxPixelsPerPage: 100))
+        let firstOverCap = firstPageBudget.reservePage(width: 1_000, height: 1_000)
+        #expect(!firstOverCap)
+    }
+
     @Test("Repeat commands of a few bytes take no more time than what they print", .timeLimit(.minutes(1)), arguments: [
         "\u{1B}V9999\u{0}", "\u{1B}U9999\u{0}\u{0}\u{0}", "\u{1B}V9999\u{FF}",
     ])
