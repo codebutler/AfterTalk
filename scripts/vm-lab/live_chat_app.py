@@ -122,12 +122,24 @@ def main() -> int:
                 macs[name].screenshot("talked")
             if "Alan" in joined and "Grace" in joined:
                 # In the background, the program blinks in the menu bar.
-                macs["Alan"].click(600, 400)
+                away = [name for name in ("Alan", "Edsger") if name in joined]
+                for name in away:
+                    macs[name].click(600, 400)
                 time.sleep(2)
                 say(macs["Grace"], "Alan, are you there?", room, "Grace: Alan, are you there?")
                 for _ in range(6):
-                    macs["Alan"].screenshot("background")
+                    for name in away:
+                        macs[name].screenshot("background")
                     time.sleep(0.7)
+                # It still receives, and says so when it comes back.
+                say(macs["Grace"], "One more", room, "Grace: One more")
+                time.sleep(3)
+                for name in away:
+                    macs[name].screenshot("background-later")
+                    macs[name].click(150, 200)
+                    time.sleep(1)
+                    say(macs[name], "I am back", room, f"{name}: I am back")
+                    macs[name].screenshot("back")
             for name in joined:
                 if isinstance(macs[name], SnowMac) or name == "Alan":
                     continue

@@ -494,7 +494,9 @@ void ActivateChatWindow(WindowPtr window, Boolean active) {
         TEDeactivate(chat->transcript);
         TEDeactivate(chat->input);
     }
-    HiliteControl(chat->bar, active ? 0 : 255);
+    // A window in the background shows no scroll bars, as the List Manager does for the people.
+    if (active) ShowControl(chat->bar);
+    else HideControl(chat->bar);
     if (chat->people != NULL) LActivate(active, chat->people);
     box.left = box.right - kScrollBarWidth;
     box.top = box.bottom - kScrollBarWidth;
