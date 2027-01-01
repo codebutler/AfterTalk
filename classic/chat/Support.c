@@ -1,0 +1,124 @@
+// Support.c
+// Text, settings and the blinking icon. See Chat.h.
+//
+// References:
+// - Inside Macintosh: Processes, Chapter 5 "Notification Manager"
+// - Inside Macintosh: Files, Chapter 2 "File Manager"; Macintosh Toolbox Essentials, Chapter 7 "Finder
+//   Interface" (FindFolder)
+
+#include "Chat.h"
+
+enum {
+    kSettingsVersion = 1,
+    kChooserName = -16096,   // `STR ` of the System file with the owner's name from the Chooser
+    kNotificationType = 8,   // `nmType`
+};
+
+typedef struct {
+    short version;
+    Settings settings;
+} SettingsFile;
+
+Settings gSettings;
+Boolean gInBackground, gQuit, gHasColor;
+
+static NMRec gNotice;
+static Boolean gNoticeIsShown;
+
+void Clear(void *memory, long size) {
+    char *byte = memory;
+    while (size-- > 0) *byte++ = 0;
+}
+
+void CopyString(StringPtr to, ConstStringPtr from, short limit) {
+    to[0] = 0;
+    AppendString(to, from, limit);
+}
+
+void AppendString(StringPtr to, ConstStringPtr more, short limit) {
+    short length = more[0];
+    if (length > limit - to[0]) length = limit - to[0];
+    if (length <= 0) return;
+    BlockMove((Ptr)more + 1, (Ptr)to + 1 + to[0], length);
+    to[0] += length;
+}
+
+void Tell(ConstStringPtr text, ConstStringPtr more) {
+    ParamText(text, more, "\p", "\p");
+    InitCursor();
+    Alert(kMessageAlert, NULL);
+}
+
+// MARK: - Settings
+
+// Opens our file in the Preferences folder, or in the System Folder on a System 6 Mac, which has none.
+static OSErr OpenSettings(Boolean creates, short *file) {
+    ConstStringPtr name = "\pAfterTalk Chat Preferences";
+    short volume;
+    long folder = 0, answer;
+    OSErr error;
+
+    if (Gestalt('fold', &answer) != noErr || (answer & 1) == 0
+        || FindFolder((short)0x8000, 'pref', creates, &volume, &folder) != noErr) {
+        SysEnvRec system;
+        folder = 0;
+        if (SysEnvirons(1, &system) != noErr) return fnfErr;
+        volume = system.sysVRefNum;  // A working directory, which stands for volume and folder
+    }
+    if (creates) {
+        error = HCreate(volume, folder, name, 'ATch', 'pref');
+        if (error != noErr && error != dupFNErr) return error;
+    }
+    return HOpen(volume, folder, name, creates ? fsRdWrPerm : fsRdPerm, file);
+}
+
+void LoadSettings(void) {
+    SettingsFile saved;
+    long size = sizeof saved;
+    short file;
+    OSErr error = OpenSettings(false, &file);
+
+    gSettings.showsPresence = gSettings.playsSound = true;
+    if (error == noErr) {
+        error = FSRead(file, &size, (Ptr)&saved);
+        FSClose(file);
+        if (error == noErr && saved.version == kSettingsVersion && saved.settings.nickname[0] <= 31) {
+            gSettings = saved.settings;
+        }
+    }
+    if (gSettings.nickname[0] == 0) {
+        StringHandle owner = GetString(kChooserName);
+        if (owner != NULL) CopyString(gSettings.nickname, *owner, 31);
+    }
+}
+
+void SaveSettings(void) {
+    SettingsFile saved;
+    long size = sizeof saved;
+    short file;
+    saved.version = kSettingsVersion;
+    saved.settings = gSettings;
+    // A locked disk only means that they have to be chosen again next time.
+    if (OpenSettings(true, &file) != noErr) return;
+    FSWrite(file, &size, (Ptr)&saved);
+    FSClose(file);
+}
+
+// MARK: - Notification
+
+void Notify(void) {
+    if (!gInBackground || gNoticeIsShown) return;
+    Clear(&gNotice, sizeof gNotice);
+    gNotice.qType = kNotificationType;
+    gNotice.nmMark = 1;  // A mark beside our name in the menu of programs
+    gNotice.nmIcon = GetResource('SICN', kNoticeIcon);
+    gNotice.nmSound = gSettings.playsSound ? (Handle)-1 : NULL;  // -1 is the system's alert sound
+    // The Notification Manager reads the icon when it blinks, which can be at any time.
+    if (gNotice.nmIcon != NULL) HNoPurge(gNotice.nmIcon);
+    gNoticeIsShown = NMInstall(&gNotice) == noErr;
+}
+
+void EndNotice(void) {
+    if (gNoticeIsShown) NMRemove(&gNotice);
+    gNoticeIsShown = false;
+}

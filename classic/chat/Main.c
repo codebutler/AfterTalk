@@ -1,0 +1,290 @@
+// Main.c
+// AfterTalk Chat, a chat program for classic Macs from System 6 to Mac OS 9: starting, menus and events.
+//
+// References:
+// - Inside Macintosh: Macintosh Toolbox Essentials, Chapters 2 "Event Manager" and 3 "Menu Manager"
+// - Inside Macintosh: Interapplication Communication, Chapter 4 "Responding to Apple Events"
+// - Inside Macintosh: Text, Chapter 2 "TextEdit"
+
+#include "Chat.h"
+
+enum {
+    kSleep = 6,                  // Ticks between two turns of the event loop
+    kExtraStack = 8 * 1024,      // A small Mac gives a program only 8 KB
+    kWaitNextEventTrap = 0xA860, kUnknownTrap = 0xA89F,
+};
+
+static Boolean gHasWaitNextEvent, gHasAppleEvents;
+
+// MARK: - Editing text
+
+Boolean EditText(TEHandle text, short item, Boolean isReadOnly, short limit) {
+    short selected = (*text)->selEnd - (*text)->selStart;
+    Handle paste;
+    long length, offset;
+    switch (item) {
+    case kSelectAllItem: TESetSelect(0, 32767, text); return false;
+    case kCopyItem: case kCutItem:
+        if (selected == 0) return false;
+        ZeroScrap();
+        HLock((*text)->hText);
+        PutScrap(selected, 'TEXT', *(*text)->hText + (*text)->selStart);
+        HUnlock((*text)->hText);
+        if (item == kCopyItem || isReadOnly) return false;
+        TEDelete(text);
+        return true;
+    case kClearItem:
+        if (isReadOnly) return false;
+        TEDelete(text);
+        return true;
+    case kPasteItem:
+        paste = NewHandle(0);
+        if (isReadOnly || paste == NULL) return false;
+        length = GetScrap(paste, 'TEXT', &offset);
+        if (length > limit - (*text)->teLength + selected) {
+            SysBeep(5);
+        } else if (length > 0) {
+            // One message is one line.
+            long i;
+            for (i = 0; i < length; i++) if ((unsigned char)(*paste)[i] < ' ') (*paste)[i] = ' ';
+            HLock(paste);
+            TEDelete(text);
+            TEInsert(*paste, length, text);
+        }
+        DisposeHandle(paste);
+        return length > 0;
+    }
+    return false;
+}
+
+// MARK: - Menus
+
+static void UpdateMenus(void) {
+    WindowPtr front = FrontWindow();
+    MenuHandle file = GetMenuHandle(kFileMenu), edit = GetMenuHandle(kEditMenu), chat = GetMenuHandle(kChatMenu);
+    Boolean isOurs = front == NULL || IsChatWindow(front) || IsRoomList(front);
+    short item;
+    (front != NULL ? EnableItem : DisableItem)(file, kCloseItem);
+    // Undo is for desk accessories only.
+    (isOurs ? DisableItem : EnableItem)(edit, kUndoItem);
+    for (item = kCutItem; item <= kSelectAllItem; item++) (front != NULL ? EnableItem : DisableItem)(edit, item);
+    (CanOpenDirect(front) ? EnableItem : DisableItem)(chat, kDirectItem);
+    CheckItem(chat, kPresenceItem, gSettings.showsPresence);
+    CheckItem(chat, kSoundItem, gSettings.playsSound);
+}
+
+static void CloseFront(WindowPtr window) {
+    if (window == NULL) return;
+    if (IsChatWindow(window)) CloseChatWindow(window);
+    else if (IsRoomList(window)) HideRoomList();
+    else CloseDeskAcc(((WindowPeek)window)->windowKind);
+}
+
+static void Choose(long choice) {
+    short menu = choice >> 16, item = choice & 0xFFFF;
+    WindowPtr front = FrontWindow();
+    Str255 name;
+    GrafPtr port;
+    switch (menu) {
+    case kAppleMenu:
+        if (item == kAboutItem) {
+            InitCursor();
+            Alert(kAboutAlert, NULL);
+        } else {
+            GetPort(&port);
+            GetMenuItemText(GetMenuHandle(kAppleMenu), item, name);
+            OpenDeskAcc(name);
+            SetPort(port);
+        }
+        break;
+    case kFileMenu:
+        if (item == kRoomsItem) ShowRoomList();
+        else if (item == kCloseItem) CloseFront(front);
+        else if (item == kQuitItem) gQuit = true;
+        break;
+    case kEditMenu:
+        if (IsChatWindow(front)) EditChatWindow(front, item);
+        else if (IsRoomList(front)) EditRoomList(item);
+        else SystemEdit(item - 1);
+        break;
+    case kChatMenu:
+        if (item == kDirectItem) OpenDirectWindow(front);
+        else if (item == kPresenceItem) gSettings.showsPresence = !gSettings.showsPresence;
+        else if (item == kSoundItem) gSettings.playsSound = !gSettings.playsSound;
+        if (item != kDirectItem) SaveSettings();
+        break;
+    }
+    HiliteMenu(0);
+}
+
+// MARK: - Events
+
+static void Activate(WindowPtr window, Boolean active) {
+    if (IsChatWindow(window)) ActivateChatWindow(window, active);
+    else if (IsRoomList(window)) ActivateRoomList(active);
+}
+
+static void MouseDown(const EventRecord *event) {
+    WindowPtr window;
+    short part = FindWindow(event->where, &window);
+    Rect limits = (*GetGrayRgn())->rgnBBox;
+    switch (part) {
+    case inMenuBar:
+        UpdateMenus();
+        Choose(MenuSelect(event->where));
+        break;
+    case inSysWindow: SystemClick((EventRecord *)event, window); break;
+    case inDrag:
+        InsetRect(&limits, 4, 4);
+        DragWindow(window, event->where, &limits);
+        break;
+    case inGoAway: if (TrackGoAway(window, event->where)) CloseFront(window); break;
+    case inGrow: if (IsChatWindow(window)) ResizeChatWindow(window, event->where); break;
+    case inZoomIn: case inZoomOut: if (IsChatWindow(window)) ZoomChatWindow(window, event->where, part); break;
+    case inContent:
+        if (window != FrontWindow()) SelectWindow(window);
+        else if (IsChatWindow(window)) ClickInChatWindow(window, event);
+        else if (IsRoomList(window)) ClickInRoomList(event);
+        break;
+    }
+}
+
+static void HandleEvent(const EventRecord *event) {
+    WindowPtr window = (WindowPtr)event->message, front = FrontWindow();
+    char key = event->message & charCodeMask;
+    switch (event->what) {
+    case mouseDown: MouseDown(event); break;
+    case keyDown: case autoKey:
+        if ((event->modifiers & cmdKey) != 0) {
+            if (event->what == autoKey) break;
+            UpdateMenus();
+            Choose(MenuKey(key));
+        } else if (IsChatWindow(front)) {
+            TypeInChatWindow(front, key);
+        } else if (IsRoomList(front)) {
+            TypeInRoomList(key);
+        }
+        break;
+    case updateEvt:
+        BeginUpdate(window);
+        if (IsChatWindow(window)) DrawChatWindow(window);
+        else if (IsRoomList(window)) DrawRoomList();
+        EndUpdate(window);
+        break;
+    case activateEvt: Activate(window, (event->modifiers & activeFlag) != 0); break;
+    case osEvt:
+        // Suspend and resume (Toolbox Essentials, p. 2-60): message type 1, and bit 0 set for resume.
+        if ((event->message >> 24 & 0xFF) != 1) break;
+        gInBackground = (event->message & 1) == 0;
+        if (!gInBackground) EndNotice();
+        // Our `SIZE` resource says that we do this ourselves.
+        if (front != NULL) Activate(front, !gInBackground);
+        break;
+    case kHighLevelEvent: if (gHasAppleEvents) AEProcessAppleEvent((EventRecord *)event); break;
+    }
+}
+
+static pascal OSErr Ignore(const AppleEvent *event, AppleEvent *reply, long reference) {
+    (void)event, (void)reply, (void)reference;
+    return noErr;
+}
+
+static pascal OSErr Quit(const AppleEvent *event, AppleEvent *reply, long reference) {
+    (void)event, (void)reply, (void)reference;
+    gQuit = true;
+    return noErr;
+}
+
+// MARK: - Starting and quitting
+
+static Boolean HasTrap(short trap) {
+    // An unknown trap has the address of `_Unimplemented` (Inside Macintosh: Operating System Utilities, "Trap Manager").
+    return GetToolTrapAddress(trap) != GetToolTrapAddress(kUnknownTrap);
+}
+
+static Boolean StartUp(void) {
+    SysEnvRec system;
+    Handle bar;
+    long answer;
+
+    // `ApplLimit`, where the heap ends and the stack begins (Inside Macintosh, Volume II, p. 29).
+    SetApplLimit((Ptr)(*(volatile long *)0x130 - kExtraStack));
+    MaxApplZone();
+    MoreMasters();
+    MoreMasters();
+    InitGraf(&qd.thePort);
+    InitFonts();
+    InitWindows();
+    InitMenus();
+    TEInit();
+    InitDialogs(NULL);
+    InitCursor();
+    FlushEvents(everyEvent, 0);
+    GetDateTime((unsigned long *)&qd.randSeed);
+
+    if (SysEnvirons(1, &system) != noErr || system.systemVersion < 0x0600) {
+        Tell("\pAfterTalk Chat needs System 6 or later.", "\p");
+        return false;
+    }
+    gHasColor = system.hasColorQD;
+    gHasWaitNextEvent = HasTrap(kWaitNextEventTrap);
+    gHasAppleEvents = Gestalt('evnt', &answer) == noErr && (answer & 1) != 0;
+    if (gHasAppleEvents) {
+        // The four that the Finder sends (Interapplication Communication, p. 4-12).
+        AEInstallEventHandler('aevt', 'oapp', NewAEEventHandlerUPP(Ignore), 0, false);
+        AEInstallEventHandler('aevt', 'odoc', NewAEEventHandlerUPP(Ignore), 0, false);
+        AEInstallEventHandler('aevt', 'pdoc', NewAEEventHandlerUPP(Ignore), 0, false);
+        AEInstallEventHandler('aevt', 'quit', NewAEEventHandlerUPP(Quit), 0, false);
+    }
+    bar = GetNewMBar(kAppleMenu);
+    if (bar == NULL) return false;
+    SetMenuBar(bar);
+    AppendResMenu(GetMenuHandle(kAppleMenu), 'DRVR');
+    DrawMenuBar();
+    LoadSettings();
+    if (ATOpenDrivers() != noErr) {
+        Tell("\pAppleTalk is turned off.", "\p Turn it on in the Chooser or the AppleTalk control panel, and open "
+             "AfterTalk Chat again.");
+        return false;
+    }
+    return true;
+}
+
+static void ShutDown(void) {
+    long limit = Ticks() + 8 * kTicksPerSecond;
+    EndNotice();
+    HideRoomList();
+    EndRoomList();
+    CloseAllChatWindows();
+    // The drivers must be done with our memory before it goes away.
+    while (HasConnections() && Ticks() < limit) {
+        RunConnections();
+        SystemTask();
+    }
+}
+
+int main(void) {
+    EventRecord event;
+    if (!StartUp()) return 0;
+    ShowRoomList();
+    while (!gQuit) {
+        WindowPtr front = FrontWindow();
+        Boolean got;
+        if (gHasWaitNextEvent) {
+            got = WaitNextEvent(everyEvent, &event, kSleep, NULL);
+        } else {
+            SystemTask();
+            got = GetNextEvent(everyEvent, &event);
+        }
+        if (got) {
+            HandleEvent(&event);
+        } else if (!gInBackground) {
+            if (IsChatWindow(front)) IdleChatWindow(front);
+            else if (IsRoomList(front)) IdleRoomList();
+        }
+        RunRoomList();
+        RunConnections();
+    }
+    ShutDown();
+    return 0;
+}

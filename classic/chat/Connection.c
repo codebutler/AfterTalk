@@ -1,0 +1,549 @@
+// Connection.c
+// One chat room, reached over AppleTalk with the protocol in docs/CLASSIC_CHAT_PROTOCOL.md.
+//
+// A connection has four requests, each with its own memory: one that waits for news, one that sends what the
+// person wrote, one for the list of people, and one to join and leave. They run in the background, and
+// `RunConnections` looks at them from the event loop.
+//
+// References:
+// - docs/CLASSIC_CHAT_PROTOCOL.md
+// - Inside Macintosh: Networking, Chapters 3 and 6 (see ../appletalk/AppleTalkDrivers.h)
+
+#include "Chat.h"
+
+enum {
+    kVersion = 1,
+    kJoin = 2, kPoll = 3, kPost = 4, kPeople = 5, kLeave = 6,
+
+    kOK = 0, kWrongVersion, kNoSession, kBadName, kTooFast, kFull, kNoText, kNoPerson, kBadRequest,
+
+    kPollSeconds = 10,
+    kPackets = 4,               // For news and people. Answers use only as many as a request has room for
+    kHistory = 30,              // Events to show from before one came
+    kQueue = 4,                 // Messages that can wait to be sent
+    kMaxPeople = 250,
+    kStuckTicks = 90 * kTicksPerSecond,
+};
+
+typedef struct {
+    ATPBlock block;
+    ATPBuffer buffers[kPackets];
+    unsigned char request[kATPMaxData];
+    unsigned char *end;         // Of what was written into `request`
+    Ptr reply;
+    short packets;
+    Boolean isRunning;
+    long started;
+} Request;
+
+typedef struct {
+    long to, number;
+    Boolean isAction;
+    short length;
+    unsigned char text[kMaxText];
+} Outgoing;
+
+typedef enum { kFinding, kJoining, kJoined, kLeaving, kGone } State;
+
+struct Connection {
+    Connection *next;
+    Str32 room;
+    ATAddress address;
+    State state;
+    Boolean isOver;             // The room does not want us. No more tries
+    Boolean hasToldTrouble;
+    long nextTry, nextSend;
+    short failures;
+
+    NBPBlock lookup;
+    Boolean isLookingUp;
+    char entity[100], results[104];
+
+    unsigned long nonce, session, run, lastEvent;
+    long me;
+    unsigned long peopleVersion;   // Of the list that is shown or loading
+    unsigned long newestPeople;    // The last one that the room told about
+    Boolean wantsPeople;
+    short peopleCount, peopleLoading;
+    Handle people, loading;     // `Person` records: shown, and not yet complete
+
+    Request poll, post, list, door;
+    long nextNumber;
+    short queued;
+    Outgoing queue[kQueue];
+};
+
+static Connection *gFirst;
+
+// MARK: - Packets, byte by byte: a 68000 cannot read a word at an odd address
+
+static void Put(Request *request, unsigned long value, short bytes) {
+    while (bytes-- > 0) *request->end++ = value >> (8 * bytes);
+}
+
+static void PutString(Request *request, ConstStringPtr string) {
+    BlockMove((Ptr)string, (Ptr)request->end, 1 + string[0]);
+    request->end += 1 + string[0];
+}
+
+// Reads an answer. After a read beyond its end, `isBad` is set and everything else reads as 0.
+typedef struct {
+    const unsigned char *at, *end;
+    Boolean isBad;
+} Reader;
+
+static Boolean Has(Reader *reader, short bytes) {
+    if (reader->end - reader->at < bytes) reader->isBad = true;
+    return !reader->isBad;
+}
+
+static unsigned long Get(Reader *reader, short bytes) {
+    unsigned long value = 0;
+    if (!Has(reader, bytes)) return 0;
+    while (bytes-- > 0) value = value << 8 | *reader->at++;
+    return value;
+}
+
+static void GetName(Reader *reader, Str31 name) {
+    short length = Get(reader, 1);
+    name[0] = 0;
+    if (!Has(reader, length)) return;
+    name[0] = length > 31 ? 31 : length;
+    BlockMove((Ptr)reader->at, (Ptr)name + 1, name[0]);
+    reader->at += length;
+}
+
+static const unsigned char *GetText(Reader *reader, short *length) {
+    const unsigned char *text;
+    unsigned short size = Get(reader, 2);
+    *length = 0;
+    // Nothing in an answer is that long, and a negative number must not get through.
+    if (size > kPackets * kATPMaxData) reader->isBad = true;
+    if (!Has(reader, size)) return NULL;
+    text = reader->at;
+    reader->at += size;
+    *length = size;
+    return text;
+}
+
+// MARK: - Requests
+
+static Boolean Prepare(Request *request, short packets) {
+    request->packets = packets;
+    request->reply = NewPtr((long)packets * kATPMaxData);
+    return request->reply != NULL;
+}
+
+static void Begin(Request *request) { request->end = request->request; }
+
+static OSErr Start(Connection *connection, Request *request, short operation, Boolean exactlyOnce) {
+    short i;
+    OSErr error;
+    for (i = 0; i < request->packets; i++) {
+        request->buffers[i].bufferSize = kATPMaxData;
+        request->buffers[i].buffer = request->reply + (long)i * kATPMaxData;
+        request->buffers[i].dataSize = 0;
+    }
+    // 24 seconds in all, more than the room may hold a request for news. Repeats are small, and bring a lost
+    // answer back quickly.
+    error = ATPSend(&request->block, connection->address, (long)operation << 24 | (long)kVersion << 16,
+                    (Ptr)request->request, request->end - request->request, request->buffers, request->packets,
+                    exactlyOnce, 3, operation == kLeave ? 1 : 7);
+    request->isRunning = error == noErr;
+    request->started = Ticks();
+    return error;
+}
+
+// Whether a request has ended since the last look. `result` is then what the room answered, or the negative
+// error of the driver, and the data of the packets is moved together.
+static Boolean Ended(Request *request, short *result, Reader *answer) {
+    long size = 0;
+    short i;
+    if (!request->isRunning) return false;
+    if (request->block.ioResult == kCallRunning) {
+        if (Ticks() - request->started > kStuckTicks) {
+            ATPKill(&request->block);
+            request->started = Ticks();
+        }
+        return false;
+    }
+    request->isRunning = false;
+    *result = request->block.ioResult;
+    answer->at = answer->end = (const unsigned char *)request->reply;
+    answer->isBad = false;
+    if (*result != noErr) return true;
+    for (i = 0; i < request->block.responseCount && i < request->packets; i++) {
+        short count = request->buffers[i].dataSize;
+        if (count < 0 || count > kATPMaxData) break;
+        BlockMove(request->buffers[i].buffer, request->reply + size, count);
+        size += count;
+    }
+    answer->end += size;
+    // The first byte of the first packet's user bytes.
+    *result = (unsigned long)request->buffers[0].userBytes >> 24;
+    return true;
+}
+
+static void Kill(Request *request) {
+    if (request->isRunning && request->block.ioResult == kCallRunning) ATPKill(&request->block);
+}
+
+static Boolean IsIdle(Request *request) {
+    if (request->isRunning && request->block.ioResult != kCallRunning) request->isRunning = false;
+    return !request->isRunning;
+}
+
+// MARK: - Opening and closing
+
+static void Dispose(Connection *connection) {
+    Connection **link = &gFirst;
+    while (*link != NULL && *link != connection) link = &(*link)->next;
+    if (*link != NULL) *link = connection->next;
+    if (connection->poll.reply != NULL) DisposePtr(connection->poll.reply);
+    if (connection->post.reply != NULL) DisposePtr(connection->post.reply);
+    if (connection->list.reply != NULL) DisposePtr(connection->list.reply);
+    if (connection->door.reply != NULL) DisposePtr(connection->door.reply);
+    if (connection->people != NULL) DisposeHandle(connection->people);
+    if (connection->loading != NULL) DisposeHandle(connection->loading);
+    DisposePtr((Ptr)connection);
+}
+
+Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
+    unsigned long time;
+    Connection *connection = (Connection *)NewPtr(sizeof *connection);
+    if (connection == NULL) return NULL;
+    Clear(connection, sizeof *connection);
+    connection->next = gFirst;
+    gFirst = connection;
+    CopyString(connection->room, room, 32);
+    connection->address = address;
+    connection->state = kJoining;
+    connection->nextNumber = 1;
+    GetDateTime(&time);
+    connection->nonce = (time * 60 + TickCount()) ^ (unsigned long)Random() << 16;
+    connection->people = NewHandle(0);
+    connection->loading = NewHandle(0);
+    if (!Prepare(&connection->poll, kPackets) || !Prepare(&connection->list, kPackets)
+        || !Prepare(&connection->post, 1) || !Prepare(&connection->door, 1)
+        || connection->people == NULL || connection->loading == NULL) {
+        Dispose(connection);
+        return NULL;
+    }
+    return connection;
+}
+
+void LeaveRoom(Connection *connection) {
+    connection->state = kLeaving;
+    if (connection->isLookingUp && connection->lookup.ioResult == kCallRunning) ATLookupKill(&connection->lookup);
+    Kill(&connection->poll);
+    Kill(&connection->post);
+    Kill(&connection->list);
+    Kill(&connection->door);
+}
+
+static void RunLeaving(Connection *connection) {
+    if (connection->isLookingUp) {
+        if (connection->lookup.ioResult == kCallRunning) return;
+        connection->isLookingUp = false;
+    }
+    // All of them, because each look also notes the end.
+    if (!IsIdle(&connection->poll) | !IsIdle(&connection->post) | !IsIdle(&connection->list)
+        | !IsIdle(&connection->door)) return;
+    if (connection->state == kLeaving && connection->session != 0) {
+        connection->state = kGone;
+        Begin(&connection->door);
+        Put(&connection->door, connection->session, 4);
+        if (Start(connection, &connection->door, kLeave, true) == noErr) return;
+    }
+    Dispose(connection);
+}
+
+Boolean HasConnections(void) { return gFirst != NULL; }
+ConstStringPtr RoomName(const Connection *connection) { return connection->room; }
+short CountPeople(const Connection *connection) { return connection->peopleCount; }
+
+Boolean GetPerson(const Connection *connection, short index, Person *person) {
+    if (index < 0 || index >= connection->peopleCount) return false;
+    *person = ((Person *)*connection->people)[index];
+    return true;
+}
+
+// MARK: - Joining
+
+// Finds the room again, which can have moved to another address, and then joins.
+static void LookAgain(Connection *connection, short seconds) {
+    if (!connection->hasToldTrouble) ShowNote(connection, "\pThe room does not answer. Trying again.");
+    connection->hasToldTrouble = true;
+    connection->state = kFinding;
+    connection->nextTry = Ticks() + seconds * kTicksPerSecond;
+}
+
+static void RunFinding(Connection *connection) {
+    Str32 name;
+    if (connection->isLookingUp) {
+        if (connection->lookup.ioResult == kCallRunning) return;
+        connection->isLookingUp = false;
+        if (connection->lookup.ioResult == noErr
+            && ATLookupResult(&connection->lookup, 0, &connection->address, name)) {
+            connection->state = kJoining;
+        } else {
+            connection->nextTry = Ticks() + 5 * kTicksPerSecond;
+        }
+    } else if (Ticks() >= connection->nextTry) {
+        ATMakeEntity(connection->entity, connection->room, "\pAfterTalk Room", "\p*");
+        connection->isLookingUp = ATLookupStart(&connection->lookup, connection->entity, connection->results,
+                                                sizeof connection->results, 1) == noErr;
+        connection->nextTry = Ticks() + 5 * kTicksPerSecond;
+    }
+}
+
+static void Joined(Connection *connection, Reader *answer) {
+    unsigned long run, oldest, last;
+    short length;
+    const unsigned char *note;
+    connection->session = Get(answer, 4);
+    connection->me = Get(answer, 4);
+    run = Get(answer, 4);
+    oldest = Get(answer, 4);
+    last = Get(answer, 4);
+    note = GetText(answer, &length);
+    if (answer->isBad) {
+        LookAgain(connection, 5);
+        return;
+    }
+    if (run != connection->run) {
+        // A new room, or one that started again and counts from 1.
+        connection->run = run;
+        connection->newestPeople = 0;
+        connection->lastEvent = last > kHistory ? last - kHistory : 0;
+        if (length > 0) {
+            ChatEvent event;
+            Clear(&event, sizeof event);
+            event.kind = kEventNote;
+            event.text = note;
+            event.length = length;
+            ShowEvent(connection, &event);
+        }
+    } else if (connection->hasToldTrouble) {
+        ShowNote(connection, "\pConnected again.");
+    }
+    if (oldest > connection->lastEvent + 1) connection->lastEvent = oldest - 1;
+    connection->state = kJoined;
+    connection->hasToldTrouble = false;
+    connection->failures = 0;
+    connection->wantsPeople = true;
+}
+
+static void RunJoining(Connection *connection) {
+    short result;
+    Reader answer;
+    if (Ended(&connection->door, &result, &answer)) {
+        switch (result) {
+        case kOK: Joined(connection, &answer); return;
+        case kTooFast: connection->nextTry = Ticks() + 2 * kTicksPerSecond; return;
+        case kWrongVersion: ShowNote(connection, "\pThis room needs another version of AfterTalk Chat."); break;
+        case kBadName: ShowNote(connection, "\pThe room does not allow this name. Someone else may be using it."); break;
+        case kFull: ShowNote(connection, "\pThe room is full."); break;
+        default: LookAgain(connection, 5); return;
+        }
+        connection->isOver = true;
+        return;
+    }
+    if (connection->door.isRunning || Ticks() < connection->nextTry) return;
+    // Requests of an old session would be taken for answers of the new one.
+    Kill(&connection->poll);
+    Kill(&connection->list);
+    Kill(&connection->post);
+    if (!IsIdle(&connection->poll) | !IsIdle(&connection->list) | !IsIdle(&connection->post)) return;
+    connection->peopleLoading = 0;
+    Begin(&connection->door);
+    Put(&connection->door, connection->nonce, 4);
+    PutString(&connection->door, gSettings.nickname);
+    connection->nextTry = Ticks() + 2 * kTicksPerSecond;
+    Start(connection, &connection->door, kJoin, true);
+}
+
+// MARK: - In the room
+
+static void SessionEnded(Connection *connection) {
+    if (connection->state != kJoined) return;
+    connection->state = kJoining;
+    connection->nextTry = 0;
+}
+
+static void Failed(Connection *connection) {
+    if (++connection->failures >= 2 && connection->state == kJoined) LookAgain(connection, 0);
+}
+
+static void ReadNews(Connection *connection, Reader *answer) {
+    unsigned long run = Get(answer, 4), people = Get(answer, 4);
+    short count;
+    Get(answer, 1);  // Whether there is more. The next poll comes at once anyway
+    count = Get(answer, 1);
+    if (answer->isBad || run != connection->run) {
+        SessionEnded(connection);
+        return;
+    }
+    if (people != connection->newestPeople) {
+        connection->newestPeople = people;
+        connection->wantsPeople = true;
+    }
+    while (count-- > 0) {
+        ChatEvent event;
+        event.number = Get(answer, 4);
+        event.time = Get(answer, 4);
+        event.kind = Get(answer, 1);
+        event.flags = Get(answer, 1);
+        event.from = Get(answer, 4);
+        event.to = Get(answer, 4);
+        GetName(answer, event.name);
+        event.text = GetText(answer, &event.length);
+        if (answer->isBad) return;
+        // Never twice, whatever the room sends.
+        if (event.number <= connection->lastEvent) continue;
+        connection->lastEvent = event.number;
+        ShowEvent(connection, &event);
+    }
+}
+
+static void ReadPeople(Connection *connection, Reader *answer) {
+    unsigned long version = Get(answer, 4);
+    short total = Get(answer, 2), count = Get(answer, 2);
+    if (answer->isBad || total < 0 || count < 0) return;
+    if (total > kMaxPeople) total = kMaxPeople;
+    if (connection->peopleLoading > 0 && version != connection->peopleVersion) {
+        // It changed between two parts.
+        connection->peopleLoading = 0;
+        return;
+    }
+    connection->peopleVersion = version;
+    SetHandleSize(connection->loading, (long)total * sizeof(Person));
+    if (MemError() != noErr) {
+        connection->wantsPeople = false;
+        return;
+    }
+    if (count == 0) total = connection->peopleLoading;
+    while (count-- > 0 && connection->peopleLoading < total) {
+        Person person;
+        person.id = Get(answer, 4);
+        person.level = Get(answer, 1);
+        person.flags = Get(answer, 1);
+        GetName(answer, person.name);
+        if (answer->isBad) return;
+        ((Person *)*connection->loading)[connection->peopleLoading++] = person;
+    }
+    if (connection->peopleLoading >= total) {
+        Handle old = connection->people;
+        connection->people = connection->loading;
+        connection->loading = old;
+        connection->peopleCount = total;
+        connection->peopleLoading = 0;
+        connection->wantsPeople = false;
+        ShowPeople(connection);
+    }
+}
+
+static void RunQueue(Connection *connection) {
+    short result, i;
+    Reader answer;
+    if (Ended(&connection->post, &result, &answer)) {
+        switch (result) {
+        case kTooFast: connection->nextSend = Ticks() + kTicksPerSecond; return;
+        case kNoSession: SessionEnded(connection); return;
+        case kOK: break;
+        case kNoText: break;
+        case kNoPerson: ShowNote(connection, "\pThis person has left, so your message was not sent."); break;
+        default:
+            if (result < 0) {
+                // It may have arrived or not. The same number is sent again, so it can't be posted twice.
+                Failed(connection);
+                return;
+            }
+            ShowNote(connection, "\pThe room did not take your message.");
+        }
+        connection->queued--;
+        for (i = 0; i < connection->queued; i++) connection->queue[i] = connection->queue[i + 1];
+    }
+    if (connection->state == kJoined && connection->queued > 0 && !connection->post.isRunning
+        && Ticks() >= connection->nextSend) {
+        Request *request = &connection->post;
+        const Outgoing *next = &connection->queue[0];
+        Begin(request);
+        Put(request, connection->session, 4);
+        Put(request, next->number, 4);
+        Put(request, next->to, 4);
+        Put(request, next->isAction, 1);
+        Put(request, next->length, 2);
+        BlockMove((Ptr)next->text, (Ptr)request->end, next->length);
+        request->end += next->length;
+        connection->nextSend = Ticks() + kTicksPerSecond / 2;
+        Start(connection, request, kPost, true);
+    }
+}
+
+static void RunJoined(Connection *connection) {
+    short result;
+    Reader answer;
+    if (Ended(&connection->poll, &result, &answer)) {
+        if (result == kOK) {
+            connection->failures = 0;
+            ReadNews(connection, &answer);
+        } else if (result == kNoSession) {
+            SessionEnded(connection);
+        } else {
+            connection->nextTry = Ticks() + kTicksPerSecond;
+            Failed(connection);
+        }
+    }
+    if (connection->state == kJoined && Ended(&connection->list, &result, &answer)) {
+        if (result == kOK) ReadPeople(connection, &answer);
+        else if (result == kNoSession) SessionEnded(connection);
+        else connection->peopleLoading = 0;
+    }
+    if (connection->state != kJoined) return;
+
+    if (!connection->poll.isRunning && Ticks() >= connection->nextTry) {
+        Request *request = &connection->poll;
+        Begin(request);
+        Put(request, connection->session, 4);
+        Put(request, connection->run, 4);
+        Put(request, connection->lastEvent, 4);
+        Put(request, connection->newestPeople, 4);
+        Put(request, kPollSeconds, 1);
+        if (Start(connection, request, kPoll, false) != noErr) connection->nextTry = Ticks() + kTicksPerSecond;
+    }
+    if (connection->wantsPeople && !connection->list.isRunning && Ticks() >= connection->nextTry) {
+        Request *request = &connection->list;
+        Begin(request);
+        Put(request, connection->session, 4);
+        Put(request, connection->peopleVersion, 4);
+        Put(request, connection->peopleLoading, 2);
+        Start(connection, request, kPeople, false);
+    }
+}
+
+Boolean SendText(Connection *connection, long to, Boolean isAction, const unsigned char *text, short length) {
+    Outgoing *last;
+    if (connection->isOver || connection->queued >= kQueue) return false;
+    last = &connection->queue[connection->queued++];
+    last->to = to;
+    last->isAction = isAction;
+    last->number = connection->nextNumber++;
+    last->length = length > kMaxText ? kMaxText : length;
+    BlockMove((Ptr)text, (Ptr)last->text, last->length);
+    return true;
+}
+
+void RunConnections(void) {
+    Connection *connection = gFirst, *next;
+    for (; connection != NULL; connection = next) {
+        next = connection->next;
+        switch (connection->state) {
+        case kLeaving: case kGone: RunLeaving(connection); continue;
+        case kFinding: if (!connection->isOver) RunFinding(connection); break;
+        case kJoining: if (!connection->isOver) RunJoining(connection); break;
+        case kJoined: RunJoined(connection); break;
+        }
+        RunQueue(connection);
+    }
+}
