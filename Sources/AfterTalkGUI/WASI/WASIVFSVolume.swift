@@ -145,7 +145,7 @@ actor WASIVFSVolume: AFPServerVolume {
     @discardableResult
     func seedFolder(parentID: UInt32, name: String) -> UInt32 {
         let baseRel = nodeIDToPath[parentID] ?? ""
-        let hostLeaf = (try? Self.hostElement(name)) ?? name
+        let hostLeaf = (try? AFPHostName.element(name)) ?? name
         let rel = Self.join(baseRel, hostLeaf)
         let full = fullPath(for: rel)
         try? FileManager.default.createDirectory(atPath: full, withIntermediateDirectories: true)
@@ -163,7 +163,7 @@ actor WASIVFSVolume: AFPServerVolume {
         resourceFork: Data = Data()
     ) -> UInt32 {
         let baseRel = nodeIDToPath[parentID] ?? ""
-        let hostLeaf = (try? Self.hostElement(name)) ?? name
+        let hostLeaf = (try? AFPHostName.element(name)) ?? name
         let rel = Self.join(baseRel, hostLeaf)
         let full = fullPath(for: rel)
         let parentFull = fullPath(for: baseRel)
@@ -224,7 +224,7 @@ actor WASIVFSVolume: AFPServerVolume {
 
         var results: [ServerFileInfo] = []
         results.reserveCapacity(entries.count)
-        for entry in entries where !entry.hasPrefix(".") {
+        for entry in entries where !AFPHostName.isHidden(entry) {
             let childRel = Self.join(dirRel, entry)
             if let info = try? buildFileInfo(relativePath: childRel, parentID: parentID) {
                 results.append(info)
@@ -238,7 +238,7 @@ actor WASIVFSVolume: AFPServerVolume {
         let rel = try resolveExistingPath(directoryID: directoryID, path: path)
 
         let isRoot = rel.isEmpty
-            || MacRomanFastRelString.equal(rel, Self.hostName(name))
+            || MacRomanFastRelString.equal(rel, AFPHostName.hostName(name))
             || MacRomanFastRelString.equal(path, name)
         if isRoot {
             return buildRootInfo()
@@ -256,7 +256,7 @@ actor WASIVFSVolume: AFPServerVolume {
     func createFile(directoryID: UInt32, name: String) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
         let (dirRel, macLeaf) = try resolveParentAndLeaf(directoryID: directoryID, rawPath: name)
-        let hostLeaf = try Self.hostElement(macLeaf)
+        let hostLeaf = try AFPHostName.element(macLeaf)
         let targetRel = Self.join(dirRel, hostLeaf)
         let full = fullPath(for: targetRel)
 
@@ -274,7 +274,7 @@ actor WASIVFSVolume: AFPServerVolume {
     func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
         let (dirRel, macLeaf) = try resolveParentAndLeaf(directoryID: directoryID, rawPath: name)
-        let hostLeaf = try Self.hostElement(macLeaf)
+        let hostLeaf = try AFPHostName.element(macLeaf)
         let targetRel = Self.join(dirRel, hostLeaf)
         let full = fullPath(for: targetRel)
 
@@ -327,7 +327,7 @@ actor WASIVFSVolume: AFPServerVolume {
         let rel = try resolveExistingPath(directoryID: directoryID, path: oldPath)
         guard !rel.isEmpty else { throw AFPVolumeError(.cantRename) }
 
-        let newHostLeaf = try Self.hostElement(newName)
+        let newHostLeaf = try AFPHostName.element(newName)
         let parentRel = Self.parentRelativePath(of: rel)
         let newRel = Self.join(parentRel, newHostLeaf)
         if rel == newRel { return }
@@ -344,7 +344,7 @@ actor WASIVFSVolume: AFPServerVolume {
             throw AFPVolumeError.objectExists
         }
         if FileManager.default.fileExists(atPath: newFull)
-            && !MacRomanFastRelString.equal(Self.macName(Self.lastComponent(of: rel)), newName) {
+            && !MacRomanFastRelString.equal(AFPHostName.macName(Self.lastComponent(of: rel)), newName) {
             throw AFPVolumeError.objectExists
         }
 
@@ -377,7 +377,7 @@ actor WASIVFSVolume: AFPServerVolume {
 
         let targetMacName: String
         let targetHostLeaf: String
-        let sourceMacName = Self.macName(Self.lastComponent(of: rel))
+        let sourceMacName = AFPHostName.macName(Self.lastComponent(of: rel))
         // A Finder that drags an item with a mangled name sends that name along. It is not a new name.
         let keepsName = AFPLongNameMangler.isMangledMoveWithoutRename(
             sourceHostMacName: sourceMacName,
@@ -387,7 +387,7 @@ actor WASIVFSVolume: AFPServerVolume {
         )
         if let newName, !keepsName {
             targetMacName = newName
-            targetHostLeaf = try Self.hostElement(newName)
+            targetHostLeaf = try AFPHostName.element(newName)
         } else {
             targetHostLeaf = Self.lastComponent(of: rel)
             targetMacName = sourceMacName
@@ -725,7 +725,7 @@ actor WASIVFSVolume: AFPServerVolume {
             info.proDOSInfo = AFPProDOSInfo.defaultDirectory.wireData
         }
         if let contents = try? FileManager.default.contentsOfDirectory(atPath: rootPath) {
-            info.offspringCount = UInt16(min(Int(UInt16.max), contents.filter { !$0.hasPrefix(".") }.count))
+            info.offspringCount = UInt16(min(Int(UInt16.max), contents.filter { !AFPHostName.isHidden($0) }.count))
         }
         return info
     }
@@ -745,7 +745,7 @@ actor WASIVFSVolume: AFPServerVolume {
         info.nodeID = nodeID
         info.parentDirectoryID = parentID
         info.isDirectory = isDir.boolValue
-        info.name = Self.macName(Self.lastComponent(of: relativePath))
+        info.name = AFPHostName.macName(Self.lastComponent(of: relativePath))
         info.attributes = attributesCache[foldedKey] ?? 0
 
         let modDate = (attrs[.modificationDate] as? Date) ?? Date()
@@ -766,7 +766,7 @@ actor WASIVFSVolume: AFPServerVolume {
                 info.proDOSInfo = AFPProDOSInfo.defaultDirectory.wireData
             }
             if let contents = try? FileManager.default.contentsOfDirectory(atPath: full) {
-                info.offspringCount = UInt16(min(Int(UInt16.max), contents.filter { !$0.hasPrefix(".") }.count))
+                info.offspringCount = UInt16(min(Int(UInt16.max), contents.filter { !AFPHostName.isHidden($0) }.count))
             }
         } else {
             info.dataForkLength = Int64((try? dataForkSize(at: full)) ?? 0)
@@ -827,7 +827,7 @@ actor WASIVFSVolume: AFPServerVolume {
             throw AFPVolumeError.dirNotFound
         }
         guard !path.isEmpty else { return baseRel }
-        let direct = Self.join(baseRel, try Self.hostElement(path))
+        let direct = Self.join(baseRel, try AFPHostName.element(path))
         if FileManager.default.fileExists(atPath: fullPath(for: direct)) { return direct }
         if let matched = findMatchingChild(in: baseRel, macName: path) { return Self.join(baseRel, matched) }
         // AFP 2.x clients get `name#ID.ext` for a name they can't show (`AFPLongNameMangler`).
@@ -835,7 +835,7 @@ actor WASIVFSVolume: AFPServerVolume {
             guard let candidate = nodeIDToPath[nodeID], !candidate.isEmpty,
                   Self.parentRelativePath(of: candidate) == baseRel,
                   FileManager.default.fileExists(atPath: fullPath(for: candidate)) else { return nil }
-            return Self.macName(Self.lastComponent(of: candidate))
+            return AFPHostName.macName(Self.lastComponent(of: candidate))
         }
         return mangled.flatMap { nodeIDToPath[$0] } ?? direct
     }
@@ -844,8 +844,8 @@ actor WASIVFSVolume: AFPServerVolume {
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: fullPath(for: dirRel)) else {
             return nil
         }
-        for entry in entries where !entry.hasPrefix(".") {
-            if MacRomanFastRelString.equal(Self.macName(entry), macName) {
+        for entry in entries where !AFPHostName.isHidden(entry) {
+            if MacRomanFastRelString.equal(AFPHostName.macName(entry), macName) {
                 return entry
             }
         }
@@ -880,25 +880,6 @@ actor WASIVFSVolume: AFPServerVolume {
         }
     }
 
-    private static func hostElement(_ macName: String) throws -> String {
-        guard !macName.isEmpty,
-              macName != ".",
-              macName != "..",
-              !macName.contains(":"),
-              !macName.contains("\0") else {
-            throw AFPVolumeError(.paramErr, "bad name")
-        }
-        return hostName(macName)
-    }
-
-    private static func hostName(_ macName: String) -> String {
-        String(String.UnicodeScalarView(macName.unicodeScalars.map { $0 == "/" ? ":" : $0 == ":" ? "/" : $0 }))
-    }
-
-    private static func macName(_ hostName: String) -> String {
-        hostName.isEmpty ? "" : Self.hostName(hostName)
-    }
-
     private static func join(_ directory: String, _ name: String) -> String {
         directory.isEmpty ? name : "\(directory)/\(name)"
     }
@@ -919,7 +900,7 @@ actor WASIVFSVolume: AFPServerVolume {
         let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false)
         for (idx, part) in parts.enumerated() {
             if idx > 0 { key.append(0x00) }
-            key.append(contentsOf: MacRomanFastRelString.foldKey(macName(String(part))))
+            key.append(contentsOf: MacRomanFastRelString.foldKey(AFPHostName.macName(String(part))))
         }
         return key
     }

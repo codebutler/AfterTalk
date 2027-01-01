@@ -39,13 +39,13 @@ struct LocalVolumeNameTests {
     @Test("Names that start with a period are kept, listed and apart from hidden host files")
     func periodNames() async throws {
         for name in [".Notes", "/2eNotes", "/2fx", "/2Ex", "/2F2e", "/2f2Fa", "/2", "a/b", ".DS_Store", ".\u{301}x", "plain"] {
-            #expect(LocalFilesystemVolume.macName(LocalFilesystemVolume.hostName(name)) == name)
+            #expect(AFPHostName.macName(AFPHostName.hostName(name)) == name)
         }
         // A disk that ignores case must not take one for the other.
-        #expect(LocalFilesystemVolume.hostName("/2ENotes").lowercased() != LocalFilesystemVolume.hostName(".Notes").lowercased())
+        #expect(AFPHostName.hostName("/2ENotes").lowercased() != AFPHostName.hostName(".Notes").lowercased())
         // Host names that are no code of ours keep their own name, and a name listed twice would hide a file.
-        #expect(LocalFilesystemVolume.macName(":2fNotes") == "/2fNotes")
-        #expect([":2E", ":2e."].map(LocalFilesystemVolume.macName) == ["/2E", "/2e."])
+        #expect(AFPHostName.macName(":2fNotes") == "/2fNotes")
+        #expect([":2E", ":2e."].map(AFPHostName.macName) == ["/2E", "/2e."])
         try await withVolume { volume, root in
             for name in [":Notes", ":2fNotes", ":2eDup", ":2EDup"] {
                 try Data(name.utf8).write(to: root.appendingPathComponent(name))
