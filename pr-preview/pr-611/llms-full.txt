@@ -365,7 +365,7 @@ AfterTalk is tested against real vintage Mac operating systems in automated QEMU
 | Host platform                                    | Desktop App                                                                                                                               | CLI (`aft`)                                                   | Mounts                                                          | Auto-Update                                       |
 | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------- |
 | **macOS 26+** (Apple Silicon & Intel)            | Yes (Universal signed & notarized .dmg app with AfterTalk Helper for EtherTalk)                                                           | Yes (Bundled aft CLI inside AfterTalk.app)                    | Yes (Finder (FSKit) native filesystem extension)                | Yes (Sparkle 2 in-app updates)                    |
-| **macOS 15+ (source)** (Swift 6.2+)              | Yes (SwiftPM desktop app built from source (no Finder FSKit))                                                                             | Yes (Built from source with swift build)                      | —                                                               | —                                                 |
+| **macOS 15+ (source)** (Swift 6.4+)              | Yes (SwiftPM desktop app built from source (no Finder FSKit))                                                                             | Yes (Built from source with swift build)                      | —                                                               | —                                                 |
 | **Linux (x86_64 & arm64)** (glibc 2.36+)         | Yes (Native Wayland & X11 desktop app (OpenGL 3.3 Core; .deb, Arch Pacman, AppImage))                                                     | Yes (aft CLI included in .deb, Pacman, and tarball releases)  | Yes (FUSE 3 native filesystem mounts)                           | Yes (APT / Pacman repositories or AppImage zsync) |
 | **Raspberry Pi (64-bit)** (Pi 3, 4, 5, Zero 2 W) | Yes (Full Platinum desktop GUI on Raspberry Pi 4 & 5 (OpenGL ES 3.0 / Wayland & X11); headless aftertalk-cli package for Pi 3 & Zero 2 W) | Yes (Zero-GUI aftertalk-cli .deb package)                     | Yes (FUSE 3 native filesystem mounts)                           | Yes (Self-hosted APT repository (.deb))           |
 | **WebAssembly** (WASI reactor)                   | Partial (Pure-Swift AfterTalkEmbed.wasm browser module (no standalone desktop app))                                                       | Partial (Node.js 22+ host harness (no native aft CLI binary)) | Yes (Host API — virtual volume callbacks supplied by host page) | —                                                 |
@@ -381,7 +381,7 @@ AfterTalk is tested against real vintage Mac operating systems in automated QEMU
 - **Program Linking & AppleScript:** Classic PPC Toolbox over ADSP (System 7–Mac OS 9), Mac OS 9 `eppc://` over TCP `3031` (COBS-ZPE, PBKDF2/DES, chained HMAC), `AEDesc` binary codec, live `'aete'` scripting dictionary decoding, bidirectional clipboard sync (`'Jons'/'gClp'` & `'pClp'`), and a pure-Swift AppleScript engine.
 - **Web & TLS downgrade:** Retro HTTP Proxy (port `1984`) with Pass-through TLS Downgrade, Retro / Readability HTML 4.01 simplification, WebP/AVIF/PNG/SVG image transcoding, and Wayback Machine mode; plus Retro TLS Bridge for implicit TLS and SMTP/IMAP/POP3 `STARTTLS` (IRC, IMAPS, POP3S, SMTPS, NNTPS).
 - **Chat:** [Chat rooms](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/docs/chat/) for [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases) 1.2 (AppleTalk ATP, protocol versions 1 to 5), tested with emulated Macs that run System 7.5.5 and Mac OS 8.1.
-- **MacIP:** IPv4 over AppleTalk (DDP type `22`, socket `72`, KIP / MacIPGP, `IPGATEWAY` / `IPADDRESS` NBP) with zero-root userspace IPv4 NAT.
+- **MacIP:** IPv4 over AppleTalk (DDP type `22`, socket `72`, KIP / MacIPGP, `IPGATEWAY` / `IPADDRESS` NBP) with zero-root userspace IPv4 NAT, or connected directly to the local network.
 - **Dial-In:** ARAP 1.0 & 2.0 (MNP4/AR2 framing, DES mutual auth, Long DDP routing) and PPP (RFC 1661/1332/1877 LCP, PAP, CHAP-MD5, IPCP + DNS) with auto-detection and Hayes AT modem responder over POSIX serial ports or TCP (`2323`).
 - **Time sync:** TimeLord over AppleTalk ATP (System 6–Mac OS 9 & Apple IIgs) and SNTP / NTP (RFC 4330, UDP `123`).
 - **NetBoot:** NetBoot 2.0 BSDP ProxyDHCP (`AAPLBSDPC`, UDP `67`), optional filtered NetBoot 1.0 BOOTP (`macnc`), TFTP (RFC 1350 with `blksize`/`tsize`/`timeout`, UDP `69`), integrated per-client writable AFP shadow volumes, and Apple IIgs/IIe diskless `a2boot` over AppleTalk NBP/ATP + AFP 1.1/2.0 (verified live on Apple IIgs ROM 03 in headless GSport over LToUDP).
@@ -1355,7 +1355,7 @@ To check that the proxy is reachable, open its address, such as `http://192.168.
 
 ## Retro TLS Bridge
 
-Classic Mac mail, chat, and news clients — such as **[Eudora](https://macintoshgarden.org/apps/eudora-4)**, **[Outlook Express](https://macintoshgarden.org/apps/outlook-express)**, **[Ircle](https://macintoshgarden.org/apps/ircle)**, and **[MT-NewsWatcher](https://macintoshgarden.org/apps/mt-newswatcher-3x)** — use no encryption, or a kind that modern servers reject. With **Retro TLS Bridge**, they connect to your computer instead, and AfterTalk passes everything on over an encrypted connection. Only computers on your own network can use it.
+Classic Mac mail, chat, and news clients — such as **[Eudora](https://macintoshgarden.org/apps/eudora-4)**, **[Outlook Express](https://macintoshgarden.org/apps/outlook-express)**, **[Ircle](https://macintoshgarden.org/apps/ircle)**, and **[MT-NewsWatcher](https://macintoshgarden.org/apps/mt-newswatcher-3x)** — use no encryption, or a kind that modern servers reject. With **Retro TLS Bridge**, they connect to your computer instead, and AfterTalk passes everything on over an encrypted connection. Only computers on your own network can use it. The browser version of AfterTalk does not have the bridge; use the macOS or Linux app.
 
 ### Enable the bridge
 
@@ -1809,13 +1809,14 @@ Classic Mac OS was written for networks where everyone could be trusted. AfterTa
 - **Changes to your network from outside:** routing tables and zone changes, which only a router on the same cable may send. A broken zone change also crashes Mac OS X 10.5.6 and earlier.
 - **Echo requests to a whole network**, which make every Mac answer at once.
 - **Known attacks inside MacIP and between dial-in callers:** the ping of death, which crashes System 7; packets with the same sender and receiver (LAND), which crash MacTCP and Mac OS 8.0; and floods of new TCP connections, which crash MacTCP.
+- **Uninvited connections from the internet** to Macs that MacIP [connects directly to your network](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/docs/dial-in/#connect-directly-to-your-network). Computers in your own network can reach them.
 
 There is nothing to set up. **Router Activity → Firewall** shows the reason, sender, receiver, and number of blocked packets, also when the router is off. `aft router start` prints them with its status.
 
 ![Router Activity window in AfterTalk with the Firewall tab open, listing the reason, sender, receiver, port and number of blocked packets](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/gui/light/router-firewall.png)
 ![Router Activity window in AfterTalk with the Firewall tab open, listing the reason, sender, receiver, port and number of blocked packets](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/gui/dark/router-firewall.png)
 
-Only clear violations are blocked, because some old software bends the rules. A harmful packet that follows the rules and isn’t a known attack still gets through. Macs on the same cable can also reach each other without AfterTalk, so it can’t protect them from one another. MacIP and PPP Macs are behind network address translation, so computers on the internet can’t open connections to them.
+Only clear violations are blocked, because some old software bends the rules. A harmful packet that follows the rules and isn’t a known attack still gets through. Macs on the same cable can also reach each other without AfterTalk, so it can’t protect them from one another. Computers on the internet can’t open connections to Macs that use MacIP or dial in with PPP.
 
 ## Start a router from Terminal
 
@@ -1840,7 +1841,7 @@ See [`aft router`](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/docs
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-611/docs/dial-in/
 
-AfterTalk gives Macs without Ethernet — or Macs on AppleTalk-only networks — full network and internet connectivity in two ways: **Dial-In** (ARAP 1.0/2.0 and PPP over serial, modem, or TCP) and **MacIP** (IPv4 over AppleTalk with zero-root userspace NAT).
+AfterTalk can bring old Macs onto your network and the internet in two ways. With **Dial-In**, a Mac calls AfterTalk through its modem or serial port. With **MacIP**, a Mac that is already on your AppleTalk network gets an internet connection through it.
 
 ## Dial-In (ARAP & PPP)
 
@@ -1889,18 +1890,41 @@ See [`aft talk dialin`](https://codebutler.github.io/AfterTalk/pr-preview/pr-611
 
 ## MacIP
 
-**MacIP** carries IPv4 over AppleTalk (DDP type `22`), giving LocalTalk-only Macs (such as a Mac Plus, SE, or PowerBook connected via TashTalk) or AppleTalk-only Ethernet Macs an IP address and internet access without root privileges or kernel `tun`/`tap` devices.
+Some Macs have AppleTalk but no internet connection of their own, such as a Mac Plus, SE or PowerBook on a LocalTalk cable. **MacIP** gives them an IP address and access to the internet through AfterTalk. By default, they share this computer’s connection.
 
 ### Start the gateway
 
 1. Open **Settings → MacIP**.
-2. Keep **Subnet** at `192.168.199.0/24` (or another unused private range), and set a **DNS** server (such as `1.1.1.1`).
-3. Click **Start**. The gateway runs on every network that AfterTalk uses: Ethernet, LocalTalk over UDP, and TashTalk. The gateway address is `192.168.199.1` by default — use that address for [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/docs/retro-proxy/) or TCP/IP AppleShare from the vintage Mac. Only AfterTalk’s own services are reachable there (their standard ports, and the ports set in Settings when the gateway starts), not other services on your computer. Under `aft daemon`, the ports of its own file sharing, printing, and Retro Proxy services count, and `"additional_host_ports": [8080]` in the `macip` or `arap` (dial-in) service adds others.
+2. Leave **Subnet** at `192.168.199.0/24`, or enter another private range that your network doesn’t use. Enter a **DNS** server, such as `1.1.1.1`.
+3. Click **Start**. Macs on all your AppleTalk networks can now use it.
+
+Macs reach AfterTalk itself at `192.168.199.1`. Use that address for [Retro Proxy](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/docs/retro-proxy/) or for file sharing over TCP/IP. Other programs on your computer can’t be reached there. To open more ports with `aft daemon`, add for example `"additional_host_ports": [8080]` to its `macip` or `arap` (dial-in) service.
 
 ![MacIP settings in AfterTalk with the gateway running](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/gui/light/06-macip.png)
 ![MacIP settings in AfterTalk with the gateway running](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/gui/dark/06-macip.png)
 
 *MacIP settings in AfterTalk*
+
+### Connect directly to your network
+
+Macs that share this computer’s connection are hidden behind it, so other computers can’t reach them. If you want to open a Mac’s Personal Web Sharing page from another computer, for example, choose **Connect directly to the network**. Each Mac then gets an address in your own network.
+
+![MacIP settings with a direct connection to the network](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/gui/light/06b-macip-direct.png)
+![MacIP settings with a direct connection to the network](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/gui/dark/06b-macip-direct.png)
+
+*MacIP settings for a direct connection*
+
+Your router normally gives out the addresses. To choose them yourself, enter a range that nothing else uses, such as `192.168.1.200-192.168.1.220`. On a Mac, this needs the AfterTalk helper. On Linux, run AfterTalk as root.
+
+Some things to know:
+
+- Most Wi-Fi networks should work, but guest networks and those that keep their devices apart may not. Use a cable there, or share this computer’s connection.
+- The computer that runs AfterTalk can’t open connections to the Macs. Other computers in your network can.
+- Computers on the internet can’t open connections to the Macs. See [Protection for old Macs](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/docs/routing/#protection-for-old-macs).
+
+```bash
+sudo aft macip start --direct
+```
 
 ### Set up the Mac
 
@@ -2649,12 +2673,14 @@ aft proxy serve --port 1984 --transform retro \
 
 ## `aft macip` — MacIP Gateway
 
-Give LocalTalk or AppleTalk-only Macs IPv4 internet access using zero-root userspace NAT.
+Give LocalTalk or AppleTalk-only Macs IPv4 internet access using zero-root userspace NAT, or connect them directly to your network.
 
 - **`aft macip start`**: `-i/--interface <iface|ltoudp|tashtalk:///dev/...>`, `--subnet <192.168.199.0/24>`, `--gateway-ip <ip>`, `--pool-start <ip>`, `--pool-end <ip>`, `--dns <ip>`, `--secondary-dns <ip>`, `--name <computer name>`, `--zone <*>`, `--socket <72>`, `--mtu <576>`, `--lease-duration <3600>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable, 1-65535; lets clients reach a service on a non-standard port of this computer).
+- **Directly on your network**: `--direct` gives Macs addresses from your network's DHCP server, or from `--pool-start` to `--pool-end`. It needs root, or `--mode xpc` on macOS, and can't be combined with `--subnet` or `--gateway-ip`. `--lan-interface <iface>` picks the Ethernet or Wi-Fi interface (default: the one this computer uses for the internet). See [Connect directly to your network](https://codebutler.github.io/AfterTalk/pr-preview/pr-611/docs/dial-in/#connect-directly-to-your-network).
 
 ```bash
 aft macip start --subnet 192.168.199.0/24 --dns 1.1.1.1
+sudo aft macip start --direct
 ```
 
 ***
@@ -3151,6 +3177,7 @@ When managing services and transports through MCP tools (`talk_list_interfaces`,
 - **Read-only clients and captured passwords:** `talk_sniff` and `talk_packets` always hide passwords from read-only clients. `redact_credentials: false` has no effect for them.
 - **Read-only clients and stored passwords:** A read-only client chooses which server it signs in to, so it cannot use passwords that this computer holds: `password_env` and the other `…_env` arguments, `credentials.mode` `env`, `saved` or `keychain`, and saved servers with a password. The call fails with "Read-only clients cannot use passwords stored on this computer". Such a client can sign in as guest or with a `password` it was given. This also applies to every client of a server started with `--read-only`.
 - **Saved servers:** Pass either `saved_server` or `transport`. A saved password is only sent to the saved address.
+- **MacIP directly on your network (`macip`):** `"mode": "direct"` gives Macs addresses of the local network, from its DHCP server or from `pool_start` to `pool_end`. `lan_interface` picks the interface. `service_status` has `mode`, `lan_interface`, and, when the network can't be reached, `problem`. The default is `"mode": "shared"`.
 - **Ports that dial-in and MacIP clients may reach (`arap`, `macip`):** Clients reach the standard ports of AfterTalk's services on this computer. List others in `additional_host_ports` (for example `[8080]`).
 - **Classic AFP server quirk guards & bridged TCP proxy volumes (`afp_server` / `file_sharing`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` (boolean, server-wide or per-volume), `guest_write` (boolean, default `false`, server-wide or per-volume: lets guests change files), `p2p_audience` (per volume: `local_only`, `trusted_ro`, `trusted_rw` or `public_ro`; default `local_only`: which peers may open it), `uam_policy` (`"uniform"`, `"all"`, `"strict-tcp"`, `"modern-tcp"`; only `"all"` or an explicit list offers Cleartext on TCP/IP), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Bridge upstream AFP-over-TCP servers directly without host mounting by passing `proxy_volumes: [{ host, port?, volume, display_name?, username?, password?, password_env?, volume_password_env?, guest?, read_only?, guest_write?, allow_cleartext_password? }]` (or `afp://...` URLs) in `service_start` or live via `service_action(action: "add_volume", params: { kind: "remote_afp", ... })`; `service_status` and `list_volumes` report bridged volume metadata with passwords redacted. Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
 
