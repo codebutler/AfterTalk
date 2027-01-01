@@ -21,7 +21,7 @@ typedef struct {
 } SettingsFile;
 
 Settings gSettings;
-Boolean gInBackground, gQuit, gHasColor;
+Boolean gInBackground, gQuit, gHasColor, gIsPlatinum;
 
 static NMRec gNotice;
 static Handle gNoticeIcon;

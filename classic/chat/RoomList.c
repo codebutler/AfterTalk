@@ -188,7 +188,8 @@ void ShowRoomList(void) {
     gName = NULL;
     SetRect(&bounds, 0, 0, kWidth, kHeight);
     OffsetRect(&bounds, (qd.screenBits.bounds.right - kWidth) / 2, 60);
-    gWindow = NewWindow(NULL, &bounds, "\pChat Rooms", false, noGrowDocProc, (WindowPtr)-1, true, 0);
+    gWindow = gHasColor ? NewCWindow(NULL, &bounds, "\pChat Rooms", false, noGrowDocProc, (WindowPtr)-1, true, 0)
+        : NewWindow(NULL, &bounds, "\pChat Rooms", false, noGrowDocProc, (WindowPtr)-1, true, 0);
     if (gWindow == NULL) {
         SysBeep(5);
         return;
@@ -229,13 +230,48 @@ void HideRoomList(void) {
     gWindow = NULL;
 }
 
+enum { kWhite = 0xFFFF, kGray = 0xDDDD, kShadow = 0xAAAA };
+
+static void SetBack(unsigned short shade) {
+    RGBColor color;
+    if (!gHasColor) return;
+    color.red = color.green = color.blue = shade;
+    RGBBackColor(&color);
+}
+
+// A frame around white, which looks sunken on gray: dark above and at the left, and light below and at the right.
+// Leaves the background white, which the text in it needs.
+static void DrawField(const Rect *frame) {
+    Rect inside = *frame;
+    FrameRect(frame);
+    SetBack(kWhite);
+    InsetRect(&inside, 1, 1);
+    EraseRect(&inside);
+    if (gIsPlatinum) {
+        RGBColor color, black;
+        GetForeColor(&black);
+        color.red = color.green = color.blue = kShadow;
+        RGBForeColor(&color);
+        MoveTo(frame->left - 1, frame->bottom - 1);
+        LineTo(frame->left - 1, frame->top - 1);
+        LineTo(frame->right - 1, frame->top - 1);
+        color.red = color.green = color.blue = kWhite;
+        RGBForeColor(&color);
+        MoveTo(frame->right, frame->top);
+        LineTo(frame->right, frame->bottom);
+        LineTo(frame->left, frame->bottom);
+        RGBForeColor(&black);
+    }
+}
+
 void DrawRoomList(void) {
     Rect ring = kJoinFrame;
     SetPort(gWindow);
+    if (gIsPlatinum) SetBack(kGray);
     EraseRect(&gWindow->portRect);
     MoveTo(kListFrame.left, 18);
     DrawString("\pRooms on your network:");
-    FrameRect(&kListFrame);
+    DrawField(&kListFrame);
     LUpdate(gWindow->visRgn, gList);
     if (gCount == 0) {
         MoveTo(kListFrame.left + 10, kListFrame.top + 20);
@@ -243,9 +279,11 @@ void DrawRoomList(void) {
     }
     MoveTo(kListFrame.left, kNameFrame.top + 14);
     DrawString("\pYour name:");
-    FrameRect(&kNameFrame);
+    DrawField(&kNameFrame);
     TEUpdate(&kNameFrame, gName);
+    if (gIsPlatinum) SetBack(kGray);
     UpdateControls(gWindow, gWindow->visRgn);
+    SetBack(kWhite);
     // The ring around the button that Return presses.
     InsetRect(&ring, -4, -4);
     PenSize(3, 3);

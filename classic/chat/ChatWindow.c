@@ -528,25 +528,116 @@ void ActivateChatWindow(WindowPtr window, Boolean active) {
     InvalRect(&box);
 }
 
-// Opens the web address at a place in the transcript, if there is one. Only the program underlines text there.
-static void OpenLinkAt(Chat *chat, short offset) {
+// The web address at a place in the transcript, if there is one. Only the program underlines text there.
+static Boolean GetLinkAt(Chat *chat, short offset, StringPtr link) {
     unsigned char line[kMaxText + 120];
     const unsigned char *text;
     TextStyle style;
     short height, ascent, first = offset, last = offset, start, end = 0, all = (*chat->transcript)->teLength;
-    if (offset >= all) return;
+    if (offset >= all) return false;
     TEGetStyle(offset, &style, &height, &ascent, chat->transcript);
-    if ((style.tsFace & underline) == 0) return;
+    if ((style.tsFace & underline) == 0) return false;
     text = (const unsigned char *)*(*chat->transcript)->hText;
     while (first > 0 && text[first - 1] != '\r') first--;
     while (last < all && text[last] != '\r') last++;
-    if (last - first > (short)sizeof line) return;
+    if (last - first > (short)sizeof line) return false;
     BlockMove((Ptr)text + first, (Ptr)line, last - first);
     while (FindLink(line, last - first, end, &start, &end)) {
         if (offset - first >= start && offset - first < end) {
-            OpenLink(line + start, end - start);
-            return;
+            link[0] = end - start;  // At most `kMaxLink`
+            BlockMove((Ptr)line + start, (Ptr)link + 1, link[0]);
+            return true;
         }
+    }
+    return false;
+}
+
+// MARK: - Contextual menus
+
+// A Control-click. This is `PopUpMenuSelect` of the Menu Manager and not the Contextual Menu Manager of Mac OS 8, so
+// that it works on every system.
+enum { kContextMenu = 200 };
+typedef enum { kNoChoice, kOpenLink, kCopyLink, kMessagePerson, kCopyPerson, kEditChoice } ContextChoice;  // Edit items follow
+
+static void Offer(MenuHandle menu, unsigned char *choices, ContextChoice choice, ConstStringPtr text, Boolean isEnabled) {
+    short item = CountMItems(menu) + 1;
+    AppendMenu(menu, text);
+    if (isEnabled) EnableItem(menu, item);
+    else DisableItem(menu, item);
+    choices[item] = choice;
+}
+
+static void Copy(const unsigned char *text, short length) {
+    ZeroScrap();
+    PutScrap(length, 'TEXT', (Ptr)text);
+}
+
+// Selects the row under the pointer, as the menu is about it, and returns its number or -1.
+static short SelectRowAt(Chat *chat, Point where) {
+    ListPtr list = *chat->people;
+    Cell cell, old;
+    SetPt(&cell, 0, list->visible.top + (where.v - list->rView.top) / list->cellSize.v);
+    if (cell.v >= list->dataBounds.bottom || where.h >= list->rView.right) return -1;
+    SetPt(&old, 0, 0);
+    while (LGetSelect(true, &old, chat->people)) LSetSelect(false, old, chat->people);
+    LSetSelect(true, cell, chat->people);
+    return cell.v;
+}
+
+static void ClickForMenu(Chat *chat, Point where, const Layout *layout) {
+    MenuHandle menu;
+    unsigned char choices[16];
+    Str255 link;
+    Person person;
+    Point corner = where;
+    long choice;
+    short scrap;
+    long offset;
+
+    if (chat->people != NULL && PtInRect(where, &layout->people)) {
+        if (!GetPerson(chat->connection, SelectRowAt(chat, where), &person)) return;
+    } else if (PtInRect(where, &layout->transcript) || PtInRect(where, &layout->input)) {
+        person.name[0] = 0;
+        FocusText(chat, PtInRect(where, &layout->input));
+    } else {
+        return;
+    }
+    if ((menu = NewMenu(kContextMenu, "\p")) == NULL) return;
+    if (person.name[0] != 0) {
+        Offer(menu, choices, kMessagePerson, "\pSend Direct Message", CanOpenDirect(chat->window));
+        Offer(menu, choices, kCopyPerson, "\pCopy Name", true);
+    } else {
+        TEHandle text = chat->writes ? chat->input : chat->transcript;
+        Boolean hasSelection = (*text)->selStart < (*text)->selEnd;
+        if (!chat->writes && GetLinkAt(chat, TEGetOffset(where, text), link)) {
+            Offer(menu, choices, kOpenLink, "\pOpen Link", true);
+            Offer(menu, choices, kCopyLink, "\pCopy Link", true);
+            Offer(menu, choices, kNoChoice, "\p-", false);
+        }
+        if (chat->writes) Offer(menu, choices, kEditChoice + kCutItem, "\pCut", hasSelection);
+        Offer(menu, choices, kEditChoice + kCopyItem, "\pCopy", hasSelection);
+        if (chat->writes) {
+            scrap = GetScrap(NULL, 'TEXT', &offset) > 0;
+            Offer(menu, choices, kEditChoice + kPasteItem, "\pPaste", scrap);
+            Offer(menu, choices, kEditChoice + kClearItem, "\pClear", hasSelection);
+        }
+        Offer(menu, choices, kEditChoice + kSelectAllItem, "\pSelect All", (*text)->teLength > 0);
+    }
+    InsertMenu(menu, -1);  // -1: not in the menu bar
+    LocalToGlobal(&corner);
+    InitCursor();
+    choice = PopUpMenuSelect(menu, corner.v, corner.h + 1, 0);
+    DeleteMenu(kContextMenu);
+    DisposeMenu(menu);
+    if (choice >> 16 != kContextMenu) return;
+    SetPort(chat->window);
+    switch (choices[choice & 0xFFFF]) {
+    case kNoChoice: break;
+    case kOpenLink: OpenLink(link + 1, link[0]); break;
+    case kCopyLink: Copy(link + 1, link[0]); break;
+    case kMessagePerson: OpenDirectWindow(chat->window); break;
+    case kCopyPerson: Copy(person.name + 1, person.name[0]); break;
+    default: EditChatWindow(chat->window, choices[choice & 0xFFFF] - kEditChoice);
     }
 }
 
@@ -561,6 +652,10 @@ void ClickInChatWindow(WindowPtr window, const EventRecord *event) {
     SetPort(window);
     GlobalToLocal(&where);
     MakeLayout(chat, &layout);
+    if ((event->modifiers & ControlKey) != 0) {
+        ClickForMenu(chat, where, &layout);
+        return;
+    }
     layout.people.right += kScrollBarWidth;
     if (chat->people != NULL && PtInRect(where, &layout.people)) {
         if (LClick(where, event->modifiers, chat->people)) OpenDirectWindow(window);
@@ -576,7 +671,8 @@ void ClickInChatWindow(WindowPtr window, const EventRecord *event) {
         TEClick(where, extends, chat->transcript);
         // A click that selected nothing
         if (!extends && (*chat->transcript)->selStart == (*chat->transcript)->selEnd) {
-            OpenLinkAt(chat, TEGetOffset(where, chat->transcript));
+            Str255 link;
+            if (GetLinkAt(chat, TEGetOffset(where, chat->transcript), link)) OpenLink(link + 1, link[0]);
         }
     } else if (PtInRect(where, &layout.input)) {
         if (!chat->writes) FocusText(chat, true);

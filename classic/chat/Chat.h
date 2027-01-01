@@ -47,6 +47,7 @@ typedef struct {
 
 extern Settings gSettings;
 extern Boolean gInBackground, gQuit, gHasColor;
+extern Boolean gIsPlatinum;  // Mac OS 8 and later in color: gray dialogs with sunken fields
 
 // `TickCount` as a signed number, so that times can be compared and subtracted.
 static inline long Ticks(void) { return TickCount(); }

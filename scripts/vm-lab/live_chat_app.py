@@ -95,6 +95,17 @@ def find_link(mac: Mac) -> Optional[Tuple[int, int]]:
     return None
 
 
+def show_menu(mac: Mac, x: int, y: int, name: str) -> None:
+    """Hold Control and the button for a picture of the menu, and let go without a choice."""
+    mac.move(x, y)
+    mac._x(["xdotool", "keydown", "ctrl", "mousedown", "1"])
+    time.sleep(1.5)
+    mac.screenshot(name)
+    mac.move(x - 30, y - 20)
+    mac._x(["xdotool", "mouseup", "1", "keyup", "ctrl"])
+    time.sleep(1)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--aft", type=Path, required=True)
@@ -166,6 +177,9 @@ def main() -> int:
                     time.sleep(1)
                     say(macs[name], "I am back", room, f"{name}: I am back")
                     macs[name].screenshot("back")
+                # The menu of a Control-click, on the first person.
+                for name in away:
+                    show_menu(macs[name], 360, 52, "menu")
                 # A click on a web address. System 7.5.5 has no Internet Config, so there it stays plain text.
                 text = "Look at http://example.com/ (and not at http://)."
                 say(macs["Grace"], text, room, f"Grace: {text}")
@@ -174,6 +188,7 @@ def main() -> int:
                     macs[name].screenshot("link")
                 place = find_link(macs["Alan"]) if "Alan" in joined else None
                 if place is not None:
+                    show_menu(macs["Alan"], *place, "link-menu")
                     macs["Alan"].click(*place)
                     time.sleep(20)
                     macs["Alan"].screenshot("link-clicked")
