@@ -24,6 +24,7 @@ private actor PretendLAN: LANPort {
     private var offers: [IPv4Address]
     private var lease: UInt32
     private var refusesRenewal = false
+    private var checksAddresses = false
     private(set) var addresses: [UInt32] = []
     private(set) var ip: [(to: [UInt8], packet: IPv4Packet)] = []
     private(set) var arp: [ARPPacket] = []
@@ -41,7 +42,9 @@ private actor PretendLAN: LANPort {
 
     func setAddresses(_ addresses: [UInt32]) { self.addresses = addresses }
     func refuseRenewal() { refusesRenewal = true }
-    func withdrawOffers() { offers = [] }
+    /// Whether the DHCP server looks for a user of an address before it offers it.
+    func checkAddresses() { checksAddresses = true }
+    func setOffers(_ offers: [IPv4Address]) { self.offers = offers }
     func close() {
         isClosed = true
         feed.finish()
@@ -83,7 +86,19 @@ private actor PretendLAN: LANPort {
         let packet = try #require(IPv4Packet.parse(frame.payload, validateChecksum: true))
         if let udp = UDPPacket.parse(packet.payload, validateChecksum: false), packet.protocolNumber == 17,
            udp.destinationPort == BOOTPConstants.serverPort {
-            try answer(BOOTPPacket.parse(udp.payload))
+            let request = try BOOTPPacket.parse(udp.payload)
+            if checksAddresses, request.dhcpMessageType == .discover, let next = offers.first {
+                let router = IPv4Address(10, 77, 0, 1)
+                let before = arp.count
+                inject(ARPPacket(operation: ARPPacket.request, senderHardware: routerHardware, senderIP: router, targetIP: next))
+                Task { [self] in
+                    try? await Task.sleep(for: .milliseconds(50))
+                    let isUsed = arp.dropFirst(before).contains { $0.operation == ARPPacket.reply && $0.senderIP == next }
+                    if !isUsed { #expect(throws: Never.self) { try self.answer(request) } }
+                }
+            } else {
+                try answer(request)
+            }
         } else {
             ip.append((frame.destination, packet))
         }
@@ -135,6 +150,8 @@ private final class Harness: Sendable {
     let uplink: Int
     let log = PacketFirewallLog()
     let used = Mutex<Set<IPv4Address>>([])
+    /// Of those, the ones whose Mac sent something lately but does not answer now.
+    let silent = Mutex<Set<IPv4Address>>([])
     let place: Mutex<LANHost?>
     let moves = Mutex(0)
     private let received = Mutex<[IPv4Packet]>([])
@@ -154,8 +171,11 @@ private final class Harness: Sendable {
                 return harness.place.withLock { $0 }
             }, pace: 0.1, firewallLog: log
         )
-        let inUse = { @Sendable (address: IPv4Address, _: Bool) in
-            holder.withLock { $0?.used.withLock { $0.contains(address) } ?? false }
+        let inUse = { @Sendable (address: IPv4Address, mustAnswer: Bool) in
+            holder.withLock { harness in
+                guard let harness, harness.used.withLock({ $0.contains(address) }) else { return false }
+                return !mustAnswer || harness.silent.withLock { !$0.contains(address) }
+            }
         }
         let arrive = { @Sendable (data: Data) in
             guard let packet = IPv4Packet.parse(data, validateChecksum: true) else { return }
@@ -246,14 +266,70 @@ struct DirectNetworkTests {
         #expect(await setup.lan.dhcp.last?.ciaddr.rawValue == ip(100).rawValue)
         #expect(network.table.holding(of: ip(100)) != nil)
 
+        // The server has forgotten the lease, as after a restart. It gives the same address again.
         await setup.lan.refuseRenewal()
+        await setup.lan.checkAddresses()
         await network.maintain(uplink: setup.uplink, now: start + .seconds(1200))
+        #expect(network.table.holding(of: ip(100))?.lease != nil)
+        #expect(network.table.holding(of: ip(100))?.isPaused == false)
+        #expect(await setup.lan.addresses == [ip(100).rawValue])
+        #expect(await setup.lan.dhcp.suffix(2).map(\.dhcpMessageType) == [.discover, .request])
+        #expect(await setup.lan.dhcp.suffix(2).allSatisfy { $0.optionValue(.requestedIPAddress) == ip(100).bigEndianData })
+
+        // Now another computer has it.
+        await setup.lan.setOffers([ip(101)])
+        await network.maintain(uplink: setup.uplink, now: start + .seconds(2400))
         #expect(network.table.holding(of: ip(100)) == nil)
 
         // The Mac still uses it. Without the server's word it is not the Mac's anymore.
-        await setup.lan.withdrawOffers()
         #expect(await network.claim(ip(100), for: setup.mac(9)) == false)
         await network.stop()
+    }
+
+    @Test("An address that the DHCP server did not confirm is asked for again, less often each time")
+    func confirmedLater() async throws {
+        let setup = try await Harness(PretendLAN())
+        let network = setup.network
+        setup.used.withLock { $0 = [ip(100)] }
+        #expect(await network.claim(ip(100), for: setup.mac(9)))
+        #expect(network.table.holding(of: ip(100))?.lease == nil)
+
+        let now = ContinuousClock.now + .seconds(70)
+        await network.maintain(uplink: setup.uplink, now: now)
+        #expect(network.table.holding(of: ip(100))?.checkAt == now + .seconds(120))
+        await network.maintain(uplink: setup.uplink, now: now + .seconds(120))
+        #expect(network.table.holding(of: ip(100))?.checkAt == now + .seconds(360))
+
+        await setup.lan.setOffers([ip(100)])
+        await network.maintain(uplink: setup.uplink, now: now + .seconds(360))
+        #expect(network.table.holding(of: ip(100))?.lease != nil)
+        await network.stop()
+    }
+
+    @Test("When no address is left, one comes back from a Mac that sent something lately but doesn't answer")
+    func reclaimed() async throws {
+        let setup = try await Harness(PretendLAN(), range: ip(200)...ip(201))
+        #expect(await setup.network.assign(to: setup.mac(9)) == ip(200))
+        #expect(await setup.network.assign(to: setup.mac(8)) == ip(201))
+        setup.used.withLock { $0 = [ip(200), ip(201)] }
+        #expect(await setup.network.assign(to: setup.mac(7)) == nil)
+        setup.silent.withLock { $0 = [ip(201)] }
+        #expect(await setup.network.assign(to: setup.mac(7)) == ip(201))
+        #expect(setup.network.table.holding(of: ip(200))?.client == setup.mac(9))
+        await setup.network.stop()
+    }
+
+    @Test("A Mac that was connected to another network keeps its address", arguments: [false, true])
+    func otherUplink(oldOneAnswers: Bool) async throws {
+        let setup = try await Harness(PretendLAN(offers: [ip(100)]))
+        #expect(await setup.network.assign(to: setup.mac(9)) == ip(100))
+        setup.used.withLock { $0 = oldOneAnswers ? [ip(100)] : [] }
+        let second = await setup.network.attach(interface: "second", isInUse: { _, _ in false }, send: { _ in }).id
+        let moved = DirectClient(AppleTalkAddress(network: 2, node: 9, socket: 72), uplink: second)
+        #expect(await setup.network.claim(ip(100), for: moved) == !oldOneAnswers)
+        #expect(setup.network.table.holding(of: ip(100))?.client == (oldOneAnswers ? setup.mac(9) : moved))
+        #expect(setup.network.table.holding(of: ip(100))?.lease != nil)
+        await setup.network.stop()
     }
 
     @Test("A lease that the server doesn't renew in time ends when it runs out")

@@ -313,8 +313,9 @@ actor DirectNetwork {
             claimed.formUnion(candidates)
             defer { claimed.subtract(candidates) }
             // A Mac that had its address before this program started does not answer ARP: that is done here.
+            // One that lost it just now, for not answering, has sent something lately all the same.
             async let answered = probe(candidates)
-            async let asked = usedByMacs(candidates)
+            async let asked = usedByMacs(candidates, mustAnswer: round > 0)
             let used = await answered.union(asked)
             for address in used { busy[address] = now + .seconds(600) }
             guard let free = candidates.subtracting(used).min() else { continue }
@@ -324,11 +325,11 @@ actor DirectNetwork {
         return nil
     }
 
-    private func usedByMacs(_ addresses: Set<IPv4Address>) async -> Set<IPv4Address> {
+    private func usedByMacs(_ addresses: Set<IPv4Address>, mustAnswer: Bool) async -> Set<IPv4Address> {
         let questions = uplinks.values.map(\.isInUse)
         return await withTaskGroup(of: IPv4Address?.self) { group in
             for address in addresses {
-                for isInUse in questions { group.addTask { await isInUse(address, false) ? address : nil } }
+                for isInUse in questions { group.addTask { await isInUse(address, mustAnswer) ? address : nil } }
             }
             return await group.reduce(into: []) { if let used = $1 { $0.insert(used) } }
         }
@@ -460,19 +461,32 @@ actor DirectNetwork {
             case .refused, .unanswered:
                 // The Mac does not know, and goes on using the address. So ask for the same one again, like a client
                 // that has to start over (RFC 2131 section 4.4.5).
-                if let new = await obtainLease(for: lease.identity, wanting: address)?.lease {
-                    table.update(address) {
-                        $0.lease = new
-                        $0.checkAt = new.renewAt
-                    }
-                    continue
-                }
+                if await leaseAgain(address, for: lease.identity) { continue }
                 directLogger.warning("The lease of \(address) was not renewed")
                 ended.insert(address)
                 table.drop(address)
                 await updateFilter()
             }
         }
+    }
+
+    /// Gets a new lease for an address that a Mac goes on using.
+    private func leaseAgain(_ address: IPv4Address, for identity: DHCPIdentity) async -> Bool {
+        table.update(address) { $0.isPaused = true }
+        defer { table.update(address) { $0.isPaused = false } }
+        guard let new = await obtainLease(for: identity, wanting: address)?.lease else { return false }
+        guard await probe([address]).isEmpty else {
+            directLogger.warning("The DHCP server offered \(address) again, but another computer uses it")
+            await declineLease(address, new)
+            return false
+        }
+        let isHeld = table.update(address) {
+            $0.lease = new
+            $0.checkAt = new.renewAt
+        }
+        // Given back meanwhile.
+        if !isHeld { await releaseLease(address, new) }
+        return true
     }
 
     /// Asks the DHCP server again about an address that it did not confirm. It may have been starting then. One that
@@ -612,7 +626,8 @@ actor DirectNetwork {
         // Another computer that is checking the same address right now.
         if sender.isZero, probing[target] != nil { probeAnswers.insert(target) }
 
-        if table.holding(of: sender) != nil {
+        if let holding = table.holding(of: sender) {
+            guard !holding.isPaused else { return }
             // Another computer uses the address of a Mac. Defend it, at most every ten seconds (section 2.4).
             if lastDefense[sender].map({ .now - $0 >= .seconds(10) }) ?? true {
                 lastDefense[sender] = .now
@@ -621,7 +636,7 @@ actor DirectNetwork {
             }
             return
         }
-        let isForMac = table.holding(of: target) != nil
+        let isForMac = table.holding(of: target)?.isPaused == false
         let wasAskedFor = resolving.contains(sender) && packet.operation == ARPPacket.reply
         if host.subnet.isUsableHost(sender) {
             table.learn(sender, at: hardwareAddress, addsNew: wasAskedFor || isForMac)
@@ -672,7 +687,7 @@ actor DirectNetwork {
             receiveDHCP(udp.payload)
             return
         }
-        guard let holding = table.holding(of: packet.destination) else { return }
+        guard let holding = table.holding(of: packet.destination), !holding.isPaused else { return }
         // Each fragment on its own first, then what they make together.
         if let rule = PacketFirewall.violation(inIPv4: data) {
             recordBlocked(packet, by: rule)

@@ -178,7 +178,8 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
     func nodes(named name: NBPName) async -> [AppleTalkAddress] {
         guard let socket = lock.withLock({ ownSocket }) else { return [] }
         let address = socket.boundAddress
-        let router = name.zone == "*" ? nil : await AppleTalkZoneDiscovery.probeRouter(
+        // A router asks on all cables of the zone, and Macs list the servers of all of them together.
+        let router = await AppleTalkZoneDiscovery.probeRouter(
             io: socket, replySocket: address.socket, timeout: .milliseconds(400)
         )
         let found = try? await AppleTalkZoneDiscovery.nbpLookup(

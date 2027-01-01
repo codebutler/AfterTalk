@@ -7,6 +7,7 @@
 import Foundation
 import Synchronization
 import Testing
+import TestSupport
 import AppleTalkCore
 import AppleTalkRouter
 import MacIPGateway
@@ -700,6 +701,18 @@ struct DialInLimitsTests {
             await server.stop()
             #expect(await !server.snapshot().isRunning)
         }
+    }
+
+    @Test("A serial port that can't be opened is reported, and not called active", .timeLimit(.minutes(2)))
+    func missingSerialPort() async throws {
+        let server = ARAPServer(configuration: ARAPServerConfiguration(
+            serialDevicePath: "/dev/no-such-modem", tcpPort: 0
+        ))
+        try await server.start()
+        #expect(await eventually(within: .seconds(60)) { await server.snapshot().serialProblem != nil })
+        #expect(await !server.snapshot().serialActive)
+        await server.stop()
+        #expect(await server.snapshot().serialProblem == nil)
     }
 
     @Test("A device that does not open leaves no session behind")

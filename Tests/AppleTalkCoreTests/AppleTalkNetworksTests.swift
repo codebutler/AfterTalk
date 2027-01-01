@@ -325,6 +325,51 @@ struct AppleTalkNetworksTests {
         await service.stop()
     }
 
+    @Test("A lookup on all networks asks one that has two interfaces only once")
+    func clientsOfOneCable() async throws {
+        let networks = networks(Interfaces(["en0@office", "en1@office", "en2@lab"]))
+        let asked = try await withAppleTalkClients(on: networks) { $0.count }
+        #expect(asked == 2)
+    }
+
+    @Test("A name that another computer has too is reported, until that one is gone")
+    func takenName() async throws {
+        let networks = networks(Interfaces(["en0@office", "en1@office", "en2@lab"]))
+        let other = AppleTalkSocketHost(io: cables.port(on: "office"), interface: "other")
+        try await other.start()
+        try other.openSocket(200).registerNBPName(object: "FILES", type: "AFPServer", zone: "*")
+        let service = files(on: networks), free = files(on: networks, name: "More")
+        try await service.start()
+        try await free.start()
+        @Sendable func taken() async -> [String?] { await service.places.sorted { $0.interface < $1.interface }.map(\.takenName) }
+        #expect(await eventually(within: .seconds(40)) { await taken() == ["Files", "Files", nil] })
+        let places = await service.places.map { AppleTalkServedNetwork($0, address: nil) }
+        #expect(places.filter { $0.warning?.contains("“Files”") == true }.count == 2)
+
+        await other.stop()
+        for _ in 0..<AppleTalkNetworks.compareEvery { #expect(await time.finish(AppleTalkNetworks.watchInterval)) }
+        #expect(await eventually(within: .seconds(40)) { await taken() == [nil, nil, nil] })
+        // This computer's own interfaces on one cable are no other computer.
+        await networks.compare()
+        #expect(await free.places.allSatisfy { $0.takenName == nil })
+        await service.stop()
+        await free.stop()
+    }
+
+    @Test("A computer with the same name on another cable of the zone is reported too")
+    func takenNameInZone() async throws {
+        cables.join(["office", "lab"])
+        let networks = networks(Interfaces(["office"]))
+        let other = AppleTalkSocketHost(io: cables.port(on: "lab"), interface: "other")
+        try await other.start()
+        try other.openSocket(200).registerNBPName(object: "Files", type: "AFPServer", zone: "*")
+        let service = files(on: networks)
+        try await service.start()
+        #expect(await eventually(within: .seconds(40)) { await service.places.first?.takenName == "Files" })
+        await service.stop()
+        await other.stop()
+    }
+
     @Test("A name for one cable is shown on each cable of a zone, and once where two interfaces share a cable")
     func namesForOneCable() async throws {
         cables.join(["office", "lab"])

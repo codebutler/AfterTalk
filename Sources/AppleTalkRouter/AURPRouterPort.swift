@@ -37,8 +37,10 @@ public actor AURPRouterPort: RouterPort {
     private var rxTask: Task<Void, Never>?
     private var timer = AURPSessionTimer()
     private var rxContinuation: AsyncStream<Data>.Continuation?
-    /// Warns when the peer has not answered after ``handshakeTimeout``.
+    /// Runs for ``handshakeTimeout`` after the start, then warns if the peer has not answered.
     private var answerCheck: Task<Void, Never>?
+    /// Resumed when the peer's first routes and zones are known, or ``answerCheck`` ends.
+    private var routeWaiters: [CheckedContinuation<Void, Never>] = []
 
     private var onPacketCallback: (@Sendable (IncomingRouterPacket) -> Void)?
     private var onExteriorEventCallback: (@Sendable (ExteriorPortRoutingEvent) async -> Void)?
@@ -147,7 +149,8 @@ public actor AURPRouterPort: RouterPort {
         // The peer's routes come as events whenever it answers. Waiting here would hold up the other ports.
         if !passiveOnly && !isWildcard {
             answerCheck = Task { [weak self, handshakeTimeout] in
-                guard (try? await Task.sleep(for: handshakeTimeout)) != nil else { return }
+                // Cancelled when there is nothing to wait for anymore.
+                guard (try? await Task.sleep(for: handshakeTimeout)) != nil, !Task.isCancelled else { return }
                 await self?.warnWithoutAnswer()
             }
         }
@@ -197,7 +200,7 @@ public actor AURPRouterPort: RouterPort {
         session = nil
         link = nil
         answerCheck?.cancel()
-        answerCheck = nil
+        endRouteWait()
 
         timer.cancel()
         rxTask?.cancel()
@@ -218,7 +221,19 @@ public actor AURPRouterPort: RouterPort {
 
     // MARK: - Session Driving & Packet Handling
 
+    public func waitForFirstRoutes() async {
+        guard answerCheck != nil, session?.isZoneDiscoveryComplete == false else { return }
+        await withCheckedContinuation { routeWaiters.append($0) }
+    }
+
+    private func endRouteWait() {
+        answerCheck = nil
+        for waiter in routeWaiters { waiter.resume() }
+        routeWaiters = []
+    }
+
     private func warnWithoutAnswer() {
+        endRouteWait()
         guard isOpen, session?.isReceiverOpen != true else { return }
         portLogger.warning("AURP router port '\(id)' got no answer from its peer yet; it keeps trying")
     }
@@ -252,6 +267,10 @@ public actor AURPRouterPort: RouterPort {
                 routes: session.routes.values.sorted { $0.rangeStart < $1.rangeStart },
                 zonesByNetwork: session.zones
             ))
+        }
+        if answerCheck != nil, session?.isZoneDiscoveryComplete == true {
+            answerCheck?.cancel()
+            endRouteWait()
         }
         armTimer()
     }

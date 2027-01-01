@@ -341,6 +341,8 @@ public actor AppleTalkRouter {
         if onlyIfFree {
             let detachGen = portDetachGenerations[port.id] ?? 0
             await waitForProbes(overlapping: port)
+            // A tunnel may lead to the same network, which is known only when its peer has answered.
+            for active in Array(activePorts.values) { await active.port.waitForFirstRoutes() }
             guard isRunning, lifecycleGeneration == gen, (portDetachGenerations[port.id] ?? 0) == detachGen else {
                 throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
             }

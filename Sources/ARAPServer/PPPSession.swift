@@ -702,7 +702,11 @@ public actor PPPSession {
                     case .accm:
                         // The peer needs these characters escaped, so that joins what this side needs
                         // (RFC 1662 section 7.1). The framer takes escaped characters in any case.
-                        if let needed = LCPOptionCodec.decodeUInt32(opt.value) { proposedACCM |= needed }
+                        if let needed = LCPOptionCodec.decodeUInt32(opt.value) {
+                            proposedACCM |= needed
+                            // From now on such a character that arrives by itself came from the line (section 4.2).
+                            framer.rxACCM = proposedACCM
+                        }
                     case .magicNumber:
                         // Loopback or duplicate magic number: pick a fresh non-zero random magic.
                         localMagicNumber = UInt32.random(in: 1...UInt32.max)
@@ -922,7 +926,8 @@ public actor PPPSession {
 
         // Apply negotiated RFC 1662 / RFC 1661 framing options now that LCP is Opened.
         framer.txACCM = peerACCM
-        framer.rxACCM = 0x0000_0000
+        // A peer that refuses the option escapes them all.
+        framer.rxACCM = proposeACCM ? proposedACCM : PPPConstants.defaultACCM
         framer.txProtocolCompression = peerRequestedPFC
         framer.txAddressControlCompression = peerRequestedACFC
 

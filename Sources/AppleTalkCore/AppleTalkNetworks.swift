@@ -109,7 +109,11 @@ public actor AppleTalkNetworks {
         }
     }
 
-    private enum NameCheck { case due, unique, taken }
+    private enum NameCheck: Equatable {
+        case due(wasTaken: Bool), unique, taken
+        /// Also while it is checked again, so that the warning does not come and go.
+        var isTaken: Bool { self == .taken || self == .due(wasTaken: true) }
+    }
 
     private let find: @Sendable () async -> [String]
     private let make: @Sendable (_ interface: String) async throws -> AppleTalkNetwork
@@ -129,13 +133,14 @@ public actor AppleTalkNetworks {
     private var watching: Task<Void, Never>?
     private var comparing: Task<Void, Never>?
     private var compareAgain = false
+    private var isComparing = false
     private var finds = (started: 0, applied: 0)
     private var waiters: [(isDone: (isolated AppleTalkNetworks) -> Bool, continuation: CheckedContinuation<Void, Never>)] = []
 
     /// How often to look for interfaces, and for servers that could not start.
     static let watchInterval = Duration.seconds(5)
     /// Rounds of ``watchInterval`` between two comparisons of the networks.
-    private static let compareEvery = 6
+    static let compareEvery = 6
 
     /// - Parameters:
     ///   - find: The interfaces to use now, the preferred one first. Asked again every few seconds.
@@ -245,7 +250,7 @@ public actor AppleTalkNetworks {
                 interface: member.interface, server: member.servers[service]?.server,
                 problem: member.openError ?? member.problems[service]?.error,
                 sameNetworkAs: members.first { $0.order == member.hiddenBehind }?.interface,
-                takenName: member.names[service]?.filter { $0.value == .taken }.map(\.key.object).min()
+                takenName: member.names[service]?.filter(\.value.isTaken).map(\.key.object).min()
             )
         }
     }
@@ -253,7 +258,7 @@ public actor AppleTalkNetworks {
     /// Returns when it is known which of the networks that are open now are the same.
     fileprivate func waitUntilCompared() async {
         await wait { networks in
-            networks.comparing == nil || networks.members.filter { $0.network != nil }.count < 2
+            !(networks.compareAgain || networks.isComparing) || networks.members.filter { $0.network != nil }.count < 2
         }
     }
 
@@ -405,7 +410,7 @@ public actor AppleTalkNetworks {
             member.servers[service] = (server, joining)
             let names = network.registeredNames.filter { !namesBefore.contains($0) }
             if !names.isEmpty {
-                member.names[service] = Dictionary(names.map { ($0, .due) }) { first, _ in first }
+                member.names[service] = Dictionary(names.map { ($0, .due(wasTaken: false)) }) { first, _ in first }
                 startChecking()
             }
             if member.problems.removeValue(forKey: service) != nil { startComparing() }
@@ -451,7 +456,10 @@ public actor AppleTalkNetworks {
             while true {
                 if self.compareAgain {
                     self.compareAgain = false
+                    self.isComparing = true
                     await self.compare()
+                    self.isComparing = false
+                    self.settled()
                 } else if let (member, service, name) = self.nextName() {
                     await self.check(name, of: service, on: member)
                 } else {
@@ -459,7 +467,6 @@ public actor AppleTalkNetworks {
                 }
             }
             self.comparing = nil
-            self.settled()
         }
     }
 
@@ -469,7 +476,7 @@ public actor AppleTalkNetworks {
     private func checkTakenNamesAgain() {
         for member in members {
             for service in member.names.keys {
-                member.names[service] = member.names[service]?.mapValues { $0 == .taken ? .due : $0 }
+                member.names[service] = member.names[service]?.mapValues { $0 == .taken ? .due(wasTaken: true) : $0 }
             }
         }
     }
@@ -477,7 +484,7 @@ public actor AppleTalkNetworks {
     private func nextName() -> (Member, service: Int, NBPName)? {
         for member in members where member.network != nil {
             for (service, names) in member.names {
-                if let name = names.first(where: { $0.value == .due })?.key { return (member, service, name) }
+                if let name = names.first(where: { $0.value == .due(wasTaken: false) || $0.value == .due(wasTaken: true) })?.key { return (member, service, name) }
             }
         }
         return nil

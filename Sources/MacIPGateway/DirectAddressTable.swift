@@ -47,6 +47,9 @@ struct DirectHolding: Equatable, Sendable {
     var checkAt: ContinuousClock.Instant
     /// How often the DHCP server was asked in vain to confirm an address without a lease.
     var unconfirmed = 0
+    /// The DHCP server is asked for the address anew, so this computer does not answer for it: many servers look
+    /// first whether somebody has it (RFC 2131 section 2.2).
+    var isPaused = false
 }
 
 /// The addresses held for Macs, and the other computers of the local network. Behind a lock, because name
