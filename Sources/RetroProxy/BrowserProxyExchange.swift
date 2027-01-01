@@ -79,9 +79,10 @@ public enum BrowserProxyExchange {
     /// Undoes compression and makes a response usable for a browser that has no TLS: links and
     /// redirects lead to `http://`, and cookies are not marked `Secure` (RFC 6265 §4.1.2.5).
     public static func clientResponse(
-        _ response: HTTPResponse, mode: RetroTransformMode, isHead: Bool = false
+        _ response: HTTPResponse, mode: RetroTransformMode, method: String = "GET"
     ) throws -> HTTPResponse {
-        var response = response
+        let isHead = method == "HEAD"
+        var response = response.withRedirectForOldBrowsers(isRepeatable: isHead || method == "GET")
         if !isHead, !response.body.isEmpty {
             response.body = try HTTPDecompressor.decompress(
                 response.body, contentEncoding: response.headerValue(named: "Content-Encoding"),

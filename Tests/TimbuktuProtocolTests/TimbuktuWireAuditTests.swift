@@ -147,6 +147,20 @@ struct TimbuktuWireAuditTests {
         }
     }
 
+    @Test("A refused screen size leaves the picture as it was")
+    func refusedScreenSize() throws {
+        let decoder = TimbuktuQDPDecoder(initialWidth: 640, initialHeight: 480, initialDepth: 8)
+        _ = try decoder.feed(Data(TimbuktuQDPEncoder.encodeStreamHeader(width: 640, height: 480, depth: 8, qdpVersion: 11)))
+        // New sizes in turn, until the decoder finds that it is too much work for so little data.
+        var payload: [UInt8] = []
+        for turn in 0..<2_000 {
+            let height = turn.isMultiple(of: 2) ? 481 : 480
+            payload += [0x39, 0x80, UInt8(height >> 8), UInt8(height & 0xFF), 0x80, 0x02, 0x80]
+        }
+        #expect(throws: TimbuktuError.self) { _ = try decoder.feed(Data(TimbuktuQDPEncoder.wrapChunk(payload: payload))) }
+        #expect(decoder.snapshot().rgba.count == decoder.width * decoder.height * 4)
+    }
+
     /// Host side that ends the stream at once and counts `close()` calls.
     private actor EndedStream: TimbuktuStreamTransport {
         private(set) var closeCount = 0

@@ -351,6 +351,21 @@ struct RemoteHostInspectorTests {
             #expect((info.sourceStatus["ana_deep"] == .succeeded) == reached, "\(String(describing: info.lastError))")
         }
     }
+
+    @Test("A Finder that answers nothing is a failure, one that answers a part is not")
+    func finderAnswers() async throws {
+        await #expect(throws: PPCError.self) {
+            try await RemoteHostInspectorService.askFinder { _ in throw PPCError.protocolError("no") }
+        }
+        await #expect(throws: PPCError.self) { try await RemoteHostInspectorService.askFinder { _ in nil } }
+        var questions = 0
+        _ = try await RemoteHostInspectorService.askFinder { event in
+            questions += 1
+            if questions > 1 { throw PPCError.protocolError("no") }
+            return .reply(to: event, directObject: .text("8.1"))
+        }
+        #expect(questions == 7)
+    }
 }
 
 private final class StageRecorder: @unchecked Sendable {

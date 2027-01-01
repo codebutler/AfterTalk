@@ -56,7 +56,7 @@ public enum VintagePrinterEncoder {
     /// after it are left out, because they would only move the next job down the page. So are blank lines
     /// at the end of a text without one: after a full page they would begin an empty sheet.
     static func appendTextAndFormFeed(_ text: String, to out: inout Data) {
-        let normalized = text
+        let normalized = PrintOutputBackend.withoutByteOrderMark(text)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         var scalars = normalized.unicodeScalars[...]
