@@ -234,11 +234,13 @@ AfterTalk supports every common way vintage Macs connect to a local network — 
 
 ## Computer name
 
-Other computers see everything you share under one name: the file server, printers, NetBoot server, time server and dial-in server. It starts out as the name that your computer already has. To change it, open **Settings → Network → Networks** and edit **Computer Name**. A service that is on takes the new name the next time it starts.
+Other computers see everything you share under one name: the file server, printers, NetBoot server, time server and dial-in server. It’s also your name in [chat rooms](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/docs/chat/) and for your [peers](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/docs/peers/). It starts out as the name that your computer already has. To change it, open **Settings → Network → Networks** and edit **Computer Name**. A service that is on takes the new name the next time it starts.
 
 Every computer on your network needs a name of its own. If another one already uses yours, AfterTalk tells you in the settings of the services you share, because a Mac can’t tell the two apart.
 
-Printers add their type to the name, such as `Studio LaserWriter`, and the NetBoot server adds `NetBoot`. Your name for [AfterTalk Peers](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/docs/peers/) is separate, because strangers may see it.
+Printers add their type to the name, such as `Studio LaserWriter`, and the NetBoot server adds `NetBoot`.
+
+Strangers see the name too if you open the [Lobby](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/docs/chat/#meet-other-aftertalk-users-in-the-lobby) or let others find you in the peer directory. If you don’t want them to know who you are, choose a name such as `Studio` instead of `Anna’s Mac`.
 
 ## Ethernet (EtherTalk)
 
@@ -1427,7 +1429,7 @@ Connections are end-to-end encrypted, and you decide what each friend can use. F
 
 ## Link with a friend
 
-1. Both of you open **Settings → Peers**. Check your **Display Name**, which your friends will see, and click **Start** if Peer Sharing is off.
+1. Both of you open **Settings → Peers**. Your friends will see your [Computer Name](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/docs/transports/#computer-name). Click **Start** if Peer Sharing is off.
 2. Click **Create Invite Link…** and send the link to your friend privately. It works once. You can also send your permanent code, with **Copy My Peer Code**.
 3. Have your friend click **Add Peer…**, paste the invite link or peer code, and click **Send Request**.
 4. In **Requests**, double-click the incoming request. Compare the public key fingerprint with your friend over the phone or another separate channel before approving it.
@@ -1624,10 +1626,10 @@ Mac users can change their password in the Chooser if it’s stored in the vault
 
 ### Share with friends
 
-Add a `p2p` service to let [friends you trust](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/docs/peers/) use this computer’s folders and printers over the internet:
+Add a `p2p` service to let [friends you trust](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/docs/peers/) use this computer’s folders and printers over the internet. They see the name you gave it with `--host-name`:
 
 ```bash
-aft daemon config add-service p2p --config-json '{"display_name": "Studio Pi"}'
+aft daemon config add-service p2p
 aft daemon config add-service afp_server --config-json '{
   "server_name": "Studio Pi",
   "enable_tcp": true,
@@ -2058,15 +2060,15 @@ AfterTalk can host a chat room for the vintage Macs on your network. They connec
 ## Open a room
 
 1. Open **Settings → Chat**.
-2. Enter a **Room Name** and the **Nickname** you want to use.
+2. Enter a **Room Name**.
 3. Click **Start**. The room appears on every network AfterTalk uses, including any you connect later.
 
-![Chat settings in AfterTalk with the room name and the nickname](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/gui/light/settings-chat.png)
-![Chat settings in AfterTalk with the room name and the nickname](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/gui/dark/settings-chat.png)
+![Chat settings in AfterTalk with the room name](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/gui/light/settings-chat.png)
+![Chat settings in AfterTalk with the room name](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/gui/dark/settings-chat.png)
 
 *Chat settings in AfterTalk*
 
-To start chatting, click **Activity…**, then **Open Chat Window**. Closing the window takes you out of the room, but the room stays open for everyone else. It also reopens whenever you start AfterTalk, until you click **Stop**.
+To start chatting, click **Activity…**, then **Open Chat Window**. Others see you under your [Computer Name](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/docs/transports/#computer-name), here and in every other room. Closing the window takes you out of the room, but the room stays open for everyone else. It also reopens whenever you start AfterTalk, until you click **Stop**.
 
 ![A chat room in AfterTalk with messages from two vintage Macs and the list of people](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/gui/light/chat-room.png)
 ![A chat room in AfterTalk with messages from two vintage Macs and the list of people](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/gui/dark/chat-room.png)
@@ -2138,21 +2140,21 @@ Latecomers can catch up: the room keeps its last 500 lines and shows them to any
 
 ## Chat from Terminal
 
-Open a room and chat in it as Ada:
+Open a room and chat in it:
 
 ```bash
-aft chat serve --name "Lounge" --nickname Ada
+aft chat serve --name "Lounge" --join
 ```
 
-Type a message and press Return to send it. Typing `/me waves` shows up as “Ada waves”. Press Control-C to close the room.
+Type a message and press Return to send it. Typing `/me waves` shows up as “Studio waves” if your computer is called Studio. To use another name, add `--computer-name Attic`. Press Control-C to close the room.
 
-Leave out `--nickname` to host the room without joining it. The room is open on all your Ethernet networks and LocalTalk over UDP; add `--interface en0` to limit it to one.
+Leave out `--join` to host the room without joining it. The room is open on all your Ethernet networks and LocalTalk over UDP; add `--interface en0` to limit it to one.
 
 To find and join someone else’s room, name the network to look on:
 
 ```bash
 aft chat rooms --interface en0
-aft chat join "Lounge" --nickname Ben --interface en0
+aft chat join "Lounge" --interface en0
 ```
 
 To keep a room open in the background, add it to the [AfterTalk daemon](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/docs/remote-daemon/):
@@ -2165,7 +2167,7 @@ See [`aft chat`](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/docs/c
 
 ## Who can join your room
 
-Anyone who can reach your AppleTalk network can join the room and read the conversation, including people on networks you’ve linked to yours. These rooms have no passwords or encryption, and people can pick any nickname that you aren’t using in the room yourself. Private messages in AfterTalk Chat aren’t encrypted either.
+Anyone who can reach your AppleTalk network can join the room and read the conversation, including people on networks you’ve linked to yours. These rooms have no passwords or encryption, and people on vintage Macs can pick any nickname except the name of your computer while you’re in the room. Private messages in AfterTalk Chat aren’t encrypted either.
 
 ## Meet other AfterTalk users in the Lobby
 
@@ -2179,9 +2181,9 @@ The Lobby is a single chat room shared over the internet by [trusted peers](http
 
 *The Lobby*
 
-Others see you only while the window is open. The list on the right shows each computer that runs AfterTalk, with its people and vintage Macs below it. Messages from the last seven days that you missed arrive once you’re connected to a friend.
+Others see you only while the window is open. The list on the right shows each computer that runs AfterTalk. Its name also stands for the person using it. People on vintage Macs are listed below the computer they’re connected through. Messages from the last seven days that you missed arrive once you’re connected to a friend.
 
-Expect to meet people you don’t know. Everyone in the Lobby can see your name, your computer’s name and what you write. They can’t see your peer code, and being in the Lobby together doesn’t give them access to your folders, printers or Macs.
+Expect to meet people you don’t know. Everyone in the Lobby can see your computer’s name and what you write. If you don’t want strangers to know your own name, leave it out of your [Computer Name](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/docs/transports/#computer-name). They can’t see your peer code, and being in the Lobby together doesn’t give them access to your folders, printers or Macs.
 
 ### Trust someone you meet
 
@@ -2189,7 +2191,7 @@ To share files and printers with someone, select their computer and click **Trus
 
 ### Check who someone is
 
-Anyone can give a computer any name. To see whether a computer really is your friend’s, right-click it or someone at it in the list and choose **Get Info**. The window shows whether the computer is one of your trusted peers, and its ID. Ask your friend to choose **Get Info** for **This computer** and read the ID to you, for example on the phone. If the two match, it’s the right computer.
+Anyone can give a computer any name. To see whether a computer really is your friend’s, right-click it or someone at it in the list and choose **Get Info**. The window shows whether the computer is one of your trusted peers, and its ID. Ask your friend to choose **Get Info** for the first computer in the list, which is their own, and read the ID to you, for example on the phone. If the two match, it’s the right computer.
 
 For your trusted peers you see the Peer ID. Everyone else has a separate Lobby ID there, because the Lobby doesn’t tell strangers your Peer ID. You can select and copy both.
 
@@ -2221,20 +2223,20 @@ To hide everything from a computer, click **Block** in the conversation, or righ
 
 ### Vintage Macs in the Lobby
 
-While Peer Sharing is on, vintage Macs on your network can join too: the room **Lobby** shows up in AfterTalk Chat and GlobalTalk Chat. AfterTalk Chat lists everyone under the computer they’re at. In GlobalTalk Chat, Ben at Anna’s computer appears as “Anna/Ben”. Only Macs on the same network as your computer see your Lobby, not those behind a router.
+While Peer Sharing is on, vintage Macs on your network can join too: the room **Lobby** shows up in AfterTalk Chat and GlobalTalk Chat. AfterTalk Chat shows the same list of computers as AfterTalk. In GlobalTalk Chat, someone on a vintage Mac called Ben, connected through the computer Studio, appears as “Studio/Ben”, and the person at Studio itself as “Studio/AfterTalk”. Only Macs on the same network as your computer see your Lobby, not those behind a router.
 
 ### Use the Lobby from Terminal
 
 ```bash
-aft p2p run --lobby-name Ada
+aft p2p run --join-lobby
 ```
 
-Type `/trust Anna` to make the computer Anna a trusted peer. The person there has to agree first.
+Others see the name of your computer; add `--name Attic` to use another one. Type `/trust Studio` to make the computer Studio a trusted peer. The person there has to agree first.
 
 To write to one person, type their computer’s name after `/msg`. `/block` and `/unblock` hide and show what comes from a computer. Put names with spaces in quotes:
 
 ```text
-/msg Anna Are you there?
+/msg Studio Are you there?
 /msg "Ben's Mac" Hello
 /block Noisy
 ```
@@ -2860,20 +2862,20 @@ aft router start --phase1-transition \
 
 Manage your encrypted peer identity, invites, trust requests, folder ACLs, and run the headless Internet Peering daemon.
 
-| Subcommand                                                  | Description                                                                                                     | Key flags / arguments                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `aft p2p id`                                                | Print your Peer Code (`aft1…`), invite URI, and fingerprint                                                     | `--seed-hex <64-hex>` (the identity of `p2p run --seed-hex`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `aft p2p invite`                                            | Generate a single-use auto-approve invite link                                                                  | `--apple-share` / `--no-apple-share`, `--printing`, `--bridge`, `--name <name>`, `--expires-hours <168>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `aft p2p trust <ref>`                                       | Send a signed Trust Request to a Peer Code or Invite URI                                                        | `--note <text>`, `--name <name>`, `--zone <AfterTalk>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `aft p2p approve <peer>`                                    | Approve a pending incoming request                                                                              | `--printing`, `--bridge`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `aft p2p ignore <peer>` / `cancel <peer>`                   | Dismiss an incoming or cancel an outgoing request                                                               | `<peer>` (ID prefix or fingerprint)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `aft p2p permissions <peer>`                                | Update per-peer sharing flags                                                                                   | `--apple-share` / `--no-apple-share`, `--printing` / `--no-printing`, `--bridge` / `--no-bridge`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `aft p2p share-acl <peer> <share> <level>`                  | Override folder access for one peer                                                                             | `<level>`: `default`, `hidden`, `read_only`, `read_write`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `aft p2p revoke <peer>` / `block <peer>` / `unblock <peer>` | Revoke trust or manage blocked peers                                                                            | `<peer>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `aft p2p directory`                                         | Browse peers advertising on the public directory, including which ones run an incompatible version of AfterTalk | `--wait <4>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `aft p2p status`                                            | Show local identity, trusted peers, pending requests, and blocks                                                | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `aft p2p export` / `import <file>`                          | Back up or restore your encrypted peer identity                                                                 | `export`: `--out <file>`; both: `--passphrase-stdin` (or `AFTERTALK_P2P_PASSPHRASE`, or the prompt)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `aft p2p run`                                               | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers)   | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve-peer <aft1...>` (repeatable), `--auto-approve` (loopback `--relay` only, never with `--bridge-lan`), `--trust <aft1...>` (repeatable), `--lobby-name <name>`, `--lobby` / `--no-lobby`, `--no-lobby-messages-from-anyone`, `--status-json` |
+| Subcommand                                                  | Description                                                                                                     | Key flags / arguments                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft p2p id`                                                | Print your Peer Code (`aft1…`), invite URI, and fingerprint                                                     | `--seed-hex <64-hex>` (the identity of `p2p run --seed-hex`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `aft p2p invite`                                            | Generate a single-use auto-approve invite link                                                                  | `--apple-share` / `--no-apple-share`, `--printing`, `--bridge`, `--name <name>`, `--expires-hours <168>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `aft p2p trust <ref>`                                       | Send a signed Trust Request to a Peer Code or Invite URI                                                        | `--note <text>`, `--name <name>`, `--zone <AfterTalk>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `aft p2p approve <peer>`                                    | Approve a pending incoming request                                                                              | `--printing`, `--bridge`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `aft p2p ignore <peer>` / `cancel <peer>`                   | Dismiss an incoming or cancel an outgoing request                                                               | `<peer>` (ID prefix or fingerprint)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `aft p2p permissions <peer>`                                | Update per-peer sharing flags                                                                                   | `--apple-share` / `--no-apple-share`, `--printing` / `--no-printing`, `--bridge` / `--no-bridge`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `aft p2p share-acl <peer> <share> <level>`                  | Override folder access for one peer                                                                             | `<level>`: `default`, `hidden`, `read_only`, `read_write`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `aft p2p revoke <peer>` / `block <peer>` / `unblock <peer>` | Revoke trust or manage blocked peers                                                                            | `<peer>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `aft p2p directory`                                         | Browse peers advertising on the public directory, including which ones run an incompatible version of AfterTalk | `--wait <4>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `aft p2p status`                                            | Show local identity, trusted peers, pending requests, and blocks                                                | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `aft p2p export` / `import <file>`                          | Back up or restore your encrypted peer identity                                                                 | `export`: `--out <file>`; both: `--passphrase-stdin` (or `AFTERTALK_P2P_PASSPHRASE`, or the prompt)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `aft p2p run`                                               | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers)   | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve-peer <aft1...>` (repeatable), `--auto-approve` (loopback `--relay` only, never with `--bridge-lan`), `--trust <aft1...>` (repeatable), `--join-lobby`, `--lobby` / `--no-lobby`, `--no-lobby-messages-from-anyone`, `--status-json` |
 
 ***
 
@@ -2893,16 +2895,16 @@ aft time query --sntp 127.0.0.1 --port 123
 
 ## `aft chat` — Chat rooms for classic Macs
 
-| Subcommand                       | Description                                                     | Key flags                                                                                                                                                                        |
-| -------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft chat serve`                 | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `-n/--nickname <name>` (to write in it), `--zone <*>`, `-i/--interface <iface>` or `--transport <ethertalk\|ltoudp\|aurp>` (one network only), `--socket <205>` |
-| `aft chat rooms`                 | List the chat rooms on the network                              | `--zone <*>`, `-i/--interface <iface>`, `--transport`                                                                                                                            |
-| `aft chat join <room>`           | Take part in a room, one message per line                       | `-n/--nickname <name>` (required), `--zone <*>`, `-i/--interface <iface>`, `--transport`                                                                                         |
-| `aft chat send <room> <message>` | Send one message and leave                                      | the same as `join`                                                                                                                                                               |
+| Subcommand                       | Description                                                     | Key flags                                                                                                                                                                                    |
+| -------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft chat serve`                 | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `--join` (to write in it), `--computer-name <name>`, `--zone <*>`, `-i/--interface <iface>` or `--transport <ethertalk\|ltoudp\|aurp>` (one network only), `--socket <205>` |
+| `aft chat rooms`                 | List the chat rooms on the network                              | `--zone <*>`, `-i/--interface <iface>`, `--transport`                                                                                                                                        |
+| `aft chat join <room>`           | Take part in a room, one message per line                       | `--computer-name <name>`, `--zone <*>`, `-i/--interface <iface>`, `--transport`                                                                                                              |
+| `aft chat send <room> <message>` | Send one message and leave                                      | the same as `join`                                                                                                                                                                           |
 
 ```bash
-aft chat serve --interface en0 --name "Lounge" --nickname Ada
-aft chat join "Lounge" --nickname Ben --interface en0
+aft chat serve --interface en0 --name "Lounge" --join
+aft chat join "Lounge" --interface en0
 ```
 
 See [Chat Rooms](https://codebutler.github.io/AfterTalk/pr-preview/pr-679/docs/chat/) for how to join from a vintage Mac.
