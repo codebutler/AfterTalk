@@ -592,6 +592,9 @@ struct AFPBackupTests {
 
         // Path traversal and manifest filename remain safely rejected.
         #expect(AFPBackupEngine.sanitizeLocalComponent("..", fallback: "_file") == "_file")
+        // An accent after a separator does not hide it.
+        let accented = AFPBackupEngine.sanitizeLocalComponent("..:\u{301}a/\u{301}b\\\u{301}c", fallback: "_file")
+        #expect(!accented.utf8.contains { $0 == UInt8(ascii: "/") || $0 == UInt8(ascii: "\\") })
         #expect(AFPBackupEngine.sanitizeLocalComponent(".", fallback: "_file") == "_file")
         #expect(AFPBackupEngine.sanitizeLocalComponent("manifest.json", fallback: "_file") == "_file")
     }
@@ -867,6 +870,41 @@ struct AFPBackupTests {
             // The job owner has to decide.
         }
         #expect(try await run(uam: "cleartext").status == .completed)
+    }
+
+    @Test("A chosen login method takes a name and password with accents on an AFP 3 server", arguments: ["dhx2", "dhcast128"])
+    func accentsInChosenLogin(uam: String) async throws {
+        let sourceRoot = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-accents-\(UUID().uuidString)")
+        let destRoot = sourceRoot.appendingPathExtension("backup")
+        try FileManager.default.createDirectory(at: sourceRoot, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: sourceRoot)
+            try? FileManager.default.removeItem(at: destRoot)
+        }
+        let name = uam == "dhx2" ? "DHX2" : "DHCAST128"
+        let server = try await AFPServerCore(
+            config: AFPServerConfig(
+                serverName: "New Mac", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
+                enableBonjour: false, supportedVersions: ["AFP3.2"], supportedUAMs: [name],
+                transportUAMPolicy: AFPTransportUAMPolicy(tcpUAMs: [name]),
+                allowGuest: false, users: AFPServerConfig.makeUsers(username: "Zoë", password: "café")
+            ),
+            volumes: [LocalFilesystemVolume(name: "Macintosh HD", volumeID: 1, rootPath: sourceRoot, readOnly: true)]
+        )
+        let running = Task { _ = try? await server.start() }
+        await server.waitUntilListening()
+        let port = try #require(await server.boundTCPPort)
+        let manifest = try? await AFPBackupManager().runAdHocBackup(
+            config: AFPBackupJobConfig(
+                id: "accents", name: "Accents",
+                transport: AFPBackupTransportConfig(transportType: "tcp", host: "127.0.0.1", port: port, uam: uam),
+                isGuest: false, username: "Zoë", volumeName: "Macintosh HD", destinationPath: destRoot.path
+            ),
+            credentials: AFPBackupCredentials(password: "café")
+        )
+        #expect(manifest?.status == .completed)
+        await server.stop()
+        await running.value
     }
 }
 

@@ -117,6 +117,20 @@ private struct HugeCapacityMockVolume: AFPServerVolume {
 
 @Suite("Classic AFP Server Real-Hardware Quirk Guards (#353)")
 struct AFPQuirkGuardsTests {
+    @Test("A shortened name leads back to its file, also with # in the extension")
+    func shortenedNameWithHashInExtension() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-hash-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = "A long document name that needs cutting.c#1"
+        try Data("x".utf8).write(to: root.appendingPathComponent(name))
+        let volume = LocalFilesystemVolume(name: "V", volumeID: 1, rootPath: root)
+        let entry = try #require(try await volume.enumerate(directoryID: 2, path: "").first)
+        let short = AFPLongNameMangler.mangledName(for: entry.name, nodeID: entry.nodeID)
+        #expect(short.utf8.count <= 31)
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: short).name == name)
+    }
+
 
     private func pstr(_ s: String) -> Data {
         let b = Array(s.utf8)
