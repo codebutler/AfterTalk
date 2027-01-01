@@ -128,7 +128,7 @@ Click **Activity…** to see what’s running or overdue. **Back Up Now** starts
 
 Every backup is an ordinary folder that holds the whole disk as it was at that time. Files that haven’t changed since the last backup don’t take up space again.
 
-If the connection breaks, that backup is marked as failed. It never replaces a complete one. If you cancel a backup, it runs again at its next scheduled time. If you change a backup’s server, disk or folder, it’s due right away. Several Macs can use the same backup folder, and the number of backups to keep applies to each one separately.
+If the connection breaks, that backup is marked as failed. It never replaces a complete one. If you cancel a backup, it runs again at its next scheduled time. If you change a backup’s server, disk or folder, it’s due right away. If the backup disk isn’t connected, the backup stops with a message and runs again once the disk is back. Several Macs can use the same backup folder, and the number of backups to keep applies to each one separately.
 
 A backup can hold up to 500,000 files and folders. If a server has more, set up a separate backup for each of its main folders.
 
