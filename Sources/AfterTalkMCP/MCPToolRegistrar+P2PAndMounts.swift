@@ -32,7 +32,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "p2p_configure",
-            description: "Enable/disable host P2P Trusted Peers and update visibility ('unlisted'|'discoverable'|'public'), privacy_policy, display name, AppleTalk zone, Nostr relay settings, or automatic safe soft-seed local LAN bridging.",
+            description: "Enable/disable host P2P Trusted Peers and update visibility ('unlisted'|'discoverable'|'public'), privacy_policy, display name, AppleTalk zone, Nostr relays, TURN relay, or automatic safe soft-seed local LAN bridging.",
             inputSchema: objSchema(properties: [
                 "enabled": ["type": "boolean"],
                 "visibility": ["type": "string", "enum": ["unlisted", "discoverable", "public"]],
@@ -41,7 +41,10 @@ extension MCPToolRegistrar {
                 "zone": ["type": "string"],
                 "note": ["type": "string"],
                 "relays": ["type": "array", "items": ["type": "string"]],
-                "relay_only": ["type": "boolean"],
+                "turn_server": ["type": "string", "description": "TURN relay for connections that cannot be direct: host, host:port or turn:user:password@host:port. An empty string removes it."],
+                "turn_username": ["type": "string"],
+                "turn_password": ["type": "string"],
+                "relay_only": ["type": "boolean", "description": "Connect to peers only through the TURN relay."],
                 "auto_lan_bridge": ["type": "boolean", "description": "Automatically attach a safe soft-seed local AppleTalk LAN bridge when trusted peers have bridge_local_macs enabled (default true)."],
                 "auto_lan_bridge_interfaces": ["type": "array", "items": ["type": "string"], "description": "Optional explicit local AppleTalk interfaces (e.g. en0, ltoudp, tashtalk@/dev/...) for automatic soft-seed LAN bridging."],
             ]),

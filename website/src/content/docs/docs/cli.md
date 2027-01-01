@@ -38,6 +38,7 @@ Passwords are never command-line options, because every user of the computer can
 | `AFTERTALK_ARAP_PASSWORD` | `aft talk arap` and `aft talk dialin` |
 | `AFTERTALK_PROXY_PASSWORD` | `aft afp serve --proxy-volume` (first volume; `AFTERTALK_PROXY_PASSWORD_2` for the second, and so on) |
 | `AFTERTALK_PROXY_VOLUME_PASSWORD` | Volume password for `--proxy-volume`, numbered the same way |
+| `AFTERTALK_TURN_PASSWORD` | `aft p2p run --turn-server` |
 | `AFTERTALK_P2P_PASSPHRASE` | `aft p2p export` and `aft p2p import` |
 
 ## Common AppleTalk transport options
@@ -404,7 +405,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft p2p directory` | Browse peers advertising on the public directory, including which ones run an incompatible version of AfterTalk | `--wait <4>` |
 | `aft p2p status` | Show local identity, trusted peers, pending requests, and blocks | — |
 | `aft p2p export` / `import <file>` | Back up or restore your encrypted peer identity | `export`: `--out <file>`; both: `--passphrase-stdin` (or `AFTERTALK_P2P_PASSPHRASE`, or the prompt) |
-| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve`, `--trust <aft1...>` (repeatable), `--status-json` |
+| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve`, `--trust <aft1...>` (repeatable), `--status-json` |
 
 ---
 

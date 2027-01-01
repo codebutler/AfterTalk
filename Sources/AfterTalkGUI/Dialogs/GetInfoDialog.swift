@@ -165,7 +165,7 @@ struct GetInfoDialog: Screen {
                 SameLine(offsetFromStartX: valueX)
                 WithFont(valueFont) { [self] in
                     SetNextItemWidth(48)
-                    InputText("##edit_type_\(entry.windowID)", text: entry.$editType, bufferSize: 5)
+                    InputText("##edit_type_\(entry.windowID)", text: Self.fourCharacters(entry.$editType))
                         .onSubmit { [self] in applyTypeCreator() }
                         .onDeactivatedAfterEdit { [self] in applyTypeCreator() }
                 }
@@ -177,7 +177,7 @@ struct GetInfoDialog: Screen {
                 SameLine(spacing: 5)
                 WithFont(valueFont) { [self] in
                     SetNextItemWidth(48)
-                    InputText("##edit_creator_\(entry.windowID)", text: entry.$editCreator, bufferSize: 5)
+                    InputText("##edit_creator_\(entry.windowID)", text: Self.fourCharacters(entry.$editCreator))
                         .onSubmit { [self] in applyTypeCreator() }
                         .onDeactivatedAfterEdit { [self] in applyTypeCreator() }
                 }
@@ -282,11 +282,19 @@ struct GetInfoDialog: Screen {
                     entry.session.setLabelColor(entry.item, colorIndex: colorIdx) { refreshed in
                         if let refreshed {
                             entry.refreshFrom(item: refreshed)
+                        } else {
+                            entry.selectedLabelPos = prevPos
                         }
                     }
                 }
             }
         }()
+    }
+
+    /// Keeps a type or creator to four characters. A Mac Roman character such as "™" takes up to
+    /// three bytes in the field, so limiting the field's bytes would cut it off.
+    private static func fourCharacters(_ text: Binding<String>) -> Binding<String> {
+        Binding(get: { text.value }, set: { text.value = String($0.prefix(4)) })
     }
 
     private func applyTypeCreator() {
@@ -304,18 +312,18 @@ struct GetInfoDialog: Screen {
     }
 
     private func commitRenameIfNeeded() {
-        let trimmed = entry.editName.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, trimmed != entry.item.name else {
+        let newName = entry.editName
+        guard !newName.isEmpty, newName != entry.item.name else {
             entry.editName = entry.item.name
             return
         }
-        guard entry.savingName != trimmed else { return }
-        entry.savingName = trimmed
+        guard entry.savingName != newName else { return }
+        entry.savingName = newName
         let oldItem = entry.item
-        entry.session.renameItem(oldItem, to: trimmed) { succeeded in
+        entry.session.renameItem(oldItem, to: newName) { succeeded in
             entry.savingName = nil
             if succeeded {
-                entry.item.name = trimmed
+                entry.item.name = newName
             } else if !entry.session.isOperationRunning {
                 // While another change runs, the typed name stays and can be tried again.
                 entry.editName = oldItem.name

@@ -29,6 +29,9 @@ final class AppleTalkPacketMonitorService {
     @State var filterASP: Bool = true
     @State var filterPAP: Bool = true
     @State var filterAEP: Bool = true
+    @State var filterADSP: Bool = true
+    /// Datagrams of any other protocol.
+    @State var filterDDP: Bool = true
 
     var packets: [DecodedAppleTalkPacket] = []
     var totalCapturedCount: UInt64 = 0
@@ -60,12 +63,10 @@ final class AppleTalkPacketMonitorService {
         if filterASP  { set.insert(.asp) }
         if filterPAP  { set.insert(.pap) }
         if filterAEP  { set.insert(.aep) }
-        // Generic ATP rides alongside ASP/PAP; ADSP & raw DDP display when all major filters are enabled
+        if filterADSP { set.insert(.adsp) }
+        if filterDDP  { set.insert(.ddp) }
+        // Generic ATP rides alongside ASP/PAP
         if filterASP || filterPAP { set.insert(.atp) }
-        if filterAARP && filterRTMP && filterZIP && filterNBP && filterASP && filterPAP && filterAEP {
-            set.insert(.adsp)
-            set.insert(.ddp)
-        }
         return set
     }
 

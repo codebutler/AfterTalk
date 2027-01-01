@@ -128,8 +128,11 @@ struct AppleTalkToolsScreen: Screen {
                 InputText("##at_ltoudp_port", text: resolver.$ltoUDPPort)
             case .aurp:
                 let _ = {
-                    if resolver.aurpPeerHost.isEmpty, let firstPeer = appState.aurpPeers.first {
-                        resolver.aurpPeerHost = firstPeer
+                    if resolver.aurpPeerHost.isEmpty,
+                       let peer = appState.aurpPeers.first.flatMap(AURPConstants.parseSpec) {
+                        resolver.aurpPeerHost = peer.peerPort == AURPConstants.defaultPort
+                            ? peer.peerHost : "\(peer.peerHost):\(peer.peerPort)"
+                        resolver.aurpLocalPort = "\(peer.localPort)"
                     }
                 }()
                 Text("Peer:").alignTextToFramePadding()
@@ -1007,6 +1010,10 @@ struct AppleTalkToolsScreen: Screen {
             Checkbox("PAP", value: monitor.$filterPAP)
             SameLine(spacing: 8)
             Checkbox("AEP", value: monitor.$filterAEP)
+            SameLine(spacing: 8)
+            Checkbox("ADSP", value: monitor.$filterADSP)
+            SameLine(spacing: 8)
+            Checkbox("DDP", value: monitor.$filterDDP)
         }
 
         if !monitor.errorMessage.isEmpty {

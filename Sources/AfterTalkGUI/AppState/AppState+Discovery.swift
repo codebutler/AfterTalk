@@ -50,9 +50,7 @@ extension AppState {
 
     /// The configured AURP peers as interface names.
     private var aurpInterfaces: [String] {
-        aurpPeers.compactMap(AURPConstants.parseSpec).map {
-            AURPConstants.interfaceString(peerHost: $0.peerHost, peerPort: $0.peerPort, localPort: $0.localPort)
-        }
+        aurpPeers
     }
 
     /// Interfaces available for Virtual LaserWriter (PAP) sharing:

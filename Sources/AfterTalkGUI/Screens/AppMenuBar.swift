@@ -136,11 +136,7 @@ struct AppMenuBar {
                 }
                 guard let session = appState.focusedSession else { return }
                 for item in session.selectedItems {
-                    if item.isDirectory {
-                        session.openFolderInNewWindow(item, appState: appState)
-                    } else {
-                        session.openContentViewer(for: item)
-                    }
+                    session.openItem(item, appState: appState)
                 }
             }
             MenuBarItem("Open Enclosing Folder", shortcut: .upArrow, isEnabled: canOpenParent) {

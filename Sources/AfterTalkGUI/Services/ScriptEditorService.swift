@@ -25,6 +25,15 @@ struct ScriptEditorTargetChoice: Equatable {
         case appleTalkHost(PPCHostEntry)
         case eppcHost(host: String, port: UInt16)
         case customEPPC
+
+        /// Whether both stand for the same target. A Mac stays the same one when a later scan
+        /// describes it a little differently.
+        func isSameTarget(as other: Kind) -> Bool {
+            if case .appleTalkHost(let mine) = self, case .appleTalkHost(let theirs) = other {
+                return mine.id == theirs.id
+            }
+            return self == other
+        }
     }
 
     let label: String
@@ -54,7 +63,9 @@ final class ScriptEditorService {
     // MARK: - Editor & Target State
 
     @State var scriptText: String = ScriptEditorService.defaultStarterScript
-    @State var selectedTargetIndex: Int32 = 0
+    /// The target that the user picked. It is kept as such and not as a position in the menu,
+    /// which changes with every scan for Macs.
+    @State var target: ScriptEditorTargetChoice.Kind = .fromScript
     @State var customEPPCAddress: String = ""
     @State var selectedBottomTab: Int32 = 0 // 0 = Result, 1 = Event Log
 
@@ -151,17 +162,40 @@ final class ScriptEditorService {
                 ))
             }
         }
+        // The picked target stays in the menu also when the last scan missed it.
+        if target != .customEPPC, !choices.contains(where: { $0.kind.isSameTarget(as: target) }) {
+            switch target {
+            case .appleTalkHost(let host):
+                choices.append(ScriptEditorTargetChoice(
+                    label: "\(host.name) (\(host.addressString))",
+                    kind: target
+                ))
+            case .eppcHost(let host, let port):
+                choices.append(ScriptEditorTargetChoice(label: "eppc://\(host):\(port)", kind: target))
+            case .fromScript, .customEPPC:
+                break
+            }
+        }
         choices.append(ScriptEditorTargetChoice(label: "Custom eppc:// Host...", kind: .customEPPC))
         return choices
     }
 
     func activeTargetChoice(from ppc: PPCService) -> ScriptEditorTargetChoice {
         let choices = targetChoices(from: ppc)
-        let idx = Int(selectedTargetIndex)
-        if idx >= 0 && idx < choices.count {
-            return choices[idx]
-        }
-        return choices[0]
+        return choices.first { $0.kind.isSameTarget(as: target) } ?? choices[0]
+    }
+
+    /// The picked target as a position in `choices`, for the target menu.
+    func targetIndex(in choices: [ScriptEditorTargetChoice]) -> Binding<Int32> {
+        Binding(
+            get: { [self] in
+                Int32(choices.firstIndex { $0.kind.isSameTarget(as: target) } ?? 0)
+            },
+            set: { [self] index in
+                guard choices.indices.contains(Int(index)) else { return }
+                target = choices[Int(index)].kind
+            }
+        )
     }
 
     // MARK: - Real-Time Syntax Highlighting Palette (Light & Dark Platinum)

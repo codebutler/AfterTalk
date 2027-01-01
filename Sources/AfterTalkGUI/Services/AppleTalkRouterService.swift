@@ -403,12 +403,17 @@ final class AppleTalkRouterService {
         ports.indices.filter { ports[$0].kind == .aurp }
     }
 
-    /// Configured AURP peer specs (`host` or `host:port`) for direct discovery when Router is off.
+    /// The peers of the AURP tunnels, each with its ports, as interface names for
+    /// `AURPConstants.parseSpec`. Used to reach them directly when the router is off.
     var aurpPeerSpecs: [String] {
         ports.compactMap { port in
             guard port.kind == .aurp else { return nil }
-            let trimmed = port.interface.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            guard let peer = AURPConstants.parseSpec(port.interface) else { return nil }
+            return AURPConstants.interfaceString(
+                peerHost: peer.peerHost,
+                peerPort: peer.peerPort,
+                localPort: UInt16(port.localPort.trimmingCharacters(in: .whitespaces)) ?? AURPConstants.defaultPort
+            )
         }
     }
 

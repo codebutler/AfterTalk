@@ -57,6 +57,10 @@ The interactive browser [Web Demo](/AfterTalk/demo/) runs the exact same AppleTa
 
 If a peer appears offline, click **Activity…** in Peers settings to check direct UDP connectivity and relay status.
 
+### Use a TURN relay
+
+Some firewalls block every direct connection. A TURN server passes the encrypted traffic on instead. In **Settings → Peers**, enter its address in **TURN Relay**, its port if it is not 3478, and the **User Name** and **Password** your provider gave you. You can also paste a whole address such as `turn:name:password@turn.example.com:3478`, and AfterTalk fills in the other fields. Check **Relay Only** to never connect directly, for example so that peers don't see your internet address.
+
 ### Automatic Low-Latency Game Traffic Prioritization
 
 Classic AppleTalk lockstep games like **Marathon** and **Bolo** rely on unbatched real-time DDP datagrams that can stutter behind noisy NBP, RTMP, ZIP, or print-spooling traffic over the internet. AfterTalk’s P2P transport automatically prioritizes real-time game DDP datagrams and AEP latency probes ahead of interactive file sharing and background chatter — with built-in anti-starvation scheduling so RTMP, NBP, and ZIP keepalives always stay healthy even during saturated transfers, with no manual toggle required.

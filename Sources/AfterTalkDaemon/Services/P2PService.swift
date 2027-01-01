@@ -102,6 +102,14 @@ final class P2PService: ManagedService {
         let peers = start.peers
         id = start.id
         manager = try await peers.loadManager()
+        var newTURNServer = await manager.currentConfig().turnServer
+        try newTURNServer.update(
+            server: config["turn_server"]?.stringValue,
+            username: config["turn_username"]?.stringValue,
+            password: config["turn_password"]?.stringValue,
+            relayOnly: config["relay_only"]?.boolValue
+        )
+        let turnServer = newTURNServer
         let visibility = config["visibility"]?.stringValue.flatMap { PeerVisibility(rawValue: $0.lowercased()) }
         await manager.updateConfig(announce: visibility != nil) { settings in
             if let visibility { settings.visibility = visibility }
@@ -111,7 +119,7 @@ final class P2PService: ManagedService {
             if let relays = config["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty {
                 settings.relays = relays
             }
-            if let relayOnly = config["relay_only"]?.boolValue { settings.turnServer.relayOnly = relayOnly }
+            settings.turnServer = turnServer
             if let autoBridge = config["auto_lan_bridge"]?.boolValue { settings.autoLANBridge.enabled = autoBridge }
             if let interfaces = config["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue) {
                 settings.autoLANBridge.interfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(interfaces)

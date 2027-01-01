@@ -157,6 +157,14 @@ extension StandaloneMCPBackend {
             p2pStarted = false
             await mgr.stop()
         }
+        var newTURNServer = await mgr.currentConfig().turnServer
+        try newTURNServer.update(
+            server: params["turn_server"]?.stringValue,
+            username: params["turn_username"]?.stringValue,
+            password: params["turn_password"]?.stringValue,
+            relayOnly: params["relay_only"]?.boolValue
+        )
+        let turnServer = newTURNServer
         // Before the start, so that it uses the new settings.
         let visibility = params["visibility"]?.stringValue.flatMap { PeerVisibility(rawValue: $0.lowercased()) }
         await mgr.updateConfig(announce: visibility != nil) { cfg in
@@ -165,7 +173,7 @@ extension StandaloneMCPBackend {
             if let zone = params["zone"]?.stringValue { cfg.zoneName = zone }
             if let note = params["note"]?.stringValue { cfg.note = note }
             if let relays = params["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty { cfg.relays = relays }
-            if let relayOnly = params["relay_only"]?.boolValue { cfg.turnServer.relayOnly = relayOnly }
+            cfg.turnServer = turnServer
             if let autoBridge = params["auto_lan_bridge"]?.boolValue { cfg.autoLANBridge.enabled = autoBridge }
             if let bridgeIfaces = params["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue) {
                 cfg.autoLANBridge.interfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(bridgeIfaces)

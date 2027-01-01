@@ -461,7 +461,10 @@ extension AppState: LoginHost {
         // Capture Sendable actor handles before clearing UI state so detached shutdown never deadlocks @MainActor
         var uniqueVolumes: [(AFPClient, UInt16)] = []
         var seenKeys: Set<String> = []
-        for session in browserSessions {
+        // A cancelled copy removes the file it did not finish, which needs the volume and the connection.
+        let transfers = (browserSessions + closingSessions).compactMap(\.transferWork)
+        for transfer in transfers { transfer.cancel() }
+        for session in browserSessions + closingSessions {
             let key = "\(ObjectIdentifier(session.client)):\(session.volumeID)"
             if seenKeys.insert(key).inserted {
                 uniqueVolumes.append((session.client, session.volumeID))
@@ -495,7 +498,8 @@ extension AppState: LoginHost {
 
         let volumesSnapshot = uniqueVolumes
         let clientsSnapshot = clientsToClose
-        PlatformBridge.drainShutdownCleanup {
+        PlatformBridge.drainShutdownCleanup(waitingUpTo: transfers.isEmpty ? .milliseconds(1500) : .seconds(6)) {
+            for transfer in transfers { _ = await transfer.result }
             for (client, volumeID) in volumesSnapshot {
                 try? await client.closeVolume(volumeID)
             }

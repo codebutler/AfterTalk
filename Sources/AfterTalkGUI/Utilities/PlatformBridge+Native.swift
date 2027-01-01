@@ -157,14 +157,17 @@ extension PlatformBridge {
         )
     }
 
-    static func drainShutdownCleanup(_ work: @escaping @Sendable () async -> Void) {
+    /// Runs `work` while the main thread waits, so `work` must not need the main actor.
+    static func drainShutdownCleanup(
+        waitingUpTo limit: Duration, _ work: @escaping @Sendable () async -> Void
+    ) {
         let group = DispatchGroup()
         group.enter()
         Task.detached(priority: .userInitiated) {
             await work()
             group.leave()
         }
-        _ = group.wait(timeout: .now() + 1.5)
+        _ = group.wait(timeout: .now() + limit / .seconds(1))
     }
 
     nonisolated static func writeExportFile(data: Data, to url: URL) throws {

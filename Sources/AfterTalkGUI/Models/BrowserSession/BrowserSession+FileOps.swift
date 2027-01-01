@@ -14,22 +14,22 @@ extension BrowserSession {
     // MARK: - Basic File Operations
 
     func createFolder(name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, !isOperationRunning, !refuseIfReadOnly() else { return }
+        guard !name.isEmpty, !isOperationRunning, !refuseIfReadOnly() else { return }
         isOperationRunning = true
         operationError = ""
+        let dialog = dialogNumber
         let targetDirID = currentDirectoryID
         Task { @MainActor in
             do {
                 _ = try await client.createDirectory(
                     volumeID: volumeID,
                     directoryID: targetDirID,
-                    name: trimmed
+                    name: name
                 )
-                shouldCloseActiveModal = true
+                finishChange(inDialog: dialog)
                 try await loadDirectory()
             } catch {
-                operationError = error.localizedDescription
+                changeFailed(error, inDialog: dialog)
             }
             isOperationRunning = false
         }
@@ -42,7 +42,8 @@ extension BrowserSession {
         let pairs: [(item: AFPFileInfo, parentDirID: UInt32)] = operationItems(targetItems).map {
             ($0, $0.parentDirectoryID)
         }
-        Task { @MainActor in
+        let dialog = dialogNumber
+        deleteTask = Task { @MainActor in
             do {
                 for pair in pairs {
                     try await Self.deleteRecursive(
@@ -53,17 +54,24 @@ extension BrowserSession {
                         depth: 0
                     )
                     selectedNodeIDs.remove(pair.item.nodeID)
-                    dialogItems.removeAll { $0.nodeID == pair.item.nodeID }
+                    if dialog == dialogNumber { dialogItems.removeAll { $0.nodeID == pair.item.nodeID } }
                 }
-                shouldCloseActiveModal = true
+                finishChange(inDialog: dialog)
                 try await loadDirectory()
             } catch {
-                operationError = error.localizedDescription
-                // Items before the one that failed are gone.
-                try? await loadDirectory()
+                // The user may have cancelled. The items before that, or before an error, are gone.
+                if !Task.isCancelled { changeFailed(error, inDialog: dialog) }
+                if isOpen { refresh() }
             }
             isOperationRunning = false
+            deleteTask = nil
         }
+    }
+
+    /// Cancel in the Delete dialog: nothing more is deleted.
+    func cancelDelete() {
+        deleteTask?.cancel()
+        beginDialog()
     }
 
     nonisolated private static func deleteRecursive(
@@ -76,6 +84,7 @@ extension BrowserSession {
         guard depth < maxRecursionDepth else {
             throw BrowserTransferError.maxDepthExceeded
         }
+        try Task.checkCancellation()
         if item.isDirectory {
             let children = try await client.enumerate(volumeID: volumeID, directoryID: item.nodeID)
             for child in children {
@@ -88,12 +97,17 @@ extension BrowserSession {
                 )
             }
         }
+        try Task.checkCancellation()
         try await client.delete(volumeID: volumeID, directoryID: parentDirID, path: item.name)
     }
 
-    func renameItem(_ item: AFPFileInfo, to newName: String, completion: (@MainActor (Bool) -> Void)? = nil) {
-        let trimmed = newName.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, trimmed != item.name, !refuseIfReadOnly() else {
+    /// The name is used as typed: Mac OS allows spaces at the start and end, and often sorts by them.
+    /// - Parameter dialog: ``dialogNumber`` if the Rename dialog asks.
+    func renameItem(
+        _ item: AFPFileInfo, to newName: String, inDialog dialog: Int? = nil,
+        completion: (@MainActor (Bool) -> Void)? = nil
+    ) {
+        guard !newName.isEmpty, newName != item.name, !refuseIfReadOnly() else {
             completion?(false)
             return
         }
@@ -113,14 +127,13 @@ extension BrowserSession {
                     volumeID: volumeID,
                     directoryID: targetDirID,
                     oldPath: item.name,
-                    newName: trimmed
+                    newName: newName
                 )
-                shouldCloseActiveModal = true
+                finishChange(inDialog: dialog)
                 succeeded = true
                 try await loadDirectory()
             } catch {
-                operationError = error.localizedDescription
-                onError?(error.localizedDescription)
+                changeFailed(error, inDialog: dialog)
             }
             isOperationRunning = false
             completion?(succeeded)

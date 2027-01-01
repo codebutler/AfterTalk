@@ -193,9 +193,11 @@ extension AppState {
 
         case .anaKeystrokes(let window):
             if let ppcHost = matchingPPCHost(forComputerName: window.computerName) {
+                // Read before the content, so that Auto-Sync also sends what is copied during the push.
+                let clipboardGen = PlatformBridge.clipboardChangeGeneration()
                 pushClipboard(to: .ppcAppleTalk(host: ppcHost, auth: ppcService.currentAuth), content: overrideContent) { status in
                     window.clipboardStatusText = status
-                    window.lastLocalClipboardGen = PlatformBridge.clipboardChangeGeneration()
+                    window.lastLocalClipboardGen = clipboardGen
                     onStatus?(status)
                 }
             } else {
