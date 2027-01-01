@@ -25,7 +25,59 @@ extension AppState {
         openSettingsWindow(tab: SettingsPane.chat.rawValue)
     }
 
+    // MARK: - The Lobby
+
+    /// Whether the Lobby is turned on. The browser has none yet.
+    var hasLobby: Bool {
+        #if os(WASI)
+        false
+        #else
+        p2pService.lobbyEnabled
+        #endif
+    }
+
+    /// The Lobby of this computer, or what to do to get into it.
+    var lobbyAccess: ChatRoomService.LobbyAccess {
+        if !hasLobby { return .closed("The Lobby is turned off in Settings > Chat.") }
+        if let room = p2pService.lobbyRoom { return .open(room) }
+        return .closed(
+            p2pService.isStarting ? "Opening the Lobby..." : "Start Peer Sharing in Settings > Peers to enter the Lobby."
+        )
+    }
+
     // MARK: - Rooms in the Chooser
+
+    /// A room that the Chooser lists.
+    enum ChooserChatRoom: Identifiable {
+        case lobby
+        case network(DiscoveredServer)
+
+        var id: String {
+            switch self {
+            case .lobby: "lobby"
+            case .network(let room): room.id
+            }
+        }
+
+        var displayName: String {
+            switch self {
+            case .lobby: LobbyRoom.name
+            case .network(let room): room.displayName
+            }
+        }
+    }
+
+    /// The Lobby, unless it is turned off, and the rooms on the network.
+    var chooserChatRooms: [ChooserChatRoom] {
+        // Every AfterTalk opens the Lobby for its Macs. One is enough in the list, if this computer has it open.
+        let isOpen = hasLobby && p2pService.lobbyRoom != nil
+        let own = p2pService.lobbyPlaces.compactMap(\.address)
+        let rooms = chatRooms.filter { room in
+            guard AppleTalkNameCodec.equalsCaseInsensitive(room.object, LobbyRoom.name) else { return true }
+            return !isOpen && !own.contains(AppleTalkAddress(network: room.network, node: room.node, socket: room.socket))
+        }
+        return (hasLobby ? [.lobby] : []) + rooms.map(ChooserChatRoom.network)
+    }
 
     /// The rooms on the network, and the one of this computer.
     var chatRooms: [DiscoveredServer] {
@@ -56,9 +108,9 @@ extension AppState {
     }
 
     var selectedChatRoomIndex: Int32 {
-        get { chatRooms.firstIndex { $0.id == selectedChatRoomID }.map(Int32.init) ?? -1 }
+        get { chooserChatRooms.firstIndex { $0.id == selectedChatRoomID }.map(Int32.init) ?? -1 }
         set {
-            let rooms = chatRooms
+            let rooms = chooserChatRooms
             selectedChatRoomID = rooms.indices.contains(Int(newValue)) ? rooms[Int(newValue)].id : nil
         }
     }
@@ -69,8 +121,15 @@ extension AppState {
         )
     }
 
+    func openChatRoom(_ room: ChooserChatRoom) {
+        switch room {
+        case .lobby: chatRoomService.openLobby()
+        case .network(let room): openChatRoom(room)
+        }
+    }
+
     func openSelectedChatRoom() {
-        let rooms = chatRooms, index = Int(selectedChatRoomIndex)
+        let rooms = chooserChatRooms, index = Int(selectedChatRoomIndex)
         if rooms.indices.contains(index) { openChatRoom(rooms[index]) }
     }
 }

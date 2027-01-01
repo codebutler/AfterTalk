@@ -407,6 +407,9 @@ struct AppMenuBar {
             MenuBarItem("Time Activity...") {
                 appState.openTimeActivityWindow()
             }
+            MenuBarItem("Lobby", isEnabled: { appState.hasLobby }) {
+                appState.chatRoomService.openLobby()
+            }
             MenuBarItem("Chat Room", isEnabled: { appState.chatRoomService.isRunning }) {
                 appState.chatRoomService.openOwnRoom()
             }

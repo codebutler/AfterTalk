@@ -33,6 +33,10 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("chat-room.png", in: folder, focusedOnly: true)
 
+            chat.openDemoLobby()
+            await waitFrames(350)
+            await snap("chat-lobby.png", in: folder, focusedOnly: true)
+
             chat.openDemoWindow(asksNickname: true)
             await waitFrames(350)
             await snap("chat-nickname.png", in: folder)

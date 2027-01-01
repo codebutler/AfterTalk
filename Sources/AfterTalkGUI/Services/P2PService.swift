@@ -11,6 +11,7 @@
 import Foundation
 import Utilities
 import AFPServer
+import AfterTalkChat
 import AppleTalkCore
 import AppleTalkP2P
 import AppleTalkRouter
@@ -343,6 +344,39 @@ final class P2PService {
         onReachablePeersChanged?()
     }
 
+    /// The Lobby for the people at this computer and for its Macs, while Peer Sharing runs.
+    private(set) var lobbyRoom: LobbyRoom?
+    /// The networks on which Macs find the Lobby.
+    var lobbyNetworks: () -> AppleTalkNetworks? = { nil }
+
+    /// Where Macs find the Lobby. Keeps the last places when it closes, because lookups find them for a
+    /// while longer.
+    @State var lobbyPlaces: [AppleTalkServedNetwork] = []
+    private var lobbyWatch: Task<Void, Never>?
+
+    private func closeLobbyRoom() {
+        lobbyWatch?.cancel()
+        lobbyWatch = nil
+        lobbyRoom = nil
+    }
+
+    private func openLobbyRoom(of mgr: P2PManager) async {
+        #if !os(WASI)
+        guard let networks = lobbyNetworks() else { return }
+        let room = await mgr.openLobbyRoom(on: networks)
+        lobbyRoom = room
+        lobbyWatch?.cancel()
+        lobbyWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                let places = await room.snapshot?.networks ?? []
+                guard !Task.isCancelled, let self else { return }
+                if !places.isEmpty, lobbyPlaces != places { lobbyPlaces = places }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        #endif
+    }
+
     private var lifecycleGeneration: UInt64 = 0
     private var lifecycleTask: Task<Void, Never>?
 
@@ -380,6 +414,11 @@ final class P2PService {
                 await mgr.stop()
                 return
             }
+            await self.openLobbyRoom(of: mgr)
+            guard self.lifecycleGeneration == gen else {
+                await mgr.stop()
+                return
+            }
             self.isStarting = false
             let initialSnap = await mgr.snapshot()
             guard self.lifecycleGeneration == gen else { return }
@@ -406,6 +445,7 @@ final class P2PService {
         autoBridgeRouterSnapshot = nil
         appendLog(category: "Service", target: snapshot.fingerprint.isEmpty ? displayName : snapshot.fingerprint, message: "Peer Sharing stopped.")
         appleTalkNodeWillStop()
+        closeLobbyRoom()
         guard let mgr = manager else { return }
         let previousTask = lifecycleTask
         lifecycleTask = Task { @MainActor [weak self] in

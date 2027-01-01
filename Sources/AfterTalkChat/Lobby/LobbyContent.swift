@@ -32,6 +32,10 @@ public struct LobbyNode: Sendable, Hashable, Identifiable {
     /// Whether this is our own node.
     public let isSelf: Bool
     public let people: [LobbyPerson]
+
+    public init(id: Data, name: String, isSelf: Bool, people: [LobbyPerson]) {
+        (self.id, self.name, self.isSelf, self.people) = (id, name, isSelf, people)
+    }
 }
 
 /// Something that was said in the Lobby.
