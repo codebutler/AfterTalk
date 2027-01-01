@@ -2347,7 +2347,7 @@
         "macosx104"
       ],
       "defaultStatus": "untested",
-      "command": "aft proxy start --port 8080",
+      "command": "aft proxy http --port 8080",
       "swiftTestFilters": [
         "RetroProxyTests"
       ],
