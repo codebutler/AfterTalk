@@ -85,7 +85,7 @@ public actor LobbyMail {
         var blocks: [Block] = []
         /// What blocked ones sent to the user alone. The Lobby still has it after the block has ended.
         var hidden: Set<LobbyStamp> = []
-        /// The public keys of the nodes that the user wrote to.
+        /// The public keys of the nodes that the user wrote to, and of the last ones that wrote.
         var keys: [Data: Data] = [:]
 
         /// Adds what another program saved.
@@ -113,8 +113,13 @@ public actor LobbyMail {
             messages.removeAll { now.timeIntervalSince($0.date) > 7 * 86_400 }
             messages.sort { $0.id < $1.id }
             messages.removeFirst(max(0, messages.count - 2_000))
-            let recipients = Set(messages.filter(\.isOwn).map(\.correspondent.node))
-            keys = keys.filter { recipients.contains($0.key) }
+            // A key has a few kilobytes, and strangers can write from any number of nodes.
+            var needed = Set(messages.filter(\.isOwn).map(\.correspondent.node))
+            var strangers = 0
+            for message in messages.reversed() where strangers < 100 && needed.insert(message.correspondent.node).inserted {
+                strangers += 1
+            }
+            keys = keys.filter { needed.contains($0.key) }
             hidden = hidden.filter { now.timeIntervalSince1970 - Double($0.time) / 1_000 <= 7 * 86_400 }
             // More than the Lobby keeps, so what is left out here is gone there too.
             if hidden.count > 5_000 { hidden = Set(hidden.sorted().suffix(4_000)) }
@@ -166,6 +171,14 @@ public actor LobbyMail {
     /// By time.
     public var messages: [LobbyMessageToOne] { saved.messages }
 
+    /// Who uses AfterTalk at the nodes with which the user has a conversation, as of its last message.
+    public var correspondents: [LobbyNode] {
+        let latest = Dictionary(saved.messages.filter { $0.guest == nil && $0.correspondent.guest == nil }.map { ($0.correspondent.node, $0) }) { $1 }
+        return latest.values.map {
+            LobbyNode(id: $0.correspondent.node, name: $0.node, isSelf: false, people: [LobbyPerson(name: $0.name)])
+        }.sorted { $0.id.lexicographicallyPrecedes($1.id) }
+    }
+
     /// Writes to one person, whether they are in the Lobby now or come back within a week.
     ///
     /// - Parameters:
@@ -186,9 +199,7 @@ public actor LobbyMail {
             id: stamp, correspondent: LobbyAddress(node: node, person: recipient), name: recipient.name,
             node: nodeName, guest: sender.computer == nil ? nil : sender, isOwn: true, text: text, isAction: isAction
         )
-        let keys = await lobby.publicKeys(of: node)
-        if let keys { await lobby.remember(keys: [keys]) }
-        await add(message, keys: keys)
+        await add(message)
         return message
     }
 
@@ -207,9 +218,15 @@ public actor LobbyMail {
         ))
     }
 
-    private func add(_ message: LobbyMessageToOne, keys: Data? = nil) async {
+    private func add(_ message: LobbyMessageToOne) async {
+        // Can be there already, when another call took the same one meanwhile.
+        let node = message.correspondent.node, keys = await lobby.publicKeys(of: node)
+        guard !saved.messages.contains(where: { $0.id == message.id }) else { return }
+        if let keys {
+            saved.keys[node] = keys
+            await lobby.remember(keys: [keys])
+        }
         saved.messages.append(message)
-        if let keys { saved.keys[message.correspondent.node] = keys }
         saved.trim(now: Date())
         tell(.message(message))
         await save()

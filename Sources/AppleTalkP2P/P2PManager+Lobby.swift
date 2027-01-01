@@ -112,8 +112,10 @@ extension P2PManager {
         return node.name
     }
 
+    /// Someone in the Lobby, or with whom the user has a conversation: what is sent waits for who is away.
     private func lobbyNode(named name: String) async throws -> LobbyNode {
-        let others = await lobby.nodes.filter { !$0.isSelf }
+        let present = await lobby.nodes, ids = Set(present.map(\.id))
+        let others = present.filter { !$0.isSelf } + (await lobbyMail.correspondents.filter { !ids.contains($0.id) })
         guard let node = try Self.only(name, in: others, id: \.id, name: \.name) else { throw LobbyAddressError.notFound(name) }
         return node
     }
@@ -140,7 +142,9 @@ extension P2PManager {
         _ text: String, toNodeNamed name: String, as sender: String
     ) async throws -> LobbyMessageToOne {
         let node = try await lobbyNode(named: name)
-        guard let person = node.people.first(where: { $0.computer == nil }) else {
+        // Only Macs may be there now, and the one who uses AfterTalk come back.
+        let known = await lobbyMail.correspondents.first { $0.id == node.id }?.people ?? []
+        guard let person = (node.people + known).first(where: { $0.computer == nil }) else {
             throw LobbyAddressError.nobody(node.name)
         }
         let parsed = ChatText.parse(text)

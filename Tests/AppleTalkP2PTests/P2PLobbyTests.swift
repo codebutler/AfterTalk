@@ -288,8 +288,9 @@ struct P2PLobbyTests {
         await second.start()
         #expect(await second.lobby.nodes.isEmpty)
         #expect(await second.lobbyMail.messages.map(\.text) == ["Hello"])
-        try await second.lobbyMail.send("Still there?", to: person, at: cleoKeys.author, named: "Cleo", as: person)
-        try await second.requestLink(toLobbyNode: cleoKeys.author)
+        // As `aft` and MCP do it, by name.
+        #expect(try await second.sendLobbyMessage("Still there?", toNodeNamed: "cleo", as: "Anna").name == person.name)
+        #expect(try await second.requestLink(toLobbyNodeNamed: "Cleo") == "Cleo")
         await #expect(throws: LobbyService.Problem.hasLeft) { try await second.requestLink(toLobbyNode: Data([1])) }
         await link(second.lobby)
         let mail = LobbyMail(cleo)
@@ -298,6 +299,42 @@ struct P2PLobbyTests {
         #expect(await mail.messages.map(\.text) == ["Hello", "Still there?"])
         await second.stop()
         await cleo.stop()
+    }
+
+    @Test("Someone who only wrote to us can be answered after a restart, also when the Lobby has forgotten the message")
+    func answerAfterRestart() async throws {
+        let folder = try makeTempDir("lobby-answer")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("mail.json")
+        let storage = LobbyStorage(
+            load: { try? Data(contentsOf: file) }, replace: { try $0(try? Data(contentsOf: file)).write(to: file) }
+        )
+        let (annaKeys, cleoKeys) = (try NodeIdentity().lobbyKeys, try NodeIdentity().lobbyKeys)
+        let (anna, cleo) = (LobbyService(keys: annaKeys, nodeName: "Anna"), LobbyService(keys: cleoKeys, nodeName: "Cleo"))
+        let id = UUID()
+        for (a, b) in [(anna, cleo), (cleo, anna)] {
+            await a.start()
+            await a.setPeople([person])
+            await a.connect(id) { await b.receive($0, from: id) }
+        }
+        #expect(await eventually { await cleo.nodes.count == 2 })
+        try await LobbyMail(cleo).send("Hi Anna", to: person, at: annaKeys.author, named: "Anna", as: person)
+        #expect(await eventually { await anna.sealed.count == 1 })
+        let first = LobbyMail(anna, storage: storage)
+        for sealed in await anna.sealed { await first.receive(sealed) }
+        await anna.stop()
+        await cleo.stop()
+
+        // Without a history of the Lobby.
+        let later = LobbyService(keys: annaKeys, nodeName: "Anna")
+        await later.start()
+        #expect(await !later.canReach(cleoKeys.author))
+        let second = LobbyMail(later, storage: storage)
+        await second.load()
+        #expect(await second.correspondents.map(\.name) == ["Cleo"])
+        try await second.send("Hi Cleo", to: person, at: cleoKeys.author, named: "Cleo", as: person)
+        #expect(await second.messages.map(\.text) == ["Hi Anna", "Hi Cleo"])
+        await later.stop()
     }
 
     @Test("Two blocked computers with one name are told apart by their IDs")
