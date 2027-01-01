@@ -63,6 +63,8 @@ private struct LobbyMailContent: Codable {
 public actor LobbyMail {
     public enum Update: Sendable {
         case message(LobbyMessageToOne)
+        /// Someone began or stopped writing to the user. See ``LobbyMail/typing``.
+        case typing
         /// Someone was blocked or unblocked.
         case blocked
     }
@@ -131,6 +133,8 @@ public actor LobbyMail {
     private var saved = Saved()
     private var loading: Task<Void, Never>?
     private var listeners: [UUID: AsyncStream<Update>.Continuation] = [:]
+    /// By node, until when.
+    private var typingTimers: [Data: Task<Void, Never>] = [:]
 
     public init(_ lobby: LobbyService, storage: LobbyStorage? = nil) {
         (self.lobby, self.storage) = (lobby, storage)
@@ -226,6 +230,7 @@ public actor LobbyMail {
 
     private func add(_ message: LobbyMessageToOne) async {
         // Can be there already, when another call took the same one meanwhile.
+        if !message.isOwn { await setTyping(false, from: message.correspondent.node) }
         let node = message.correspondent.node, keys = await lobby.publicKeys(of: node)
         // No `await` from here until it is in the list.
         guard !saved.messages.contains(where: { $0.id == message.id }) else { return }
@@ -235,6 +240,31 @@ public actor LobbyMail {
         tell(.message(message))
         if let keys { await lobby.remember(keys: [keys]) }
         await save()
+    }
+
+    // MARK: - Writing now
+
+    /// The nodes whose users are writing a message to the one here. Only linked peers tell each other, and it is
+    /// never kept.
+    public var typing: Set<Data> { Set(typingTimers.keys) }
+
+    /// Notes what a peer said about its user. It counts for a few seconds, unless the peer says it again.
+    public func setTyping(_ isTyping: Bool, from node: Data) async {
+        guard isTyping else {
+            if let timer = typingTimers.removeValue(forKey: node) {
+                timer.cancel()
+                tell(.typing)
+            }
+            return
+        }
+        guard await lobby.isOn, !isBlocked(node) else { return }
+        let old = typingTimers.updateValue(Task { [weak self] in
+            do { try await Task.sleep(for: ChatServer.typingTime) } catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.setTyping(false, from: node)
+        }, forKey: node)
+        old?.cancel()
+        if old == nil { tell(.typing) }
     }
 
     // MARK: - Blocking
@@ -264,6 +294,7 @@ public actor LobbyMail {
             // Some of it may still be on its way here.
             saved.hidden.formUnion(await lobby.sealed.filter { $0.author == node }.map(\.id))
         }
+        if isBlocked { await setTyping(false, from: node) }
         saved.set(Block(node: node, name: name, isActive: isBlocked, date: Date()))
         await lobby.setBlocked(blockedNodes)
         tell(.blocked)

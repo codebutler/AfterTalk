@@ -163,7 +163,12 @@ public actor EtherTalkRouterPort: RouterPort {
         }
 
         do {
-            let acquired = try await acquireAddress(in: range, preferredNode: config.preferredNode ?? 1)
+            // Random, as *Inside AppleTalk, 2nd Ed.*, Ch. 2 p. 2-8 has it. Two routers on one computer share its
+            // hardware address, so if both began with the same node, their probes would be the same bytes, and
+            // each would take the other's for the echo of its own (`SentFrames`).
+            let acquired = try await acquireAddress(
+                in: range, preferredNode: config.preferredNode ?? UInt8.random(in: 1...253)
+            )
             guard isOpen, openGeneration == gen else {
                 throw CancellationError()
             }

@@ -16,7 +16,8 @@ import Foundation
 /// for itself and sends from the same address, so two of them (a router and a file server, for example)
 /// would never hear each other. They are separate AppleTalk nodes, each with its own protocol address
 /// (*Inside AppleTalk, 2nd Ed.*, Ch. 2 pp. 2-5–2-8: AARP maps the protocol addresses of a station), so
-/// their frames differ from this device's.
+/// their frames differ from this device's. AARP Probes are the exception: two programs that probe for the same
+/// address send the same bytes. So every node has to start with a random address.
 final class SentFrames: Sendable {
     /// Longer than a busy reader takes to get to the echo.
     static let window: Duration = .seconds(10)
