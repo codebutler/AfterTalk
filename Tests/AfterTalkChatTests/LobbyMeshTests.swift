@@ -148,6 +148,10 @@ struct LobbyMeshTests {
         try nodes.post("answer", at: 0)
         nodes.exchange()
         #expect(nodes.shown[1].isEmpty)
+        // Also if the program ends in between.
+        nodes.meshes[1] = Mesh(
+            keys: SimulatedKeys(2), run: 78, saved: nodes.meshes[1].saved, limits: limits, now: nodes.now
+        )
         for _ in 0..<30 { nodes.wait(1) }
         #expect(nodes.shown[1] == ["question", "answer"])
     }
@@ -233,6 +237,17 @@ struct LobbyMeshTests {
         #expect(mesh.records.isEmpty)
     }
 
+    @Test("One peer with a wrong clock makes no line expire")
+    func peerClockIsWrong() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var mesh = Mesh(keys: SimulatedKeys(1), run: 1, now: now)
+        try mesh.post(Data("Hi".utf8), now: now)
+        mesh.open(0, now: now)
+        _ = mesh.receive(.hello(version: 1, session: 5, answering: nil, time: 1_800_700_000_000), from: 0, now: now)
+        _ = mesh.tick(now: now + 1)
+        #expect(mesh.records.count == 1)
+    }
+
     @Test("Someone who leaves after setting the clock back is gone for the others")
     func signOffAfterCorrection() throws {
         var nodes = TwoNodes()
@@ -266,17 +281,9 @@ struct LobbyMeshTests {
         nodes.link()
         try nodes.post("old", at: 0)
         nodes.exchange()
-        // Only the second node's clock runs ahead for a moment. With a peer it compares the clocks first.
-        _ = nodes.meshes[1].tick(now: nodes.now + 8 * 86_400)
-        #expect(nodes.texts(1) == ["old"])
-        _ = nodes.meshes[1].tick(now: nodes.now)
-        nodes.meshes[1].close(0)
-        for _ in 0..<11 { nodes.wait(60) }
+        // Only the second node's clock runs ahead for a moment.
         _ = nodes.meshes[1].tick(now: nodes.now + 8 * 86_400)
         #expect(nodes.texts(1).isEmpty)
-        _ = nodes.meshes[1].tick(now: nodes.now)
-        nodes.meshes[0].close(0)
-        nodes.link()
         for _ in 0..<30 { nodes.wait(60) }
         #expect(nodes.texts(0) == ["old"])
         #expect(nodes.texts(1).isEmpty)
@@ -362,7 +369,7 @@ struct LobbyMeshTests {
         // The worst case: every line from a run of its own.
         let stamps = (0..<4_000).map { LobbyStamp(time: 1, run: LobbyRun(author: keys[0].author, number: $0), number: 1) }
         let have = LobbyMessage.have(LobbyHoldings(floor: stamps[0], stamps: stamps))
-        #expect(try JSONEncoder().encode(have).count < 300_000)
+        #expect(try JSONEncoder().encode(have).count < 262_144 - 24)
     }
 
     // MARK: Encoding
@@ -387,7 +394,7 @@ struct LobbyMeshTests {
         let numbers: [UInt32] = [1, 2, 3, 5, .max - 1, .max]
         let last: ClosedRange<UInt32> = (.max - 1)...(.max)
         let holdings = LobbyHoldings(floor: stamp, stamps: numbers.map { LobbyStamp(time: 1, run: run, number: $0) })
-        #expect(holdings.ranges() == [run: [1...3, 5...5, last]])
+        #expect(holdings.ranges() == [LobbyHoldings.key(run): [1...3, 5...5, last]])
         #expect(LobbyHoldings(floor: stamp, stamps: []).ranges() == [:])
     }
 }

@@ -62,6 +62,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     /// The Lobby as it is kept while the program doesn't run.
     public struct Saved: Sendable, Equatable, Codable {
         var lines: [LobbyRecord]
+        /// Not shown yet.
+        var waiting: [LobbyRecord]
         var keys: [Data]
         var dropped: LobbyStamp
         var clockCorrection: Int64
@@ -140,8 +142,6 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     private var ownPresenceTime: Int64 = 0
     private var nextPresence: UInt32 = 1
     private var clockCorrection: Int64 = 0
-    /// Whether the clock may be wrong until it was compared again, so that nothing may expire by it.
-    private var isClockUnsure = false
     private var comparedAt: Int64 = 0
     private var allowancesAt: Int64 = 0
 
@@ -157,16 +157,18 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         comparedAt = Self.milliseconds(now)
         allowancesAt = comparedAt
         guard let saved else { return }
-        clockCorrection = saved.clockCorrection
+        clockCorrection = min(max(saved.clockCorrection, -Self.year), Self.year)
         for key in saved.keys { if let author = keys.author(of: key) { publicKeys[author] = key } }
         if saved.dropped.time <= time(now) + Self.milliseconds(limits.clockTolerance) { dropped = saved.dropped }
         // A file is as little to be trusted as a peer, except that its order is ours.
         for record in saved.lines.suffix(limits.lines) where !stamps.contains(record.stamp) && isAuthentic(record) {
             append(record)
         }
-        // The clock may have been set right while the program didn't run.
-        isClockUnsure = clockCorrection != 0
-        expire(time(now))
+        for record in saved.waiting.prefix(limits.waitingLines) where !stamps.contains(record.stamp) && isAuthentic(record) {
+            waiting.append(record)
+        }
+        waiting.sort { $0.stamp < $1.stamp }
+        expire(now)
     }
 
     // MARK: - Looking
@@ -177,8 +179,11 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     public var presences: [LobbyRecord] { presenceByRun.values.sorted { $0.stamp.run < $1.stamp.run } }
     public func publicKeys(of author: Data) -> Data? { publicKeys[author] }
     public var saved: Saved {
-        let authors = Set(lines.map(\.record.stamp.run.author)).sorted { $0.lexicographicallyPrecedes($1) }
-        return Saved(lines: records, keys: authors.compactMap { publicKeys[$0] }, dropped: dropped, clockCorrection: clockCorrection)
+        let authors = Set((records + waiting).map(\.stamp.run.author)).sorted { $0.lexicographicallyPrecedes($1) }
+        return Saved(
+            lines: records, waiting: waiting, keys: authors.compactMap { publicKeys[$0] },
+            dropped: dropped, clockCorrection: clockCorrection
+        )
     }
     /// The links on which the peer has the Lobby turned on too.
     public var openLinks: Set<Link> { Set(links.filter(\.value.isOpen).keys) }
@@ -196,7 +201,6 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         let peers = links.values.filter { $0.peer != nil }.map(\.clockDifference)
         // Without peers the last correction stays. The lines that are here were judged by it.
         guard !peers.isEmpty else { return }
-        isClockUnsure = false
         let clocks = (peers + [0]).sorted()
         let middle = clocks[clocks.count / 2]
         clockCorrection = abs(middle) > 60_000 ? middle : 0
@@ -262,7 +266,6 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     public mutating func receive(_ message: LobbyMessage, from link: Link, now date: Date) -> News {
         var news = News()
         guard var state = links[link], !state.isShut else { return news }
-        let now = time(date)
         switch message {
         case .hello(let version, let peer, let answering, let time):
             guard version == Self.version else { return news }
@@ -270,13 +273,13 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
                 // The peer started again, so this side does too.
                 state = LinkState(session: state.session, allowance: state.allowance)
                 state.peer = peer
-                let (now, year): (Int64, Int64) = (Self.milliseconds(date), 366 * 86_400_000)
-                state.clockDifference = min(max(time, now - year), now + year) - now
+                let now = Self.milliseconds(date)
+                state.clockDifference = min(max(time, now - Self.year), now + Self.year) - now
                 state.hello = .some(peer)
             }
             if answering == state.session, !state.isOpen {
                 state.isOpen = true
-                state.queue.append(.have(holdings(now)))
+                state.queue.append(.have(holdings(date)))
                 state.presences = presenceByRun.keys.sorted()
             }
         case _ where !state.isOpen:
@@ -287,7 +290,10 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
             var known = Set(state.underway.compactMap(\.line))
             for line in lines {
                 let stamp = line.record.stamp
-                if ranges[stamp.run]?.contains(where: { $0.contains(stamp.number) }) == true { known.insert(stamp) }
+                guard let ranges = ranges[LobbyHoldings.key(stamp.run)] else { continue }
+                // The first that ends at or after this number.
+                let index = Self.firstIndex(in: ranges) { $0.upperBound >= stamp.number }
+                if index < ranges.count, ranges[index].contains(stamp.number) { known.insert(stamp) }
             }
             state.peerLines = known
             state.peerFloor = holdings.floor
@@ -302,7 +308,11 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
             state = newState(allowance: state.allowance)
             state.hello = nil
         case .records(let newKeys, let records):
-            for key in newKeys { if let author = keys.author(of: key) { publicKeys[author] = key } }
+            // Keys come with the first record of their author. Others would fill the memory.
+            let authors = Set(records.map(\.stamp.run.author))
+            for key in newKeys.prefix(authors.count) {
+                if let author = keys.author(of: key), authors.contains(author) { publicKeys[author] = key }
+            }
             var isMissingKeys = false
             for record in records {
                 state.received += 1
@@ -315,7 +325,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
                 if publicKeys[record.stamp.run.author] == nil {
                     isMissingKeys = true
                 } else {
-                    take(record, now, &news)
+                    take(record, date, &news)
                 }
             }
             // Nobody who waits for acknowledgements gets this far.
@@ -330,7 +340,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     }
 
     /// Takes in one record from a peer, if it is new, in time and signed by its author.
-    private mutating func take(_ record: LobbyRecord, _ now: Int64, _ news: inout News) {
+    private mutating func take(_ record: LobbyRecord, _ date: Date, _ news: inout News) {
+        let now = time(date)
         switch record.kind {
         case .presence:
             // Two computers with the same keys differ in the run.
@@ -343,7 +354,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         case .line:
             // What waits comes first: this record may answer it.
             news.lines += releaseWaiting(now)
-            guard record.stamp > floor(now), !stamps.contains(record.stamp),
+            guard record.stamp > floor(date), !stamps.contains(record.stamp),
                   !waiting.contains(where: { $0.stamp == record.stamp }),
                   record.stamp.time <= now + Self.milliseconds(limits.waitingTime), isAuthentic(record) else { return }
             if record.stamp.time > now + Self.milliseconds(limits.clockTolerance) {
@@ -390,12 +401,16 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     }
 
     /// Lines up to here are refused.
-    private func floor(_ now: Int64) -> LobbyStamp {
-        max(dropped, LobbyStamp(time: now - Self.milliseconds(limits.age), run: LobbyStamp.zero.run, number: 0))
+    ///
+    /// Of this clock and the corrected one, the one that is behind decides. What expires doesn't come back,
+    /// so neither one peer with a wrong clock nor an old correction may decide it.
+    private func floor(_ date: Date) -> LobbyStamp {
+        let now = min(Self.milliseconds(date), time(date))
+        return max(dropped, LobbyStamp(time: now - Self.milliseconds(limits.age), run: LobbyStamp.zero.run, number: 0))
     }
 
-    private func holdings(_ now: Int64) -> LobbyHoldings {
-        LobbyHoldings(floor: floor(now), stamps: stamps.union(waiting.map(\.stamp)))
+    private func holdings(_ date: Date) -> LobbyHoldings {
+        LobbyHoldings(floor: floor(date), stamps: stamps.union(waiting.map(\.stamp)))
     }
 
     private mutating func releaseWaiting(_ now: Int64) -> [LobbyRecord] {
@@ -405,11 +420,10 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         return due.filter { append($0) }
     }
 
-    private mutating func expire(_ now: Int64) {
-        guard !isClockUnsure else { return }
-        let floor = floor(now)
+    private mutating func expire(_ date: Date) {
+        let floor = floor(date)
         // Also lines so far ahead that nobody takes them, which stay behind when a wrong clock is set right.
-        let limit = now + Self.milliseconds(limits.waitingTime)
+        let limit = max(Self.milliseconds(date), time(date)) + Self.milliseconds(limits.waitingTime)
         guard lines.contains(where: { $0.record.stamp <= floor || $0.record.stamp.time > limit }) else { return }
         // If the clock goes back, old lines must not come again from peers that still have them.
         dropped = max(dropped, lines.lazy.map(\.record.stamp).filter { $0 <= floor }.max() ?? .zero)
@@ -423,19 +437,13 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     public mutating func tick(now date: Date) -> News {
         let now = time(date)
         let uncorrected = Self.milliseconds(date)
-        // Someone set the clock, or the computer slept. Starting over compares the clocks again. Until
-        // then, the old correction may be wrong, and what expires by it would not come back.
+        // Someone set the clock, or the computer slept. Starting over compares the clocks again.
         if !(-1_000...120_000).contains(uncorrected - allowancesAt) {
-            for (link, state) in links where state.peer != nil {
-                links[link] = newState(allowance: state.allowance)
-                isClockUnsure = true
-            }
-            if clockCorrection != 0 { isClockUnsure = true }
-            comparedAt = uncorrected
+            for (link, state) in links where state.peer != nil { links[link] = newState(allowance: state.allowance) }
         }
         var news = News()
         news.lines = releaseWaiting(now)
-        expire(now)
+        expire(date)
 
         let old = presenceByRun.filter { $0.value.stamp.time <= now - Self.milliseconds(limits.presenceAge) }.keys
         for run in old { presenceByRun[run] = nil }
@@ -456,11 +464,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         allowancesAt = uncorrected
         // A clock that was set back must not stop anything.
         let compares = abs(uncorrected - comparedAt) >= Self.milliseconds(limits.compareInterval)
-        if compares {
-            comparedAt = uncorrected
-            // No peer to compare with.
-            isClockUnsure = false
-        }
+        if compares { comparedAt = uncorrected }
         for link in links.keys {
             guard var state = links[link] else { continue }
             state.allowance = min(Double(limits.burst), state.allowance + seconds * Double(limits.rate))
@@ -468,7 +472,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
             if state.peerLines?.count ?? 0 > stamps.count + 1_000 {
                 state.peerLines?.formIntersection(stamps.union(waiting.map(\.stamp)))
             }
-            if compares, state.isOpen { state.queue.append(.have(holdings(now))) }
+            if compares, state.isOpen { state.queue.append(.have(holdings(date))) }
             links[link] = state
         }
         return news
@@ -526,11 +530,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         }
         guard state.peerLines != nil else { return nil }
         // Positions only go up, so this finds the first line at or after `next`.
-        var (low, high) = (0, lines.count)
-        while low < high {
-            let middle = (low + high) / 2
-            if lines[middle].position < state.next { low = middle + 1 } else { high = middle }
-        }
+        let low = Self.firstIndex(in: lines) { $0.position >= state.next }
         for line in lines[low...] {
             state.next = line.position + 1
             let stamp = line.record.stamp
@@ -539,7 +539,19 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         return nil
     }
 
+    /// The first element that fits, if all after it fit too. Otherwise the end.
+    private static func firstIndex<Element>(in elements: [Element], where fits: (Element) -> Bool) -> Int {
+        var (low, high) = (0, elements.count)
+        while low < high {
+            let middle = (low + high) / 2
+            if fits(elements[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
+
     // MARK: - Numbers
+
+    private static var year: Int64 { 366 * 86_400_000 }
 
     static func milliseconds(_ date: Date) -> Int64 {
         Int64(exactly: (date.timeIntervalSince1970 * 1_000).rounded()) ?? 0

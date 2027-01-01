@@ -1048,7 +1048,7 @@ Integers are big-endian. Nodes pass on both as they are.
 
 ### 11.3 What a Node Keeps
 
-- The lines with the **2,000** highest stamps, of the last **7 days**. Which ones are dropped depends on the stamps only, so nodes that have received the same lines keep the same ones.
+- The lines with the **2,000** highest stamps, of the last **7 days**. Which ones are dropped depends on the stamps only, so nodes that have received the same lines keep the same ones. For the age, a node takes its own clock or the corrected one (below), whichever is behind, because a dropped line never comes back.
 - A line that it still has, or that is older than the last one dropped, is refused. This stops loops and repetitions without a hop count.
 - A line more than **10 minutes** ahead of the node's clock waits until its time has come, and is neither shown nor passed on before. An answer to it has a later time and so waits as well. A line more than a day ahead is refused.
 - A node compares its clock with those of its peers (`hello`) and uses the middle of all, its own included, if that is more than a minute away. Of two it takes the one ahead. If its clock was set, it starts the exchange again with a new `hello`.
@@ -1060,7 +1060,7 @@ Two nodes speak over an ordered, reliable channel. Messages are the JSON encodin
 | Message | Contents | When |
 | --- | --- | --- |
 | `hello` | version `1`, a random session number, the session that it answers (if any), the sender's time | First, and once in answer to each new session. A side takes nothing else before a `hello` that answers its session. |
-| `have` | the floor (the newest stamp that it refuses as too old) and for each run the ranges of numbers that it has | After `hello`, and every 10 minutes in case something was missed |
+| `have` | the floor (the newest stamp that it refuses as too old) and for each run (the first 16 bytes of the author, and the number) the ranges of numbers that it has, ascending | After `hello`, and every 10 minutes in case something was missed |
 | `records` | records, and the keys of their authors where they are new on this link | |
 | `received` | how many records arrived in this session | After `records` |
 | `leave` | | The Lobby was turned off |

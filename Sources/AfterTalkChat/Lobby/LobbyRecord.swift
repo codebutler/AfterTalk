@@ -116,8 +116,9 @@ public struct LobbyRecord: Sendable, Hashable, Codable {
 public struct LobbyHoldings: Sendable, Equatable, Codable {
     /// The node wants no line up to here: it is too old, or was dropped to make room.
     public let floor: LobbyStamp
-    /// For each run (32B author, 8B number) the count of ranges (4B), and the first and last number of
-    /// each (4B + 4B). Big-endian.
+    /// For each run (the first 16B of the author, 8B number) the count of ranges (4B), and the first and
+    /// last number of each (4B + 4B), ascending. Big-endian. Whole authors would not fit into one message
+    /// of the channel if every line was from a run of its own.
     let runs: Data
 
     init(floor: LobbyStamp, stamps: some Sequence<LobbyStamp>) {
@@ -132,8 +133,7 @@ public struct LobbyHoldings: Sendable, Equatable, Codable {
                     ranges.append(number...number)
                 }
             }
-            bytes.append(run.author)
-            bytes.append(bigEndian: run.number)
+            bytes.append(Self.key(run))
             bytes.append(bigEndian: UInt32(ranges.count))
             for range in ranges {
                 bytes.append(bigEndian: range.lowerBound)
@@ -143,9 +143,16 @@ public struct LobbyHoldings: Sendable, Equatable, Codable {
         runs = bytes
     }
 
-    /// The ranges by run, or `nil` if the bytes are damaged.
-    func ranges() -> [LobbyRun: [ClosedRange<UInt32>]]? {
-        var result: [LobbyRun: [ClosedRange<UInt32>]] = [:]
+    /// How a run is named here.
+    static func key(_ run: LobbyRun) -> Data {
+        var key = Data(run.author.prefix(16))
+        key.append(bigEndian: run.number)
+        return key
+    }
+
+    /// The ranges by the ``key(_:)`` of their run, or `nil` if the bytes are damaged.
+    func ranges() -> [Data: [ClosedRange<UInt32>]]? {
+        var result: [Data: [ClosedRange<UInt32>]] = [:]
         var rest = [UInt8](runs)[...]
         func take(_ count: Int) -> UInt64? {
             guard rest.count >= count else { return nil }
@@ -153,16 +160,17 @@ public struct LobbyHoldings: Sendable, Equatable, Codable {
             return rest.prefix(count).reduce(0) { $0 << 8 | UInt64($1) }
         }
         while !rest.isEmpty {
-            guard rest.count >= 44 else { return nil }
-            let author = Data(rest.prefix(32))
-            rest = rest.dropFirst(32)
-            guard let number = take(8), let count = take(4), count <= rest.count / 8 else { return nil }
+            guard rest.count >= 28 else { return nil }
+            let key = Data(rest.prefix(24))
+            rest = rest.dropFirst(24)
+            guard let count = take(4), count <= rest.count / 8 else { return nil }
             var ranges: [ClosedRange<UInt32>] = []
             for _ in 0..<count {
-                guard let first = take(4), let last = take(4), first <= last else { return nil }
+                guard let first = take(4), let last = take(4), first <= last,
+                      UInt32(first) > ranges.last?.upperBound ?? 0 else { return nil }
                 ranges.append(UInt32(first)...UInt32(last))
             }
-            result[LobbyRun(author: author, number: number)] = ranges
+            result[key] = ranges
         }
         return result
     }
