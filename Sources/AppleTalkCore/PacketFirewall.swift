@@ -14,7 +14,7 @@
 //   (https://insecure.org/sploits/mac.tcp.syn.html).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
 public import Foundation
 #endif
@@ -328,35 +328,50 @@ public final class PacketFirewallLog: @unchecked Sendable {
 
     /// Rows kept. The sender of a flood can change its address each time, so the oldest row goes.
     static let maxEntries = 200
+    /// Log lines for new rows in a minute. A flood with changing senders would otherwise hide everything else.
+    static let maxNoticesPerMinute = 20
 
     private let lock = PlatformLock()
     private var entries: [String: BlockedTraffic] = [:]
+    private var notices: (start: ContinuousClock.Instant, count: Int)?
 
     public init() {}
 
     public func record(
         _ rule: PacketFirewallRule, origin: String, source: String, destination: String, at date: Date = Date()
     ) {
+        let now = ContinuousClock.now
         let new = BlockedTraffic(
             origin: origin, source: source, destination: destination, rule: rule, firstSeen: date, lastSeen: date
         )
-        let isNew = lock.withLock {
+        let notice: Int? = lock.withLock {
             if var old = entries[new.id] {
                 old.count += 1
                 old.lastSeen = date
                 old.destination = destination
                 entries[new.id] = old
-                return false
+                return nil
             }
             if entries.count >= Self.maxEntries,
                let oldest = entries.min(by: { $0.value.lastSeen < $1.value.lastSeen })?.key {
                 entries[oldest] = nil
             }
             entries[new.id] = new
-            return true
+            return nextNotice(now: now)
         }
         // Once for each row, so that a flood does not fill the log.
-        if isNew { firewallLogger.notice("Blocked on \(origin): \(rule.displayName), from \(source) to \(destination)") }
+        guard let notice, notice <= Self.maxNoticesPerMinute else { return }
+        let rest = notice == Self.maxNoticesPerMinute ? ". More is blocked, but not logged for a minute" : ""
+        firewallLogger.notice("Blocked on \(origin): \(rule.displayName), from \(source) to \(destination)\(rest)")
+    }
+
+    /// The number of this new row within its minute. The caller holds the lock.
+    func nextNotice(now: ContinuousClock.Instant) -> Int {
+        var current = notices ?? (now, 0)
+        if now - current.start >= .seconds(60) { current = (now, 0) }
+        current.count += 1
+        notices = current
+        return current.count
     }
 
     public func record(_ rule: PacketFirewallRule, origin: String, datagram: DDPDatagram) {

@@ -16,6 +16,8 @@ import json
 import os
 import random
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -663,19 +665,102 @@ def test_friends(lab: Lab) -> None:
 
 
 def test_tunnel(lab: Lab) -> None:
-    """Copy files to and from a server in another network, reached through two routers and a tunnel."""
+    """Copy files to and from a server in another network, through two routers and a tunnel, which also carries attacks."""
     add_files(lab)
     near, far = 7800 + 2 * lab.index, 7801 + 2 * lab.index
     with Network(f"{lab.network.prefix}r") as remote:
-        lab.start_router("near router", lab.network, "100-105:Here", near, far)
+        router = lab.start_router("near router", lab.network, "100-105:Here", near, far)
         lab.start_router("far router", remote, "200-205:There", far, near)
         server = lab.start_file_server(remote)
         try:
             lab.boot()
             lab.mount(server, zone_row=1)
+            attack_through_tunnel(lab, remote, router)
             copy_both_ways(lab)
         finally:
             server.stop()  # It holds a port of the remote network
+
+
+def ddp_frame(target: bytes, destination: Tuple[int, int, int], kind: int, payload: bytes) -> bytes:
+    """A long-header DDP datagram from 200.77, socket 200, in an EtherTalk Phase 2 frame."""
+    network, node, port = destination
+    ddp = struct.pack(">HHHHBBBBB", 13 + len(payload), 0, network, 200, node, 77, port, 200, kind) + payload
+    body = bytes.fromhex("aaaa03080007809b") + ddp
+    return (target + bytes.fromhex("02aabbccddee") + struct.pack(">H", len(body)) + body).ljust(60, b"\0")
+
+
+def attack_through_tunnel(lab: Lab, remote: Network, router: Server) -> None:
+    """Send the Mac broken and hostile packets from the other network. None may reach its cable, but an echo must."""
+    far_router = bytes.fromhex(Path(f"/sys/class/net/{remote.prefix}rt/address").read_text().strip().replace(":", ""))
+    sender = remote.add_host_port("ev")
+    every_protocol = socket.htons(3)  # ETH_P_ALL also sees what goes out to the Mac
+    with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, every_protocol) as cable, \
+            socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as attacker:
+        cable.bind(((lab.mac.dir / "tap").read_text().strip(), 0))
+        cable.settimeout(1)
+        attacker.bind((sender, 0))
+
+        def watch(seconds: float, until: Callable[[bool, bytes], object]):
+            """Pass each DDP datagram on the Mac's cable, and whether it goes to the Mac, to `until`."""
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                try:
+                    frame, where = cable.recvfrom(2048)
+                except TimeoutError:
+                    continue
+                if frame[14:22] == bytes.fromhex("aaaa03080007809b"):
+                    found = until(where[2] == socket.PACKET_OUTGOING, frame[22:])
+                    if found:
+                        return found
+            return None
+
+        def own_address(to_mac: bool, ddp: bytes):
+            network, node = struct.unpack_from(">H", ddp, 6)[0], ddp[9]
+            return (network, node) if not to_mac and 100 <= network <= 105 else None
+
+        mac = watch(90, own_address)
+        if mac is None:
+            raise LiveMacError("The Mac sent nothing, so its address is unknown")
+        name = b"\x01=\x01=\x01*"
+        ip = bytes([192, 168, 199, 2])
+
+        def ipv4(fragment: int, source: bytes, protocol: int, data: bytes) -> bytes:
+            return struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(data), 1, fragment, 60, protocol, 0, source, ip) + data
+
+        attacks = {
+            "Malformed name lookup": (2, 2, struct.pack(">BBHBBBB", 0x21, 1, 200, 77, 200, 0, 200) + b"A" * 60),
+            "Forged sender": (2, 2, struct.pack(">BBHBBB", 0x21, 1, *mac, 2, 0) + name),
+            "Zone change from outside": (6, 6, bytes([7, 0]) + bytes(8) + b"\xff" + b"A" * 40),
+            "Routing change from outside": (1, 1, struct.pack(">HBB", 200, 8, 77) + bytes([0, 200, 0x80, 0, 205, 0x82])),
+            "Malformed ATP packet": (200, 3, bytes([0x90, 200]) + bytes(6)),
+            "Ping of death": (72, 22, ipv4(0x1FFF, bytes([10, 0, 0, 9]), 1, bytes(400))),
+            "Sender same as receiver": (72, 22, ipv4(0, ip, 6, bytes(12) + b"\x50\x02" + bytes(6))),
+        }
+        log(f"Attacking the Mac, {mac[0]}.{mac[1]}, through the tunnel: {', '.join(attacks)}")
+        for _ in range(5):
+            for port, kind, payload_bytes in attacks.values():
+                attacker.send(ddp_frame(far_router, (*mac, port), kind, payload_bytes))
+        for reason in attacks:
+            router.wait_for(f": {reason}, from 200.77 to {mac[0]}.{mac[1]}.", 20)
+
+        # Sent last over the same path, so the attacks would have come first.
+        arrived: List[bytes] = []
+
+        def echo_reply(to_mac: bool, ddp: bytes) -> bool:
+            if to_mac and struct.unpack_from(">H", ddp, 6)[0] == 200 and ddp[9] == 77:
+                arrived.append(ddp)
+            return not to_mac and ddp[12] == 4 and ddp[13:18] == b"\x02PING"
+
+        for _ in range(5):
+            attacker.send(ddp_frame(far_router, (*mac, 4), 4, b"\x01PING"))
+            if watch(5, echo_reply):
+                break
+        else:
+            raise LiveMacError("The Mac did not answer an echo through the tunnel")
+        bad = [ddp.hex() for ddp in arrived if ddp[12:18] != b"\x04\x01PING"]
+        if bad:
+            raise LiveMacError(f"Attacks reached the Mac: {bad}")
+        log(f"The Mac answered the echo. All {len(attacks)} kinds of attack were blocked.")
 
 
 def test_ltoudp(lab: Lab) -> None:

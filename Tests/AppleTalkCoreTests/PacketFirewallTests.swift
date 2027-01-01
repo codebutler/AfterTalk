@@ -221,4 +221,12 @@ struct PacketFirewallTests {
         log.clear()
         #expect(log.snapshot().isEmpty)
     }
+
+    @Test("A flood with changing senders writes few log lines")
+    func noticesAreLimited() {
+        let log = PacketFirewallLog(), start = ContinuousClock.now
+        for _ in 0..<1000 { _ = log.nextNotice(now: start) }
+        #expect(log.nextNotice(now: start + .seconds(59)) > PacketFirewallLog.maxNoticesPerMinute)
+        #expect(log.nextNotice(now: start + .seconds(60)) == 1)
+    }
 }
