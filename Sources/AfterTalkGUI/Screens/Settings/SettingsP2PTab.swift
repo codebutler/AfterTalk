@@ -157,8 +157,8 @@ extension SettingsScreen {
             SetCursorPosX(UI.cursorPos.x + labelColX)
             Caption(
                 p2p.visibility == .unlisted
-                    ? "Your peers see this computer as \"\(p2p.computerName())\", the Computer Name in Network."
-                    : "Strangers see the name \"\(p2p.computerName())\" in the directory. It is the Computer Name in Network.",
+                    ? "Your peers see your Computer Name, \"\(p2p.computerName())\". You can change it in Network."
+                    : "Strangers see your Computer Name, \"\(p2p.computerName())\", in the directory. You can change it in Network.",
                 wrapped: true
             )
 

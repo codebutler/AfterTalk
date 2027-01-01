@@ -679,7 +679,15 @@ final class P2PService {
     }
 
     /// Tells the peers that this computer has another name.
-    func updateName() { updateManager() }
+    func updateName() {
+        guard let manager, !demoMode else { return }
+        // Only the name: an agent can have set up more than this service knows of.
+        let name = computerName()
+        Task { [weak self] in
+            await manager.updateConfig { $0.displayName = name }
+            self?.snapshot = await manager.snapshot()
+        }
+    }
 
     private func updateManager() {
         guard let mgr = manager, !demoMode else { return }

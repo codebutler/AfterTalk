@@ -37,7 +37,7 @@ public actor LobbyRoom {
     /// Whether the person at this computer is in the Lobby.
     private var isVisited = false
     /// What stands for someone who uses AfterTalk, whose own name is that of the computer.
-    private static let user = "AfterTalk"
+    static let user = "AfterTalk"
     /// Who the people in the room are for the others. Also those who left, because their last words can
     /// still be underway.
     private var people: [UInt32: LobbyPerson] = [:]
@@ -275,7 +275,11 @@ public actor LobbyRoom {
         func length(_ text: some StringProtocol) -> Int { text.unicodeScalars.count }
         // Each name can use what the other one leaves.
         let free = GlobalTalkChat.maxNicknameLength - 1
-        let person = whole.isUser(of: node) ? LobbyPerson(name: user) : whole
+        var person = whole.isUser(of: node) ? LobbyPerson(name: user) : whole
+        // Someone at a Mac can have that name too, and must not look like the one who uses AfterTalk.
+        if person.computer != nil, AppleTalkNameCodec.equalsCaseInsensitive(person.name, user) {
+            person = LobbyPerson(name: "\(user) 2", computer: person.computer)
+        }
         let forNode = max(12, free - length(person.name))
         let computer = ChatGuest.Computer(id: author.base64EncodedString(), name: node)
         let node = ChatRoom.clean(node.replacingOccurrences(of: "/", with: "-"), limit: forNode)

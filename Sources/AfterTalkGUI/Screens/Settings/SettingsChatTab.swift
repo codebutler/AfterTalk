@@ -70,7 +70,7 @@ extension SettingsScreen {
                 ))
             }
             if let problem = chat.problem { ErrorText(problem) }
-            Caption("In this and other rooms you are \"\(chat.nickname)\", the Computer Name in Network.", wrapped: true)
+            Caption("In every room, people see your Computer Name, \"\(chat.nickname)\". You can change it in Network.", wrapped: true)
         }
 
         Spacing()
@@ -83,7 +83,7 @@ extension SettingsScreen {
             ))
             Caption(
                 "A room shared with your peers, and with their peers. While its window is open, everyone in it sees the "
-                    + "name \"\(appState.computerName.name)\", also people you don't know. Macs on your network find the room too.",
+                    + "name \"\(chat.nickname)\", also people you don't know. Macs on your network find the room too.",
                 wrapped: true
             )
             Checkbox("Accept messages from people who are not my peers", value: Binding(

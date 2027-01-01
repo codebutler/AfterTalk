@@ -450,6 +450,18 @@ struct ServiceContractTests {
         await supervisor.shutdown()
         try await taken.free()
     }
+
+    @Test("Peers see a new name of this computer after a reload")
+    func renamedComputer() async throws {
+        let supervisor = try makeSupervisor()
+        var config = DaemonConfig(hostName: "Contract", services: [DaemonServiceConfig(id: "peers", kind: .p2p)])
+        #expect(await supervisor.reloadConfig(config).startedIDs == ["peers"])
+        #expect(await supervisor.reloadConfig(config).startedIDs == [])
+        config.hostName = "Attic"
+        #expect(await supervisor.reloadConfig(config).startedIDs == ["peers"])
+        #expect(try await supervisor.serviceStatus(serviceID: "peers").objectValue?["display_name"]?.stringValue == "Attic")
+        await supervisor.shutdown()
+    }
 }
 
 /// A port on this computer that is in use, for TCP and for UDP.

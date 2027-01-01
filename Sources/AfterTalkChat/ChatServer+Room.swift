@@ -346,8 +346,8 @@ extension ChatServer {
             var heading = RoomPerson(id: 0, name: computer.name), people = computer.people
             if let user = people.firstIndex(where: { LobbyPerson(name: $0.name, computer: $0.machine.isEmpty ? nil : $0.machine).isUser(of: computer.name) }) {
                 heading = people.remove(at: user)
+                // It keeps the nickname, which mentions need. That is the computer's name, cut to fit.
                 heading.level = 0
-                heading.name = computer.name
             }
             return [heading] + people
         }
