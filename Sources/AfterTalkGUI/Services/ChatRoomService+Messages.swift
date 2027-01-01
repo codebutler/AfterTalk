@@ -101,7 +101,7 @@ extension ChatRoomService {
             windows.append(window)
             showConversation(in: window)
         }
-        if !message.isOwn, mayNotify() {
+        if !message.isOwn, mayNotify(of: .message) {
             PlatformBridge.postBackgroundNotification(title: message.name, body: message.text)
         }
     }
@@ -141,11 +141,15 @@ extension ChatRoomService {
         return isPeer(address.node) || unanswered.count { !isPeer($0.node) } < Self.maxStrangerWindows
     }
 
+    /// They are counted apart. Those of messages stay silent while AfterTalk is in front, and must not keep a
+    /// mention from being noticed.
+    enum NotificationKind { case message, mention }
+
     /// Whether one more notification is not too many.
-    func mayNotify(now: ContinuousClock.Instant = .now) -> Bool {
-        notificationTimes.removeAll { now - $0 >= .seconds(60) }
-        guard notificationTimes.count < Self.maxNotificationsPerMinute else { return false }
-        notificationTimes.append(now)
+    func mayNotify(of kind: NotificationKind, now: ContinuousClock.Instant = .now) -> Bool {
+        let recent = (notificationTimes[kind] ?? []).filter { now - $0 < .seconds(60) }
+        guard recent.count < Self.maxNotificationsPerMinute else { return false }
+        notificationTimes[kind] = recent + [now]
         return true
     }
 

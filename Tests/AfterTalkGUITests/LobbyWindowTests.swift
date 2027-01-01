@@ -244,8 +244,9 @@ struct LobbyWindowTests {
         try await poll("A note in the Lobby") { try b.window.notice.hasSuffix("Double-click the name to read it.") }
         #expect(b.chat.windows.count == 2)
         let now = ContinuousClock.now + .seconds(120)
-        #expect((0..<10).filter { _ in b.chat.mayNotify(now: now) }.count == ChatRoomService.maxNotificationsPerMinute)
-        #expect(b.chat.mayNotify(now: now + .seconds(61)))
+        #expect((0..<10).filter { _ in b.chat.mayNotify(of: .message, now: now) }.count == ChatRoomService.maxNotificationsPerMinute)
+        #expect(b.chat.mayNotify(of: .mention, now: now))
+        #expect(b.chat.mayNotify(of: .message, now: now + .seconds(61)))
         for computer in [a, b] { await computer.stop() }
     }
 

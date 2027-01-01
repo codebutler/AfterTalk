@@ -69,7 +69,7 @@ final class ChatRoomService {
     @State var messages: [LobbyMessageToOne] = []
     @State var blocks: [LobbyMail.Block] = []
     /// When the notifications of the last minute were shown.
-    var notificationTimes: [ContinuousClock.Instant] = []
+    var notificationTimes: [NotificationKind: [ContinuousClock.Instant]] = [:]
     @State var showsBlocks: Bool = false
     @State var selectedBlock: Int32 = -1
 
@@ -119,7 +119,7 @@ final class ChatRoomService {
     /// Tells the user when someone calls them by name in a room whose window they are not in.
     private func alertMentions(in window: ChatWindow) {
         let lines = window.takeMentions()
-        guard let last = lines.last, !isInFront(window), mayNotify() else { return }
+        guard let last = lines.last, !isInFront(window), mayNotify(of: .mention) else { return }
         PlatformBridge.postBackgroundNotification(
             title: EmojiPictures.readable("\(last.nickname) in \(window.title)"), body: EmojiPictures.readable(last.text),
             alsoInFront: true
