@@ -15,6 +15,7 @@ enum {
     kPeopleWidth = 160,
     kInputHeight = 31,           // Two lines of text
     kMargin = 4,
+    kStyleButton = 15,           // B, I and U, side by side with one line between two
     kPaletteIcon = 0,            // The first emoji, a smiling face
     kZoomWindow = 8,             // A document window with a zoom box (Toolbox Essentials, p. 4-9)
     // TextEdit stops at 32,767 characters, and at as many dots from top to bottom. What the room sends at once is
@@ -36,6 +37,9 @@ typedef struct Chat {
     TEHandle transcript, input;
     Boolean isUnread;            // A direct message came while the window was not in front
     Boolean isFromOther;         // Another person's message opened it
+    Look look;                   // Chosen for what is typed next
+    short lookPlace;             // If the insertion point is still there
+    Look shownLook;              // By the buttons
     Boolean writes;              // Typing goes to the input. Otherwise text in the transcript is selected
     ControlHandle bar;
     ListHandle people;           // Only in a room's window
@@ -61,7 +65,7 @@ static Chat *FindChat(const Connection *connection, long person) {
 
 // MARK: - Layout
 
-typedef struct { Rect transcript, bar, people, input, palette; } Layout;
+typedef struct { Rect transcript, bar, people, input, styles, palette; } Layout;
 
 static void MakeLayout(const Chat *chat, Layout *to) {
     Rect all = chat->window->portRect;
@@ -71,7 +75,9 @@ static void MakeLayout(const Chat *chat, Layout *to) {
     SetRect(&to->bar, right - kScrollBarWidth - 1, -1, right, split);
     SetRect(&to->people, right, 0, all.right - kScrollBarWidth, split - 1);
     // The grow box is in the corner, and the line above it goes on across the window.
-    SetRect(&to->input, 0, split, all.right - kScrollBarWidth - 1, all.bottom);
+    SetRect(&to->styles, 0, split + 1, 3 * (kStyleButton - 1) + 1, split + 1 + kStyleButton);
+    OffsetRect(&to->styles, all.right - kScrollBarWidth - 2 - to->styles.right, 0);
+    SetRect(&to->input, 0, split, to->styles.left - 2, all.bottom);
     // Above the grow box.
     SetRect(&to->palette, all.right - kScrollBarWidth, split + 1, all.right, split + 1 + kEmojiDots + 2);
 }
@@ -162,6 +168,7 @@ static Chat *OpenChat(Connection *connection, long person, ConstStringPtr title,
     chat->person = person;
     CopyString(chat->title, title, 255);
     chat->writes = true;
+    chat->lookPlace = -1;
     SetPort(chat->window);
     TextFont(kGeneva);
     TextSize(kGlyphSize);
@@ -308,7 +315,7 @@ static void BeginLine(Chat *chat, ChatLine *line) {
     BeginGlyphs(&line->glyphs, chat->transcript);
     line->glyphs.names = kMaxNames;
     // Between two lines and not after each, because TextEdit doesn't count an empty line at the end.
-    if ((*chat->transcript)->teLength > 0) AddText(&line->glyphs, "\p\r" + 1, 1, normal, false);
+    if ((*chat->transcript)->teLength > 0) AddText(&line->glyphs, "\p\r" + 1, 1, 0);
 }
 
 static void EndLine(ChatLine *line) {
@@ -318,29 +325,46 @@ static void EndLine(ChatLine *line) {
     SetPort(line->port);
 }
 
-// What somebody wrote, with the web addresses in it underlined.
-static void AddWords(ChatLine *line, const unsigned char *text, short length, Style face) {
-    short from = 0, start, end;
-    while (CanOpenLinks() && FindLink(text, length, from, &start, &end)) {
-        AddText(&line->glyphs, text + from, start - from, face, false);
-        AddText(&line->glyphs, text + start, end - start, face | underline, false);
-        from = end;
+// What somebody wrote, in its styles and with `face`, and with the web addresses in it underlined.
+static void AddWords(ChatLine *line, const unsigned char *text, short length, const unsigned char *styles, Look face) {
+    Boolean hasLinks = CanOpenLinks();
+    short at = 0, start = 0, end = 0;    // Of the next address
+    short until = 0, left = styles == NULL ? 0 : *styles++;
+    Look look = 0;
+    if (left > kMaxStretches) left = kMaxStretches;
+    while (at < length) {
+        short stop;
+        while (at >= until) {
+            long size = length;
+            look = 0;
+            if (left-- > 0) {
+                size = styles[0] << 8 | styles[1];
+                look = styles[2] & (kFaces | kColors);
+                if ((look & kColors) == (kLinkLook & kColors)) look &= kFaces;
+                styles += 3;
+            }
+            until = size > length - at ? length : at + size;
+        }
+        if (at >= end && !(hasLinks && FindLink(text, length, end, &start, &end))) start = end = length;
+        stop = at < start ? start : end;
+        if (stop > until) stop = until;
+        AddText(&line->glyphs, text + at, stop - at, face | (at < start ? look : (look & kFaces) | kLinkLook));
+        at = stop;
     }
-    AddText(&line->glyphs, text + from, length - from, face, false);
 }
 
-static void AddString(ChatLine *line, ConstStringPtr text, Style face) {
-    AddText(&line->glyphs, text + 1, text[0], face, false);
+static void AddString(ChatLine *line, ConstStringPtr text, Look look) {
+    AddText(&line->glyphs, text + 1, text[0], look);
 }
 
-static void AddGray(ChatLine *line, ConstStringPtr text) { AddText(&line->glyphs, text + 1, text[0], normal, true); }
+static void AddGray(ChatLine *line, ConstStringPtr text) { AddString(line, text, kGrayLook); }
 
 static void AddTime(ChatLine *line, unsigned long time) {
     Str255 roman;
     unsigned char text[64];
     IUTimeString(time, false, roman);
     AppendString(roman, "\p  ", 255);
-    AddText(&line->glyphs, text, RomanToText(roman + 1, roman[0], text, sizeof text), normal, true);
+    AddText(&line->glyphs, text, RomanToText(roman + 1, roman[0], text, sizeof text), kGrayLook);
 }
 
 void ShowEvent(Connection *connection, const ChatEvent *event) {
@@ -351,7 +375,7 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     Str255 words;
     Boolean isTalk = event->kind == kEventMessage || event->kind == kEventAction;
     // What calls the person by name is easy to find.
-    Style face = event->flags & kEventMentionsMe ? bold : normal;
+    Look face = event->flags & kEventMentionsMe ? bold : normal;
 
     if (chat == NULL && person != 0 && isTalk) {
         // What the person wrote in a window that is closed by now.
@@ -376,12 +400,12 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
         // There is no window for it: too many are open, or memory is short.
         if (person != chat->person) AddString(&line, "\p (only to you)", bold);
         AddString(&line, "\p: ", bold);
-        AddWords(&line, event->text, event->length, face);
+        AddWords(&line, event->text, event->length, event->styles, face);
         break;
     case kEventAction:
         AddString(&line, event->name, italic);
         AddString(&line, "\p ", italic);
-        AddWords(&line, event->text, event->length, italic | face);
+        AddWords(&line, event->text, event->length, event->styles, italic | face);
         break;
     case kEventCame: case kEventLeft: case kEventLost:
         AddGray(&line, event->name);
@@ -389,7 +413,7 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
                 : event->kind == kEventLeft ? "\p left" : "\p lost the connection");
         break;
     case kEventNote:
-        AddText(&line.glyphs, event->text, event->length, normal, true);
+        AddText(&line.glyphs, event->text, event->length, kGrayLook);
         break;
     }
     EndLine(&line);
@@ -467,17 +491,61 @@ void OpenDirectWindow(WindowPtr window) {
 
 // MARK: - Events
 
-static void DrawLines(const Chat *chat) {
+// Of the selected letters, or of the next one.
+static Look LookNow(const Chat *chat) {
+    TEPtr field = *chat->input;
+    if (field->selStart == field->selEnd && field->selStart == chat->lookPlace) return chat->look;
+    return FieldLook(chat->input, field->selStart, field->selEnd);
+}
+
+// What is typed next looks like this, also after an emoji, which has no look.
+static void KeepLook(Chat *chat, Look look) {
+    chat->look = look;
+    chat->lookPlace = (*chat->input)->selStart;
+}
+
+static void Insert(Chat *chat, const unsigned char *text, short length) {
+    Look look = LookNow(chat);
+    InsertText(chat->input, text, length, look);
+    KeepLook(chat, look);
+}
+
+static void DrawStyleButtons(Chat *chat) {
+    static const char letters[] = "BIU";
+    Layout layout;
+    Rect box;
+    short i;
+    MakeLayout(chat, &layout);
+    chat->shownLook = LookNow(chat);
+    box = layout.styles;
+    box.right = box.left + kStyleButton;
+    for (i = 0; i < 3; i++) {
+        Rect inside = box;
+        InsetRect(&inside, 1, 1);
+        FrameRect(&box);
+        EraseRect(&inside);
+        TextFace(1 << i);
+        MoveTo(box.left + (kStyleButton + 1 - CharWidth(letters[i])) / 2, box.top + 11);
+        DrawChar(letters[i]);
+        TextFace(normal);
+        if ((chat->shownLook & 1 << i) != 0) InvertRect(&inside);
+        OffsetRect(&box, kStyleButton - 1, 0);
+    }
+}
+
+static void DrawLines(Chat *chat) {
     Layout layout;
     MakeLayout(chat, &layout);
     MoveTo(0, layout.input.top - 1);
     LineTo(chat->window->portRect.right, layout.input.top - 1);
     FrameRect(&layout.bar);  // Also when the scroll bar is hidden
     DrawEmoji(kPaletteIcon, layout.palette.left + 1, layout.palette.top + 1);
+    DrawStyleButtons(chat);
 }
 
 void DrawChatWindow(WindowPtr window) {
     Chat *chat = ChatOf(window);
+    RgnHandle old;
     SetPort(window);
     EraseRect(&window->portRect);
     DrawLines(chat);
@@ -485,9 +553,8 @@ void DrawChatWindow(WindowPtr window) {
     TEUpdate(&window->portRect, chat->input);
     UpdateControls(window, window->visRgn);
     if (chat->people != NULL) LUpdate(window->visRgn, chat->people);
-    {
+    if ((old = NewRgn()) != NULL) {
         // Only the box itself. The Window Manager would also draw the lines of two scroll bars.
-        RgnHandle old = NewRgn();
         Rect box = window->portRect;
         box.left = box.right - kScrollBarWidth;
         box.top = box.bottom - kScrollBarWidth;
@@ -532,11 +599,11 @@ static Boolean IsLink(short offset, TEHandle transcript) {
     TextStyle style;
     short height, ascent;
     TEGetStyle(offset, &style, &height, &ascent, transcript);
-    return (style.tsFace & underline) != 0;
+    // No text in a message has this color.
+    return style.tsColor.red == 0 && style.tsColor.green == 0 && style.tsColor.blue == 0xCCCC;
 }
 
-// The web address at a place in the transcript, if there is one. Only the program underlines text there, and between
-// two addresses is always something else.
+// The web address at a place in the transcript, if there is one. Between two addresses is always something else.
 static Boolean GetLinkAt(Chat *chat, short offset, StringPtr link) {
     TEHandle text = chat->transcript;
     short first = offset, end = offset;
@@ -592,8 +659,8 @@ static Boolean CopySelection(TEHandle field) {
 }
 
 // Puts words in place of the selection, as one line. Beeps and returns false if they are too long.
-static Boolean InsertInto(TEHandle field, Handle words, Boolean isText) {
-    short spare = SpareBytes(field, kMaxText);
+static Boolean InsertInto(Chat *chat, Handle words, Boolean isText) {
+    short spare = SpareBytes(chat->input, kMaxText);
     unsigned char text[kMaxText];
     long length = GetHandleSize(words), i;
     HLock(words);
@@ -605,7 +672,7 @@ static Boolean InsertInto(TEHandle field, Handle words, Boolean isText) {
         return false;
     }
     for (i = 0; i < length; i++) if (text[i] < ' ') text[i] = ' ';
-    InsertText(field, text, length);
+    Insert(chat, text, length);
     return true;
 }
 
@@ -624,17 +691,17 @@ static void Mention(Chat *chat, ConstStringPtr name) {
         return;
     }
     FocusText(chat, true);
-    InsertText(chat->input, text + 1, text[0]);
+    Insert(chat, text + 1, text[0]);
     NoteTyping(chat);
 }
 
-static void Paste(TEHandle field) {
+static void Paste(Chat *chat) {
     Handle words = NewHandle(0);
     long offset;
     Boolean isText;
     if (words == NULL) return;
     isText = GetScrap(words, kTextFlavor, &offset) > 0;
-    if (isText || GetScrap(words, 'TEXT', &offset) > 0) InsertInto(field, words, isText);
+    if (isText || GetScrap(words, 'TEXT', &offset) > 0) InsertInto(chat, words, isText);
     DisposeHandle(words);
 }
 
@@ -746,9 +813,28 @@ void ClickInChatWindow(WindowPtr window, const EventRecord *event) {
     } else if (PtInRect(where, &layout.input)) {
         if (!chat->writes) FocusText(chat, true);
         TEClick(where, extends, chat->input);
+    } else if (PtInRect(where, &layout.styles)) {
+        short button = (where.h - layout.styles.left) / (kStyleButton - 1);
+        Look face = 1 << (button > 2 ? 2 : button);
+        StyleChatWindow(window, face, LookNow(chat) & face ? 0 : face);
     } else if (PtInRect(where, &layout.palette)) {
         ToggleChatPalette(window);
     }
+}
+
+Look ChatWindowLook(WindowPtr window) { return LookNow(ChatOf(window)); }
+
+void StyleChatWindow(WindowPtr window, Look remove, Look add) {
+    Chat *chat = ChatOf(window);
+    SetPort(window);
+    if (!chat->writes) FocusText(chat, true);
+    if ((*chat->input)->selStart < (*chat->input)->selEnd) {
+        ChangeLook(chat->input, remove, add);
+        chat->lookPlace = -1;
+    } else {
+        KeepLook(chat, (LookNow(chat) & ~remove) | add);
+    }
+    DrawStyleButtons(chat);
 }
 
 void ToggleChatPalette(WindowPtr window) {
@@ -769,27 +855,68 @@ void InsertEmoji(WindowPtr window, short index) {
     SetPort(window);
     chat->writes = true;             // The window comes to the front now
     if (length > SpareBytes(chat->input, kMaxText)) SysBeep(5);
-    else InsertText(chat->input, text, length);
+    else Insert(chat, text, length);
     NoteTyping(chat);
+}
+
+// Reads the input, with its styles. Returns the length, or -1 if it is too long.
+static long ReadInput(const Chat *chat, unsigned char text[kMaxText], unsigned char styles[kStylesSize]) {
+    static unsigned char draft[4 * kMaxText];  // The name of an emoji without a picture is longer than what is sent
+    long length = 0;
+    short start = 0, end;
+    Boolean isPlain = true;
+    styles[0] = 0;
+    for (; start < (*chat->input)->teLength; start = end) {
+        Look look;
+        unsigned char *next;
+        long size;
+        end = EndOfStretch(chat->input, start, &look);
+        size = FieldToText(chat->input, start, end, draft, sizeof draft);
+        if (size > 0) size = ReadNames(draft, size, text + length, kMaxText - length);
+        if (size < 0) return -1;
+        length += size;
+        if (size == 0 || styles[0] == kMaxStretches) continue;
+        next = styles + 1 + 3 * styles[0]++;
+        next[0] = size >> 8;
+        next[1] = size;
+        next[2] = look;
+        if (look != 0) isPlain = false;
+    }
+    if (isPlain) styles[0] = 0;
+    return length;
+}
+
+// The styles of a text without its first bytes.
+static void DropStyles(unsigned char *styles, short bytes) {
+    while (styles[0] > 0) {
+        short size = styles[1] << 8 | styles[2];
+        if (size > bytes) {
+            styles[1] = (size - bytes) >> 8;
+            styles[2] = size - bytes;
+            return;
+        }
+        bytes -= size;
+        styles[0]--;
+        BlockMove((Ptr)styles + 4, (Ptr)styles + 1, 3 * styles[0]);
+    }
 }
 
 // Sends what is in the input. `/me waves` is an action, as in other chat programs.
 static void Send(Chat *chat) {
-    static unsigned char draft[4 * kMaxText];  // The name of an emoji without a picture is longer than what is sent
-    unsigned char text[kMaxText];
-    long length = FieldToText(chat->input, 0, (*chat->input)->teLength, draft, sizeof draft), i;
-    Boolean isAction;
-    if (length > 0) length = ReadNames(draft, length, text, sizeof text);
-    isAction = length > 4 && text[0] == '/' && text[1] == 'm' && text[2] == 'e' && text[3] == ' ';
+    unsigned char text[kMaxText], styles[kStylesSize];
+    long length = ReadInput(chat, text, styles), i;
+    Boolean isAction = length > 4 && text[0] == '/' && text[1] == 'm' && text[2] == 'e' && text[3] == ' ';
     for (i = 0; i < length && text[i] == ' '; i++) {}
+    if (isAction) DropStyles(styles, 4);
     if (i < length && !SendText(chat->connection, chat->person, isAction, isAction ? text + 4 : text,
-                                isAction ? length - 4 : length)) length = -1;
+                                isAction ? length - 4 : length, styles)) length = -1;
     if (length < 0) {
         SysBeep(5);
         return;
     }
     TESetSelect(0, 32767, chat->input);
     TEDelete(chat->input);
+    chat->lookPlace = -1;            // The next one starts plain
 }
 
 void TypeInChatWindow(WindowPtr window, char key) {
@@ -808,7 +935,12 @@ void TypeInChatWindow(WindowPtr window, char key) {
     } else if (isArrow || isDelete || (unsigned char)key >= ' ') {
         if (!isArrow && !isDelete && SpareBytes(chat->input, kMaxText) < KeyBytes(key)) SysBeep(5);
         else if (key == kForwardDelete) DeleteForward(chat->input);
-        else TypeGlyph(chat->input, key);
+        else if (isArrow || isDelete) TypeGlyph(chat->input, key, 0);
+        else {
+            Look look = LookNow(chat);
+            TypeGlyph(chat->input, key, look);
+            KeepLook(chat, look);
+        }
         if (!isArrow) NoteTyping(chat);
     }
 }
@@ -827,7 +959,7 @@ Boolean DropInChatWindow(WindowPtr window, Handle words, Boolean isText, Point w
     else if (!chat->writes) FocusText(chat, true);
     offset = TEGetOffset(where, chat->input);
     TESetSelect(offset, offset, chat->input);
-    if (!InsertInto(chat->input, words, isText)) return false;
+    if (!InsertInto(chat, words, isText)) return false;
     NoteTyping(chat);
     return true;
 }
@@ -844,7 +976,7 @@ void EditChatWindow(WindowPtr window, short item) {
     case kCutItem:
         if (CopySelection(field) && chat->writes) TEDelete(field);
         break;
-    case kPasteItem: Paste(field); break;
+    case kPasteItem: Paste(chat); break;
     case kClearItem: if (chat->writes) TEDelete(field); break;
     }
     if (chat->writes && item != kSelectAllItem && item != kCopyItem) NoteTyping(chat);
@@ -900,6 +1032,7 @@ void IdleChatWindow(WindowPtr window) {
     Layout layout;
     SetPort(window);
     if (chat->writes) TEIdle(chat->input);
+    if (LookNow(chat) != chat->shownLook) DrawStyleButtons(chat);
     GetMouse(&where);
     MakeLayout(chat, &layout);
     if (PtInRect(where, &layout.transcript) || PtInRect(where, &layout.input)) SetCursor(*GetCursor(iBeamCursor));

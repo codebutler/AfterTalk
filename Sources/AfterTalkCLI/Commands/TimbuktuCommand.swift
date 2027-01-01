@@ -59,7 +59,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
         @Option(name: .long, help: "TashTalk USB serial device path (e.g. /dev/cu.usbserial-...)")
         var serialDevice: String?
 
-        @Option(name: .long, help: "AURP exterior router peer (host or host:port)")
+        @Option(name: .long, help: "Remote router for the AURP tunnel (host or host:port)")
         var aurp: String?
 
         @Option(name: .long, help: "AppleTalk zone for NBP lookup (default: '*', all zones)")
@@ -463,7 +463,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
     struct Clipboard: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "clipboard",
-            abstract: "Pull or push a remote Classic Mac's clipboard via Timbuktu Pro Service 4",
+            abstract: "Pull or push a remote vintage Mac's clipboard via Timbuktu Pro Service 4",
             subcommands: [Get.self, Set.self]
         )
 
@@ -538,7 +538,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
             @Argument(help: "Target host: AppleTalk 'net.node.socket', NBP name, or IP/hostname")
             var host: String
 
-            @Argument(help: "UTF-8 text to push to the remote Classic Mac (omit when using --file or --stdin)")
+            @Argument(help: "UTF-8 text to push to the remote vintage Mac (omit when using --file or --stdin)")
             var text: String?
 
             @Option(name: [.short, .long], help: "Read text, PNG, or PICT payload from a local file")

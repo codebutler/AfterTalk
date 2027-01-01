@@ -640,7 +640,7 @@ struct AppleTalkToolsScreen: Screen {
                     )
                 } else {
                     Text("MacIP Gateway is off.")
-                    Caption("Enable MacIP Gateway in Settings > MacIP to assign IPv4 addresses to Classic Macs.")
+                    Caption("Enable MacIP Gateway in Settings > MacIP to assign IPv4 addresses to vintage Macs.")
                 }
             }
             SameLine(spacing: 0)
@@ -658,8 +658,8 @@ struct AppleTalkToolsScreen: Screen {
                 size: ImVec2(-1, -4)
             ) {
                 if snap.isRunning {
-                    TextDisabled("No Classic Mac clients have acquired a MacIP IPv4 lease yet.")
-                    TextDisabled("Configure MacTCP or Open Transport TCP/IP on a Classic Mac to use AppleTalk (MacIP) and select \"\(snap.gatewayName)\".")
+                    TextDisabled("No vintage Mac has acquired a MacIP IPv4 lease yet.")
+                    TextDisabled("Configure MacTCP or Open Transport TCP/IP on a vintage Mac to use AppleTalk (MacIP) and select \"\(snap.gatewayName)\".")
                 } else {
                     TextDisabled("MacIP Gateway is not running.")
                     TextDisabled("Click MacIP Settings... above to start the gateway and inspect active IPv4-to-AppleTalk leases here.")

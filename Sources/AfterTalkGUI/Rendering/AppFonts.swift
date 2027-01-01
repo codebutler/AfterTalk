@@ -33,9 +33,6 @@ enum AppFonts {
     /// Classic serif font (New York / Times / Georgia / DejaVu Serif) for SimpleText styled documents.
     private(set) static var serif: UnsafeMutablePointer<ImFont>?
 
-    /// Italic sans-serif font for SimpleText italic runs.
-    private(set) static var italic: UnsafeMutablePointer<ImFont>?
-
     /// Italic serif font for SimpleText Times/New York italic runs.
     private(set) static var serifItalic: UnsafeMutablePointer<ImFont>?
 
@@ -66,15 +63,6 @@ enum AppFonts {
             "/usr/share/fonts/TTF/DejaVuSerif.ttf",
         ], pixelSize: 16.0 * dpiScale)
 
-        // Sans-serif italic for SimpleText italic runs
-        italic = PlatformBridge.loadOptionalFont(fromPaths: [
-            "/System/Library/Fonts/Supplemental/Arial Italic.ttf",
-            "/System/Library/Fonts/Supplemental/Verdana Italic.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf",
-        ], pixelSize: 16.0 * dpiScale)
-
         // Serif italic for SimpleText Times / New York italic runs
         serifItalic = PlatformBridge.loadOptionalFont(fromPaths: [
             "/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf",
@@ -86,7 +74,7 @@ enum AppFonts {
 
         EmojiPictures.add(to: [
             charcoal, charcoalToolbar, charcoalSmall, geneva, genevaList, genevaMedium,
-            monospace, serif, italic, serifItalic,
+            monospace, serif, serifItalic,
         ])
     }
 }

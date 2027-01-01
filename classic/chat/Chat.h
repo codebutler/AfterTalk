@@ -36,11 +36,13 @@ enum {
 
 // Resources, see Chat.r.
 enum {
-    kAppleMenu = 128, kFileMenu, kEditMenu, kChatMenu,
+    kAppleMenu = 128, kFileMenu, kEditMenu, kChatMenu, kStyleMenu, kColorMenu,
     kAboutItem = 1,
     kRoomsItem = 1, kCloseItem = 3, kQuitItem = 5,
     kUndoItem = 1, kCutItem = 3, kCopyItem, kPasteItem, kClearItem, kSelectAllItem,
     kDirectItem = 1, kEmojiItem, kPresenceItem = 4, kSoundItem, kSpeakItem,
+    kPlainItem = 1, kBoldItem = 3, kItalicItem, kUnderlineItem, kColorItem = 7,
+    kDefaultColorItem = 1, kFirstColorItem = 3,
     kAboutAlert = 128, kMessageAlert,
     kNoticeIcon = 128, kComputerIcon, kPersonIcon,
     kPeopleList = 128,        // `LDEF`
@@ -100,19 +102,34 @@ void NameToRoman(ConstStringPtr name, Str255 to);
 // Names of emoji such as `:tada:` become emoji. Returns -1 if it doesn't fit.
 long RomanToText(const unsigned char *roman, long length, unsigned char *to, long limit);
 
+// How a letter looks: a byte as the room has it, with the bits of QuickDraw's `Style` and a number for the color
+// (docs/CLASSIC_CHAT_PROTOCOL.md, section 2).
+typedef unsigned char Look;
+
+enum {
+    kFaces = bold | italic | underline,
+    kColors = 0x70, kColorStep = 0x10,
+    kGrayLook = 0x60,
+    kLinkLook = 0x70 | underline,     // Only in the transcript. No message can have this color
+    kMaxStretches = 20,               // In one look each, in a message
+    kStylesSize = 1 + 3 * kMaxStretches,
+};
+
+// The styles of a message are as the room has them: how many stretches, and for each its length in bytes (2) and its
+// look. What follows the last one is plain.
+
 // Glyphs on their way into a field: characters of Geneva and of our fonts, with their fonts.
 typedef struct {
     TEHandle field;
-    Style face;
-    Boolean isGray;
+    Look look;
     short length, runs;
     short names;                // How many emoji without a picture may still come as their names
     unsigned char glyph[240];
-    struct { short start, font; Style face; Boolean isGray; } run[kMaxRuns];  // Underlined: a link
+    struct { short start, font; Look look; } run[kMaxRuns];
 } GlyphLine;
 
 void BeginGlyphs(GlyphLine *line, TEHandle field);
-void AddText(GlyphLine *line, const unsigned char *text, short length, Style face, Boolean isGray);
+void AddText(GlyphLine *line, const unsigned char *text, short length, Look look);
 // Puts it at the selection. The port must have the font of the field.
 void EndGlyphs(GlyphLine *line);
 
@@ -128,9 +145,17 @@ short SpareBytes(TEHandle field, short limit);
 short KeyBytes(unsigned char key);
 // Names such as `:tada:` become emoji. Returns the new length, or -1 if there is not enough room.
 long ReadNames(const unsigned char *text, short length, unsigned char *to, long limit);
-void InsertText(TEHandle field, const unsigned char *text, short length);
+void InsertText(TEHandle field, const unsigned char *text, short length, Look look);
+// What the letters from `start` to `end` have in common. If these are the same: the look of the letter before.
+// Emoji have no look of their own.
+Look FieldLook(TEHandle field, short start, short end);
+// Changes the selected letters.
+void ChangeLook(TEHandle field, Look remove, Look add);
+// Returns where the letters end that look like the one at `start`, which starts a field or a stretch. An emoji counts to
+// those before it.
+short EndOfStretch(TEHandle field, short start, Look *look);
 // Types a letter, an arrow or Delete. The last colon of a name such as `:tada:` makes it an emoji.
-void TypeGlyph(TEHandle field, unsigned char key);
+void TypeGlyph(TEHandle field, unsigned char key, Look look);
 
 // Draws from the pen on, in Geneva, with an ellipsis if there is no room for all of it.
 void DrawFitting(const unsigned char *text, short length, short right);
@@ -196,6 +221,7 @@ typedef struct {
     Str63 name;
     const unsigned char *text;   // Not a Pascal string, and only there during the call
     short length;
+    const unsigned char *styles; // Or NULL. All of them are there
 } ChatEvent;
 
 typedef struct Connection Connection;
@@ -203,8 +229,9 @@ typedef struct Connection Connection;
 Connection *OpenConnection(ConstStringPtr room, ATAddress address);
 // Leaves the room. The connection goes away by itself once the drivers are done with its memory.
 void LeaveRoom(Connection *connection);
-// Sends to one person, or to the room if `to` is 0. Returns false if too much waits to be sent already.
-Boolean SendText(Connection *connection, long to, Boolean isAction, const unsigned char *text, short length);
+// Sends to one person, or to the room if `to` is 0, with `styles` or NULL. Returns false if too much waits to be sent already.
+Boolean SendText(Connection *connection, long to, Boolean isAction, const unsigned char *text, short length,
+                 const unsigned char *styles);
 // The person is writing to somebody, or to the room if `to` is 0, or has stopped. To be called at each change.
 void SayTyping(Connection *connection, long to, Boolean isTyping);
 // Whether somebody is writing something now that will be seen here, only here if `isDirect`.
@@ -287,6 +314,9 @@ void ZoomChatWindow(WindowPtr window, Point start, short part);
 void IdleChatWindow(WindowPtr window);
 void InsertEmoji(WindowPtr window, short index);
 void ToggleChatPalette(WindowPtr window);
+// Of the selected text in the input, or of the next letter.
+Look ChatWindowLook(WindowPtr window);
+void StyleChatWindow(WindowPtr window, Look remove, Look add);
 Boolean CanOpenDirect(WindowPtr window);
 void OpenDirectWindow(WindowPtr window);
 

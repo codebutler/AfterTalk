@@ -78,7 +78,8 @@ extension ChatRoomService {
         let lines = messages.filter { $0.guest == nil && $0.correspondent == address }.enumerated().map { index, message in
             ChatLine(
                 id: UInt32(index + 1), date: message.date, event: message.isAction ? .action : .message,
-                user: message.isOwn ? 1 : 2, nickname: message.isOwn ? window.nickname : message.name, text: message.text
+                user: message.isOwn ? 1 : 2, nickname: message.isOwn ? window.nickname : message.name,
+                text: message.text, styles: message.styles
             )
         }
         window.show(lines, people: [])
@@ -154,11 +155,11 @@ extension ChatRoomService {
     }
 
     /// Sends a message to the person of a conversation.
-    func send(_ text: String, to person: ChatCorrespondent, as nickname: String) async throws {
+    func send(_ text: String, _ styles: ChatStyles, to person: ChatCorrespondent, as nickname: String) async throws {
         guard let mail else { throw LobbyService.Problem.isOff }
-        let parsed = ChatText.parse(text)
+        let parsed = ChatText.parse(text, styles)
         try await mail.send(
-            parsed.text, to: LobbyPerson(name: person.name), at: person.address.node, named: person.node,
+            parsed.text, styles: parsed.styles, to: LobbyPerson(name: person.name), at: person.address.node, named: person.node,
             as: LobbyPerson(name: nickname), isAction: parsed.isAction
         )
     }
