@@ -71,7 +71,7 @@ struct AddAdminKeyDialog: Screen {
                 }
             )
 
-            Caption("Create a single-use pairing key for a remote client. Keys expire after 10 minutes.", wrapped: true)
+            Caption("Create a single-use admin key for another computer. Keys expire after 10 minutes.", wrapped: true)
             Spacing()
 
             Text("Label:").alignTextToFramePadding()

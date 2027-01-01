@@ -208,7 +208,7 @@ extension SettingsScreen {
             subtitle = "Turn on WebMCP to expose AfterTalk's live AppleTalk & AFP tools via navigator.modelContext."
             control = .stopped(canStart: true) { [self] in mcp.start(appState: appState) }
         } else if mcp.webMCPBrowserSupported {
-            subtitle = "Browser navigator.modelContext connected, Live Classic Mac LAN tools active."
+            subtitle = "Browser navigator.modelContext connected, live vintage Mac LAN tools active."
             control = .running { mcp.stop() }
         } else {
             subtitle = "Awaiting browser navigator.modelContext support, Tools ready via window.aftertalkMCP."

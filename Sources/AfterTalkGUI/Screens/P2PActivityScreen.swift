@@ -399,7 +399,7 @@ struct P2PActivityScreen: Screen {
 
             let originX = UI.cursorPos.x
             let summaryText = p2p.activityLog.isEmpty
-                ? "Start Peer Sharing to see relay, peer tunnel, and trust activity."
+                ? "Start Peer Sharing to see relays, connections, and trust requests."
                 : "Showing \(PlatinumForm.plural(p2p.activityLog.count, "event"))."
             Caption(summaryText).alignTextToFramePadding()
 
