@@ -118,7 +118,7 @@ public actor P2PManager {
         self.config = config
         self.localInterfacesProvider = localInterfacesProvider ?? { P2PAutoLANBridgeBuilder.defaultLocalInterfaces() }
         self.autoBridgeStatus = config.autoLANBridge.enabled ? .standby : .disabled
-        peerOriginTable.acceptsGuests = config.visibility == .publicOpen
+        peerOriginTable.acceptsGuests = config.effectiveVisibility == .publicOpen
         self.datagramService = P2PAppleTalkService(
             virtualNetwork: identity.defaultVirtualNetwork,
             localNode: identity.defaultVirtualNode,
@@ -218,7 +218,7 @@ public actor P2PManager {
         }
         self.autoBridgeSoftSeedTimeout = autoLANBridgeSoftSeedTimeout
         self.autoBridgeStatus = config.autoLANBridge.enabled ? .standby : .disabled
-        peerOriginTable.acceptsGuests = config.visibility == .publicOpen
+        peerOriginTable.acceptsGuests = config.effectiveVisibility == .publicOpen
         self.datagramService = P2PAppleTalkService(
             virtualNetwork: identity.defaultVirtualNetwork,
             localNode: identity.defaultVirtualNode,
@@ -243,7 +243,7 @@ public actor P2PManager {
         let old = config
         mutate(&config)
         let new = config
-        peerOriginTable.acceptsGuests = config.visibility == .publicOpen
+        peerOriginTable.acceptsGuests = config.effectiveVisibility == .publicOpen
         #if !os(WASI)
         // Set before the first `await`, so that no announcement with the new settings goes to the old relays.
         if new.relays != old.relays { relayChangesInProgress += 1 }
@@ -266,7 +266,7 @@ public actor P2PManager {
     public func setVisibility(_ visibility: PeerVisibility) async {
         let old = config
         config.visibility = visibility
-        peerOriginTable.acceptsGuests = visibility == .publicOpen
+        peerOriginTable.acceptsGuests = config.effectiveVisibility == .publicOpen
         await configChanged(from: old, to: config, announce: true)
         notifCont.yield(.snapshotChanged)
     }
