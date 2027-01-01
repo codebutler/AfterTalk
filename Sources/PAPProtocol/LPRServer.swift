@@ -441,6 +441,16 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
         }
     }
 
+    /// Stop reading while the client does not take the replies.
+    ///
+    /// Every subcommand gets an answer (RFC 1179 §6), so a client that only sends would otherwise make the answers
+    /// pile up here. Nothing is read from it until it takes them, and if it never does, the idle timer closes the
+    /// connection.
+    func channelWritabilityChanged(context: ChannelHandlerContext) {
+        context.channel.setOption(ChannelOptions.autoRead, value: context.channel.isWritable).whenFailure { _ in }
+        context.fireChannelWritabilityChanged()
+    }
+
     func channelInactive(context: ChannelHandlerContext) {
         cancelShortfallTimer()
         idleTimer?.cancel()
@@ -533,23 +543,22 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
         var shouldClose = false
         var pendingWriteFuture: EventLoopFuture<Void>?
 
+        // All answers to what was read at once go out in one buffer, since a buffer takes far more memory than its byte.
+        let replies = actions.compactMap { action -> UInt8? in
+            switch action {
+            case .sendAck: LPRConstants.ackByte // RFC 1179 §5–§6: single 0x00 octet positive acknowledgment.
+            case .sendNak: LPRConstants.nakByte // RFC 1179 §5–§6: single non-zero (0x01) octet error acknowledgment.
+            case .sendQueueStatus, .emitJob, .closeConnection: nil
+            }
+        }
+        if !replies.isEmpty, channel.isActive {
+            pendingWriteFuture = channel.writeAndFlush(channel.allocator.buffer(bytes: replies))
+        }
+
         for action in actions {
             switch action {
-            case .sendAck:
-                // RFC 1179 §5–§6: single 0x00 octet positive acknowledgment.
-                if channel.isActive {
-                    var buf = channel.allocator.buffer(capacity: 1)
-                    buf.writeInteger(LPRConstants.ackByte)
-                    pendingWriteFuture = channel.writeAndFlush(buf)
-                }
-
-            case .sendNak:
-                // RFC 1179 §5–§6: single non-zero (0x01) octet error acknowledgment.
-                if channel.isActive {
-                    var buf = channel.allocator.buffer(capacity: 1)
-                    buf.writeInteger(LPRConstants.nakByte)
-                    pendingWriteFuture = channel.writeAndFlush(buf)
-                }
+            case .sendAck, .sendNak:
+                break // Sent above
 
             case .sendQueueStatus(let queue, let long, _):
                 // RFC 1179 §5.3–§5.4: query actor state asynchronously, write plain-text report, then close.

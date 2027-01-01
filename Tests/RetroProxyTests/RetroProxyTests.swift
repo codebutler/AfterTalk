@@ -298,7 +298,7 @@ struct RewriterTests {
         ]
         let outHeaders = HTMLRewriter.rewriteResponseHeaders(headers, mode: .passthrough)
         #expect(outHeaders[0].value == "http://example.com/redirected")
-        #expect(outHeaders[1].value == "sid=1234; Path=/; HttpOnly")
+        #expect(outHeaders[1].value == "sid=aftertalk-https.1234; Path=/; HttpOnly")
     }
 
     @Test("Retro / Readability mode strips scripts, styles, SVGs, modern attributes and simplifies HTML5")

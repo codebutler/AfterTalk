@@ -140,7 +140,7 @@ public struct HTTPRequest: Sendable, Equatable {
     ///   - acceptEncoding: Encodings advertised upstream (default `"gzip, deflate"`).
     ///   - stripCredentials: When `true` (e.g. Wayback Machine rerouting to a third-party
     ///     archive host), strips origin-specific credential headers (`Cookie`, `Authorization`,
-    ///     `Proxy-Authorization`) so private session tokens never leak to `web.archive.org`.
+    ///     `Proxy-Authorization`) and `Referer` so private session tokens never leak to `web.archive.org`.
     ///   - via: This proxy's `Via` pseudonym (RFC 9110 §7.6.3), appended to the client's own.
     public func serializeUpstreamRequest(
         endpoint: HTTPTargetEndpoint,
@@ -148,8 +148,12 @@ public struct HTTPRequest: Sendable, Equatable {
         stripCredentials: Bool = false,
         via: String? = nil
     ) -> Data {
+        let isHTTPS = endpoint.scheme == "https"
+        // A script may have copied a cookie's value, for example into a form, and the site compares the two.
+        func unmarked(_ text: String) -> String { isHTTPS && !stripCredentials ? SecureCookie.unmarked(text) : text }
+        let body = isHTTPS && !stripCredentials ? SecureCookie.unmarked(body) : body
         var lines: [String] = []
-        lines.append("\(method) \(endpoint.pathAndQuery) HTTP/1.1")
+        lines.append("\(method) \(unmarked(endpoint.pathAndQuery)) HTTP/1.1")
         lines.append("Host: \(endpoint.hostHeaderValue)")
 
         // RFC 9110 §7.6.1 hop-by-hop headers plus proxy-only headers that must not leak upstream.
@@ -171,6 +175,7 @@ public struct HTTPRequest: Sendable, Equatable {
         if stripCredentials {
             strippedHeaders.insert("cookie")
             strippedHeaders.insert("authorization")
+            strippedHeaders.insert("referer")
         }
 
         var hasUserAgent = false
@@ -178,6 +183,15 @@ public struct HTTPRequest: Sendable, Equatable {
             let lower = name.lowercased()
             if strippedHeaders.contains(lower) { continue }
             if lower == "user-agent" { hasUserAgent = true }
+            var value = value
+            if lower == "cookie" {
+                guard let cookies = SecureCookie.cookies(from: value, overHTTPS: isHTTPS) else { continue }
+                value = cookies
+            } else if lower == "referer" {
+                value = unmarked(Self.referer(value, for: endpoint))
+            } else {
+                value = unmarked(value)
+            }
             lines.append("\(name): \(value)")
         }
         // Provide a sensible User-Agent if a minimalist 68k client (e.g. MacWeb) omitted one.
@@ -200,6 +214,74 @@ public struct HTTPRequest: Sendable, Equatable {
         var result = Data(HTTPHeaderText.bytes(of: headString))
         result.append(body)
         return result
+    }
+}
+
+extension HTTPRequest {
+    /// The address of the page that a request comes from, as it may be told to `endpoint`.
+    ///
+    /// Another site only learns the site, not the page, whose address may hold something private. That is what
+    /// browsers do today ("strict-origin-when-cross-origin", W3C Referrer Policy §3.7), and old ones don't.
+    static func referer(_ referer: String, for endpoint: HTTPTargetEndpoint) -> String {
+        guard let page = HTTPTargetEndpoint.parse(absoluteURL: referer) else { return referer }
+        guard page.host.lowercased() != endpoint.host.lowercased() || page.port != endpoint.port else { return referer }
+        // The browser sees `http://` also for pages that the proxy gets with `https://`.
+        if page.host.lowercased() == endpoint.host.lowercased(), page.port == 80,
+           endpoint.scheme == "https", endpoint.port == 443 { return referer }
+        return HTTPTargetEndpoint(scheme: page.scheme, host: page.host, port: page.port, pathAndQuery: "/").absoluteURLString
+    }
+}
+
+/// Cookies that a site wants to get over HTTPS only (`Secure`, RFC 6265 §4.1.2.5).
+///
+/// The browser talks plain HTTP to the proxy, so it must not see `Secure`, or it would never send the cookie. Instead
+/// the proxy puts a mark before the cookie's value. It takes the mark off again on the way to the site, and leaves the
+/// cookie out of every request that is not sent over HTTPS. The mark is not in the name, by which the site
+/// replaces and deletes the cookie.
+enum SecureCookie {
+    private static let mark = "aftertalk-https."
+
+    /// `pair`, the `name=value` of a `Set-Cookie` header, with the mark.
+    static func marked(_ pair: String) -> String {
+        guard let equals = pair.firstIndex(of: "=") else { return mark + pair }
+        let value = pair[pair.index(after: equals)...].drop { $0 == " " || $0 == "\t" }
+        return pair[...equals] + mark + value
+    }
+
+    /// `text`, such as another header that a script put a cookie's value into, without marks. The mark has only characters that
+    /// forms and scripts don't encode (WHATWG URL §5.2).
+    static func unmarked(_ text: String) -> String {
+        text.replacingOccurrences(of: mark, with: "")
+    }
+
+    /// The body of a request without marks.
+    static func unmarked(_ body: Data) -> Data {
+        let mark = Data(mark.utf8)
+        guard var found = body.range(of: mark) else { return body }
+        var result = Data()
+        var start = body.startIndex
+        while true {
+            result.append(body[start..<found.lowerBound])
+            start = found.upperBound
+            guard let next = body.range(of: mark, in: start..<body.endIndex) else { break }
+            found = next
+        }
+        result.append(body[start...])
+        return result
+    }
+
+    /// The `Cookie` header for the site, or `nil` if nothing of it may be sent.
+    ///
+    /// - Parameter header: The header from the browser, `name=value` pairs with `;` between them (RFC 6265 §4.2.1).
+    static func cookies(from header: String, overHTTPS: Bool) -> String? {
+        guard header.contains(mark) else { return header }
+        let cookies = header.split(separator: ";").compactMap { part -> String? in
+            let pair = part.trimmingCharacters(in: .whitespaces)
+            let value = pair.firstIndex(of: "=").map { pair.index(after: $0) } ?? pair.startIndex
+            guard pair[value...].hasPrefix(mark) else { return pair }
+            return overHTTPS ? String(pair[..<value] + pair[value...].dropFirst(mark.count)) : nil
+        }
+        return cookies.isEmpty ? nil : cookies.joined(separator: "; ")
     }
 }
 

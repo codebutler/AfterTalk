@@ -154,6 +154,9 @@ public enum AirPrintJobRenderer {
 
     /// Most pages rendered from one job.
     private static let pageLimits = RasterJobLimits(maxPages: 500, maxTotalPixels: 500 * 2_550 * 4_200)
+    /// Most pixels of one page at the printer's resolution: a sheet of 8 x 22 inches at the 360 dpi of an EPSON Stylus.
+    /// An AirPrint page of a few bytes can claim to be many feet long.
+    private static let maxPagePixels = 2_880 * 7_920
     /// Largest wire stream produced for one job. LocalTalk carries this in more than two hours.
     private static let maxWireBytes = 256 * 1_048_576
 
@@ -247,7 +250,7 @@ public enum AirPrintJobRenderer {
         case .plainText:
             let text = String(data: documentData, encoding: .utf8)
                 ?? String(decoding: documentData, as: UTF8.self)
-            let ps = PrintOutputBackend.wrapPlainTextAsPostScript(text, title: title)
+            let ps = try PrintOutputBackend.wrapPlainTextAsPostScript(text, title: title)
             return AirPrintRenderedJob(
                 wireData: ps,
                 sourceFormat: .plainText,
@@ -318,7 +321,7 @@ public enum AirPrintJobRenderer {
             case .epsonStylus:
                 wire = ESCP2Encoder.encodeText(text)
             case .laserWriter, .styleWriter, .laserWriter300: // Not raster printers
-                wire = PrintOutputBackend.wrapPlainTextAsPostScript(text)
+                wire = try PrintOutputBackend.wrapPlainTextAsPostScript(text)
             }
             return AirPrintRenderedJob(
                 wireData: wire,
@@ -356,7 +359,9 @@ public enum AirPrintJobRenderer {
         var combined = Data()
         var pageCount = 0
         try forEachPage(documentData: documentData, format: format, dpi: area.dpi) { page in
-            let scaled = page.sized(maxWidth: area.width, maxHeight: height(of: page), dpi: area.dpi)
+            let scaled = page.sized(
+                maxWidth: area.width, maxHeight: min(height(of: page), maxPagePixels / area.width), dpi: area.dpi
+            )
             let dithered = scaled.dithered(color: colorMode)
             let encoded: Data
             switch targetPrinterType {
@@ -607,15 +612,10 @@ public enum AirPrintJobRenderer {
         guard (try? data.write(to: inputURL)) != nil else { return }
 
         /// Run one converter that writes PNG pages into its own directory.
-        func convert(with tool: String, arguments: (URL) -> [String]) throws -> [URL] {
-            guard let executable = SubprocessRunner.findExecutable(tool) else { return [] }
+        func convert(with tool: String, run: (URL) -> SubprocessRunner.Result?) throws -> [URL] {
             let outputDir = workDir.appendingPathComponent(tool, isDirectory: true)
             try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: false)
-            let result = SubprocessRunner.run(
-                executablePath: executable,
-                arguments: arguments(outputDir),
-                outputPath: outputDir.path
-            )
+            guard let result = run(outputDir) else { return [] }
             try PrintToolRunner.checkCancellation()
             if result.stopReason != nil {
                 throw AirPrintRenderError.rasterDecodeFailed("\(tool) did not finish within its time and size limits")
@@ -629,17 +629,25 @@ public enum AirPrintJobRenderer {
         }
 
         var pageFiles = try convert(with: "gs") { outputDir in
-            [
-                "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
-                "-r\(dpi)",
-                "-sDEVICE=png16m",
-                "-sOutputFile=\(PrintToolRunner.ghostscriptOutputPath(outputDir.path))/page-%06d.png",
-                inputURL.path,
-            ]
+            PrintToolRunner.runGhostscript(
+                arguments: [
+                    "-r\(dpi)",
+                    "-sDEVICE=png16m",
+                    "-sOutputFile=\(PrintToolRunner.ghostscriptOutputPath(outputDir.path))/page-%06d.png",
+                    inputURL.path,
+                ],
+                outputPath: outputDir.path
+            )
         }
         if pageFiles.isEmpty, ext == "pdf" {
             pageFiles = try convert(with: "pdftoppm") { outputDir in
-                ["-png", "-r", "\(dpi)", inputURL.path, outputDir.appendingPathComponent("page").path]
+                SubprocessRunner.findExecutable("pdftoppm").map {
+                    SubprocessRunner.run(
+                        executablePath: $0,
+                        arguments: ["-png", "-r", "\(dpi)", inputURL.path, outputDir.appendingPathComponent("page").path],
+                        outputPath: outputDir.path
+                    )
+                }
             }
         }
         guard pageFiles.count <= pageLimits.maxPages else {

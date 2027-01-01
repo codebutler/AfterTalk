@@ -11,6 +11,7 @@ import Glibc
 import Darwin
 #endif
 import TestSupport
+import SwiftSoup
 import Testing
 @testable import RetroProxy
 #if !os(WASI)
@@ -129,6 +130,91 @@ struct HTTPRequestReaderTests {
         #expect(request.body == Data(body.utf8))
         let mixed = Data("GET http://a/ HTTP/1.0\r\nX: 1\n\r\nrest".utf8)
         #expect(try HTTPWireParser.parseRequest(from: mixed)?.request.headerValue(named: "X") == "1")
+    }
+
+    /// Every page here took minutes to hours, or many gigabytes, before. Without optimization the limit is a few seconds away.
+    @Test("No page keeps the proxy busy for long", .timeLimit(.minutes(5)), arguments: [
+        "<title>", "<textarea>", "<noscript><a></noscript>", "<picture><source><img></picture>", "x<!---->", "<p><b>", "<noframes>x</noframes>",
+    ])
+    func repeatedTags(tags: String) {
+        let page = String(repeating: tags, count: 2_000_000 / tags.utf8.count)
+        #expect(!HTMLRewriter.rewriteHTMLForTLSDowngrade(HTMLParsingCost.limited(page, maxElements: 20_000)).isEmpty)
+        #expect(!HTMLRewriter.simplifyHTMLForRetroBrowser(HTMLParsingCost.limited(page, maxElements: 20_000)).isEmpty)
+    }
+
+    @Test("A small page that the parser makes huge is cut off, with a notice")
+    func formattingBomb() {
+        let bold = (0..<400).map { "<b id=\($0)>" }.joined()
+        let page = "<body><p>\(bold)" + String(repeating: "<p>x", count: 2_000)
+        // Each of the 2,000 paragraphs gets its own copy of the 400 elements.
+        for result in [HTMLRewriter.rewriteHTMLForTLSDowngrade(page), HTMLRewriter.simplifyHTMLForRetroBrowser(page)] {
+            #expect(result.contains("AfterTalk left out the rest of this page"))
+            #expect(result.utf8.count < 6_000_000)
+        }
+        #expect(HTMLParsingCost.limited("<p>\(bold)</p>") == "<p>\(bold)</p>")
+    }
+
+    @Test("Ordinary pages are far from the limit", arguments: [
+        "<p>Some <b>bold</b> and <i>slanted</i> text with a <a href=/\u{FFFC}>link</a>.</p>",
+        "<table><tr><td><font size=2 color=red>Cell</td><td><a name=n\u{FFFC}><b>Other</td></tr></table>",
+        "<a href=/\u{FFFC}><svg viewBox='0 0 1 1'><title>Icon</title><path d='M0 0'/></svg> Name</a><script>if (a<b) c('<i id=\u{FFFC}>')</script>",
+        "<noscript><style><!-- p { } --></style><img src=\u{FFFC}></noscript><i class=icon\u{FFFC}></i>",
+        "<strong id=s\u{FFFC}><select><option>A<option>B</select></strong>",
+        "<font id=f\u{FFFC}><table><tr><td><b id=b\u{FFFC}>Cell</b></td></tr></table></font>",
+    ])
+    func ordinaryPages(part: String) {
+        let page = "<html><head><title>T</title></head><body>"
+            + (0..<2_000).map { part.replacingOccurrences(of: "\u{FFFC}", with: "\($0)") }.joined() + "</body></html>"
+        #expect(HTMLParsingCost.limited(page) == page)
+    }
+
+    /// The parser repairs pages by rules that the estimate follows only roughly. So this compares the two on pages made of random tags.
+    @Test("The estimate is not below what the parser makes")
+    func parsingCost() throws {
+        let parts = [
+            "<b id=%>", "<b>", "</b>", "<i x='</b>' id=%>", "</i>", "<a href=%>", "</a>", "<font size=%>", "</font>", "<p>", "</p>", "x",
+            "<table>", "</table>", "<tr>", "<td>", "</td>", "<caption>", "</caption>", "<select>", "</select>", "<option>", "<svg>",
+            "</svg>", "<svg/>", "<desc>", "<foreignObject>", "</foreignObject>", "<title>", "</title>", "<textarea>", "</textarea>", "<script>",
+            "</script>", "</scriptx>", "<style>", "</style>", "<!--", "-->", "--!>", "<!-->", "<!x", "<!>", ">", "\"", "'", "<b x=\"", "<b x=a\"b>",
+            "</b x='>'>", "<![CDATA[", "]]>", "<noscript>", "</noscript>", "<iframe>", "</iframe>", "<noframes>", "<object>", "</object>", "<div>",
+            "</div>", "<h1>", "</h1>", "<nobr id=%>", "</nobr>", "<br>", "</br>", "<li>", "<form>", "</form>", "<body>", "<head>", "</head>",
+            "<frameset>", "<math>", "</math>", "<mi>", "<template>", "</template>", "<", "<image>", "<button>",
+        ]
+        var random = SplitMix(state: 5)
+        for _ in 0..<1_500 {
+            let chosen = (0..<Int.random(in: 2...12, using: &random)).map { _ in parts.randomElement(using: &random)! }
+            let start = (0..<Int.random(in: 1...40, using: &random)).map { _ in (Bool.random(using: &random) ? chosen : parts).randomElement(using: &random)! }
+            let loop = (0..<Int.random(in: 1...4, using: &random)).map { _ in chosen.randomElement(using: &random)! }
+            let page = (start + Array(repeating: loop, count: 40).joined()).enumerated()
+                .map { $1.replacingOccurrences(of: "%", with: "\($0)") }.joined()
+            // Too deep for the parser
+            guard let elements = try? SwiftSoup.parse(page).getAllElements().size() else { continue }
+            // The parser adds `<html>` and so on, and a row or body to some tables.
+            #expect(HTMLParsingCost.limited(page, maxElements: (elements - 20) / 2 - 1) != page || elements <= 22, "\(page)")
+        }
+    }
+
+    private struct SplitMix: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    @Test("A drawing with very many curves or parts is not drawn whole")
+    func manyCurves() throws {
+        let arcs = "<svg width='9' height='9'><path d='M0 0a" + String(repeating: "9 9 0 111 1 ", count: 50_000) + "'/></svg>"
+        let scene = try #require(SVGRasterizer.parseSVGDocument(data: Data(arcs.utf8), maxWidth: 0))
+        #expect(scene.shapes.map(\.segments.count).reduce(0, +) <= SVGRasterizer.maxPathSegments)
+        let lines = "<svg width='9' height='9'>" + String(repeating: "<path d='M0 0\(String(repeating: "h1", count: 1_000))'/>", count: 300) + "</svg>"
+        let many = try #require(SVGRasterizer.parseSVGDocument(data: Data(lines.utf8), maxWidth: 0))
+        #expect(many.shapes.map(\.segments.count).reduce(0, +) == SVGRasterizer.maxPathSegments)
+        let parts = "<svg>" + String(repeating: "<g/>", count: HTMLParsingCost.maxElements) + "</svg>"
+        #expect(SVGRasterizer.parseSVGDocument(data: Data(parts.utf8), maxWidth: 0) == nil)
     }
 
     @Test("An SVG file that is too large is passed on unchanged")
@@ -486,6 +572,68 @@ struct RetroProxyAccessControlTests {
             #expect(answer.contains(" 502 "))
             #expect(!log.text.contains("secret"))
         }
+    }
+
+    @Test("A cookie marked Secure comes back to the site over HTTPS, and never goes out in the clear")
+    func secureCookies() async throws {
+        let sslContext = try LoopbackTestCerts.makeServerSSLContext()
+        let log = Origin.Log()
+        let secure = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers([
+                        NIOSSLServerHandler(context: sslContext),
+                        Scripted { request in
+                            log.append(Data(request.utf8))
+                            return "HTTP/1.1 200 OK\r\nSet-Cookie: sid=TOP=SECRET; Path=/; secure; HttpOnly\r\nSet-Cookie: lang=en\r\nContent-Length: 2\r\n\r\nok"
+                        },
+                    ])
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let securePort = UInt16(secure.localAddress!.port!)
+        // The proxy knows that port 1080 of the host uses HTTPS. The origin in the clear is on another port of it.
+        try await withProxy(
+            allowLocal: true, limits: { _ in .init(httpPort: 1080, httpsPort: securePort) }, allowInsecureTLS: true
+        ) { _, _, plainPort, plainLog, send in
+            let answer = try await send("GET http://2130706433:1080/ HTTP/1.0\r\n\r\n")
+            let cookies = answer.components(separatedBy: "\r\n").compactMap { line in
+                line.hasPrefix("Set-Cookie: ") ? line.dropFirst(12).split(separator: ";").first.map(String.init) : nil
+            }
+            #expect(cookies.count == 2)
+            #expect(!answer.lowercased().contains("; secure"))
+            let header = "Cookie: \(cookies.joined(separator: "; "))\r\nReferer: http://2130706433:1080/reset?token=PRIVATE\r\n"
+            _ = try await send("GET http://2130706433:1080/again HTTP/1.0\r\n\(header)\r\n")
+            #expect(log.text.contains("Cookie: sid=TOP=SECRET; lang=en\r\n"))
+            // What a script has copied from the cookie is what the site expects, too.
+            let copied = cookies[0].dropFirst(4)
+            let form = "token=\(copied)&again=\(copied)&end"
+            _ = try await send("POST http://2130706433:1080/form?t=\(copied) HTTP/1.0\r\nX-Token: \(copied)\r\nContent-Length: \(form.utf8.count)\r\n\r\n\(form)")
+            #expect(log.text.contains("POST /form?t=TOP=SECRET HTTP"))
+            #expect(log.text.contains("X-Token: TOP=SECRET\r\n"))
+            #expect(log.text.contains("token=TOP=SECRET&again=TOP=SECRET&end"))
+            #expect(log.text.contains("Content-Length: 37\r\n"))
+            #expect(!log.text.contains("aftertalk-https"))
+            #expect(try await send("GET http://2130706433:\(plainPort)/x.gif HTTP/1.0\r\n\(header)\r\n").contains("origin"))
+            #expect(plainLog.text.contains("Cookie: lang=en\r\n"))
+            #expect(!plainLog.text.contains("SECRET"))
+            #expect(!plainLog.text.lowercased().contains("referer"))
+        }
+        try await secure.close().get()
+    }
+
+    @Test("The log has no control characters from the browser or the site")
+    func logText() async throws {
+        let origin = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { $0.pipeline.addHandler(Scripted { _ in "HTTP/1.1 200 \u{1B}[2J\r\nContent-Length: 0\r\n\r\n" }) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        try await withProxy(allowLocal: true) { proxy, port, _, _, _ in
+            _ = try await get("http://127.0.0.1:\(origin.localAddress!.port!)/\u{1B}]0;owned\u{7}", through: port)
+            let entry = try #require(proxy.logBuffer.snapshot().last)
+            #expect(entry.summary.contains("^[]0;owned^G"))
+            #expect(entry.status == "200 ^[[2J")
+        }
+        try await origin.close().get()
     }
 
     /// `2130706433` is 127.0.0.1 in a form that does not look local, so the proxy tries HTTPS

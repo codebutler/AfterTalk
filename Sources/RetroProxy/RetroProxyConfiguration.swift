@@ -7,6 +7,7 @@
 // RFC 3207 / RFC 2595).
 
 public import Foundation
+import Utilities
 
 // MARK: - HTTP Proxy Transform Mode
 
@@ -672,8 +673,10 @@ public final class RetroProxyLogBuffer: @unchecked Sendable {
             timestamp: timestamp,
             kind: kind,
             clientAddress: clientAddress,
-            summary: summary,
-            status: status,
+            // The client chooses the address in it, and the web server the status. A terminal would obey their control
+            // characters.
+            summary: summary.sanitizedForDisplay(),
+            status: status.sanitizedForDisplay(),
             bytesTransferred: bytesTransferred,
             isError: isError
         )

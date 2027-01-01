@@ -753,7 +753,7 @@ public enum PrintOutputBackend {
         case .epsonStylus:
             return ESCP2Encoder.encodeText(text)
         case .laserWriter:
-            return wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
+            return try wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
         case .styleWriter, .laserWriter300:
             throw PrintBackendError.printerNotSupported(printerType)
         }
@@ -852,8 +852,12 @@ public enum PrintOutputBackend {
         try requirePlainText(rawData, fileExtension: ext)
         let text = String(data: rawData, encoding: .utf8)
             ?? String(decoding: rawData, as: UTF8.self)
-        return wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
+        return try wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
     }
+
+    /// Most pages that plain text may have. A form feed is one byte and makes a page, so a small file could otherwise
+    /// ask for millions of them.
+    static let maxTextPages = RasterJobLimits.streaming.maxPages
 
     /// Wrap plain text into a clean, multi-page DSC 2.0 PostScript document
     /// (*Inside AppleTalk, 2nd Ed.*, Ch. 14 pp. 14-18–14-33).
@@ -862,11 +866,21 @@ public enum PrintOutputBackend {
     /// 80-column hard line wrapping, and 54 lines per page (`y = 720` down to `84`). A form feed starts a new page.
     /// Files with form feeds are often laid out for the 66 lines of a line printer, so a page of up to 66 lines
     /// that ends with one stays on one sheet, with the lines closer together.
-    public static func wrapPlainTextAsPostScript(_ text: String, title: String = "Untitled") -> Data {
+    ///
+    /// Throws ``PrintBackendError/unsupportedInputFormat(_:)`` for more than ``maxTextPages`` pages.
+    public static func wrapPlainTextAsPostScript(_ text: String, title: String = "Untitled") throws -> Data {
         let escapedTitle = escapePostScriptString(title)
         let normalized = withoutByteOrderMark(text)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
+
+        let tooLong = PrintBackendError.unsupportedInputFormat("it has more than \(maxTextPages) pages")
+        // Before the text is split: every part of it takes memory, also an empty one.
+        var lineFeeds = 0, formFeeds = 0
+        for byte in normalized.utf8 {
+            if byte == 0x0A { lineFeeds += 1 } else if byte == 0x0C { formFeeds += 1 }
+        }
+        guard formFeeds <= maxTextPages, lineFeeds <= maxTextPages * 66 else { throw tooLong }
 
         // Wrap long lines at 80 columns for Courier 10pt (6pt/char = 480pt <= 468pt + tolerance) on US Letter.
         func wrapped(_ section: Substring) -> [String] {
@@ -895,6 +909,7 @@ public enum PrintOutputBackend {
         if usesFormFeeds, sections.last?.allSatisfy(\.isWhitespace) == true { sections.removeLast() }
         var pages: [[String]] = []
         for section in sections {
+            guard pages.count < maxTextPages else { throw tooLong }
             var lines = wrapped(section)
             // Blank lines at the end, such as the one after the last line break, would start an empty page when
             // the page before them is full.
@@ -906,6 +921,7 @@ public enum PrintOutputBackend {
             for start in stride(from: 0, to: max(1, lines.count), by: linesPerPage) {
                 pages.append(Array(lines[start..<min(lines.count, start + linesPerPage)]))
             }
+            guard pages.count <= maxTextPages else { throw tooLong }
         }
         let pageCount = pages.count
 
@@ -1008,10 +1024,12 @@ public enum PrintOutputBackend {
     /// Build a cross-platform filesystem-safe stem `<sanitized-title>-yyyyMMdd-HHmmss`.
     private static func makeSafeBaseName(title: String?, date: Date) -> String {
         let rawTitle = trimWhitespaceAndNewlines(title ?? "")
+        // Leave out control characters, which a terminal that lists the folder obeys, and those that disguise a name.
+        let printable = rawTitle.unicodeScalars.map(String.init).filter { $0.sanitizedForDisplay() == $0 }.joined()
         // Replace path separators (`/`, `:`, `\`), and `%`, which Ghostscript expands in output file names. This
         // works on scalars, as file systems do: Swift takes a separator and an accent after it for one character.
         var cleaned = String.UnicodeScalarView()
-        for scalar in (rawTitle.isEmpty ? "Print Job" : rawTitle).unicodeScalars where scalar != "\0" {
+        for scalar in (printable.isEmpty ? "Print Job" : printable).unicodeScalars {
             cleaned.append(["/", ":", "\\", "%"].contains(scalar) ? "-" : scalar)
         }
         // File systems limit a name to 255 bytes, and one character can take many. The time stamp, a counter and
@@ -1099,18 +1117,15 @@ public enum PrintOutputBackend {
             }
         }
 
-        // 2. Ghostscript (gs) with -dSAFER sandbox enabled for untrusted PostScript
-        if let gs = SubprocessRunner.findExecutable("gs") {
-            let result = SubprocessRunner.run(
-                executablePath: gs,
-                arguments: [
-                    "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
-                    "-sDEVICE=pdfwrite",
-                    "-sOutputFile=\(PrintToolRunner.ghostscriptOutputPath(outputPDF.path))",
-                    inputPS.path,
-                ],
-                outputPath: outputPDF.path
-            )
+        // 2. Ghostscript (gs) with its sandbox enabled for untrusted PostScript
+        if let result = PrintToolRunner.runGhostscript(
+            arguments: [
+                "-sDEVICE=pdfwrite",
+                "-sOutputFile=\(PrintToolRunner.ghostscriptOutputPath(outputPDF.path))",
+                inputPS.path,
+            ],
+            outputPath: outputPDF.path
+        ) {
             if result.stopReason != nil { return false }
             if result.succeeded, hasContent(outputPDF) {
                 return true
@@ -1139,17 +1154,12 @@ public enum PrintOutputBackend {
     /// Pages are written as `<baseName>.png` for a one-page job and `<baseName>-p<n>.png`
     /// otherwise. Returns the images in page order, or an empty array on failure.
     private static func convertPostScriptToPNG(inputPS: URL, directory: URL, baseName: String) -> [URL] {
-        guard let gs = SubprocessRunner.findExecutable("gs"),
-              let workDir = try? PrintToolRunner.makePrivateTemporaryDirectory() else {
-            return []
-        }
+        guard let workDir = try? PrintToolRunner.makePrivateTemporaryDirectory() else { return [] }
         defer { try? FileManager.default.removeItem(at: workDir) }
         // A PNG file holds one page, so `%06d` gives every page its own file.
         let pattern = PrintToolRunner.ghostscriptOutputPath(workDir.path) + "/page-%06d.png"
-        let result = SubprocessRunner.run(
-            executablePath: gs,
+        let result = PrintToolRunner.runGhostscript(
             arguments: [
-                "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
                 "-r144",
                 "-sDEVICE=png16m",
                 "-sOutputFile=\(pattern)",
@@ -1157,7 +1167,7 @@ public enum PrintOutputBackend {
             ],
             outputPath: workDir.path
         )
-        guard result.succeeded,
+        guard let result, result.succeeded,
               let names = try? FileManager.default.contentsOfDirectory(atPath: workDir.path) else {
             return []
         }
@@ -1289,16 +1299,9 @@ public enum PrintOutputBackend {
     /// or Poppler (`pdftops`).
     private static func convertPDFToPostScript(inputPDF: URL) -> Data? {
         // 1. Ghostscript (gs) PostScript Level 2 writer
-        if let gs = SubprocessRunner.findExecutable("gs") {
-            let result = SubprocessRunner.run(
-                executablePath: gs,
-                arguments: [
-                    "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
-                    "-sDEVICE=ps2write",
-                    "-sOutputFile=-",
-                    inputPDF.path,
-                ]
-            )
+        if let result = PrintToolRunner.runGhostscript(
+            arguments: ["-sDEVICE=ps2write", "-sOutputFile=-", inputPDF.path]
+        ) {
             if result.stopReason != nil { return nil }
             if result.succeeded, !result.stdout.isEmpty {
                 return result.stdout

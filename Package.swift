@@ -610,6 +610,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "TestSupport",
             "PAPProtocol", "AppleTalkCore", "ClassicMacArchives", "Utilities",
+            .product(name: "NIOConcurrencyHelpers", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ]
@@ -734,6 +735,7 @@ var packageTargets: [Target] = [
         name: "RetroProxyTests",
         dependencies: [
             "TestSupport", "RetroProxy",
+            .product(name: "SwiftSoup", package: "SwiftSoup", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),

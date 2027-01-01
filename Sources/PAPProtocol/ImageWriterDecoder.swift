@@ -365,6 +365,39 @@ public struct ImageWriterDecoder: Sendable {
             cursorX = baseLeftX
         }
 
+        /// Canvas pixels from one 8-pin column to the next.
+        func stepOf8Pins() -> Double { Double(dpi) / pitch.graphicsDPI }
+
+        /// Canvas pixels from one 24-pin column to the next.
+        func stepOf24Pins() -> Double {
+            // In LQ 24-pin mode, horizontal step is native 216 dpi (1 canvas px) when pitch is LQ/Proportional,
+            // or scaled by the active pitch density if explicitly selected.
+            let effectiveDPI: Double = (options.model == .imageWriterLQ && pitch == .pica80)
+                ? 216.0
+                : max(pitch.graphicsDPI, options.model == .imageWriterLQ ? 216.0 : pitch.graphicsDPI)
+            return Double(dpi) / effectiveDPI
+        }
+
+        /// Move right by `count` columns that print nothing.
+        ///
+        /// In one step, because a repeat command of six bytes stands for up to 9,999 columns. Positions far off the
+        /// paper are all the same.
+        func skipColumns(_ count: Int, stepX: Double) {
+            cursorX = min(cursorX + Double(count) * stepX, Double(pageWidth) * 64)
+            graphicsColumns = min(graphicsColumns + count, Int(Int32.max) / 2)
+        }
+
+        /// Print `count` equal columns with `plot`, or only move if they have no dots. Those past the right edge of the
+        /// paper print nothing either.
+        func repeatColumn(_ count: Int, stepX: Double, isBlank: Bool, plot: () -> Void) {
+            var remaining = count
+            while !isBlank, remaining > 0, !budget.isExhausted, cursorX < Double(pageWidth) {
+                plot()
+                remaining -= 1
+            }
+            skipColumns(remaining, stepX: stepX)
+        }
+
         /// Plot one 8-pin vertical column byte (ImageWriter II / LQ compatibility mode).
         ///
         /// Per *Apple ImageWriter II Technical Reference Manual*, Ch. 5:
@@ -372,7 +405,7 @@ public struct ImageWriterDecoder: Sendable {
         /// - Bit 7 (MSB, mask `0x80`) = bottom-most graphics pin (row 7)
         /// Vertical pin pitch is 72 dpi (`dpi / 72` canvas rows per pin).
         func plot8PinColumn(_ byte: UInt8) {
-            let stepX = Double(dpi) / pitch.graphicsDPI
+            let stepX = stepOf8Pins()
             let dotW = max(1, Int(stepX.rounded(.up)))
             let pinStepY = max(1, dpi / 72) // 2px on 144 dpi IW II canvas; 3px on 216 dpi LQ canvas
             let xInt = Int(cursorX.rounded())
@@ -393,8 +426,7 @@ public struct ImageWriterDecoder: Sendable {
                     }
                 }
             }
-            cursorX += stepX
-            graphicsColumns += 1
+            skipColumns(1, stepX: stepX)
         }
 
         /// Plot one 24-pin vertical column (3 bytes) for ImageWriter LQ 216 dpi graphics (`ESC C`).
@@ -404,12 +436,7 @@ public struct ImageWriterDecoder: Sendable {
         /// - Within each byte, Bit 0 (LSB) = top pin of that 8-pin group, Bit 7 (MSB) = bottom pin.
         /// Vertical pin pitch is native 216 dpi (`dpi / 216` = 1 canvas row per pin on LQ).
         func plot24PinColumn(b0: UInt8, b1: UInt8, b2: UInt8) {
-            // In LQ 24-pin mode, horizontal step is native 216 dpi (1 canvas px) when pitch is LQ/Proportional,
-            // or scaled by the active pitch density if explicitly selected.
-            let effectiveDPI: Double = (options.model == .imageWriterLQ && pitch == .pica80)
-                ? 216.0
-                : max(pitch.graphicsDPI, options.model == .imageWriterLQ ? 216.0 : pitch.graphicsDPI)
-            let stepX = Double(dpi) / effectiveDPI
+            let stepX = stepOf24Pins()
             let dotW = max(1, Int(stepX.rounded(.up)))
             let pinStepY = max(1, dpi / 216) // 1px on 216 dpi LQ canvas
             let xInt = Int(cursorX.rounded())
@@ -433,8 +460,7 @@ public struct ImageWriterDecoder: Sendable {
                     }
                 }
             }
-            cursorX += stepX
-            graphicsColumns += 1
+            skipColumns(1, stepX: stepX)
         }
 
         // Main byte-by-byte state machine loop
@@ -621,9 +647,7 @@ public struct ImageWriterDecoder: Sendable {
                         }
                     }
                 case .repeatFillByteV(let count):
-                    for _ in 0..<count {
-                        plot8PinColumn(byte)
-                    }
+                    repeatColumn(count, stepX: stepOf8Pins(), isBlank: byte == 0) { plot8PinColumn(byte) }
                 case .printQualityA:
                     // ESC a 0 (Draft), ESC a 1 (NLQ/Correspondence), ESC a 2 (LQ)
                     break
@@ -658,9 +682,7 @@ public struct ImageWriterDecoder: Sendable {
                 colBytes.append(byte)
                 if colBytes.count == 3 {
                     let (b0, b1, b2) = (colBytes[0], colBytes[1], colBytes[2])
-                    for _ in 0..<count {
-                        plot24PinColumn(b0: b0, b1: b1, b2: b2)
-                    }
+                    repeatColumn(count, stepX: stepOf24Pins(), isBlank: b0 | b1 | b2 == 0) { plot24PinColumn(b0: b0, b1: b1, b2: b2) }
                     state = .normal
                 } else {
                     state = .read24PinRepeatFillU(count: count, columnBytes: colBytes)

@@ -151,6 +151,19 @@ struct OddOldSitesTests {
         #expect(!retro(page("0; url=javascript:alert(1)")).lowercased().contains("refresh"))
     }
 
+    @Test("Another site learns only from which site a request comes", arguments: [
+        ("http://a.example/x?q=1", "http://b.example/", "http://a.example/"),
+        ("http://a.example:8080/x", "http://a.example/", "http://a.example:8080/"),
+        ("http://a.example/x?q=1", "http://A.example/y", "http://a.example/x?q=1"),
+        ("http://a.example/x?q=1", "https://a.example/y", "http://a.example/x?q=1"),
+    ])
+    func referer(page: String, address: String, expected: String) throws {
+        let request = HTTPRequest(method: "GET", target: address, headers: [("Referer", page)])
+        let endpoint = try #require(HTTPTargetEndpoint.parse(absoluteURL: address))
+        #expect(String(decoding: request.serializeUpstreamRequest(endpoint: endpoint), as: UTF8.self).contains("Referer: \(expected)\r\n"))
+        #expect(!String(decoding: request.serializeUpstreamRequest(endpoint: endpoint, stripCredentials: true), as: UTF8.self).contains("Referer"))
+    }
+
     @Test("The Refresh header is rewritten like the tag")
     func refreshHeader() {
         var authorities: [HTTPSAuthorityKey] = []

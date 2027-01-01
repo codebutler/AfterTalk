@@ -36,6 +36,8 @@ public enum SVGRasterizer {
     public static let hardMaxDimension = 1024
     /// Upper bound on pixel and edge visits of the software rasterizer.
     static let maxRasterWork = 200_000_000
+    /// Most lines and curves of all shapes. Each one can need about a kilobyte to draw, but only a few bytes in the file.
+    static let maxPathSegments = 100_000
 
     /// Rasterizes raw `image/svg+xml` bytes into a Classic-compatible CompuServe GIF89a
     /// (`image/gif`) image, scaling down to `maxWidth` while preserving aspect ratio.
@@ -256,7 +258,8 @@ public enum SVGRasterizer {
             return nil
         }
 
-        guard let doc = try? SwiftSoup.parse(svgText, "", Parser.xmlParser()),
+        guard !HTMLParsingCost.hasTooManyTags(svgText.utf8),
+              let doc = try? SwiftSoup.parse(svgText, "", Parser.xmlParser()),
               let svgRoot = try? doc.select("svg").first() else {
             return nil
         }
@@ -340,8 +343,17 @@ public enum SVGRasterizer {
         // Not recursive: the file chooses the nesting depth (up to the parser's limit), and the
         // proxy runs this on threads with small stacks. Children go on the list in reverse, so shapes keep document (paint) order.
         var remaining = [(element, inherited)]
+        var segments = 0
         while let (current, state) = remaining.popLast() {
-            guard let childState = collectShape(from: current, inherited: state, viewBox: viewBox, into: &shapes) else { continue }
+            let count = shapes.count
+            let childState = collectShape(from: current, inherited: state, viewBox: viewBox, into: &shapes)
+            segments += shapes[count...].reduce(0) { $0 + $1.segments.count }
+            if segments > maxPathSegments {
+                // Only a part of the last shape fits.
+                shapes[shapes.count - 1].segments.removeLast(segments - maxPathSegments)
+                return
+            }
+            guard let childState else { continue }
             for child in current.children().array().reversed() {
                 remaining.append((child, childState))
             }
@@ -585,7 +597,7 @@ public enum SVGRasterizer {
         guard nums.count >= 4 else { return nil }
         var segs: [PathSegment] = [.moveTo(Point(x: nums[0], y: nums[1]))]
         var idx = 2
-        while idx + 1 < nums.count {
+        while idx + 1 < nums.count, segs.count < maxPathSegments {
             segs.append(.lineTo(Point(x: nums[idx], y: nums[idx + 1])))
             idx += 2
         }
@@ -697,7 +709,7 @@ public enum SVGRasterizer {
         var lastQuadControl: Point? = nil
         var activeCmd: UnicodeScalar? = nil
 
-        while true {
+        while segments.count < maxPathSegments {
             skipSeparators()
             guard i < count else { break }
 

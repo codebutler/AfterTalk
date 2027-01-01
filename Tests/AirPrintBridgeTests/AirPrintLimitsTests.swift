@@ -196,6 +196,19 @@ struct AirPrintLimitsTests {
         #expect(throws: AirPrintRasterError.self) { try AppleURFCodec.decode(stream) }
     }
 
+    @Test("A page of many feet is made smaller instead of taking gigabytes", .timeLimit(.minutes(5)))
+    func veryLongPage() throws {
+        // 8 by 90 inches, in grays that change too often to be compressed
+        var page = RasterPage(width: 576, height: 6_480, dpiX: 72, dpiY: 72)
+        for index in page.rgba.indices where index % 4 != 3 { page.rgba[index] = UInt8(index / 4 * 7_919 % 251) }
+        let job = try AirPrintJobRenderer.render(
+            documentData: AppleURFCodec.encode([page], colorSpace: .sGray), declaredMimeType: "image/urf",
+            title: "Banner", targetPrinterType: .epsonStylus, colorMode: false
+        )
+        // One bit for each of 2,880 by 7,920 dots, and the commands between them
+        #expect(job.wireData.count < 2_880 * 7_920 / 8 * 5 / 4)
+    }
+
     @Test("Blank pages in a few bytes cannot expand without limit")
     func manyBlankPages() throws {
         let page = RasterPage(width: 100, height: 100, dpiX: 72, dpiY: 72)
