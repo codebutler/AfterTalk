@@ -646,9 +646,7 @@ final class DiskImageSession: Identifiable {
 
     nonisolated static func safeLocalName(_ name: String) -> String {
         let cleaned = name
-            .replacingOccurrences(of: "/", with: ":")
-            .replacingOccurrences(of: "\\", with: "-")
-            .replacingOccurrences(of: "\0", with: "")
+            .replacingScalars { $0 == "/" ? ":" : $0 == "\\" ? "-" : $0 == "\0" ? nil : $0 }
         if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
             return "Untitled"
         }

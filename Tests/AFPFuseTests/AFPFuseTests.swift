@@ -990,6 +990,26 @@ private extension TestFuseRig {
 
 @Suite("Files on a mounted volume")
 struct MountedVolumeTests {
+    @Test("A date set while a file is open is set again after the server changed it", arguments: [false, true])
+    func dateSetBeforeClose(writtenAfterwards: Bool) async throws {
+        let rig = try await TestFuseRig.create()
+        let file = try await rig.create("Copy")
+        #expect(try await rig.write(file, at: 0, Data("hello".utf8)) == 0)
+        #expect(try await rig.setAttributes(file.node, valid: FuseProtocolConstants.fattrMtime, modified: 1_000_000_000) == 0)
+        if writtenAfterwards { #expect(try await rig.write(file, at: 5, Data("!".utf8)) == 0) }
+        let before = await rig.transport.log.count
+        // fuse_flush_in and fuse_release_in: 24 bytes, the handle first.
+        var payload = Data()
+        payload.appendLE64(file.handle)
+        payload.append(Data(count: 16))
+        #expect(try await rig.request(.flush, node: file.node, payload).error == 0)
+        #expect(try await rig.request(.release, node: file.node, payload).error == 0)
+        // FPFlushFork (11) and FPCloseFork (4) set the date to now, FPSetFileDirParms (35) to the wanted one
+        // (Inside AppleTalk, 2nd Ed., Ch. 13).
+        #expect(await Array(rig.transport.log.dropFirst(before)) == (writtenAfterwards ? [11, 4] : [11, 35, 4, 35]))
+        await rig.tearDown()
+    }
+
     @Test("A date before 1970 is kept")
     func datesBefore1970() async throws {
         let rig = try await TestFuseRig.create()

@@ -455,15 +455,7 @@ public enum AFPBackupEngine {
     static func sanitizeLocalComponent(_ raw: String, fallback: String) -> String {
         let afpLocal = AFPPath(components: [raw]).localName
         let cleaned = ClassicMacPath.sanitizeFilename(afpLocal)
-        var out = ""
-        out.reserveCapacity(cleaned.count)
-        for ch in cleaned {
-            if ch == "/" || ch == "\\" || ch == "\0" {
-                out.append("_")
-            } else {
-                out.append(ch)
-            }
-        }
+        let out = cleaned.replacingScalars { $0 == "/" || $0 == "\\" || $0 == "\0" ? "_" : $0 }
         let trimmed = out.afpTrimmedASCII()
         if trimmed.isEmpty || trimmed == "." || trimmed == ".." || trimmed == AFPBackupSnapshotManifest.manifestFilename {
             return fallback

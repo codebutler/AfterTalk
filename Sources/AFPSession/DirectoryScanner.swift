@@ -214,7 +214,7 @@ public enum DirectoryScanner {
             // on '/' as a directory separator (*Inside AppleTalk*, 2nd Ed., Ch. 13 pp. 13-14–13-16).
             // ':' separates path elements there, so no name can contain it. A server that sends
             // one must not be able to add a local path level.
-            let localItemName = String(AFPPath(components: [item.name]).localName.map { $0 == "/" ? "_" : $0 })
+            let localItemName = AFPPath(components: [item.name]).localName.replacingScalars { $0 == "/" ? "_" : $0 }
             let itemPath = currentDirPath + [item.name]
             guard !localItemName.isEmpty, localItemName != ".", localItemName != ".." else {
                 scan.skippedDirs.append(itemPath.joined(separator: "/"))

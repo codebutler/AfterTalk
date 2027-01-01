@@ -586,9 +586,7 @@ public actor AFPBackupManager {
                 if job.isGuest || job.username.afpTrimmedASCII().isEmpty || method == .guest {
                     try await session.loginGuest()
                 } else if let method {
-                    let userBytes = Array(MacRomanCodec.encode(job.username) ?? Data(job.username.utf8))
-                    let passwordBytes = Array(MacRomanCodec.encode(password) ?? Data(password.utf8))
-                    try await session.login(method: method, user: userBytes, password: passwordBytes)
+                    try await session.login(method: method, username: job.username, password: password)
                 } else {
                     try await session.login(username: job.username, password: password)
                 }

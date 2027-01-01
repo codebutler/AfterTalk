@@ -365,6 +365,9 @@ public actor ASPClient {
         defer { releaseCommandSlot() }
         guard !sessionEnded else { throw AFPError.notConnected }
 
+        // A cancelled caller sends nothing new and takes no sequence number, because a server may refuse a
+        // command after a gap. From here on the write is finished (``finishWrite(_:)``).
+        try Task.checkCancellation()
         let sequence = sequenceCounter.next()
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.commandUserBytes(function: .command, sessionID: sessionID, sequence: sequence)
@@ -380,7 +383,7 @@ public actor ASPClient {
         }
 
         // Handle initial TReq (with ATP retries) and WriteContinue responses via stream
-        return try await handleWriteFlow(
+        return try await finishWrite(
             userBytes: userBytes,
             requestPayload: commandBlock,
             writeData: writeData,
@@ -407,6 +410,9 @@ public actor ASPClient {
         defer { releaseCommandSlot() }
         guard !sessionEnded else { throw AFPError.notConnected }
 
+        // A cancelled caller sends nothing new and takes no sequence number, because a server may refuse a
+        // command after a gap. From here on the write is finished (``finishWrite(_:)``).
+        try Task.checkCancellation()
         let sequence = sequenceCounter.next()
         // Use ASPPacketBuilder for user bytes and raw command block payload (no 2-byte CBSize prefix)
         let userBytes = ASPPacketBuilder.commandUserBytes(function: .write, sessionID: sessionID, sequence: sequence)
@@ -424,7 +430,7 @@ public actor ASPClient {
             Task { await dispatcher.endWriteCapture(sequence: sequence) }
         }
 
-        return try await handleWriteFlow(
+        return try await finishWrite(
             userBytes: userBytes,
             requestPayload: requestPayload,
             writeData: writeData,
@@ -460,7 +466,53 @@ public actor ASPClient {
 
 // MARK: - Write Flow Handling
 
+/// Whether the caller of a write was cancelled, and since when.
+private actor WriteAbandonment {
+    /// How long a server that shows no sign of life may hold up a cancelled caller.
+    static let patience: Duration = .seconds(10)
+    private var deadline: ContinuousClock.Instant?
+
+    /// Starts the wait; `progress` starts a running wait again.
+    func begin() { deadline = deadline ?? .now + Self.patience }
+    func progress() { if deadline != nil { deadline = .now + Self.patience } }
+    var isOver: Bool { deadline.map { $0 <= .now } ?? false }
+}
+
 private extension ASPClient {
+    /// Runs ``handleWriteFlow(userBytes:requestPayload:writeData:serverSSS:writeContinueStream:retryPolicy:abandonment:)``
+    /// to its end even if the caller is cancelled.
+    ///
+    /// The server asks for the data with WriteContinue and repeats that until it is answered (*Inside
+    /// AppleTalk, 2nd Ed.*, Ch. 11, "Timeouts and retry counts"). A write given up in between would leave
+    /// it waiting, and the session blocked, until the session closes. One write is at most a quantum
+    /// (4,624 bytes), so finishing it is quick; the caller notices the cancellation before the next one.
+    func finishWrite(
+        userBytes: UInt32,
+        requestPayload: Data,
+        writeData: Data,
+        serverSSS: AppleTalkAddress,
+        writeContinueStream: AsyncStream<WriteContinueRequest>,
+        retryPolicy: ATPRetryPolicy
+    ) async throws -> ASPWriteResponse {
+        let abandonment = WriteAbandonment()
+        let write = Task {
+            try await handleWriteFlow(
+                userBytes: userBytes,
+                requestPayload: requestPayload,
+                writeData: writeData,
+                serverSSS: serverSSS,
+                writeContinueStream: writeContinueStream,
+                retryPolicy: retryPolicy,
+                abandonment: abandonment
+            )
+        }
+        return try await withTaskCancellationHandler {
+            try await write.value
+        } onCancel: {
+            Task { await abandonment.begin() }
+        }
+    }
+
     /// Execute an ASP write transaction (`SPWrite` or `SPCommand` + `SPWriteContinue`) with
     /// full ATP XO `TReq` retries per *Inside AppleTalk, Second Edition*, Chapter 9 (pp. 9-22–9-23)
     /// & Chapter 11 (pp. 11-32–11-34) and System 7.6.1 `.XPP` (`DRVR:40`, `0x724`).
@@ -475,7 +527,8 @@ private extension ASPClient {
         writeData: Data,
         serverSSS: AppleTalkAddress,
         writeContinueStream: AsyncStream<WriteContinueRequest>,
-        retryPolicy: ATPRetryPolicy
+        retryPolicy: ATPRetryPolicy,
+        abandonment: WriteAbandonment
     ) async throws -> ASPWriteResponse {
         // Actor-isolated write transfer progress shared between WriteContinue responder and retry loop.
         // Per Inside AppleTalk, 2nd Ed., Ch. 9 ("Exactly-Once Transactions", pp. 9-12–9-15) and
@@ -608,9 +661,6 @@ private extension ASPClient {
                                       await self.isSessionOpen() else {
                                     throw AFPError.notConnected
                                 }
-                                // The caller gave up. Cancellation also ended the WriteContinue
-                                // stream, so the write cannot finish.
-                                try Task.checkCancellation()
                                 // If WriteContinue exchanges progressed since the last look, the server
                                 // is alive: keep waiting without re-sending the TReq, and give the reply
                                 // a full set of retries once they stop. Without new progress the reply
@@ -620,9 +670,12 @@ private extension ASPClient {
                                 let progressNow = await state.currentProgressCount()
                                 if progressNow > progressSeen {
                                     progressSeen = progressNow
+                                    await abandonment.progress()
                                     retryState.reset()
                                     break
                                 }
+                                // The caller gave up, and so did the server, it seems.
+                                if await abandonment.isOver { throw CancellationError() }
                                 break waitLoop
                             }
                         }
