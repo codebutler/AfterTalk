@@ -85,9 +85,9 @@ typedef struct {
     unsigned char text[600];
     short length, runs;
     struct { short start, font; unsigned char style, color; } run[40];
-} Line;
+} ChatLine;
 
-static void Put(Line *line, unsigned char byte, short font, unsigned char style, unsigned char color) {
+static void Put(ChatLine *line, unsigned char byte, short font, unsigned char style, unsigned char color) {
     short last = line->runs - 1;
     if (font >= kEmoji && font < kEmoji + 10) style = 0, color = 0;  // Emoji are never bold
     if (last < 0 || line->run[last].font != font || line->run[last].style != style || line->run[last].color != color) {
@@ -101,7 +101,7 @@ static void Put(Line *line, unsigned char byte, short font, unsigned char style,
     if (line->length < (short)sizeof line->text) line->text[line->length++] = byte;
 }
 
-static void Decode(Line *line, const unsigned char *text, short length, unsigned char style, unsigned char color) {
+static void Decode(ChatLine *line, const unsigned char *text, short length, unsigned char style, unsigned char color) {
     const unsigned char *end = text + length;
     while (text < end) {
         unsigned long code = Next(&text, end);
@@ -119,7 +119,7 @@ static const RGBColor kColors[] = {
     {0, 0, 0}, {0xCCCC, 0, 0}, {0xCCCC, 0x6666, 0}, {0, 0x7777, 0}, {0, 0, 0xCCCC}, {0x7777, 0, 0x9999}, {0x7777, 0x7777, 0x7777},
 };
 
-static void Insert(const Line *line) {
+static void Insert(const ChatLine *line) {
     StScrpHandle styles = (StScrpHandle)NewHandle(sizeof(short) + line->runs * sizeof(ScrpSTElement));
     short i;
     if (styles == NULL) return;
@@ -141,7 +141,7 @@ static void Insert(const Line *line) {
 }
 
 static void Say(const Part *parts) {
-    Line *line = (Line *)NewPtrClear(sizeof(Line));
+    ChatLine *line = (ChatLine *)NewPtrClear(sizeof(ChatLine));
     if (line == NULL) return;
     for (; parts->style != 0xFF; parts++) {
         short length = 0;
@@ -226,7 +226,7 @@ static const char kLong[] =
     "I will bring it on Saturday if the weather \xE2\x98\x94 allows. See you then, and thanks for all the help so far!";
 
 static void Measure(void) {
-    Line *line = (Line *)NewPtrClear(sizeof(Line));
+    ChatLine *line = (ChatLine *)NewPtrClear(sizeof(ChatLine));
     long start, i;
     Str255 latin, emoji;
     Rect blank;
@@ -261,7 +261,7 @@ static void Measure(void) {
 
 // Long texts, as after a day in a room.
 static void MeasureMany(void) {
-    Line *line = (Line *)NewPtrClear(sizeof(Line));
+    ChatLine *line = (ChatLine *)NewPtrClear(sizeof(ChatLine));
     long start = TickCount(), i;
     for (i = 0; i < 30; i++) {
         line->length = line->runs = 0;
@@ -371,7 +371,7 @@ int main(void) {
     gText = TEStyleNew(&inside, &inside);
     Say(kPage);
     for (line = 0; line < 1; line++) {
-        Line *empty = (Line *)NewPtrClear(sizeof(Line));
+        ChatLine *empty = (ChatLine *)NewPtrClear(sizeof(ChatLine));
         Put(empty, '\r', kGeneva, 0, 0);
         Insert(empty);
         gPictureAt = (*gText)->teLength;
@@ -389,7 +389,7 @@ int main(void) {
         if (i > 0 && !gColor) break;
         if (Depth() != depths[i]) {
             GDHandle screen;
-            if (Gestalt('qd  ', &answer) != noErr || NGetTrapAddress(0xAAA2, ToolTrap) == NGetTrapAddress(0xA89F, ToolTrap)) continue;
+            if (Gestalt('qd  ', &answer) != noErr || NGetTrapAddress(0xAAA2, 1) == NGetTrapAddress(0xA89F, 1)) continue;
             screen = GetMainDevice();
             if (!HasScreenDepth(screen, depths[i], 1, 1) || SetScreenDepth(screen, depths[i], 1, 1) != noErr) {
                 LogNumber("no screen depth", depths[i]);
