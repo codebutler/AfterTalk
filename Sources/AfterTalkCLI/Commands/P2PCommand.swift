@@ -67,6 +67,83 @@ func resolvePeer<Peer: NamedPeer>(_ query: String, in peers: [Peer], called kind
     try resolvePeer(query, in: peers, called: kind) { $0 }
 }
 
+/// Which incoming Trust Requests `aft p2p run` approves by itself.
+///
+/// Anyone who knows a Peer Code can send a Trust Request through the public relays, so approving every
+/// request would make strangers Trusted Peers with AppleShare access. Approving everyone is therefore
+/// allowed only while every relay is on this computer (test harnesses), and never together with
+/// `--bridge-lan`. Elsewhere the peers must be named in full; a fingerprint is too short to name one safely.
+struct AutoApproval: Equatable {
+    /// Every request is approved; only with loopback relays.
+    let everyone: Bool
+    /// Canonical peer IDs (64 lowercase hex digits) whose requests are approved.
+    let peerIDs: Set<String>
+
+    var isEnabled: Bool { everyone || !peerIDs.isEmpty }
+
+    init(everyone: Bool, peers: [String], relays: [String], bridgeLAN: Bool) throws {
+        var ids: Set<String> = []
+        for peer in peers {
+            guard let reference = try? NodeIdentity.parsePeerReference(peer) else {
+                throw ValidationError("--auto-approve-peer '\(peer.sanitizedForDisplay())' is no Peer Code (aft1...) or 64-hex Peer ID.")
+            }
+            ids.insert(reference.peerID.lowercased())
+        }
+        // A list of peers narrows --auto-approve to them.
+        let blanket = everyone && ids.isEmpty
+        if blanket {
+            let remote = relays.isEmpty ? TrysteroTopics.defaultRelays : relays.filter { !Self.isLoopbackRelay($0) }
+            guard remote.isEmpty else {
+                throw ValidationError(
+                    "--auto-approve would make anyone who reaches \(relays.isEmpty ? "the public relays" : remote.joined(separator: ", ").sanitizedForDisplay()) a Trusted Peer. "
+                        + "Name the peers with --auto-approve-peer <Peer Code>, or give them a one-time link from `aft p2p invite`. "
+                        + "Approving everyone works only with --relay on this computer (ws://127.0.0.1:...)."
+                )
+            }
+            guard !bridgeLAN else {
+                throw ValidationError(
+                    "--bridge-lan with --auto-approve would let any peer into your local AppleTalk network. "
+                        + "Name the peers with --auto-approve-peer <Peer Code>, or use `aft p2p invite --bridge`."
+                )
+            }
+        }
+        self.everyone = blanket
+        self.peerIDs = ids
+    }
+
+    func approves(peerID: String) -> Bool {
+        everyone || peerIDs.contains(peerID.lowercased())
+    }
+
+    /// What the operator must know before the first request comes in.
+    var warning: String? {
+        if everyone {
+            return "WARNING: --auto-approve makes every peer that sends a Trust Request a Trusted Peer with AppleShare access. "
+                + "Use it only for tests on this computer; to let in people you know, use `aft p2p invite`."
+        }
+        if !peerIDs.isEmpty {
+            let names = peerIDs.sorted().map { NodeIdentity.fingerprint(forPeerID: $0) }.joined(separator: ", ")
+            return "WARNING: Trust Requests from \(names) are approved without asking you."
+        }
+        return nil
+    }
+
+    /// True for a `ws://` or `wss://` relay on this computer: `localhost`, `127.0.0.0/8` or `::1`.
+    static func isLoopbackRelay(_ relay: String) -> Bool {
+        guard let url = URLComponents(string: relay.trimmingCharacters(in: .whitespaces)),
+              let scheme = url.scheme?.lowercased(), scheme == "ws" || scheme == "wss",
+              var host = url.host?.lowercased()
+        else { return false }
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        if host == "localhost" || host == "::1" { return true }
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4,
+              octets.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isASCII) && UInt8($0) != nil })
+        else { return false }
+        return octets[0] == "127"
+    }
+}
+
 struct P2PCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "p2p",
@@ -100,9 +177,20 @@ struct P2PCommand: AsyncParsableCommand {
 
         @OptionGroup var globalOptions: GlobalOptions
 
+        @Option(name: .long, help: "Print the identity of this 64-hex seed (as given to `aft p2p run --seed-hex`) instead of your own")
+        var seedHex: String?
+
         func run() async throws {
             globalOptions.configureLogging()
-            let identity = try NodeIdentity.loadOrCreate()
+            let identity: NodeIdentity
+            if let seedHex {
+                guard let seed = Data(p2pHexString: seedHex), seed.count == 32 else {
+                    throw ValidationError("--seed-hex must be 64 hexadecimal digits.")
+                }
+                identity = try NodeIdentity(seed: seed)
+            } else {
+                identity = try NodeIdentity.loadOrCreate()
+            }
             printLine("Fingerprint:     \(identity.fingerprint)")
             printLine("Peer Code:       \(identity.peerCode)")
             printLine("Peer URI:        \(identity.peerURI)")
@@ -616,8 +704,11 @@ struct P2PCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Disable external STUN probes (for offline/localhost testing)")
         var noStun: Bool = false
 
-        @Flag(name: .long, help: "Auto-approve incoming Trust Requests (useful for automated interop harnesses)")
+        @Flag(name: .long, help: "Approve every incoming Trust Request. Only with loopback --relay test relays; otherwise name the peers with --auto-approve-peer, or use `aft p2p invite`")
         var autoApprove: Bool = false
+
+        @Option(name: .long, help: "Approve incoming Trust Requests from this peer only (Peer Code or 64-hex Peer ID, repeatable)")
+        var autoApprovePeer: [String] = []
 
         @Flag(inversion: .prefixedNo, help: "Automatically attach a safe soft-seed local AppleTalk LAN bridge when bridged peers are configured (default: --auto-lan-bridge)")
         var autoLanBridge: Bool = true
@@ -625,7 +716,7 @@ struct P2PCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Local AppleTalk interface(s) for the Lobby and for automatic soft-seed LAN bridging (e.g. en0, ltoudp, tashtalk@/dev/...; repeatable). Default: all")
         var interface: [String] = []
 
-        @Flag(name: .long, help: "Grant Local LAN Bridge permission when auto-approving incoming peers")
+        @Flag(name: .long, help: "Grant Local LAN Bridge permission to peers approved by --auto-approve-peer")
         var bridgeLan: Bool = false
 
         @Option(name: .long, help: "Optional Peer Code (aft1...) or Invite URI to send a Trust Request to on startup (repeatable)")
@@ -644,6 +735,7 @@ struct P2PCommand: AsyncParsableCommand {
         var statusJson: Bool = false
 
         func validate() throws {
+            _ = try AutoApproval(everyone: autoApprove, peers: autoApprovePeer, relays: relay, bridgeLAN: bridgeLan)
             if lobbyName != nil, !lobby { throw ValidationError("--lobby-name needs the Lobby. Leave out --no-lobby.") }
             if let lobbyName, (try? ChatServerConfiguration(roomName: LobbyRoom.name, nickname: lobbyName))?.nickname == nil {
                 throw ValidationError("--lobby-name: \(ChatServerError.invalidNickname.localizedDescription)")
@@ -652,6 +744,10 @@ struct P2PCommand: AsyncParsableCommand {
 
         func run() async throws {
             globalOptions.configureLogging()
+            let autoApproval = try AutoApproval(everyone: autoApprove, peers: autoApprovePeer, relays: relay, bridgeLAN: bridgeLan)
+            if let warning = autoApproval.warning {
+                FileHandle.standardError.write(Data((warning + "\n").utf8))
+            }
             guard let vis = PeerVisibility(rawValue: visibility.lowercased()) else {
                 let choices = PeerVisibility.allCases.map(\.rawValue).joined(separator: ", ")
                 throw ValidationError("Invalid --visibility '\(visibility)'. Use one of: \(choices).")
@@ -912,13 +1008,15 @@ struct P2PCommand: AsyncParsableCommand {
                             printAtOnce("[REQUEST] \(req.displayName) [\(req.fingerprint)] wants to be a trusted peer: \"\(req.note)\"")
                             printAtOnce("          Run: aft p2p approve \(req.fingerprint)")
                         }
-                        if autoApprove {
+                        if autoApproval.approves(peerID: req.peerID) {
                             let perms = PeerPermissions(
                                 allowAppleShare: true,
                                 allowPrinting: false,
                                 allowRouterBridge: bridgeLan
                             )
                             _ = try? await manager.approveRequest(peerID: req.peerID, permissions: perms)
+                        } else if autoApproval.isEnabled, !statusJson {
+                            printAtOnce("          Not on the --auto-approve-peer list, so it waits for you.")
                         }
                     case .trustAutoApproved(let peer):
                         emitJSON(["event": "trust_approved", "peerID": peer.peerID, "displayName": peer.displayName])
