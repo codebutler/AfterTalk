@@ -237,6 +237,19 @@ struct LobbyMeshTests {
         #expect(mesh.records.isEmpty)
     }
 
+    @Test("A new line stays, also among lines that are all from a clock that was ahead")
+    func postAmongLinesAhead() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var limits = Mesh.Limits()
+        limits.lines = 3
+        for hours in [2.0, 48.0] {
+            var mesh = Mesh(keys: SimulatedKeys(1), run: 1, limits: limits, now: now)
+            for number in 0..<3 { try mesh.post(Data("\(number)".utf8), now: now + hours * 3_600) }
+            let record = try mesh.post(Data("Hi".utf8), now: now)
+            #expect(mesh.records.contains(record))
+        }
+    }
+
     @Test("One peer with a wrong clock makes no line expire")
     func peerClockIsWrong() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)

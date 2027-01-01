@@ -212,13 +212,17 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     @discardableResult
     public mutating func post(_ body: Data, now: Date) throws -> LobbyRecord {
         guard body.count <= LobbyRecord.maxBodyLength else { throw Problem.tooLong }
+        expire(now)
         let now = time(now)
         // Later than all that this node has shown, except what is far ahead because it was written before
         // a wrong clock was corrected. The others don't show that yet, and would only show this line
         // after it, maybe hours from now.
         let limit = now + 2 * Self.milliseconds(limits.clockTolerance)
-        let newest = max(dropped.time, lines.lazy.map(\.record.stamp.time).filter { $0 <= limit }.max() ?? 0)
-        let stamp = LobbyStamp(time: max(now, newest + 1), run: run, number: nextNumber)
+        let times = lines.map(\.record.stamp.time)
+        var time = max(now, dropped.time + 1, (times.lazy.filter { $0 <= limit }.max() ?? 0) + 1)
+        // If this node has only such lines, a line before them would be dropped at once to make room.
+        if times.count >= limits.lines, let first = times.min(), let last = times.max(), time <= first { time = last + 1 }
+        let stamp = LobbyStamp(time: time, run: run, number: nextNumber)
         let record = try sign(.line, stamp, body: body)
         nextNumber += 1
         append(record)
