@@ -27,18 +27,18 @@ GlobalTalk Chat, which speak another protocol and find a room by another type of
 | 1 | Info | ALO | nothing | kind (1: 1 Lobby, 2 room), people (2), name (`pstr`), note (`text`) |
 | 2 | Join | XO | nonce (4), nickname (`pstr`), Mac model (`pstr`, may be empty) | session (4), me (4), run (4), start (4), note (`text`) |
 | 3 | Poll | ALO | session (4), run (4), after (4), people version (4), wait (1, seconds, at most 20), flags (1, bit 0 = idle), typing mark (4) | run (4), people version (4), more (1), count (1), events, typing mark (4), writers (1, at most 8), then for each person (4), to me (1) |
-| 4 | Post | XO | session (4), number (4), to (4, 0 = the room), flags (1, bit 0 = action), text (`text`), styles | event (4) |
+| 4 | Post | XO | session (4), number (4), to (4, 0 = the room), about (4, an event or 0), kind (1: 0 message, 1 action, 2 reaction), text (`text`), styles | event (4) |
 | 5 | People | ALO | session (4), version (4), from (2) | version (4), total (2), count (2), entries |
 | 6 | Leave | XO | session (4) | nothing |
 | 7 | Typing | ALO | session (4), to (4, 0 = the room), typing (1) | nothing |
 
 An event: number (4), time (4, seconds since 1904, local), kind (1: 1 message, 2 action, 3 came, 4 left,
-5 connection lost, 6 note), flags (1, bit 0 = mine, bit 1 = mentions me), from (4), to (4), nickname (`pstr`),
-text (`text`), styles.
+5 connection lost, 6 note, 7 reaction, 8 reaction taken back), flags (1, bit 0 = mine, bit 1 = mentions me), from (4), to (4), nickname (`pstr`),
+text (`text`), styles, about (4, an event or 0), quote (`pstr`, empty if it is about nothing).
 
-The styles of a text: count (1, at most 20), then for each stretch its length in bytes (2, not 0) and its look (1). The
+The styles of a text: count (1, at most 19), then for each stretch its length in bytes (2, not 0) and its look (1). The
 stretches follow each other from the start of the text, plain ones included, and what comes after the last one is plain. So
-the longest message with the most styles takes 576 bytes, and still fits in a request. Bits 0 to 2 of a look are those of
+the longest message with the most styles takes 577 bytes, and still fits in a request. Bits 0 to 2 of a look are those of
 QuickDraw's `Style`: bold, italic, underline (Inside Macintosh, Volume I, p. 171). Bits 4 to 6 are the color: 0 usual, 1 red,
 2 orange, 3 green, 4 blue, 5 purple, 6 gray. 7 and the other bits are ignored. A stretch that ends inside a character or after
 the text makes a bad request.
@@ -49,7 +49,7 @@ it. The people after a computer with a higher level are behind it. Every compute
 person. The one that hosts the room comes first, then the others by name.
 
 Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast, 5 full, 6 text empty or too long,
-7 no such person, 8 bad request.
+7 no such person, 8 bad request, 9 no such message to react to.
 
 ## 3. Nothing twice, nothing lost
 
@@ -79,7 +79,19 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   But nicknames are not protected: the list can't tell who a new person with a known name really is.
 - If that person is not in the room any more, the answer is result 7 and nothing is kept.
 
-## 5. Signals that are not kept
+## 5. Replies and reactions
+
+- **A reply** is a message or an action with the number of another event in `about`. The room puts who wrote that and how
+  it begins into the quote, such as `Ada: Lunch?`, cut to 63 bytes, because a Mac may not have shown it. If the room does
+  not have that event any more, the message goes out without a quote.
+- **A reaction** is a Post of kind 2 whose text is one emoji, without what only changes its look. The same one by
+  the same person again takes it back, so the Mac needs no list of its own. A message takes at most 8 different ones.
+- Only messages and actions can be answered. In messages to one person, both must belong to the same two people:
+  for anything else the answer is result 9, so nobody can use `about` to read what was not meant for them.
+- `about` in an event is 0 if the room does not have the other one, for example after it expired in the Lobby.
+- The Mac shows a reaction as a line of its own. Macs with GlobalTalk Chat get words, such as `(to Ada: "Lunch?") Sure`.
+
+## 6. Signals that are not kept
 
 - **Typing.** A Mac says when somebody starts to write, again every 4 seconds while they go on, and when the field is
   empty. The room forgets it after 8 seconds without a word, when the message is there, and when they leave. A new
@@ -96,14 +108,14 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   shows the message in bold, and calls for attention if the window isn't in front.
 - Macs with GlobalTalk Chat neither send nor get any of this.
 
-## 6. Limits and safety
+## 7. Limits and safety
 
 - A session belongs to the node and network that opened it. It ends after 90 seconds without a request.
 - The room removes control characters, and limits messages, joins and sessions for each Mac.
 - Both sides check every length against the packet. A Mac drops an answer that doesn't add up.
 - Everything is sent in the clear on the local network, direct messages too. The app says so.
 
-## 7. Characters on the Mac
+## 8. Characters on the Mac
 
 - The Mac has glyphs for what MacRoman has, for about 1,500 more characters (Central European, Turkish, Greek, Cyrillic,
   Vietnamese, symbols) and for 1,368 emoji. It shows `?` for others, such as Chinese.

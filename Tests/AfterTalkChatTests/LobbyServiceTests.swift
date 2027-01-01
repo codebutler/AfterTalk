@@ -62,13 +62,18 @@ struct LobbyServiceTests {
         for tooLong in [full + "x", full + " more"] {
             await #expect(throws: LobbyService.Problem.tooLong) { try await nodes[0].post(tooLong, as: ada) }
         }
-        try await nodes[0].post("waves", as: bob, isAction: true)
+        try await nodes[0].post("waves", as: bob, kind: .do)
         #expect(await eventually { await nodes[2].lines.count == 2 })
         let lines = await nodes[2].lines
         #expect(lines.map(\.text) == ["Hello", "waves"])
         #expect(lines.map(\.person) == [ada, bob])
         #expect(lines.map(\.isAction) == [false, true])
         #expect(lines.allSatisfy { $0.node == "Node 1" && !$0.isOwn })
+        let quote = LobbyQuote(to: lines[0].id, name: "Ada", text: "Hello")
+        try await nodes[2].post("Hi!", as: ada, about: quote)
+        try await nodes[2].post("👍", as: ada, kind: .react, about: quote)
+        #expect(await eventually { await nodes[0].lines.map(\.kind) == [.say, .do, .say, .react] })
+        #expect(await nodes[0].lines.map(\.about) == [nil, nil, quote, quote])
         #expect(await eventually { await nodes[2].nodes.map(\.people) == [[ada, bob]] })
         // Nobody is in the Lobby at the node in between.
         #expect(await nodes[1].nodes.map(\.name) == ["Node 1"])

@@ -12,7 +12,6 @@ enum {
     kSleep = 6,                  // Ticks between two turns of the event loop
     kIdleTicks = 5 * 60 * kTicksPerSecond,
     kExtraStack = 8 * 1024,      // A small Mac gives a program only 8 KB
-    kSubmenu = 0x1B,
     kWaitNextEventTrap = 0xA860, kIconDispatchTrap = 0xABC9,
 };
 
@@ -85,6 +84,8 @@ static void UpdateMenus(void) {
     for (item = kCutItem; item <= kSelectAllItem; item++) SetEnabled(edit, item, front != NULL);
     SetEnabled(chat, kDirectItem, CanOpenDirect(front));
     SetEnabled(chat, kEmojiItem, IsChatWindow(front));
+    SetEnabled(chat, kReplyItem, CanAnswer(front));
+    SetEnabled(chat, kReactItem, CanAnswer(front));
     for (item = kPlainItem; item <= kColorItem; item++) {
         if (item != kPlainItem + 1 && item != kColorItem - 1) SetEnabled(style, item, IsChatWindow(front));
     }
@@ -145,9 +146,11 @@ static void Choose(long choice) {
         if (!IsChatWindow(front)) break;
         StyleChatWindow(front, kColors, item == kDefaultColorItem ? 0 : (item - kFirstColorItem + 1) * kColorStep);
         break;
+    case kReactMenu: React(front, item); break;
     case kChatMenu:
         if (item == kDirectItem) OpenDirectWindow(front);
         else if (item == kEmojiItem) ToggleChatPalette(front);
+        else if (item == kReplyItem) Answer(front);
         else if (item == kPresenceItem) gSettings.showsPresence = !gSettings.showsPresence;
         else if (item == kSoundItem) gSettings.playsSound = !gSettings.playsSound;
         else if (item == kSpeakItem) {
@@ -329,6 +332,9 @@ static Boolean StartUp(void) {
     InsertMenu(GetMenu(kColorMenu), -1);
     SetItemCmd(GetMenuHandle(kStyleMenu), kColorItem, kSubmenu);
     SetItemMark(GetMenuHandle(kStyleMenu), kColorItem, kColorMenu);
+    InsertMenu(GetMenu(kReactMenu), -1);
+    SetItemCmd(GetMenuHandle(kChatMenu), kReactItem, kSubmenu);
+    SetItemMark(GetMenuHandle(kChatMenu), kReactItem, kReactMenu);
     if (!CanSpeak()) DeleteMenuItem(GetMenuHandle(kChatMenu), kSpeakItem);
     DrawMenuBar();
     LoadSettings();

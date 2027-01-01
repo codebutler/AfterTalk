@@ -1122,10 +1122,12 @@ The body of a record is JSON:
 
 | Record | Body |
 | --- | --- |
-| line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna waves". |
+| line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna waves". `react` and `unreact` are for a reaction and for taking one back; the text is then one emoji. |
 | presence | `{"node": "Anna's Mac", "people": [{"name": "Anna"}, {"name": "Ben", "computer": "Macintosh SE/30"}], "idle": [1]}` |
 
-A line can have `styles`, for example `[6, 0, 4, 17]`: six characters (Unicode scalars) plain, then four in bold red. They are pairs of a length and a look, which is the same number as for classic Macs ([CLASSIC_CHAT_PROTOCOL.md](CLASSIC_CHAT_PROTOCOL.md) section 2). What follows the last pair is plain, pairs after the 20th don't count, and a list that makes no sense counts as plain. The text itself has no marks in it.
+A line can have `styles`, for example `[6, 0, 4, 17]`: six characters (Unicode scalars) plain, then four in bold red. They are pairs of a length and a look, which is the same number as for classic Macs ([CLASSIC_CHAT_PROTOCOL.md](CLASSIC_CHAT_PROTOCOL.md) section 2). What follows the last pair is plain, pairs after the 19th don't count, and a list that makes no sense counts as plain. The text itself has no marks in it.
+
+A reply and a reaction say in `about` what they belong to: `{"to": <stamp>, "name": "Ben", "text": "Lunch?"}`. `to` is the stamp of that line (§11.2): `{"time": 1735387200000, "run": {"author": "<Base64>", "number": 7}, "number": 12}`. `name` and the first 80 characters of `text` are for nodes that don't have the line any more. Nodes that do have it show their own copy, so a wrong quote can't put words in someone's mouth there. A reaction to a line that a node doesn't have is not shown, and neither is one without `about` or with a text that is no emoji.
 
 `computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Only the first 32 people of a node count. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked. `idle` has the places in `people`, counted from 0, of those who have not touched their mouse or keyboard for five minutes. It is left out when there are none.
 
@@ -1167,7 +1169,7 @@ A message to one person is a sealed line too (§11.7), with the type `2`. Its pa
 {"kind": "say", "node": "Anna", "from": {"name": "Anna"}, "to": {"name": "Cleo"}, "text": "Hello"}
 ```
 
-- `kind` is `say` or `do`, as in a line (§11.5). `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room, and a message can have the same `styles`.
+- `kind` and `about` are as in a line (§11.5), where `to` is then the stamp of another message between the same two people. `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room, and a message can have the same `styles`.
 - It is encrypted to the recipient's **node**, so that node's user can read it, also where `to` names a person at a Mac behind it. AfterTalk only writes to its own users so far, because GlobalTalk Chat has no messages to one person.
 - Whether somebody is writing is never part of a line, as all nodes would see and keep it. Two nodes with a link of their own tell each other with the control message `lobbyTyping` (§5), only between Trusted Peers, and say it again every 4 seconds. It ends after 8 seconds without a word and when the message arrives, and is ignored from a blocked node. Nobody is told who writes to the room as a whole.
 - All can see who wrote to someone, when, and how long the message is, but not to whom or what.

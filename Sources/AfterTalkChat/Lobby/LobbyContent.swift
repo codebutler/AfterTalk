@@ -55,19 +55,25 @@ public struct LobbyLine: Sendable, Hashable, Identifiable {
     public let person: LobbyPerson
     public let text: String
     public let styles: ChatStyles
+    /// The text of a reaction is its emoji.
+    public let kind: ChatPostKind
+    /// What a reply answers, or a reaction is about.
+    public let about: LobbyQuote?
     /// Whether the text says what the person does, written as `/me waves`.
-    public let isAction: Bool
+    public var isAction: Bool { kind == .do }
 
     public var date: Date { Date(timeIntervalSince1970: Double(id.time) / 1_000) }
 
     init?(_ record: LobbyRecord, own: Data) {
         guard let content = try? JSONDecoder().decode(LobbyTextContent.self, from: record.body),
-              let action = ["say": false, "do": true][content.kind],
+              let kind = ChatPostKind(rawValue: content.kind),
               let person = LobbyText.clean(content.person), let node = LobbyText.clean(content.node),
               let text = LobbyText.clean(content.text, limit: GlobalTalkChat.maxTextLength) else { return nil }
         id = record.stamp
         isOwn = record.stamp.run.author == own
-        (self.node, self.person, self.text, isAction) = (node, person, text, action)
+        about = content.about?.cleaned
+        if kind.isReaction, about == nil || ChatReaction.emoji(text) == nil { return nil }
+        (self.node, self.person, self.text, self.kind) = (node, person, text, kind)
         styles = content.styles?.moved(from: content.text, to: text) ?? .plain
     }
 }
@@ -91,13 +97,15 @@ public struct LobbyWriter: Sendable, Equatable, Identifiable {
 
 /// The body of a line, as JSON.
 struct LobbyTextContent: Codable {
-    /// `say` or `do`.
+    /// One of ``ChatPostKind``.
     let kind: String
     let node: String
     let person: LobbyPerson
     let text: String
     /// Left out if all is plain.
     let styles: ChatStyles?
+    /// Of a reply or a reaction.
+    let about: LobbyQuote?
 }
 
 /// The body of a presence, as JSON.

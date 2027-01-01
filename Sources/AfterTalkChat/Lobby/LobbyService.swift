@@ -365,7 +365,7 @@ public actor LobbyService {
     /// - Returns: The line's place in the order.
     @discardableResult
     public func post(
-        _ written: String, styles: ChatStyles = .plain, as person: LobbyPerson, isAction: Bool = false
+        _ written: String, styles: ChatStyles = .plain, as person: LobbyPerson, kind: ChatPostKind = .say, about: LobbyQuote? = nil
     ) throws -> LobbyStamp {
         guard mesh != nil else { throw Problem.isOff }
         guard let text = LobbyText.visible(written) else { throw Problem.noText }
@@ -373,8 +373,8 @@ public actor LobbyService {
         guard LobbyText.fits(text, limit: GlobalTalkChat.maxTextLength) else { throw Problem.tooLong }
         guard let person = LobbyText.clean(person) else { throw Problem.noName }
         let content = LobbyTextContent(
-            kind: isAction ? "do" : "say", node: nodeName, person: person, text: text,
-            styles: styles.moved(from: written, to: text).ifAny
+            kind: kind.rawValue, node: nodeName, person: person, text: text,
+            styles: styles.moved(from: written, to: text).ifAny, about: about?.cleaned
         )
         guard let record = try mesh?.post(JSONEncoder().encode(content), now: Date()) else { throw Problem.isOff }
         if let line = LobbyLine(record, own: keys.author) { tell(.line(line)) }

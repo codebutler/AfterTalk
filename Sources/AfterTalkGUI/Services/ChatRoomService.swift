@@ -425,11 +425,12 @@ final class ChatRoomService {
 
     /// Sends what is written in a window.
     func send(from window: ChatWindow) {
-        let text = window.draft, styles = window.styleInput.styles
+        let text = window.draft, styles = window.styleInput.styles, answered = window.answered
         guard window.canSend else { return }
         // A conversation that someone else began did not ask for it yet.
         if window.correspondent != nil, !Self.isUsable(nickname: window.nickname) { return join(window) }
         window.draft = ""
+        window.answered = nil
         window.styleInput.reset()
         // The message itself ends it for the others.
         (window.notedDraft, window.toldTyping) = ("", nil)
@@ -440,18 +441,19 @@ final class ChatRoomService {
         Task {
             do {
                 if let person = window.correspondent {
-                    try await send(text, styles, to: person, as: window.nickname)
+                    try await send(text, styles, about: answered?.line ?? 0, to: person, as: window.nickname)
                 } else if let chat = window.chat {
-                    try await chat.send(text, styles)
+                    try await chat.send(text, styles, about: answered?.line ?? 0)
                 } else {
                     guard let server else { throw ChatServerError.notRunning }
-                    try await server.post(text, styles: styles)
+                    try await server.post(text, styles: styles, about: answered?.line ?? 0)
                     await refresh()
                 }
             } catch {
                 // Give the text back, unless the next message is being written.
                 if window.draft.isEmpty {
                     window.draft = text
+                    window.answered = answered
                     window.styleInput.reset(text, styles)
                     window.notedDraft = text
                     window.fieldVersion += 1
@@ -460,6 +462,26 @@ final class ChatRoomService {
                 window.notice = "Not sent: \(Self.message(error))"
             }
             window.unsent -= 1
+        }
+    }
+
+    /// Chooses an emoji for a line, or takes it back if the user had chosen it.
+    func react(_ emoji: String, to line: UInt32, in window: ChatWindow) {
+        window.notice = ""
+        Task {
+            do {
+                if let person = window.correspondent {
+                    try await react(emoji, to: line, of: person, in: window)
+                } else if let chat = window.chat {
+                    try await chat.react(emoji, to: line)
+                } else {
+                    guard let server else { throw ChatServerError.notRunning }
+                    try await server.react(emoji, to: line)
+                    await refresh()
+                }
+            } catch {
+                window.notice = "Not sent: \(Self.message(error))"
+            }
         }
     }
 
@@ -512,6 +534,11 @@ final class ChatRoomService {
         say(words.map(\.text).joined(), ada, styles: ChatStyles(words), minutesAgo: 4)
         say("Nice 👍🏽 I will copy it to the Quadra. 💾", alan, minutesAgo: 3)
         say("@Ada can you print one for me too?", grace, minutesAgo: 2)
+        let question = room.lines.last { $0.text.hasPrefix("Ada, did") }?.id ?? 0
+        try? room.react("👍", to: room.lines.last?.id ?? 0, in: ada, date: now - 110)
+        try? room.react("🎉", to: question + 1, in: grace, date: now - 100)
+        try? room.react("🎉", to: question + 1, in: alan, date: now - 95)
+        try? room.post("It goes to the Quadra too.", about: question + 2, in: grace, date: now - 90)
         room.setIdle(true, in: alan)
         roomName = "Lounge"
         nickname = "Ada"
@@ -564,7 +591,7 @@ final class ChatRoomService {
         let grace = (try? room.logIn(ChatLogin(nickname: "Grace"), from: mac, date: now - 720))?.session.id ?? 0
         func guest(_ name: String) -> ChatGuest { ChatGuest(computer: .init(id: name, name: name), name: name, nickname: name) }
         func say(_ name: String, _ text: String, isAction: Bool = false, minutesAgo: Double) {
-            room.relay(ChatRelayedLine(author: .guest(guest(name)), text: text, isAction: isAction, date: now - minutesAgo * 60))
+            room.relay(ChatRelayedLine(author: .guest(guest(name)), text: text, kind: isAction ? .do : .say, date: now - minutesAgo * 60))
         }
         say("Basement/Alan", "Is the Lobby on at your place too?", minutesAgo: 11)
         _ = try? room.post("It is. Grace is here as well, on the SE/30.", in: ada, date: now - 600)
@@ -650,16 +677,19 @@ final class ChatRoomService {
 
 /// A visit to a room, in which something can be said.
 private protocol ChatVisit: Sendable {
-    func send(_ text: String, _ styles: ChatStyles) async throws
+    /// - Parameter about: The number of the line that it answers, or 0.
+    func send(_ text: String, _ styles: ChatStyles, about: UInt32) async throws
+    func react(_ emoji: String, to line: UInt32) async throws
 }
 
 extension ChatClient: ChatVisit {
-    /// GlobalTalk Chat's protocol has no styles.
-    func send(_ text: String, _ styles: ChatStyles) async throws { try await send(text) }
+    /// GlobalTalk Chat's protocol has no styles, replies and reactions.
+    func send(_ text: String, _ styles: ChatStyles, about: UInt32) async throws { try await send(text) }
+    func react(_ emoji: String, to line: UInt32) async throws { throw ChatServerError.noLine }
 }
 
 extension LobbyRoom: ChatVisit {
-    func send(_ text: String, _ styles: ChatStyles) async throws { try await post(text, styles: styles) }
+    func send(_ text: String, _ styles: ChatStyles, about: UInt32) async throws { try await post(text, styles: styles, about: about) }
 }
 
 /// One open chat room on this screen.
@@ -709,6 +739,8 @@ final class ChatWindow: Identifiable {
     let emojiInput = EmojiInput()
     let styleInput = StyleInput()
     @State var draft: String = ""
+    /// The line that the draft is a reply to.
+    @State var answered: ChatQuote?
     /// The draft as ``ChatRoomService/noteTyping(in:)`` last saw it, and when it told the others.
     var notedDraft = ""
     var toldTyping: ContinuousClock.Instant?
@@ -780,6 +812,13 @@ final class ChatWindow: Identifiable {
     /// Whether others see the styles of a message. Rooms of other computers have GlobalTalk Chat's protocol.
     var canStyle: Bool { phase == .joined && room == nil }
 
+    /// The line of a paragraph of the transcript, if one can answer it or react to it here.
+    func quote(atParagraph index: Int) -> ChatQuote? {
+        guard canStyle, transcript.lineOfParagraph.indices.contains(index), let id = transcript.lineOfParagraph[index],
+              let line = lines.first(where: { $0.id == id }) else { return nil }
+        return ChatQuote(line: id, nickname: line.nickname, text: line.text)
+    }
+
     /// Bytes that the message takes on the network.
     var draftLength: Int { ChatText.parse(draft).text.unicodeScalars.count }
 
@@ -836,7 +875,8 @@ final class ChatWindow: Identifiable {
         case .ended(let reason): reason
         case .joined where draftLength > GlobalTalkChat.maxTextLength:
             "The message is too long: \(draftLength) of \(GlobalTalkChat.maxTextLength) characters."
-        case .joined: notice
+        case .joined where !notice.isEmpty: notice
+        case .joined: answered.map { "Your reply to \($0.summary). Press Esc to write to everyone." } ?? ""
         }
     }
 

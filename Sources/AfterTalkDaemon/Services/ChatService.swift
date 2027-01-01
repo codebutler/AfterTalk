@@ -50,11 +50,18 @@ public enum ChatRoomActions {
             return ["messages": .array(lines.map(DaemonServiceSnapshots.encodeChatLine))]
         case "send_message":
             let (text, styles) = try message(in: params)
+            let answered = try DaemonServiceConfigParser.optionalInteger(params["reply_to"], "reply_to") as UInt32?
+            let line = try DaemonServiceConfigParser.optionalInteger(params["react_to"], "react_to") as UInt32?
+            guard answered == nil || line == nil else {
+                throw DaemonError.invalidArgument("Use either 'reply_to' or 'react_to', not both.")
+            }
             do {
-                if let visitor {
-                    try await server.post(text, styles: styles, visitingAs: visitor)
+                if let line {
+                    try await server.react(text, to: line)
+                } else if let visitor {
+                    try await server.post(text, styles: styles, about: answered ?? 0, visitingAs: visitor)
                 } else {
-                    try await server.post(text, styles: styles)
+                    try await server.post(text, styles: styles, about: answered ?? 0)
                 }
             } catch let error as ChatServerError {
                 throw DaemonError.invalidArgument(error.localizedDescription)
@@ -127,6 +134,9 @@ public enum ChatRoomActions {
                 }
                 return ["messages": .array(messages.suffix(limit).map(DaemonServiceSnapshots.encodeLobbyMessage))]
             case "send_message" where computer != nil:
+                guard params["reply_to"] == nil, params["react_to"] == nil else {
+                    throw DaemonError.invalidArgument("'reply_to' and 'react_to' are only for messages to the whole room.")
+                }
                 let (text, styles) = try message(in: params)
                 guard let visitor = await server.snapshot().nickname ?? visitor else {
                     throw DaemonError.invalidArgument("'nickname' is required to write to one person.")

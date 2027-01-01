@@ -1085,12 +1085,12 @@ struct P2PCommand: AsyncParsableCommand {
                 if statusJson {
                     emitJSON([
                         "event": "lobby_line", "name": line.person.name, "node": line.node, "text": line.text,
-                        "isAction": line.isAction, "isOwn": line.isOwn,
+                        "kind": line.kind.rawValue, "about": line.about?.text ?? "", "isOwn": line.isOwn,
                     ])
                 } else {
                     let time = line.date.formatted(date: .omitted, time: .shortened)
                     let name = "\(line.person.name)/\(line.node)"
-                    printAtOnce("[\(time)] " + (line.isAction ? "* \(name) \(line.text)" : "\(name): \(line.text)"))
+                    printAtOnce("[\(time)] " + line.kind.summary(of: line.text, by: name, about: line.about))
                 }
             }
             @Sendable func showMessage(_ message: LobbyMessageToOne) async {
@@ -1099,7 +1099,8 @@ struct P2PCommand: AsyncParsableCommand {
                 if statusJson {
                     emitJSON([
                         "event": "lobby_message", "name": message.name, "node": message.node, "text": message.text,
-                        "isAction": message.isAction, "isOwn": message.isOwn, "isPeer": isPeer,
+                        "kind": message.kind.rawValue, "about": message.about?.text ?? "", "isOwn": message.isOwn,
+                        "isPeer": isPeer,
                     ])
                 } else {
                     let time = message.date.formatted(date: .omitted, time: .shortened)
@@ -1107,7 +1108,7 @@ struct P2PCommand: AsyncParsableCommand {
                     let writer = message.isOwn ? "You" : person
                     printAtOnce(
                         "[\(time)] (\(message.isOwn ? "only to \(person)\(isPeer ? "" : ", not a peer")" : "only to you")) "
-                            + (message.isAction ? "* \(writer) \(message.text)" : "\(writer): \(message.text)")
+                            + message.kind.summary(of: message.text, by: writer, about: message.about)
                     )
                 }
             }

@@ -31,16 +31,17 @@ enum {
     kScrollBarWidth = 15,
     kFieldLimit = 32000,      // Characters in a field of TextEdit, which counts them up to 32,767
     kForwardDelete = 127,     // The key's character
+    kSubmenu = 0x1B,          // In place of an item's key (Toolbox Essentials, p. 3-64)
     kUnknownTrap = 0xA89F,    // `_Unimplemented`, whose address a trap has that isn't there
 };
 
 // Resources, see Chat.r.
 enum {
-    kAppleMenu = 128, kFileMenu, kEditMenu, kChatMenu, kStyleMenu, kColorMenu,
+    kAppleMenu = 128, kFileMenu, kEditMenu, kChatMenu, kStyleMenu, kColorMenu, kReactMenu,
     kAboutItem = 1,
     kRoomsItem = 1, kCloseItem = 3, kQuitItem = 5,
     kUndoItem = 1, kCutItem = 3, kCopyItem, kPasteItem, kClearItem, kSelectAllItem,
-    kDirectItem = 1, kEmojiItem, kPresenceItem = 4, kSoundItem, kSpeakItem,
+    kDirectItem = 1, kEmojiItem, kReplyItem, kReactItem, kPresenceItem = 6, kSoundItem, kSpeakItem,
     kPlainItem = 1, kBoldItem = 3, kItalicItem, kUnderlineItem, kColorItem = 7,
     kDefaultColorItem = 1, kFirstColorItem = 3,
     kAboutAlert = 128, kMessageAlert,
@@ -114,7 +115,7 @@ enum {
     kColors = 0x70, kColorStep = 0x10,
     kGrayLook = 0x60,
     kLinkLook = 0x70 | underline,     // Only in the transcript. No message can have this color
-    kMaxStretches = 20,               // In one look each, in a message
+    kMaxStretches = 19,               // In one look each, in a message
     kStylesSize = 1 + 3 * kMaxStretches,
 };
 
@@ -217,7 +218,7 @@ typedef struct {
 enum { kPersonIsMe = 1, kPersonTakesDirect = 2, kPersonIsIdle = 4 };
 
 enum {
-    kEventMessage = 1, kEventAction, kEventCame, kEventLeft, kEventLost, kEventNote,
+    kEventMessage = 1, kEventAction, kEventCame, kEventLeft, kEventLost, kEventNote, kEventReaction, kEventReactionBack,
     kEventIsMine = 1, kEventMentionsMe = 2,
 };
 
@@ -229,6 +230,8 @@ typedef struct {
     const unsigned char *text;   // Not a Pascal string, and only there during the call
     short length;
     const unsigned char *styles; // Or NULL. All of them are there
+    unsigned long about;         // The event that a reply or a reaction is about, or 0 if it is not in the room any more
+    Str63 quote;                 // Who wrote that and how it begins. Empty for all other events
 } ChatEvent;
 
 typedef struct Connection Connection;
@@ -236,9 +239,12 @@ typedef struct Connection Connection;
 Connection *OpenConnection(ConstStringPtr room, ATAddress address);
 // Leaves the room. The connection goes away by itself once the drivers are done with its memory.
 void LeaveRoom(Connection *connection);
-// Sends to one person, or to the room if `to` is 0, with `styles` or NULL. Returns false if too much waits to be sent already.
-Boolean SendText(Connection *connection, long to, Boolean isAction, const unsigned char *text, short length,
-                 const unsigned char *styles);
+// A reaction is an emoji, and the same one again takes it back.
+typedef enum { kPostMessage, kPostAction, kPostReaction } PostKind;
+// Sends to one person, or to the room if `to` is 0, with `styles` or NULL. `about` is the event that it answers or reacts
+// to, or 0. Returns false if too much waits to be sent already.
+Boolean SendText(Connection *connection, long to, unsigned long about, PostKind kind, const unsigned char *text,
+                 short length, const unsigned char *styles);
 // The person is writing to somebody, or to the room if `to` is 0, or has stopped. To be called at each change.
 void SayTyping(Connection *connection, long to, Boolean isTyping);
 // Whether somebody is writing something now that will be seen here, only here if `isDirect`.
@@ -329,6 +335,11 @@ Look ChatWindowLook(WindowPtr window);
 void StyleChatWindow(WindowPtr window, Look remove, Look add);
 Boolean CanOpenDirect(WindowPtr window);
 void OpenDirectWindow(WindowPtr window);
+// About the message where the person clicked in the transcript, or else the newest one.
+Boolean CanAnswer(WindowPtr window);
+void Answer(WindowPtr window);
+// With an emoji, by its place in the menu.
+void React(WindowPtr window, short item);
 
 void ShowRoomList(void);
 // A room that was found on the network, by its place in the list.

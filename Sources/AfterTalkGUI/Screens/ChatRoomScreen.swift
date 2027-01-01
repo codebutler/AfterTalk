@@ -15,6 +15,10 @@ struct ChatRoomScreen: Screen {
 
     private var peopleWidth: Float { window.correspondent != nil ? 0 : window.isLobby ? 210 : 150 }
     private static let buttonWidth: Float = 84
+    private static let reactions = [
+        (emoji: "👍", name: "Thumbs Up"), (emoji: "👎", name: "Thumbs Down"), (emoji: "😂", name: "Laughing"), (emoji: "🎉", name: "Party"),
+        (emoji: "😮", name: "Surprised"), (emoji: "😢", name: "Sad"), (emoji: "👀", name: "Looking"), (emoji: "🙏", name: "Thanks"),
+    ]
     private static let nicknameDialog = "Join Chat Room"
 
     private var service: ChatRoomService { appState.chatRoomService }
@@ -131,6 +135,27 @@ struct ChatRoomScreen: Screen {
                 "##chat_text", .styled(window.transcript.text), width: UI.contentRegionAvail.x,
                 state: window.transcriptState
             )
+            .menu { [self] in
+                let quote = window.quote(atParagraph: window.transcriptState.menuParagraph)
+                MenuItem("Reply", enabled: quote != nil) { [self] in
+                    window.answered = quote
+                    window.notice = ""
+                    window.focusesField = true
+                }
+                Menu("React", enabled: quote != nil) {
+                    ForEachIndex(Self.reactions.indices) { i in
+                        MenuItem("\(Self.reactions[i].emoji)  \(Self.reactions[i].name)") { [self] in
+                            if let quote { service.react(Self.reactions[i].emoji, to: quote.line, in: window) }
+                        }
+                    }
+                }
+            }
+            if window.answered != nil {
+                KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
+                    window.answered = nil
+                    window.focusesField = true
+                }
+            }
             if window.scrollsToEnd {
                 ScrollHereY(1.0)
                 let _ = { window.scrollsToEnd = false }()

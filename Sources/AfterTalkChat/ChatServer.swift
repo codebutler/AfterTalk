@@ -27,6 +27,9 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
     case notRunning
     case emptyMessage
     case messageTooLong
+    case notAnEmoji
+    /// The line that a reply or a reaction is about is gone, or can't have one.
+    case noLine
 
     public var errorDescription: String? {
         switch self {
@@ -39,6 +42,8 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
         case .emptyMessage: "The message is empty."
         case .messageTooLong:
             "The message is too long. A message has up to \(GlobalTalkChat.maxTextLength) characters."
+        case .notAnEmoji: "A reaction is one emoji."
+        case .noLine: "You can't react to this line. It may be gone from the room."
         }
     }
 }
@@ -512,37 +517,57 @@ public actor ChatServer {
     }
 
     /// Writes something as the person at this computer. A text that starts with `/me ` tells what they do.
-    public func post(_ text: String, styles: ChatStyles = .plain) async throws {
+    ///
+    /// - Parameter about: The number of the line that it answers, or 0.
+    public func post(_ text: String, styles: ChatStyles = .plain, about: UInt32 = 0) async throws {
         guard startedAt != nil else { throw ChatServerError.notRunning }
         guard let ownSession else { throw ChatServerError.noNickname }
-        try write(text, styles, in: ownSession)
+        try write(text, styles, about: about, in: ownSession)
         await publish()
+    }
+
+    /// Chooses an emoji for a line as the person at this computer, or takes it back.
+    public func react(_ emoji: String, to line: UInt32) async throws {
+        guard startedAt != nil else { throw ChatServerError.notRunning }
+        guard let ownSession else { throw ChatServerError.noNickname }
+        do {
+            try room.react(emoji, to: line, in: ownSession, now: now(), date: clock())
+        } catch {
+            throw Self.error(error)
+        }
+        await publish()
+    }
+
+    private static func error(_ problem: ChatRoom.Problem) -> ChatServerError {
+        switch problem {
+        case .text(let error): error
+        case .line: .noLine
+        case .nickname, .session, .tooFast, .full: .notRunning
+        }
     }
 
     /// Writes something as the person at this computer, who comes in only for this message if they are not
     /// in the room.
-    public func post(_ text: String, styles: ChatStyles = .plain, visitingAs nickname: String) async throws {
-        guard ownSession == nil else { return try await post(text, styles: styles) }
+    public func post(_ text: String, styles: ChatStyles = .plain, about: UInt32 = 0, visitingAs nickname: String) async throws {
+        guard ownSession == nil else { return try await post(text, styles: styles, about: about) }
         let nickname = try ChatServerConfiguration.checked(nickname: nickname)
         guard startedAt != nil else { throw ChatServerError.notRunning }
         _ = try ChatRoom.message(ChatText.parse(text).text)
         // In one step, so that a window that enters the room meanwhile can't get in between.
         let (session, ended) = try logInHost(as: nickname)
-        let result = Result { try write(text, styles, in: session) }
+        let result = Result { try write(text, styles, about: about, in: session) }
         room.logOut(session, date: clock())
         await dismiss(ended)
         await publish()
         try result.get()
     }
 
-    private func write(_ text: String, _ styles: ChatStyles, in session: UInt32) throws {
+    private func write(_ text: String, _ styles: ChatStyles, about: UInt32, in session: UInt32) throws {
         let (text, styles, isAction) = ChatText.parse(text, styles)
         do {
-            try room.post(text, styles: styles, isAction: isAction, in: session, now: now(), date: clock())
-        } catch .text(let error) {
-            throw error
+            try room.post(text, styles: styles, isAction: isAction, about: about, in: session, now: now(), date: clock())
         } catch {
-            throw ChatServerError.notRunning
+            throw Self.error(error)
         }
         endTyping(session)
     }
@@ -565,6 +590,10 @@ public actor ChatServer {
         for line in lines { room.relay(line) }
         await publish()
     }
+
+    /// Notes where a line of this room is in the Lobby.
+    func setStamp(_ stamp: LobbyStamp, of line: UInt32) { room.setStamp(stamp, of: line) }
+    func stamp(of line: UInt32) -> LobbyStamp? { room.stamp(of: line) }
 
     // MARK: - Requests
 
@@ -656,7 +685,7 @@ public actor ChatServer {
             case .nickname: await reply(ChatReply.error(.nickname), to: request)
             // No answer: the client asks again after a few seconds, and by then it may.
             case .tooFast: abandon(request)
-            case .full, .session, .text: await reply(ChatReply.error(.parameters), to: request)
+            case .full, .session, .text, .line: await reply(ChatReply.error(.parameters), to: request)
             }
         }
     }
@@ -683,10 +712,14 @@ public actor ChatServer {
             case .message: .message
             case .action: .action
             case .presence(let presence): .presence(presence)
+            case .reaction: .action
             }
-            var text = line.text
-            if case .presence = line.event { text = line.nickname }
-            return ChatWireLine(id: line.id, time: macTime(line.date), event: event, user: line.user, text: text)
+            let text = switch line.event {
+            case .message, .action: line.fullText
+            case .presence: line.nickname
+            case .reaction(let isOn): "\(isOn ? "reacts \(line.text) to" : "takes back \(line.text) from") \(line.about?.summary ?? "")"
+            }
+            return ChatWireLine(id: line.id, time: macTime(line.date), event: event, user: line.user, text: ChatRoom.clean(text, limit: GlobalTalkChat.maxTextLength))
         }
         let lines = room.lines(after: after)
         let (data, last) = ChatReply.lines(
@@ -737,6 +770,7 @@ public actor ChatServer {
             reportedLine = line.id
             switch line.event {
             case .message, .action: messageCount += 1
+            case .reaction: break
             case .presence: break
             }
             await onEvent?(.line(line))

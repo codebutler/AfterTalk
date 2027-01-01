@@ -25,6 +25,8 @@ final class SelectableTextState {
     fileprivate(set) var anchor = 0
     fileprivate(set) var focus = 0
     fileprivate var layout: SelectableText.Layout?
+    /// The paragraph that was under the pointer when the right-click menu opened, from 0.
+    fileprivate(set) var menuParagraph = 0
 
     var selection: Range<Int> { min(anchor, focus)..<max(anchor, focus) }
 
@@ -499,6 +501,10 @@ private struct SelectionArea: UIComponent {
             }
             let mouse = ImGui.GetMousePos()
             let point = ImVec2(mouse.x - origin.x, mouse.y - origin.y)
+            if ImGui.IsItemHovered(0), ImGui.IsMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue), false) {
+                let offset = SelectableText.character(at: point, in: layout)
+                state.menuParagraph = layout.characters[..<min(offset, layout.characters.count)].count(where: \.isNewline)
+            }
             if ImGui.IsItemActivated() {
                 switch ImGui.GetMouseClickedCount(0) {
                 case 2:

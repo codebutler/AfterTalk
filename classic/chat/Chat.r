@@ -60,10 +60,12 @@ resource 'MENU' (130) {
 };
 
 resource 'MENU' (131) {
-    131, textMenuProc, 0x7FFFFFFB, enabled, "Chat",
+    131, textMenuProc, 0x7FFFFFEF, enabled, "Chat",
     {
         "Send Direct Message", noIcon, "D", noMark, plain;
         "Emoji", noIcon, "E", noMark, plain;
+        "Reply", noIcon, "Y", noMark, plain;
+        "React", noIcon, noKey, noMark, plain;
         "-", noIcon, noKey, noMark, plain;
         "Show Who Comes and Leaves", noIcon, noKey, noMark, plain;
         "Play Sound in Background", noIcon, noKey, noMark, plain;
@@ -97,6 +99,21 @@ resource 'MENU' (133) {
         "Blue", noIcon, noKey, noMark, plain;
         "Purple", noIcon, noKey, noMark, plain;
         "Gray", noIcon, noKey, noMark, plain
+    }
+};
+
+// In the order of `ReactTo`. Names, as the menus of old systems can't show our fonts.
+resource 'MENU' (134) {
+    134, textMenuProc, allEnabled, enabled, "React",
+    {
+        "Thumbs Up", noIcon, noKey, noMark, plain;
+        "Thumbs Down", noIcon, noKey, noMark, plain;
+        "Laughing", noIcon, noKey, noMark, plain;
+        "Party", noIcon, noKey, noMark, plain;
+        "Surprised", noIcon, noKey, noMark, plain;
+        "Sad", noIcon, noKey, noMark, plain;
+        "Looking", noIcon, noKey, noMark, plain;
+        "Thanks", noIcon, noKey, noMark, plain
     }
 };
 

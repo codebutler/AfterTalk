@@ -42,22 +42,28 @@ public struct LobbyMessageToOne: Sendable, Hashable, Codable, Identifiable {
     public let text: String
     public let isAction: Bool
     private let look: ChatStyles?
+    /// Whether an emoji was chosen or taken back, if that is what this is. The text is the emoji.
+    private let reaction: Bool?
+    /// What a reply answers, or a reaction is about.
+    public let about: LobbyQuote?
 
+    public var kind: ChatPostKind { reaction.map { $0 ? .react : .unreact } ?? (isAction ? .do : .say) }
     public var styles: ChatStyles { look ?? .plain }
     public var date: Date { Date(timeIntervalSince1970: Double(id.time) / 1_000) }
 
     public init(
         id: LobbyStamp, correspondent: LobbyAddress, name: String, node: String, guest: LobbyPerson?, isOwn: Bool,
-        text: String, styles: ChatStyles = .plain, isAction: Bool
+        text: String, styles: ChatStyles = .plain, kind: ChatPostKind = .say, about: LobbyQuote? = nil
     ) {
         (self.id, self.correspondent, self.name, self.node) = (id, correspondent, name, node)
-        (self.guest, self.isOwn, self.text, look, self.isAction) = (guest, isOwn, text, styles.ifAny, isAction)
+        (self.guest, self.isOwn, self.text, look, self.isAction) = (guest, isOwn, text, styles.ifAny, kind == .do)
+        (reaction, self.about) = (kind.isReaction ? kind == .react : nil, about)
     }
 }
 
 /// What is sealed for the recipient, as JSON.
 private struct LobbyMailContent: Codable {
-    /// `say` or `do`, as in a line.
+    /// As in a line.
     let kind: String
     let node: String
     let from: LobbyPerson
@@ -65,6 +71,7 @@ private struct LobbyMailContent: Codable {
     let text: String
     /// Left out if all is plain.
     let styles: ChatStyles?
+    let about: LobbyQuote?
 }
 
 /// The messages between two people in the Lobby, and whom the user has blocked
@@ -266,21 +273,21 @@ public actor LobbyMail {
     @discardableResult
     public func send(
         _ written: String, styles: ChatStyles = .plain, to recipient: LobbyPerson, at node: Data, named nodeName: String,
-        as sender: LobbyPerson, isAction: Bool = false
+        as sender: LobbyPerson, kind: ChatPostKind = .say, about: LobbyQuote? = nil
     ) async throws -> LobbyMessageToOne {
         guard let text = LobbyText.visible(written) else { throw LobbyService.Problem.noText }
         guard LobbyText.fits(text, limit: GlobalTalkChat.maxTextLength) else { throw LobbyService.Problem.tooLong }
         guard let sender = LobbyText.clean(sender) else { throw LobbyService.Problem.noName }
         let styles = styles.moved(from: written, to: text)
         let content = LobbyMailContent(
-            kind: isAction ? "do" : "say", node: await lobby.nodeName, from: sender, to: recipient, text: text,
-            styles: styles.ifAny
+            kind: kind.rawValue, node: await lobby.nodeName, from: sender, to: recipient, text: text,
+            styles: styles.ifAny, about: about?.cleaned
         )
         let stamp = try await lobby.post(.message, JSONEncoder().encode(content), toNode: node)
         let message = LobbyMessageToOne(
             id: stamp, correspondent: LobbyAddress(node: node, person: recipient), name: recipient.name,
             node: nodeName, guest: sender.computer == nil ? nil : sender, isOwn: true, text: text,
-            styles: styles, isAction: isAction
+            styles: styles, kind: kind, about: about?.cleaned
         )
         await add(message)
         // Nobody else has what the user wrote, and it can't be read from the Lobby again.
@@ -293,14 +300,16 @@ public actor LobbyMail {
         guard sealed.kind == .message, admits(sealed),
               !saved.messages.contains(where: { $0.id == sealed.id }),
               let content = try? JSONDecoder().decode(LobbyMailContent.self, from: sealed.payload),
-              let isAction = ["say": false, "do": true][content.kind],
+              let kind = ChatPostKind(rawValue: content.kind),
               let from = LobbyText.clean(content.from), let to = LobbyText.clean(content.to),
               let node = LobbyText.clean(content.node),
               let text = LobbyText.clean(content.text, limit: GlobalTalkChat.maxTextLength) else { return }
+        let about = content.about?.cleaned
+        if kind.isReaction, about == nil || ChatReaction.emoji(text) == nil { return }
         await add(LobbyMessageToOne(
             id: sealed.id, correspondent: LobbyAddress(node: sealed.author, person: from), name: from.name, node: node,
             guest: to.computer == nil ? nil : to, isOwn: false, text: text,
-            styles: content.styles?.moved(from: content.text, to: text) ?? .plain, isAction: isAction
+            styles: content.styles?.moved(from: content.text, to: text) ?? .plain, kind: kind, about: about
         ))
     }
 

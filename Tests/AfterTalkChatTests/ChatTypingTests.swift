@@ -45,7 +45,7 @@ private final class Mac {
 
     func write(_ text: String, to: UInt32 = 0) async throws {
         number += 1
-        #expect(try await ask(4, long(session), long(number), long(to), Data([0]), RoomAnswer.styled(text, .plain)).result == 0)
+        #expect(try await ask(4, long(session), long(number), long(to), long(0), Data([0]), RoomAnswer.styled(text, .plain)).result == 0)
     }
 
     func poll(after: UInt32 = 10_000, people: UInt32 = 0, typing: UInt32 = 0, wait: UInt8 = 0, isIdle: Bool = false) -> UInt16 {
