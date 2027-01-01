@@ -98,6 +98,8 @@ public struct Combo: UIComponent {
                         minWidth: max(80.0, bbMax.x - bbMin.x),
                         maxHeight: maxH
                     )
+                } else if !ImGui.IsMouseDown(0) {
+                    NativeWindowManager.shared.clearPopupDismissedOnMouseDown(id: popupId)
                 }
                 if NativeWindowManager.shared.isPopupOpen(id: popupId) {
                     NativeWindowManager.shared.enqueueComboPopup(id: popupId) {
@@ -149,6 +151,8 @@ public struct Combo: UIComponent {
                         minWidth: max(80.0, bbMax.x - bbMin.x),
                         maxHeight: maxH
                     )
+                } else if !ImGui.IsMouseDown(0) {
+                    NativeWindowManager.shared.clearPopupDismissedOnMouseDown(id: popupId)
                 }
                 if NativeWindowManager.shared.isPopupOpen(id: popupId) {
                     NativeWindowManager.shared.enqueueComboPopup(id: popupId, content: children)

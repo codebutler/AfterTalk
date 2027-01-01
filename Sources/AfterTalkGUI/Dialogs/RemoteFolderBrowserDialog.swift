@@ -44,17 +44,20 @@ struct RemoteFolderBrowserDialog: Screen {
                 return entry
             }()
 
+            OnWindowFocused {
+                appState._focusedWindow = .dialog(id: AfterTalkWindowID.remoteFolderBrowser) { browser.isOpen = false }
+            }
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) {
                 browser.isOpen = false
             }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
                 if let folder = selectedSubfolder {
                     openSubfolder(folder)
                 } else {
                     chooseCurrentFolder()
                 }
             }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
                 if let folder = selectedSubfolder {
                     openSubfolder(folder)
                 } else {

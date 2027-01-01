@@ -144,6 +144,23 @@ struct ServiceRunnerTests {
         #expect(server.log.last == "off" && server.open == 0)
     }
 
+    @Test("Quitting waits until a stopped service has closed its ports")
+    func waitsForStops() async throws {
+        let runner = ServiceRunner()
+        let server = FakeServer(stopsAtOnce: false)
+        server.start(in: runner, name: "A")
+        while server.open == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        runner.stop()
+        let waiting = Task {
+            await ServiceRunner.waitUntilAllStopped()
+            return server.open
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(server.open == 1)
+        server.stopping.open()
+        #expect(await waiting.value == 0)
+    }
+
     @Test("Starting a running service restarts it")
     func restart() async throws {
         let runner = ServiceRunner(), server = FakeServer()

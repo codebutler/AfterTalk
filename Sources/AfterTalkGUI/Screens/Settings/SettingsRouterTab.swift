@@ -325,7 +325,7 @@ extension SettingsScreen {
     // MARK: - Add / Edit Router Port Modal
 
     @UIBuilder private func renderRouterPortModal() -> Void {
-        let isEditing = router.editingPortIndex != nil
+        let isEditing = router.editingPortID != nil
         let modalTitle = isEditing ? "Edit Router Port###router_port_modal" : "Add Router Port###router_port_modal"
         OpenPopupTrigger(modalTitle, trigger: router.$showPortModal)
         PopupModal(modalTitle) { [self] in
@@ -565,7 +565,7 @@ extension SettingsScreen {
     // MARK: - Add / Edit AURP Tunnel Modal
 
     @UIBuilder private func renderRouterAURPModal() -> Void {
-        let isEditing = router.editingAURPPortIndex != nil
+        let isEditing = router.editingAURPPortID != nil
         let modalTitle = isEditing ? "Edit AURP Tunnel###router_aurp_modal" : "Add AURP Tunnel###router_aurp_modal"
         OpenPopupTrigger(modalTitle, trigger: router.$showAURPModal)
         PopupModal(modalTitle) { [self] in

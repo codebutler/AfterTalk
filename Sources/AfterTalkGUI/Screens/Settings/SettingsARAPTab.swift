@@ -338,6 +338,7 @@ extension SettingsScreen {
                     text: passBinding,
                     flags: ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue)
                 )
+                .onDeactivatedAfterEdit { arap.persistConfig() }
             }
 
             Spacing()
