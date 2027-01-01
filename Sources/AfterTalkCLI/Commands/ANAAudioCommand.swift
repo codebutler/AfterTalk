@@ -134,7 +134,7 @@ extension ANACommand {
             var bytesSent = 0
             var totalSamples = 0
             var lastLevel: Float = 0
-            let deadline = ContinuousClock.now + Duration.milliseconds(Int(maxDurationSeconds * 1000.0))
+            let deadline = ContinuousClock.now + Duration.option(seconds: maxDurationSeconds)
 
             do {
                 for await chunk in micStream {
@@ -158,6 +158,7 @@ extension ANACommand {
                     }
                     totalSamples += scaled.count
                 }
+                if let failure = capture.failure { throw failure }
             } catch {
                 _ = try? await session.stopAudio()
                 throw error
@@ -231,7 +232,7 @@ extension ANACommand {
             }
 
             let maxSec = max(0.5, duration)
-            let stats: (ANAAudioSessionStats, [Float]) = try await ANACommand.withConnectedSession(
+            let stats: (ANAAudioSessionStats, [Float], ANAAudioHostError?) = try await ANACommand.withConnectedSession(
                 host: host,
                 transport: transport,
                 auth: auth,
@@ -267,6 +268,7 @@ extension ANACommand {
                 var txBytes = 0
                 var txSamples = 0
                 var txLevel: Float = 0
+                var micFailure: ANAAudioHostError?
 
                 do {
                     if let txWAV {
@@ -281,7 +283,7 @@ extension ANACommand {
                         let framesPerChunk = max(1, (config.maxPacketBytes / stride))
                         let samplesPerChunk = framesPerChunk * config.compression.samplesPerPacketFrame
                         let start = ContinuousClock.now
-                        let deadline = start + Duration.milliseconds(Int(maxSec * 1000.0))
+                        let deadline = start + Duration.option(seconds: maxSec)
 
                         var idx = 0
                         while idx < resampled.count && ContinuousClock.now < deadline && !Task.isCancelled {
@@ -301,7 +303,7 @@ extension ANACommand {
                             idx = end
                             txSamples += slice.count
                             let targetSec = Double(idx) / config.sampleRateHz
-                            let nextWake = start + Duration.milliseconds(Int(targetSec * 1000.0))
+                            let nextWake = start + Duration.option(seconds: targetSec)
                             if nextWake > ContinuousClock.now {
                                 try await Task.sleep(until: nextWake, clock: .continuous)
                             }
@@ -312,7 +314,7 @@ extension ANACommand {
                         defer { capture.stop() }
                         try await Task.sleep(for: .milliseconds(40))
                         var encState = ANAAudioCodecState()
-                        let deadline = ContinuousClock.now + Duration.milliseconds(Int(maxSec * 1000.0))
+                        let deadline = ContinuousClock.now + Duration.option(seconds: maxSec)
                         for await chunk in micStream {
                             if Task.isCancelled || ContinuousClock.now >= deadline { break }
                             txLevel = ANAAudioCodec.computeRMSLevel(chunk)
@@ -328,6 +330,7 @@ extension ANACommand {
                             }
                             txSamples += chunk.count
                         }
+                        micFailure = capture.failure
                     }
                 } catch {
                     rxTask.cancel()
@@ -350,7 +353,7 @@ extension ANACommand {
                     txLevel: txLevel,
                     rxLevel: rxSummary.lastLevel
                 )
-                return (sessionStats, rxSummary.recordedSamples)
+                return (sessionStats, rxSummary.recordedSamples, micFailure)
             }
 
             if let recordOut, !stats.1.isEmpty {
@@ -368,6 +371,8 @@ extension ANACommand {
                 "Talk session with \(host) ended (\(s.codec), \(Int(s.sampleRateHz.rounded())) Hz): "
                     + "TX \(s.packetsSent) pkts / \(s.bytesSent) B, RX \(s.packetsReceived) pkts / \(s.bytesReceived) B."
             )
+            // Only now, so that what the other side said is saved first.
+            if let micFailure = stats.2 { throw micFailure }
         }
     }
 }

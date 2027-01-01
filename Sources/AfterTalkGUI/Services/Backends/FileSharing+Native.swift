@@ -67,6 +67,9 @@ extension FileSharingService {
         var volMetaByID: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)] = [:]
         var assignedIDs: [UUID: UInt16] = [:]
         var nextVolID: UInt16 = 1
+        missingFolders = volumes.filter {
+            $0.kind == .folder && !validateSharedFolderPath(($0.path as NSString).expandingTildeInPath)
+        }.map(\.name)
         for vol in volumes {
             let effectiveRO = effectiveReadOnly(for: vol)
             do {
@@ -75,6 +78,7 @@ extension FileSharingService {
                     volumeID: nextVolID,
                     allowGuest: allowGuest,
                     serverReadOnly: effectiveRO,
+                    requiresFolder: false,
                     remotePassword: resolveProxyPassword(for: vol)
                 )
                 serverVolumes.append(share.volume)

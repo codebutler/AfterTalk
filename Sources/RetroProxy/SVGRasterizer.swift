@@ -17,6 +17,7 @@
 #if !os(WASI)
 public import Foundation
 import SwiftSoup
+import Utilities
 #if canImport(ImageIO) && canImport(CoreGraphics)
 import ImageIO
 import CoreGraphics
@@ -345,6 +346,7 @@ public enum SVGRasterizer {
         var remaining = [(element, inherited)]
         var segments = 0
         while let (current, state) = remaining.popLast() {
+            if WorkLimit.isOver { return }
             let count = shapes.count
             let childState = collectShape(from: current, inherited: state, viewBox: viewBox, into: &shapes)
             segments += shapes[count...].reduce(0) { $0 + $1.segments.count }
@@ -1257,6 +1259,7 @@ public enum SVGRasterizer {
             ))
 
             for shape in scene.shapes {
+                if WorkLimit.isOver { return nil }
                 ctx.saveGState()
                 let t = shape.transform
                 ctx.concatenate(CGAffineTransform(
@@ -1369,6 +1372,7 @@ public enum SVGRasterizer {
         let viewport = scene.viewport
 
         for shape in scene.shapes {
+            if WorkLimit.isOver { return buf }
             let matrix = viewport.concatenating(shape.transform)
             let subpaths = flattenPathSegments(shape.segments, transform: matrix)
 
@@ -1410,7 +1414,7 @@ public enum SVGRasterizer {
                     var crossings: [(x: Double, dir: Int)] = []
                     for py in 0..<h {
                         work += edges.count + w
-                        if work > maxRasterWork { return buf }
+                        if work > maxRasterWork || WorkLimit.isOver { return buf }
                         let scanY = Double(py) + 0.5
                         crossings.removeAll(keepingCapacity: true)
                         for edge in edges where scanY >= edge.yMin && scanY < edge.yMax {
@@ -1470,7 +1474,7 @@ public enum SVGRasterizer {
                         let maxY = clamped(ceil(max(p0.y, p1.y) + halfWidth), to: -1...(h - 1))
                         if minX > maxX || minY > maxY { continue }
                         work += (maxX - minX + 1) * (maxY - minY + 1)
-                        if work > maxRasterWork { return buf }
+                        if work > maxRasterWork || WorkLimit.isOver { return buf }
                         let maxDist2 = halfWidth * halfWidth
                         for py in minY...maxY {
                             let cy = Double(py) + 0.5

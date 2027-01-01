@@ -45,8 +45,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Maximum nested archive layers to peel (default: 4)")
     var maxDepth: Int = 4
 
-    @Option(name: .long, help: "Maximum total unpacked size in MiB (default: 256)")
-    var maxSizeMB: Int = 256
+    @OptionGroup var sizeLimit: UnpackSizeOption
 
     @Option(name: .long, help: "Maximum total file and directory entries (default: 4096)")
     var maxFiles: Int = 4096
@@ -84,9 +83,6 @@ struct AFPUnpackCommand: AsyncParsableCommand {
         guard maxDepth >= 1 && maxDepth <= 16 else {
             throw ValidationError("--max-depth must be between 1 and 16.")
         }
-        guard maxSizeMB >= 1 && maxSizeMB <= 2048 else {
-            throw ValidationError("--max-size-mb must be between 1 and 2048.")
-        }
         guard maxFiles >= 1 else {
             throw ValidationError("--max-files must be at least 1.")
         }
@@ -102,8 +98,8 @@ struct AFPUnpackCommand: AsyncParsableCommand {
         let inputURL = MacCommandHelpers.expandURL(archive)
         let options = ClassicMacUnpackOptions(
             maxDepth: maxDepth,
-            maxTotalBytes: Int64(maxSizeMB) * 1024 * 1024,
-            maxSingleFileBytes: min(Int64(maxSizeMB) * 1024 * 1024, Int64(ClassicMacUnpackOptions.defaultOptions.maxSingleFileBytes)),
+            maxTotalBytes: sizeLimit.totalBytes,
+            maxSingleFileBytes: sizeLimit.singleFileBytes,
             maxFileCount: maxFiles,
             unpackDiskImages: !noDiskImages,
             unpackMacZip: !noZip,
@@ -115,6 +111,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
 
         if dryRun {
             printTree(result)
+            try result.failIfIncomplete()
             return
         }
 
@@ -126,6 +123,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
                 wrapMultipleRoots: !noWrap
             )
             print("Extracted \(summary.filesWritten) file\(summary.filesWritten == 1 ? "" : "s"), \(summary.directoriesCreated) folder\(summary.directoriesCreated == 1 ? "" : "s") (\(SizeFormatter.formatLong(summary.totalBytes))) to \(destURL.path)")
+            try result.failIfIncomplete()
             return
         }
 
@@ -133,6 +131,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
             throw ValidationError("--host is required for remote AFP upload.")
         }
         try await uploadToAFP(result: result, host: host)
+        try result.failIfIncomplete()
     }
 
     private func printSummaryHeader(_ result: ClassicMacUnpackResult) {
@@ -173,10 +172,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
             if login.guest || explicitMethod == .guest {
                 try await session.loginGuest()
             } else if let username = login.user {
-                guard let password = try await login.password() else {
-                    await session.disconnect()
-                    return
-                }
+                let password = try await login.password()
                 if let method = explicitMethod {
                     try await session.login(method: method, username: username, password: password)
                 } else {
@@ -248,5 +244,39 @@ struct AFPUnpackCommand: AsyncParsableCommand {
             await session.disconnect()
             throw error
         }
+    }
+}
+
+/// `--max-size-mb` of the commands that unpack archives layer by layer.
+struct UnpackSizeOption: ParsableArguments {
+    @Option(name: .long, help: "Maximum unpacked size in MiB, in total and of any one file (default: 256 in total, 128 for one file)")
+    var maxSizeMB: Int?
+
+    func validate() throws {
+        if let maxSizeMB, !(1...2048).contains(maxSizeMB) {
+            throw ValidationError("--max-size-mb must be between 1 and 2048.")
+        }
+    }
+
+    /// The limit that the user gave.
+    var givenBytes: Int64? { maxSizeMB.map { Int64($0) * 1024 * 1024 } }
+
+    var totalBytes: Int64 {
+        givenBytes ?? ClassicMacUnpackOptions.defaultOptions.maxTotalBytes
+    }
+
+    /// Someone who allows more allows it for one large file too, such as the image of a CD.
+    var singleFileBytes: Int64 {
+        maxSizeMB == nil ? ClassicMacUnpackOptions.defaultOptions.maxSingleFileBytes : totalBytes
+    }
+}
+
+extension ClassicMacUnpackResult {
+    /// What could be read is written by now, but the command must not look complete.
+    func failIfIncomplete() throws {
+        guard skippedEntryCount > 0 else { return }
+        throw CLIError.commandFailed(
+            "The archive could not be unpacked completely. \(skippedEntryCount) part\(skippedEntryCount == 1 ? " was" : "s were") left out, see the notes above."
+        )
     }
 }

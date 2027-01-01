@@ -212,39 +212,46 @@ struct Put: AsyncParsableCommand {
                 usedNames[parentID] = used
                 try await client.createFile(volumeID: volumeID, directoryID: parentID, name: remoteFileName)
 
-                for (isRes, forkData) in [(false, entry.dataFork), (true, entry.resourceFork)] where !forkData.isEmpty {
-                    let forkRef = try await client.openFork(
-                        volumeID: volumeID,
-                        directoryID: parentID,
-                        path: remoteFileName,
-                        resourceFork: isRes,
-                        accessMode: .write
-                    )
-                    do {
-                        var offset = 0
-                        while offset < forkData.count {
-                            let end = min(offset + chunkSize, forkData.count)
-                            let chunk = forkData.subdata(in: offset..<end)
-                            _ = try await client.write(forkRefNum: forkRef, offset: Int32(offset), data: chunk)
-                            offset = end
+                do {
+                    for (isRes, forkData) in [(false, entry.dataFork), (true, entry.resourceFork)] where !forkData.isEmpty {
+                        let forkRef = try await client.openFork(
+                            volumeID: volumeID,
+                            directoryID: parentID,
+                            path: remoteFileName,
+                            resourceFork: isRes,
+                            accessMode: .write
+                        )
+                        do {
+                            var offset = 0
+                            while offset < forkData.count {
+                                let end = min(offset + chunkSize, forkData.count)
+                                let chunk = forkData.subdata(in: offset..<end)
+                                // A server may store less than it was sent; `writeExt` sends the rest again.
+                                _ = try await client.writeExt(forkRefNum: forkRef, offset: Int64(offset), data: chunk)
+                                offset = end
+                            }
+                            try await client.flushFork(forkRef)
+                            try? await client.closeFork(forkRef)
+                        } catch {
+                            try? await client.closeFork(forkRef)
+                            throw error
                         }
-                        try await client.flushFork(forkRef)
-                        try? await client.closeFork(forkRef)
-                    } catch {
-                        try? await client.closeFork(forkRef)
-                        throw error
                     }
-                }
 
-                if entry.finderInfo != nil || entry.creationDate != nil || entry.modificationDate != nil {
-                    try await client.setFileDirParams(
-                        volumeID: volumeID,
-                        directoryID: parentID,
-                        path: remoteFileName,
-                        finderInfo: entry.finderInfo?.forNewItem,
-                        creationDate: entry.creationDate,
-                        modificationDate: entry.modificationDate
-                    )
+                    if entry.finderInfo != nil || entry.creationDate != nil || entry.modificationDate != nil {
+                        try await client.setFileDirParams(
+                            volumeID: volumeID,
+                            directoryID: parentID,
+                            path: remoteFileName,
+                            finderInfo: entry.finderInfo?.forNewItem,
+                            creationDate: entry.creationDate,
+                            modificationDate: entry.modificationDate
+                        )
+                    }
+                } catch {
+                    // Half a file must not pass for the whole one.
+                    await Task { try? await client.delete(volumeID: volumeID, directoryID: parentID, path: remoteFileName) }.value
+                    throw error
                 }
 
                 uploadedFiles += 1

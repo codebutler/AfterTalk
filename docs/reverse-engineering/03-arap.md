@@ -8,17 +8,17 @@
 
 ## 1. Authoritative Binaries, CCL Scripts, and Documentation Analyzed
 
-All files were extracted read-only into `~/AfterTalkRE/extracted/03-arap/` (never modifying our collection of original disks). Apple Installer KenCode (`kc\x00\x01`, `idcp`/`kakc` + `dcmp` #3) archives were unpacked bit-exact using `~/AfterTalkRE/extracted/03-arap/kc_unpack.py` (reverse-engineered from `dcmp` #3 of `Install Remote Access.bin`). All 6 PowerPC PEF ASLM modules were analyzed in Ghidra (`~/AfterTalkRE/ghidra_projects/03-arap/arap_pef`) with full C decompilation and PPC disassembly exported to `~/AfterTalkRE/disassembly/03-arap/`.
+All files were extracted read-only into `~/AfterTalkRE/extracted/03-arap/` (never modifying `/Volumes/mediaz/Retro Mac/`). Apple Installer KenCode (`kc\x00\x01`, `idcp`/`kakc` + `dcmp` #3) archives were unpacked bit-exact using `~/AfterTalkRE/extracted/03-arap/kc_unpack.py` (reverse-engineered from `dcmp` #3 of `Install Remote Access.bin`). All 6 PowerPC PEF ASLM modules were analyzed in Ghidra (`~/AfterTalkRE/ghidra_projects/03-arap/arap_pef`) with full C decompilation and PPC disassembly exported to `~/AfterTalkRE/disassembly/03-arap/`.
 
 ### 1.1 Source Archives & Official Documentation
 
 | Source / Extracted File | Version / Origin | Size (B) | SHA-256 | Notes |
 |---|---|---:|---|---|
-| `ARA_Developers_Toolkit.sit` | Apple ARA Developer's Toolkit | 88,881 | `3fba233977c15ef50d5c9b0fec841e4a36bc0d6cfdc408dfaffe799065ab952b` | Contains `RemoteAccessInterface.h`, `ARA_Modem_Scripting_Guide`, sample C code |
-| `ara_3.0_client.img_.sit` | ARA 3.0 Client CD Image | 68,780,875 | `ddcaf8107f65fbcfbf17b36ebef7811c02ef846ba9634813bcad5b46e16d73e5` | Contains ARA 3.0 PPC & 68K installers, `ARA_Modem_Scripting_Guide.txt`, `ARA_3.0_Users_Manual.txt` |
-| `ARA_3.0.2_Client_Updater.smi_.bin` | ARA 3.0.2 Client Updater | 697,600 | `e39dec68d855ff85d24e3a7a5132b2d04ab8fd6e3e123b9cb29c543c751b7c3d` | Updater VISE 1.4 binary patch targeting `OpenTpt Remote Access` & `68K` |
-| `ARA_3.0.2_Server_Updater.smi_.bin` | ARA 3.0.2 Server Updater | 271,616 | `a32f354d3c5f1be64934c1db3184fef4aedc72756e1b040e9c7f782c351912c3` | Updater VISE 1.4 binary patch + ReadMe confirming `OpenTpt Remote Access` hosts both Client & Server modules |
-| `ARA_Client_Only_3.1.3.smi_.bin` | ARA 3.1.3 Installer | 1,671,680 | `95378041e103c050a213f5b9fa801bb3fd523be02f70d60a1c55f5143c2c16f2` | Contains complete `OpenTpt Remote Access` (`OTLib$AR2`, `OTLib$ARAP`, `OTLib$ServerFwd`, etc.) |
+| `/Volumes/mediaz/Retro Mac/ARA_Developers_Toolkit.sit` | Apple ARA Developer's Toolkit | 88,881 | `3fba233977c15ef50d5c9b0fec841e4a36bc0d6cfdc408dfaffe799065ab952b` | Contains `RemoteAccessInterface.h`, `ARA_Modem_Scripting_Guide`, sample C code |
+| `/Volumes/mediaz/Retro Mac/ara_3.0_client.img_.sit` | ARA 3.0 Client CD Image | 68,780,875 | `ddcaf8107f65fbcfbf17b36ebef7811c02ef846ba9634813bcad5b46e16d73e5` | Contains ARA 3.0 PPC & 68K installers, `ARA_Modem_Scripting_Guide.txt`, `ARA_3.0_Users_Manual.txt` |
+| `/Volumes/mediaz/Retro Mac/ARA_3.0.2_Client_Updater.smi_.bin` | ARA 3.0.2 Client Updater | 697,600 | `e39dec68d855ff85d24e3a7a5132b2d04ab8fd6e3e123b9cb29c543c751b7c3d` | Updater VISE 1.4 binary patch targeting `OpenTpt Remote Access` & `68K` |
+| `/Volumes/mediaz/Retro Mac/ARA_3.0.2_Server_Updater.smi_.bin` | ARA 3.0.2 Server Updater | 271,616 | `a32f354d3c5f1be64934c1db3184fef4aedc72756e1b040e9c7f782c351912c3` | Updater VISE 1.4 binary patch + ReadMe confirming `OpenTpt Remote Access` hosts both Client & Server modules |
+| `/Volumes/mediaz/Retro Mac/ARA_Client_Only_3.1.3.smi_.bin` | ARA 3.1.3 Installer | 1,671,680 | `95378041e103c050a213f5b9fa801bb3fd523be02f70d60a1c55f5143c2c16f2` | Contains complete `OpenTpt Remote Access` (`OTLib$AR2`, `OTLib$ARAP`, `OTLib$ServerFwd`, etc.) |
 | `extracted/03-arap/toolkit/src/RemoteAccessInterface.h.utf8.txt` | ARA SDK Header | 12,243 | `a591ac320fbf89c9c41b0a3546a82f332365eb62b4ff8d229c37d2e5931819b7` | Canonical `-5800..-5836` `kOTARA*Err` error codes & API structures |
 | `extracted/03-arap/ara30_cd/ARA_Modem_Scripting_Guide.txt` | ARA 3.0 Modem Scripting Guide | 50,161 | `1ca3cfe9333190b20561ce16fc0b7f6b66ba7bd001f34ccef610a28b333645bf` | Official CCL language spec, `varString` slots, timing, `matchread`, `@ORIGINATE`/`@ANSWER`/`@HANGUP` |
 

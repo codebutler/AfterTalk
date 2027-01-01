@@ -92,8 +92,7 @@ public protocol NativeWindowHost: AnyObject {
         isPalette: Bool,
         isModal: Bool,
         parentKey: String?,
-        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>,
-        iniFilename: UnsafePointer<CChar>?
+        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>
     ) -> NativeWindowHandle?
 
     func createPopupWindow(
@@ -173,6 +172,8 @@ public struct ActivePopupState {
     public let rawId: String
     public let parentKey: String
     public var anchor: ImVec2
+    /// Which part of the popup's width is left of the anchor: 1 puts its right edge there.
+    public var pivotX: Float = 0
     public var hasExplicitAnchor: Bool
     public let isCombo: Bool
     public var minWidth: Float
@@ -183,7 +184,7 @@ public struct ActivePopupState {
 @MainActor
 private struct QueuedOverlay {
     enum Kind {
-        case menuPopup(rawId: String, anchor: ImVec2, padding: ImVec2?)
+        case menuPopup(rawId: String, anchor: ImVec2, pivotX: Float, padding: ImVec2?)
         case comboPopup(rawId: String, anchor: ImVec2, minWidth: Float, maxHeight: Float)
         case tooltip(anchor: ImVec2)
         case modal(
@@ -244,7 +245,7 @@ public final class NativeWindowManager {
     private weak var host: NativeWindowHost?
     private var rootContext: OpaquePointer?
     private var sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>?
-    private var iniFilename: UnsafePointer<CChar>?
+    private var settings: WindowSettingsStore?
     private var atlasFrameCount: Int32 = 0
 
     @MainActor
@@ -328,7 +329,7 @@ public final class NativeWindowManager {
         self.host = host
         self.rootContext = rootContext
         self.sharedFontAtlas = sharedFontAtlas
-        self.iniFilename = iniFilename
+        self.settings = iniFilename.map { WindowSettingsStore(path: String(cString: $0)) }
         self.isEnabled = true
     }
 
@@ -340,6 +341,7 @@ public final class NativeWindowManager {
         overlays.removeAll()
 
         for (_, win) in windows {
+            settings?.saveAndForget(win.handle.imguiContext)
             host?.destroyWindow(win.handle)
         }
         windows.removeAll()
@@ -366,7 +368,7 @@ public final class NativeWindowManager {
         self.host = nil
         self.rootContext = nil
         self.sharedFontAtlas = nil
-        self.iniFilename = nil
+        self.settings = nil
         self.atlasFrameCount = 0
         self.isEnabled = false
     }
@@ -425,6 +427,7 @@ public final class NativeWindowManager {
         }
         for key in staleWindowKeys {
             if let removed = windows.removeValue(forKey: key) {
+                settings?.saveAndForget(removed.handle.imguiContext)
                 host.destroyWindow(removed.handle)
             }
             windowOrder.removeAll { $0 == key }
@@ -537,11 +540,11 @@ public final class NativeWindowManager {
                 isPalette: spec.isPalette,
                 isModal: spec.isModal,
                 parentKey: parentKey,
-                sharedFontAtlas: sharedFontAtlas,
-                iniFilename: iniFilename
+                sharedFontAtlas: sharedFontAtlas
             ) else {
                 return
             }
+            settings?.load(into: handle.imguiContext)
 
             let created = ManagedWindow(handle: handle)
             created.isAutoResized = isAutoResized
@@ -691,6 +694,7 @@ public final class NativeWindowManager {
         }
 
         ImGui.NewFrame()
+        settings?.saveIfChanged(managed.handle.imguiContext)
 
         // Apply pending collapse state before ImGui::Begin.
         if let pendingCol = managed.pendingCollapsed {
@@ -890,7 +894,7 @@ public final class NativeWindowManager {
     }
 
     /// Opens a native overflowing menu popup anchored inside the currently rendering window.
-    public func openPopup(id rawId: String, anchor: ImVec2? = nil) {
+    public func openPopup(id rawId: String, anchor: ImVec2? = nil, pivotX: Float = 0) {
         guard isEnabled, let parentKey = currentRenderingWindowKey else { return }
         let popupKey = makePopupKey(parentKey: parentKey, rawId: rawId)
         // Close any other menu/combo popups before opening this one.
@@ -902,6 +906,7 @@ public final class NativeWindowManager {
             rawId: rawId,
             parentKey: parentKey,
             anchor: resolvedAnchor,
+            pivotX: pivotX,
             hasExplicitAnchor: (anchor != nil),
             isCombo: false,
             minWidth: 0,
@@ -955,11 +960,12 @@ public final class NativeWindowManager {
     }
 
     /// Updates a popup's anchor if it was opened programmatically without an explicit position (e.g. demo capture).
-    public func updatePopupAnchorIfNeeded(id rawId: String, anchor: ImVec2) {
+    public func updatePopupAnchorIfNeeded(id rawId: String, anchor: ImVec2, pivotX: Float = 0) {
         guard isEnabled, let parentKey = currentRenderingWindowKey else { return }
         let popupKey = makePopupKey(parentKey: parentKey, rawId: rawId)
         if var state = activePopups[popupKey], !state.hasExplicitAnchor {
             state.anchor = anchor
+            state.pivotX = pivotX
             state.hasExplicitAnchor = true
             activePopups[popupKey] = state
         }
@@ -984,7 +990,7 @@ public final class NativeWindowManager {
         queuedOverlays.append(QueuedOverlay(
             overlayKey: popupKey,
             parentKey: parentKey,
-            kind: .menuPopup(rawId: rawId, anchor: state.anchor, padding: padding),
+            kind: .menuPopup(rawId: rawId, anchor: state.anchor, pivotX: state.pivotX, padding: padding),
             content: content
         ))
     }
@@ -1136,11 +1142,12 @@ public final class NativeWindowManager {
         guard let sharedFontAtlas else { return }
 
         switch overlay.kind {
-        case .menuPopup(_, let anchor, let padding):
+        case .menuPopup(_, let anchor, let pivotX, let padding):
             renderPopupOverlay(
                 overlayKey: overlay.overlayKey,
                 parentKey: overlay.parentKey,
                 anchor: anchor,
+                pivotX: pivotX,
                 padding: padding,
                 isCombo: false,
                 isTooltip: false,
@@ -1202,6 +1209,7 @@ public final class NativeWindowManager {
         overlayKey: String,
         parentKey: String,
         anchor: ImVec2,
+        pivotX: Float = 0,
         padding: ImVec2? = nil,
         isCombo: Bool,
         isTooltip: Bool,
@@ -1211,6 +1219,8 @@ public final class NativeWindowManager {
         host: NativeWindowHost,
         sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>
     ) {
+        func origin(width: Float) -> ImVec2 { ImVec2(anchor.x - width * pivotX, anchor.y) }
+
         let managed: ManagedWindow
         if let existing = overlays[overlayKey] {
             managed = existing
@@ -1219,7 +1229,7 @@ public final class NativeWindowManager {
             guard let handle = host.createPopupWindow(
                 key: overlayKey,
                 parentKey: parentKey,
-                relativeAnchor: anchor,
+                relativeAnchor: origin(width: initSize.x),
                 initialSize: initSize,
                 isTooltip: isTooltip,
                 sharedFontAtlas: sharedFontAtlas
@@ -1340,7 +1350,7 @@ public final class NativeWindowManager {
             }
 
             if sizeChanged {
-                host.repositionPopup(handle, parentKey: parentKey, relativeAnchor: anchor, size: ImVec2(targetW, targetH))
+                host.repositionPopup(handle, parentKey: parentKey, relativeAnchor: origin(width: targetW), size: ImVec2(targetW, targetH))
             }
 
             if !sizeChanged {
@@ -1349,7 +1359,7 @@ public final class NativeWindowManager {
         }
 
         if !handle.isVisible {
-            host.repositionPopup(handle, parentKey: parentKey, relativeAnchor: anchor, size: handle.currentSize)
+            host.repositionPopup(handle, parentKey: parentKey, relativeAnchor: origin(width: handle.currentSize.x), size: handle.currentSize)
             host.showWindow(handle, focus: !isTooltip)
         }
 
@@ -1407,8 +1417,7 @@ public final class NativeWindowManager {
                 isPalette: false,
                 isModal: true,
                 parentKey: parentKey,
-                sharedFontAtlas: sharedFontAtlas,
-                iniFilename: nil
+                sharedFontAtlas: sharedFontAtlas
             ) else {
                 return
             }

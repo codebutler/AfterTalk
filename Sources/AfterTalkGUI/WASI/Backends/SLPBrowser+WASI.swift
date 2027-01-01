@@ -113,6 +113,9 @@ extension SLPAFPBrowser {
         }
     }
 
+    /// The browser's network has only computers of the page, so none is out of bounds.
+    nonisolated static func isAddress(_ address: String, of host: String) async -> Bool { true }
+
     /// Probes an AFP-over-TCP endpoint (`host:port`) with a real login-free DSI `GetStatus`
     /// (`FPGetSrvrInfo`) over `WASIVNetDSIFrameTransport`.
     nonisolated static func probeEndpoint(host: String, port: UInt16) async -> SLPProbeOutcome {
@@ -128,7 +131,15 @@ extension SLPAFPBrowser {
         let transport = WASIVNetDSIFrameTransport(host: host, port: port)
         do {
             try await transport.connect()
-            defer { Task { await transport.disconnect() } }
+            // A server that never answers must not keep its place in `ServerProbes`. Closing ends the wait.
+            let deadline = Task {
+                try await Task.sleep(for: probeTimeout)
+                await transport.disconnect()
+            }
+            defer {
+                deadline.cancel()
+                Task { await transport.disconnect() }
+            }
             try await transport.send(DSIPacketBuilder.getStatusPacket(requestID: 1))
             let frame = try await transport.recv()
             guard frame.count >= DSIHeader.size else {

@@ -514,17 +514,17 @@ private final class NostrHTTPUpgradeHandler: ChannelInboundHandler, RemovableCha
     typealias InboundIn = HTTPClientResponsePart
     typealias OutboundOut = HTTPClientRequestPart
 
-    private let host: String
+    private let hostHeader: String
     private let path: String
 
-    init(host: String, path: String) {
-        self.host = host
+    init(hostHeader: String, path: String) {
+        self.hostHeader = hostHeader
         self.path = path
     }
 
     func channelActive(context: ChannelHandlerContext) {
         var headers = HTTPHeaders()
-        headers.add(name: "Host", value: host)
+        headers.add(name: "Host", value: hostHeader)
         headers.add(name: "User-Agent", value: "AfterTalk/1.0")
         let head = HTTPRequestHead(version: .http1_1, method: .GET, uri: path, headers: headers)
         context.write(wrapOutboundOut(.head(head)), promise: nil)
@@ -782,7 +782,13 @@ public actor NostrRelayPool: SignalingTransport {
             eventsPublished: prevBeforeConnect?.eventsPublished ?? 0
         )
         let useTLS = (scheme == "wss")
-        let port = url.port ?? (useTLS ? 443 : 80)
+        let defaultPort = useTLS ? 443 : 80
+        let port = url.port ?? defaultPort
+        // An IPv6 address in brackets, and the port unless it is the scheme's own (RFC 9110 §7.2).
+        let headerHost = host.contains(":") ? "[\(host)]" : host
+        let hostHeader = port == defaultPort ? headerHost : "\(headerHost):\(port)"
+        // The server name extension takes names only, no IP addresses (RFC 6066 §3).
+        let serverName = (try? SocketAddress(ipAddress: host, port: 0)) == nil ? host : nil
         // The request target as it was written, with its query (RFC 6455 §3 and §4.1, RFC 3986 §2.1).
         let components = URLComponents(url: url, resolvingAgainstBaseURL: true)
         let encodedPath = components?.percentEncodedPath ?? ""
@@ -806,7 +812,7 @@ public actor NostrRelayPool: SignalingTransport {
                 .connectTimeout(.seconds(6))
                 .channelInitializer { [weak self] channel in
                     let pool = self
-                    let httpHandler = NostrHTTPUpgradeHandler(host: host, path: path)
+                    let httpHandler = NostrHTTPUpgradeHandler(hostHeader: hostHeader, path: path)
                     let wsUpgrader = NIOWebSocketClientUpgrader(
                         requestKey: Data((0..<16).map { _ in UInt8.random(in: 0...255) }).base64EncodedString(),
                         maxFrameSize: NostrWSHandler.maxMessageBytes,
@@ -835,7 +841,7 @@ public actor NostrRelayPool: SignalingTransport {
 
                     do {
                         if let sslContext {
-                            let sslHandler = try NIOSSLClientHandler(context: sslContext, serverHostname: host)
+                            let sslHandler = try NIOSSLClientHandler(context: sslContext, serverHostname: serverName)
                             try channel.pipeline.syncOperations.addHandler(sslHandler)
                         }
                         try channel.pipeline.syncOperations.addHTTPClientHandlers(withClientUpgrade: config)

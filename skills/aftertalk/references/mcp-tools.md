@@ -12,7 +12,7 @@ Enable profiles via `aft mcp --profile <all|core|services|p2p|mounts|remote|gui>
   - `{ kind: "afp", session_id, volume?, path }`
   - `{ kind: "local", path }`
   - `{ kind: "disk_image", source, path }` (`.dsk`, `.img`, `.smi`, `.iso`, DC42, NDIF)
-  - `{ kind: "archive", source, path? }` (`.sit`, `.sitx`, `.bin`, `.hqx`)
+  - `{ kind: "archive", source, path? }` (`.sit`, `.bin`, `.hqx`)
 
 ---
 
@@ -43,7 +43,7 @@ Enable profiles via `aft mcp --profile <all|core|services|p2p|mounts|remote|gui>
 | `afp_read_file` | No | Read `data` or `resource` fork bytes from any `FileTarget` (`encoding: "auto"\|"macroman"\|"utf8"\|"base64"`, `offset`, `length`). Auto-converts `TEXT` MacRoman+CR. |
 | `afp_write_file` | Yes | Write a remote AFP data fork (`session_id`, `path`, `content`, `encoding`, `file_type`, `creator`, `overwrite`, `create_parents`). Auto-converts UTF-8/LF → MacRoman/CR for `TEXT`. |
 | `afp_transfer` | Yes | Dual-fork + FinderInfo copy/upload/download/extract between any two `FileTarget`s (including direct extract from `.sit`/`.hqx`/`.bin`/`.dsk`/`.img`/`.iso` onto AFP). Supports `preserve_metadata`, `create_parents`, `clear_has_been_inited`. |
-| `afp_manage_entry` | Yes | `mkdir`, `rename`, `move`, `copy`, or `delete` (optional `recursive`) on an AFP session (`session_id`, `action`, `path`, `destination`). |
+| `afp_manage_entry` | Yes | `mkdir`, `rename`, `move`, `copy`, or `delete` (optional `recursive`) on an AFP session (`session_id`, `action`, `path`, `destination`). For `rename`, a `destination` without folders stays in the item's folder. |
 | `mac_metadata` | Conditional | `detect_type`, `set_type_creator` (mutating), or `query_dtdb` (Desktop Database) on a `FileTarget`. |
 | `mac_list_resources` | No | Stream and list resource fork types, IDs, names, and lengths from any `FileTarget` (`resource_type` filter). |
 | `mac_read_resource` | No | Decode a resource (`vers`, `SIZE`, `STR `, `STR#`, `TEXT`, `styl`, `PICT` → PNG, `snd ` → WAV) (`resource_type`, `resource_id`, `format`). |
@@ -108,7 +108,7 @@ Enable profiles via `aft mcp --profile <all|core|services|p2p|mounts|remote|gui>
 | Tool | Mutating | Purpose & Key Parameters |
 | --- | --- | --- |
 | `ana_discover` | No | Discover ANA/ARD workstations via NBP `'MLS 2.0'` or UDP 3283 (`transport`, `host`, `port`, `zone`). |
-| `ana_command` | Conditional | Read-only (`status`, `privileges`, `inventory`, `ping`) or mutating (`message`, `lock`, `unlock`, `launch`, `empty_trash`, `logout`, `restart`, `shutdown`, `sleep`, `wake`, `rename`, `wol`, `disconnect`). |
+| `ana_command` | Conditional | Read-only (`status`, `privileges`, `inventory`, `ping`, `disconnect`) or mutating (`message`, `lock`, `unlock`, `launch`, `empty_trash`, `logout`, `restart`, `shutdown`, `sleep`, `wake`, `rename`, `wol`). |
 | `ana_screenshot` | No | Capture live remote display as inline PNG (`target` or `ana_session_id`, `control_mode`, `keep_session`, `refresh`, `max_width`, `max_height`). |
 | `ana_input` | Yes | Remote mouse/keyboard (`move`, `click`, `double_click`, `mouse_down`, `mouse_up`, `drag`, `key`, `type`, `modifiers`), with `keep_session`, `capture_screenshot`, and `settle_ms`. |
 | `ana_share_screen` | Yes | Project host display, window, or PNG/PPM image onto a Classic Mac (`list_sources: true` enumerates displays/windows). |
@@ -136,7 +136,7 @@ Enable profiles via `aft mcp --profile <all|core|services|p2p|mounts|remote|gui>
 | Tool | Mutating | Purpose & Key Parameters |
 | --- | --- | --- |
 | `gui_get_state` | No | Inspect local AfterTalk state tree (`path`: e.g. `focused`, `windows`, `chooser`, `settings`, `diagnostics`, `packet_monitor`). |
-| `gui_dispatch` | Yes | Dispatch local GUI action (`open_window`, `focus_window`, `close_window`, `navigate`, `select`, `refresh`, `patch_settings`, `set_view`, `dismiss_alert`, `clipboard_pull`, `clipboard_push`, `clipboard_type`). |
+| `gui_dispatch` | Yes | Dispatch local GUI action (`open_window`, `focus_window`, `close_window`, `navigate`, `select`, `quick_look`, `refresh`, `patch_settings`, `set_view`, `set_main_view`, `network_map.*`, `dismiss_alert`, `clipboard_*`, `remote_*`; the tool's schema lists all). |
 | `gui_screenshot` | No | Capture a local AfterTalk Platinum window framebuffer as PNG (`window_id`). |
 
 ---

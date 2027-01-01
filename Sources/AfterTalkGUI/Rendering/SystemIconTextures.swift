@@ -47,6 +47,8 @@ final class SystemIconTextures {
     private(set) var extension32: ImTextureID = ImTextureID_Invalid
     private(set) var openFolder32: ImTextureID = ImTextureID_Invalid
     private(set) var stop32: ImTextureID = ImTextureID_Invalid
+    /// Drawn for 16 points: `stop32` blurs when it is made smaller.
+    private(set) var stop16: ImTextureID = ImTextureID_Invalid
     private(set) var caution32: ImTextureID = ImTextureID_Invalid
     private(set) var appleShare32: ImTextureID = ImTextureID_Invalid
     private(set) var chooser32: ImTextureID = ImTextureID_Invalid
@@ -217,6 +219,7 @@ final class SystemIconTextures {
         suitcase32 = loadIcon("suitcase_32")
         extension32 = loadIcon("extension_32")
         stop32 = loadIcon("stop_32")
+        stop16 = loadIcon("stop_16")
         caution32 = loadIcon("caution_32")
         appleShare32 = loadIcon("appleShare_32")
         chooser32 = loadIcon("chooser_32")

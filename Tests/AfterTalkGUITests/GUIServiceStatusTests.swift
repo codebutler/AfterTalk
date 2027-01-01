@@ -258,7 +258,6 @@ struct GUIServiceStatusTests {
                 ("list_jobs", nothing), ("refresh", nothing),
                 ("list_snapshots", ["job_id": backupJob(setup).objectValue?["id"] ?? .null]),
                 ("list_snapshots", ["destination": .string(setup.folder.path + "/none")]),
-                ("cancel", ["job_id": backupJob(setup).objectValue?["id"] ?? .null]),
                 ("remove_job", ["job_id": backupJob(setup).objectValue?["id"] ?? .null]),
             ]
         case .packetMonitor:
@@ -330,6 +329,24 @@ struct GUIServiceStatusTests {
             }
             if kind != .packetMonitor && kind != .backup {
                 _ = try await setup.backend.stopService(serviceID: kind.rawValue, graceSeconds: 0, message: nil)
+            }
+            await setup.remove()
+        }
+    }
+
+    @Test("The app and the daemon refuse to cancel a backup that is not running")
+    func cancelIdleBackup() async throws {
+        try await keepingSettings {
+            let setup = try Setup()
+            try await start(.backup, setup)
+            _ = try await setup.backend.standalone.startService(
+                kind: "backup", config: daemonSettings(for: .backup, setup), serviceID: "it"
+            )
+            let params = ["job_id": backupJob(setup).objectValue?["id"] ?? .null]
+            for (backend, id) in [(setup.backend, Kind.backup.rawValue), (setup.backend.standalone, "it")] as [(any AfterTalkMCPBackend, String)] {
+                await #expect { try await backend.serviceAction(serviceID: id, action: "cancel", params: params) } throws: {
+                    $0.localizedDescription.contains("is running")
+                }
             }
             await setup.remove()
         }

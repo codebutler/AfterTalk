@@ -144,7 +144,7 @@ People you have written with stay in the list for seven days, marked “away” 
 
 You can only write to people who use AfterTalk. Those on vintage Macs see just the room.
 
-To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. Private messages and link requests it sent in the meantime stay hidden. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
+To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. People who wrote in the Lobby stay in the list for a day after they leave, so you can still block them. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. Private messages and link requests it sent in the meantime stay hidden. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
 
 ### Vintage Macs in the Lobby
 
@@ -170,6 +170,6 @@ Add `--no-lobby-messages-from-anyone` to let only your peers, and people you wro
 
 ### Turn off the Lobby
 
-No central server runs the Lobby. Every linked computer stores the most recent messages (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, turn off **Show the Lobby** in **Settings → Chat**. In Terminal, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.
+No central server runs the Lobby. Every linked computer stores the messages of the last week (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, turn off **Show the Lobby** in **Settings → Chat**. In Terminal, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.
 
 The Lobby isn’t available in the browser yet.

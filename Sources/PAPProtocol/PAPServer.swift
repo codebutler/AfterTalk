@@ -923,6 +923,8 @@ public actor PAPServer {
 
                 if handleDSCQueries && !accumulated.isEmpty && virtualLaserWriter.isUtilityPayload(accumulated) {
                     let reply = virtualLaserWriter.handleUtilityPayload(accumulated)
+                    // It is done. If the Mac closes before it has read the reply, nothing is left to print.
+                    accumulated.removeAll()
                     try await connection.writeAll(reply, eof: true)
                     answeredInteractiveQuery = true
                     continue

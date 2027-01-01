@@ -648,7 +648,7 @@ public struct PlatinumBevelButton: UIComponent {
                     } else if NativeWindowManager.shared.isPopupOpen(id: popupId) {
                         NativeWindowManager.shared.dismissAllPopups()
                     } else {
-                        NativeWindowManager.shared.openPopup(id: popupId, anchor: anchor)
+                        NativeWindowManager.shared.openPopup(id: popupId, anchor: anchor, pivotX: menuPivot)
                     }
                 } else {
                     let suppressed = Self.standardSuppressReopen.remove(popupId) != nil
@@ -738,7 +738,9 @@ public struct PlatinumBevelButton: UIComponent {
         if let menuContent {
             if isNativeMultiWindow {
                 if popupOpen {
-                    NativeWindowManager.shared.updatePopupAnchorIfNeeded(id: popupId, anchor: anchor)
+                    NativeWindowManager.shared.updatePopupAnchorIfNeeded(
+                        id: popupId, anchor: anchor, pivotX: menuPivot
+                    )
                     NativeWindowManager.shared.enqueueMenuPopup(
                         id: popupId, anchor: anchor, padding: menuPadding, content: menuContent
                     )

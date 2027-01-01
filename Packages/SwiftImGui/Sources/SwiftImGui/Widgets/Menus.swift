@@ -1,5 +1,17 @@
 import CImGui
 
+enum MenuLabel {
+    /// `text` in a form that Dear ImGui shows as it is, for names that come from other computers.
+    ///
+    /// Dear ImGui takes what follows "##" for the identifier, and hides it. An empty label, or one that
+    /// ends with "###", would get the identifier of its window, and Dear ImGui stops the app for that.
+    static func literal(_ text: String) -> String {
+        guard !text.isEmpty else { return " " }
+        guard text.contains("##") else { return text }
+        return String(text.flatMap { $0 == "#" ? ["#", " "] : [$0] })
+    }
+}
+
 /// Wraps `BeginMenu`/`EndMenu` to create a menu within a menu bar or another menu.
 public struct Menu: UIComponent {
     private let label: String
@@ -31,7 +43,7 @@ public struct Menu: UIComponent {
     }
 }
 
-/// Wraps `ImGui::MenuItem` to create a clickable menu item.
+/// Wraps `ImGui::MenuItem` to create a clickable menu item. The label is shown as it is, also with "##" in it.
 public struct MenuItem: UIComponent {
     private let label: String
     private var shortcut: String?
@@ -46,7 +58,7 @@ public struct MenuItem: UIComponent {
         enabled: Bool = true,
         action: (() -> Void)? = nil
     ) {
-        self.label = label
+        self.label = MenuLabel.literal(label)
         self.shortcut = shortcut.map { ShortcutText.shown($0) }
         self.selected = selected
         self.enabled = enabled
