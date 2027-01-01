@@ -4,6 +4,10 @@
 import Foundation
 import Testing
 @testable import AfterTalkGUI
+#if os(macOS)
+import CoreGraphics
+import ImageIO
+#endif
 
 @Suite("Sizes of pictures in previews")
 struct PreviewImageSizeTests {
@@ -42,4 +46,29 @@ struct PreviewImageSizeTests {
         ]
         #expect(PlatformBridge.decodePNG(Data(header)) == nil)
     }
+
+    #if os(macOS)
+    @Test("A photo taken with the phone held upright is shown upright")
+    func uprightPhoto() throws {
+        // As the sensor saw it: red at the left, blue at the right. With orientation 6, left is the top.
+        let context = try #require(CGContext(
+            data: nil, width: 80, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 40, height: 40))
+        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 40, y: 0, width: 40, height: 40))
+        let jpeg = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), [kCGImagePropertyOrientation: 6] as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+
+        let shown = try #require(PlatformBridge.decodeImage(jpeg as Data))
+        #expect(shown.width == 40 && shown.height == 80)
+        let top = 4 * (5 * shown.width + 20), bottom = 4 * (75 * shown.width + 20)
+        #expect(shown.rgba[top] > 150 && shown.rgba[top + 2] < 100)
+        #expect(shown.rgba[bottom] < 100 && shown.rgba[bottom + 2] > 150)
+    }
+    #endif
 }
