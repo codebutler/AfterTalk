@@ -189,19 +189,34 @@ final class FSKitMountService {
         )
     }
 
-    func resolvedMCPCommandPath(platform: MountPlatformKind = .current) -> String {
-        CLIPathResolver.resolvedMCPCommandPath(
+    /// The AppImage that the app runs from, if any.
+    private var runningAppImage: RunningAppImage? {
+        CLIPathResolver.runningAppImage(
+            executablePath: Bundle.main.executablePath ?? "", environment: ProcessInfo.processInfo.environment
+        )
+    }
+
+    func resolvedMCPCommand(platform: MountPlatformKind = .current) -> MCPLaunchCommand {
+        CLIPathResolver.resolvedMCPCommand(
             bundlePath: Bundle.main.bundlePath,
             executablePath: Bundle.main.executablePath ?? "",
+            appImage: runningAppImage,
             platform: platform
         )
     }
 
     /// Create `/usr/local/bin/aft` symlink pointing to the bundled `aft` executable
-    /// so Terminal and AI assistants can run `aft` from `PATH`.
+    /// so Terminal and AI assistants can run `aft` from `PATH`. For an AppImage the link names its file,
+    /// whose `AppRun` starts `aft` when it is called by that name.
     func installCLISymlink() {
         cliInstallError = ""
-        guard let sourcePath = CLIPathResolver.bundledCLIPath(
+        // A link cannot tell the AppImage to unpack itself.
+        if runningAppImage?.unpackFolder != nil {
+            cliInstallError = "This AppImage runs without FUSE, so a link to it would not work. "
+                + "Install FUSE or the AfterTalk package instead."
+            return
+        }
+        guard let sourcePath = runningAppImage?.path ?? CLIPathResolver.bundledCLIPath(
             bundlePath: Bundle.main.bundlePath,
             executablePath: Bundle.main.executablePath ?? ""
         ) else {
