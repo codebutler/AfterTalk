@@ -1367,6 +1367,7 @@ def run_test(name: str, index: int, args: argparse.Namespace) -> bool:
                 for mac in lab.macs:
                     try:
                         mac.screenshot("failure")
+                        mac.log_traffic()
                     except Exception as error:  # The guest may already be gone
                         log(f"No failure screenshot: {error}")
                 raise
