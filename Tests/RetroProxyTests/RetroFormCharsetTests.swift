@@ -32,6 +32,13 @@ struct RetroFormCharsetTests {
         #expect(search("aftertalk-charset=\(charset)+from-utf8&q=%E9") == "http://site.example/s?q=%E9")
     }
 
+    @Test("The query of a page's base address is in the page's character set")
+    func baseQuery() {
+        let page = "<html><head><base href=\"http://site.example/s?q=日\"></head><body><a href=\"#a\">a</a></body></html>"
+        let result = HTMLRewriter.simplifyHTMLForRetroBrowser(page, formCharset: "shift_jis")
+        #expect(result.contains("<base href=\"http://site.example/s?q=%93%FA\">"), "\(result)")
+    }
+
     @Test("A link's query goes to the site in the page's character set, its path in UTF-8", arguments: [
         ("/日?q=日本#日", "shift_jis", "/%E6%97%A5?q=%93%FA%96%7B#日"),
         ("http://site.example/é?q=Да&x=%20", "windows-1251", "http://site.example/%C3%A9?q=%C4%E0&x=%20"),

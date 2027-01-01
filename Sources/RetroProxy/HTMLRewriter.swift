@@ -353,7 +353,7 @@ public enum HTMLRewriter {
                         isBase: true,
                         unwrapWayback: false,
                         onDowngradedAuthority: onDowngradedAuthority
-                    ))
+                    ), queryCharset: formCharset)
                 }
             }
 
