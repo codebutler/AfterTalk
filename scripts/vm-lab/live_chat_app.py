@@ -101,7 +101,9 @@ def find_link(mac: Mac) -> Optional[Tuple[int, int]]:
 def show_menu(mac: Mac, x: int, y: int, name: str) -> None:
     """Hold Control and the button for a picture of the menu, and let go without a choice."""
     mac.move(x, y)
-    mac._x(["xdotool", "keydown", "ctrl", "mousedown", "1"])
+    mac._x(["xdotool", "keydown", "ctrl"])
+    time.sleep(0.5)  # Basilisk II passes on the button before the keys
+    mac._x(["xdotool", "mousedown", "1"])
     time.sleep(1.5)
     mac.screenshot(name)
     mac.move(x - 30, y - 20)
