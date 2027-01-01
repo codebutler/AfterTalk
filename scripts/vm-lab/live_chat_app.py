@@ -258,7 +258,7 @@ def main() -> int:
                     mac.screenshot("dropped")
                     since = room.size()
                     mac.key("Return")
-                    room.wait_for(f"{name}: Hello", 20, since)
+                    room.wait_for(f"{name}: ", 20, since)  # Which word it is depends on who else is there
                 # The menu of a Control-click, on the first person.
                 for name in away:
                     show_menu(macs[name], 360, 52, "menu")
