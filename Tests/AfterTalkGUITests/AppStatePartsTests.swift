@@ -259,6 +259,11 @@ struct AppStatePartsTests {
             links.setOn("eth0", true)
             #expect(links.browsedEthernetInterfaces == ["eth0", "eth1", "eth2"])
             #expect(changes == 3)
+
+            // The web demo's own network.
+            links.interfaces = ["wasm0"]
+            links.setOn("wasm0", false)
+            #expect(links.browsedEthernetInterfaces == ["wasm0"])
         }
     }
 

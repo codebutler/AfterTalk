@@ -144,7 +144,9 @@ extension SettingsScreen {
                         TableNextRow()
 
                         TableNextColumn()
-                        Checkbox("##iface_chk_\(i)", value: checkBinding)
+                        BeginDisabled(!appState.links.canTurnOff(item.bsdName)) {
+                            Checkbox("##iface_chk_\(i)", value: checkBinding)
+                        }
 
                         TableNextColumn()
                         if item.bsdName == LToUDPConstants.interfaceString() {

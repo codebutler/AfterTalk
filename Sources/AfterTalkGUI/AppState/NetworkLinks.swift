@@ -111,8 +111,12 @@ final class NetworkLinks {
 
     /// Whether AfterTalk uses this network, for everything from the Chooser to the services.
     func isOn(_ interface: String) -> Bool {
-        Self.isLToUDP(interface) ? enableLToUDP : !offInterfaces.contains(interface)
+        guard canTurnOff(interface) else { return true }
+        return Self.isLToUDP(interface) ? enableLToUDP : !offInterfaces.contains(interface)
     }
+
+    /// The browser's built-in network is the only way to its emulated Macs, so it is always on.
+    func canTurnOff(_ interface: String) -> Bool { interface != "wasm0" }
 
     private static func isLToUDP(_ interface: String) -> Bool {
         interface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix)
@@ -129,7 +133,7 @@ final class NetworkLinks {
 
     /// Turns one network on or off for the whole app.
     func setOn(_ interface: String, _ on: Bool) {
-        guard isOn(interface) != on else { return }
+        guard canTurnOff(interface), isOn(interface) != on else { return }
         guard !Self.isLToUDP(interface) else { return setEnableLToUDP(on) }
         if on { offInterfaces.remove(interface) } else { offInterfaces.insert(interface) }
         if on || !browsedEthernetInterfaces.contains(defaultInterface) { defaultInterface = preferredInterface }
