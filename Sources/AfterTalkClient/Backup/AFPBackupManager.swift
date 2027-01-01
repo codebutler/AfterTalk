@@ -30,6 +30,8 @@ public actor AFPBackupManager {
 
     private let configURL: URL?
     private let credentialsStore: (any CredentialStoring)?
+    /// Passwords by job ID that no store keeps, such as those in the daemon's settings. They last as long as the manager.
+    private var unsavedCredentials: [String: AFPBackupCredentials] = [:]
     private let sessionOpener: AFPBackupSessionOpener
     private let pollInterval: Duration
 
@@ -57,7 +59,8 @@ public actor AFPBackupManager {
     ///
     /// - Parameters:
     ///   - configURL: Optional JSON file for persisting configured jobs (`nil` for ephemeral/in-memory).
-    ///   - credentialsStore: Optional credential store for saved server secrets.
+    ///   - credentialsStore: Optional credential store for saved server secrets. Without one, the passwords of a job
+    ///     are kept in memory.
     ///   - pollInterval: How often the background scheduler wakes to check due jobs (default 30 seconds).
     ///   - sessionOpener: Optional custom AFP session opener. Defaults to the native transport opener on macOS/Linux.
     public init(
@@ -126,14 +129,7 @@ public actor AFPBackupManager {
             throw AFPBackupError.invalidConfiguration("Destination folder path cannot be empty.")
         }
 
-        if let credentials, let store = credentialsStore {
-            if let pw = credentials.password {
-                try? store.set(pw, serverKey: job.credentialKey, kind: .loginPassword)
-            }
-            if let vpw = credentials.volumePassword {
-                try? store.set(vpw, serverKey: job.credentialKey, kind: .volumePassword)
-            }
-        }
+        if let credentials { keep(credentials, for: job) }
 
         var job = job
         if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
@@ -165,6 +161,7 @@ public actor AFPBackupManager {
            removed.transport.savedServerKey == nil {
             try? credentialsStore?.removeAll(serverKey: removed.credentialKey)
         }
+        unsavedCredentials.removeValue(forKey: id)
         jobs.removeAll { $0.id == id }
         snapshotCache.removeValue(forKey: id)
         lastErrors.removeValue(forKey: id)
@@ -479,12 +476,35 @@ public actor AFPBackupManager {
         observer(snapshot())
     }
 
+    /// Keeps the passwords that are given in the store, or in memory if there is no store or it refuses them.
+    private func keep(_ credentials: AFPBackupCredentials, for job: AFPBackupJobConfig) {
+        func isStored(_ password: String, _ kind: CredentialKind) -> Bool {
+            guard let credentialsStore else { return false }
+            do {
+                try credentialsStore.set(password, serverKey: job.credentialKey, kind: kind)
+                return true
+            } catch {
+                logger.warning("The password of '\(job.name)' could not be saved: \(error.localizedDescription)")
+                return false
+            }
+        }
+        var unsaved = unsavedCredentials[job.id] ?? AFPBackupCredentials()
+        if let password = credentials.password {
+            unsaved.password = isStored(password, .loginPassword) ? nil : password
+        }
+        if let password = credentials.volumePassword {
+            unsaved.volumePassword = isStored(password, .volumePassword) ? nil : password
+        }
+        unsavedCredentials[job.id] = unsaved
+    }
+
     private func resolveCredentials(
         for job: AFPBackupJobConfig,
         override: AFPBackupCredentials?
     ) -> AFPBackupCredentials {
-        var loginPW = override?.password
-        var volPW = override?.volumePassword
+        let unsaved = unsavedCredentials[job.id]
+        var loginPW = override?.password.flatMap { $0.isEmpty ? nil : $0 } ?? unsaved?.password
+        var volPW = override?.volumePassword.flatMap { $0.isEmpty ? nil : $0 } ?? unsaved?.volumePassword
         if (loginPW == nil || loginPW?.isEmpty == true), let store = credentialsStore {
             let stored = store.get(serverKey: job.credentialKey, kind: .loginPassword)
             if !stored.isEmpty { loginPW = stored }

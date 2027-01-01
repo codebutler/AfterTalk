@@ -742,6 +742,69 @@ struct AFPBackupTests {
         }
     }
 
+    @Test("Without a password store, scheduled backups log in with the passwords of their job")
+    func passwordsWithoutStore() async throws {
+        actor Logins {
+            var seen: [AFPBackupCredentials] = []
+            func add(_ login: AFPBackupCredentials) { seen.append(login) }
+        }
+        let logins = Logins()
+        let dest = try makeTempDir("passwords")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let manager = AFPBackupManager(sessionOpener: { _, credentials in
+            await logins.add(credentials)
+            throw AFPBackupError.connectionFailed("no server")
+        })
+        let job = AFPBackupJobConfig(
+            id: "mac", name: "Mac", transport: AFPBackupTransportConfig(host: "127.0.0.1"), isGuest: false,
+            username: "alex", destinationPath: dest.path, interval: .hourly
+        )
+        let given = AFPBackupCredentials(password: "secret", volumePassword: "vol")
+        _ = try await manager.upsertJob(job, credentials: given)
+        await manager.runDueJobsIfNeeded()
+        // An edit without passwords keeps them, a run can bring its own, and a removed job takes them along.
+        _ = try await manager.upsertJob(job)
+        _ = try? await manager.runBackupNow(jobID: "mac")
+        _ = try? await manager.runBackupNow(jobID: "mac", credentials: AFPBackupCredentials(password: "other"))
+        await manager.removeJob(id: "mac")
+        _ = try await manager.upsertJob(job)
+        _ = try? await manager.runBackupNow(jobID: "mac")
+        #expect(await logins.seen == [
+            given, given, AFPBackupCredentials(password: "other", volumePassword: "vol"), AFPBackupCredentials(),
+        ])
+    }
+
+    @Test("The health of a folder comes from the newest backup in it")
+    func folderHealth() {
+        func snapshot(_ host: String, hoursAgo: Double, _ status: AFPBackupSnapshotStatus = .completed) -> AFPBackupSnapshotManifest {
+            let date = now - hoursAgo * 3_600
+            return AFPBackupSnapshotManifest(
+                id: "\(host)-\(hoursAgo)", jobID: host, jobName: host, serverName: host, volumeName: "HD",
+                remoteSubpath: "/", contentSubdirectory: "HD", snapshotPath: "/b/\(host)", previousSnapshotID: nil,
+                startedAt: date, completedAt: date, durationSeconds: 1, status: status, filesCopied: 1, filesSkipped: 0,
+                directoriesCreated: 0, bytesTransferred: 1, totalLogicalBytes: 1, errors: [], entries: [],
+                source: AFPBackupJobConfig(
+                    name: host, transport: AFPBackupTransportConfig(host: host, port: 5480), destinationPath: "/b"
+                ).source
+            )
+        }
+        func health(_ snapshots: [AFPBackupSnapshotManifest], host: String? = nil) -> AFPBackupHealthStatus {
+            AFPBackupHealthEvaluator.evaluateFolder(
+                name: "b", destinationPath: "/b", snapshots: snapshots, host: host, interval: .daily,
+                overdueAfterSeconds: 48 * 3_600, now: now
+            ).health
+        }
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        #expect(health([]) == .neverBackedUp)
+        #expect(health([snapshot("quadra", hoursAgo: 3)]) == .healthy)
+        #expect(health([snapshot("quadra", hoursAgo: 72)]) == .overdue)
+        #expect(health([snapshot("quadra", hoursAgo: 72), snapshot("quadra", hoursAgo: 1, .failed)]) == .overdue)
+        let both = [snapshot("quadra", hoursAgo: 72), snapshot("iici", hoursAgo: 1)]
+        #expect(health(both) == .healthy)
+        #expect(health(both, host: "Quadra") == .overdue)
+        #expect(health(both, host: "other") == .neverBackedUp)
+    }
+
     @Test("A backup the user cancels waits for its next turn", .timeLimit(.minutes(1)))
     func cancelledBackup() async throws {
         let dest = try makeTempDir("cancel")

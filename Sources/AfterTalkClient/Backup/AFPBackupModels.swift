@@ -741,6 +741,54 @@ public enum AFPBackupHealthEvaluator {
         )
     }
 
+    /// Whether the backups in a folder are up to date, when no job is known: judged by the source that was backed up
+    /// last.
+    ///
+    /// - Parameters:
+    ///   - snapshots: All snapshots in the folder.
+    ///   - host: Together with `port`, `volume` and `folder`: only backups of this server, port, volume and folder
+    ///     count. `nil` for any.
+    public static func evaluateFolder(
+        name: String,
+        destinationPath: String,
+        snapshots: [AFPBackupSnapshotManifest],
+        host: String? = nil,
+        port: UInt16? = nil,
+        volume: String? = nil,
+        folder: String? = nil,
+        interval: AFPBackupScheduleInterval,
+        overdueAfterSeconds: Double?,
+        now: Date = Date()
+    ) -> AFPBackupJobStatus {
+        let folder = folder.map(AFPBackupEngine.normalizeRemoteSubpath)
+        let wanted = snapshots.filter { snapshot in
+            if let host, snapshot.source?.host != host.lowercased() { return false }
+            if let port, snapshot.source?.port != port { return false }
+            if let volume, snapshot.volumeName != volume { return false }
+            if let folder, AFPBackupEngine.normalizeRemoteSubpath(snapshot.remoteSubpath) != folder { return false }
+            return true
+        }
+        let newest = wanted.filter(\.status.countsAsSuccess).max { $0.completedAt < $1.completedAt }
+            ?? wanted.max { $0.completedAt < $1.completedAt }
+        let job = AFPBackupJobConfig(
+            name: name,
+            transport: AFPBackupTransportConfig(
+                transportType: newest?.source?.transport ?? "tcp", host: newest?.source?.host ?? host ?? "",
+                port: newest?.source?.port ?? port ?? 548
+            ),
+            volumeName: newest?.source?.volume ?? volume ?? "",
+            remoteSubpath: newest?.source?.folder ?? folder ?? "/",
+            destinationPath: destinationPath,
+            interval: interval,
+            overdueAfterSeconds: overdueAfterSeconds,
+            createdAt: now
+        )
+        return evaluate(
+            job: job, snapshots: wanted.filter { $0.source == newest?.source }, isRunning: false, activeProgress: nil,
+            lastError: nil, now: now
+        )
+    }
+
     /// Formats an elapsed duration in concise human terms (e.g. `"3h 15m"`, `"2d 4h"`).
     public static func formatElapsedBrief(_ seconds: Double) -> String {
         let clamped = max(0, Int64(seconds.rounded()))

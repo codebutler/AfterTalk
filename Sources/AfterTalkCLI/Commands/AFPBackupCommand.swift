@@ -206,20 +206,16 @@ struct AFPBackupCommand: AsyncParsableCommand {
 
     private func runListSnapshots(destinationPath: String, interval: AFPBackupScheduleInterval) async {
         let snapshots = await AFPBackupEngine.listSnapshots(in: destinationPath)
-        let dummyJob = AFPBackupJobConfig(
+        let health = AFPBackupHealthEvaluator.evaluateFolder(
             name: name ?? URL(fileURLWithPath: destinationPath).lastPathComponent,
-            transport: AFPBackupTransportConfig(host: host ?? "local"),
-            volumeName: volume ?? "",
             destinationPath: destinationPath,
+            snapshots: snapshots,
+            host: host?.trimmingCharacters(in: .whitespacesAndNewlines),
+            port: connection.port == 548 ? nil : connection.port,
+            volume: volume,
+            folder: path == "/" ? nil : path,
             interval: interval == .manual && overdueHours != nil ? .daily : interval,
             overdueAfterSeconds: overdueHours.map { $0 * 3600.0 }
-        )
-        let health = AFPBackupHealthEvaluator.evaluate(
-            job: dummyJob,
-            snapshots: snapshots,
-            isRunning: false,
-            activeProgress: nil,
-            lastError: nil
         )
 
         if json {
@@ -319,16 +315,21 @@ struct AFPBackupCommand: AsyncParsableCommand {
             return host
         }()
 
+        let transport = AFPBackupTransportConfig(
+            transportType: network.typeName,
+            host: host,
+            port: connection.port,
+            interface: network.appleTalkInterface,
+            localNode: connection.localNode,
+            uam: uam
+        )
         return AFPBackupJobConfig(
-            name: displayName,
-            transport: AFPBackupTransportConfig(
-                transportType: network.typeName,
-                host: host,
-                port: connection.port,
-                interface: network.appleTalkInterface,
-                localNode: connection.localNode,
-                uam: uam
+            // Old snapshots are found and pruned by this ID, also after a restart.
+            id: AFPBackupJobConfig.stableID(
+                transport: transport, volumeName: volume ?? "", remoteSubpath: path, destinationPath: destinationPath
             ),
+            name: displayName,
+            transport: transport,
             isGuest: isGuestMode,
             username: login.user ?? "",
             volumeName: volume ?? "",

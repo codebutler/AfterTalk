@@ -27,6 +27,8 @@ On the vintage Mac, open **Apple menu → Chooser → AppleShare**, select your 
 
 *Mac OS 9.2.2 mounted to a folder shared by AfterTalk*
 
+Files on your computer whose names start with a period, such as `.git`, stay hidden from Macs. A file that a Mac gives such a name is saved with `:2e` in place of the period, so `.Notes` becomes `:2eNotes` on your computer, and the Mac still sees `.Notes`.
+
 ### Monitor connected clients
 
 Click **Activity…** in **Settings → AppleShare** (or choose **Activity…** from the toolbar’s **File Sharing** menu) to open **AppleShare Activity**. See every connected AppleTalk, TCP/IP, or P2P user and which volumes they have open, broadcast a server message to all connected Macs, and expand **Server Info** for bound addresses, discovery status, and uptime.

@@ -36,6 +36,74 @@ struct LocalVolumeNameTests {
         }
     }
 
+    @Test("Names that start with a period are kept, listed and apart from hidden host files")
+    func periodNames() async throws {
+        for name in [".Notes", "/2eNotes", "/2fx", "/2Ex", "a/b", ".DS_Store", ".\u{301}x", "plain"] {
+            #expect(LocalFilesystemVolume.macName(LocalFilesystemVolume.hostName(name)) == name)
+        }
+        try await withVolume { volume, root in
+            func names() async throws -> [String] {
+                try await volume.enumerate(directoryID: 2, path: "").map(\.name).sorted()
+            }
+            try Data("secret".utf8).write(to: root.appendingPathComponent(".Notes"))
+            try await volume.createFile(directoryID: 2, name: "Notes")
+            try await volume.rename(directoryID: 2, oldPath: "Notes", newName: ".Notes")
+            #expect(try await names() == [".Notes"])
+            #expect(try Data(contentsOf: root.appendingPathComponent(".Notes")) == Data("secret".utf8))
+
+            // Not the resource fork of "doc", so it stays when "doc" is made.
+            try await volume.createFile(directoryID: 2, name: "._doc")
+            try await volume.createFile(directoryID: 2, name: "doc")
+            _ = try await volume.createDirectory(directoryID: 2, name: ".git")
+            #expect(try await names() == ["._doc", ".Notes", ".git", "doc"].sorted())
+            try await volume.delete(directoryID: 2, path: ".Notes")
+            for name in [".Notes", "/2eNotes"] {
+                await #expect(throws: AFPVolumeError.self) {
+                    _ = try await volume.openFork(directoryID: 2, path: name, resourceFork: false, accessMode: 1)
+                }
+            }
+            #expect(try await names() == ["._doc", ".git", "doc"])
+            #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(".Notes").path))
+        }
+    }
+
+    @Test("Errors of the host get the AFP result that fits", arguments: [
+        (EACCES, AFPResultCode.accessDenied), (EPERM, .accessDenied), (EROFS, .accessDenied),
+        (ENOSPC, .diskFull), (EDQUOT, .diskFull), (ENOENT, .objectNotFound), (EEXIST, .objectExists), (EIO, .miscErr),
+    ])
+    func hostErrors(code: Int32, result: AFPResultCode) throws {
+        let posix = NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        let wrapped = NSError(domain: NSCocoaErrorDomain, code: 512, userInfo: [NSUnderlyingErrorKey: posix])
+        #expect(AFPVolumeError(hostErrno: code, "x").resultCode == result.rawValue)
+        #expect(AFPVolumeError(hostError: posix, "x").resultCode == result.rawValue)
+        #expect(AFPVolumeError(hostError: wrapped, "x").resultCode == result.rawValue)
+    }
+
+    /// Permissions don't hold for root, so this runs only without it.
+    @Test("What the host's permissions refuse is AccessDenied", .enabled(if: getuid() != 0))
+    func permissionDenied() async throws {
+        try await withVolume { volume, root in
+            let manager = FileManager.default
+            let folder = try await volume.createDirectory(directoryID: 2, name: "Locked")
+            let path = root.appendingPathComponent("Locked")
+            try Data("x".utf8).write(to: path.appendingPathComponent("file"))
+            try manager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path.appendingPathComponent("file").path)
+            try manager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: path.path)
+            defer { try? manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path.path) }
+
+            func result(_ action: () async throws -> Void) async -> Int32? {
+                do { try await action() } catch { return (error as? AFPVolumeError)?.resultCode }
+                return nil
+            }
+            #expect(await result { try await volume.createFile(directoryID: folder, name: "new") } == AFPResultCode.accessDenied.rawValue)
+            #expect(await result { _ = try await volume.createDirectory(directoryID: folder, name: "new") } == AFPResultCode.accessDenied.rawValue)
+            #expect(await result { try await volume.delete(directoryID: folder, path: "file") } == AFPResultCode.accessDenied.rawValue)
+            #expect(await result {
+                _ = try await volume.openFork(directoryID: folder, path: "file", resourceFork: false, accessMode: 1)
+            } == AFPResultCode.accessDenied.rawValue)
+        }
+    }
+
     @Test("A new file or folder does not get the resource fork of a deleted one")
     func orphanSidecar() async throws {
         try await withVolume { volume, root in

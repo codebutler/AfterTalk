@@ -302,6 +302,16 @@ extension NetworkMapSnapshot {
                 return lhs.label.localizedCaseInsensitiveCompare(rhs.label) == .orderedAscending
             }
 
+        // A zone can hold several networks (*Inside AppleTalk, 2nd Ed.*, Ch. 8), so its name alone does not say where
+        // a Mac is. It decides only for a gateway that told no network numbers, or for a Mac that was not seen on
+        // one of this computer's own ports.
+        let activeLocalInterfaces = Set(input.localPorts.filter(\.isActive).map { $0.interfaceName.lowercased() })
+        func zoneDecides(hasNetworkNumbers: Bool, interfaceName: String) -> Bool {
+            !hasNetworkNumbers || !activeLocalInterfaces.contains(
+                interfaceName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            )
+        }
+
         func matchingP2PPeer(network: UInt16, zone: String, interfaceName: String) -> NetworkMapP2PPeerInput? {
             if interfaceName.lowercased().hasPrefix("p2p:") {
                 let targetID = String(interfaceName.dropFirst(4))
@@ -314,8 +324,9 @@ extension NetworkMapSnapshot {
             }
             if !zone.isEmpty && zone != "*" {
                 if let byZone = activeP2PPeers.first(where: { peer in
-                    peer.zoneName.caseInsensitiveCompare(zone) == .orderedSame
-                        || peer.remoteZones.contains(where: { $0.caseInsensitiveCompare(zone) == .orderedSame })
+                    zoneDecides(hasNetworkNumbers: !peer.virtualNetworks.isEmpty, interfaceName: interfaceName)
+                        && (peer.zoneName.caseInsensitiveCompare(zone) == .orderedSame
+                            || peer.remoteZones.contains(where: { $0.caseInsensitiveCompare(zone) == .orderedSame }))
                 }) {
                     return byZone
                 }
@@ -339,7 +350,8 @@ extension NetworkMapSnapshot {
             }
             if !zone.isEmpty && zone != "*" {
                 if let byZone = activeRouterGateways.first(where: { gw in
-                    gw.zones.contains { $0.caseInsensitiveCompare(zone) == .orderedSame }
+                    zoneDecides(hasNetworkNumbers: !gw.networkRanges.isEmpty, interfaceName: interfaceName)
+                        && gw.zones.contains { $0.caseInsensitiveCompare(zone) == .orderedSame }
                 }) {
                     return byZone
                 }
