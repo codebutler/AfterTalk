@@ -1855,24 +1855,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
         // Netatalk #3574: Demangle AFP 2.x `prefix#CNID[.ext]` back to the host file it stands for,
         // if the CNID belongs to a direct child of `basePath` and its mangled name matches `path`.
-        if let cnid = AFPLongNameMangler.parseMangledCNID(from: path),
-           let candidateRelative = nodeIDToPath[cnid],
-           !candidateRelative.isEmpty {
-            let candidateParent = Self.parentPath(candidateRelative)
-            if candidateParent == basePath,
-               let candidateURL = try? contained(candidateRelative),
-               FileManager.default.fileExists(atPath: candidateURL.path) {
-                let candidateMacName = Self.macName(Self.leaf(candidateRelative))
-                let expectedMangled = AFPLongNameMangler.mangledName(
-                    for: candidateMacName,
-                    nodeID: cnid,
-                    encoding: macEncoding
-                )
-                if macEncoding.equal(expectedMangled, path) {
-                    return candidateRelative
-                }
-            }
+        let mangled = AFPLongNameMangler.nodeID(forMangledName: path, encoding: macEncoding) { cnid in
+            guard let candidate = nodeIDToPath[cnid], !candidate.isEmpty, Self.parentPath(candidate) == basePath,
+                  let url = try? contained(candidate), FileManager.default.fileExists(atPath: url.path) else { return nil }
+            return Self.macName(Self.leaf(candidate))
         }
+        if let mangled, let candidate = nodeIDToPath[mangled] { return candidate }
         return direct
     }
 

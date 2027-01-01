@@ -263,10 +263,14 @@ test('all Swift @_extern(wasm, module: "aftertalk_gui") imports are defined in e
   walkSwift(sourcesDir);
   assert.ok(swiftExterns.size >= 50, `Expected >=50 aftertalk_gui externs, found ${swiftExterns.size}`);
 
-  for (const relHost of ['scripts/wasm/demo/aftertalk-host.mjs', 'scripts/wasm/gui/main.js']) {
-    const hostText = fs.readFileSync(path.join(repoRoot, relHost), 'utf8');
+  // The demo's host takes the functions for volumes from `yorefs.mjs`.
+  for (const relHost of [
+    ['scripts/wasm/demo/aftertalk-host.mjs', 'scripts/wasm/demo/yorefs.mjs'],
+    ['scripts/wasm/gui/main.js'],
+  ]) {
+    const hostText = relHost.map((file) => fs.readFileSync(path.join(repoRoot, file), 'utf8')).join('\n');
     const missing = [...swiftExterns].filter((name) => !new RegExp(`\\b${name}\\s*\\(`).test(hostText));
-    assert.deepEqual(missing, [], `Missing aftertalk_gui WASM imports in ${relHost}: ${missing.join(', ')}`);
+    assert.deepEqual(missing, [], `Missing aftertalk_gui WASM imports in ${relHost.join(' and ')}: ${missing.join(', ')}`);
   }
 
   // Browser Admin (`/admin/`) delegates WASM instantiation to `gui-host.js` (`scripts/wasm/gui/main.js`)

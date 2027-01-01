@@ -184,6 +184,8 @@ final class WASIVNetTCPConnection: @unchecked Sendable {
     private var connectWaiter: CheckedContinuation<Bool, Never>?
     private var connectResult: Bool?
     private var isClosed = false
+    /// Whether the connection was reset, instead of closed by the other side.
+    private(set) var endedInError = false
 
     init(id: Int32, remoteHost: String, remotePort: UInt16, alreadyConnected: Bool) {
         self.id = id
@@ -260,7 +262,8 @@ final class WASIVNetTCPConnection: @unchecked Sendable {
     }
 
     func handleRemoteClose(isError: Bool) {
-        _ = isError
+        guard !isClosed else { return }
+        endedInError = isError
         if connectResult == nil {
             connectResult = false
             if let waiter = connectWaiter {
@@ -268,7 +271,6 @@ final class WASIVNetTCPConnection: @unchecked Sendable {
                 waiter.resume(returning: false)
             }
         }
-        guard !isClosed else { return }
         isClosed = true
         continuation.finish()
         WASIVNetRegistry.shared.unregisterConnection(id: id)

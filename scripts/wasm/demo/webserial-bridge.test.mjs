@@ -46,25 +46,31 @@ function createVirtualSerialPort({ usbVendorId = 0x0403, usbProductId = 0x6001, 
   let openedWith = null;
   let closedCount = 0;
 
-  const readable = new ReadableStream({
+  const makeReadable = () => new ReadableStream({
     start(controller) {
       rxController = controller;
     },
   });
 
-  const writable = new WritableStream({
+  const makeWritable = () => new WritableStream({
     write(chunk) {
       txChunks.push(new Uint8Array(chunk));
     },
   });
 
   const port = {
-    readable,
-    writable,
+    readable: makeReadable(),
+    writable: makeWritable(),
     getInfo() {
       return { usbVendorId, usbProductId };
     },
     async open(options) {
+      if (openedWith && closedCount === 0) throw new Error('The port is already open.');
+      // A port that is opened again has new streams (Web Serial API, §4.4 and §4.5).
+      if (closedCount > 0) {
+        port.readable = makeReadable();
+        port.writable = makeWritable();
+      }
       openedWith = options;
     },
     async close() {
@@ -245,6 +251,27 @@ test('ARAP modem handles abrupt USB disconnect event without throwing and releas
   assert.match(disconnectReasons[0], /disconnected/i);
   assert.equal(virtual.port.readable.locked, false);
   assert.equal(virtual.port.writable.locked, false);
+});
+
+test('the dial-in port opens again after a call without asking the user', async () => {
+  const virtual = createVirtualSerialPort({ usbVendorId: 0x067b, usbProductId: 0x2303 });
+  const provider = createMockSerialProvider([virtual.port]);
+  let asked = 0;
+  const { requestPort } = provider;
+  provider.requestPort = (...args) => { asked++; return requestPort.apply(provider, args); };
+  const ended = [];
+  const bridge = new WebSerialBridge({ serialProvider: provider, onArapDisconnect: (reason) => ended.push(reason) });
+  await assert.rejects(bridge.openArap({ again: true }), /No serial port/);
+
+  await bridge.openArap({ baudRate: 19_200 });
+  // The port is still closing when the next call is awaited.
+  void bridge.closeArap('Closed by AfterTalk', { quietly: true });
+  const opened = await bridge.openArap({ baudRate: 19_200, again: true });
+  assert.equal(asked, 1);
+  assert.deepEqual(ended, []);
+  assert.equal(opened.baudRate, 19_200);
+  assert.equal(bridge.getStatus().arapPortOpen, true);
+  await bridge.closeAll();
 });
 
 test('TashTalk SDLC CRC-16 FCS, bitmap encoding, and streaming 1-byte RX unescaping match spec', () => {
@@ -489,4 +516,45 @@ test('a serial line error does not close the port, a fatal one does', async () =
   await flush();
   assert.equal(bridge.getStatus().arapPortOpen, false);
   assert.match(reasons[0], /gone/);
+});
+
+test('a device that never accepts data gives an error, and its port can be closed', async () => {
+  const createStuckPort = () => {
+    const state = { closed: false };
+    state.port = {
+      getInfo: () => ({}),
+      async open() {
+        this.readable = new ReadableStream({});
+        // As in Chrome: a write ends when the device takes the bytes, or when the stream is aborted.
+        this.writable = new WritableStream({
+          write: (_, controller) => new Promise((_resolve, reject) => {
+            controller.signal.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+        });
+      },
+      async close() {
+        if (this.readable.locked || this.writable.locked) throw new Error('The port is in use.');
+        state.closed = true;
+      },
+    };
+    return state;
+  };
+
+  const bridge = new WebSerialBridge({ serialProvider: createMockSerialProvider([]) });
+  const adapter = createStuckPort();
+  const modem = createStuckPort();
+  await Promise.all([
+    (async () => {
+      await assert.rejects(bridge.openTashTalk({ port: adapter.port }), /does not accept data/);
+      assert.equal(adapter.closed, true);
+      assert.equal(bridge.getStatus().tashtalkPortOpen, false);
+    })(),
+    (async () => {
+      await bridge.openArap({ port: modem.port });
+      bridge.writeArap(new Uint8Array(20)).catch(() => {});
+      await new Promise((r) => setTimeout(r, 20));
+      await bridge.closeArap();
+      assert.equal(modem.closed, true);
+    })(),
+  ]);
 });
