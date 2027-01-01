@@ -65,6 +65,13 @@ struct ArchiveLimitsTests {
         }
     }
 
+    @Test("A ZIP unpacks with the largest limits a caller can ask for")
+    func zipWithLargestLimits() throws {
+        let options = ClassicMacUnpackOptions(maxTotalBytes: Int64.max, maxFileCount: Int.max)
+        let result = try ClassicMacUnpacker.unpack(dataFork: storedZip(path: "f"), filename: "x.zip", options: options)
+        #expect(result.flattenedEntries.count == 1)
+    }
+
     @Test("ZIP folders may be nested 64 deep")
     func zipFolderDepth() async throws {
         let allowed = await unpackOnSmallStack(storedZip(path: String(repeating: "a/", count: 60) + "f"))
