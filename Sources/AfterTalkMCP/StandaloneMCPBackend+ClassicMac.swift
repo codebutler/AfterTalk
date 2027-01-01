@@ -409,6 +409,7 @@ extension StandaloneMCPBackend {
     public func getIcon(
         target: FileTarget?,
         sessionID: String?,
+        volume: String? = nil,
         creator: String?,
         fileType: String?,
         size: Int
@@ -416,7 +417,7 @@ extension StandaloneMCPBackend {
         let preferSmall = (size == 16)
 
         if let sid = sessionID, let cr = creator, let ft = fileType {
-            let fetched = try await withAFPVolume(sid, volume: nil) { session, _ in
+            let fetched = try await withAFPVolume(sid, volume: volume) { session, _ in
                 guard let volID = await session.currentVolumeID else {
                     throw AfterTalkMCPError.invalidArgument("No volume is open on session '\(sid)'.")
                 }

@@ -86,6 +86,41 @@ struct CommandSafetyTests {
         )
     }
 
+    @Test("A folder that does not exist is not shared")
+    func missingShare() async throws {
+        defer { computer.remove() }
+        for command in [
+            ["p2p", "run", "--relay", "ws://127.0.0.1:9", "--no-stun", "--share", "/no/such/folder"],
+            ["afp", "serve", "--tcp-only", "--tcp-port", "0", "--volume", "/no/such/folder:Files"],
+        ] {
+            let result = try await computer.aft(command, timeout: .seconds(30))
+            #expect(result.exitCode == 64, "\(result)")
+            #expect(result.errorOutput.contains("/no/such/folder"), "\(result)")
+        }
+    }
+
+    @Test("Two volumes can't have one name")
+    func equalVolumeNames() async throws {
+        defer { computer.remove() }
+        let first = try computer.folder("One"), second = try computer.folder("Two")
+        let result = try await computer.aft([
+            "afp", "serve", "--tcp-only", "--tcp-port", "0", "--volume", "\(first.path):Music",
+            "--volume", "\(second.path):music",
+        ], timeout: .seconds(30))
+        #expect(result.exitCode == 64, "\(result)")
+    }
+
+    /// The resources that belong to a driver or font have negative IDs.
+    @Test("A resource with a negative ID can be named", arguments: ["resources", "disasm"])
+    func negativeResourceID(command: String) async throws {
+        defer { computer.remove() }
+        try Data("x".utf8).write(to: computer.home.appendingPathComponent("File"))
+        let result = try await computer.aft(["mac", command, "File", "--id", "-16455"])
+        // The file has no such resource, but the command must understand the ID.
+        #expect(!result.errorOutput.contains("Missing value"), "\(result)")
+        #expect(result.exitCode != 64 || !result.errorOutput.contains("--id"), "\(result)")
+    }
+
     @Test("`aft netboot serve --apple2` enforces non-default, MacRoman, and isolated stdin credential rules")
     func apple2NetBootCredentialValidationCLI() async throws {
         defer { computer.remove() }

@@ -19,6 +19,7 @@
 //   paths containing spaces or metacharacters paste safely into Terminal.
 
 import Foundation
+import Utilities
 
 /// AI agent (MCP host) families with dedicated setup instructions.
 ///
@@ -409,7 +410,7 @@ public enum MCPAgentSetupInstructions {
         if !word.isEmpty, word.unicodeScalars.allSatisfy({ shellSafeScalars.contains($0) }) {
             return word
         }
-        return "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        return word.shellSingleQuoted
     }
 
     /// Encodes a JSON string literal (RFC 8259 §7): escapes `"`, `\`, and U+0000–U+001F.

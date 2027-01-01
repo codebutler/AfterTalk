@@ -403,13 +403,15 @@ extension BrowserSession {
         directoryID: UInt32,
         item: AFPFileInfo,
         resourceFork: Bool,
+        maxBytes: Int64 = Int64(Int32.max),
         onBytes: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> Data {
         let forkLen = resourceFork ? item.resourceForkLength : item.dataForkLength
         var result = Data()
         result.reserveCapacity(ForkLengths.initialCapacity(for: forkLen))
         try await readFork(
-            client: client, volumeID: volumeID, directoryID: directoryID, item: item, resourceFork: resourceFork
+            client: client, volumeID: volumeID, directoryID: directoryID, item: item, resourceFork: resourceFork,
+            maxBytes: maxBytes
         ) { _, chunk in
             result.append(chunk)
             onBytes?(Int64(result.count))
@@ -429,6 +431,7 @@ extension BrowserSession {
         item: AFPFileInfo,
         resourceFork: Bool,
         chunkSize: Int32 = 65536,
+        maxBytes: Int64 = Int64(Int32.max),
         consume: (Int32, Data) async throws -> Void
     ) async throws {
         var listedLength = resourceFork ? item.resourceForkLength : item.dataForkLength
@@ -451,6 +454,7 @@ extension BrowserSession {
             guard length >= 0, length <= Int64(Int32.max) else {
                 throw BrowserTransferError.fileTooLarge(length)
             }
+            guard length <= maxBytes else { throw BrowserTransferError.tooLargeToOpen(item.name) }
             let totalSize = Int32(length)
             var offset: Int32 = 0
             while offset < totalSize {

@@ -72,8 +72,7 @@ extension StandaloneMCPBackend {
             ])
 
         case .diskImage(let source, let innerPath):
-            let imageData = try await loadRawDataFork(target: source)
-            let volume = try HFSVolume.parse(imageData)
+            let volume = try await openDiskImage(target: source)
             let dirID = try volume.directoryID(at: MCPPathNormalizer.normalizeComponents(innerPath, volumeName: volume.volumeName))
             let items = volume.contents(ofDirectoryID: dirID)
             let filtered = includeHidden ? items : items.filter { !$0.finderInfo.finderFlags.contains(FinderFlags(rawValue: 0x4000)) }
@@ -319,38 +318,35 @@ extension StandaloneMCPBackend {
             bytes = MacRomanCodec.encode(crText) ?? Data(crText.utf8)
         }
 
-        let resolvedFinderInfo: FinderInfo?
-        if fileType != nil || creator != nil {
-            var fi = FinderInfo()
-            fi.fileType = FourCharCode(fileType ?? "TEXT")
-            fi.creator = FourCharCode(creator ?? "ttxt")
-            resolvedFinderInfo = fi
-        } else if encoding.lowercased() != "base64" {
-            var fi = FinderInfo()
-            fi.fileType = FourCharCode("TEXT")
-            fi.creator = FourCharCode("ttxt")
-            resolvedFinderInfo = fi
-        } else {
-            resolvedFinderInfo = nil
+        // The type and creator of a new file. An existing file keeps its own.
+        var newFileInfo: FinderInfo?
+        if fileType != nil || creator != nil || encoding.lowercased() != "base64" {
+            var info = FinderInfo()
+            info.fileType = .text
+            info.creator = .simpleText
+            newFileInfo = info
         }
+        let newInfo = newFileInfo
 
         return try await withAFPVolume(sessionID, volume: volume) { session, volName in
             let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-            try await self.withRemoteParent(session: session, slashPath: normPath, createParents: createParents) { leaf in
-                if overwrite {
-                    try await session.replaceFile(leaf) { name in
-                        try await session.upload(bytes, resourceFork: Data(), finderInfo: resolvedFinderInfo, to: name)
-                    }
-                } else {
-                    try await session.upload(bytes, resourceFork: Data(), finderInfo: resolvedFinderInfo, to: leaf)
-                }
+            let written = try await self.withRemoteParent(session: session, slashPath: normPath, createParents: createParents) { leaf in
+                try await session.writeDataFork(
+                    bytes,
+                    to: leaf,
+                    type: fileType.flatMap { $0.isEmpty ? nil : Utilities.FourCharCode($0) },
+                    creator: creator.flatMap { $0.isEmpty ? nil : Utilities.FourCharCode($0) },
+                    newFileInfo: newInfo,
+                    overwrite: overwrite
+                )
             }
             return .object([
                 "session_id": .string(sessionID),
                 "path": .string(normPath),
                 "bytes_written": .int(bytes.count),
-                "file_type": resolvedFinderInfo.map { .string($0.fileType.stringValue) } ?? .null,
-                "creator": resolvedFinderInfo.map { .string($0.creator.stringValue) } ?? .null,
+                "file_type": written.finderInfo.map { .string($0.fileType.stringValue) } ?? .null,
+                "creator": written.finderInfo.map { .string($0.creator.stringValue) } ?? .null,
+                "resource_fork_bytes": .int(written.resourceForkLength),
             ])
         }
     }
@@ -625,6 +621,11 @@ extension StandaloneMCPBackend {
     /// Reads a host file. Devices and pipes are refused: they can be endless, or never answer, and the
     /// backend serves no one else meanwhile.
     static func readLocalFile(_ path: String) throws -> Data {
+        try Data(contentsOf: try readableLocalFile(path))
+    }
+
+    /// The file at `path`, when ``readLocalFile(_:)`` would read it.
+    static func readableLocalFile(_ path: String) throws -> URL {
         let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         guard attributes[.type] as? FileAttributeType == .typeRegular else {
@@ -633,7 +634,14 @@ extension StandaloneMCPBackend {
         guard (attributes[.size] as? NSNumber)?.int64Value ?? 0 <= maxLocalFileBytes else {
             throw AfterTalkMCPError.invalidArgument("'\(path)' is larger than 2 GB.")
         }
-        return try Data(contentsOf: url)
+        return url
+    }
+
+    /// The HFS volume in a disk image. A Disk Copy 6 (NDIF) image has its chunk map in the resource fork
+    /// (docs/reverse-engineering/08-archives-media.md, section 3.2), so both forks are read.
+    private func openDiskImage(target: FileTarget) async throws -> HFSVolume {
+        let image = try await extractClassicMacFile(target: target)
+        return try HFSVolume.parse(dataFork: image.dataFork, resourceFork: image.resourceFork)
     }
 
     func loadRawDataFork(target: FileTarget) async throws -> Data {
@@ -676,7 +684,7 @@ extension StandaloneMCPBackend {
             )
 
         case .local(let rawPath):
-            let expanded = try resolveLocalPath(rawPath)
+            let expanded = try resolveLocalMacFile(rawPath)
             let url = URL(fileURLWithPath: expanded)
             let data = try Self.readLocalFile(expanded)
             let rsrc = MetadataPreserver.readResourceFork(at: expanded) ?? Data()
@@ -695,8 +703,7 @@ extension StandaloneMCPBackend {
             )
 
         case .diskImage(let source, let innerPath):
-            let imgData = try await loadRawDataFork(target: source)
-            let vol = try HFSVolume.parse(imgData)
+            let vol = try await openDiskImage(target: source)
             let item = try vol.item(at: MCPPathNormalizer.normalizeComponents(innerPath, volumeName: vol.volumeName))
             return try vol.extractFile(item)
 

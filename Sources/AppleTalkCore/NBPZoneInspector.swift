@@ -607,6 +607,15 @@ public enum NBPDiscoverFormatter {
 // MARK: - Multi-Zone NBP Discovery Extension on AppleTalkZoneDiscovery
 
 extension AppleTalkZoneDiscovery {
+    /// The one to use of several that have the same name: names are only unique within a zone (*Inside AppleTalk*,
+    /// 2nd Ed., Ch. 7), so one in this computer's own zone goes first.
+    public static func nearest<Match>(
+        of matches: [Match], router: AppleTalkRouterInfo?, zone: (Match) -> String
+    ) -> Match? {
+        let ownZone = AppleTalkNameCodec.normalizedBytes(router?.effectiveNBPZone(for: "*") ?? "*")
+        return matches.first { AppleTalkNameCodec.normalizedBytes(zone($0)) == ownZone } ?? matches.first
+    }
+
     /// Maximum number of zones queried concurrently in a single NBP batch.
     ///
     /// Per *Inside AppleTalk*, 2nd Ed., Ch. 7 Fig. 7-1 (p. 7-14), the NBP ID field is 1 byte;

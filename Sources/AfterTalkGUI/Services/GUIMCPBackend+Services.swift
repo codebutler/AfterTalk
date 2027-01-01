@@ -8,8 +8,10 @@
 
 import Foundation
 import MCP
+import AfterTalkDaemon
 import AfterTalkMCP
 import AppleTalkCore
+import Shared
 
 extension GUIMCPBackend {
 
@@ -110,19 +112,22 @@ extension GUIMCPBackend {
         // there: they would replace the user's shared folders, accounts and ports for good. A service
         // with settings of its own runs beside the app's. The packet monitor has nothing to save.
         let hasOwnSettings = !cfg.isEmpty || lowerKind == "lpr"
-        if hasOwnSettings && guiID != "gui:packet_monitor" && guiID != "gui:backup" {
-            // Status and stop requests with such an ID go to the app's service.
-            if let serviceID, resolveGUIServiceID(serviceID) != nil {
-                throw AfterTalkMCPError.invalidArgument(
-                    "The service ID '\(serviceID)' belongs to a service of the app. Choose another ID."
-                )
-            }
-            return try await standalone.startService(kind: kind, config: config, serviceID: serviceID)
+        if hasOwnSettings && guiID != "gui:packet_monitor" {
+            return try await startSeparateService(kind: kind, config: config, serviceID: serviceID)
         }
 
         // The app's service must not take over the ID of one that runs beside it, which could then not be stopped.
         if let serviceID, (try? await standalone.serviceStatus(serviceID: serviceID)) != nil {
             throw AfterTalkMCPError.invalidArgument("The service ID '\(serviceID)' is in use. Choose another ID.")
+        }
+
+        // A network that the app's monitor can't show gets a separate one.
+        var monitorTransport: AppleTalkToolTransportSpec?
+        if guiID == "gui:packet_monitor" {
+            guard let transport = try await packetMonitorTransport(cfg) else {
+                return try await startSeparateService(kind: kind, config: config, serviceID: serviceID)
+            }
+            monitorTransport = transport
         }
 
         let alreadyRunning = guiID == "gui:retro_proxy"
@@ -134,10 +139,10 @@ extension GUIMCPBackend {
                 let effectiveID = registerAlias(serviceID, for: guiID)
                 return try await serviceStatus(serviceID: effectiveID)
             }
-            return try await standalone.startService(kind: kind, config: config, serviceID: serviceID)
+            return try await startSeparateService(kind: kind, config: config, serviceID: serviceID)
         }
 
-        await MainActor.run {
+        await MainActor.run { [monitorTransport] in
             switch guiID {
             case "gui:file_sharing":
                 let svc = appState.fileSharingService
@@ -206,15 +211,10 @@ extension GUIMCPBackend {
                 )
 
             case "gui:packet_monitor":
-                let iface = cfg["interface"]?.stringValue
-                    ?? cfg["transport"]?.objectValue?["interface"]?.stringValue
-                    ?? (appState.links.defaultInterface.isEmpty ? appState.links.interfaces.first : appState.links.defaultInterface)
-                    ?? NetworkInterfaces.defaultEthernetInterface()
                 if let protos = cfg["protocols"]?.arrayValue?.compactMap(\.stringValue) {
                     Self.applyPacketMonitorFilters(protos, to: appState.packetMonitor)
                 }
-                let useXPC = appState.shouldUseHelper(forInterface: iface)
-                appState.packetMonitor.start(transport: .etherTalk(interface: iface, useXPC: useXPC))
+                if let monitorTransport { appState.packetMonitor.start(transport: monitorTransport) }
 
             case "gui:backup":
                 appState.backupService.startScheduler()
@@ -286,6 +286,41 @@ extension GUIMCPBackend {
             "aftertalk://gui/state/services"
         )
         return try await serviceStatus(serviceID: effectiveID)
+    }
+
+    /// Starts a service that runs beside the app's own.
+    private func startSeparateService(kind: String, config: [String: Value]?, serviceID: String?) async throws -> Value {
+        // Status and stop requests with such an ID go to the app's service.
+        if let serviceID, resolveGUIServiceID(serviceID) != nil {
+            throw AfterTalkMCPError.invalidArgument(
+                "The service ID '\(serviceID)' belongs to a service of the app. Choose another ID."
+            )
+        }
+        return try await standalone.startService(kind: kind, config: config, serviceID: serviceID)
+    }
+
+    /// The network that `config` names for the packet monitor, with the app's own interface as the default.
+    ///
+    /// - Returns: `nil` when only a separate service can capture on it.
+    @MainActor
+    func packetMonitorTransport(_ config: [String: Value]) throws -> AppleTalkToolTransportSpec? {
+        guard let appState else { return nil }
+        var spec = try TransportSpec.decodeChecked(from: config["transport"].map(DaemonValue.fromMCPValue)) ?? TransportSpec()
+        if spec.interface == nil { spec.interface = config["interface"]?.stringValue }
+        let usual = appState.links.defaultInterface.isEmpty
+            ? appState.links.interfaces.first : appState.links.defaultInterface
+        switch try spec.resolveNetworkTransport(
+            defaultInterface: usual ?? NetworkInterfaces.defaultEthernetInterface()
+        ).transport {
+        case .etherTalk(let interface):
+            return .etherTalk(interface: interface, useXPC: appState.shouldUseHelper(forInterface: interface))
+        case .ltoUDP(let group, let port):
+            return .ltoUDP(group: group, port: port)
+        case .aurp(let peerHost, let peerPort, let localPort):
+            return .aurp(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        case .tashTalk, .tcp:
+            return nil
+        }
     }
 
     // MARK: - Stop Service

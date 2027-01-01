@@ -536,6 +536,19 @@ struct ClassicMacUnpackerTests {
         #expect(throws: ClassicMacArchiveError.self) { _ = try ClassicMacUnpacker.unpack(dataFork: single, filename: "One.sit") }
     }
 
+    @Test("Quick Look opens a Disk Copy 6 image, whose map is in the resource fork")
+    func quickLookNDIF() throws {
+        var builder = HFSImageBuilder(volumeName: "Install", totalBlocks: 32)
+        builder.addFile("Read Me", type: "TEXT", creator: "ttxt", dataFork: Data("hi".utf8))
+        let volume = builder.build()
+        // The chunk with the volume starts after 84 other bytes, so the data fork alone is no volume.
+        let fork = Self.patchBcem(Self.buildNDIFResourceFork(forRawHFS: volume), [0x84: 84])
+        let data = Data(repeating: 0x55, count: 84) + volume
+        let found = try #require(QuickLookClassifier.inspectArchiveSummary(data: data, resourceFork: fork, filename: "Install.img"))
+        #expect(found.volume?.volumeName == "Install")
+        #expect(found.summary.canOpenInBrowser)
+    }
+
     /// Overwrites big-endian words of the `'bcem'` resource made by ``buildNDIFResourceFork``.
     private static func patchBcem(_ rsrc: Data, _ words: [Int: UInt32]) -> Data {
         var out = rsrc

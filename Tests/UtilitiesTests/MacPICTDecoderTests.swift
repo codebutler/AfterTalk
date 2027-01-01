@@ -469,6 +469,23 @@ import Testing
         #expect(pixel(in: img, x: 63, y: 0) == (255, 255, 255, 255))
     }
 
+    /// *Inside Macintosh: Imaging with QuickDraw*, Appendix A: opcode 0x0014 sets the fill pattern.
+    @Test("A pattern that is one color is drawn in that color, and a later plain pattern replaces it")
+    func colorFillPattern() throws {
+        func words(_ values: [UInt16]) -> Data {
+            values.reduce(into: Data()) { $0.append(contentsOf: [UInt8($1 >> 8), UInt8($1 & 0xFF)]) }
+        }
+        var pict = words([0, 0, 0, 16, 16, 0x0011, 0x02FF, 0x0C00, 0xFFFE, 0, 0, 0x48, 0, 0x48, 0, 0, 16, 16, 0, 0])
+        pict += words([0x0014, 2, 0xAA55, 0xAA55, 0xAA55, 0xAA55, 0xFFFF, 0, 0]) // Red, gray for old Macs.
+        pict += words([0x0034, 0, 0, 16, 8])
+        pict += words([0x000A, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0x0034, 0, 8, 16, 16, 0x00FF])
+        let image = try #require(MacPICTDecoder.decode(pict))
+        for y in 0..<16 {
+            #expect(pixel(in: image, x: 3, y: y) == (255, 0, 0, 255))
+            #expect(pixel(in: image, x: 12, y: y) == (0, 0, 0, 255))
+        }
+    }
+
     @Test func workBeyondThePixelBudgetStopsDecoding() throws {
         var d = pictV1(width: 10, height: 10)
         d.append(0x31) // PaintRect: drawn before the budget runs out
