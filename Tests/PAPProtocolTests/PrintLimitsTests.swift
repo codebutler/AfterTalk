@@ -25,6 +25,16 @@ struct PrintLimitsTests {
         #expect(state.pageCount == .max)
     }
 
+    @Test("A job of nothing but line ends is read without a list of its lines", .timeLimit(.minutes(1)))
+    func manyLines() {
+        let job = Data("%!PS-Adobe-2.0\r\n%%Title: (Report)\n".utf8) + Data(repeating: 0x0A, count: 8_000_000)
+            + Data("%%Page: 1 1\r%%+ more\r%%Page: 2 2\n%%Trailer\n%%Pages: 2".utf8)
+        let metadata = PostScriptMetadata.parse(job)
+        #expect(metadata.title == "Report")
+        #expect(metadata.pages == 2)
+        #expect(!metadata.isQueryJob)
+    }
+
     @Test("idiv reports PostScript errors instead of trapping", arguments: [
         ("7 2 idiv =", "3"), ("-7 2 idiv =", "-3"), ("1 0 idiv =", "undefinedresult"),
         ("1e300 1 idiv =", "rangecheck"), ("-9223372036854775808 -1 idiv =", "undefinedresult"),

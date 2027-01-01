@@ -71,6 +71,7 @@ struct FileBrowserScreen: Screen {
                     }
                 }
 
+                let _ = cancelDragReleasedWithoutItems()
                 switch session.viewMode {
                 case .icon:
                     iconGridView
@@ -447,6 +448,15 @@ struct FileBrowserScreen: Screen {
             session.listDragCandidateNodeID = item.nodeID
             session.listDragStartGlobalPos = UI.globalMousePos
         }
+    }
+
+    /// Ends a drag whose mouse button is up while the folder loads or could not be loaded. The items are not
+    /// drawn then, and once they are back the pointer is somewhere else.
+    private func cancelDragReleasedWithoutItems() {
+        guard session.isLoading || !session.error.isEmpty,
+              !UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue)) else { return }
+        session.cancelDrag()
+        if appState?.activeDrag?.sourceSession === session { appState?.activeDrag = nil }
     }
 
     private func updateListDragState() {

@@ -229,9 +229,18 @@ struct NetworkMapDropActionTests {
         #expect(anaAction == .copyViaANA(nodeID: anaMac.id, hostName: "PowerMac 7100"))
         #expect(anaAction?.placardTitle == "Copy Items to PowerMac 7100")
 
-        let tbAction = NetworkMapDropResolver.resolveAction(for: tbMac, payload: payload)
-        #expect(tbAction == .sendViaTimbuktu(nodeID: tbMac.id, hostName: "Mac Plus"))
-        #expect(tbAction?.placardTitle == "Send to Mac Plus")
+        // A folder from an AfterTalk window can't be copied this way.
+        func inApp(_ items: [NetworkMapDroppedItem]) -> NetworkMapDropPayloadSummary {
+            NetworkMapDropPayloadSummary(source: .inAppAFPItems, items: items)
+        }
+        let folder = NetworkMapDroppedItem(filename: "Games", isDirectory: true)
+        let file = NetworkMapDroppedItem(filename: "ReadMe")
+        #expect(NetworkMapDropResolver.resolveAction(for: anaMac, payload: inApp([folder])) == nil)
+        #expect(NetworkMapDropResolver.resolveAction(for: anaMac, payload: inApp([file])) == anaAction)
+
+        // AfterTalk has no way to drop files on a Mac that only has Timbuktu.
+        #expect(!NetworkMapDropResolver.isNodeDroppable(tbMac))
+        #expect(NetworkMapDropResolver.resolveAction(for: tbMac, payload: payload) == nil)
     }
 
     // MARK: - Center AfterTalk Hub Node Tests

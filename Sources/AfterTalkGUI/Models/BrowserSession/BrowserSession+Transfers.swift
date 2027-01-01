@@ -75,7 +75,7 @@ extension BrowserSession {
 
     /// Download one or more files and/or folders into a chosen local destination directory
     func downloadItems(_ targetItems: [AFPFileInfo], to destinationDirectoryURL: URL) {
-        guard !targetItems.isEmpty, !isTransferring else { return }
+        guard !targetItems.isEmpty, !refuseIfTransferring() else { return }
         let client = self.client
         let volumeID = self.volumeID
         let pairs: [(item: AFPFileInfo, parentDirID: UInt32)] = operationItems(targetItems).map {
@@ -222,7 +222,7 @@ extension BrowserSession {
 
     /// Upload one or more local files and/or directories recursively into `currentDirectoryID`
     func uploadURLs(_ urls: [URL], autoDecodeArchives: Bool = false) {
-        guard !urls.isEmpty, !isTransferring, !refuseIfReadOnly() else { return }
+        guard !urls.isEmpty, !refuseIfReadOnly(), !refuseIfTransferring() else { return }
         let client = self.client
         let volumeID = self.volumeID
         let rootDirID = self.currentDirectoryID

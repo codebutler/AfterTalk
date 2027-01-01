@@ -58,8 +58,13 @@ struct ChatPersonRow: Equatable {
     /// The people in the Lobby under their AfterTalk computers, this one first. A computer with one person has
     /// a row of its own too: "Radia, Studio" would look like someone at a Mac called Studio.
     ///
-    /// - Parameter known: Who the user has a conversation with. Those who are not here come last.
-    static func tree(_ nodes: [LobbyNode], known: [ChatCorrespondent] = []) -> [ChatPersonRow] {
+    /// - Parameters:
+    ///   - known: Who the user has a conversation with. Those who are not here come last.
+    ///   - writers: Who wrote in the room lately. Those who are not here come last too, so that they can be
+    ///     answered or blocked.
+    static func tree(
+        _ nodes: [LobbyNode], known: [ChatCorrespondent] = [], writers: [LobbyWriter] = []
+    ) -> [ChatPersonRow] {
         let shown = EmojiPictures.readable
         let present = Set(nodes.filter { node in node.isBlocked || node.people.contains { $0.computer == nil } }.map(\.id))
         let away = known.filter { !present.contains($0.address.node) }.flatMap { person -> [ChatPersonRow] in
@@ -70,6 +75,24 @@ struct ChatPersonRow: Equatable {
                 ChatPersonRow(kind: .computer, name: "\(place), away", detail: detail, computer: computer, correspondent: person),
                 ChatPersonRow(kind: .member, name: name, detail: detail, computer: computer, correspondent: person),
             ]
+        }
+        let listed = Set(nodes.map(\.id)).union(known.map(\.address.node))
+        let gone = writers.filter { !listed.contains($0.id) }.flatMap { writer -> [ChatPersonRow] in
+            let node = LobbyNode(id: writer.id, name: writer.name, isSelf: false, people: [writer.user ?? writer.person])
+            let computer = ChatPersonRow.Computer(id: writer.id, name: writer.name, isHere: false)
+            let user = writer.user.map { ChatCorrespondent(node: node, person: $0) }
+            let people = [writer.user, writer.person == writer.user ? nil : writer.person].compactMap(\.self)
+            let title = ChatPersonRow(
+                kind: .computer, name: "\(shown(writer.name)), away",
+                detail: "\(shown(writer.person.name)) wrote here and has left.", computer: computer, correspondent: user
+            )
+            return [title] + people.map { person in
+                ChatPersonRow(
+                    kind: .member, name: [person.name, person.computer].compactMap { $0.map(shown) }.joined(separator: ", "),
+                    detail: "\(shown(person.name)) wrote here and has left.", computer: computer,
+                    correspondent: person == writer.user ? user : nil
+                )
+            }
         }
         return (nodes.filter(\.isSelf) + nodes.filter { !$0.isSelf }).flatMap { node -> [ChatPersonRow] in
             let computer = node.isSelf ? nil : ChatPersonRow.Computer(id: node.id, name: node.name)
@@ -91,6 +114,6 @@ struct ChatPersonRow: Equatable {
                         nickname: node.isSelf && person.computer == nil ? nil : person.name
                     )
                 }
-        } + away
+        } + away + gone
     }
 }

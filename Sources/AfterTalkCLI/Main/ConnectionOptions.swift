@@ -131,7 +131,7 @@ struct AFPLoginOptions: ParsableArguments {
 
     /// Explicit input takes priority over the matching saved login. A non-TCP
     /// transport describes a network, not an individual file server.
-    func password(for network: NetworkTransport? = nil) async throws -> String? {
+    func password(for network: NetworkTransport? = nil) async throws -> String {
         if let password = try await givenPassword() { return password }
         if let network, case .tcp = network, let user, !user.isEmpty {
             let saved: String? = await withCheckedContinuation { continuation in
@@ -145,11 +145,22 @@ struct AFPLoginOptions: ParsableArguments {
         }
         print("Password: ", terminator: "")
         fflush(nil)
-        return await TerminalHelpers.readPasswordAsync()
+        guard let typed = await TerminalHelpers.readPasswordAsync() else {
+            throw CLIError.commandFailed("No password given. Type it, or use --password-stdin or AFTERTALK_PASSWORD.")
+        }
+        return typed
     }
 }
 
 extension AFPLoginMethod {
+    /// Checks the `--uam` option of a command that changes a password. Guests have none, and DHX2 is not supported.
+    static func validate(passwordChangeUAM uam: String?) throws {
+        guard let uam else { return }
+        guard let method = AFPLoginMethod(name: uam), method != .guest, method != .dhx2 else {
+            throw ValidationError("Invalid --uam '\(uam)'. Use 'cleartext', 'randnum', '2way', or 'dhcast128'.")
+        }
+    }
+
     /// Checks a `--uam` option.
     static func validate(uam: String?, user: String?) throws {
         guard let uam else { return }

@@ -584,12 +584,14 @@ final class BackupService {
         return saved
     }
 
-    func removeJob(id: String) async {
+    /// - Returns: Whether there was one with that ID.
+    @discardableResult
+    func removeJob(id: String) async -> Bool {
         let removed = await manager.listJobs().first { $0.id == id }
         await manager.removeJob(id: id)
-        if let removed {
-            PasswordSlots.login.forgetOwnPassword(of: removed)
-        }
+        guard let removed else { return false }
+        PasswordSlots.login.forgetOwnPassword(of: removed)
+        return true
     }
 
     private func upsertAndSelect(job: AFPBackupJobConfig, password: String?) {

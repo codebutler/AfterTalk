@@ -121,7 +121,7 @@ extension BrowserSession {
         isOperationRunning = true
         operationError = ""
         let targetDirID = directoryID(for: item)
-        Task { @MainActor in
+        afterEarlierItemChanges { [self] in
             var succeeded = false
             do {
                 try await client.rename(
@@ -195,7 +195,7 @@ extension BrowserSession {
 
     /// Server-side copy into `destDirID`, or next to each original when it is `nil` (Duplicate).
     private func copyItems(_ clipboard: FileClipboard, to destDirID: UInt32?) {
-        guard !clipboard.items.isEmpty, !isTransferring, !refuseIfReadOnly() else { return }
+        guard !clipboard.items.isEmpty, !refuseIfReadOnly(), !refuseIfTransferring() else { return }
 
         let totalBytes = ForkLengths.total(of: clipboard.items)
 

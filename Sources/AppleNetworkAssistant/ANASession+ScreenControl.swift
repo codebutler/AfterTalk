@@ -144,17 +144,23 @@ extension ANASession {
         let sid = activeScreenSessionID
         activeScreenSessionID = 0
         if !isClosed, sid != 0 {
-            // A classic client replays queued `0x20` events later and drops those still waiting when
-            // `0x23 sub=3` arrives, so a click or key sent just before would be lost.
-            if let sent = lastInputSent {
-                try? await Task.sleep(until: sent + .milliseconds(500), clock: .continuous)
-            }
+            await waitForInputToArrive()
             // Wait for the `0x0000` reply to `0x23 sub=3` BEFORE closing the stream so the
             // workstation cleanly ends the session and removes the observe indicator.
             let payload = ANAWireCodec.encodeScreenControl(.stop(sessionID: sid))
             _ = try? await sendStatusRPC(handlerID: ANAOpcodes.screenControl, payload: payload)
         }
         endScreenStream()
+    }
+
+    /// Waits until the workstation has had time for the input sent last.
+    ///
+    /// A classic client replays queued `0x20` events later and drops those still waiting when `0x23 sub=3`
+    /// arrives, so a click or key sent just before would be lost.
+    internal func waitForInputToArrive() async {
+        guard let sent = lastInputSent else { return }
+        // A task of its own, so that it also waits if the caller is cancelled.
+        await Task { try? await Task.sleep(until: sent + .milliseconds(500), clock: .continuous) }.value
     }
 
     /// Ends the stream when the observed workstation says that it stops (`0x23 sub=6`, or `sub=3`), as it does when its

@@ -377,8 +377,9 @@ final class BonjourAFPBrowser {
         probeTasks[id]?.cancel()
         let probeQueue = queue
         probeTasks[id] = Task { [weak self] in
-            let outcome = await Self.probeEndpoint(endpoint, queue: probeQueue)
-            guard !Task.isCancelled else { return }
+            guard let outcome = await ServerProbes.shared.run({
+                await Self.probeEndpoint(endpoint, queue: probeQueue)
+            }), !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, self.generation == gen else { return }
                 self.probeTasks.removeValue(forKey: id)

@@ -378,21 +378,24 @@ final class PrintSharingService {
         }
     }
 
+    /// The folder for print jobs, or `nil` if none is set. A typed "~" is the user's home folder.
+    var outputDirectoryURL: URL? {
+        let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        return path.isEmpty ? nil : URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
     var currentOutputMode: PrintOutputMode? {
         let kind = PrintDestinationKind(rawValue: destinationKind) ?? .savePDF
         switch kind {
         case .savePDF:
-            let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !path.isEmpty else { return nil }
-            return .savePDF(directory: URL(fileURLWithPath: path))
+            guard let directory = outputDirectoryURL else { return nil }
+            return .savePDF(directory: directory)
         case .savePNG:
-            let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !path.isEmpty else { return nil }
-            return .savePNG(directory: URL(fileURLWithPath: path))
+            guard let directory = outputDirectoryURL else { return nil }
+            return .savePNG(directory: directory)
         case .savePostScript:
-            let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !path.isEmpty else { return nil }
-            return .savePostScript(directory: URL(fileURLWithPath: path))
+            guard let directory = outputDirectoryURL else { return nil }
+            return .savePostScript(directory: directory)
         case .cupsPrinter:
             let name = cupsPrinterName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return nil }
@@ -654,9 +657,7 @@ final class PrintSharingService {
     }
 
     func openOutputFolder() {
-        let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !path.isEmpty else { return }
-        let url = URL(fileURLWithPath: path)
+        guard let url = outputDirectoryURL else { return }
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         PlatformBridge.openURL(url)
     }

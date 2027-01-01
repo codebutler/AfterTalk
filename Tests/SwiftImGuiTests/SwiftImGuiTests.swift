@@ -857,8 +857,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
         isPalette: Bool,
         isModal: Bool,
         parentKey: String?,
-        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>,
-        iniFilename: UnsafePointer<CChar>?
+        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>
     ) -> NativeWindowHandle? {
         let prev = ImGui.GetCurrentContext()
         guard let ctx = ImGuiBootstrap.configureContext(
@@ -866,7 +865,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
             showsMainWindow: false,
             sharedFontAtlas: sharedFontAtlas,
             nativeWindowMode: true,
-            iniFilename: iniFilename
+            iniFilename: nil
         ) else {
             ImGui.SetCurrentContext(prev)
             return nil
@@ -1262,6 +1261,84 @@ struct NativeWindowManagerLifecycleTests {
         stepFrames()
         #expect(mgr.activeOverlayCount == 1)
         #expect((host.popupAnchorByKey.values.first?.y ?? 0) > 100)
+    }
+
+    /// Runs `body` with a window manager whose native windows are not shown. It gets a function that
+    /// draws one frame.
+    private func withNativeWindows(
+        @UIBuilder _ content: @escaping () -> Void,
+        _ body: (MockNativeWindowHost, NativeWindowManager, () -> Void) throws -> Void
+    ) throws {
+        let atlas = try #require(CImGui_CreateSharedFontAtlas())
+        let root = try #require(ImGuiBootstrap.configureContext(
+            dpiScale: 1, showsMainWindow: false, sharedFontAtlas: atlas, nativeWindowMode: true
+        ))
+        ImGui.GetIO().pointee.BackendFlags |= Int32(ImGuiBackendFlags_RendererHasTextures.rawValue)
+        CImGui_LoadDefaultVectorFont(13.0)
+        let host = MockNativeWindowHost()
+        let manager = NativeWindowManager.shared
+        manager.start(host: host, rootContext: root, sharedFontAtlas: atlas)
+        defer {
+            manager.stop()
+            ImGui.DestroyContext(root)
+            CImGui_DestroySharedFontAtlas(atlas)
+        }
+        try body(host, manager) {
+            ImGuiBootstrap.prepareFrame()
+            manager.beginFrame()
+            UIBuilder.render { content() }
+            WindowFocusTracker.shared.endFrame()
+            manager.endFrame()
+        }
+    }
+
+    @Test("The system's close button closes a dialog that has no binding of its own")
+    func systemCloseOfModal() throws {
+        @MainActor final class Scene {
+            @State var opens = false
+            var dismissed = 0
+        }
+        let scene = Scene()
+        try withNativeWindows({
+            Window("Main###main", size: ImVec2(400, 300)) {
+                OpenPopupTrigger("Ask###ask", trigger: scene.$opens)
+                PopupModal("Ask###ask", size: ImVec2(200, 0), onDismiss: { scene.dismissed += 1 }) { Text("Really?") }
+            }
+        }) { host, manager, frame in
+            frame()
+            scene.opens = true
+            for _ in 0..<3 { frame() }
+            let dialog = try #require(host.handlesByKey.values.first { $0.key != "###main" })
+            dialog.pendingOSClose = true
+            for _ in 0..<3 { frame() }
+            #expect(scene.dismissed == 1)
+            #expect(host.destroyedKeys.contains(dialog.key) && manager.activeWindowCount == 1)
+        }
+    }
+
+    @Test("A menu that hangs from the right edge of its button stays there when its width changes")
+    func menuKeepsItsRightEdge() throws {
+        var item = "Short", opens = false
+        try withNativeWindows({
+            Window("Main###main", size: ImVec2(400, 300)) {
+                let _ = {
+                    if opens { NativeWindowManager.shared.openPopup(id: "menu", anchor: ImVec2(300, 50), pivotX: 1) }
+                    opens = false
+                }()
+                Popup("menu") { MenuItem(item) {} }
+            }
+        }) { host, _, frame in
+            frame()
+            opens = true
+            for _ in 0..<4 { frame() }
+            let menu = try #require(host.handlesByKey.values.first { $0.isPopup })
+            let before = menu.currentSize.x
+            item = String(repeating: "Much longer ", count: 6)
+            for _ in 0..<4 { frame() }
+            #expect(menu.currentSize.x > before)
+            let anchor = try #require(host.popupAnchorByKey[menu.key])
+            #expect(anchor.x + menu.currentSize.x == 300 && anchor.y == 50)
+        }
     }
 
     @Test("Native combo popup opens, renders, and dismisses without crashing")
@@ -2024,6 +2101,63 @@ struct KeyboardNavigationTests {
             #expect(!scene.menuIsOpen && scene.dismissed == 0)
             pressEscape()
             #expect(scene.dismissed == 1)
+        }
+    }
+
+    @Test("An edit in a field keeps a text that is longer than the field's buffer")
+    func longTextIsKept() {
+        withHeadlessImGuiContext {
+            @MainActor final class Scene { @State var text = String(repeating: "a", count: 300) }
+            let scene = Scene()
+            @MainActor func frame() {
+                runHeadlessFrame {
+                    Window("LongText", size: ImVec2(300, 200), sizeCondition: .always) {
+                        InputText("##field", text: scene.$text, bufferSize: 16)
+                    }
+                }
+            }
+            frame()
+            UI.injectKeyPress(ImGuiKey_Tab)
+            for _ in 0..<3 { frame() }
+            UI.injectKeyPress(ImGuiKey_End)
+            frame()
+            UI.injectKeyPress(ImGuiKey_Backspace)
+            for _ in 0..<3 { frame() }
+            #expect(scene.text == String(repeating: "a", count: 299))
+        }
+    }
+
+    @Test("Menus show names as they are", arguments: ["", "###", "A##1", "Mac###x"])
+    func namesInMenus(name: String) {
+        withHeadlessImGuiContext {
+            @MainActor final class Scene { @State var choice: Int32 = 0 }
+            let scene = Scene()
+            var widths: [Float] = []
+            for _ in 0..<2 {
+                runHeadlessFrame {
+                    Window("Names", size: ImVec2(300, 200), sizeCondition: .always) {
+                        Group { MenuItem(name) {} }
+                        let _ = widths.append(ImGui.GetItemRectSize().x)
+                        Combo("##names", currentItem: scene.$choice, items: [name, name, "Other"])
+                    }
+                }
+            }
+            #expect(widths.allSatisfy { $0 > 0 })
+        }
+    }
+
+    @Test("A window with only a smallest size is not smaller")
+    func onlySmallestSize() {
+        withHeadlessImGuiContext {
+            var size = ImVec2(0, 0)
+            for _ in 0..<2 {
+                runHeadlessFrame {
+                    Window("Small", size: ImVec2(50, 50), sizeCondition: .always, minSize: ImVec2(200, 150)) {
+                        let _ = { size = ImGui.GetWindowSize() }()
+                    }
+                }
+            }
+            #expect(size.x == 200 && size.y == 150)
         }
     }
 

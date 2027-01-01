@@ -20,6 +20,8 @@ final class ChooserPrinters {
     @State var jobStatus: String = ""
     private var statusTask: Task<Void, Never>?
     private var jobTask: Task<Void, Never>?
+    /// Jobs that were started while another one is printing. They follow one after the other.
+    private var waitingJobs: [(fileURL: URL, printer: DiscoveredServer, fileRead: (@MainActor () -> Void)?)] = []
 
     /// Interface for printers that were found without one.
     var defaultInterface: () -> String = { "" }
@@ -121,10 +123,12 @@ final class ChooserPrinters {
         }
     }
 
+    /// Prints a file, after those that are still printing.
+    ///
     /// - Parameter fileRead: called when `fileURL` is no longer needed, also when nothing is printed.
     func printFile(_ fileURL: URL, to printer: DiscoveredServer, fileRead: (@MainActor () -> Void)? = nil) {
         guard !isPrinting else {
-            fileRead?()
+            waitingJobs.append((fileURL, printer, fileRead))
             return
         }
 
@@ -132,6 +136,7 @@ final class ChooserPrinters {
         guard !iface.isEmpty else {
             onError("No Network Interface", "No active network interface is available.")
             fileRead?()
+            printNextFile()
             return
         }
         let useXPC = usesHelper(iface)
@@ -160,6 +165,7 @@ final class ChooserPrinters {
                 self.isPrinting = false
                 self.jobStatus = ""
                 self.onError("Could Not Prepare File for Printing", "\(error)")
+                self.printNextFile()
                 return
             }
 
@@ -197,7 +203,14 @@ final class ChooserPrinters {
                 self.jobStatus = ""
                 self.onError("Print Failed", "\(error)")
             }
+            self.printNextFile()
         }
+    }
+
+    private func printNextFile() {
+        guard !isPrinting, !waitingJobs.isEmpty else { return }
+        let job = waitingJobs.removeFirst()
+        printFile(job.fileURL, to: job.printer, fileRead: job.fileRead)
     }
 
     func clearSelection() {
@@ -209,6 +222,9 @@ final class ChooserPrinters {
     func cancelTasks() {
         statusTask?.cancel()
         statusTask = nil
+        let waiting = waitingJobs
+        waitingJobs = []
+        for job in waiting { job.fileRead?() }
         jobTask?.cancel()
         jobTask = nil
     }

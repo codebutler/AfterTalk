@@ -237,7 +237,7 @@ struct TimeCommand: AsyncParsableCommand {
                     host: host,
                     port: port,
                     version: ntpVersion,
-                    timeout: .milliseconds(max(200, Int(timeout * 1000)))
+                    timeout: Duration.option(seconds: timeout, atLeast: 0.2)
                 )
                 print("SNTP Server: \(host):\(port)")
                 print("  Version:   NTPv\(result.reply.version) (stratum \(result.reply.stratum))")
@@ -265,7 +265,7 @@ struct TimeCommand: AsyncParsableCommand {
                         object: server,
                         type: TimeLordConstants.nbpType,
                         zone: zone,
-                        timeout: .milliseconds(max(500, Int(timeout * 1000)))
+                        timeout: Duration.option(seconds: timeout, atLeast: 0.5)
                     )
                     guard let first = tuples.first else {
                         throw ValidationError("No TimeLord server matching '\(server):\(TimeLordConstants.nbpType)@\(zone)' found on \(client.interface).")
@@ -278,7 +278,7 @@ struct TimeCommand: AsyncParsableCommand {
                     io: client.io,
                     localSocket: client.socket,
                     serverAddress: targetAddr,
-                    timeout: .milliseconds(max(200, Int(timeout * 1000)))
+                    timeout: Duration.option(seconds: timeout, atLeast: 0.2)
                 )
                 return (targetLabel, result)
             }
