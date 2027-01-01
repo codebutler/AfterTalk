@@ -267,6 +267,7 @@ extension StandaloneMCPBackend {
             "height": .int(frame.height),
             "pixel_depth": .int(frame.pixelDepth),
             "sequence_number": .int(Int(frame.sequenceNumber)),
+            "fully_drawn": .bool(frame.isFullyDrawn),
             "png_bytes": .int(png.count),
         ])
         return (payload, png)
@@ -334,14 +335,22 @@ extension StandaloneMCPBackend {
             var pngData: Data? = nil
             if captureScreenshot {
                 let settle = Duration.milliseconds(max(50, settleMilliseconds ?? 400))
-                try await Task.sleep(for: settle)
-                let snap = await session.latestFrame()
-                let png = snap.toPNG()
-                pngData = png
-                frameObj["width"] = .int(snap.width)
-                frameObj["height"] = .int(snap.height)
-                frameObj["pixel_depth"] = .int(snap.pixelDepth)
-                frameObj["png_bytes"] = .int(png.count)
+                do {
+                    let snap = try await session.waitForPicture(timeout: timeout, settleDuration: settle)
+                    let png = snap.toPNG()
+                    pngData = png
+                    frameObj["width"] = .int(snap.width)
+                    frameObj["height"] = .int(snap.height)
+                    frameObj["pixel_depth"] = .int(snap.pixelDepth)
+                    frameObj["fully_drawn"] = .bool(snap.isFullyDrawn)
+                    frameObj["png_bytes"] = .int(png.count)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // The input was sent, and may itself have ended the connection, such as a click on Shut Down.
+                    // An error for the whole call would make the caller send it again.
+                    frameObj["screenshot_error"] = .string(error.localizedDescription)
+                }
             }
             return (.object(frameObj), pngData)
         }

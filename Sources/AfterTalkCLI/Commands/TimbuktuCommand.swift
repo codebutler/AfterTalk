@@ -267,6 +267,9 @@ struct TimbuktuCommand: AsyncParsableCommand {
                 let png = frame.toPNG()
                 try png.write(to: URL(fileURLWithPath: out))
                 printLine("Captured \(frame.width)x\(frame.height) (\(frame.pixelDepth)-bit, seq \(frame.sequenceNumber)) -> \(out) (\(png.count) bytes)")
+                if !frame.isFullyDrawn {
+                    printLine("The picture may be incomplete: the host has not drawn the whole screen. Try a longer --settle-ms or --timeout.")
+                }
             }
         }
     }

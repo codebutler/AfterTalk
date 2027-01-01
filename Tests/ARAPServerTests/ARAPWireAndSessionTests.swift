@@ -14,6 +14,10 @@
 
 import Foundation
 import Testing
+#if !os(WASI)
+import NIOCore
+import NIOPosix
+#endif
 import AppleTalkCore
 import AppleTalkRouter
 @testable import ARAPServer
@@ -1033,6 +1037,19 @@ struct ARAPWireAndSessionTests {
     }
 
     #if !os(WASI)
+    /// Passes on what arrives until it has a whole `OK`, or fails when the connection closes.
+    private final class FirstAnswer: ChannelInboundHandler {
+        typealias InboundIn = ByteBuffer
+        private let promise: EventLoopPromise<String>
+        private var text = ""
+        init(promise: EventLoopPromise<String>) { self.promise = promise }
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            text += String(buffer: unwrapInboundIn(data))
+            if text.contains("OK") { promise.succeed(text) }
+        }
+        func channelInactive(context: ChannelHandlerContext) { promise.fail(ChannelError.eof) }
+    }
+
     @Test("ARAPServer accepts TCP dial-in connections and binds ephemeral port cleanly")
     func tcpServerLifecycle() async throws {
         let cfg = ARAPServerConfiguration(
@@ -1045,12 +1062,25 @@ struct ARAPWireAndSessionTests {
         )
         let server = ARAPServer(configuration: cfg)
         try await server.start()
+        let answer = MultiThreadedEventLoopGroup.singleton.any().makePromise(of: String.self)
 
         let snap = await server.snapshot()
         #expect(snap.isRunning == true)
         #expect(snap.network == 505)
         #expect(snap.zone == "Dial-In")
-        #expect((snap.tcpBoundPort ?? 0) > 0)
+        let port = try #require(snap.tcpBoundPort)
+
+        // The caller gets an answer to a modem command.
+        let call = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(FirstAnswer(promise: answer))
+                }
+            }
+            .connect(host: "127.0.0.1", port: Int(port)).get()
+        try await call.writeAndFlush(ByteBuffer(string: "AT\r")).get()
+        #expect(try await answer.futureResult.get().contains("OK"))
+        try? await call.close().get()
 
         await server.stop()
         let stopped = await server.snapshot()

@@ -71,7 +71,7 @@ public struct CrashStackFrame: Sendable, Codable, Equatable {
 // MARK: - Pending Crash File Parser (Linux POSIX Signal Handler Format)
 
 /// Parsed representation of a pending `.crash` file written by `CCrashSignalHandler`
-/// during a fatal POSIX signal (`SIGSEGV`, `SIGABRT`, `SIGILL`, `SIGBUS`, `SIGFPE`).
+/// during a fatal POSIX signal (`SIGSEGV`, `SIGABRT`, `SIGILL`, `SIGTRAP`, `SIGBUS`, `SIGFPE`).
 public struct PendingCrashReport: Sendable, Equatable {
     public let formatVersion: Int
     public let timestamp: Date

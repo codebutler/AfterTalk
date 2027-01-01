@@ -898,7 +898,6 @@ public enum DaemonServiceConfigParser {
             network: network,
             zone: cfg["zone"]?.stringValue,
             serverName: cfg["server_name"]?.stringValue,
-            banner: cfg["banner"]?.stringValue,
             allowGuest: allowGuest,
             users: users,
             maxConnectTimeSeconds: maxConnect,

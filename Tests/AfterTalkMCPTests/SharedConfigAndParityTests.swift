@@ -197,7 +197,6 @@ struct SharedConfigAndParityTests {
             physicalModemInit: "ATZ",
             network: 510,
             zone: "Remote",
-            banner: "Hello ARAP",
             allowGuest: false,
             users: [ARAPUserAccount(username: "pb", password: "pw")],
             maxConnectTimeSeconds: 3600

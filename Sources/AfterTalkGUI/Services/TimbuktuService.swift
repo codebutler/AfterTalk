@@ -95,6 +95,8 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
     var lastPointerY: Int = -1
     var wasLeftMouseDown: Bool = false
 
+    /// Keeps mouse and keyboard events in order on their way to the Mac.
+    let input = RemoteInputQueue()
     fileprivate var session: TimbuktuScreenSession?
     fileprivate var pumpTask: Task<Void, Never>?
 
@@ -418,7 +420,7 @@ final class TimbuktuService {
 
     func forwardInput(_ event: TimbuktuInputEvent, to window: TimbuktuRemoteScreenWindow) {
         guard window.isControlMode, let session = window.session else { return }
-        Task {
+        window.input.add {
             try? await session.sendInput(event)
         }
     }
@@ -434,7 +436,7 @@ final class TimbuktuService {
         window.capture.statusText = "Sent \(combo.displayName)"
         if isDemoMode { return }
         guard let session = window.session else { return }
-        Task {
+        window.input.add {
             try? await session.sendSpecialKeyCombo(combo)
         }
     }

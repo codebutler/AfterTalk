@@ -79,7 +79,7 @@ final class RetroProxyService: ManagedService {
         }
         let current = await http.configuration
         let new = try DaemonServiceConfigParser.parseRetroProxy(params).httpConfig
-        await http.updateConfiguration(RetroHTTPProxyConfiguration(
+        try await http.updateConfiguration(RetroHTTPProxyConfiguration(
             bindHost: current.bindHost,
             port: current.port,
             transformMode: params["mode"] != nil || params["transform_mode"] != nil ? new.transformMode : current.transformMode,
