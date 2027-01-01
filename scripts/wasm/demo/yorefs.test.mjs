@@ -517,3 +517,18 @@ test('a folder moved between volumes keeps its label and stays invisible', async
   await yorefs.mv('/home/aftertalk/Tree', '/Volumes/A/Back');
   assert.deepEqual(store.get('/Back/Icon folder').finderInfo, finderInfo);
 });
+
+test('an eject that fails is reported to AfterTalk\'s window', async () => {
+  const { createYoreFSImports } = await import('./yorefs.mjs');
+  const calls = [];
+  let sent = '';
+  const imports = createYoreFSImports({
+    onYoreFSUnmount: async () => { throw new Error('Changes could not be saved.'); },
+    getExports: () => ({ aftertalk_yorefs_mount_complete: (id, ok) => calls.push([id, ok, sent]) }),
+    readUTF8: () => '/Volumes/Work',
+    withWasmBytes: (bytes, body) => { sent = new TextDecoder().decode(bytes); body(1, bytes.length); },
+  });
+  imports.aftertalk_yorefs_unmount(0, 0);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(calls, [[0, 0, 'Changes could not be saved.']]);
+});

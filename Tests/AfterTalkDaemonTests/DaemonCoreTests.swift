@@ -139,10 +139,55 @@ struct DaemonCoreTests {
 
         await supervisor.shutdown()
         let remaining = await supervisor.listServiceSummaries()
-        #expect(remaining.isEmpty)
+        #expect(remaining.map(\.id) == ["afp", "proxy", "sntp"])
+        #expect(remaining.allSatisfy { $0.state == .stopped })
     }
 }
 
+#endif
+
+#if !os(WASI)
+@Suite("Services set by hand", .timeLimit(.minutes(1)))
+struct ServicesSetByHandTests {
+    private func clock(_ id: String, enabled: Bool, zone: String = "*") -> DaemonServiceConfig {
+        DaemonServiceConfig(id: id, kind: .timeServer, enabled: enabled, config: [
+            "enable_timelord": .bool(false), "enable_sntp": .bool(true),
+            "sntp_host": .string("127.0.0.1"), "sntp_port": .int(0), "zone": .string(zone),
+        ])
+    }
+
+    @Test("A reload leaves services as someone set them, unless their entry changed")
+    func reloadKeepsThem() async throws {
+        var config = DaemonConfig(hostName: "By hand")
+        config.services = [clock("stopped", enabled: true), clock("started", enabled: false)]
+        let supervisor = DaemonSupervisor(config: config)
+        _ = await supervisor.startConfiguredServices()
+        _ = try await supervisor.stopService(serviceID: "stopped")
+        _ = try await supervisor.startConfiguredService(serviceID: "started")
+        func running() async -> [String] {
+            await supervisor.listServiceSummaries().filter { $0.state == .running }.map(\.id).sorted()
+        }
+
+        config.services.append(clock("new", enabled: true))
+        let first = await supervisor.reloadConfig(config)
+        #expect(first.startedIDs == ["new"])
+        #expect(first.stoppedIDs.isEmpty)
+        #expect(await running() == ["new", "started"])
+
+        config.services[0] = clock("stopped", enabled: true, zone: "Lab")
+        config.services[1] = clock("started", enabled: false, zone: "Lab")
+        _ = await supervisor.reloadConfig(config)
+        #expect(await running() == ["new", "stopped"])
+
+        // A running service starts again with its new settings.
+        config.services[2] = clock("new", enabled: true, zone: "Lab")
+        let last = await supervisor.reloadConfig(config)
+        #expect(last.stoppedIDs == ["new"])
+        #expect(last.startedIDs == ["new"])
+        #expect(await running() == ["new", "stopped"])
+        await supervisor.shutdown()
+    }
+}
 #endif
 
 @Suite("Services that start only partly", .timeLimit(.minutes(1)))

@@ -78,6 +78,7 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
                 try await host.start()
             }
             let socket = try await bindSocket(nil)
+            sharedHost?.isOnlyForProbes(socket.boundAddress.socket)
             lock.withLock { ownSocket = socket }
         } catch {
             await stop()

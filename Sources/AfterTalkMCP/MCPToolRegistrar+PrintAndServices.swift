@@ -176,6 +176,12 @@ extension MCPToolRegistrar {
             let readOnlyActions: Set<String> = ["list_volumes", "list_messages", "list_jobs", "list_printers", "list_snapshots", "refresh", "get_logs", "list_presets", "list_images", "list_serial_ports"]
             let action = args["action"]?.stringValue?.lowercased() ?? ""
             return !readOnlyActions.contains(action)
+        }, staysOnThisComputer: { args in
+            // Lists that the service already has. Other parameters could name a folder or a server to look at, and
+            // `list_images` looks at a folder itself when no NetBoot service runs.
+            let lists: Set<String> = ["list_volumes", "list_messages", "list_jobs", "list_printers", "list_snapshots", "get_logs", "list_presets", "list_serial_ports"]
+            return lists.contains(args["action"]?.stringValue?.lowercased() ?? "")
+                && Set(args["params"]?.objectValue?.keys.map { $0 } ?? []).isSubset(of: ["job_id", "id", "after", "limit"])
         }) { args, _ in
             MCPValueCodec.result(try await backend.serviceAction(
                 serviceID: try reqString(args, "service_id"),

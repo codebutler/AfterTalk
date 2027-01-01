@@ -258,6 +258,13 @@ test('enterBrowserProfile handles active tab stop() failure gracefully and keeps
     assert.match(noticesB.created[0].status, /couldn’t save/i);
     assert.equal(locks.isHeld('aftertalk.demo.profile'), true);
 
+    // The notice in the tab that keeps running can be closed, so its unsaved work stays reachable.
+    const kept = noticesA.created.at(-1);
+    assert.match(kept.title, /couldn’t save everything/i);
+    assert.equal(kept.disabled, false);
+    kept.onRequestHandler();
+    assert.equal(kept.closed, true);
+
     // Clean up: release A directly and retry B so promise settles
     await ownershipA.release();
     noticesB.created[0].onRequestHandler();

@@ -369,7 +369,8 @@ final class OpsDriver: @unchecked Sendable {
     func connect(_ server: AppleTalkAddress, timeout: UInt32? = nil) async throws -> UInt32 {
         let r = try await call(.clientConnect) {
             $0.u16(server.network); $0.u8(server.node); $0.u8(server.socket)
-            if let timeout { $0.u32(timeout / 4); $0.u32(timeout) }
+            // An interval that does not fit twice in 32 bits must not stop the module.
+            if let timeout { $0.u32(timeout == .max ? timeout : timeout / 4); $0.u32(timeout) }
         }
         try #require(r.status == 0)
         var reader = RecordReader(r.payload)
@@ -499,6 +500,7 @@ struct EmbedClientOpsTests {
         let handle = try await c.connect(alpha.address)
         #expect(try await c.login(handle, 0) == 0)
         #expect(try await c.openVolume(handle, "Shared") == 1)
+        _ = try await c.connect(alpha.address, timeout: .max)
         await alpha.stop()
     }
 

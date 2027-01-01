@@ -786,6 +786,11 @@ jobs:
             echo "r2_enabled=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # First, because it empties the folder.
+      - name: Checkout
+        if: steps.checks.outputs.gpg_enabled == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
       - name: Download Linux .deb packages
         if: steps.checks.outputs.gpg_enabled == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -794,23 +799,14 @@ jobs:
           merge-multiple: true
           path: deb-inputs
 
-      - name: Pull existing APT pool from Cloudflare R2 (preserve older versions)
-        if: steps.checks.outputs.gpg_enabled == 'true' && steps.checks.outputs.r2_enabled == 'true'
+      # The index lists the packages of every stable release, so that older versions stay installable.
+      - name: Download .deb packages of earlier releases
+        if: steps.checks.outputs.gpg_enabled == 'true'
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-          R2_BUCKET: ${{ secrets.R2_BUCKET }}
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist/apt-repo/pool/main
-          # Fails the job on error: an index built from part of the pool would drop older versions.
-          # (An empty pool is not an error.)
-          aws s3 sync "s3://${R2_BUCKET}/apt/pool/main/" dist/apt-repo/pool/main/ \
-            --endpoint-url "$R2_ENDPOINT"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: ./scripts/download-release-debs.sh --repo "$REPO" --skip-tag "$TAG" --out-dir dist/apt-repo/pool/main/a/aftertalk
 
       - name: Build and GPG-sign static APT repository
         if: steps.checks.outputs.gpg_enabled == 'true'
@@ -832,6 +828,7 @@ jobs:
             printf '%s' "$APT_GPG_PRIVATE_KEY" | base64 --decode | gpg --batch --import
           fi
           KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/ { print $5; exit }')"
+          ./scripts/check-signing-key.sh "$KEY_ID"
 
           REPO_DIR="dist/apt-repo"
           mkdir -p "${REPO_DIR}/pool/main/a/aftertalk"
@@ -951,23 +948,6 @@ jobs:
           pattern: release-linux-*
           merge-multiple: true
           path: linux-inputs
-
-      - name: Pull existing Pacman repository from Cloudflare R2 (preserve older versions)
-        if: steps.checks.outputs.gpg_enabled == 'true' && steps.checks.outputs.r2_enabled == 'true'
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-          R2_BUCKET: ${{ secrets.R2_BUCKET }}
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist/arch-repo
-          # Fails the job on error, as for the APT pool.
-          aws s3 sync "s3://${R2_BUCKET}/arch/" dist/arch-repo/ \
-            --endpoint-url "$R2_ENDPOINT"
 
       - name: Build and GPG-sign Pacman repository in Arch Linux
         if: steps.checks.outputs.gpg_enabled == 'true'

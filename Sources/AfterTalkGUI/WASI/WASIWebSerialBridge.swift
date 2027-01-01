@@ -43,6 +43,11 @@ func aftertalk_serial_open(_ baudRate: Int32, _ hardwareFlowControl: Int32) -> I
 @_extern(wasm, module: "aftertalk_gui", name: "aftertalk_serial_tx")
 func aftertalk_serial_tx(_ dataPtr: UnsafeRawPointer?, _ dataLen: Int32)
 
+/// Opens the port of the last `aftertalk_serial_open` again, without asking the user. The page may use a port for as
+/// long as it lives. Completion arrives as for `aftertalk_serial_open`. Returns `0` when there is no such port.
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_serial_reopen")
+func aftertalk_serial_reopen(_ baudRate: Int32, _ hardwareFlowControl: Int32) -> Int32
+
 /// Closes the active ARAP WebSerial port in the browser host.
 @_extern(wasm, module: "aftertalk_gui", name: "aftertalk_serial_close")
 func aftertalk_serial_close()
@@ -266,6 +271,8 @@ final class WASIWebSerialByteStream: SerialByteStream, @unchecked Sendable {
     private(set) var deviceDescription: String
     private var isOpen = false
     private var isClosed = false
+    /// Whether the port itself went away, instead of a call that ended.
+    private(set) var wasUnplugged = false
     private let incoming: AsyncStream<Data>
     private let continuation: AsyncStream<Data>.Continuation
 
@@ -283,7 +290,10 @@ final class WASIWebSerialByteStream: SerialByteStream, @unchecked Sendable {
     /// Opens the browser WebSerial port picker and configures baud/flow control.
     /// Idempotent so `WASIARAPServer` can acquire the port during user gesture activation
     /// before handing the already-open stream to `ARAPSession` / `DialInAutoSession`.
-    func open() async throws {
+    func open() async throws { try await open(again: false) }
+
+    /// `again` takes the port that was open before instead of asking for one.
+    func open(again: Bool) async throws {
         if isOpen { return }
         if isClosed { throw SerialPortError.notOpen }
         guard WASIWebSerialBridge.isSupported else {
@@ -298,7 +308,8 @@ final class WASIWebSerialByteStream: SerialByteStream, @unchecked Sendable {
 
         let label: String = try await withCheckedThrowingContinuation { cont in
             WASIWebSerialBridge.pendingArapOpen = cont
-            let initiated = aftertalk_serial_open(Int32(clamping: baudRate), hardwareFlowControl ? 1 : 0)
+            let baud = Int32(clamping: baudRate), flowControl: Int32 = hardwareFlowControl ? 1 : 0
+            let initiated = again ? aftertalk_serial_reopen(baud, flowControl) : aftertalk_serial_open(baud, flowControl)
             if initiated == 0 {
                 WASIWebSerialBridge.pendingArapOpen = nil
                 WASIWebSerialBridge.activeArapStream = nil
@@ -343,6 +354,7 @@ final class WASIWebSerialByteStream: SerialByteStream, @unchecked Sendable {
     func handleDisconnected(reason: String) {
         _ = reason
         guard !isClosed else { return }
+        wasUnplugged = true
         isOpen = false
         isClosed = true
         if WASIWebSerialBridge.activeArapStream === self {
@@ -474,6 +486,8 @@ actor WASIARAPServer {
     private let onPortClosed: (@Sendable () -> Void)?
 
     private var activeSerialStream: WASIWebSerialByteStream?
+    /// The session that answers, or waits for, a call on the serial port.
+    private var serialSessionID: String?
     private var tcpListener: WASIVNetTCPListener?
     private var tcpAcceptTask: Task<Void, Never>?
     private var tcpBoundAddress: String?
@@ -684,6 +698,7 @@ actor WASIARAPServer {
 
     private func acceptStream(_ stream: any SerialByteStream, forTCP: Bool) async throws {
         let sessionID = UUID().uuidString
+        if !forTCP { serialSessionID = sessionID }
         let arapCfg = configuration.makeSessionConfiguration(forTCP: forTCP)
         let pppCfg = configuration.makePPPSessionConfiguration(forTCP: forTCP)
         let onClientUpdate: @Sendable (ARAPClientSnapshot) -> Void = { [weak self] clientSnap in
@@ -736,17 +751,47 @@ actor WASIARAPServer {
         notifyUpdate()
     }
 
-    private func recordClientEnded(_ sessionID: String) {
+    private func recordClientEnded(_ sessionID: String) async {
         activeSessions.removeValue(forKey: sessionID)
         clientSnapshots.removeValue(forKey: sessionID)
         notifyUpdate()
-        // Only tear down the whole server if WebSerial was the sole transport and closed;
-        // when the virtual TCP listener is active, keep accepting subsequent TCP dial-in clients.
-        if isRunning && tcpListener == nil && !WASIWebSerialBridge.arapPortOpen {
-            Task {
-                await self.stop()
-                self.onPortClosed?()
+        guard sessionID == serialSessionID else { return }
+        serialSessionID = nil
+        await waitForNextSerialCall()
+    }
+
+    /// Opens the serial port again after a call, as `ARAPServer` does. When it is gone, the server goes on for TCP
+    /// callers, or ends if there is no TCP.
+    private func waitForNextSerialCall() async {
+        guard isRunning, let ended = activeSerialStream else { return }
+        await ended.close()
+        // Lets the modem hang up.
+        try? await Task.sleep(for: .milliseconds(250))
+        guard isRunning, activeSerialStream === ended else { return }
+        activeSerialStream = nil
+        if !ended.wasUnplugged {
+            let stream = WASIWebSerialByteStream(
+                baudRate: configuration.serialBaudRate,
+                hardwareFlowControl: configuration.serialHardwareFlowControl
+            )
+            do {
+                try await stream.open(again: true)
+                guard isRunning else { return await stream.close() }
+                activeSerialStream = stream
+                try await acceptStream(stream, forTCP: false)
+                return notifyUpdate()
+            } catch {
+                wasiSerialLogger.warning("The serial port could not be opened again: \(error.localizedDescription)")
+                activeSerialStream = nil
+                await stream.close()
             }
+        }
+        guard isRunning else { return }
+        serialActive = false
+        notifyUpdate()
+        if tcpListener == nil {
+            await stop()
+            onPortClosed?()
         }
     }
 

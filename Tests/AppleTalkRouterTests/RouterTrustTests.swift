@@ -68,10 +68,20 @@ struct RouterTrustTests {
 
         func receive(_ datagram: DDPDatagram) { onPacket?(IncomingRouterPacket(portID: id, datagram: datagram)) }
 
-        func advertise(_ zones: [UInt16: [String]]) async {
-            let routes = zones.keys.sorted().map { AURPRouteTuple(rangeStart: $0, rangeEnd: $0) }
+        func advertise(_ zones: [UInt16: [String]], distance: UInt8 = 1) async {
+            let routes = zones.keys.sorted().map { AURPRouteTuple(rangeStart: $0, rangeEnd: $0, distance: distance) }
             await onExteriorEvent?(.routesSynced(portID: id, routes: routes, zonesByNetwork: zones))
         }
+
+        /// The peer withdraws one network, as an AURP peer does with an `ND` event.
+        func withdraw(_ network: UInt16) async {
+            let route = AURPRouteTuple(rangeStart: network, rangeEnd: network)
+            await onExteriorEvent?(.routeEvents(
+                portID: id, events: [AURPEventTuple(eventCode: .netDeleted, route: route)], zonesByNetwork: [:]
+            ))
+        }
+
+        func disconnect() async { await onExteriorEvent?(.peerDisconnected(portID: id)) }
     }
 
     private func datagram(to destination: AppleTalkAddress, from source: AppleTalkAddress, _ payload: String = "x") -> DDPDatagram {
@@ -91,7 +101,7 @@ struct RouterTrustTests {
 
     /// A router at 100.1 seeding network 100 (zone "Home") on one Ethernet.
     private func makeRouter(
-        aarpTimeout: Duration = .milliseconds(150)
+        aarpTimeout: Duration = .milliseconds(150), validityInterval: Duration = .seconds(20)
     ) async throws -> (router: AppleTalkRouter, device: QueuedFrameDevice, frames: Frames) {
         let frames = Frames()
         let device = QueuedFrameDevice { frames.append($0) }
@@ -100,7 +110,7 @@ struct RouterTrustTests {
             networkRange: AppleTalkNetworkRange(start: 100, end: 100), zones: ["Home"], preferredNode: 1
         )
         let router = AppleTalkRouter(
-            config: AppleTalkRouterConfig(ports: [config]),
+            config: AppleTalkRouterConfig(ports: [config], rtmpValidityInterval: validityInterval),
             ports: [EtherTalkRouterPort(
                 config: config, device: device, mac: Self.routerMac,
                 probeCount: 1, probeInterval: .milliseconds(1), aarpTimeout: aarpTimeout
@@ -137,6 +147,94 @@ struct RouterTrustTests {
         try await Task.sleep(for: .milliseconds(50))
         #expect(frames.datagrams.map(\.ddp.payload) == [Data("via-router".utf8)])
         #expect(frames.datagrams.first?.ddp.hopCount == 1)
+        await router.stop()
+    }
+
+    /// The port that packets for `network` leave on, and the zones there.
+    private func route(to network: UInt16, in router: AppleTalkRouter) async -> String? {
+        await router.snapshot().routes.first { $0.networkRange.start == network }
+            .map { "\($0.portID): \($0.zones.joined(separator: ", "))" }
+    }
+
+    @Test("When the best route to a network goes away, another peer's route is used")
+    func secondRoute() async throws {
+        let (router, _, _) = try await makeRouter()
+        let near = ExteriorPort(id: "near"), far = ExteriorPort(id: "far")
+        try await router.attachPort(near)
+        try await router.attachPort(far)
+        await near.advertise([300: ["Near"], 400: ["Near"]])
+        await far.advertise([300: ["Far"], 400: ["Far"], 500: ["Far"]], distance: 2)
+        #expect(await route(to: 300, in: router) == "near: Near")
+
+        await near.withdraw(400)
+        #expect(await route(to: 400, in: router) == "far: Far")
+        #expect(await route(to: 300, in: router) == "near: Near")
+        await near.disconnect()
+        #expect(await route(to: 300, in: router) == "far: Far")
+
+        // What a peer withdrew itself is not brought back.
+        await far.withdraw(500)
+        #expect(await route(to: 500, in: router) == nil)
+        await near.advertise([300: ["Near"]])
+        await router.detachPort(id: "near")
+        #expect(await route(to: 300, in: router) == "far: Far")
+        await far.disconnect()
+        #expect(await route(to: 300, in: router) == nil)
+        await router.stop()
+    }
+
+    @Test("A tunnel's route is used again when a router on the cable is switched off or loses its route", arguments: [false, true])
+    func routeAfterLocalRouter(isWithdrawn: Bool) async throws {
+        let (router, device, _) = try await makeRouter(validityInterval: isWithdrawn ? .seconds(20) : .milliseconds(100))
+        let tunnel = ExteriorPort(id: "tunnel")
+        try await router.attachPort(tunnel)
+        await tunnel.advertise([300: ["Remote"]], distance: 2)
+        #expect(await route(to: 300, in: router) == "tunnel: Remote")
+
+        // RTMP Data (Inside AppleTalk, 2nd Ed., Ch. 5, Fig. 5-5): router 100.9, its cable, and network 300.
+        func localRouterSays(distance: UInt8) {
+            let table = Data([0, 100, 8, 9, 0, 100, 0x80, 0, 100, 0x82, 1, 44, 0x80 | distance, 1, 44, 0x82])
+            device.deliver(EtherTalkFramer.buildAppleTalkFrame(
+                destination: MacAddress(bytes: EtherTalkConstants.broadcastMac.bytes), source: MacAddress(bytes: Self.macB),
+                payload: DDPHelper.buildLongHeader(
+                    destination: AppleTalkAddress(network: 0, node: 0xFF, socket: 1),
+                    source: AppleTalkAddress(network: 100, node: 9, socket: 1), protocolType: 1, payload: table
+                )
+            ))
+        }
+        localRouterSays(distance: 0)
+        #expect(try await eventually { await route(to: 300, in: router)?.hasPrefix("en0") == true })
+        if isWithdrawn { localRouterSays(distance: RTMPConstants.badDistance) }
+        #expect(try await eventually { await route(to: 300, in: router) == "tunnel: Remote" })
+        await router.stop()
+    }
+
+    @Test("Zone names from other routers keep their spaces, and names from settings do not")
+    func zoneSpaces() async throws {
+        var table = ZoneInformationTable()
+        let range = AppleTalkNetworkRange(start: 300, end: 300)
+        for isExtended in [false, true] {
+            table.removeNetwork(range)
+            table.ensureNetwork(range)
+            table.ingestZIPReply(isExtended: isExtended, countField: 1, entries: [(network: 300, zone: " Server Room")])
+            #expect(table.entry(for: range)?.zones == [" Server Room"])
+            #expect(table.entry(for: range)?.isComplete == true)
+        }
+
+        let config = RouterPortConfig(
+            id: "en0", kind: .etherTalk, interface: "en0", seedMode: .seed,
+            networkRange: AppleTalkNetworkRange(start: 100, end: 100), zones: [" Home ", " "], preferredNode: 1
+        )
+        let router = AppleTalkRouter(config: AppleTalkRouterConfig(ports: [config]), ports: [EtherTalkRouterPort(
+            config: config, device: QueuedFrameDevice { _ in }, mac: Self.routerMac,
+            probeCount: 1, probeInterval: .milliseconds(1)
+        )])
+        try await router.start()
+        let peer = ExteriorPort(id: "peer")
+        try await router.attachPort(peer)
+        await peer.advertise([300: [" Lab"]])
+        #expect(await route(to: 100, in: router) == "en0: Home")
+        #expect(await route(to: 300, in: router) == "peer:  Lab")
         await router.stop()
     }
 

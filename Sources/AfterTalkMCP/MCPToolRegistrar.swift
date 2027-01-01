@@ -30,13 +30,24 @@ public enum MCPToolRegistrar {
         let defaultClientName: String
         let resolveClientName: (@Sendable (Server.HandlerContext) async -> String)?
 
+        /// Whether a tool does its work without connecting to another computer. The file tools reach other
+        /// computers only through a session that `afp_connect` opened, and `talk_sniff` only listens.
+        private static func staysOnThisComputer(_ tool: Tool) -> Bool {
+            tool.annotations.openWorldHint == false || [
+                "afp_ls", "afp_stat", "afp_read_file", "mac_metadata", "mac_list_resources", "mac_read_resource",
+                "mac_get_icon", "mac_unpack_archive", "mac_decode_media", "p2p_status", "talk_sniff",
+            ].contains(tool.name)
+        }
+
         func add(
             _ tool: Tool,
             mutating: Bool = false,
             isMutating: (@Sendable ([String: Value]) -> Bool)? = nil,
+            staysOnThisComputer: (@Sendable ([String: Value]) -> Bool)? = nil,
             handler: @escaping @Sendable ([String: Value], Server.HandlerContext) async throws -> CallTool.Result
         ) async {
             let readOnly = standalone.configuration.readOnly
+            let isAllowed = standalone.configuration.allowsConnections || Self.staysOnThisComputer(tool)
             let approvalStore = self.approvalStore
             let defaultClientName = self.defaultClientName
             let resolveClientName = self.resolveClientName
@@ -57,6 +68,7 @@ public enum MCPToolRegistrar {
                 if effectiveMutating && isReadOnly {
                     throw AfterTalkMCPError.readOnlyMode(tool.name)
                 }
+                guard isAllowed || staysOnThisComputer?(args) == true else { throw AfterTalkMCPError.connectionsNotAllowed(tool.name) }
                 do {
                     let result = try await MCPStoredSecrets.$areAllowed.withValue(!isReadOnly) {
                         try await handler(args, ctx)

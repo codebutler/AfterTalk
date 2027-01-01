@@ -570,7 +570,9 @@ export async function enterBrowserProfile(opts = {}) {
           } catch (error) {
             notice.title('Couldn’t save everything');
             notice.body('AfterTalk stays open in this tab so you do not lose unsaved changes.');
-            notice.wait('');
+            notice.buttonLabel?.('OK');
+            notice.retry('');
+            notice.onRequest(() => notice.close());
             onStateChange('active', profile);
             throw error;
           }

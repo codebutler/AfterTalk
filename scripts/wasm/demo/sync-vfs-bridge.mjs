@@ -96,6 +96,7 @@ export const OP = {
   WRITE_TTY: 29,
   POLL_TTY: 30,
   SYNC: 31,
+  CLOSE: 32,
 };
 
 export const POLL_READABLE = 1;
@@ -438,6 +439,11 @@ export class SyncVfsClient {
     this._round(OP.TRUNCATE, { path, argLen: size }, path);
   }
 
+  /** Stores what was written to `path`. Throws when the file system refuses it. */
+  close(path) {
+    this._round(OP.CLOSE, { path }, path);
+  }
+
   mkdir(path) {
     this._round(OP.MKDIR, { path }, path);
   }
@@ -715,6 +721,9 @@ export function createServicer(sab, vfs, opts = {}) {
         case OP.TRUNCATE:
           await vfs.truncate(req.path, req.argLen);
           break;
+        case OP.CLOSE:
+          await vfs.close?.(req.path);
+          break;
         case OP.MKDIR:
           await vfs.mkdir(req.path);
           break;
@@ -867,34 +876,194 @@ function normalizeError(err, path) {
   return new VfsError('EIO', path);
 }
 
+/** A mounted file that is read from its start again is fetched again after this time. */
+const REMOTE_READ_FRESH_MS = 500;
+/** A reader that continues in a file may pause this long before the file is fetched again. */
+const REMOTE_READ_IDLE_MS = 10_000;
+/** Written data that nobody closes, as with `ls >> log` in a loop, is stored after this pause. */
+const WRITE_IDLE_MS = 500;
+
+/**
+ * Adapts `yorefs` to the servicer.
+ *
+ * Programs write in pieces of a few KB, but YoreFS can only store whole files, and on a mounted
+ * volume that sends the whole file over the network. So writes collect in memory, one buffer for
+ * each path. They are stored when the program closes the file, asks for a sync, moves the file,
+ * or stops writing for a moment. All programs of a Terminal share the adapter and so see each
+ * other's unsaved writes.
+ *
+ * @param {import('./yorefs.mjs').YoreFS} yorefs
+ */
 export function createYoreFSAdapter(yorefs) {
   if (!yorefs) throw new Error('createYoreFSAdapter requires a YoreFS instance.');
 
-  const pendingWrites = new Set();
-  // Short-lived single-file read cache for multi-chunk WASI `fd_read` over remote
-  // AFP mounts so `cat`, `wc`, `sha256sum`, etc. don't re-fetch the entire file per 4KB chunk.
-  let remoteReadCache = null; // { path, bytes, ts }
-  const REMOTE_CACHE_TTL_MS = 500;
+  /** Changes other than writes that are still running. `sync()` waits for them. */
+  const pendingChanges = new Set();
 
-  const invalidateCache = () => {
-    remoteReadCache = null;
+  /**
+   * path -> `{ mount, bytes, size, version, storedVersion, changedAt, storing, timer }`.
+   * `bytes` may be longer than `size`. `version` counts changes, so that a change made while the
+   * file is being stored is not lost.
+   */
+  const buffers = new Map();
+  /** path -> Promise of a buffer that is still being filled from the file. */
+  const opening = new Map();
+
+  // Whole-file cache for reading a mounted file in many pieces.
+  let remoteRead = null; // { path, bytes, fetchedAt, usedAt }
+
+  /** Forgets the cached content of `p`, or of any file. */
+  const invalidateCache = (p = remoteRead?.path) => {
+    if (remoteRead?.path === p) remoteRead = null;
   };
-  yorefs.onMountChange(invalidateCache);
+  yorefs.onMountChange(() => invalidateCache());
 
   async function track(op) {
     const p = op();
-    pendingWrites.add(p);
+    pendingChanges.add(p);
     try {
       return await p;
     } finally {
-      pendingWrites.delete(p);
+      pendingChanges.delete(p);
     }
   }
+
+  // ── Write buffers ─────────────────────────────────────────────────────────
+
+  function storeSoon(p, buffer) {
+    clearTimeout(buffer.timer);
+    // A failure stays in the buffer: the next close or sync tries again and reports it.
+    buffer.timer = setTimeout(() => { store(p).catch(() => {}); }, WRITE_IDLE_MS);
+    buffer.timer.unref?.();
+  }
+
+  /** Changes the content of `p` with `change(buffer)`. */
+  async function edit(p, empty, change) {
+    let buffer;
+    // It may have been stored and let go while this waited for it.
+    do buffer = await bufferFor(p, empty); while (buffers.get(p) !== buffer);
+    change(buffer);
+    buffer.version++;
+    buffer.changedAt = Date.now();
+    invalidateCache(p);
+    storeSoon(p, buffer);
+  }
+
+  function resize(buffer, size) {
+    if (size > buffer.bytes.length) {
+      const grown = new Uint8Array(Math.max(size, buffer.bytes.length * 2, 4096));
+      grown.set(buffer.bytes.subarray(0, buffer.size));
+      buffer.bytes = grown;
+    } else if (size < buffer.size) {
+      // What a later write skips must read as zeros.
+      buffer.bytes.fill(0, size, buffer.size);
+    }
+    buffer.size = size;
+  }
+
+  /**
+   * The buffer of `p`, filled from the file unless `empty`. A new file is created at once, so that
+   * a program learns right away when it can't.
+   */
+  async function bufferFor(p, empty = false) {
+    for (;;) {
+      const buffer = buffers.get(p);
+      if (buffer) return buffer;
+      if (!opening.has(p)) break;
+      await opening.get(p);
+    }
+    const open = (async () => {
+      const { mount } = yorefs.resolveMount(p);
+      const st = await yorefs.stat(p);
+      if (st?.type === 'dir') throw new VfsError('EISDIR', p);
+      if (mount?.meta.readOnly) throw new VfsError('EROFS', p);
+      let bytes = new Uint8Array(0);
+      if (!st) {
+        const parent = dirname(p);
+        const pStat = await yorefs.stat(parent);
+        if (!pStat) throw new VfsError('ENOENT', parent);
+        if (pStat.type !== 'dir') throw new VfsError('ENOTDIR', parent);
+        await yorefs.writeFile(p, bytes);
+      } else if (!empty) {
+        bytes = new Uint8Array(await yorefs.readFile(p));
+      }
+      const buffer = {
+        mount,
+        bytes,
+        size: bytes.length,
+        version: 0,
+        storedVersion: 0,
+        changedAt: Date.now(),
+        storing: null,
+        timer: null,
+      };
+      buffers.set(p, buffer);
+      storeSoon(p, buffer);
+      return buffer;
+    })();
+    opening.set(p, open);
+    try {
+      return await open;
+    } finally {
+      opening.delete(p);
+    }
+  }
+
+  /** Stores the buffer of `p` and lets go of it. Keeps it when the file system refuses. */
+  async function store(p) {
+    for (;;) {
+      await opening.get(p)?.catch(() => {});
+      const buffer = buffers.get(p);
+      if (!buffer) return;
+      if (buffer.storing) {
+        await buffer.storing.catch(() => {});
+        continue;
+      }
+      clearTimeout(buffer.timer);
+      if (buffer.version === buffer.storedVersion) {
+        buffers.delete(p);
+        return;
+      }
+      // Without its volume, the path would be one on another disk.
+      if (yorefs.resolveMount(p).mount !== buffer.mount) throw new VfsError('EIO', p);
+      const { version } = buffer;
+      buffer.storing = yorefs.writeFile(p, buffer.bytes.slice(0, buffer.size));
+      try {
+        await buffer.storing;
+        buffer.storedVersion = version;
+      } finally {
+        buffer.storing = null;
+        invalidateCache(p);
+      }
+    }
+  }
+
+  /** As `store()`, but what can't be stored is given up: the program has been told. */
+  async function storeOrDrop(p) {
+    try {
+      await store(p);
+    } catch (err) {
+      dropBuffer(p);
+      throw normalizeError(err, p);
+    }
+  }
+
+  function dropBuffer(p) {
+    clearTimeout(buffers.get(p)?.timer);
+    buffers.delete(p);
+  }
+
+  const buffersIn = (dir) =>
+    Array.from(buffers.keys()).filter((p) => p === dir || p.startsWith(dir + '/'));
+
+  // ── Operations ────────────────────────────────────────────────────────────
 
   async function stat(rawPath) {
     const p = normalizePath(rawPath, '/', yorefs.home);
     if (p === DEV_NULL) return { type: 'file', size: 0 };
     if (p === DEV_DIR) return { type: 'dir', size: 0 };
+    const buffer = buffers.get(p);
+    if (buffer) return { type: 'file', size: buffer.size, modifiedAt: buffer.changedAt };
     try {
       const st = await yorefs.stat(p);
       if (!st) return null;
@@ -912,7 +1081,8 @@ export function createYoreFSAdapter(yorefs) {
     const p = normalizePath(rawPath, '/', yorefs.home);
     if (p === DEV_DIR) return [{ name: 'null', type: 'file' }];
     try {
-      const entries = await yorefs.readdir(p);
+      // Invisible items too: `rm -r` must delete them, and `ls` hides dot files itself.
+      const entries = await yorefs.readdir(p, '/', { includeHidden: true });
       const out = entries.map((e) => ({
         name: e.name,
         type: e.type === 'dir' ? 'dir' : 'file',
@@ -927,20 +1097,27 @@ export function createYoreFSAdapter(yorefs) {
     }
   }
 
+  /** The cached content of mounted file `p`, if a read at `offset` may still use it. */
+  function cachedRead(p, offset) {
+    if (remoteRead?.path !== p) return null;
+    const now = Date.now();
+    const fresh = offset > 0
+      ? now - remoteRead.usedAt < REMOTE_READ_IDLE_MS
+      : now - remoteRead.fetchedAt < REMOTE_READ_FRESH_MS;
+    if (!fresh) return null;
+    remoteRead.usedAt = now;
+    return remoteRead.bytes;
+  }
+
   async function readWholeBytes(p) {
-    const resolved = yorefs.resolveMount(p);
-    if (
-      resolved.mount &&
-      remoteReadCache &&
-      remoteReadCache.path === p &&
-      Date.now() - remoteReadCache.ts < REMOTE_CACHE_TTL_MS
-    ) {
-      return remoteReadCache.bytes;
-    }
+    const st = await yorefs.stat(p);
+    if (!st) throw new VfsError('ENOENT', p);
+    if (st.type === 'dir') throw new VfsError('EISDIR', p);
     const bytes = await yorefs.readFile(p);
     const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    if (resolved.mount) {
-      remoteReadCache = { path: p, bytes: u8, ts: Date.now() };
+    if (yorefs.resolveMount(p).mount) {
+      const now = Date.now();
+      remoteRead = { path: p, bytes: u8, fetchedAt: now, usedAt: now };
     }
     return u8;
   }
@@ -949,11 +1126,11 @@ export function createYoreFSAdapter(yorefs) {
     const p = normalizePath(rawPath, '/', yorefs.home);
     if (p === DEV_NULL) return new Uint8Array(0);
     try {
-      const st = await yorefs.stat(p);
-      if (!st) throw new VfsError('ENOENT', p);
-      if (st.type === 'dir') throw new VfsError('EISDIR', p);
-      const bytes = await readWholeBytes(p);
       const start = Math.max(0, offset | 0);
+      const buffer = buffers.get(p);
+      const bytes = buffer
+        ? buffer.bytes.subarray(0, buffer.size)
+        : cachedRead(p, start) ?? await readWholeBytes(p);
       const end = length === Infinity ? bytes.length : Math.min(bytes.length, start + (length | 0));
       return bytes.slice(start, Math.max(start, end));
     } catch (err) {
@@ -964,49 +1141,36 @@ export function createYoreFSAdapter(yorefs) {
   async function write(rawPath, offset, bytes) {
     const p = normalizePath(rawPath, '/', yorefs.home);
     if (p === DEV_NULL) return bytes.length;
-    invalidateCache();
-    return track(async () => {
-      try {
-        const st = await yorefs.stat(p);
-        if (st && st.type === 'dir') throw new VfsError('EISDIR', p);
-        if (!st) {
-          const parent = dirname(p);
-          const pStat = await yorefs.stat(parent);
-          if (!pStat) throw new VfsError('ENOENT', parent);
-          if (pStat.type !== 'dir') throw new VfsError('ENOTDIR', parent);
-        }
-        const cur = st ? await yorefs.readFile(p) : new Uint8Array(0);
-        const start = Math.max(0, offset | 0);
-        const end = start + bytes.length;
-        const nextLen = Math.max(cur.length, end);
-        const next = new Uint8Array(nextLen);
-        next.set(cur, 0);
-        next.set(bytes, start);
-        await yorefs.writeFile(p, next);
-        return bytes.length;
-      } catch (err) {
-        throw normalizeError(err, p);
+    try {
+      if (bytes.length === 0) {
+        await bufferFor(p); // Creates the file.
+        return 0;
       }
-    });
+      const start = Math.max(0, offset | 0);
+      await edit(p, false, (buffer) => {
+        resize(buffer, Math.max(buffer.size, start + bytes.length));
+        buffer.bytes.set(bytes, start);
+      });
+      return bytes.length;
+    } catch (err) {
+      throw normalizeError(err, p);
+    }
   }
 
   async function truncate(rawPath, size) {
     const p = normalizePath(rawPath, '/', yorefs.home);
     if (p === DEV_NULL) return;
-    invalidateCache();
-    return track(async () => {
-      try {
-        const st = await yorefs.stat(p);
-        if (st && st.type === 'dir') throw new VfsError('EISDIR', p);
-        const cur = st ? await yorefs.readFile(p) : new Uint8Array(0);
-        const targetSize = Math.max(0, size | 0);
-        const next = new Uint8Array(targetSize);
-        next.set(cur.subarray(0, Math.min(cur.length, targetSize)), 0);
-        await yorefs.writeFile(p, next);
-      } catch (err) {
-        throw normalizeError(err, p);
-      }
-    });
+    try {
+      const target = Math.max(0, size | 0);
+      await edit(p, target === 0, (buffer) => resize(buffer, target));
+    } catch (err) {
+      throw normalizeError(err, p);
+    }
+  }
+
+  /** Stores what was written to a file. Fails when the file system refuses it. */
+  async function close(rawPath) {
+    await storeOrDrop(normalizePath(rawPath, '/', yorefs.home));
   }
 
   async function mkdir(rawPath) {
@@ -1037,9 +1201,11 @@ export function createYoreFSAdapter(yorefs) {
         const st = await yorefs.stat(p);
         if (!st) throw new VfsError('ENOENT', p);
         if (st.type === 'dir') {
-          const children = await yorefs.readdir(p);
+          const children = await yorefs.readdir(p, '/', { includeHidden: true });
           if (children.length > 0) throw new VfsError('ENOTEMPTY', p);
         }
+        await buffers.get(p)?.storing?.catch(() => {});
+        dropBuffer(p);
         await yorefs.rm(p, { recursive: false });
       } catch (err) {
         throw normalizeError(err, p);
@@ -1077,6 +1243,9 @@ export function createYoreFSAdapter(yorefs) {
             throw new VfsError('ENOTEMPTY', dst);
           }
         }
+        for (const written of buffersIn(src)) await store(written);
+        await buffers.get(dst)?.storing?.catch(() => {});
+        dropBuffer(dst);
         // Replaces the target, and keeps it when the move fails.
         await yorefs.rename(src, dst);
       } catch (err) {
@@ -1085,9 +1254,30 @@ export function createYoreFSAdapter(yorefs) {
     });
   }
 
+  /** Stores everything that was written. Fails with the first error, after trying all files. */
   async function sync() {
-    await Promise.all(Array.from(pendingWrites));
+    // A failed change was already reported to the program that made it.
+    await Promise.allSettled(pendingChanges);
+    const written = new Set([...buffers.keys(), ...opening.keys()]);
+    const results = await Promise.allSettled(Array.from(written, storeOrDrop));
+    const failed = results.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
-  return { stat, list, read, write, truncate, mkdir, remove, move, sync };
+  /** Stores everything that was written to files in `dir`, and keeps what can't be stored. */
+  async function flush(dir = '/') {
+    await Promise.allSettled(pendingChanges);
+    const written = new Set([...buffers.keys(), ...opening.keys()]
+      .filter((p) => dir === '/' || p.startsWith(dir + '/')));
+    await Promise.all(Array.from(written, (p) => store(p).catch((err) => { throw normalizeError(err, p); })));
+  }
+
+  const stopWatchingUnmounts = yorefs.onBeforeUnmount(flush);
+  /** The last call: stores what was written. */
+  async function dispose() {
+    await sync().catch(() => {});
+    stopWatchingUnmounts();
+  }
+
+  return { stat, list, read, write, truncate, close, mkdir, remove, move, sync, flush, dispose };
 }

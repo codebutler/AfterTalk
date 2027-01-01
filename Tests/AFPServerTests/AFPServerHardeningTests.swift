@@ -417,7 +417,7 @@ struct AFPServerHardeningTests {
             let client = AFPClient(host: "127.0.0.1", port: port)
             try await client.connect()
             try await client.loginGuest()
-            for _ in 0..<AFPLoginThrottle.maxFailuresPerClient {
+            for _ in 0..<LoginThrottle.maxFailuresPerClient {
                 await #expect(throws: AFPError.self) { try await client.openVolume(name: "Share", password: "wrong") }
             }
             await #expect(throws: AFPError.self) { try await client.openVolume(name: "Share", password: "right") }
