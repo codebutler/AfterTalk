@@ -26,7 +26,12 @@ struct RetroFormCharsetTests {
         }
         // The browser would put its own character set into the site's hidden field, but not into a visible one.
         let named = page("<form><input name=a><input type=hidden name=_charset_></form>", charset: "gb2312")
-        #expect(named.contains("<input name=\"a\" /><input type=\"hidden\" name=\"aftertalk-charset\" value=\"gbk _charset_\""))
+        #expect(named.contains("<form><input type=\"hidden\" name=\"aftertalk-charset\" value=\"gbk _charset_\" /><input name=\"a\""))
+        // The browser does not send a disabled field.
+        for disabled in ["<fieldset disabled><input type=hidden name=_charset_></fieldset>", "<input type=hidden disabled name=_charset_>"] {
+            let form = page("<form>\(disabled)</form>", charset: "utf-8")
+            #expect(form.contains("<form><input type=\"hidden\" name=\"aftertalk-charset\" value=\"utf-8\"") && form.contains("\"_charset_\""))
+        }
         #expect(!named.contains("name=\"_charset_\""))
         #expect(page("<form><input name=_charset_></form>", charset: "utf-8").contains("<input name=\"_charset_\""))
         let own = page("<form accept-charset='x-unknown, EUC-JP'><input name=q></form>", charset: "iso-8859-1")

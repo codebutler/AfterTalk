@@ -19,7 +19,7 @@ enum RetroFormCharset {
     static let fieldName = "aftertalk-charset"
     /// The hidden field of a site that browsers fill with the character set they send the form in (WHATWG
     /// HTML section 4.10.21.4, RFC 7578 section 4.6). The browser would name its own, so the proxy's field
-    /// takes the place of this one. Its value then has this name after the character set and a space.
+    /// stands for this one too. Its value then has this name after the character set and a space.
     private static let charsetFieldName = "_charset_"
 
     // MARK: - The page
@@ -41,16 +41,22 @@ enum RetroFormCharset {
             guard try form.attr("enctype").lowercased() != "text/plain",
                   try !form.attr("action").lowercased().hasPrefix("mailto:") else { continue }
             let field = Element(try Tag.valueOf("input"), "")
-            try field.attr("type", "hidden").attr("name", fieldName).attr("value", encodingName(of: charset) ?? name)
+            try field.attr("type", "hidden").attr("name", fieldName)
+            var value = encodingName(of: charset) ?? name
+            // A disabled field is not sent. Browsers of the time do not know the `form` attribute, so a field
+            // belongs to the form around it.
             let charsetField = try form.select("input[name]").array().first { input in
                 try input.attr("name") == charsetFieldName && input.attr("type").lowercased() == "hidden"
+                    && !input.hasAttr("disabled")
+                    && !input.parents().array().contains { $0.tagName().lowercased() == "fieldset" && $0.hasAttr("disabled") }
             }
             if let charsetField {
-                try field.attr("value", "\(field.attr("value")) \(charsetFieldName)")
-                try charsetField.replaceWith(field)
-            } else {
-                try form.prependChild(field)
+                try charsetField.remove()
+                value += " \(charsetFieldName)"
             }
+            try field.attr("value", value)
+            // First in the form, where no disabled `<fieldset>` is around it
+            try form.prependChild(field)
         }
     }
 
@@ -157,6 +163,7 @@ enum RetroFormCharset {
 
     /// Reads the value of the hidden field: the character set, and its name if the site has a field for it.
     private static func parse(_ value: [UInt8]) -> (charset: HTMLTextDecoder.Charset, charsetFieldValue: String?)? {
+        guard value.count < 100 else { return nil }
         let words = String(decoding: value, as: UTF8.self).split(separator: " ").map(String.init)
         guard let name = words.first, let charset = HTMLTextDecoder.Charset(name: name) else { return nil }
         return (charset, words.dropFirst().first == charsetFieldName ? name : nil)
