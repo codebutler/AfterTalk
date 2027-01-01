@@ -955,6 +955,21 @@ struct RetroProxyAccessControlTests {
         cancelled.cancel()
         #expect(throws: WorkLimit.Stopped.self) { try cancelled.run { } }
 
+        // Cancelled while it runs, so that only the checks inside the conversion can notice.
+        let svg = Data("<svg width='9' height='9'><rect width='9' height='9'/></svg>".utf8)
+        for convert in [
+            { _ = HTMLRewriter.rewriteCSSForTLSDowngrade("a { color: red }") },
+            { _ = SVGRasterizer.rasterizeToGIF(data: svg) },
+        ] {
+            let work = WorkLimit(.seconds(60))
+            #expect(throws: WorkLimit.Stopped.self) {
+                try work.run {
+                    work.cancel()
+                    convert()
+                }
+            }
+        }
+
         try await withProxy(page: "<p>a</p>", allowLocal: true, limits: { _ in .init(conversion: .zero) }) { _, _, port, _, send in
             let answer = try await send("GET http://127.0.0.1:\(port)/ HTTP/1.0\r\n\r\n")
             #expect(answer.contains(" 502 ") && answer.contains("takes too long to convert"), "\(answer)")

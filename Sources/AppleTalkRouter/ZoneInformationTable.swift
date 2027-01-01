@@ -289,7 +289,7 @@ public struct ZoneInformationTable: Sendable {
     /// EtherTalk frame), each network returns at most one zone (its effective default zone)
     /// per Ch. 8 p. 8-4 non-extended single-zone rules.
     ///
-    /// - Parameter maxBytes: Leaves out the networks whose zones would make the answer longer.
+    /// - Parameter maxBytes: Leaves out the networks whose zones would make the answer, with the cost of its packets, longer.
     public func answerZIPQuery(
         for requestedNetworks: [UInt16],
         singleZoneOnly: Bool = false,
@@ -300,8 +300,11 @@ public struct ZoneInformationTable: Sendable {
         var seenNets = Set<UInt16>()
         for net in requestedNetworks where seenNets.insert(net).inserted {
             if let entry = entriesByStart[net], entry.isComplete, !entry.zones.isEmpty {
-                // Network number and length byte before each name (Ch. 8, Fig. 8-2).
-                bytes += entry.zones.reduce(0) { $0 + $1.utf8.count + 3 }
+                // Network number and length byte before each name (Ch. 8, Fig. 8-2), and what each packet costs
+                // besides: a part of a network's zones would be of no use to the router that asked.
+                let tuples = entry.zones.reduce(0) { $0 + $1.utf8.count + 3 }
+                let leastFilled = ZIPConstants.maxDDPPayload - 2 - (3 + 32)
+                bytes += tuples + (tuples / leastFilled + 1) * (2 + Int(AppleTalkRouter.AnswerAllowance.packetBytes))
                 guard bytes <= maxBytes else { break }
                 if singleZoneOnly {
                     if let single = entry.effectiveDefaultZone {

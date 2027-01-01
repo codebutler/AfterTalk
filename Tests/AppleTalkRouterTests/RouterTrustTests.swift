@@ -491,6 +491,18 @@ struct RouterTrustTests {
         }
     }
 
+    @Test("A network's zones are only sent when all packets for them fit in what is left")
+    func wholeZoneLists() {
+        var table = ZoneInformationTable()
+        let zones = (100..<341).map { "\($0)" + String(repeating: "z", count: 29) }
+        table.setCompleteZones(for: AppleTalkNetworkRange(start: 5, end: 5), zones: zones, defaultZone: zones[0])
+        let packets = ZIPBuilder.replyPackets(networkZones: table.answerZIPQuery(for: [5]))
+        let cost = packets.reduce(0) { $0 + $1.count + Int(AppleTalkRouter.AnswerAllowance.packetBytes) }
+        #expect(packets.count > 10)
+        #expect(table.answerZIPQuery(for: [5], maxBytes: cost - 1).isEmpty)
+        #expect(table.answerZIPQuery(for: [5], maxBytes: cost + 200).count == 1)
+    }
+
     @Test("A cable whose port comes after a tunnel is announced to the tunnel's peer")
     func tunnelBeforeCable() async throws {
         func cable(_ id: String, _ network: UInt16, _ zone: String, mac: UInt8) -> (RouterPortConfig, EtherTalkRouterPort) {

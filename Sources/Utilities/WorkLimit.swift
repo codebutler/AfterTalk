@@ -40,12 +40,16 @@ public final class WorkLimit: @unchecked Sendable {
 
     /// Throws ``Stopped`` when the time is up or the work was cancelled.
     public static func check() throws {
-        guard let current else { return }
+        if isOver { throw Stopped() }
+    }
+
+    /// For loops in functions that don't throw. They return early with anything, because ``run(_:)`` throws then.
+    public static var isOver: Bool {
+        guard let current else { return false }
         let now = ContinuousClock.now
-        let isStopped = current.lock.withLock {
+        return current.lock.withLock {
             if current.isCancelled || current.end.map({ now >= $0 }) == true { current.wasStopped = true }
             return current.wasStopped
         }
-        if isStopped { throw Stopped() }
     }
 }

@@ -1127,8 +1127,13 @@ private enum CSSURLRewriter {
         var output = ""
         output.reserveCapacity(css.count)
         var i = 0
+        var nextCheck = 0
 
         while i < count {
+            if i >= nextCheck {
+                if WorkLimit.isOver { return output }
+                nextCheck = i + 4096
+            }
             // 1. CSS Comment (`/* ... */`, CSS Syntax Level 3 §4.3.2): copy verbatim.
             if i + 1 < count && chars[i] == "/" && chars[i + 1] == "*" {
                 output.append("/*")
