@@ -26,13 +26,15 @@ struct ChangingNetworkTests {
         private let device = Mutex<QueuedFrameDevice?>(nil)
         static let mac = MacAddress(bytes: [2, 0, 0, 0, 0, 9])
 
-        func makeHost() -> AppleTalkSocketHost {
+        func makeHost() -> AppleTalkSocketHost { AppleTalkSocketHost(io: makeTransport(), interface: "fake") }
+
+        func makeTransport() -> LocalAppleTalkService {
             let device = QueuedFrameDevice { [self] frame in
                 sent.withLock { $0.append(frame) }
                 answerGetNetInfo(frame)
             }
             self.device.withLock { $0 = device }
-            return AppleTalkSocketHost(io: LocalAppleTalkService(device: device, mac: [2, 0, 0, 0, 0, 1]), interface: "fake")
+            return LocalAppleTalkService(device: device, mac: [2, 0, 0, 0, 0, 1])
         }
 
         private static func ddp(_ frame: Data) -> DDPDatagram? {
@@ -145,6 +147,23 @@ struct ChangingNetworkTests {
             return (100...110).contains(host.address?.network ?? 0)
         })
         await host.stop()
+    }
+
+    @Test("Looking for other ways to the same network does not keep a server from moving")
+    func comparedNetworkMoves() async throws {
+        let cable = Cable()
+        let network = AppleTalkNetwork(interface: "fake0", io: cable.makeTransport())
+        let host = try #require(network.sharedHost)
+        host.moveProbeInterval = 0.001
+        try await network.start(mark: NBPName(object: "1", type: "Mark", zone: "*"))
+        cable.plugInRouter(zone: "Ether")
+        // The router answers this one.
+        _ = await network.networksInReach()
+        #expect(await eventually {
+            cable.routerSendsRTMP()
+            return (100...110).contains(network.address?.network ?? 0)
+        })
+        await network.stop()
     }
 
     @Test("A LocalTalk station follows a router that gives the network another number")
