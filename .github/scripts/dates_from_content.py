@@ -7,7 +7,9 @@ from the content, a file has the same date in every checkout until it changes.
 
 Two different versions of a file get the same date once in 200 million cases. The nightly run builds from scratch.
 
-Usage: dates_from_content.py [folder]
+Usage: dates_from_content.py [folder ...]
+
+A folder that is named is done even if its name is skipped elsewhere, such as `.build/checkouts`, the packages.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import sys
 # Dates from 2017 to 2023: never in the future, and plain whole seconds, which every archive keeps.
 FIRST, COUNT = 1_500_000_000, 200_000_000
 
-# Builds, and packages that come out of the cache with the dates they had.
+# What a build makes.
 SKIPPED = (".git", ".build", "DerivedData", "node_modules")
 
 
@@ -44,4 +46,4 @@ def set_dates(root: str) -> int:
 
 
 if __name__ == "__main__":
-    print(f"Set the dates of {set_dates(sys.argv[1] if len(sys.argv) > 1 else '.')} files")
+    print(f"Set the dates of {sum(map(set_dates, sys.argv[1:] or ['.']))} files")

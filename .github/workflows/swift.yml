@@ -167,24 +167,34 @@ jobs:
           echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
           xcodebuild -version
 
-      - name: Date the files by their content
-        run: python3 .github/scripts/dates_from_content.py
-
-      # Main's last build, so only what changed since then is compiled. Files count as changed by their
-      # dates, which the step before makes from their content. Only main saves it: no other branch can read a
-      # pull request's copy, and the repository gets 10 GB for all of them.
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
       - name: Load main's last build
         if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             .build/*
-            !.build/out
-            .build/out/*
-            !.build/out/Products
+            !.build/workspace-state.json
+            !.build/checkouts
+            !.build/repositories
+            !.build/arm64-apple-macosx
+            .build/arm64-apple-macosx/*
+            !.build/arm64-apple-macosx/debug
+            .build/arm64-apple-macosx/debug/*
+            !.build/arm64-apple-macosx/debug/*.xctest
+            !.build/arm64-apple-macosx/debug/*.dSYM
           key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          swift package resolve
+          python3 .github/scripts/dates_from_content.py . .build/checkouts
 
       - name: Test CI annotator
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
@@ -201,10 +211,21 @@ jobs:
         with:
           path: |
             .build/*
-            !.build/out
-            .build/out/*
-            !.build/out/Products
+            !.build/workspace-state.json
+            !.build/checkouts
+            !.build/repositories
+            !.build/arm64-apple-macosx
+            .build/arm64-apple-macosx/*
+            !.build/arm64-apple-macosx/debug
+            .build/arm64-apple-macosx/debug/*
+            !.build/arm64-apple-macosx/debug/*.xctest
+            !.build/arm64-apple-macosx/debug/*.dSYM
           key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: TRIAL sizes
+        run: |
+          du -sh .build/* .build/arm64-apple-macosx/* | sort -h | tail -20
+          du -sh .build/arm64-apple-macosx/debug/* | sort -h | tail -60
 
       - name: Choose the tests for this pull request
         id: choose
@@ -256,19 +277,16 @@ jobs:
           swift --version
           xcodebuild -version
 
-      - name: Date the files by their content
-        run: python3 .github/scripts/dates_from_content.py
-
-      # Main's last build, so only what changed since then is compiled. Files count as changed by their
-      # dates, which the step before makes from their content. Only main saves it: no other branch can read a
-      # pull request's copy, and the repository gets 10 GB for all of them.
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
       - name: Load main's last build
         if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            DerivedData/SourcePackages
-            DerivedData/Build
+            DerivedData/Build/Intermediates.noindex
+            DerivedData/ModuleCache.noindex
           key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-xcode-v3-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-${{ steps.swift.outputs.version }}-xcode-v3-
@@ -285,6 +303,13 @@ jobs:
           grep -q "InternalImportsByDefault" AfterTalk.xcodeproj/project.pbxproj
           grep -q "MemberImportVisibility" AfterTalk.xcodeproj/project.pbxproj
           grep -q "ExistentialAny" AfterTalk.xcodeproj/project.pbxproj
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          xcodebuild -resolvePackageDependencies -project AfterTalk.xcodeproj -scheme AfterTalk -derivedDataPath DerivedData -quiet
+          python3 .github/scripts/dates_from_content.py . DerivedData/SourcePackages/checkouts
 
       - name: Build AfterTalk.app, AfterTalkFS, and AfterTalkHelper
         run: |
@@ -308,13 +333,16 @@ jobs:
           test -x DerivedData/Build/Products/Debug/AfterTalk.app/Contents/Extensions/AfterTalkFS.appex/Contents/MacOS/AfterTalkFS
           test -x DerivedData/Build/Products/Debug/AfterTalk.app/Contents/MacOS/AfterTalkHelper
 
+      - name: TRIAL sizes
+        run: du -sh DerivedData/* DerivedData/Build/* DerivedData/Build/Intermediates.noindex/* | sort -h | tail -40
+
       - name: Save this build for later runs
         if: true  # TRIAL
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            DerivedData/SourcePackages
-            DerivedData/Build
+            DerivedData/Build/Intermediates.noindex
+            DerivedData/ModuleCache.noindex
           key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-xcode-v3-${{ github.run_id }}-${{ github.run_attempt }}
 
   build-linux:
@@ -334,24 +362,26 @@ jobs:
           apt-get update -qq && apt-get install -y --no-install-recommends python3 zstd
           python3 --version
 
-      - name: Date the files by their content
-        run: python3 .github/scripts/dates_from_content.py
-
-      # Main's last build, so only what changed since then is compiled. Files count as changed by their
-      # dates, which the step before makes from their content. Only main saves it: no other branch can read a
-      # pull request's copy, and the repository gets 10 GB for all of them.
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
       - name: Load main's last build
         if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            .build/*
-            !.build/out
-            .build/out/*
-            !.build/out/Products
+            .build/out/Intermediates.noindex
+            .build/out/ModuleCache.noindex
           key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-build-v1-
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          swift package resolve
+          python3 .github/scripts/dates_from_content.py . .build/checkouts
 
       - name: Build (products + test targets)
         run: |
@@ -364,10 +394,8 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            .build/*
-            !.build/out
-            .build/out/*
-            !.build/out/Products
+            .build/out/Intermediates.noindex
+            .build/out/ModuleCache.noindex
           key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Most tests wait for answers and timeouts, so three targets at a time fit on four cores.
@@ -434,24 +462,26 @@ jobs:
           ldconfig
           pkg-config --modversion sdl3
 
-      - name: Date the files by their content
-        run: python3 .github/scripts/dates_from_content.py
-
-      # Main's last build, so only what changed since then is compiled. Files count as changed by their
-      # dates, which the step before makes from their content. Only main saves it: no other branch can read a
-      # pull request's copy, and the repository gets 10 GB for all of them.
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
       - name: Load main's last build
         if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            .build/*
-            !.build/out
-            .build/out/*
-            !.build/out/Products
+            .build/out/Intermediates.noindex
+            .build/out/ModuleCache.noindex
           key: ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-build-v1-
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          swift package resolve
+          python3 .github/scripts/dates_from_content.py . .build/checkouts
 
       - name: Build AfterTalkGUI & run SwiftImGuiTests
         env:
@@ -472,10 +502,8 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            .build/*
-            !.build/out
-            .build/out/*
-            !.build/out/Products
+            .build/out/Intermediates.noindex
+            .build/out/ModuleCache.noindex
           key: ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Run headless Wayland (Sway) multi-window verification
@@ -541,20 +569,26 @@ jobs:
           fi
           echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
 
-      - name: Date the files by their content
-        run: python3 .github/scripts/dates_from_content.py
-
-      # Main's last build, so only what changed since then is compiled. Files count as changed by their
-      # dates, which the step before makes from their content. Only main saves it: no other branch can read a
-      # pull request's copy, and the repository gets 10 GB for all of them.
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
       - name: Load main's last build
         if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build-wasm
+          path: |
+            .build-wasm/out/Intermediates.noindex
+            .build-wasm/out/ModuleCache.noindex
           key: ${{ runner.os }}-swift-6.4.4-wasm-embed-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-swift-6.4.4-wasm-embed-v2-
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          swift package --scratch-path .build-wasm resolve
+          python3 .github/scripts/dates_from_content.py . .build-wasm/checkouts
 
       - name: Build, shrink and run the proof
         run: python3 .github/scripts/annotate-swift-test.py --title "WebAssembly Embed (build + proofs)" -- scripts/build-wasm.sh
@@ -563,7 +597,9 @@ jobs:
         if: true  # TRIAL
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build-wasm
+          path: |
+            .build-wasm/out/Intermediates.noindex
+            .build-wasm/out/ModuleCache.noindex
           key: ${{ runner.os }}-swift-6.4.4-wasm-embed-v2-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload the module
@@ -587,11 +623,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Nightly runtime sanitizer (TSan / ASan + UBSan) and release-mode test sweep.
-  # Runs on the nightly cron schedule and `workflow_dispatch` (rather than every
-  # push to `main`) so `main` stays well under GitHub's 10 GiB Actions cache quota
-  # and does not evict PR / Website WASM caches. Uses read-only `cache/restore` of
-  # the primary `.build` cache to reuse SwiftPM checkouts with 0 extra cache quota.
+  # Nightly runtime sanitizer (TSan / ASan + UBSan) and release-mode test sweep, also started by hand.
+  # These builds are saved nowhere, so they don't push the ones that pull requests use out of the 10 GB.
   sanitize-thread-macos:
     name: ThreadSanitizer (macOS)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -606,18 +639,6 @@ jobs:
         run: |
           swift --version
           echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore SwiftPM checkouts (read-only)
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            .build/*
-            !.build/out
-            .build/out/*
-            !.build/out/Products
-          key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-
 
       # Here and below one target at a time: the sanitizers make code several times slower, and with three
       # at once tests ran into their time limits.
@@ -643,18 +664,6 @@ jobs:
           swift --version
           echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
 
-      - name: Restore SwiftPM checkouts (read-only)
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            .build/*
-            !.build/out
-            .build/out/*
-            !.build/out/Products
-          key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-
-
       - name: Run AddressSanitizer + UndefinedBehaviorSanitizer tests
         env:
           ASAN_OPTIONS: "strip_env=0"  # See the ThreadSanitizer job.
@@ -675,18 +684,6 @@ jobs:
           swift --version
           echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
 
-      - name: Restore SwiftPM checkouts (read-only)
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            .build/*
-            !.build/out
-            .build/out/*
-            !.build/out/Products
-          key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-
-
       - name: Run Release-mode tests
         run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (macOS)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --disable-index-store -c release
 
@@ -705,18 +702,6 @@ jobs:
           swift --version
           apt-get update -qq && apt-get install -y --no-install-recommends python3 zstd
           python3 --version
-
-      - name: Restore SwiftPM checkouts (read-only)
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            .build/*
-            !.build/out
-            .build/out/*
-            !.build/out/Products
-          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-build-v1-
 
       - name: Run Release-mode tests
         run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (Linux)" -- swift test --disable-index-store -c release

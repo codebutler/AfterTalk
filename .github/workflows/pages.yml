@@ -178,20 +178,26 @@ jobs:
           fi
           echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
 
-      - name: Date the files by their content
-        run: python3 .github/scripts/dates_from_content.py
-
-      # Main's last build, so only what changed since then is compiled. Files count as changed by their
-      # dates, which the step before makes from their content. Only main saves it: no other branch can read a
-      # pull request's copy, and the repository gets 10 GB for all of them.
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
       - name: Load main's last build
         if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build-wasm-gui
+          path: |
+            .build-wasm-gui/out/Intermediates.noindex
+            .build-wasm-gui/out/ModuleCache.noindex
           key: ${{ runner.os }}-swift-6.4.4-wasm-gui-v3-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-swift-6.4.4-wasm-gui-v3-
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          swift package --scratch-path .build-wasm-gui resolve
+          python3 .github/scripts/dates_from_content.py . .build-wasm-gui/checkouts
 
       - name: Build and stage browser demo
         run: |
@@ -212,7 +218,9 @@ jobs:
         if: true  # TRIAL
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build-wasm-gui
+          path: |
+            .build-wasm-gui/out/Intermediates.noindex
+            .build-wasm-gui/out/ModuleCache.noindex
           key: ${{ runner.os }}-swift-6.4.4-wasm-gui-v3-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save compiled AfterTalkGUI.wasm binary to cache
