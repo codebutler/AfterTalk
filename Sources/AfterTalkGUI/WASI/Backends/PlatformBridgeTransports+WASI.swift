@@ -115,82 +115,6 @@ extension PlatformBridge {
         return built
     }
 
-    /// Opens an AURP exterior-router tunnel over `WASIAURPUDPWireLink` and returns its
-    /// `AppleTalkDatagramIO` + acquired local address.
-    private nonisolated static func openWASIAURPDatagramIO(
-        specString: String,
-        replySocket: UInt8
-    ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
-        guard let parsed = AURPConstants.parseSpec(specString) else {
-            throw AURPError.resolutionFailed(specString)
-        }
-        try WASINetworkAddressGuard.validate(parsed.peerHost)
-        let tunnel = AURPTunnelService(
-            peerHost: parsed.peerHost,
-            peerPort: parsed.peerPort,
-            localPort: parsed.localPort,
-            link: WASIAURPUDPWireLink(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort
-            )
-        )
-        try await tunnel.open(interface: specString, promiscuous: true)
-        let acquired = await tunnel.acquiredLocalAddress()
-            ?? AppleTalkAddress(network: AURPConstants.defaultLocalNetwork, node: AURPConstants.defaultLocalNode, socket: replySocket)
-        let effectiveSocket = acquired.socket != 0 ? acquired.socket : replySocket
-        return (tunnel, AppleTalkAddress(network: acquired.network, node: acquired.node, socket: effectiveSocket))
-    }
-
-    /// Opens a live multiplexed DDP socket on `WASIVirtualEnvironment.node` (`wasm0`), ensuring
-    /// the virtual EtherTalk Phase 2 node has completed AARP address acquisition and returning
-    /// the dynamically bound socket address (honoring `replySocket == 0` dynamic allocation).
-    private nonisolated static func openWASINodeDatagramIO(
-        interface: String,
-        replySocket: UInt8
-    ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
-        let nodeAddr = try await WASIVirtualEnvironment.node.start()
-        let preferred: UInt8? = replySocket == 0 ? nil : replySocket
-        let io = WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: preferred)
-        try await io.open(interface: interface, promiscuous: true)
-        let localAddr: AppleTalkAddress
-        if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-           let acquired = await selfAddr.acquiredLocalAddress() {
-            let effectiveSocket = acquired.socket != 0 ? acquired.socket : replySocket
-            localAddr = AppleTalkAddress(
-                network: acquired.network,
-                node: acquired.node,
-                socket: effectiveSocket
-            )
-        } else {
-            localAddr = AppleTalkAddress(
-                network: nodeAddr.network,
-                node: nodeAddr.node,
-                socket: replySocket
-            )
-        }
-        return (io, localAddr)
-    }
-
-    nonisolated static func openRemoteAppleScriptDatagramIO(
-        interface: String,
-        useXPC: Bool,
-        replySocket: UInt8
-    ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
-        _ = useXPC
-        let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.lowercased().hasPrefix(AURPConstants.interfacePrefix) {
-            return try await openWASIAURPDatagramIO(specString: trimmed, replySocket: replySocket)
-        }
-        let effective = (trimmed.isEmpty || trimmed == "(none)") ? "wasm0" : trimmed
-        guard effective == "wasm0" else {
-            throw AppleScriptError.transportError(
-                message: "Remote AppleScript over \(effective) requires the native desktop app; AppleTalk (wasm0), AURP, and eppc:// targets work directly in the browser."
-            )
-        }
-        return try await openWASINodeDatagramIO(interface: effective, replySocket: replySocket)
-    }
-
     nonisolated static func openEPPCByteStream(
         host: String,
         port: UInt16
@@ -466,22 +390,45 @@ extension PlatformBridge {
         }
     }
 
-    nonisolated static func openPPCDatagramIO(
+    /// Opens an AppleTalk network for Program Linking and remote scripts: an AURP tunnel over
+    /// `WASIAURPUDPWireLink`, or a DDP socket on `WASIVirtualEnvironment.node` (`wasm0`).
+    nonisolated static func openPPCClient(
         interface: String,
         useXPC: Bool,
-        replySocket: UInt8
-    ) async throws -> (any AppleTalkDatagramIO, AppleTalkAddress) {
+        replySocket: UInt8,
+        setup: AppleTalkClientSetup
+    ) async throws -> AppleTalkClient {
         _ = useXPC
         let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.lowercased().hasPrefix(AURPConstants.interfacePrefix) {
-            return try await openWASIAURPDatagramIO(specString: trimmed, replySocket: replySocket)
+            guard let parsed = AURPConstants.parseSpec(trimmed) else {
+                throw AURPError.resolutionFailed(trimmed)
+            }
+            try WASINetworkAddressGuard.validate(parsed.peerHost)
+            let tunnel = AURPTunnelService(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: parsed.localPort,
+                link: WASIAURPUDPWireLink(
+                    peerHost: parsed.peerHost,
+                    peerPort: parsed.peerPort,
+                    localPort: parsed.localPort
+                )
+            )
+            return try await AppleTalkClient.open(tunnel, interface: trimmed, replySocket: replySocket, setup: setup)
         }
         let effective = (trimmed.isEmpty || trimmed == "(none)") ? "wasm0" : trimmed
         guard effective == "wasm0" else {
-            throw PPCError.protocolError("Program Linking over \(effective) requires the native desktop app.")
+            throw PPCError.protocolError(
+                "Program Linking over \(effective) requires the native desktop app; AppleTalk (wasm0), AURP, and eppc:// targets work directly in the browser."
+            )
         }
-        let opened = try await openWASINodeDatagramIO(interface: effective, replySocket: replySocket)
-        return (opened.io, opened.localAddress)
+        // The node needs its address before it can give out a socket.
+        _ = try await WASIVirtualEnvironment.node.start()
+        return try await AppleTalkClient.open(
+            WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket == 0 ? nil : replySocket),
+            interface: effective, replySocket: replySocket, setup: setup
+        )
     }
 
     nonisolated static func discoverTimbuktuAppleTalkHosts(
