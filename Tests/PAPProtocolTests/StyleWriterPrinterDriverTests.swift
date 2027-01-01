@@ -202,6 +202,21 @@ import Utilities
         }
     }
 
+    @Test("A saved job keeps the icon of its application for another driver")
+    func keepsIcon() throws {
+        let icon = Data(repeating: 0x5A, count: 64)
+        let first = StyleWriterPrintFile.Driver(name: "A", nbpType: "A", record: StyleWriterPrintFile.printRecord())
+        let job = (
+            data: StyleWriterPrintFile().dataFork(),
+            resources: StyleWriterPrintFile.resourceFork(
+                title: "T", user: "U", pages: 0, driver: first, record: first.record, icon: icon
+            )
+        )
+        let forks = StyleWriterPrintFile.forks(job, for: .styleWriterII)
+        #expect(ResourceFork.getResource(from: forks.resources, type: "ics#", id: 131).map { Data($0) } == icon)
+        #expect(ResourceFork.getResource(from: forks.resources, type: "PREC", id: 124)?.first == 14)
+    }
+
     @Test("A printer with a password says so", .timeLimit(.minutes(1)))
     func password() async throws {
         try await withServer(password: "secret") { driver, printer, link, _ in

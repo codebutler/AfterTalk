@@ -222,7 +222,8 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         return (
             job.data.prefix(12) + record + job.data.dropFirst(headerSize),
             resourceFork(
-                title: names.title ?? "Untitled", user: names.user ?? "AfterTalk", pages: pages, driver: driver, record: record
+                title: names.title ?? "Untitled", user: names.user ?? "AfterTalk", pages: pages, driver: driver, record: record,
+                icon: ResourceFork.getResource(from: job.resources, type: "ics#", id: 131).map { Data($0) }
             )
         )
     }
@@ -507,13 +508,17 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
 
     /// The resource fork, as it goes into opcode `0x0E` with flag 1.
     ///
-    /// The recorded one also has `ics#` 131, the icon of the application that printed, which is left out.
+    /// The recorded one also has `ics#` 131, the icon of the application that printed. AfterTalk's jobs have none.
     public static func resourceFork(title: String, user: String, pages: Int) -> Data {
         resourceFork(title: title, user: user, pages: pages, driver: .styleWriterII, record: printRecord())
     }
 
-    /// - Parameter record: The print record in the data fork.
-    private static func resourceFork(title: String, user: String, pages: Int, driver: Driver, record: Data) -> Data {
+    /// - Parameters:
+    ///   - record: The print record in the data fork.
+    ///   - icon: The small icon of the application that printed, if the job has one.
+    static func resourceFork(
+        title: String, user: String, pages: Int, driver: Driver, record: Data, icon: Data? = nil
+    ) -> Data {
         var target = Data()
         target.append(be16: 0xFFFF)
         // PSEL: the user, the shared printer, an empty name, and who gets the Mac's messages, as name, type and zone.
@@ -526,14 +531,16 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         for value in [1, 0, UInt16(clamping: pages), 1] { application.append(be16: value) }
         application.append(contentsOf: driver.creator.utf8)
         application.append("AfterTalk".pascalField(13))
-        return resourceFork([
+        var resources: [(type: String, items: [(id: Int16, data: Data)])] = [
             ("STR ", [(-8189, title.pascalField(80)), (-7998, user.pascalField(32))]),
             ("PREC", [
                 (124, driver.name.pascalField(driver.name.utf8.count + 1)), (-6900, recordInResourceFork(record)),
                 (126, application),
             ]),
             ("PSEL", [(-8191, target)]),
-        ])
+        ]
+        if let icon { resources.append(("ics#", [(131, icon)])) }
+        return resourceFork(resources)
     }
 
     /// The title and the user in a resource fork, where it has them.

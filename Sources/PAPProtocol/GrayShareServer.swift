@@ -1498,7 +1498,7 @@ public actor GrayShareClient {
         appendBE16(UInt16(bitPattern: id), to: &payload)
         let (hdr, body) = try await rpc(opcode: .getDriverResourceRequest, payload: payload)
         guard hdr.errorCode == 0 else { throw GrayShareClientError.serverError(hdr.errorCode) }
-        guard body.count >= 4, Int(readBE32(body, at: body.startIndex)) == body.count - 4 else {
+        guard body.count >= 4, readBE32(body, at: body.startIndex) == UInt32(body.count - 4) else {
             throw GrayShareClientError.malformedReply
         }
         return Data(body.dropFirst(4))
