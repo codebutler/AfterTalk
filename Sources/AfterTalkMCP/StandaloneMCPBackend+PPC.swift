@@ -34,12 +34,22 @@ extension StandaloneMCPBackend {
             localAddress: client.address,
             replySocket: client.socket,
             router: client.router,
-            targetZone: parsed.zone,
+            zones: client.discovery.zones,
+            // A name without a zone can belong to a Mac in any zone. Even one cable can have several (Inside
+            // AppleTalk, 2nd Ed., Ch. 8).
+            targetZone: parsed.zone == "*" ? nil : parsed.zone,
             timeout: .seconds(3)
         ) {
             return match.address
         }
-        throw AfterTalkMCPError.invalidArgument("Could not find PPCToolBox host '\(parsed.object)' in zone '\(parsed.zone)'.")
+        throw AfterTalkMCPError.invalidArgument("Could not find PPCToolBox host '\(parsed.object)'\(parsed.zone == "*" ? "" : " in zone '\(parsed.zone)'").")
+    }
+
+    /// Asks for the names of all zones when ``resolvePPCDestination(_:client:)`` has to search them.
+    private static func setupForPPC(_ target: String) -> AppleTalkClientSetup {
+        let parsed = NBPNameParser.parse(target, defaultType: "PPCToolBox")
+        let isAddress = (try? AddressParser.parseAddress(parsed.object)) != nil
+        return AppleTalkClientSetup(zones: isAddress || parsed.zone != "*" ? .own : .all)
     }
 
     /// Links to the program `portName` on `target` over AppleTalk for as long as `body` runs.
@@ -50,7 +60,7 @@ extension StandaloneMCPBackend {
         auth: PPCAuth,
         _ body: (PPCSession) async throws -> T
     ) async throws -> T {
-        try await withClient(transport: transport, replySocket: 0x24) { client in
+        try await withClient(transport: transport, replySocket: 0x24, setup: Self.setupForPPC(target)) { client in
             let destination = try await Self.resolvePPCDestination(target, client: client)
             let ports = (try? await PPCClient.listPorts(on: destination, over: client.io, localSocket: client.socket)) ?? []
             let connection = try await ADSPConnection.connect(
@@ -107,7 +117,7 @@ extension StandaloneMCPBackend {
             return Self.encodePPCPorts(target: target, ports: ports)
         }
 
-        let ports = try await withClient(transport: transport, replySocket: 0x24) { client in
+        let ports = try await withClient(transport: transport, replySocket: 0x24, setup: Self.setupForPPC(target)) { client in
             let destination = try await Self.resolvePPCDestination(target, client: client)
             return try await PPCClient.listPorts(on: destination, over: client.io, localSocket: client.socket)
         }

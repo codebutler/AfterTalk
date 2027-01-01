@@ -637,9 +637,14 @@ extension AppleTalkZoneDiscovery {
         interface: String = "",
         timeout: Duration
     ) async throws -> NBPZoneEntity? {
+        // No host has a longer name (Ch. 7 p. 7-15), and the lookup would cut it off and find another one.
+        guard AppleTalkNameCodec.fitsNameField(name) else { return nil }
+
         let ownZone = router?.effectiveNBPZone(for: "*") ?? "*"
         func isMatch(_ entity: NBPZoneEntity) -> Bool {
-            AppleTalkNameCodec.equalsCaseInsensitive(entity.object, name)
+            // Appendix D, Table D-2 keeps some accented letters apart that differ only in case, such as "È" and
+            // "è". People who type a name don't expect that.
+            (AppleTalkNameCodec.equalsCaseInsensitive(entity.object, name) || entity.object.lowercased() == name.lowercased())
                 && types.contains { AppleTalkNameCodec.equalsCaseInsensitive(entity.type, $0) }
         }
         func isOwn(_ zone: String) -> Bool { AppleTalkNameCodec.equalsCaseInsensitive(zone, ownZone) }
@@ -655,8 +660,9 @@ extension AppleTalkZoneDiscovery {
             router: router,
             // The own zone goes first, in case there are more zones than fit in one batch.
             zones: zones.filter(isOwn) + zones.filter { !isOwn($0) },
-            // The lookup leaves out spaces around a name, so such a name is found among all.
-            object: trimWhitespace(name) == name ? name : "=",
+            // The lookup leaves out spaces around a name, and a host compares accents by Table D-2, so such names
+            // are found among all.
+            object: trimWhitespace(name) == name && name.utf8.allSatisfy { $0 < 0x80 } ? name : "=",
             type: types.count == 1 ? types[0] : "=",
             targetZone: targetZone,
             interface: interface,
