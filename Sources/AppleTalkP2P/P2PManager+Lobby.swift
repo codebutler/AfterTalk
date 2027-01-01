@@ -172,7 +172,7 @@ extension P2PManager {
     /// - Returns: The message, with the names that it went to.
     @discardableResult
     public func sendLobbyMessage(
-        _ text: String, toNodeNamed name: String, as sender: String
+        _ text: String, styles: ChatStyles = .plain, toNodeNamed name: String, as sender: String
     ) async throws -> LobbyMessageToOne {
         let node = try await lobbyNode(named: name)
         // Only Macs may be there now, and the one who uses AfterTalk come back.
@@ -183,9 +183,10 @@ extension P2PManager {
         guard let person = (node.people + known).first(where: { $0.computer == nil }) else {
             throw LobbyAddressError.nobody(node.name)
         }
-        let parsed = ChatText.parse(text)
+        let parsed = ChatText.parse(text, styles)
         return try await lobbyMail.send(
-            parsed.text, to: person, at: node.id, named: node.name, as: LobbyPerson(name: sender), isAction: parsed.isAction
+            parsed.text, styles: parsed.styles, to: person, at: node.id, named: node.name, as: LobbyPerson(name: sender),
+            isAction: parsed.isAction
         )
     }
 

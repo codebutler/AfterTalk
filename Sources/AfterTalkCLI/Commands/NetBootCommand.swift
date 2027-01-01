@@ -143,7 +143,7 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, help: "UDP port for BSDP/BOOTP responder (default: 67)")
         var bsdpPort: UInt16 = NetBootServerConfiguration.Defaults.bsdpPort
 
-        @Flag(inversion: .prefixedNo, help: "Start integrated AFPServer over TCP/DSI for NetBootImages & NetBootClients (default: enabled)")
+        @Flag(inversion: .prefixedNo, help: "Start integrated AFPServer over TCP/DSI for NetBootImages and one NetBootClients-<mac> volume per Mac, each with its own random login (default: enabled)")
         var afp: Bool = NetBootServerConfiguration.Defaults.startAFPServer
 
         @Option(name: .long, help: "TCP/DSI port for integrated AFPServer (default: 548)")
@@ -152,7 +152,10 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Server name advertised in BOOTP sname, NBP, and AFP (default: '<computer name> NetBoot')")
         var name: String = NetBootServerConfiguration.Defaults.serverName
 
-        @Option(name: .long, help: "AFP username for PowerPC NetBoot volumes (and shared Apple II fallback when --a2-afp-user is omitted; default: 'netboot')")
+        @Option(name: .long, parsing: .upToNextOption, help: "MAC address of a PowerPC Mac that may start up (repeatable; default: any). Each Mac always gets its own random AFP login and shadow volume.")
+        var allowMac: [String] = []
+
+        @Option(name: .long, help: "AFP username sent to PowerPC Macs when the shadow images are on another AFP server (--no-afp; the integrated server gives each Mac its own random login), and shared Apple II fallback when --a2-afp-user is omitted; default: 'netboot'")
         var afpUser: String?
 
         @Flag(name: .long, help: "Read the AFP password paired with --afp-user from stdin, or set AFTERTALK_PASSWORD (max 8 chars for Classic Mac OS 9; default: 'netboot')")
@@ -301,6 +304,7 @@ struct NetBootCommand: AsyncParsableCommand {
                 serverName: name,
                 afpUsername: creds.ppcUsername,
                 afpPassword: creds.ppcPassword,
+                allowedClientMACs: allowMac,
                 enableNetBoot1: enableNetboot1,
                 netBoot1IPRange: netboot1Range,
                 netBoot1Reservations: reservation,
@@ -393,7 +397,7 @@ struct NetBootCommand: AsyncParsableCommand {
                 print("    BSDP/BOOTP:  udp://\(bindHost):\(snap.bsdp?.boundPort ?? bsdpPort) (ProxyDHCP yiaddr=0.0.0.0\(enableNetboot1 ? " + filtered NetBoot 1.0 BOOTP" : ""))")
                 print("    TFTP (RO):   udp://\(bindHost):\(snap.tftp?.boundPort ?? tftpPort) -> \(imagesURL.path)")
                 if snap.afpRunning {
-                    print("    AFP (DSI):   tcp://\(bindHost):\(snap.afpPort ?? afpPort) (NetBootImages RO, NetBootClients RW)")
+                    print("    AFP (DSI):   tcp://\(bindHost):\(snap.afpPort ?? afpPort) (NetBootImages RO, one NetBootClients-<mac> RW per Mac)")
                 }
                 print("    Images:      \(snap.images.count) discovered")
                 for img in snap.images {

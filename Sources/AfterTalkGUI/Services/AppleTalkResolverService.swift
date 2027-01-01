@@ -202,7 +202,7 @@ final class AppleTalkResolverService {
         case .aurp:
             let rawPeer = aurpPeerHost.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawPeer.isEmpty else {
-                return .failure(AppleTalkToolTransportError(message: "Enter an AURP peer host or IP address."))
+                return .failure(AppleTalkToolTransportError(message: "Enter the host name or IP address of the remote router."))
             }
             // Allow "host:port" convenience syntax in the peer field
             let host: String
@@ -217,7 +217,7 @@ final class AppleTalkResolverService {
                 host = rawPeer
                 guard let parsedPort = UInt16(aurpPeerPort.trimmingCharacters(in: .whitespacesAndNewlines)),
                       parsedPort > 0 else {
-                    return .failure(AppleTalkToolTransportError(message: "Enter a valid AURP peer port (1–65535)."))
+                    return .failure(AppleTalkToolTransportError(message: "Enter a valid port for the remote router (1–65535)."))
                 }
                 peerPort = parsedPort
             }

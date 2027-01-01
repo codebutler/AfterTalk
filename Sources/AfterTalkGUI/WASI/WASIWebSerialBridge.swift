@@ -75,7 +75,7 @@ enum WASIWebSerialError: Error, LocalizedError, Sendable {
         case .unsupportedBrowser:
             return WASIWebSerialBridge.unsupportedBrowserMessage
         case .openFailed(let message):
-            return message.isEmpty ? "Failed to open WebSerial port." : message
+            return message.isEmpty ? "Could not open WebSerial port." : message
         case .pppUnsupportedInBrowser:
             return "PPP IPv4 NAT requires the native desktop app. Select ARAP Only or Auto for browser Dial-In."
         }

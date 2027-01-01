@@ -218,16 +218,16 @@ final class RemoteHostController {
         let saved = savedHosts.first { $0.lanAddress?.lowercased() == address }
         if let key, let saved, !saved.daemonPeerID.isEmpty,
            (try? NodeIdentity.parsePeerReference(saved.daemonPeerID).peerID) != key.daemonPeerID {
-            errorMessage = "A different host is saved at this address. Remove it before pairing a new host."
+            errorMessage = "A different host is saved at this address. Remove it before you connect to a new host."
             return false
         }
         guard key != nil || saved?.daemonPeerID.isEmpty == false else {
-            errorMessage = "Paste an Admin Key to pair with this host."
+            errorMessage = "Paste an Admin Key to connect to this host."
             return false
         }
 
         errorMessage = ""
-        pairingStatus = "Checking \(address)…"
+        pairingStatus = "Checking \(address)..."
         hostCheck = Task {
             defer {
                 // A cancelled probe may finish after the user has started another.

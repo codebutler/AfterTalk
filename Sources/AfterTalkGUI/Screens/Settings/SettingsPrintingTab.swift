@@ -52,7 +52,7 @@ extension SettingsScreen {
         } else if printing.isAnyStarting {
             title = printing.isAirPrintStarting && !printing.isStarting
                 ? "Starting AirPrint Bridge..."
-                : "Starting Printing Services..."
+                : "Starting Virtual Printers and AirPrint..."
             subtitle = printing.isAirPrintStarting && !printing.isStarting
                 ? "Binding IPP 2.0 listener and advertising via Bonjour..."
                 : "Registering AppleTalk printers via NBP..."
@@ -61,14 +61,14 @@ extension SettingsScreen {
             title = printing.selectedSettingsTab == 1
                 ? "AirPrint Bridge is off."
                 : "Virtual Printers are off."
-            if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual printers are off." {
+            if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual Printers are off." {
                 subtitle = printing.statusMessage
             } else if printing.selectedSettingsTab == 1 {
                 subtitle = "Shares discovered Classic AppleTalk printers to iOS, iPadOS, and macOS over AirPrint/IPP 2.0."
             } else if !printing.receivedJobs.isEmpty {
                 subtitle = "\(PlatinumForm.plural(printing.receivedJobs.count, "recent print job")), PAP, LPR & AirPrint ready."
             } else {
-                subtitle = "Accepts Classic Mac print jobs over PAP/LPR or shares AppleTalk printers via AirPrint."
+                subtitle = "Accepts print jobs of vintage Macs over PAP/LPR or shares AppleTalk printers via AirPrint."
             }
             let canStart = printing.canStartVirtualPrinters
                 || printing.canStartAirPrintBridge
@@ -280,7 +280,7 @@ extension SettingsScreen {
         renderPaneError(printing.errorMessage.isEmpty ? printing.networkWarning : printing.errorMessage)
 
         renderBottomSoftwareLinks(
-            prefix: "Classic Mac software:",
+            prefix: "Vintage Mac software:",
             links: [
                 ExternalLinkItem(label: "LaserWriter 8", url: "https://macintoshgarden.org/apps/laserwriter-driverssofts"),
                 ExternalLinkItem(label: "ImageWriter", url: "https://macintoshgarden.org/apps/appletalk-imagewriter-701"),

@@ -626,7 +626,7 @@ let serviceContractAnswers: [String: String] = [
         # send_message
         error: The message is empty.
         # send_message
-        error: 'text' is required for send_message.
+        error: 'text' or 'runs' is required for send_message.
         # list_messages
         messages[0].date = *
         messages[0].id = 2

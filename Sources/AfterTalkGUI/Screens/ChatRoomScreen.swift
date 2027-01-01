@@ -184,19 +184,30 @@ struct ChatRoomScreen: Screen {
     }
 
     @UIBuilder private func field(width: Float) -> Void {
-        SetNextItemWidth(width - Self.buttonWidth - EmojiButton.size.x - 20)
+        SetNextItemWidth(width - Self.buttonWidth - EmojiButton.size.x - StyleButtons.width - 28)
         if window.focusesField, window.phase == .joined {
             SetKeyboardFocusHere()
             let _ = { window.focusesField = false }()
         }
-        InputText(
-            "##chat_message\(window.fieldVersion)",
-            text: window.$draft,
-            bufferSize: GlobalTalkChat.maxTextLength * 4
-        )
-        .onAlways { [self] in window.emojiInput.edit($0) }
-        .onSubmit { [self] in send() }
+        let rowHeight = UI.frameHeight
+        // Charcoal is bold already, so bold words would look like the others. Geneva is taller, and the row must stay as high.
+        WithFont(AppFonts.genevaMedium) { [self] in
+            InputText(
+                "##chat_message\(window.fieldVersion)",
+                text: window.$draft,
+                bufferSize: GlobalTalkChat.maxTextLength * 4
+            )
+            .onAlways { [self] in
+                window.emojiInput.edit($0)
+                window.styleInput.edit($0)
+            }
+            .styled { [self] in window.styleInput.runs(of: $0) }
+            .onSubmit { [self] in send() }
+            .styleVar(ImGuiStyleVar(ImGuiStyleVar_FramePadding.rawValue), ImVec2(4, max(0, (rowHeight - UI.fontSize) / 2)))
+        }
         let _ = service.noteTyping(in: window)
+        SameLine(spacing: 8)
+        StyleButtons(id: "##chat_style", input: window.styleInput, isEnabled: window.canStyle) { [self] in window.focusesField = true }
         SameLine(spacing: 8)
         EmojiButton(id: "##chat_emoji", input: window.emojiInput) { [self] in window.focusesField = true }
     }

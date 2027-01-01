@@ -8,6 +8,8 @@ public struct SegmentedControl: UIComponent {
         case icon(ImTextureID)
         /// In the font around the control. Use `textSegmentSize` for a size that fits all texts.
         case text(String)
+        /// The same with a style, such as a bold B.
+        case styled(String, TextLook)
         case arrowLeft
         case arrowRight
     }
@@ -57,28 +59,35 @@ public struct SegmentedControl: UIComponent {
         Group {
             ForEachIndex(segments.indices) { i in
                 let segment = segments[i]
-                SetCursorPos(ImVec2(origin.x + Float(i) * segmentSize.x, origin.y))
-                let area = TapArea(segmentID(i), size: segmentSize, navFocusable: segment.isEnabled) {
-                    let isHeld = ImGui.IsItemActive() && ImGui.IsItemHovered(0)
-                    Canvas(width: segmentSize.x, height: segmentSize.y) { dl, rect in
-                        Self.drawSegment(
-                            dl: dl,
-                            origin: ImVec2(rect.minX, rect.minY),
-                            size: segmentSize,
-                            symbol: segment.symbol,
-                            iconSize: iconSize,
-                            isSelected: segment.isSelected && segment.isEnabled,
-                            isHeld: isHeld && segment.isEnabled,
-                            isEnabled: segment.isEnabled,
-                            isFirst: i == 0
-                        )
-                    }
-                }
-                .onTap { if segment.isEnabled { segment.action() } }
+                let place = ImVec2(origin.x + Float(i) * segmentSize.x, origin.y)
+                SetCursorPos(place)
+                let area = TapArea(segmentID(i), size: segmentSize, navFocusable: segment.isEnabled)
+                    .onTap { if segment.isEnabled { segment.action() } }
                 if let tooltip = segment.tooltip {
                     area.tooltip(tooltip)
                 } else {
                     area
+                }
+                let isHeld = ImGui.IsItemActive() && ImGui.IsItemHovered(0)
+                let hasFocus = segment.isEnabled && CImGui_IsNavFocusOnItem(ImGui.GetItemID())
+                // Not inside the `TapArea`, which would make the whole row higher by the space between items.
+                SetCursorPos(place)
+                Canvas(width: segmentSize.x, height: segmentSize.y) { dl, rect in
+                    Self.drawSegment(
+                        dl: dl,
+                        origin: ImVec2(rect.minX, rect.minY),
+                        size: segmentSize,
+                        symbol: segment.symbol,
+                        iconSize: iconSize,
+                        isSelected: segment.isSelected && segment.isEnabled,
+                        isHeld: isHeld && segment.isEnabled,
+                        isEnabled: segment.isEnabled,
+                        isFirst: i == 0
+                    )
+                    // Over the picture, which covers the ring of the `TapArea`.
+                    if hasFocus && PlatinumIsWindowActive() {
+                        PlatinumDrawFocusRing(dl, ImVec2(rect.minX, rect.minY), ImVec2(rect.maxX, rect.maxY), true)
+                    }
                 }
             }
         }.render()
@@ -130,7 +139,12 @@ public struct SegmentedControl: UIComponent {
             let iy = (y0 + (y1 - y0 - iconSize) * 0.5).rounded() + shift
             let tint: ImU32 = isActive && isEnabled ? 0xFFFFFFFF : 0x99FFFFFF
             CImGui_DrawListAddImage(dl, icon, ix, iy, ix + iconSize, iy + iconSize, tint)
-        case .text(let text):
+        case .text, .styled:
+            let (text, look): (String, TextLook) = switch symbol {
+            case .text(let text): (text, [])
+            case .styled(let text, let look): (text, look)
+            default: ("", [])
+            }
             let color = UI.colorU32(ImGuiCol(
                 isActive && isEnabled ? ImGuiCol_Text.rawValue : ImGuiCol_TextDisabled.rawValue
             ))
@@ -139,7 +153,9 @@ public struct SegmentedControl: UIComponent {
                 ((x0 + x1 - textSize.x) * 0.5).rounded(.down) + shift,
                 ((y0 + y1 - textSize.y) * 0.5).rounded(.down) + shift
             )
-            text.withCString { dl.pointee.AddText(position, color, $0, nil) }
+            if let font = ImGui.GetFont() {
+                look.draw(text, font: font, size: ImGui.GetFontSize(), at: position, color: color, width: textSize.x, on: dl)
+            }
         case .arrowLeft, .arrowRight:
             let color = UI.colorU32(ImGuiCol(
                 isActive && isEnabled ? ImGuiCol_Text.rawValue : ImGuiCol_TextDisabled.rawValue

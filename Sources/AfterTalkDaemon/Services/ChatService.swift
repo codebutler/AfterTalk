@@ -49,14 +49,12 @@ public enum ChatRoomActions {
             let lines = await server.snapshot().lines.filter { $0.id > after }.suffix(limit)
             return ["messages": .array(lines.map(DaemonServiceSnapshots.encodeChatLine))]
         case "send_message":
-            guard let text = params["text"]?.stringValue else {
-                throw DaemonError.invalidArgument("'text' is required for send_message.")
-            }
+            let (text, styles) = try message(in: params)
             do {
                 if let visitor {
-                    try await server.post(text, visitingAs: visitor)
+                    try await server.post(text, styles: styles, visitingAs: visitor)
                 } else {
-                    try await server.post(text)
+                    try await server.post(text, styles: styles)
                 }
             } catch let error as ChatServerError {
                 throw DaemonError.invalidArgument(error.localizedDescription)
@@ -64,6 +62,39 @@ public enum ChatRoomActions {
             return ["sent": .bool(true)]
         default: return nil
         }
+    }
+
+    /// The message to send: a plain `text`, or `runs` with styles as `list_messages` shows them.
+    private static func message(in params: [String: DaemonValue]) throws -> (String, ChatStyles) {
+        guard let value = params["runs"] else {
+            guard let text = params["text"]?.stringValue else {
+                throw DaemonError.invalidArgument("'text' or 'runs' is required for send_message.")
+            }
+            return (text, .plain)
+        }
+        guard params["text"] == nil else { throw DaemonError.invalidArgument("Use either 'text' or 'runs', not both.") }
+        guard let values = value.arrayValue else { throw DaemonError.invalidArgument("'runs' must be a list.") }
+        let runs = try values.map { value in
+            guard let fields = value.objectValue, let text = fields["text"]?.stringValue else {
+                throw DaemonError.invalidArgument("Each of 'runs' needs a 'text'.")
+            }
+            var style = ChatStyle.plain
+            for (name, one) in ChatStyle.names {
+                guard let isOn = fields[name] else { continue }
+                guard let isOn = isOn.boolValue else { throw DaemonError.invalidArgument("'\(name)' must be true or false.") }
+                if isOn { style.insert(one) }
+            }
+            if let name = fields["color"] {
+                guard let color = name.stringValue.flatMap(ChatColor.init(name:)) else {
+                    throw DaemonError.invalidArgument(
+                        "'color' must be one of \(ChatColor.allCases.map(\.name).joined(separator: ", "))."
+                    )
+                }
+                style = style.with(color)
+            }
+            return ChatRun(text, style)
+        }
+        return (runs.map(\.text).joined(), ChatStyles(runs))
     }
 
     /// Carries out one action in the Lobby that trusted peers share. A message needs the `nickname` under
@@ -96,13 +127,13 @@ public enum ChatRoomActions {
                 }
                 return ["messages": .array(messages.suffix(limit).map(DaemonServiceSnapshots.encodeLobbyMessage))]
             case "send_message" where computer != nil:
-                guard let text = params["text"]?.stringValue else {
-                    throw DaemonError.invalidArgument("'text' is required for send_message.")
-                }
+                let (text, styles) = try message(in: params)
                 guard let visitor = await server.snapshot().nickname ?? visitor else {
                     throw DaemonError.invalidArgument("'nickname' is required to write to one person.")
                 }
-                let message = try await manager.sendLobbyMessage(text, toNodeNamed: computer ?? "", as: visitor)
+                let message = try await manager.sendLobbyMessage(
+                    text, styles: styles, toNodeNamed: computer ?? "", as: visitor
+                )
                 return [
                     "sent": .bool(true), "to": .string(message.name), "computer": .string(message.node),
                     "is_trusted_peer": .bool(await manager.isLobbyPeer(message.correspondent.node)),

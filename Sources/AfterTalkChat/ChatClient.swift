@@ -84,7 +84,7 @@ public actor ChatClient {
     /// Writes something. A text that starts with `/me ` tells what the user does. The room sends it back as
     /// a line.
     public func send(_ text: String) async throws {
-        let (text, isAction) = ChatText.parse(text)
+        let (text, _, isAction) = ChatText.parse(text)
         let clean = try ChatRoom.message(text)
         // The names of emoji, which the room gets, are longer than the emoji.
         guard MacRomanCodec.encodeWithReplacement(EmojiNames.spellOut(clean)).count <= GlobalTalkChat.maxTextLength else {

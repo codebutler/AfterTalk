@@ -437,7 +437,7 @@ extension SettingsScreen {
     @UIBuilder private func renderNetBootApple2Tab(innerWidth: Float, locked: Bool) -> Void {
         let boxInnerWidth: Float = innerWidth - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Zone:", "AFP Volume:", "Username:"],
+            labels: ["Zone:", "AFP Volume:", "User Name:"],
             startX: 0,
             gap: 10
         )
@@ -528,7 +528,7 @@ extension SettingsScreen {
                     let userW = (availUserPass * 0.5).rounded(.down)
                     let passW = max(70, availUserPass - userW)
 
-                    Text("Username:").alignTextToFramePadding()
+                    Text("User Name:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
                     SetNextItemWidth(userW)
                     InputTextWithHint(
@@ -536,7 +536,7 @@ extension SettingsScreen {
                         hint: netBoot.apple2AFPAllowGuest ? "optional" : "required",
                         text: userBinding
                     )
-                    .tooltip("Custom AFP username for the Apple II startup volume. Leave blank for Guest-only when Allow Guest is checked.", allowWhenDisabled: true)
+                    .tooltip("Custom AFP user name for the Apple II startup volume. Leave blank for Guest-only when Allow Guest is checked.", allowWhenDisabled: true)
                     SameLine(spacing: halfGap)
                     Text("Password:").alignTextToFramePadding()
                     SameLine(spacing: 6)
