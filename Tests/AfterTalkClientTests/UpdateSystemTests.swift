@@ -434,6 +434,33 @@ struct UpdateSystemTests {
         #expect(apt.primaryCommand == "sudo apt update && sudo apt upgrade")
         #expect(apt.commands.contains("sudo apt install ./aftertalk_1.3.0_amd64.deb"))
 
+        // When the manifest carries a SHA-256, the manual install is gated on verifying it first.
+        let digest = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+        let aptWithDigest = UpgradeInstructions.make(
+            detection: .init(channel: .debianAPT, reason: "dpkg"),
+            manifest: UpdateManifest(version: "1.3.0", tag: "v1.3.0", releaseURL: manifest.releaseURL, downloads: [
+                UpdateAssetKey.debianDesktop(.x86_64): UpdateDownload(
+                    url: "https://github.com/codebutler/AfterTalk/releases/download/v1.3.0/aftertalk_1.3.0_amd64.deb",
+                    sha256: digest)
+            ]),
+            architecture: .x86_64
+        )
+        #expect(aptWithDigest.commands.contains("echo '\(digest)  aftertalk_1.3.0_amd64.deb' | sha256sum --check && sudo apt install ./aftertalk_1.3.0_amd64.deb"))
+        #expect(!aptWithDigest.commands.contains("sudo apt install ./aftertalk_1.3.0_amd64.deb"))
+
+        // A malformed (non-hex) digest is not placed in the command; fall back to the plain install.
+        let aptBadDigest = UpgradeInstructions.make(
+            detection: .init(channel: .debianAPT, reason: "dpkg"),
+            manifest: UpdateManifest(version: "1.3.0", tag: "v1.3.0", releaseURL: manifest.releaseURL, downloads: [
+                UpdateAssetKey.debianDesktop(.x86_64): UpdateDownload(
+                    url: "https://github.com/codebutler/AfterTalk/releases/download/v1.3.0/aftertalk_1.3.0_amd64.deb",
+                    sha256: "not-a-valid-digest")
+            ]),
+            architecture: .x86_64
+        )
+        #expect(aptBadDigest.commands.contains("sudo apt install ./aftertalk_1.3.0_amd64.deb"))
+        #expect(!aptBadDigest.commands.contains { $0.contains("sha256sum") })
+
         // The name comes from the network and the command is run as root.
         for name in ["a;reboot.deb", "a$(id).deb", "-o.deb", "a b.deb"] {
             let odd = UpdateManifest(version: "1.3.0", tag: "v1.3.0", releaseURL: manifest.releaseURL, downloads: [
