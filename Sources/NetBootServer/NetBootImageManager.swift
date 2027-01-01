@@ -651,6 +651,8 @@ public enum NetBootConfigError: Error, LocalizedError, Equatable, Sendable {
     case apple2AFPCredentialsRequired
     /// Apple II NetBoot AFP username contains characters that cannot be encoded in MacRoman for AFP 1.1/2.0.
     case invalidApple2AFPUsername(String)
+    /// The user name or password for Mac OS 9 contains characters that Mac Roman does not have.
+    case afpLoginNotMacRoman
 
     public var errorDescription: String? {
         switch self {
@@ -666,6 +668,8 @@ public enum NetBootConfigError: Error, LocalizedError, Equatable, Sendable {
             return "Apple II NetBoot AFP requires a custom non-default username and password when guest access is disabled (or enable Allow Guest)."
         case .invalidApple2AFPUsername(let name):
             return "Apple II NetBoot AFP username '\(name)' contains characters not representable in MacRoman (required by AFP 1.1/2.0)."
+        case .afpLoginNotMacRoman:
+            return "The NetBoot user name and password can only contain characters that Classic Mac OS has (Mac Roman)."
         }
     }
 }
@@ -773,7 +777,7 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     /// Classic Mac OS 9 NetBoot unconditionally uses `"Cleartxt Passwrd"` with NO guest fallback.
     /// Empty values fall back to ``BOOTPConstants/defaultNetBootAFPUsername``.
     public var afpUsername: String
-    /// AFP password (`<= 8` ASCII bytes) paired with `afpUsername` (emitted in DHCP tag `233`, default `"netboot"`).
+    /// AFP password (`<= 8` Mac Roman characters) paired with `afpUsername` (emitted in DHCP tag `233`, default `"netboot"`).
     public var afpPassword: String
     /// Optional Classic NetBoot 1.0 BOOTP configuration (disabled by default for LAN safety).
     public var netBoot1: NetBoot1Config
@@ -1063,6 +1067,11 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         let trimmedShared = (sharedVolumeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedShadow = (shadowVolumeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedUser = (afpUsername ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if enablePowerPCNetBoot, !trimmedUser.isEmpty,
+           MacRomanCodec.encode(trimmedUser) == nil || MacRomanCodec.encode(afpPassword ?? "") == nil {
+            throw NetBootConfigError.afpLoginNotMacRoman
+        }
 
         let a2BootURL: URL? = expandedA2Boot.isEmpty
             ? imagesURL

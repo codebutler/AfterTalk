@@ -1278,4 +1278,24 @@ struct NetworkMapModelTests {
             packetCounter: 4
         )))
     }
+
+    /// A zone may hold several networks (*Inside AppleTalk, 2nd Ed.*, Ch. 8).
+    @Test("A Mac on the local network stays there when its zone also exists behind a router or peer", arguments: [true, false])
+    func sharedZone(behindRouter: Bool) {
+        let snap = NetworkMapSnapshot.build(from: NetworkMapInput(
+            localPorts: [.init(id: "port:en0", label: "EtherTalk", fabric: .etherTalk, interfaceName: "en0", networkSummary: "Net 10")],
+            nbpEntities: [.init(
+                id: "m", object: "LocalMac", type: "AFPServer", zone: "Office",
+                network: 10, node: 5, socket: 250, interfaceName: "en0", isAFP: true
+            )],
+            p2pPeers: behindRouter ? [] : [.init(
+                peerID: "abc", displayName: "Bob", zoneName: "Office", isConnected: true,
+                virtualNetworks: [50], remoteZones: ["Office"]
+            )],
+            routerGateways: behindRouter ? [.init(
+                id: "aurp-x", label: "AURP x", isAURP: true, portID: "x", networkRanges: [(50, 50)], zones: ["Office"]
+            )] : []
+        ))
+        #expect(snap.nodes.first { $0.title == "LocalMac" }?.parentID == "port:en0")
+    }
 }

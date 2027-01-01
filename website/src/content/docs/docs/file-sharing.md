@@ -12,7 +12,7 @@ Share local folders and classic Mac disk images as AppleShare volumes for System
 1. Open **Settings → AppleShare** (click **Stop** first if the server is already running).
 2. The server appears under your [Computer Name](/AfterTalk/docs/transports/#computer-name) on every network that AfterTalk uses, and on networks you connect later. Under **Shared Volumes**, click **Add…** to add a local **Folder…**, a read-only classic **Disk Image…** (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, or Disk Copy 6.x NDIF — or drag and drop a disk image onto the window), or a bridged **Remote AFP Server…** (picking a compatible TCP saved server or choosing **Add New Server…** for Mac OS X 10.6+, Netatalk, or NAS — with zero host OS mounting, Keychain password storage, and lossless dual-fork and FinderInfo preservation).
 3. Double-click any shared volume (or click **Edit…**) to customize its **Volume Name**, read-only flag, peer access rules, optional **Max Size (GB)** cap, or **Time Machine Target** (advertises `_adisk._tcp` via Bonjour for Mac OS X 10.5–10.7 Time Machine backups when TCP/IP and Bonjour are enabled on a read-write folder).
-4. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests**; guests can open and copy files, but change them only on volumes where you turn on **Guests can change files** in **Edit…**), then click **Start**. An account needs a password: sharing does not start while one is empty. Passwords are kept in the Keychain on macOS and in an encrypted file on Linux, and restored at launch.
+4. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests**; guests can open and copy files, but change them only on volumes where you turn on **Guests can change files** in **Edit…**), then click **Start**. An account needs a password: sharing does not start while one is empty. Passwords are kept in the Keychain on macOS and in an encrypted file on Linux, and restored at launch. When a Mac user changes the password in the Chooser, the new one is saved there too.
 5. For TCP/IP clients (Mac OS 7.5+ with [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372)+ and Mac OS X), enable **Enable TCP/IP** (port `548`), **Advertise via SLP** (Mac OS 8.5–9 Network Browser), and **Advertise via Bonjour** (Mac OS X Finder & Time Machine `_adisk._tcp`).
 
 ![AppleShare settings in AfterTalk sharing folders and classic Mac disk images as live read-only AFP volumes over AppleTalk and TCP/IP](/AfterTalk/gui/light/appleshare.png)
@@ -25,6 +25,8 @@ On the vintage Mac, open **Apple menu → Chooser → AppleShare**, select your 
 ![Mac OS 9.2.2 with AfterTalk selected in the Chooser and the Shared Files disk open in the Finder](/AfterTalk/classic/file-sharing.png)
 
 *Mac OS 9.2.2 mounted to a folder shared by AfterTalk*
+
+Files on your computer whose names start with a period, such as `.git`, stay hidden from Macs. A file that a Mac gives such a name is saved with `:2e` in place of the period, so `.Notes` becomes `:2eNotes` on your computer, and the Mac still sees `.Notes`.
 
 ### Monitor connected clients
 

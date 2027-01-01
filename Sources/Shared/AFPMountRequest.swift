@@ -49,7 +49,13 @@ public struct AFPMountRequest: Sendable, Equatable {
         switch network {
         case .tcp(let host, let port):
             components.scheme = "aft"
-            components.host = host
+            // An IPv6 address stands in brackets, and the "%" before its interface is written "%25"
+            // (RFC 3986, section 3.2.2; RFC 6874, section 2).
+            if host.contains(":") {
+                components.encodedHost = "[\(host.replacingOccurrences(of: "%", with: "%25"))]"
+            } else {
+                components.host = host
+            }
             if port != 548 { components.port = Int(port) }
             components.path = "/\(volumeName)"
             keychainKey = "\(host):\(port)"
@@ -67,6 +73,17 @@ public struct AFPMountRequest: Sendable, Equatable {
         if readOnly { components.queryItems = [URLQueryItem(name: "readonly", value: "1")] }
         guard let url = components.url else { throw Failure.invalidAddress }
         self.url = url
+    }
+}
+
+extension AFPMountRequest {
+    /// The TCP server named in a mount address, as `init` got it: an IPv6 address has no brackets.
+    public static func tcpHost(of url: URL) -> String? {
+        guard var host = URLComponents(url: url, resolvingAgainstBaseURL: false)?.encodedHost, !host.isEmpty else {
+            return nil
+        }
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        return host.removingPercentEncoding ?? host
     }
 }
 

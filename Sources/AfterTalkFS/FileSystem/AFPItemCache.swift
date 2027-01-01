@@ -28,14 +28,12 @@ final class AFPItemCache: @unchecked Sendable {
     private var byNodeID: [UInt32: CachedItem] = [:]
     private var byParentAndName: [CacheKey: UInt32] = [:]
 
+    /// The exact name that the server has. A server on a disk that tells case apart can have `README` and
+    /// `readme` in one folder. Where case does not matter, a name in other case is not found here, and the
+    /// server is asked.
     private struct CacheKey: Hashable {
         let parentID: UInt32
         let name: String
-
-        init(parentID: UInt32, name: String) {
-            self.parentID = parentID
-            self.name = name.lowercased()
-        }
     }
 
     /// The item FSKit holds for each node, also after the cache dropped it. Open forks are kept by node

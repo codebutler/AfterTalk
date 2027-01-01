@@ -1130,8 +1130,9 @@ extension AFPSessionHandler {
                 userID = 2
             }
             // AFP 2.1 p. 9 & AppleShare 3.8.8 PACK -4096 @ 0x0c62: check forced password-change flags
-            // when server supports FPChangePassword and AFP >= 2.1.
-            if config.supportsPasswordChange && isAFP21 {
+            // when server supports FPChangePassword and AFP >= 2.1. A user who can't change the password
+            // would never get in.
+            if config.supportsPasswordChange && user.canChangePassword && isAFP21 {
                 if user.passwordExpired {
                     isLoggedIn = false
                     awaitingPasswordChange = true

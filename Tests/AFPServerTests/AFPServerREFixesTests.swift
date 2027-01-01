@@ -94,6 +94,7 @@ struct AFPServerREFixesTests {
         let store = InMemoryAFPUserStore(users: [
             AFPServerUser(username: "alice", password: "pass1"),
             AFPServerUser(username: "locked", password: "pass1", canChangePassword: false),
+            AFPServerUser(username: "short", password: "ab", canChangePassword: false),
         ])
         let volume = LocalFilesystemVolume(name: "UsersVol", volumeID: 1, rootPath: rootDir)
         var config = AFPServerConfig(
@@ -177,6 +178,12 @@ struct AFPServerREFixesTests {
         }
         try await verifyClient.login(username: "alice", password: "LongDHXPassword2026!")
         await verifyClient.disconnect()
+
+        // Too short, but this user could not change it: no demand for a new password.
+        let shortClient = AFPClient(transport: DSITransport(host: "127.0.0.1", port: port))
+        try await shortClient.connect()
+        try await shortClient.login(username: "short", password: "ab")
+        await shortClient.disconnect()
 
         // 6. User with canChangePassword = false gets kFPAccessDenied (-5000)
         let lockedClient = AFPClient(transport: DSITransport(host: "127.0.0.1", port: port))

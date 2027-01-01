@@ -484,17 +484,8 @@ struct AFPCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Let guests change files on every share that is not read-only (default: guests can only read)")
         var guestWrite: Bool = false
 
-        @Flag(inversion: .prefixedNo, help: "Allow authenticated users to change passwords via FPChangePassword (default: --allow-change-password)")
-        var allowChangePassword: Bool = AFPServerConfig.Defaults.allowChangePassword
-
         @Option(name: .long, help: "Optional login greeting returned via FPGetSrvrMsg")
         var loginMessage: String?
-
-        @Option(name: .long, help: "Minimum password length in bytes enforced on FPChangePassword (0 = no minimum)")
-        var minPasswordLength: Int = AFPServerConfig.Defaults.minimumPasswordLength
-
-        @Flag(name: .long, help: "Reject changing to the identical password via FPChangePassword (-5040)")
-        var disallowSamePassword: Bool = AFPServerConfig.Defaults.disallowSamePassword
 
         @Option(name: .long, help: "Per-volume legacy free-space cap for System 7 / Mac OS 8–9: none, 2gb, or 4gb (default: none)")
         var legacyVolumeCap: String = AFPLegacyVolumeSizeCap.none.rawValue
@@ -734,8 +725,7 @@ struct AFPCommand: AsyncParsableCommand {
 
             let users = AFPServerConfig.makeUsers(
                 username: authUser,
-                password: authPassword,
-                canChangePassword: allowChangePassword
+                password: authPassword
             )
 
             // Time Machine over AFP requires AFP-over-TCP (DSI) + Bonjour (_adisk._tcp).
@@ -760,9 +750,6 @@ struct AFPCommand: AsyncParsableCommand {
                     unicodeNormalization: resolvedNormalization,
                     allowGuest: !noGuest,
                     users: users,
-                    allowChangePassword: allowChangePassword,
-                    minimumPasswordLength: minPasswordLength,
-                    disallowSamePassword: disallowSamePassword,
                     loginMessage: loginMessage ?? AFPServerConfig.Defaults.loginMessage,
                     volumeAccess: Self.volumeAccess(for: volumes, guestWrite: guestWrite),
                     volumeStateDirectory: AFPVolumeStateStore.defaultDirectory

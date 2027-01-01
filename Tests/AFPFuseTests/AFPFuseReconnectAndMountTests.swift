@@ -799,3 +799,74 @@ struct AFPFuseEndToEndReconnectTests {
         #expect(await rig.fs.activeVolumeID == 2)
     }
 }
+
+// MARK: - Names that differ only in case
+
+@Suite("Files whose names differ only in case")
+struct AFPFuseCaseTwinTests {
+    private let rig: ReconnectTestRig
+
+    init() async throws {
+        rig = try await ReconnectTestRig.create()
+        try Data("UPPER".utf8).write(to: rig.tempDir.appendingPathComponent("README"))
+        try Data("lower".utf8).write(to: rig.tempDir.appendingPathComponent("readme"))
+    }
+
+    private func request(
+        _ opcode: FuseOpcode, node: UInt64 = FuseProtocolConstants.rootNodeID, _ payload: Data
+    ) async throws -> (header: FuseOutHeader, body: Data) {
+        try decodeFuseReply(
+            await rig.fs.handleRequest(buildFuseFrame(opcode: opcode, unique: 1, nodeid: node, payload: payload))
+        )
+    }
+
+    private func lookup(_ name: String) async throws -> UInt64 {
+        let reply = try await request(.lookup, cStr(name))
+        #expect(reply.header.error == 0)
+        return reply.body.readLE64(at: 0)
+    }
+
+    /// Whether the disk under the server tells case apart. macOS usually does not, and then there is one file.
+    private var hasTwins: Bool {
+        (try? String(contentsOf: rig.tempDir.appendingPathComponent("README"), encoding: .utf8)) == "UPPER"
+    }
+
+    @Test("After one is renamed, a write goes to the other")
+    func rename() async throws {
+        guard hasTwins else { return await rig.tearDown() }
+        _ = try await lookup("README")
+        let lower = try await lookup("readme")
+        var rename = Data()
+        rename.appendLE64(FuseProtocolConstants.rootNodeID)
+        rename.append(cStr("README", "OLD"))
+        #expect(try await request(.rename, rename).header.error == 0)
+
+        // The kernel still knows `readme` by its node ID and does not look it up again.
+        var open = Data()
+        open.appendLE32(FuseProtocolConstants.oWrOnly | FuseProtocolConstants.oTrunc)
+        open.appendLE32(0)
+        let opened = try await request(.open, node: lower, open)
+        #expect(opened.header.error == 0)
+        var write = Data()
+        write.appendLE64(opened.body.readLE64(at: 0))
+        write.appendLE64(0)
+        write.appendLE32(3)
+        write.append(Data(count: 20))
+        write.append(Data("new".utf8))
+        #expect(try await request(.write, node: lower, write).header.error == 0)
+        await rig.fs.closeAllOpenForks()
+        #expect(try String(contentsOf: rig.tempDir.appendingPathComponent("OLD"), encoding: .utf8) == "UPPER")
+        #expect(try String(contentsOf: rig.tempDir.appendingPathComponent("readme"), encoding: .utf8) == "new")
+        await rig.tearDown()
+    }
+
+    @Test("After one is deleted, the other still opens")
+    func delete() async throws {
+        guard hasTwins else { return await rig.tearDown() }
+        _ = try await lookup("README")
+        let lower = try await lookup("readme")
+        #expect(try await request(.unlink, cStr("README")).header.error == 0)
+        #expect(try await request(.open, node: lower, Data(count: 8)).header.error == 0)
+        await rig.tearDown()
+    }
+}

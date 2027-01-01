@@ -428,13 +428,13 @@ struct LocalVolumeContainmentTests {
         // A name `:` would mean the host's `/` is refused.
         #expect(await refused { try await volume.createFile(directoryID: 2, name: "out:new") })
         // "../escape" and "out/new" are single names: created in the share
-        // as `..:escape` and `out:new`, nothing outside it.
+        // as `:2e.:escape` (a leading period is escaped) and `out:new`, nothing outside it.
         try await volume.createFile(directoryID: 2, name: "../escape")
         try await volume.createFile(directoryID: 2, name: "out/new")
-        #expect(FileManager.default.fileExists(atPath: share.appendingPathComponent("..:escape").path))
+        #expect(FileManager.default.fileExists(atPath: share.appendingPathComponent(":2e.:escape").path))
         #expect(FileManager.default.fileExists(atPath: share.appendingPathComponent("out:new").path))
         #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path) == ["victim"])
-        try FileManager.default.removeItem(at: share.appendingPathComponent("..:escape"))
+        try FileManager.default.removeItem(at: share.appendingPathComponent(":2e.:escape"))
         try FileManager.default.removeItem(at: share.appendingPathComponent("out:new"))
         // A link whose target is inside the share is followed.
         do {

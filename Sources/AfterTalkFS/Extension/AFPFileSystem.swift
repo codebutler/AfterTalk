@@ -86,7 +86,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             let addressPart = pathComponents.first ?? ""
             name = "\(interface)/\(addressPart)"
         } else {
-            name = url.host ?? "AFP Volume"
+            name = AFPMountRequest.tcpHost(of: url) ?? "AFP Volume"
         }
 
         reply(FSProbeResult.usable(name: name, containerID: containerID), nil)
@@ -193,7 +193,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
                 isGuest: isGuest
             )
         } else {
-            guard let host = url.host, !host.isEmpty else {
+            guard let host = AFPMountRequest.tcpHost(of: url) else {
                 throw AFPFSError.invalidURL("Missing host")
             }
 
