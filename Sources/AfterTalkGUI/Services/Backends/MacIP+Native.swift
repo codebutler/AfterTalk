@@ -25,7 +25,7 @@ extension MacIPGatewayService {
             config = try MacIPGatewayConfiguration.build(
                 gatewayName: computerName(),
                 zone: zone,
-                subnetCIDR: subnetCIDR,
+                subnetCIDR: connectsDirectly ? nil : subnetCIDR,
                 gatewayIP: gatewayIPOverride.isEmpty ? nil : gatewayIPOverride,
                 poolStart: connectsDirectly ? range?.start : poolStart.isEmpty ? nil : poolStart,
                 poolEnd: connectsDirectly ? range?.end : poolEnd.isEmpty ? nil : poolEnd,

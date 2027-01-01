@@ -33,7 +33,7 @@ private actor PretendLAN: LANPort {
     private let feed: AsyncStream<Data>.Continuation
 
     init(hosts: [IPv4Address: [UInt8]] = [:], offers: [IPv4Address] = [], lease: UInt32 = 3600) {
-        self.hosts = hosts
+        self.hosts = hosts.merging([IPv4Address(10, 77, 0, 1): routerHardware]) { given, _ in given }
         self.offers = offers
         self.lease = lease
         (inbox, feed) = AsyncStream.makeStream()
@@ -41,6 +41,7 @@ private actor PretendLAN: LANPort {
 
     func setAddresses(_ addresses: [UInt32]) { self.addresses = addresses }
     func refuseRenewal() { refusesRenewal = true }
+    func withdrawOffers() { offers = [] }
     func close() {
         isClosed = true
         feed.finish()
@@ -147,8 +148,8 @@ private final class Harness: Sendable {
         place = Mutex(host)
         let holder = Mutex<Harness?>(nil)
         network = DirectNetwork(
-            settings: MacIPDirectSettings(range: range), openPort: { _ in lan },
-            findHost: { holder.withLock { $0?.place.withLock { $0 } ?? host } }, pace: 0.1, firewallLog: log
+            settings: MacIPDirectSettings(range: range), openPort: { _ in await lan.isClosed ? PretendLAN() : lan },
+            findHost: { holder.withLock { $0.map { $0.place.withLock(\.self) } ?? host } }, pace: 0.1, firewallLog: log
         )
         let inUse = { @Sendable (address: IPv4Address) in
             holder.withLock { $0?.used.withLock { $0.contains(address) } ?? false }
@@ -204,7 +205,7 @@ struct DirectNetworkTests {
 
         await setup.network.giveBack(ip(100))
         #expect(await setup.lan.addresses.isEmpty)
-        #expect(await setup.lan.dhcp.last?.dhcpMessageType == .release)
+        #expect(await setup.eventually { await setup.lan.dhcp.last?.dhcpMessageType == .release })
         await setup.network.stop()
         #expect(await setup.lan.isClosed)
     }
@@ -246,12 +247,49 @@ struct DirectNetworkTests {
         await network.maintain(uplink: setup.uplink, now: start + .seconds(1200))
         #expect(network.table.holding(of: ip(100)) == nil)
 
-        // The Mac still uses it, and its next packet claims it. Then the Mac is switched off.
-        #expect(await network.claim(ip(100), for: setup.mac(9)))
-        setup.used.withLock { $0 = [] }
+        // The Mac still uses it. Without the server's word it is not the Mac's anymore.
+        await setup.lan.withdrawOffers()
+        #expect(await network.claim(ip(100), for: setup.mac(9)) == false)
+        await network.stop()
+    }
+
+    @Test("A lease that the server doesn't renew in time ends when it runs out")
+    func expiry() async throws {
+        let setup = try await Harness(PretendLAN(offers: [ip(100)], lease: 1000))
+        let network = setup.network
+        #expect(await network.assign(to: setup.mac(9)) == ip(100))
+        setup.used.withLock { $0 = [ip(100)] }
+        network.table.update(ip(100)) { $0.lease?.server = ip(66) } // Nobody is there.
+        let start = ContinuousClock.now
+        await network.maintain(uplink: setup.uplink, now: start + .seconds(840))
+        let next = try #require(network.table.holding(of: ip(100)))
+        #expect(next.checkAt <= start + .seconds(1000))
+        await network.stop()
+    }
+
+    @Test("A Mac that gets another node keeps its lease, and one that gets its old node gets another address")
+    func otherNode() async throws {
+        let setup = try await Harness(PretendLAN(offers: [ip(100)], lease: 1000))
+        let network = setup.network
+        #expect(await network.assign(to: setup.mac(9)) == ip(100))
+        setup.used.withLock { $0 = [ip(100)] }
+        await network.move(ip(100), to: setup.mac(10))
+        await network.maintain(uplink: setup.uplink, now: .now + .seconds(600))
+        let asked = await setup.lan.dhcp.map(\.chaddr)
+        #expect(asked.count == 3)
+        #expect(Set(asked).count == 1)
+        #expect(await network.identity(of: setup.mac(9)).hardwareAddress != Array(asked[0].prefix(6)))
+        await network.stop()
+    }
+
+    @Test("An address is given back when its Mac is off")
+    func switchedOff() async throws {
+        let setup = try await Harness(PretendLAN(offers: [ip(100)]))
+        let network = setup.network
+        #expect(await network.assign(to: setup.mac(9)) == ip(100))
         await network.maintain(uplink: setup.uplink, now: .now + .seconds(7200))
         #expect(network.table.holdings.isEmpty)
-        #expect(await setup.lan.dhcp.last?.dhcpMessageType == .release)
+        #expect(await setup.eventually { await setup.lan.dhcp.last?.dhcpMessageType == .release })
         await network.stop()
     }
 
@@ -290,7 +328,7 @@ struct DirectNetworkTests {
     @Test("Packets go to the router or to the computer itself, once its hardware address is known")
     func sending() async throws {
         let neighbor: [UInt8] = [2, 0, 0, 0, 0, 5]
-        let setup = try await Harness(PretendLAN(hosts: [ip(1): routerHardware, ip(5): neighbor], offers: [ip(100), ip(101)]))
+        let setup = try await Harness(PretendLAN(hosts: [ip(5): neighbor], offers: [ip(100), ip(101)]))
         #expect(await setup.network.assign(to: setup.mac(9)) == ip(100))
         await setup.network.send(udp(from: ip(100), to: server))
         await setup.network.send(udp(from: ip(100), to: ip(5)))
@@ -330,7 +368,7 @@ struct DirectNetworkTests {
 
     @Test("What arrives for a Mac reaches it, but nothing uninvited from the internet")
     func receiving() async throws {
-        let setup = try await Harness(PretendLAN(hosts: [ip(1): routerHardware], offers: [ip(100)]))
+        let setup = try await Harness(PretendLAN(offers: [ip(100)]))
         #expect(await setup.network.assign(to: setup.mac(9)) == ip(100))
         await setup.lan.inject(udp(from: server, to: ip(100)))
         await setup.lan.inject(udp(from: ip(5), to: ip(101)))
@@ -383,6 +421,76 @@ struct DirectNetworkTests {
         #expect(setup.network.table.holdings.isEmpty)
         #expect(await setup.network.problem == nil)
         await setup.network.stop()
+    }
+}
+
+@Suite("MacIP gateway on the local network", .timeLimit(.minutes(2)))
+struct DirectGatewayTests {
+    /// The names of a Mac that answers lookups for `address` itself, as MacTCP does.
+    private static func answer(_ io: NATAndGatewayRobustnessTests.TestIO, from node: UInt8, for address: IPv4Address) async throws {
+        let name = address.description
+        let tuple = Data([0, 1, node, 72, 0, UInt8(name.utf8.count)]) + Data(name.utf8) + Data([9]) + Data("IPADDRESS".utf8) + Data([1, 0x2A])
+        await io.receive(from: node, type: DDPConstants.protocolNBP, Data([0x31, 1]) + tuple)
+    }
+
+    @Test("A name reply takes an address over only when its holder is silent")
+    func takeover() async throws {
+        let io = NATAndGatewayRobustnessTests.TestIO()
+        let host = AppleTalkSocketHost(io: io, interface: "test", options: .init(address: AppleTalkAddress(network: 1, node: 100, socket: 72)))
+        _ = try await host.start()
+        let lan = PretendLAN()
+        let subnet = try #require(IPv4Subnet(network: ip(0), prefixLength: 24))
+        let network = DirectNetwork(
+            settings: MacIPDirectSettings(range: ip(200)...ip(220)), openPort: { _ in lan },
+            findHost: {
+                LANHost(interface: "lan0", hardwareAddress: ownHardware, address: ip(2), subnet: subnet, router: ip(1), dnsServer: ip(1))
+            }, pace: 0.05, firewallLog: PacketFirewallLog()
+        )
+        _ = try await network.start { _ in }
+        let configuration = MacIPGatewayConfiguration(
+            subnet: subnet, gatewayIP: ip(2), direct: MacIPDirectSettings(range: ip(200)...ip(220))
+        )
+        let gateway = MacIPGateway(
+            node: host, interfaceName: "test", configuration: configuration,
+            uplink: { DirectUplink(network: network, interface: "test", configuration: configuration, send: $0) }
+        )
+        try await gateway.start()
+
+        let holder = { @Sendable in network.table.holding(of: ip(100))?.client.node }
+        func eventually(_ condition: () async throws -> Bool) async rethrows -> Bool {
+            let end = ContinuousClock.now + .seconds(20)
+            while .now < end {
+                if try await condition() { return true }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return false
+        }
+        // A Mac with an address set by hand.
+        #expect(await eventually {
+            await io.receive(from: 20, type: MacIPConstants.ddpProtocolIP, udp(from: ip(100), to: ip(5)).serialize())
+            return holder() == 20
+        })
+
+        let isAnswering = Task {
+            while !Task.isCancelled {
+                try? await Self.answer(io, from: 20, for: ip(100))
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        for _ in 0..<15 {
+            try await Self.answer(io, from: 21, for: ip(100))
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(holder() == 20)
+        isAnswering.cancel()
+        await isAnswering.value
+        #expect(try await eventually {
+            try await Self.answer(io, from: 21, for: ip(100))
+            return holder() == 21
+        })
+        await gateway.stop()
+        await network.stop()
+        await host.stop()
     }
 }
 

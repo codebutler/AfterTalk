@@ -403,6 +403,8 @@ public actor MacIPGateway {
     private var dnsServer: IPv4Address
     private var maintenanceTask: Task<Void, Never>?
     /// Who answered for an address that no Mac here is known to have, and when.
+    /// Addresses whose holders have answered a lookup, for ``checkMove(of:to:linkSource:in:)``.
+    private var holderAnswers: Set<IPv4Address> = []
     private var lookupAnswers: [IPv4Address: (client: AppleTalkAddress, at: Date)] = [:]
     private var claims: Set<IPv4Address> = []
 
@@ -719,7 +721,11 @@ public actor MacIPGateway {
                 lookupAnswers = lookupAnswers.filter { now.timeIntervalSince($0.value.at) < 5 }
                 lookupAnswers[ip] = (atAddr, now)
                 guard addresses.isHeld(ip) else { continue }
-                await addresses.move(ip, to: atAddr)
+                guard addresses.isHeld(ip, by: atAddr) else {
+                    checkMove(of: ip, to: atAddr, linkSource: datagram.linkSource, in: addresses)
+                    continue
+                }
+                holderAnswers.insert(ip)
             }
             leases.recordNBPAddress(ip: ip, appleTalkAddress: atAddr, linkSource: datagram.linkSource, now: now)
 
@@ -809,6 +815,8 @@ public actor MacIPGateway {
 
     /// Whether a Mac on this network has `ip`: it sent something lately, or it answers a lookup.
     private func isUsedByMac(_ ip: IPv4Address) async -> Bool {
+        // A lease that ran out also tells where the Mac was, for one behind a router.
+        leases.purgeExpired()
         if leases.isActiveClientIP(ip) { return true }
         lookupAnswers[ip] = nil
         for _ in 0..<2 {
@@ -821,6 +829,28 @@ public actor MacIPGateway {
             }
         }
         return false
+    }
+
+    /// A Mac says that it has the address of another one, which may be the same Mac with another node number
+    /// after a restart. Believe it only if the holder doesn't answer anymore.
+    private func checkMove(
+        of ip: IPv4Address, to new: AppleTalkAddress, linkSource: [UInt8]?, in addresses: any MacIPAddressSource
+    ) {
+        guard claims.count < Self.maxSlowRequests, claims.insert(ip).inserted else { return }
+        Task {
+            defer { claims.remove(ip) }
+            leases.purgeExpired()
+            let holder = leases.resolve(ip: ip)?.address ?? leases.formerHolder(of: ip)
+            holderAnswers.remove(ip)
+            for _ in 0..<3 {
+                if let holder { await sendNBPLookup(for: ip, to: holder, zone: "*") }
+                try? await Task.sleep(for: .milliseconds(300))
+                if holderAnswers.contains(ip) { return }
+            }
+            guard isRunning, addresses.isHeld(ip) else { return }
+            await addresses.move(ip, to: new)
+            leases.recordNBPAddress(ip: ip, appleTalkAddress: new, linkSource: linkSource, now: Date())
+        }
     }
 
     private func maintainAddresses() async {

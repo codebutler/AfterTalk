@@ -65,6 +65,11 @@ See [`aft talk dialin`](/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--di
 
 With **Share this computer's connection**, Macs are in a small network of their own, which other computers can't reach. Choose **Connect directly to the network** to give each Mac an address of your own network instead, so other computers can reach it, for example to open its Personal Web Sharing page.
 
+![MacIP settings with a direct connection to the network](/AfterTalk/gui/light/06b-macip-direct.png)
+![MacIP settings with a direct connection to the network](/AfterTalk/gui/dark/06b-macip-direct.png)
+
+*MacIP settings for a direct connection*
+
 - **Addresses:** Leave the field empty to get them from your network's DHCP server, which is usually your router. Or enter a range that nothing else uses, such as `192.168.1.200-192.168.1.220`.
 - **Rights:** On a Mac, the AfterTalk helper does this. On Linux, AfterTalk needs to run as root.
 - **Wi-Fi:** AfterTalk sends everything from this computer's own hardware address, which most Wi-Fi networks accept. Guest networks and access points that isolate their clients may not. Use a cable or **Share this computer's connection** then.

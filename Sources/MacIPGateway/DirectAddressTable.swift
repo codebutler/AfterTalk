@@ -18,10 +18,20 @@ struct DirectClient: Hashable, Sendable {
     }
 }
 
+/// How a DHCP server tells one Mac from another.
+struct DHCPIdentity: Equatable, Sendable {
+    /// Made up (`chaddr`, RFC 2131 section 2). See ``DirectNetwork/identity(of:)``.
+    var hardwareAddress: [UInt8]
+    /// What the server shows in its list (option 12, RFC 2132 section 3.14).
+    var name: String
+}
+
 /// An address of the local network that AfterTalk holds for a Mac.
 struct DirectHolding: Equatable, Sendable {
     /// What the network's DHCP server said about it.
     struct Lease: Equatable, Sendable {
+        /// Who the server gave it to. Stays the same when the Mac gets another AppleTalk node.
+        var identity: DHCPIdentity
         var server: IPv4Address
         /// Ask the server itself to renew from now on, and any server later (T1 and T2, RFC 2131 section 4.4.5).
         var renewAt: ContinuousClock.Instant

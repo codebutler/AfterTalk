@@ -117,7 +117,8 @@ extension SettingsScreen {
         Text("Connection:").alignTextToFramePadding()
         SameLine(offsetFromStartX: labelColX)
         RadioButtonInt("Share this computer's connection", value: choice, buttonValue: 0)
-        SetCursorPosX(labelColX)
+        Text("").alignTextToFramePadding()
+        SameLine(offsetFromStartX: labelColX)
         RadioButtonInt("Connect directly to the network", value: choice, buttonValue: 1)
         #endif
     }

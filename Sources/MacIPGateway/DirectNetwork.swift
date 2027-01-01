@@ -84,6 +84,8 @@ actor DirectNetwork {
     private var claimed: Set<IPv4Address> = []
     private var assignments: [DirectClient: Task<IPv4Address?, Never>] = [:]
     private var failedClaims: [IPv4Address: ContinuousClock.Instant] = [:]
+    /// Addresses whose lease the DHCP server did not renew.
+    private var ended: Set<IPv4Address> = []
 
     // DHCP, by transaction.
     var dhcpReplies: [UInt32: [BOOTPPacket]] = [:]
@@ -189,6 +191,7 @@ actor DirectNetwork {
         waitingPackets.removeAll()
         busy.removeAll()
         failedClaims.removeAll()
+        ended.removeAll()
         lastDefense.removeAll()
         learnedDNS = nil
         reassembler = IPv4Reassembler()
@@ -270,19 +273,20 @@ actor DirectNetwork {
 
     private func leaseAddress(for client: DirectClient) async -> IPv4Address? {
         for _ in 0..<2 {
-            guard let (address, lease) = await obtainLease(for: client) else { return nil }
+            guard let (address, lease) = await obtainLease(for: identity(of: client)) else { return nil }
             if isReserved(address) || table.holding(of: address) != nil || !claimed.insert(address).inserted {
                 directLogger.warning("The DHCP server offered \(address), which can't be used")
-                await releaseLease(address, lease, for: client)
+                await releaseLease(address, lease)
                 return nil
             }
             defer { claimed.remove(address) }
             if await !probe([address]).isEmpty {
                 // RFC 2131 section 3.1, step 5.
                 directLogger.warning("The DHCP server offered \(address), but another computer uses it")
-                await declineLease(address, lease, for: client)
+                await declineLease(address, lease)
                 continue
             }
+            ended.remove(address)
             return await hold(address, for: client, lease: lease) ? address : nil
         }
         return nil
@@ -346,8 +350,15 @@ actor DirectNetwork {
         defer { claimed.remove(address) }
 
         // The DHCP server may have given it out, and then it has to be renewed (RFC 2131 section 3.2). It says
-        // no to, or nothing about, an address outside its range.
-        let lease = settings.range == nil ? await confirmLease(of: address, for: client) : nil
+        // no to, or nothing about, an address outside its range, which the Mac may have been set to by hand. The
+        // probe tells whether such an address is free.
+        let lease = settings.range == nil ? await confirmLease(of: address, for: identity(of: client)) : nil
+        // But one whose lease has ended is the server's again (section 4.4.5).
+        guard lease != nil || !ended.contains(address) else {
+            failedClaims[address] = .now
+            return false
+        }
+        ended.remove(address)
         guard await probe([address]).isEmpty else {
             failedClaims = failedClaims.filter { ContinuousClock.now - $0.value < .seconds(30) }
             failedClaims[address] = .now
@@ -378,7 +389,7 @@ actor DirectNetwork {
 
     func giveBack(_ address: IPv4Address) async {
         guard let holding = table.drop(address) else { return }
-        if let lease = holding.lease { await releaseLease(address, lease, for: holding.client) }
+        if let lease = holding.lease { await releaseLease(address, lease) }
         await updateFilter()
     }
 
@@ -406,7 +417,7 @@ actor DirectNetwork {
                 table.update(address) { $0.checkAt = now + idleLifetime }
                 continue
             }
-            switch await renew(address, lease, for: holding.client, now: now) {
+            switch await renew(address, lease, now: now) {
             case .renewed(let new):
                 table.update(address) {
                     $0.lease = new
@@ -415,10 +426,10 @@ actor DirectNetwork {
             case .unanswered where now < lease.expiresAt:
                 // Half of the time that is left, but not more than once a minute (RFC 2131 section 4.4.5).
                 let limit = now < lease.rebindAt ? lease.rebindAt : lease.expiresAt
-                table.update(address) { $0.checkAt = now + max(.seconds(60), (limit - now) / 2) }
+                table.update(address) { $0.checkAt = min(now + max(.seconds(60), (limit - now) / 2), lease.expiresAt) }
             case .refused, .unanswered:
-                // The Mac still uses it, and its next packet claims it again if nobody else has it.
                 directLogger.warning("The lease of \(address) was not renewed")
+                ended.insert(address)
                 table.drop(address)
                 await updateFilter()
             }

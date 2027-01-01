@@ -568,7 +568,7 @@ struct NATAndGatewayRobustnessTests {
 
     // MARK: - Gateway
 
-    private actor TestIO: AppleTalkDatagramIO {
+    actor TestIO: AppleTalkDatagramIO {
         struct Refused: Error {}
         private let inbox = DatagramQueue(capacity: 64)
         private var sent: [(destination: AppleTalkAddress, type: UInt8, payload: Data)] = []
