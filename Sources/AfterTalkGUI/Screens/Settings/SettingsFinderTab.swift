@@ -116,6 +116,17 @@ extension SettingsScreen {
                     }
                 }
             }
+
+            if let helperError = fskit.helperErrorMessage, !helperError.isEmpty {
+                let alreadyShownInGuidance: Bool = {
+                    if case .error = fskit.helperStatus { return true }
+                    return false
+                }()
+                if !alreadyShownInGuidance {
+                    Spacing()
+                    ErrorText(helperError)
+                }
+            }
         }
 
         Spacing()
@@ -335,6 +346,9 @@ extension SettingsScreen {
                 ? "The helper service is missing from this build."
                 : "Move AfterTalk.app into /Applications to enable the helper service."
         case .error(let msg):
+            if let helperError = fskit.helperErrorMessage, !helperError.isEmpty {
+                return helperError
+            }
             return PlatinumForm.friendlyError(msg)
         case .checking, .enabled:
             return nil

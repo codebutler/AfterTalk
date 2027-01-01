@@ -449,9 +449,9 @@ struct SetupWizardScreen: Screen {
                     Caption(extCaption, wrapped: true)
                 }
 
-                if !fskit.errorMessage.isEmpty {
+                if let helperError = fskit.helperErrorMessage, !helperError.isEmpty {
                     Spacing()
-                    ErrorText(fskit.errorMessage)
+                    ErrorText(helperError)
                 }
             }
         }

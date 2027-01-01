@@ -58,7 +58,8 @@ struct FSKitMountServiceTests {
     func registrationThrowTransitionsToRequiresApproval() {
         let service = FSKitMountService()
         service.helperStatus = .notRegistered
-        service.errorMessage = "Stale error"
+        service.helperErrorMessage = "Stale helper error"
+        service.errorMessage = "Could not eject \"Macintosh HD\"."
 
         service.performHelperRegistration(
             register: {
@@ -70,7 +71,8 @@ struct FSKitMountServiceTests {
         )
 
         #expect(service.helperStatus == .requiresApproval)
-        #expect(service.errorMessage.isEmpty)
+        #expect(service.helperErrorMessage == nil)
+        #expect(service.errorMessage == "Could not eject \"Macintosh HD\".")
         #expect(service.statusMessage.contains("Login Items & Extensions"))
     }
 
@@ -78,7 +80,8 @@ struct FSKitMountServiceTests {
     func registrationThrowTransitionsToEnabled() {
         let service = FSKitMountService()
         service.helperStatus = .notRegistered
-        service.errorMessage = "Stale error"
+        service.helperErrorMessage = "Stale helper error"
+        service.errorMessage = "Mount failed for \"Archive\"."
 
         service.performHelperRegistration(
             register: {
@@ -90,14 +93,16 @@ struct FSKitMountServiceTests {
         )
 
         #expect(service.helperStatus == .enabled)
-        #expect(service.errorMessage.isEmpty)
+        #expect(service.helperErrorMessage == nil)
+        #expect(service.errorMessage == "Mount failed for \"Archive\".")
         #expect(service.statusMessage == "AfterTalk Helper enabled.")
     }
 
-    @Test("Registration error surfaces .error when refreshed status remains unregistered or missing")
+    @Test("Registration error surfaces .error in helperErrorMessage without touching mount errorMessage")
     func registrationThrowSurfacesGenuineError() {
         let service = FSKitMountService()
         service.helperStatus = .notRegistered
+        service.errorMessage = "Could not eject \"System 7\"."
 
         service.performHelperRegistration(
             register: {
@@ -109,23 +114,27 @@ struct FSKitMountServiceTests {
         )
 
         #expect(service.helperStatus == .error("Code signature invalid"))
-        #expect(service.errorMessage == "Code signature invalid")
+        #expect(service.helperErrorMessage == "Code signature invalid")
+        #expect(service.errorMessage == "Could not eject \"System 7\".")
         #expect(service.statusMessage.isEmpty)
     }
 
-    @Test("Refreshing helper status clears stale error messages on .enabled and .requiresApproval")
-    func refreshClearsStaleErrors() {
+    @Test("Refreshing an enabled or pending helper clears helperErrorMessage while preserving mount errorMessage")
+    func refreshClearsHelperErrorWithoutClearingMountError() {
         let service = FSKitMountService()
-        service.helperStatus = .error("Previous failure")
-        service.errorMessage = "Previous failure"
+        service.helperStatus = .error("Previous helper failure")
+        service.helperErrorMessage = "Previous helper failure"
+        service.errorMessage = "Could not eject \"Macintosh HD\": resource busy."
 
         service.applyRefreshedHelperStatus(.requiresApproval)
         #expect(service.helperStatus == .requiresApproval)
-        #expect(service.errorMessage.isEmpty)
+        #expect(service.helperErrorMessage == nil)
+        #expect(service.errorMessage == "Could not eject \"Macintosh HD\": resource busy.")
 
-        service.errorMessage = "Another stale error"
+        service.helperErrorMessage = "Another stale helper error"
         service.applyRefreshedHelperStatus(.enabled)
         #expect(service.helperStatus == .enabled)
-        #expect(service.errorMessage.isEmpty)
+        #expect(service.helperErrorMessage == nil)
+        #expect(service.errorMessage == "Could not eject \"Macintosh HD\": resource busy.")
     }
 }

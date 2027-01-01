@@ -40,7 +40,10 @@ final class FSKitMountService {
     @State var linuxMountBaseDirectory: String = ""
     @State var isMounting: Bool = false
     @State var statusMessage: String = ""
+    /// Volume mount/eject error message (displayed in Mounted Volumes).
     @State var errorMessage: String = ""
+    /// Helper daemon registration / `/Applications` move error message (separate from mount/eject errors).
+    @State var helperErrorMessage: String? = nil
 
     #if os(macOS)
     private nonisolated(unsafe) var mountObserver: (any NSObjectProtocol)?
@@ -311,12 +314,13 @@ final class FSKitMountService {
     }
     #endif
 
-    /// Applies a refreshed helper status and clears stale error messages whenever the
-    /// helper transitions into `.enabled` or `.requiresApproval`.
+    /// Applies a refreshed helper status and clears stale helper registration errors whenever
+    /// the helper transitions into `.enabled` or `.requiresApproval`, without disturbing any
+    /// unrelated volume mount/eject `errorMessage`.
     func applyRefreshedHelperStatus(_ status: HelperDaemonStatusKind) {
         helperStatus = status
         if status == .enabled || status == .requiresApproval {
-            errorMessage = ""
+            helperErrorMessage = nil
         }
     }
 
@@ -338,12 +342,12 @@ final class FSKitMountService {
     /// On a fresh macOS install, `SMAppService.daemon(...).register()` registers the daemon
     /// with BTM in `pending authorization` state and throws `Operation not permitted`
     /// (`kSMErrorLaunchDeniedByUser`). Refreshing status in `catch` preserves
-    /// `.requiresApproval` / `.enabled` and clears `errorMessage` instead of surfacing a red error.
+    /// `.requiresApproval` / `.enabled` and clears `helperErrorMessage` instead of surfacing a red error.
     func performHelperRegistration(
         register: () throws -> Void,
         refreshStatus: () -> Void
     ) {
-        errorMessage = ""
+        helperErrorMessage = nil
         do {
             try register()
             refreshStatus()
@@ -353,14 +357,14 @@ final class FSKitMountService {
         } catch {
             refreshStatus()
             if helperStatus == .requiresApproval {
-                errorMessage = ""
+                helperErrorMessage = nil
                 statusMessage = "Helper registered — approve it in System Settings > Login Items & Extensions."
             } else if helperStatus == .enabled {
-                errorMessage = ""
+                helperErrorMessage = nil
                 statusMessage = "AfterTalk Helper enabled."
             } else {
                 helperStatus = .error(error.localizedDescription)
-                errorMessage = PlatinumForm.friendlyError(error)
+                helperErrorMessage = PlatinumForm.friendlyError(error)
                 statusMessage = ""
             }
         }
@@ -416,7 +420,7 @@ final class FSKitMountService {
     /// Returns `true` when the app should immediately quit to complete the restart.
     func moveToApplicationsAndScheduleRelaunch() -> Bool {
         #if os(macOS)
-        errorMessage = ""
+        helperErrorMessage = nil
         let sourceURL = Bundle.main.bundleURL
         let sourcePath = sourceURL.path
 
@@ -432,7 +436,7 @@ final class FSKitMountService {
                 statusMessage = "Switching to /Applications/AfterTalk.app..."
                 return true
             }
-            errorMessage = "Run AfterTalk.app (not a bare debug binary) to move it into /Applications and install the Helper or Finder Driver."
+            helperErrorMessage = "Run AfterTalk.app (not a bare debug binary) to move it into /Applications and install the Helper or Finder Driver."
             return false
         }
 
@@ -456,7 +460,7 @@ final class FSKitMountService {
             // Fall back to authenticated macOS copy when /Applications requires administrator permission.
             installedDirectly = Self.copyAppWithAdminPrivileges(from: sourcePath, to: destPath)
             if !installedDirectly {
-                errorMessage = "Could not move AfterTalk to /Applications: \(PlatinumForm.friendlyError(error))"
+                helperErrorMessage = "Could not move AfterTalk to /Applications: \(PlatinumForm.friendlyError(error))"
                 return false
             }
         }

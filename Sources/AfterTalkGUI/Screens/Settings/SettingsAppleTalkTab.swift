@@ -111,7 +111,10 @@ extension SettingsScreen {
 
         // Full-height multi-select interface table with live per-interface status
         ContentRegion { [self] rem in
-            let helperReserve: Float = needsHelperRow ? 32 : 0
+            let helperErrorText: String? = (needsHelperRow && fskit.helperErrorMessage?.isEmpty == false)
+                ? fskit.helperErrorMessage
+                : nil
+            let helperReserve: Float = (needsHelperRow ? 32 : 0) + (helperErrorText != nil ? 28 : 0)
             let tableH = max(120, rem.y - helperReserve)
             let items = appState.links.interfaceItems
 
@@ -198,7 +201,15 @@ extension SettingsScreen {
             if needsHelperRow {
                 Spacing()
                 let helperOriginX = UI.cursorPos.x
-                if fskit.helperStatus == .notRegistered {
+                let canEnableHelper: Bool = {
+                    switch fskit.helperStatus {
+                    case .notRegistered, .error:
+                        return true
+                    case .checking, .enabled, .requiresApproval, .notFound:
+                        return false
+                    }
+                }()
+                if canEnableHelper {
                     let btnW: Float = 164
                     Dummy(size: ImVec2(0, 0))
                     SameLine(offsetFromStartX: max(0, helperOriginX + innerWidth - btnW))
@@ -217,6 +228,10 @@ extension SettingsScreen {
                             fskit.openSystemExtensionSettings()
                         }
                     }
+                }
+                if let helperErrorText {
+                    Spacing()
+                    ErrorText(helperErrorText)
                 }
             }
         }

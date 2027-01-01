@@ -77,6 +77,8 @@ struct HelperMonitorScreen: Screen {
 
             if !PlatformBridge.supportsPrivilegedHelper {
                 Caption("Not available in the browser demo.", wrapped: true)
+            } else if let helperError = appState.fskitService.helperErrorMessage, !helperError.isEmpty {
+                ErrorText(helperError)
             } else if !monitor.errorMessage.isEmpty {
                 Caption(monitor.errorMessage, wrapped: true)
             }
