@@ -434,7 +434,7 @@ final class SystemIconTextures {
             if tex != ImTextureID_Invalid { return tex }
             if styleWriter32 != ImTextureID_Invalid { return styleWriter32 }
             return large ? laserWriter32 : laserWriter16
-        case .laserWriter:
+        case .laserWriter, .laserWriter300:
             return large ? laserWriter32 : laserWriter16
         }
     }

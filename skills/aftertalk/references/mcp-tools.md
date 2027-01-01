@@ -54,7 +54,7 @@ Enable profiles via `aft mcp --profile <all|core|services|p2p|mounts|remote|gui>
 
 | Tool | Mutating | Purpose & Key Parameters |
 | --- | --- | --- |
-| `print_printers` | No | Discover AppleTalk printers (LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, Color StyleWriter 6500, StyleWriter) via NBP, query PAP status, and list local CUPS queues. |
+| `print_printers` | No | Discover AppleTalk printers (LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, Color StyleWriter 6500, StyleWriter, LaserWriter 300) via NBP, query PAP status, and list local CUPS queues. |
 | `print_send` | Yes | Send a local file (`.ps`, `.pdf`, `.txt`, `.png`, `.jpg`, raw), `text_content`, or `postscript_content` to a printer (`printer`, `printer_type`, `color`). |
 
 ## `services` Profile — Host-Side Daemons (5 tools)

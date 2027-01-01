@@ -52,11 +52,11 @@ Whatever you print from the vintage Mac now comes out of that printer.
 
 Open **Chooser → Printers** in AfterTalk, select the printer and click **Print File…**. Or drag a file onto the printer on the [Network Map](/AfterTalk/docs/network-map/). This works with LaserWriter, ImageWriter, DeskWriter, EPSON Stylus and Color StyleWriter 6500 printers on your AppleTalk network.
 
-### Shared StyleWriters
+### Shared StyleWriters and LaserWriters 300
 
-Most StyleWriters aren’t network printers, but the Mac that one is connected to can share it:
+Most StyleWriters aren’t network printers, and neither are the Personal LaserWriter LS, Personal LaserWriter 300 and LaserWriter Select 300. But the Mac that one is connected to can share it:
 
-1. On that Mac, open the **Chooser**, click the StyleWriter driver and select its port.
+1. On that Mac, open the **Chooser**, click the printer’s driver and select its port.
 2. Click **Setup…** and turn on **Share this Printer**. Don’t set a password.
 
 The printer then appears in AfterTalk, which can send it text and pictures. The Mac does the printing, so leave it on, and look at its screen if something goes wrong. If it says there isn’t enough memory for a color picture, click **Adjust Memory Size** there, or print without color.

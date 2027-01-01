@@ -139,9 +139,10 @@ public enum P2PPacketPolicyFilter {
     /// - HP DeskWriter (`"DeskWriter"` per `DW 3.1 (AppleTalk)` `STR -4096`)
     /// - Apple Color StyleWriter / GrayShare / Printer Share (`"StyleWriter"`, `"StyleWriter1200"`,
     ///   `"ColorStyleWriter2400"`, `"ColorStyleWriterPro"`, `"GrayShare"`, `"Printer Share"`)
+    /// - LaserWriter 300 shared by a Mac (`"LWSelect300"`) and EPSON Stylus (`"EPSONLQ2"`)
     public static func isClassicPrinterNBPEntityType(_ entityType: String) -> Bool {
         let lowered = entityType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lowered == "lq" || lowered == "epsonlq2" {
+        if ["lq", "epsonlq2", "lwselect300"].contains(lowered) {
             return true
         }
         return lowered.contains("laserwriter")

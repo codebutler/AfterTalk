@@ -466,7 +466,7 @@ public enum PrintOutputBackend {
             let res = try StyleWriterDecoder().decode(data, limits: .streaming, onPage: output)
             isTruncated = res.isTruncated
             diagnosticNote = res.summary
-        case .laserWriter, .epsonStylus, .colorStyleWriter6500:
+        case .laserWriter, .epsonStylus, .colorStyleWriter6500, .laserWriter300:
             isTruncated = false
             diagnosticNote = nil
         }
@@ -681,7 +681,7 @@ public enum PrintOutputBackend {
 
     /// Prepare a local file for transmission to any classic AppleTalk printer over PAP:
     /// - `.laserWriter`: delegates to ``preparePostScript(from:)``.
-    /// - `.styleWriter`: throws ``PrintBackendError/printerNotSupported(_:)``. ``StyleWriterPrinterDriver`` makes its jobs.
+    /// - `.styleWriter`, `.laserWriter300`: throws ``PrintBackendError/printerNotSupported(_:)``. ``StyleWriterPrinterDriver`` makes its jobs.
     /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`, `.epsonStylus`, `.colorStyleWriter6500`:
     ///   - Raw printer escape streams (`.iw2`, `.iwlq`, `.pcl`, `.prn`, `.raw`, or leading `ESC`) pass through verbatim.
     ///   - Raster images (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.ppm`, `.tif`, `.tiff`, `.gif`) are decoded to RGBA
@@ -732,7 +732,7 @@ public enum PrintOutputBackend {
                     )
                 case .epsonStylus:
                     return ESCP2Encoder.encodeImage(page, color: colorMode)
-                case .laserWriter, .styleWriter:
+                case .laserWriter, .styleWriter, .laserWriter300:
                     break
                 }
             }
@@ -754,7 +754,7 @@ public enum PrintOutputBackend {
             return ESCP2Encoder.encodeText(text)
         case .laserWriter:
             return wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
-        case .styleWriter:
+        case .styleWriter, .laserWriter300:
             throw PrintBackendError.printerNotSupported(printerType)
         }
     }

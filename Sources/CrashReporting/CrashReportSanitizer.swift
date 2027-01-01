@@ -56,6 +56,7 @@ public enum CrashReportSanitizer {
         "stylewriter",
         "epsonlq2",
         "colorstylewriter6000",
+        "lwselect300",
         "workstation",
         "timelord",
         "ppctoolbox",
