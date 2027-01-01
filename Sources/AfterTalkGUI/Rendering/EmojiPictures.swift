@@ -21,13 +21,14 @@ struct EmojiPictureFile: Sendable {
 
     init?(_ data: Data) {
         let bytes = [UInt8](data)
-        func number(at offset: Int) -> Int { bytes[offset..<(offset + 4)].reduce(0) { $0 << 8 | Int($1) } }
+        func number(at offset: Int) -> UInt32 { bytes[offset..<(offset + 4)].reduce(0) { $0 << 8 | UInt32($1) } }
         let codes = 4 + 4 * Self.colorCount
         guard bytes.count > codes else { return nil }
-        let count = number(at: 0), dots = codes + 4 * count
-        guard count > 0, bytes.count == dots + Self.size * count else { return nil }
+        // From the length, as the number in the file can be too large to calculate with, in a browser with 32 bits.
+        let count = (bytes.count - codes) / (4 + Self.size), dots = codes + 4 * count
+        guard count > 0, bytes.count == dots + Self.size * count, number(at: 0) == count else { return nil }
         self.bytes = bytes
-        places = Dictionary((0..<count).map { (UInt32(number(at: codes + 4 * $0)), dots + Self.size * $0) }) { first, _ in first }
+        places = Dictionary((0..<count).map { (number(at: codes + 4 * $0), dots + Self.size * $0) }) { first, _ in first }
     }
 
     func has(_ scalar: UInt32) -> Bool { places[scalar] != nil }

@@ -23,9 +23,17 @@ struct EmojiTests {
         #expect(!file.has(0x41))
     }
 
-    @Test(arguments: [Data(), Data([0, 0, 0, 1]), Data([0xFF, 0xFF, 0xFF, 0xFF]), Data([0, 0, 0, 2]) + Data(count: 4 * 256 + 4 + 144)])
+    @Test(arguments: [
+        Data(), Data([0, 0, 0, 1]), Data([0xFF, 0xFF, 0xFF, 0xFF]), Data([0, 0, 0, 2]) + Data(count: 4 * 256 + 4 + 144),
+        Data([2, 0, 0, 0]) + Data(count: 4 * 256 + 4 + 144),
+    ])
     func aDamagedFileIsRefused(_ data: Data) {
         #expect(EmojiPictureFile(data) == nil)
+    }
+
+    @Test func anImpossibleCodePointIsHarmless() {
+        let file = EmojiPictureFile(Data([0, 0, 0, 1]) + Data(count: 4 * 256) + [0x80, 0, 0, 0] + Data(count: 144))
+        #expect(file?.has(0x1F600) == false)
     }
 
     @Test func onlyEmojiWithoutAPictureShowTheirName() {
