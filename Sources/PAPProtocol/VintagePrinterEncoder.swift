@@ -23,6 +23,29 @@
 
 public import Foundation
 
+/// A paper size that PCL printers know, as `ESC & l <n> A` takes it (*HP PCL 5 Printer Language Technical Reference
+/// Manual*, Ch. 5, "Page Size").
+public enum PCLPaper: Int, Sendable, CaseIterable {
+    case letter = 2
+    case a4 = 26
+    case legal = 3
+
+    /// In inches.
+    public var height: Double {
+        switch self {
+        case .letter: 11
+        case .a4: 11.69
+        case .legal: 14
+        }
+    }
+
+    /// The shortest paper that holds a page of this height, in inches. Small pages, such as labels, go on Letter.
+    public init(holding height: Double) {
+        // A raster can be a few dots taller than its paper.
+        self = Self.allCases.first { height < $0.height + 0.1 } ?? .legal
+    }
+}
+
 /// Pure-Swift encoders producing wire-ready print job streams for physical vintage
 /// AppleTalk printers (`ImageWriter`, `LQ`, `DeskWriter`, and `StyleWriter` text/PCL3).
 public enum VintagePrinterEncoder {
@@ -265,11 +288,14 @@ public enum VintagePrinterEncoder {
     ///
     /// Supports all four PCL3 compression modes (`.uncompressed`, `.rle`, `.tiffPackBits`,
     /// `.deltaRow`) and all Simple Color modes (`.monochrome`, `.cmy`, `.kcmy`, `.rgb`).
+    ///
+    /// - Parameter setup: Commands that go right after the reset, which would undo them if they came earlier.
     public static func encodeImageForDeskWriter(
         _ page: RasterPage,
         colorMode: PCL3ColorMode = .monochrome,
         compression: PCL3CompressionMode = .tiffPackBits,
-        dpi: Int? = nil
+        dpi: Int? = nil,
+        setup: String = ""
     ) -> Data {
         let effectiveDPI = dpi ?? page.dpiX
         let width = page.width
@@ -278,7 +304,7 @@ public enum VintagePrinterEncoder {
 
         var out = Data()
         // ESC E (Reset), ESC * t <dpi> R, ESC * r <width> S, ESC * r <U> U, ESC * r 0 A, ESC * b <M> M
-        out.append(contentsOf: Array("\u{1B}E".utf8))
+        out.append(contentsOf: Array("\u{1B}E\(setup)".utf8))
         out.append(contentsOf: Array("\u{1B}*t\(effectiveDPI)R".utf8))
         out.append(contentsOf: Array("\u{1B}*r\(width)S".utf8))
         out.append(contentsOf: Array("\u{1B}*r\(colorMode.rawValue)U".utf8))
@@ -346,6 +372,27 @@ public enum VintagePrinterEncoder {
         // End raster graphics (`ESC * r C`), eject page (`FF`), and reset (`ESC E`)
         out.append(contentsOf: Array("\u{1B}*rC\u{0C}\u{1B}E".utf8))
         return out
+    }
+
+    /// Encode a ``RasterPage`` of 300 dpi for a Color StyleWriter 6500, which is a renamed HP DeskJet.
+    ///
+    /// It starts like a job of Apple's own driver (`CSW 6000 Series` 3.1.1, seen on Mac OS 8.1): `ESC %-12345X`,
+    /// `@PJL ENTER LANGUAGE=PCL3GUI`, `ESC E`, `ESC & l 1 H` (feed from the tray). The rest is what a DeskJet 850C
+    /// takes, a printer of the same series (foomatic's match for this printer is the DeskJet 800
+    /// series): four planes, black first, at 300 dpi (`doc/reports.txt` of Martin Lottermoser's `pcl3` 3.3, in
+    /// Ghostscript). `ESC & l 0 L` turns off the perforation skip and with it the top margin of half an inch
+    /// (`pclgen.c`, same source).
+    ///
+    /// - Parameter paper: The sheet to print on, or `nil` for the size that the printer is set to.
+    public static func encodeImageForColorStyleWriter6500(
+        _ page: RasterPage, color: Bool, paper: PCLPaper? = nil
+    ) -> Data {
+        Data("\u{1B}%-12345X@PJL ENTER LANGUAGE=PCL3GUI\n".utf8)
+            + encodeImageForDeskWriter(
+                page, colorMode: color ? .kcmy : .monochrome, compression: .tiffPackBits, dpi: 300,
+                setup: (paper.map { "\u{1B}&l\($0.rawValue)A" } ?? "") + "\u{1B}&l1H\u{1B}&l0L"
+            )
+            + Data("\u{1B}%-12345X".utf8)
     }
 
     // MARK: - PCL3 Compression Encoders (HP PCL 5 Tech Ref Ch. 15)

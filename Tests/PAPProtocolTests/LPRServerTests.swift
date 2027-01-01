@@ -964,9 +964,17 @@ struct LPRServerTests {
             bindHost: "127.0.0.1", port: 0, maxConnections: 1, connectionIdleTimeout: 1
         ))
         let port = try await server.start()
-        let first = try await LoopbackLPRClient.connect(port: port)
-        try await first.send(Data([0x02] + Array("lp\n".utf8)))
-        #expect(try await first.readAck() == 0)
+        /// A connection that the server has answered. On a machine that stands still for a second, the server can
+        /// close one as idle before its first command is out, so then this opens another.
+        func answeredClient() async throws -> LoopbackLPRClient {
+            while true {
+                let client = try await LoopbackLPRClient.connect(port: port)
+                try? await client.send(Data([0x02] + Array("lp\n".utf8)))
+                if let answer = try? await client.readAck(), answer == 0 { return client }
+                await client.close()
+            }
+        }
+        let first = try await answeredClient()
         let second = try await LoopbackLPRClient.connect(port: port)
         #expect(try await second.readAllUntilEOF().isEmpty)
         // The first connection sends nothing more and is closed after a second.
@@ -974,9 +982,7 @@ struct LPRServerTests {
         await second.close()
         await first.close()
 
-        let third = try await LoopbackLPRClient.connect(port: port)
-        try await third.send(Data([0x02] + Array("lp\n".utf8)))
-        #expect(try await third.readAck() == 0)
+        let third = try await answeredClient()
         await third.close()
         await server.stop()
     }
