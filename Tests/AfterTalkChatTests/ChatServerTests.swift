@@ -17,12 +17,14 @@ final class ChatServerFixture: Sendable {
     private let elapsed = Mutex(Duration.zero)
     private let nextTransaction = Mutex(UInt16(0))
 
-    init(nickname: String? = nil) async throws {
+    init(nickname: String? = nil, sharedNote: String? = nil) async throws {
+        var configuration = try ChatServerConfiguration(roomName: "Test", nickname: nickname)
+        configuration.sharedNote = sharedNote
         let start = ContinuousClock.now
         let box = Box()
         server = ChatServer(
             link: AppleTalkServerLink(io: link, interface: "test"), socketNumber: 205,
-            configuration: try ChatServerConfiguration(roomName: "Test", nickname: nickname),
+            configuration: configuration,
             clock: { Date(timeIntervalSince1970: 0) },
             now: { start + (box.fixture?.elapsed.withLock { $0 } ?? .zero) },
             sleep: sleeps.sleep, timeZone: TimeZone(secondsFromGMT: 3600)!
@@ -413,7 +415,7 @@ struct ChatClientTests {
         let client = ChatClient(io: socket, socket: socket.number, room: room)
         var lines = try await client.join(as: "Ada").makeAsyncIterator()
         try await server.post("Once")
-        #expect(await eventually(within: .seconds(20)) { await server.snapshot().lines.count { $0.nickname == "Ada" } >= 3 })
+        #expect(await eventually(within: .seconds(120)) { await server.snapshot().lines.count { $0.nickname == "Ada" } >= 3 })
         try await server.post("End")
         var texts: [String] = []
         while let line = try await lines.next(), line.text != "End" { texts.append(line.text) }

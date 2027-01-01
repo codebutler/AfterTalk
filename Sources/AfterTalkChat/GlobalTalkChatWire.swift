@@ -456,16 +456,20 @@ public enum ChatReply {
     ///
     /// If they do not all fit, the client asks for the rest with its next request, except that a new
     /// client only gets the `newest`: it takes one reply for the whole history.
+    /// - Parameter note: Makes a line to put before the first one that fits, whose number it is given.
     /// - Returns: The reply and the number of the last line in it.
     public static func lines(
-        _ lines: some BidirectionalCollection<ChatWireLine>, newest: Bool, limit: Int = GlobalTalkChat.maxReplySize
+        _ lines: some BidirectionalCollection<ChatWireLine>, newest: Bool, limit: Int = GlobalTalkChat.maxReplySize,
+        note: ((_ first: UInt32?) -> ChatWireLine?)? = nil
     ) -> (data: Data, last: UInt32?) {
         var kept: [Data] = []
-        var last: UInt32?
-        var size = 4
+        var last: UInt32?, first: UInt32?
+        // The size of the note does not depend on the line that it is put before.
+        var size = 4 + (note?(nil)?.encoded.count ?? 0)
         func keep(_ line: ChatWireLine) -> Bool {
             let encoded = line.encoded
             guard size + encoded.count <= limit else { return false }
+            first = min(first ?? line.id, line.id)
             size += encoded.count
             kept.append(encoded)
             last = max(last ?? 0, line.id)
@@ -476,6 +480,10 @@ public enum ChatReply {
             kept.reverse()
         } else {
             for line in lines { guard keep(line) else { break } }
+        }
+        if let note = note?(first), size <= limit {
+            kept.insert(note.encoded, at: 0)
+            last = last ?? note.id
         }
         var data = done
         data.appendUInt16BE(UInt16(kept.count))

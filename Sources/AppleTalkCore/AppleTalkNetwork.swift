@@ -26,7 +26,7 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
     /// What to pass to `io.open`, when that differs from ``interface``.
     private let openSpec: String
     private let lock = PlatformLock()
-    private var hidden = false
+    private var hiddenNames = AppleTalkHiddenNames.nothing
     private var isStopped = false
     /// Nodes of single sockets, and whether each has started.
     private var hosts: [(host: AppleTalkSocketHost, hasStarted: Bool)] = []
@@ -126,7 +126,7 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
                 guard !isStopped else { return false }
                 hosts.removeAll { $0.hasStarted && $0.host.address == nil }
                 hosts.append((host, false))
-                host.isHidden = hidden
+                host.hidden = hiddenNames
                 // The first socket is that of this class.
                 if ownSocket == nil { host.mark = mark }
                 return true
@@ -159,16 +159,16 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
 
     // MARK: - Networks that lead to the same place
 
-    /// Whether lookups for the names on this network stay unanswered (``AppleTalkSocketHost/isHidden``).
-    var isHidden: Bool {
-        get { lock.withLock { hidden } }
+    /// For which names on this network lookups stay unanswered (``AppleTalkSocketHost/hidden``).
+    var hidden: AppleTalkHiddenNames {
+        get { lock.withLock { hiddenNames } }
         set {
             let hosts = lock.withLock {
-                hidden = newValue
+                hiddenNames = newValue
                 return self.hosts
             }
-            for (host, _) in hosts { host.isHidden = newValue }
-            if case .shared(let host) = connection { host.isHidden = newValue }
+            for (host, _) in hosts { host.hidden = newValue }
+            if case .shared(let host) = connection { host.hidden = newValue }
         }
     }
 
@@ -178,24 +178,26 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
     /// a Mac here lists a server twice, once for each network. That is so when both interfaces are plugged
     /// into one cable, and also when a router joins two cables of one zone (*Inside AppleTalk, 2nd Ed.*,
     /// Ch. 7 pp. 7-11 to 7-12).
-    func networksInReach() async -> Set<String> {
+    ///
+    /// - Returns: Those marks, and which of them are on this very cable.
+    func networksInReach() async -> (all: Set<String>, onCable: Set<String>) {
         let (socket, mark) = lock.withLock { (ownSocket, self.mark) }
-        guard let socket, let mark else { return [] }
+        guard let socket, let mark else { return ([], []) }
         let address = socket.boundAddress
         let router = await AppleTalkZoneDiscovery.probeRouter(
             io: socket, replySocket: address.socket, timeout: .milliseconds(400)
         )
-        func ask(_ router: AppleTalkRouterInfo?) async -> [NBPTuple] {
+        func ask(_ router: AppleTalkRouterInfo?) async -> Set<String> {
             let found = try? await AppleTalkZoneDiscovery.nbpLookup(
                 io: socket, localAddress: address, replySocket: address.socket, router: router,
                 type: mark.type, timeout: .milliseconds(900), retryInterval: .milliseconds(300)
             )
-            return found ?? []
+            return Set((found ?? []).map(\.object)).subtracting([mark.object])
         }
         // A router repeats the question on its cables, also on this one. But a cable that a switch joins to
         // this one may have no router's answer yet, so ask there directly too.
-        var found = await ask(nil)
-        if let router { found += await ask(router) }
-        return Set(found.map(\.object)).subtracting([mark.object])
+        let onCable = await ask(nil)
+        guard let router else { return (onCable, onCable) }
+        return (await ask(router).union(onCable), onCable)
     }
 }

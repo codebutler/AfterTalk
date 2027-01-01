@@ -35,6 +35,26 @@ extension GlobalOptions {
         }
     }
 
+    /// The networks of these interfaces, or all networks of this computer without any. One that can't be used
+    /// yet is tried again, which is no error.
+    func networks(interfaces: [String]) throws -> AppleTalkNetworks {
+        guard !interfaces.isEmpty else { return try networks() }
+        let mode = mode
+        let receiveInterface = interfaces.count == 1 ? receiveInterface : nil
+        // A typing mistake is an error at once. Only opening is tried again.
+        let transports = try Dictionary(interfaces.map { interface in
+            do {
+                return (interface, try AppleTalkDatagramOpener.resolveTransport(interface: interface))
+            } catch {
+                throw ValidationError(error.localizedDescription)
+            }
+        }, uniquingKeysWith: { first, _ in first })
+        return AppleTalkNetworks(find: { interfaces }, make: { interface in
+            guard let transport = transports[interface] else { throw AppleTalkIOError.deviceClosed }
+            return try AppleTalkNetwork(transport: transport, mode: mode, receiveInterface: receiveInterface)
+        })
+    }
+
     func networks(_ link: AppleTalkLinkOptions, transport: String?) throws -> AppleTalkNetworks {
         try networks(
             interface: link.interface, transport: transport, ltoudp: link.ltoudp, ltoudpGroup: link.ltoudpGroup,

@@ -46,8 +46,8 @@ struct CommandSafetyTests {
         #expect(status.output.contains("Blocked Peers (1)"), "\(status)")
     }
 
-    @Test("`aft p2p run` refuses a visibility or identity it cannot use", arguments: [
-        ["--visibility", "everyone"], ["--seed-hex", "1234"],
+    @Test("`aft p2p run` refuses a visibility, identity or interface it cannot use", arguments: [
+        ["--visibility", "everyone"], ["--seed-hex", "1234"], ["--interface", "ltoudp://239.192.76.84:0"],
     ])
     func peerOptions(options: [String]) async throws {
         defer { computer.remove() }

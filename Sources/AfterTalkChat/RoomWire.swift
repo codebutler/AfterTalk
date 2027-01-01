@@ -169,8 +169,8 @@ enum RoomAnswer {
         return data + bytes
     }
 
-    static func info(people: Int, name: String, note: String) -> Data {
-        var data = Data([2])
+    static func info(people: Int, name: String, note: String, isLobby: Bool) -> Data {
+        var data = Data([isLobby ? 1 : 2])
         data.appendUInt16BE(UInt16(clamping: people))
         return data + string(name) + text(note)
     }

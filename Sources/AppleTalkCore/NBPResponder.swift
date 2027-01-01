@@ -31,13 +31,19 @@ public struct NBPRegisteredName: Equatable, Hashable, Sendable {
     public let socket: UInt8
     /// Tells apart several names on one socket (p. 7-9 & Fig. 7-2 p. 7-15).
     public let enumerator: UInt8
+    /// Whether only nodes on the same cable can use the entity, so that it is no use to them on another
+    /// cable of the zone.
+    public let isForCableOnly: Bool
 
-    public init(object: String, type: String, zone: String, socket: UInt8, enumerator: UInt8 = 0) {
+    public init(
+        object: String, type: String, zone: String, socket: UInt8, enumerator: UInt8 = 0, isForCableOnly: Bool = false
+    ) {
         self.object = object
         self.type = type
         self.zone = zone
         self.socket = socket
         self.enumerator = enumerator
+        self.isForCableOnly = isForCableOnly
     }
 
     /// Whether the object and type match a lookup: `=` is any name, `≈` any run of characters, and

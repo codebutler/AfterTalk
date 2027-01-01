@@ -111,7 +111,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     var quietTimeBeforeMove: Duration = .seconds(150)
     /// Seconds between two AARP Probes for the new address (Ch. 2 p. 2-15).
     var moveProbeInterval = AppleTalkAddressAcquirer.defaultProbeIntervalSeconds
-    private var hidesNames = false
+    private var hiddenNames = AppleTalkHiddenNames.nothing
     private var secretName: NBPName?
 
     /// - Parameters:
@@ -170,16 +170,16 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         }
     }
 
-    /// Whether lookups for the names on this node stay unanswered. Its sockets go on working, so whoever
+    /// For which names on this node lookups stay unanswered. Its sockets go on working, so whoever
     /// is connected already notices nothing.
     ///
     /// A computer with two connections to one network uses it: its servers would otherwise be listed twice.
-    var isHidden: Bool {
-        get { lock.withLock { hidesNames } }
-        set { lock.withLock { hidesNames = newValue } }
+    var hidden: AppleTalkHiddenNames {
+        get { lock.withLock { hiddenNames } }
+        set { lock.withLock { hiddenNames = newValue } }
     }
 
-    /// A name that this node answers for even while ``isHidden``, but only to a lookup that spells out its
+    /// A name that this node answers for even while its names are ``hidden``, but only to a lookup that spells out its
     /// type. So it does not show up in a list of everything on the network.
     var mark: NBPName? {
         get { lock.withLock { secretName } }
@@ -626,8 +626,8 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         while !Task.isCancelled {
             guard let datagram = try? await queue.pop() else { return }
             await pacer.step()
-            let state = lock.withLock { currentAddress.map { ($0, learnedZone, hidesNames ? nil : names, secretName) } }
-            guard let (address, zone, names, mark) = state else { return }
+            let state = lock.withLock { currentAddress.map { ($0, learnedZone, hiddenNames, names, secretName) } }
+            guard let (address, zone, hidden, names, mark) = state else { return }
             if datagram.protocolType == DDPConstants.protocolNBP {
                 await io.answerNBPLookup(datagram, at: address, localZone: zone) { request in
                     if let mark, request.type == mark.type {
@@ -635,7 +635,11 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
                             object: mark.object, type: mark.type, zone: mark.zone, socket: NBPConstants.nisSocket
                         )]
                     }
-                    return names?.candidates(for: request) ?? []
+                    return switch hidden {
+                    case .nothing: names.candidates(for: request)
+                    case .routable: names.candidates(for: request).filter(\.isForCableOnly)
+                    case .all: []
+                    }
                 }
             } else if let reply = AEPResponder.makeReply(for: datagram, localAddress: address) {
                 // Most transports answer echoes themselves and do not pass them on.
@@ -646,6 +650,16 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
             }
         }
     }
+}
+
+/// The names of a node that are not shown, because the same servers are found at another node of this computer.
+enum AppleTalkHiddenNames: Sendable {
+    case nothing
+    /// The other node is on another cable of the zone, where a router leads. Names for one cable only
+    /// (``NBPRegisteredName/isForCableOnly``) are still shown.
+    case routable
+    /// The other node is on the same cable.
+    case all
 }
 
 /// One bound socket of an ``AppleTalkSocketHost``. Reads return only datagrams for it, and everything

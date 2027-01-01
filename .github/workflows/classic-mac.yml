@@ -146,6 +146,9 @@ jobs:
             id: probe
             snow: true
             run: live_chat_probe.py --minutes 4 --interval 2 --print-screenshots
+          - name: lobby
+            id: lobby
+            run: live_tests.py lobby-7.5.5 --print-screenshots
           - name: AfterTalk Chat on four Macs
             id: chat-app
             snow: true

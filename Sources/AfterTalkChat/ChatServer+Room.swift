@@ -112,7 +112,7 @@ extension ChatServer {
             switch try RoomRequest(userBytes: packet.userBytes, packet.payload) {
             case .info:
                 let online = room.users.count { $0.presence == .online }
-                await answer(RoomAnswer.info(people: online, name: configuration.roomName, note: ""), to: question)
+                await answer(RoomAnswer.info(people: online, name: configuration.roomName, note: configuration.sharedNote ?? "", isLobby: room.isShared), to: question)
             case .join(let nonce, let nickname, let machine):
                 let login = ChatLogin(nickname: nickname, machineName: ChatRoom.clean(machine, limit: 31))
                 try await join(RoomDesk.Client(node: node, nonce: nonce), login, question)
@@ -179,7 +179,7 @@ extension ChatServer {
         }
         await answer(RoomAnswer.join(
             session: session.id, me: desk.visits[client]?.person ?? 0, run: desk.run,
-            start: start(for: client, user: session.user), note: ""
+            start: start(for: client, user: session.user), note: configuration.sharedNote ?? ""
         ), to: question)
     }
 
@@ -318,7 +318,8 @@ extension ChatServer {
     /// The computers that share the room, this one first, and the people at each, by nickname. Every Mac with
     /// our program has an entry of its own, because one can write to it alone.
     private func computers(for session: UInt32?) -> [(name: String, people: [RoomPerson])] {
-        let people = room.users.filter { $0.presence == .online }.flatMap { user in
+        let present = room.users.filter { $0.presence == .online }
+        let people = present.filter { $0.guest == nil }.flatMap { user in
             var people: [RoomPerson] = [], others: [ChatSession] = []
             for open in room.sessions(of: user.id) {
                 guard let client = desk.client(of: open.id), let visit = desk.visits[client] else {
@@ -335,7 +336,16 @@ extension ChatServer {
             }
             return people.sorted { $0.id < $1.id }
         }
-        return [(configuration.computerName, people)]
+        let guests = Dictionary(grouping: present.filter { $0.guest != nil }) { $0.guest?.computer }
+        let others = guests.compactMap { computer, users in computer.map { ($0, users) } }
+            .sorted { ($0.0.name.lowercased(), $0.0.id) < ($1.0.name.lowercased(), $1.0.id) }
+            .map { computer, users in
+                // One can't write to them alone.
+                (computer.name, users.map { user in
+                    RoomPerson(id: user.id, level: 1, name: user.guest?.name ?? "", machine: user.guest?.machine ?? "")
+                })
+            }
+        return [(computerName, people)] + others
     }
 
     /// The model of the Mac of a session. Someone at this computer has none beside it.

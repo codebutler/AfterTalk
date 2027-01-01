@@ -351,7 +351,7 @@ public actor AppleTalkNetworks {
         }
         // Servers start on it only now. Of networks that open at the same time, the second one to get here
         // answers no lookups until it is known that the first is another network.
-        network.isHidden = members.contains { $0 !== member && $0.network != nil }
+        network.hidden = members.contains { $0 !== member && $0.network != nil } ? .all : .nothing
         member.network = network
         member.openError = nil
         if let address = network.address { member.state = .open(address) }
@@ -433,10 +433,10 @@ public actor AppleTalkNetworks {
         // One on which a server can't start comes later, so that it does not hide where the server runs.
         let open = members.filter { $0.network != nil }
             .sorted { ($0.problems.count, $0.order) < ($1.problems.count, $1.order) }
-        var inReach: [Int: Set<String>] = [:]
+        var inReach: [Int: (all: Set<String>, onCable: Set<String>)] = [:]
         if open.count > 1 {
-            await withTaskGroup(of: (Int, Set<String>).self) { group in
-                for member in open where member.hiddenBehind == nil {
+            await withTaskGroup(of: (Int, (all: Set<String>, onCable: Set<String>)).self) { group in
+                for member in open where member.hiddenBehind == nil || member.network?.hidden == .routable {
                     guard let network = member.network else { continue }
                     let order = member.order
                     group.addTask { (order, await network.networksInReach()) }
@@ -449,8 +449,14 @@ public actor AppleTalkNetworks {
         for (index, member) in still.enumerated() {
             let first = still[..<index].first { earlier in
                 earlier.hiddenBehind == nil && (
-                    inReach[earlier.order]?.contains(member.mark.object) == true
-                        || inReach[member.order]?.contains(earlier.mark.object) == true
+                    inReach[earlier.order]?.all.contains(member.mark.object) == true
+                        || inReach[member.order]?.all.contains(earlier.mark.object) == true
+                )
+            }
+            let sharesCable = still[..<index].contains { earlier in
+                earlier.network?.hidden != .all && (
+                    inReach[earlier.order]?.onCable.contains(member.mark.object) == true
+                        || inReach[member.order]?.onCable.contains(earlier.mark.object) == true
                 )
             }
             if let first {
@@ -459,6 +465,7 @@ public actor AppleTalkNetworks {
                 }
                 member.hiddenBehind = first.order
                 member.misses = 0
+                member.network?.hidden = sharesCable ? .all : .routable
             } else if let behind = member.hiddenBehind, still[..<index].contains(where: { $0.order == behind }),
                       member.misses == 0 {
                 // One comparison can fail because packets were lost.
@@ -466,8 +473,8 @@ public actor AppleTalkNetworks {
             } else {
                 member.hiddenBehind = nil
                 member.misses = 0
+                member.network?.hidden = .nothing
             }
-            member.network?.isHidden = member.hiddenBehind != nil
         }
         settled()
     }

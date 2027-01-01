@@ -30,14 +30,19 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
     public let user: UInt32
     public let nickname: String
     public let text: String
+    /// Whether the room got the line from elsewhere (``ChatRoom/relay(_:)``), and not from someone in it.
+    public let isRelayed: Bool
 
-    public init(id: UInt32, date: Date, event: Event, user: UInt32, nickname: String, text: String = "") {
+    public init(
+        id: UInt32, date: Date, event: Event, user: UInt32, nickname: String, text: String = "", isRelayed: Bool = false
+    ) {
         self.id = id
         self.date = date
         self.event = event
         self.user = user
         self.nickname = nickname
         self.text = text
+        self.isRelayed = isRelayed
     }
 
     /// The line as people read it, without its time.
@@ -60,6 +65,65 @@ public struct ChatUser: Sendable, Equatable, Identifiable {
     public internal(set) var presence: ChatPresence
     /// When the user last came or wrote something.
     public internal(set) var lastActive: Date
+    /// Where a guest is, `nil` for people who log in.
+    public var place: String? { guest?.place }
+    /// For people who take part from elsewhere.
+    public internal(set) var guest: ChatGuest?
+}
+
+/// Someone who takes part in a shared room from elsewhere. They have no session: whoever runs the room says
+/// who is there.
+public struct ChatGuest: Sendable, Hashable {
+    /// An AfterTalk computer that others share the room with.
+    public struct Computer: Sendable, Hashable {
+        /// Names can be the same, this can't. It is not shown.
+        public let id: String
+        public let name: String
+
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+
+    public let computer: Computer
+    /// Their name at that computer.
+    public let name: String
+    /// The model of their Mac. Empty for someone at the computer itself.
+    public let machine: String
+    /// Both names in one, for programs that only know a list of nicknames.
+    public let nickname: String
+
+    public init(computer: Computer, name: String, machine: String = "", nickname: String) {
+        self.computer = computer
+        self.name = name
+        self.machine = machine
+        self.nickname = nickname
+    }
+
+    /// Tells apart guests of the same nickname.
+    var place: String { computer.id + machine }
+}
+
+/// What someone wrote elsewhere, or earlier, for the history of a shared room.
+public struct ChatRelayedLine: Sendable, Equatable {
+    public enum Author: Sendable, Equatable {
+        case guest(ChatGuest)
+        /// Someone who is or was in this room itself.
+        case member(String)
+    }
+
+    public let author: Author
+    public let text: String
+    public let isAction: Bool
+    public let date: Date
+
+    public init(author: Author, text: String, isAction: Bool, date: Date) {
+        self.author = author
+        self.text = text
+        self.isAction = isAction
+        self.date = date
+    }
 }
 
 /// A Mac on which someone uses the room.
@@ -146,14 +210,49 @@ public struct ChatRoom: Sendable {
     /// Oldest first.
     public private(set) var lines: [ChatLine] = []
 
-    public init(limits: Limits = Limits()) { self.limits = limits }
+    /// The name that signs the note of a shared room. See ``note(before:)``.
+    private let noteAuthor: UInt32?
+    private let note: String
+
+    /// - Parameter shared: For a room that goes beyond this computer: its name and the note that everyone reads
+    ///   first. Such a room has guests, whose nicknames contain a slash. Nobody else's may.
+    public init(limits: Limits = Limits(), shared: (name: String, note: String)? = nil) {
+        self.limits = limits
+        note = shared?.note ?? ""
+        if let shared {
+            usersByID[1] = ChatUser(
+                id: 1, nickname: shared.name, presence: .offline, lastActive: .distantPast,
+                guest: ChatGuest(computer: .init(id: "", name: ""), name: shared.name, nickname: shared.name)
+            )
+            // The first number is for the note.
+            (noteAuthor, nextUser, nextLine) = (1, 2, 2)
+        } else {
+            noteAuthor = nil
+        }
+    }
+
+    public var isShared: Bool { noteAuthor != nil }
+
+    /// The note of a shared room, as a line that comes before `line` for someone who reads the history
+    /// for the first time.
+    public func note(before line: ChatLine?, date: Date) -> ChatLine? {
+        guard let noteAuthor, let author = usersByID[noteAuthor] else { return nil }
+        // Numbers start at 2 here, so there is always one left.
+        return ChatLine(
+            id: (line?.id ?? 2) - 1, date: line?.date ?? date, event: .message, user: noteAuthor,
+            nickname: author.nickname, text: note, isRelayed: true
+        )
+    }
 
     // MARK: - Looking
 
     /// Everyone who is in the room or in its history, by nickname.
     public var users: [ChatUser] {
         let inHistory = Set(lines.map(\.user))
-        return usersByID.values.filter { $0.presence == .online || inHistory.contains($0.id) }.sorted { ($0.nickname.lowercased(), $0.id) < ($1.nickname.lowercased(), $1.id) }
+        // The author of the note too, which isn't among the lines.
+        return usersByID.values.filter {
+            $0.presence == .online || inHistory.contains($0.id) || $0.id == noteAuthor
+        }.sorted { ($0.nickname.lowercased(), $0.id) < ($1.nickname.lowercased(), $1.id) }
     }
 
     public var sessions: [ChatSession] { sessionsByID.values.filter(\.isConfirmed) }
@@ -192,9 +291,10 @@ public struct ChatRoom: Sendable {
     public mutating func logIn(
         _ login: ChatLogin, from node: ChatNode?, now: ContinuousClock.Instant = .now, date: Date
     ) throws(Problem) -> (session: ChatSession, ended: [UInt32]) {
-        let nickname = Self.clean(login.nickname, limit: GlobalTalkChat.maxNicknameLength)
+        let nickname = memberName(login.nickname)
         guard !nickname.isEmpty else { throw .nickname }
         let known = usersByID.values.first { AppleTalkNameCodec.equalsCaseInsensitive($0.nickname, nickname) }
+        guard known?.place == nil else { throw .nickname }
         // Nobody else may speak as the person at this computer.
         if node != nil, let known, sessionsByID.values.contains(where: { $0.user == known.id && $0.node == nil }) {
             throw .nickname
@@ -231,9 +331,9 @@ public struct ChatRoom: Sendable {
             id = known.id
             if node == nil || known.presence != .online { usersByID[id]?.nickname = nickname }
         } else {
-            ended += try makeRoomForUser()
-            id = freeUserNumber()
-            usersByID[id] = ChatUser(id: id, nickname: nickname, presence: .offline, lastActive: date)
+            let (user, gone) = try addUser(nickname, guest: nil, date: date)
+            id = user
+            ended += gone
         }
         var number = UInt32.random(in: 1...UInt32.max)
         while sessionsByID[number] != nil { number = .random(in: 1...UInt32.max) }
@@ -306,7 +406,71 @@ public struct ChatRoom: Sendable {
         return (nextLine, line)
     }
 
+    // MARK: - People elsewhere
+
+    /// Sets which guests are there now. The others in the room see who comes and goes.
+    public mutating func setGuests(_ guests: Set<ChatGuest>, date: Date) {
+        for user in usersByID.values where user.id != noteAuthor {
+            guard let guest = user.guest, !guests.contains(guest) else { continue }
+            setPresence(.offline, of: user.id, date: date)
+        }
+        // The people on this network need some of the room too.
+        let limit = limits.users * 3 / 4
+        for guest in guests.sorted(by: { ($0.nickname, $0.place) < ($1.nickname, $1.place) }) {
+            guard usersByID.values.count(where: { $0.place != nil && $0.presence == .online }) < limit,
+                  let id = try? number(of: guest, date: date) else { return }
+            setPresence(.online, of: id, date: date)
+        }
+    }
+
+    /// Adds what someone wrote elsewhere.
+    public mutating func relay(_ line: ChatRelayedLine) {
+        let text = Self.clean(line.text, limit: GlobalTalkChat.maxTextLength)
+        guard !text.isEmpty else { return }
+        let author: UInt32? = switch line.author {
+        case .guest(let guest): try? number(of: guest, date: line.date)
+        case .member(let nickname): try? number(ofMember: memberName(nickname), date: line.date)
+        }
+        guard let author, let known = usersByID[author] else { return }
+        usersByID[author]?.lastActive = max(known.lastActive, line.date)
+        add(line.isAction ? .action : .message, user: author, text: text, date: line.date, isRelayed: true)
+    }
+
+    private mutating func number(of guest: ChatGuest, date: Date) throws(Problem) -> UInt32 {
+        let nickname = Self.clean(guest.nickname, limit: GlobalTalkChat.maxNicknameLength)
+        guard !nickname.isEmpty else { throw .nickname }
+        if let known = usersByID.values.first(where: { $0.guest == guest }) {
+            return known.id
+        }
+        return try addUser(nickname, guest: guest, date: date).id
+    }
+
+    private mutating func number(ofMember nickname: String, date: Date) throws(Problem) -> UInt32 {
+        guard !nickname.isEmpty else { throw .nickname }
+        let known = usersByID.values.first {
+            $0.place == nil && AppleTalkNameCodec.equalsCaseInsensitive($0.nickname, nickname)
+        }
+        if let known { return known.id }
+        return try addUser(nickname, guest: nil, date: date).id
+    }
+
     // MARK: - Private
+
+    private func memberName(_ nickname: String) -> String {
+        let nickname = Self.clean(nickname, limit: GlobalTalkChat.maxNicknameLength)
+        // A slash stands between the two names of a guest. Nobody here may look like one.
+        return isShared ? nickname.map { $0 == "/" ? "-" : String($0) }.joined() : nickname
+    }
+
+    /// Returns the user's number and the sessions that ended to make room.
+    private mutating func addUser(
+        _ nickname: String, guest: ChatGuest?, date: Date
+    ) throws(Problem) -> (id: UInt32, ended: [UInt32]) {
+        let ended = try makeRoomForUser()
+        let id = freeUserNumber()
+        usersByID[id] = ChatUser(id: id, nickname: nickname, presence: .offline, lastActive: date, guest: guest)
+        return (id, ended)
+    }
 
     /// One line of printable text, without spaces around it, that fits when sent as MacRoman. That has
     /// one byte for each Unicode scalar, also for the ones that it replaces.
@@ -355,12 +519,15 @@ public struct ChatRoom: Sendable {
     private mutating func setPresence(_ presence: ChatPresence, of user: UInt32, date: Date) {
         guard let old = usersByID[user]?.presence, old != presence, old == .online || presence == .online else { return }
         usersByID[user]?.presence = presence
-        add(.presence(presence), user: user, date: date)
+        add(.presence(presence), user: user, date: date, isRelayed: usersByID[user]?.place != nil)
     }
 
-    private mutating func add(_ event: ChatLine.Event, user: UInt32, text: String = "", date: Date) {
+    private mutating func add(
+        _ event: ChatLine.Event, user: UInt32, text: String = "", date: Date, isRelayed: Bool = false
+    ) {
         lines.append(ChatLine(
-            id: nextLine, date: date, event: event, user: user, nickname: usersByID[user]?.nickname ?? "", text: text
+            id: nextLine, date: date, event: event, user: user, nickname: usersByID[user]?.nickname ?? "", text: text,
+            isRelayed: isRelayed
         ))
         nextLine += 1
         if lines.count > limits.lines { lines.removeFirst(lines.count - limits.lines) }
@@ -370,7 +537,7 @@ public struct ChatRoom: Sendable {
     /// which only a user who has not come in yet can have.
     private mutating func makeRoomForUser() throws(Problem) -> [UInt32] {
         guard usersByID.count >= limits.users else { return [] }
-        guard let gone = usersByID.values.filter({ $0.presence != .online }).min(by: { $0.lastActive < $1.lastActive })
+        guard let gone = usersByID.values.filter({ $0.presence != .online && $0.id != noteAuthor }).min(by: { $0.lastActive < $1.lastActive })
         else { throw .full }
         usersByID[gone.id] = nil
         let ended = sessionsByID.values.filter { $0.user == gone.id }.map(\.id)
