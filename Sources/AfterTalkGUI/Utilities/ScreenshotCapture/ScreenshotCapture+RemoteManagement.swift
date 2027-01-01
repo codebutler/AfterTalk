@@ -155,6 +155,7 @@ extension ScreenshotCapture {
             await waitFrames(400)
             await snap("remote-client-main-\(suffix).png", in: outputDir, focusedOnly: true)
             appState.remoteHost.connectionLost()
+            appState.remoteHost.connectionFailed("The keys of the remote host are not on the relays. Check that it is running, is up to date, and uses the same relays.")
             await waitFrames(150)
             await snap("remote-client-lost-\(suffix).png", in: outputDir, focusedOnly: true)
 

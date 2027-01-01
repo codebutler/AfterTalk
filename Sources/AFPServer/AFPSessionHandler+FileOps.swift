@@ -155,6 +155,8 @@ extension AFPSessionHandler {
 
         // The reference is gone either way; a close the volume refused is
         // the client's error to see (data may not have reached storage).
+        // Some volumes store what was written only now.
+        defer { if fork.canWrite { shared.noteContentChange(volumeID: fork.volumeID) } }
         do {
             try await fork.handle.close(reason: .client)
             return .success()
@@ -309,6 +311,7 @@ extension AFPSessionHandler {
                 }
             }
             try await fork.handle.setLength(forkLength)
+            shared.noteContentChange(volumeID: fork.volumeID)
             logger.debug("SetForkParms: successfully set fork length to \(forkLength)")
             return .success()
         } catch {
@@ -489,6 +492,7 @@ extension AFPSessionHandler {
                 start: actualOffset, length: Int64(writeSlice.count)
             ) else { return r(.lockErr) }
             let written = try await fork.handle.write(offset: actualOffset, data: writeSlice)
+            shared.noteContentChange(volumeID: fork.volumeID)
 
             // Response: last written offset (4 bytes)
             var response = Data()
@@ -738,6 +742,7 @@ extension AFPSessionHandler {
                 start: actualOffset, length: Int64(writeSlice.count)
             ) else { return r(.lockErr) }
             let written = try await fork.handle.write(offset: actualOffset, data: writeSlice)
+            shared.noteContentChange(volumeID: fork.volumeID)
             return .success(Data(written.bigEndianBytes))
         } catch {
             logger.error("WriteExt failed: \(error)")

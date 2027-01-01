@@ -436,7 +436,7 @@ extension SettingsScreen {
     @UIBuilder private func renderNetBootApple2Tab(innerWidth: Float, locked: Bool) -> Void {
         let boxInnerWidth: Float = innerWidth - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Zone:", "AFP Volume:"],
+            labels: ["Zone:", "AFP Volume:", "Username:"],
             startX: 0,
             gap: 10
         )
@@ -512,7 +512,49 @@ extension SettingsScreen {
                         .tooltip("Startup volume served from <Boot Folder>/A2FILES (or <Boot Folder> if A2FILES is absent). ProDOS 8 needs a name of up to 15 letters, digits and periods.", allowWhenDisabled: true)
                     SameLine(spacing: 10)
                     Checkbox("Allow Guest", value: guestBinding)
+
+                    let userBinding = Binding<String>(
+                        get: { netBoot.apple2AFPUsername },
+                        set: { netBoot.apple2AFPUsername = $0; netBoot.persistConfig() }
+                    )
+                    let passBinding = Binding<String>(
+                        get: { netBoot.apple2AFPPassword },
+                        set: { netBoot.apple2AFPPassword = String($0.prefix(8)) }
+                    )
+                    let halfGap: Float = 10
+                    let passLabelW = UI.calcTextSize("Password:").x
+                    let availUserPass = max(140, fieldWidth - halfGap - passLabelW - 6)
+                    let userW = (availUserPass * 0.5).rounded(.down)
+                    let passW = max(70, availUserPass - userW)
+
+                    Text("Username:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(userW)
+                    InputTextWithHint(
+                        "##netboot_a2_user",
+                        hint: netBoot.apple2AFPAllowGuest ? "optional" : "required",
+                        text: userBinding
+                    )
+                    .tooltip("Custom AFP username for the Apple II startup volume. Leave blank for Guest-only when Allow Guest is checked.", allowWhenDisabled: true)
+                    SameLine(spacing: halfGap)
+                    Text("Password:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    SetNextItemWidth(passW)
+                    InputTextWithHint(
+                        "##netboot_a2_pass",
+                        hint: netBoot.apple2AFPAllowGuest ? "optional" : "required (max 8)",
+                        text: passBinding,
+                        flags: ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue)
+                    )
+                    .onDeactivatedAfterEdit { [self] in
+                        netBoot.persistConfig()
+                    }
+                    .tooltip("AFP 1.1/2.0 password (up to 8 ASCII characters, stored in Keychain). Built-in default 'netboot' is not allowed.", allowWhenDisabled: true)
                 }
+            }
+
+            if !locked, let validation = netBoot.apple2AFPCredentialValidationMessage {
+                ErrorText(validation)
             }
         }
 

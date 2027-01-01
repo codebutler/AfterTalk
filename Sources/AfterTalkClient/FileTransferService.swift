@@ -140,6 +140,8 @@ public actor FileTransferService {
                 }
             }
 
+            staging.markAsDownloaded()
+
             // Commit data file and any companion AppleDouble sidecar (`._*` on non-Darwin hosts).
             let stagingSidecar = MetadataWriter.appleDoubleURL(for: staging)
             let destinationSidecar = MetadataWriter.appleDoubleURL(for: destination)

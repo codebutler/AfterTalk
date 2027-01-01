@@ -21,13 +21,17 @@ import Foundation
 public enum PrintServerConfigError: Error, CustomStringConvertible, Equatable, Sendable {
     case unknownPrinterType(String)
     case noPrintersSelected
+    /// AfterTalk can print to this printer, but can't pretend to be one (``ClassicPrinterType/canBeHosted``).
+    case printerCannotBeHosted(ClassicPrinterType)
 
     public var description: String {
         switch self {
         case .unknownPrinterType(let token):
-            return "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, stylewriter, or all."
+            return "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, stylewriter, epson, or all."
         case .noPrintersSelected:
             return "Select at least one classic printer type or enable LPR."
+        case .printerCannotBeHosted(let type):
+            return "AfterTalk can print to an \(type.displayName), but can't pretend to be one."
         }
     }
 }
@@ -120,7 +124,7 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
     /// Parse comma-separated or array tokens (`laserwriter`, `imagewriter`, `lq`, `deskwriter`,
     /// `stylewriter`, or `all`) into an ordered, deduplicated `[ClassicPrinterType]`.
     ///
-    /// Returns `[.laserWriter]` when `rawTokens` is empty.
+    /// `all` stands for the printers that AfterTalk can pretend to be. Returns `[.laserWriter]` when `rawTokens` is empty.
     public static func parsePrinterTypes(_ rawTokens: [String]) throws -> [ClassicPrinterType] {
         let expanded = rawTokens
             .flatMap { $0.split(separator: ",").map(String.init) }
@@ -134,7 +138,7 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
         var result: [ClassicPrinterType] = []
         for token in expanded {
             if token.lowercased() == "all" {
-                for pType in ClassicPrinterType.allCases where !result.contains(pType) {
+                for pType in ClassicPrinterType.hostable where !result.contains(pType) {
                     result.append(pType)
                 }
             } else if let parsed = ClassicPrinterType.from(cliToken: token) {
@@ -164,6 +168,9 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
         busyStatus: String? = nil
     ) throws -> PrintServerServiceConfiguration {
         let types = try parsePrinterTypes(printerTypeTokens)
+        if let other = types.first(where: { !$0.canBeHosted }) {
+            throw PrintServerConfigError.printerCannotBeHosted(other)
+        }
         return PrintServerServiceConfiguration(
             printerName: printerName ?? Defaults.printerName,
             printerTypes: types,

@@ -587,16 +587,9 @@ public enum ClassicMacLocalUnpackWriter {
 
     /// Sanitize a single local filename component against path separators and traversal names.
     public static func safeLocalComponent(_ raw: String) -> String {
-        var scalars = String.UnicodeScalarView()
-        for scalar in raw.unicodeScalars {
-            if scalar == "\0" { continue }
-            if scalar == "/" || scalar == "\\" || scalar == ":" {
-                scalars.append("-")
-            } else {
-                scalars.append(scalar)
-            }
+        let cleaned = raw.replacingScalars {
+            $0 == "/" || $0 == "\\" || $0 == ":" ? "-" : $0 == "\0" ? nil : $0
         }
-        let cleaned = String(scalars)
         if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
             return "Untitled"
         }
@@ -636,9 +629,7 @@ public enum ClassicMacLocalUnpackWriter {
         guard !componentName.isEmpty,
               componentName != ".",
               componentName != "..",
-              !componentName.contains("\0"),
-              !componentName.contains("/"),
-              !componentName.contains("\\") else {
+              !componentName.containsASCII(anyOf: "/\\\0") else {
             throw ClassicMacArchiveError.corruptedStructure("Unsafe local path component '\(componentName)'")
         }
         let candidate = parentURL.appendingPathComponent(componentName, isDirectory: isDirectory)

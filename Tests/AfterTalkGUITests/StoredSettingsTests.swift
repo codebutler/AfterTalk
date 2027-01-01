@@ -223,6 +223,7 @@ struct StoredSettingsTests {
             {
               "afpPortText": "548",
               "apple2AFPAllowGuest": false,
+              "apple2AFPUsername": "iigsuser",
               "apple2AFPVolumeDirectory": "",
               "apple2AFPVolumeName": "A2",
               "apple2BootDirectory": "/home/ann/NetBoot/a2boot",
@@ -314,6 +315,20 @@ struct StoredSettingsTests {
             let text = String(decoding: data, as: UTF8.self)
             #expect(text.contains("10.0.0.9"))
             #expect(!text.contains("secret-word"))
+        }
+    }
+
+    @Test("Apple II NetBoot AFP password is never stored in UserDefaults preferences")
+    func noApple2NetBootPassword() throws {
+        let service = NetBootSharingService(persistsSettings: false)
+        service.apple2AFPUsername = "iigsuser"
+        service.apple2AFPPassword = "secret12"
+        try withDefaults { defaults in
+            NetBootSharingService.settings.save(service, to: defaults)
+            let data = try #require(defaults.data(forKey: NetBootSharingService.settings.key))
+            let text = String(decoding: data, as: UTF8.self)
+            #expect(text.contains("iigsuser"))
+            #expect(!text.contains("secret12"))
         }
     }
 }

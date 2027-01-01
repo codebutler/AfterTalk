@@ -3,7 +3,7 @@ title: Printing
 description: Print in both directions between vintage Macs and modern printers, save printouts as PDF files, or share vintage AppleTalk printers over AirPrint.
 ---
 
-AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appears as a printer in the Chooser so you can print from any classic application to a PDF file or a modern printer connected to your computer. In the other direction, AfterTalk can send files directly to vintage AppleTalk printers — or bridge them onto your network via **AirPrint / IPP 2.0** so iPhones, iPads, Macs, Linux, and Windows computers can print to a LaserWriter, ImageWriter II/LQ, or HP DeskWriter with zero CUPS configuration.
+AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appears as a printer in the Chooser so you can print from any classic application to a PDF file or a modern printer connected to your computer. In the other direction, AfterTalk can send files directly to vintage AppleTalk printers — or bridge them onto your network via **AirPrint / IPP 2.0** so iPhones, iPads, Macs, Linux, and Windows computers can print to a LaserWriter, ImageWriter II/LQ, HP DeskWriter, or EPSON Stylus with zero CUPS configuration.
 
 ## Save a printout as a PDF
 
@@ -47,6 +47,7 @@ Incoming AirPrint jobs (`image/urf` Apple Raster, `image/pwg-raster`, `applicati
 - **LaserWriter:** PostScript (DSC 2.0 Level 1/2)
 - **ImageWriter II / ImageWriter LQ:** 8-pin / 24-pin bitmap or 4-color ribbon dithered commands
 - **HP DeskWriter:** PCL 3 monochrome or color raster commands
+- **EPSON Stylus** with a LocalTalk card or behind a print server: ESC/P 2 raster commands at 360 dpi, in black or four inks
 
 To share AppleTalk printers over AirPrint from the desktop app:
 
@@ -64,7 +65,7 @@ On an iPhone, iPad, or Mac on the same Wi-Fi/LAN, open **Print** in any app and 
 
 ## Print on a vintage printer
 
-To print a file directly from your computer on a LaserWriter, ImageWriter or other printer on your AppleTalk network, open **Chooser → Printers** in AfterTalk (or click the printer on the **Network Map**). Select the printer, click **Refresh Status**, then click **Print File…** and choose a document.
+To print a file directly from your computer on a LaserWriter, ImageWriter, DeskWriter, EPSON Stylus or other printer on your AppleTalk network, open **Chooser → Printers** in AfterTalk (or click the printer on the **Network Map**). Select the printer, click **Refresh Status**, then click **Print File…** and choose a document.
 
 ## LaserWriter Utility (PAP)
 
