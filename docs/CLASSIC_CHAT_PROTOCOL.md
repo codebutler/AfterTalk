@@ -27,14 +27,21 @@ GlobalTalk Chat, which speak another protocol and find a room by another type of
 | 1 | Info | ALO | nothing | kind (1: 1 Lobby, 2 room), people (2), name (`pstr`), note (`text`) |
 | 2 | Join | XO | nonce (4), nickname (`pstr`), Mac model (`pstr`, may be empty) | session (4), me (4), run (4), start (4), note (`text`) |
 | 3 | Poll | ALO | session (4), run (4), after (4), people version (4), wait (1, seconds, at most 20), flags (1, bit 0 = idle), typing mark (4) | run (4), people version (4), more (1), count (1), events, typing mark (4), writers (1, at most 8), then for each person (4), to me (1) |
-| 4 | Post | XO | session (4), number (4), to (4, 0 = the room), flags (1, bit 0 = action), text (`text`) | event (4) |
+| 4 | Post | XO | session (4), number (4), to (4, 0 = the room), flags (1, bit 0 = action), text (`text`), styles | event (4) |
 | 5 | People | ALO | session (4), version (4), from (2) | version (4), total (2), count (2), entries |
 | 6 | Leave | XO | session (4) | nothing |
 | 7 | Typing | ALO | session (4), to (4, 0 = the room), typing (1) | nothing |
 
 An event: number (4), time (4, seconds since 1904, local), kind (1: 1 message, 2 action, 3 came, 4 left,
 5 connection lost, 6 note), flags (1, bit 0 = mine, bit 1 = mentions me), from (4), to (4), nickname (`pstr`),
-text (`text`).
+text (`text`), styles.
+
+The styles of a text: count (1, at most 20), then for each stretch its length in bytes (2, not 0) and its look (1). The
+stretches follow each other from the start of the text, plain ones included, and what comes after the last one is plain. So
+the longest message with the most styles takes 576 bytes, and still fits in a request. Bits 0 to 2 of a look are those of
+QuickDraw's `Style`: bold, italic, underline (Inside Macintosh, Volume I, p. 171). Bits 4 to 6 are the color: 0 usual, 1 red,
+2 orange, 3 green, 4 blue, 5 purple, 6 gray. 7 and the other bits are ignored. A stretch that ends inside a character or after
+the text makes a bad request.
 
 An entry of the people list: person (4), 0 for a computer; level (1); flags (1, bit 0 = me, bit 1 = can
 get direct messages, bit 2 = idle); name (`pstr`); Mac model (`pstr`), empty for a computer and for someone who uses the room at
@@ -103,7 +110,10 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
 - It leaves out what only changes an emoji, such as the color of a hand, and shows a family as its people. A flag is
   `:flag_ca:`, and an emoji without a picture has its name, such as `:fingerprint:`. A line shows up to 20 such names,
   and `?` for the rest, because hundreds of them keep a slow Mac busy for more than a minute.
-- Macs with GlobalTalk Chat take MacRoman only. The room sends them the names of emoji, such as `:tada:`.
+- Colors have names and not numbers, because each side shows its own shades: darker ones on white, lighter ones in a
+  dark window. Those of the Mac are so dark that a black and white screen shows them in black. Emoji have no look.
+- The Mac underlines web addresses in a blue that no message can have. That is how it finds the one that was clicked.
+- Macs with GlobalTalk Chat take MacRoman only, and no styles. The room sends them the names of emoji, such as `:tada:`.
 
 ## 8. The Lobby
 
@@ -115,6 +125,5 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
 
 ## 9. Not done yet
 
-- Bold and colored text, and pictures and files, are planned. A text stays plain UTF-8: styles and attachments will be
-  fields of their own after it, so that a reader can skip what it doesn't know.
+- Pictures and files are planned.
 - Nobody can write to one person at another computer that shares the Lobby.

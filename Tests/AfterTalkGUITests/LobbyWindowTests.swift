@@ -214,7 +214,7 @@ struct LobbyWindowTests {
         for (i, stranger) in strangers.enumerated() {
             try await poll("Radia is there") { try stranger.window.people.contains { $0.computer?.name == "Studio" } }
             let radia = try #require(try stranger.window.people.first { $0.computer?.name == "Studio" }?.correspondent)
-            try await stranger.chat.send("Buy this", to: radia, as: "Ben")
+            try await stranger.chat.send("Buy this", .plain, to: radia, as: "Ben")
             try await poll("It arrives") { b.chat.messages.count == i + 1 }
         }
         try await poll("Five and the peer") { b.chat.windows.count == 1 + ChatRoomService.maxStrangerWindows + 1 }
