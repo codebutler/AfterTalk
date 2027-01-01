@@ -163,7 +163,7 @@ final class PrintSharingService {
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
-    @State var statusMessage: String = "Virtual printers are off."
+    @State var statusMessage: String = "Virtual Printers are off."
     @State var errorMessage: String = ""
     /// The AppleTalk networks that the virtual printers are on.
     @State var networks: [AppleTalkServedNetwork] = []
@@ -438,7 +438,7 @@ final class PrintSharingService {
         let configuration = serverConfiguration(lprPort: port)
         printerName = configuration.printerName
         isStarting = true
-        statusMessage = "Starting virtual printer(s)..."
+        statusMessage = "Starting Virtual Printers..."
         runner.start { [self] run in
             try await serve(run, configuration: configuration, networks: networks)
         } ended: { [self] error in
@@ -446,7 +446,7 @@ final class PrintSharingService {
             if let error {
                 errorMessage = PlatinumForm.friendlyError(error)
             }
-            statusMessage = errorMessage.isEmpty ? "Virtual printers are off." : "Virtual printers stopped."
+            statusMessage = errorMessage.isEmpty ? "Virtual Printers are off." : "Virtual Printers stopped."
         }
     }
 
@@ -455,9 +455,9 @@ final class PrintSharingService {
             autoStart = false
             persistConfig()
         }
-        statusMessage = runner.isActive ? "Stopping virtual printers..." : "Virtual printers are off."
+        statusMessage = runner.isActive ? "Stopping Virtual Printers..." : "Virtual Printers are off."
         showStopped()
-        runner.stop { [self] in statusMessage = "Virtual printers are off." }
+        runner.stop { [self] in statusMessage = "Virtual Printers are off." }
     }
 
     /// The settings of the virtual printers as the servers take them.

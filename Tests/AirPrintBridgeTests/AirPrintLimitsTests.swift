@@ -79,6 +79,39 @@ struct AirPrintLimitsTests {
         #expect(response.status == .unsupportedMediaType)
     }
 
+    @Test("Only names that can mean this computer are answered", arguments: [
+        (nil, true), ("192.168.1.9:8631", true), ("[fe80::1%25en0]:631", true), ("[::1]", true), ("localhost:8631", true),
+        ("Studio.local.:631", true), ("studio", true), ("studio.lan", true), ("mac.example.com:8631", true), ("Print.example.com.", true),
+        ("printer.example.com:8631", false), ("192.168.1.9.example.com", false), ("local.example.com", false), ("[example.com]", false),
+    ] as [(String?, Bool)])
+    func ownNames(host: String?, isOwn: Bool) {
+        #expect(AirPrintIPPServer.isOwnHost(host, ownNames: ["Mac.example.com", "print.example.com."]) == isOwn)
+    }
+
+    @Test("A request for another computer's name gets no answer from the printers", arguments: [HTTPMethod.GET, .POST])
+    func misdirectedRequest(method: HTTPMethod) async throws {
+        let response = await (try makeServer()).handleHTTPRequest(
+            method: method, uri: "/", hostHeader: "printer.example.com:8631", contentType: "application/ipp",
+            remoteAddress: "192.168.1.5", body: Data()
+        )
+        #expect(response.status == .misdirectedRequest)
+    }
+
+    @Test("A message with very many values or groups is refused")
+    func itemLimit() throws {
+        let header: [UInt8] = [2, 0, 0, 0x0B, 0, 0, 0, 1]
+        func message(values: Int) -> Data {
+            Data(header + [1, 0x21, 0, 1, 0x61, 0, 4, 0, 0, 0, 1])
+                + Data((1..<values).flatMap { _ in [0x21, 0, 0, 0, 4, 0, 0, 0, 1] as [UInt8] }) + Data([3])
+        }
+        // One group and its values
+        let most = IPPMessage.maxItemCount - 1
+        #expect(try IPPMessage.decode(from: message(values: most)).groups[0].attributes[0].values.count == most)
+        #expect(throws: IPPCodecError.self) { try IPPMessage.decode(from: message(values: most + 1)) }
+        let groups = Data(header + [UInt8](repeating: 2, count: IPPMessage.maxItemCount + 1) + [3])
+        #expect(throws: IPPCodecError.self) { try IPPMessage.decode(from: groups) }
+    }
+
     @Test("The printer says that it prints every page, and offers only formats it can decode")
     func advertisedFeatures() async throws {
         let attributes = try await send(.getPrinterAttributes, to: makeServer()).groups.flatMap(\.attributes)

@@ -8,6 +8,7 @@
 
 import Foundation
 import AppleNetworkAssistant
+import AppleTalkCore
 import PPCToolbox
 import TimbuktuProtocol
 import Utilities
@@ -35,12 +36,26 @@ struct FocusedClipboardCapability {
 extension AppState {
     // MARK: - Reusable Target Clipboard API (Ready for Remote Control, Program Linking & Network Map)
 
-    /// Finds a discovered Program Linking host matching a Classic Mac's computer name
-    /// (allowing ANA Remote Control sessions to pull/push clipboard via companion PPC!).
-    func matchingPPCHost(forComputerName name: String) -> PPCHostEntry? {
+    /// The Program Linking host of the Mac in a Remote Control window, for its clipboard.
+    ///
+    /// It has the same name, network and node as the Mac under control, and is reached over the same interface.
+    /// A name alone says little, since every computer chooses its own (Inside AppleTalk, 2nd Ed., chapter 7).
+    /// `nil` if no such host was found, or the Mac is controlled over TCP/IP.
+    func matchingPPCHost(for window: ANARemoteScreenWindow) -> PPCHostEntry? {
+        guard let address = window.endpoint.appleTalkAddress else { return nil }
+        return matchingPPCHost(named: window.endpoint.name, network: address.network, node: address.node, interface: window.endpoint.interface)
+    }
+
+    /// The Program Linking host with this name and address, reached over `interface`.
+    func matchingPPCHost(named name: String, network: UInt16, node: UInt8, interface: String) -> PPCHostEntry? {
         let needle = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return nil }
-        return ppcService.hosts.first { $0.name.lowercased() == needle }
+        let matches = ppcService.hosts.filter {
+            $0.name.lowercased() == needle && $0.address.network == network && $0.address.node == node
+        }
+        if let match = matches.first(where: { $0.interface == interface }) { return match }
+        // Found over another interface only. The same numbers can belong to another Mac there.
+        return matches.first.map { PPCHostEntry(host: $0.host, interface: interface.isEmpty ? links.defaultInterface : interface) }
     }
 
     /// Pulls the clipboard from `target` into the host OS/browser clipboard (`PlatformBridge`).
@@ -109,7 +124,7 @@ extension AppState {
             }
 
         case .anaKeystrokes(let window):
-            if let ppcHost = matchingPPCHost(forComputerName: window.computerName) {
+            if let ppcHost = matchingPPCHost(for: window) {
                 pullClipboard(from: .ppcAppleTalk(host: ppcHost, auth: ppcService.currentAuth)) { status in
                     window.clipboardStatusText = status
                     window.lastLocalClipboardGen = PlatformBridge.clipboardChangeGeneration()
@@ -190,7 +205,7 @@ extension AppState {
             }
 
         case .anaKeystrokes(let window):
-            if let ppcHost = matchingPPCHost(forComputerName: window.computerName) {
+            if let ppcHost = matchingPPCHost(for: window) {
                 // Read before the content, so that Auto-Sync also sends what is copied during the push.
                 let clipboardGen = PlatformBridge.clipboardChangeGeneration()
                 pushClipboard(to: .ppcAppleTalk(host: ppcHost, auth: ppcService.currentAuth), content: overrideContent) { status in
@@ -215,7 +230,7 @@ extension AppState {
         let gen = PlatformBridge.clipboardChangeGeneration()
         guard gen != window.lastLocalClipboardGen else { return }
         window.lastLocalClipboardGen = gen
-        guard let ppcHost = matchingPPCHost(forComputerName: window.computerName) else { return }
+        guard let ppcHost = matchingPPCHost(for: window) else { return }
         pushClipboard(to: .ppcAppleTalk(host: ppcHost, auth: ppcService.currentAuth)) { status in
             window.clipboardStatusText = status
         }
@@ -243,7 +258,7 @@ extension AppState {
                 targetLabel: win.computerName
             )
         case .anaRemoteScreen(let win):
-            let hasPPC = matchingPPCHost(forComputerName: win.computerName) != nil
+            let hasPPC = matchingPPCHost(for: win) != nil
             return FocusedClipboardCapability(
                 canPull: hasPPC,
                 canPush: hasPPC,

@@ -36,6 +36,8 @@ enum ASPConstants {
     static let functionWriteContinue: UInt8 = 7
     static let functionAttention: UInt8 = 8
     static let version: UInt16 = 0x0100
+    /// `aspBadVersNum`: the OpenSess names an ASP version the server does not speak (Ch. 11 p. 11-27).
+    static let errorBadVersNum: Int16 = -1066
 }
 
 // MARK: - Helper Functions
@@ -502,6 +504,18 @@ public actor ASPServer: AFPServerTransport {
         let version = UInt16(header.userBytes & 0xFFFF)
 
         logger.debug("OpenSession request: userBytes=0x\(header.userBytes.hex(8)) WSS=\(wssSocket) version=0x\(version.hex(4)) tid=\(header.transactionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+
+        // The OpenSess user bytes carry the ASP version, and a server refuses any it does not speak
+        // with aspBadVersNum (Inside AppleTalk, 2nd Ed., Ch. 11 p. 11-27 and Fig. 11-9). Only 0x0100
+        // exists. This also keeps an OpenSess shaped like a PAP OpenConn (`04 01 00 00`, version 0)
+        // from opening a session past a peer's printing-only permission (`PeerServiceGate`).
+        guard version == ASPConstants.version else {
+            logger.debug("OpenSession refused: ASP version 0x\(version.hex(4)) is not 0x\(ASPConstants.version.hex(4))")
+            await sendOpenSessionError(
+                transactionID: header.transactionID, to: datagram, errorCode: ASPConstants.errorBadVersNum
+            )
+            return
+        }
 
         // OpenSess is an exactly-once request (Inside AppleTalk, 2nd Ed., Ch. 11 p. 11-27). One sent
         // without the XO bit is handled as such too: a repeat must not open a second session.
