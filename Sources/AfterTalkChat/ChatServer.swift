@@ -253,7 +253,7 @@ public actor ChatServer {
         configuration: ChatServerConfiguration,
         clock: @escaping @Sendable () -> Date = { Date() },
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        sleep: (@Sendable (Duration) async throws -> Void)? = nil,
         timeZone: TimeZone = .current,
         onEvent: (@Sendable (ChatServerEvent) async -> Void)? = nil
     ) {
@@ -263,7 +263,7 @@ public actor ChatServer {
         self.configuration = configuration
         self.clock = clock
         self.now = now
-        self.sleep = sleep
+        self.sleep = sleep ?? { try await Task.sleep(for: $0) }
         self.timeZone = timeZone
         self.onEvent = onEvent
         self.room = configuration.makeRoom()

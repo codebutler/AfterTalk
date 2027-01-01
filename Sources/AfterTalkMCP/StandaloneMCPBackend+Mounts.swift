@@ -94,7 +94,13 @@ extension StandaloneMCPBackend {
             volumeName: volName,
             readOnly: readOnly,
             uid: UInt32(Glibc.getuid()),
-            gid: UInt32(Glibc.getgid())
+            gid: UInt32(Glibc.getgid()),
+            credentials: AFPFuseReconnectCredentials(
+                username: managed.login.username,
+                password: managed.login.password,
+                isGuest: managed.login.isGuest,
+                volumePassword: managed.login.volumePassword
+            )
         )
         let fs = AFPFuseFileSystem(client: client, config: cfg)
         let fuseSession = FuseMountSession(mountPoint: resolvedMP, filesystem: fs, fsName: "aft://\(managed.hostDescription)/\(volName)")

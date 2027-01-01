@@ -110,6 +110,30 @@ struct FileSharingTests {
         }
     }
 
+    @Test("A whole volume is saved as a zip with the volume's name")
+    func zipOfVolume() async throws {
+        try Data("Hello".utf8).write(to: share.appendingPathComponent("Read Me"))
+        try await sharing {
+            for command in ["get --zip /", "get --zip / all.zip"] {
+                let result = try await guest(command)
+                #expect(result.exitCode == 0, "\(result)")
+            }
+            for name in ["Projects.zip", "all.zip"] {
+                let zip = try Data(contentsOf: computer.home.appendingPathComponent(name))
+                #expect(zip.range(of: Data("Projects/Read Me".utf8)) != nil)
+            }
+        }
+    }
+
+    @Test("A resource with a negative ID can be shown")
+    func negativeResourceID() async throws {
+        try Data().write(to: share.appendingPathComponent("Icons"))
+        try await sharing {
+            let result = try await guest("resdump Icons icl8 -16455")
+            #expect(!"\(result)".contains("Unknown option"), "\(result)")
+        }
+    }
+
     @Test("Folders and files can be created, renamed, and deleted")
     func changesFiles() async throws {
         try await sharing(["--guest-write"]) {

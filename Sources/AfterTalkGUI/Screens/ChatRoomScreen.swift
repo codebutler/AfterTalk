@@ -75,7 +75,7 @@ struct ChatRoomScreen: Screen {
             let computer = window.linkTarget
             return Alert(
                 icon: .picture(SystemIconTextures.shared.peers32),
-                message: "Ask \"\(EmojiNames.spellOut(computer?.name ?? ""))\" to link with this computer?",
+                message: "Ask \"\(EmojiPictures.readable(computer?.name ?? ""))\" to link with this computer?",
                 detail: "Only its user sees this request, with your name and the peer code of this computer. "
                     + "If the user approves, the two computers are trusted peers, and share files and printers as set in Peers.",
                 action: Alert.Action(title: "Ask", isEnabled: computer != nil) { [self] in
@@ -135,7 +135,7 @@ struct ChatRoomScreen: Screen {
     }
 
     @UIBuilder private func field(width: Float) -> Void {
-        SetNextItemWidth(width - Self.buttonWidth - 12)
+        SetNextItemWidth(width - Self.buttonWidth - EmojiButton.size.x - 20)
         if window.focusesField, window.phase == .joined {
             SetKeyboardFocusHere()
             let _ = { window.focusesField = false }()
@@ -145,7 +145,10 @@ struct ChatRoomScreen: Screen {
             text: window.$draft,
             bufferSize: GlobalTalkChat.maxTextLength * 4
         )
+        .onAlways { [self] in window.emojiInput.edit($0) }
         .onSubmit { [self] in send() }
+        SameLine(spacing: 8)
+        EmojiButton(id: "##chat_emoji", input: window.emojiInput) { [self] in window.focusesField = true }
     }
 
     private func send() {

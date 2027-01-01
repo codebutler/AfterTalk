@@ -66,7 +66,7 @@ public final class TimeLordServers: Sendable {
     public init(
         on networks: AppleTalkNetworks,
         configuration: TimeLordServerConfiguration,
-        onEvent: @escaping @Sendable (_ interface: String, TimeLordServerEvent) async -> Void = { _, _ in }
+        onEvent: (@Sendable (_ interface: String, TimeLordServerEvent) async -> Void)? = nil
     ) {
         var configuration = configuration
         configuration.socket = configuration.socket ?? TimeLordConstants.defaultStandaloneSocket
@@ -75,7 +75,7 @@ public final class TimeLordServers: Sendable {
             let interface = network.interface
             let server = TimeLordServer(
                 node: network, interface: interface, configuration: configuration, firstSyncID: past.nextSyncIDs(),
-                onEvent: { await onEvent(interface, $0) }
+                onEvent: { await onEvent?(interface, $0) }
             )
             try await server.start()
             return server

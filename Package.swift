@@ -639,7 +639,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AppleScriptEngineTests",
         dependencies: [
-            "AppleScriptEngine", "PPCToolbox", "AppleTalkCore", "Utilities",
+            "TestSupport", "AppleScriptEngine", "PPCToolbox", "AppleTalkCore", "Utilities",
         ]
     ),
     .testTarget(
@@ -806,6 +806,7 @@ var packageTargets: [Target] = [
 ]
 
 var crashReportingDependencies: [Target.Dependency] = [
+    "Utilities",
     .product(name: "Logging", package: "swift-log"),
 ]
 

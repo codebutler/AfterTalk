@@ -169,10 +169,10 @@ public actor AFPFuseReconnectController<Value: Sendable> {
     /// Creates a single-flight reconnect controller with the specified `policy` and `sleep` clock.
     public init(
         policy: AFPFuseReconnectPolicy = .default,
-        sleep: @escaping SleepFunction = { try await Task.sleep(for: $0) }
+        sleep: SleepFunction? = nil
     ) {
         self.policy = policy
-        self.sleep = sleep
+        self.sleep = sleep ?? { try await Task.sleep(for: $0) }
     }
 
     /// Current monotonically increasing reconnect generation (0 before any reconnect).

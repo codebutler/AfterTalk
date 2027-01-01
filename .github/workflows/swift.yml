@@ -148,7 +148,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.swift_core == 'true'
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -160,15 +160,16 @@ jobs:
 
       # Only main saves this. Every pull request used to save its own copy, about 2 GB that no
       # other branch can read, which pushed main's copy out of the 10 GB the repository gets.
+      # It is for the packages that we use, so the key has only their versions: with our own
+      # Package.swift in it, main saved new copies several times a day and they pushed each other out.
       - name: Cache SwiftPM dependencies
         id: spm-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
-          key: ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
-            ${{ github.ref != 'refs/heads/main' && format('{0}-{1}-spm-v3-', runner.os, github.repository) || '' }}
+            ${{ runner.os }}-${{ github.repository }}-spm-v4-
 
       - name: Test CI annotator
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
@@ -201,7 +202,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.macos_xcode == 'true'
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -296,10 +297,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
-          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
-            ${{ github.ref != 'refs/heads/main' && format('{0}-swift-6.4.4-{1}-spm-v3-', runner.os, github.repository) || '' }}
+            ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v4-
 
       - name: Build (products + test targets)
         run: |
@@ -384,10 +384,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
-          key: ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
-            ${{ github.ref != 'refs/heads/main' && format('{0}-gui-swift-6.4.4-{1}-spm-v3-', runner.os, github.repository) || '' }}
+            ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v4-
 
       - name: Build AfterTalkGUI & run SwiftImGuiTests
         env:
@@ -480,7 +479,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-wasm
-          key: ${{ runner.os }}-swift-6.4.4-wasm-embed-v1-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          key: ${{ runner.os }}-swift-6.4.4-wasm-embed-v1-${{ hashFiles('Package.resolved') }}
           restore-keys: |
             ${{ runner.os }}-swift-6.4.4-wasm-embed-v1-
 
@@ -509,7 +508,7 @@ jobs:
     name: ThreadSanitizer (macOS)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -521,20 +520,22 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
-          key: ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-${{ github.repository }}-spm-v4-
 
+      # Here and below one target at a time: the sanitizers make code several times slower, and with three
+      # at once tests ran into their time limits.
       - name: Run ThreadSanitizer tests
         env:
           TSAN_OPTIONS: "suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt"
-        run: python3 .github/scripts/annotate-swift-test.py --title "ThreadSanitizer (macOS)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --disable-index-store --sanitize=thread
+        run: python3 .github/scripts/annotate-swift-test.py --title "ThreadSanitizer (macOS)" -- python3 .github/scripts/run-tests-by-target.py --jobs 1 -- swift test --disable-index-store --sanitize=thread
 
   sanitize-asan-ubsan-macos:
     name: ASan + UBSan (macOS)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -546,18 +547,18 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
-          key: ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-${{ github.repository }}-spm-v4-
 
       - name: Run AddressSanitizer + UndefinedBehaviorSanitizer tests
-        run: python3 .github/scripts/annotate-swift-test.py --title "ASan + UBSan (macOS)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --disable-index-store --sanitize=address --sanitize=undefined
+        run: python3 .github/scripts/annotate-swift-test.py --title "ASan + UBSan (macOS)" -- python3 .github/scripts/run-tests-by-target.py --jobs 1 -- swift test --disable-index-store --sanitize=address --sanitize=undefined
 
   release-test-macos:
     name: Release Tests (macOS)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 75
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -569,9 +570,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
-          key: ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-${{ github.repository }}-spm-v4-
 
       - name: Run Release-mode tests
         run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (macOS)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --disable-index-store -c release
@@ -596,9 +597,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
-          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v4-
 
       - name: Run Release-mode tests
         run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (Linux)" -- swift test --disable-index-store -c release

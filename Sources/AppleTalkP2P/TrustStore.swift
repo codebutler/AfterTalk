@@ -51,6 +51,31 @@ public enum RequestPrivacyPolicy: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// A setting that tools and service files write as one of a few words.
+public protocol PeerSettingWord: RawRepresentable, CaseIterable where RawValue == String {}
+extension PeerVisibility: PeerSettingWord {}
+extension RequestPrivacyPolicy: PeerSettingWord {}
+
+extension PeerSettingWord {
+    /// The value that `word` stands for, or `nil` when none is given. Any other word is an error:
+    /// ignoring it would leave the computer more open than the person asked for.
+    public static func setting(_ word: String?, named name: String) throws -> Self? {
+        guard let word else { return nil }
+        guard let value = Self(rawValue: word.lowercased()) else {
+            let words = allCases.map { "'\($0.rawValue)'" }.joined(separator: ", ")
+            throw PeerSettingError(message: "'\(name)' must be one of \(words), not '\(word)'.")
+        }
+        return value
+    }
+}
+
+/// A word that a peer setting does not know.
+public struct PeerSettingError: LocalizedError, CustomStringConvertible, Equatable {
+    public let message: String
+    public var errorDescription: String? { message }
+    public var description: String { message }
+}
+
 // MARK: - Per-Peer Permissions & Connection State
 
 /// What a trusted peer may use.

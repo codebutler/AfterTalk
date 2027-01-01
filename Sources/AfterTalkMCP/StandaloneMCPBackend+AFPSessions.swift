@@ -42,12 +42,25 @@ extension StandaloneMCPBackend {
         }
     }
 
+    /// The minutes that the server last gave until it stops, or `nil` when it gave none or called it off
+    /// (`SPAttention` codes `0x8…` to `0xB…`, with minutes `0xFFF` for "cancelled").
+    static func minutesUntilShutdown(_ notices: [AFPServerNotice]) -> Int? {
+        for notice in notices.reversed() {
+            switch notice.kind {
+            case .shutdownWarning(let minutes, _, _): return Int(minutes)
+            case .serverCrash: return 0
+            case .shutdownCancelled: return nil
+            default: continue
+            }
+        }
+        return nil
+    }
+
     public func sessionsSnapshot() async -> Value {
         var list: [Value] = []
         for s in sessions.values.sorted(by: { $0.id < $1.id }) {
             let notices = await s.session.serverMessages
-            let activeShutdown = notices.map(Self.noticeSummary).last(where: { $0.isShutdown })
-            let shutdownMins: Value = activeShutdown?.shutdownMinutes.map { Value.int($0) } ?? .null
+            let shutdownMins: Value = Self.minutesUntilShutdown(notices).map { .int($0) } ?? .null
             list.append(.object([
                 "session_id": .string(s.id),
                 "server_name": .string(s.serverName),
@@ -136,12 +149,14 @@ extension StandaloneMCPBackend {
             let volumes = try await session.listVolumes()
 
             var openVols: Set<String> = []
+            var volumePassword: String?
             let targetVolume = volume ?? (volumes.count == 1 ? volumes[0].name : nil)
             if let volName = targetVolume {
                 let volPass = credentials?.resolveVolumePassword(serverKey: savedRecord?.key, volumeName: volName)
                     ?? (savedRecord?.volumePassword.isEmpty == false ? savedRecord?.volumePassword : nil)
                 try await session.openVolume(volName, password: volPass)
                 openVols.insert(volName)
+                volumePassword = volPass
             }
 
             let sid = "sess_\(nextSessionNumber)"
@@ -170,6 +185,7 @@ extension StandaloneMCPBackend {
                 hostDescription: effectiveSpec.host ?? savedRecord?.host ?? "",
                 transportType: effectiveSpec.type ?? savedRecord?.transportType ?? "tcp",
                 serverKey: savedRecord?.key,
+                login: (login.username ?? "", login.password ?? "", login.isGuest, volumePassword),
                 isReadOnly: effectiveReadOnly,
                 lastUsed: Date(),
                 openVolumes: openVols,

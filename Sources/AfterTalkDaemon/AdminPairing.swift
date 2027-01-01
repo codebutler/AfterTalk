@@ -283,9 +283,7 @@ public enum AdminPairingAuthority {
             : (!consumedInvite.label.isEmpty ? consumedInvite.label : "Admin Client")
 
         let authorized: AuthorizedAdminKey
-        if let existingIdx = config.remoteManagement.authorizedAdmins.firstIndex(where: {
-            (try? NodeIdentity.parsePeerReference($0.peerID))?.peerID == clientID.p2pHexString
-        }) {
+        if let existingIdx = indexOfClient(peerID: clientID.p2pHexString, in: config) {
             var updated = config.remoteManagement.authorizedAdmins[existingIdx]
             updated.peerID = canonicalPeerCode
             updated.fingerprint = NodeIdentity.fingerprint(for: clientID)
@@ -317,10 +315,15 @@ public enum AdminPairingAuthority {
 
     /// Looks up the authorized ``AdminRole`` of a client by its peer code or peer ID.
     public static func roleForClient(peerID: String, in config: DaemonConfig) -> AdminRole? {
+        indexOfClient(peerID: peerID, in: config).map { config.remoteManagement.authorizedAdmins[$0].role }
+    }
+
+    /// Where the paired key of a client is in `authorizedAdmins`.
+    static func indexOfClient(peerID: String, in config: DaemonConfig) -> Int? {
         guard let wanted = try? NodeIdentity.parsePeerReference(peerID).peerID else { return nil }
-        return config.remoteManagement.authorizedAdmins.first {
+        return config.remoteManagement.authorizedAdmins.firstIndex {
             (try? NodeIdentity.parsePeerReference($0.peerID).peerID) == wanted
-        }?.role
+        }
     }
 
     /// Computes the pairing proof

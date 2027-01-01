@@ -343,6 +343,8 @@ final class ChatRoomService {
         let text = window.draft
         guard window.canSend else { return }
         window.draft = ""
+        // A new field: the old one may hold the text and write it back, if Return also made it active.
+        window.fieldVersion += 1
         window.notice = ""
         window.unsent += 1
         Task {
@@ -404,13 +406,13 @@ final class ChatRoomService {
         }
         let ada = come("Ada", nil, machine: "", system: 0, minutesAgo: 14)
         let grace = come("Grace", 42, machine: "Macintosh SE/30", system: 0x0755, minutesAgo: 12)
-        say("Hello! Is anyone else on the LAN tonight?", grace, minutesAgo: 11)
+        say("Hello! 👋 Is anyone else on the LAN tonight?", grace, minutesAgo: 11)
         say("I am, from my desk.", ada, minutesAgo: 10)
         let alan = come("Alan", 87, machine: "Quadra 650", system: 0x0810, minutesAgo: 8)
         say("waves", alan, isAction: true, minutesAgo: 8)
         say("Ada, did the new ImageWriter ribbon arrive?", alan, minutesAgo: 6)
-        say("Yes, and it prints again. I put the page in the shared folder.", ada, minutesAgo: 4)
-        say("Nice, I will copy it to the Quadra.", alan, minutesAgo: 3)
+        say("Yes, and it prints again! 🎉 I put the page in the shared folder.", ada, minutesAgo: 4)
+        say("Nice 👍🏽 I will copy it to the Quadra. 💾", alan, minutesAgo: 3)
         roomName = "Lounge"
         nickname = "Ada"
         errorMessage = ""
@@ -487,7 +489,7 @@ final class ChatRoomService {
     }
 
     private static func online(_ people: [(name: String, presence: ChatPresence)]) -> [ChatPersonRow] {
-        ChatPersonRow.list(people.filter { $0.presence == .online }.map { EmojiNames.spellOut($0.name) })
+        ChatPersonRow.list(people.filter { $0.presence == .online }.map { EmojiPictures.readable($0.name) })
     }
 
     static func message(_ error: any Error) -> String {
@@ -548,6 +550,7 @@ final class ChatWindow: Identifiable {
     /// The name of this visit. The one in Settings can change meanwhile.
     var nickname = ""
     @State var nicknameDraft: String = ""
+    let emojiInput = EmojiInput()
     @State var draft: String = ""
     /// Goes up when the program changes the draft. A field with the cursor in it would ignore that, so it
     /// is replaced by a new one.
