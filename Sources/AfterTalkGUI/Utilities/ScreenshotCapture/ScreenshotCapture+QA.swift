@@ -31,7 +31,7 @@ extension ScreenshotCapture {
         appState.discovery.slp.clearResults()
         appState.discovery.errorMessage = ""
 
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
         appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 200, node: 42, socket: 250, interface: "eth0"),
@@ -126,7 +126,7 @@ extension ScreenshotCapture {
                 lastVolume: "System 7"
             ),
         ])
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
         let demoNBPEntries: [DiscoveredServer] = [
             DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "*", network: 65280, node: 142, socket: 254, interface: "vmenet0"),
             DiscoveredServer(object: "PowerMac G4", type: "Workstation", zone: "*", network: 65280, node: 142, socket: 4, interface: "vmenet0"),

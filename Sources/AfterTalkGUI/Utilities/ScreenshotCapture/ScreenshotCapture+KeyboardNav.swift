@@ -45,7 +45,7 @@ extension ScreenshotCapture {
         appState.showSetupWizard = false
 
         // Seed realistic Chooser & Settings demo state
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
         appState.links.interfaces = ["en0", "vmenet0"]
         appState.discovery.nbp.seedDemo(
             entries: [

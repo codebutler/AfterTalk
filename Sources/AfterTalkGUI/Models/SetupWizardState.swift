@@ -126,7 +126,6 @@ final class SetupWizardState {
     @State var draft: SetupWizardDraft = SetupWizardDefaults.makeRecommendedDraft(
         hostName: Host.current().localizedName
     )
-    @State var browseScope: AppleTalkBrowseScope = .automatic
     @State var selectedInterface: String = ""
     @State var enableLToUDP: Bool = true
     @State var linuxMountBaseDirectory: String = ""
@@ -208,14 +207,9 @@ final class SetupWizardState {
         }
 
         draft = nextDraft
-        browseScope = appState.links.browseScope
-        if case .interfaces(let set) = browseScope, let first = set.sorted().first {
-            selectedInterface = first
-        } else {
-            selectedInterface = appState.links.defaultInterface.isEmpty
-                ? (appState.links.interfaces.first ?? "")
-                : appState.links.defaultInterface
-        }
+        selectedInterface = appState.links.defaultInterface.isEmpty
+            ? (appState.links.interfaces.first ?? "")
+            : appState.links.defaultInterface
         enableLToUDP = appState.links.enableLToUDP
         linuxMountBaseDirectory = appState.fskitService.linuxMountBaseDirectory
         detectedLANIP = PlatformBridge.primaryLocalIPv4Address()
@@ -300,7 +294,6 @@ final class SetupWizardState {
             environment: [:],
             directoryExists: { _ in true }
         )
-        browseScope = .automatic
         selectedInterface = platform == .macOS ? "en0" : "eth0"
         enableLToUDP = true
         linuxMountBaseDirectory = "\(home)/AfterTalk"
@@ -364,18 +357,8 @@ final class SetupWizardState {
         statusError = ""
 
         // 1. System & Network preferences
-        appState.links.browseScope = browseScope
-        switch browseScope {
-        case .automatic:
-            // Keep selectedInterfaceName as the active default interface for single-port services
-            if selectedInterface.isEmpty, let first = appState.links.interfaces.first {
-                selectedInterface = first
-            }
-        case .interfaces(let set):
-            if let first = set.sorted().first {
-                selectedInterface = first
-                appState.links.defaultInterface = first
-            }
+        if selectedInterface.isEmpty, let first = appState.links.interfaces.first {
+            selectedInterface = first
         }
         appState.links.enableLToUDP = enableLToUDP
         appState.links.save()
