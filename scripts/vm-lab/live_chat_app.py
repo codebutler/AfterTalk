@@ -62,6 +62,26 @@ def install(mac: Mac, program: Path) -> None:
         mac.start_program(NAME)
 
 
+def add_speech(mac: Mac, donor: Mac) -> None:
+    """Copy the Speech Manager and its small voices from another Mac's disk. SheepShaver, which has them, can't play
+    sound: it ends with a bad memory access at the first one, whatever it plays to."""
+    donor.prepare()
+    extensions = ":System Folder:Extensions:"
+    local = mac.dir / "speech.bin"
+    with HFSDisk(donor.disk) as disk:
+        voices = [line for line in disk.listing(extensions + "Voices:").splitlines() if line.startswith("f")]
+    # f  type/creator  resource fork  data fork  month  day  year  name
+    small = [line.split(None, 7)[7] for line in voices if sum(map(int, line.split()[2:4])) < 300_000]
+    log(f"Voices: {small} of {len(voices)}")
+    with HFSDisk(mac.disk) as disk:
+        disk._run("hmkdir", extensions + "Voices")
+    for path in ["Speech Manager", "MacinTalk 3", *(f"Voices:{name}" for name in small)]:
+        with HFSDisk(donor.disk) as disk:
+            disk.save_macbinary(extensions + path, local)
+        with HFSDisk(mac.disk) as disk:
+            disk.add_macbinary(extensions + path.rpartition(":")[0], local)
+
+
 def join(mac: Mac, name: str, room: Server) -> None:
     if isinstance(mac, SnowMac):
         time.sleep(60)  # Its screen is scaled, so there is no fixed place to look at
@@ -130,7 +150,7 @@ def main() -> int:
     parser.add_argument("--aft", type=Path, required=True)
     parser.add_argument("--program", type=Path, default=PROGRAM, help="AfterTalk Chat as MacBinary")
     parser.add_argument("--print-screenshots", action="store_true", help="also write screenshots to the log as base64")
-    parser.add_argument("--sound", action="store_true", help="record what Mac OS 9.0.4 says")
+    parser.add_argument("--sound", action="store_true", help="let Mac OS 8.1 speak and record it")
     parser.add_argument("people", nargs="*", help=f"default: {' '.join(PEOPLE)}")
     args = parser.parse_args()
     names = args.people or list(PEOPLE)
@@ -153,10 +173,12 @@ def main() -> int:
             for index, name in enumerate(names):
                 kind = SnowMac if PEOPLE[name] == "system-6.0.8" else Mac
                 macs[name] = kind(PEOPLE[name], network, work, ROOT / "assets", shots, 70 + index)
-                if name == "Edsger" and args.sound:
+                if name == "Alan" and args.sound:
                     macs[name].sound = macs[name].dir / "sound.raw"
                 macs[name].prepare()
                 install(macs[name], program)
+                if macs[name].sound:
+                    add_speech(macs[name], Mac("mac-os-9.0.4", network, work / "donor", ROOT / "assets", shots, 79))
                 macs[name].boot()
             for name in names:
                 try:
@@ -207,19 +229,21 @@ def main() -> int:
                     say(macs[name], "I am back", room, f"{name}: I am back")
                     macs[name].screenshot("back")
                 # Messages read aloud, where the Mac can speak: the last item of the Chat menu.
-                # The 8.1 disk has no Speech Manager, and there the menu must not have it.
-                heard = macs["Edsger"].sound
-                macs["Edsger"].choose_menu((128, 10), (150, 82), "speak")
-                time.sleep(5)
-                before = heard.stat().st_size if heard and heard.exists() else 0
-                for text in ("This is a test", "And one more [[volm 0]] test"):
-                    say(macs["Grace"], text, room, f"Grace: {text}")
-                time.sleep(12)
-                spoken = heard.read_bytes()[before:] if heard and heard.exists() else b""
-                if heard and save_sound(spoken, shots / "spoken.wav") < 500:
-                    log("PROBLEM Edsger: nothing was spoken")
-                    ok = False
-                macs["Edsger"].screenshot("spoken")
+                # The 8.1 disk has no Speech Manager of its own, and there the menu must not have it.
+                speaker = macs["Alan"] if macs["Alan"].sound else macs.get("Edsger")
+                if speaker:
+                    heard = speaker.sound
+                    speaker.choose_menu((128, 10), (150, 82), "speak")
+                    time.sleep(5)
+                    before = heard.stat().st_size if heard and heard.exists() else 0
+                    for text in ("This is a test", "And one more [[volm 0]] test"):
+                        say(macs["Grace"], text, room, f"Grace: {text}")
+                    time.sleep(12)
+                    spoken = heard.read_bytes()[before:] if heard and heard.exists() else b""
+                    if heard and save_sound(spoken, shots / "spoken.wav") < 500:
+                        log(f"PROBLEM {speaker.id}: nothing was spoken")
+                        ok = False
+                    speaker.screenshot("spoken")
                 # A word of the conversation, dragged into the field to write in.
                 for name in away:
                     mac = macs[name]
