@@ -206,7 +206,7 @@ public actor P2PManager {
         self.config = config
         self.signaling = signaling ?? NostrRelayPool(relayURLs: config.relays)
         self.lobby = Self.makeLobby(identity: identity, trustStore: trustStore, nodeName: config.displayName)
-        self.lobbyMail = LobbyMail(lobby, storage: Self.lobbyStorage(trustStore, file: "lobby-messages.json"))
+        self.lobbyMail = LobbyMail(lobby, storage: Self.lobbyStorage(trustStore, file: "lobby-messages.json"), peers: Self.lobbyPeers(trustStore))
         self.inMemoryPeerNetwork = inMemoryPeerNetwork
         self.enableSTUN = enableSTUN
         self.localInterfacesProvider = localInterfacesProvider ?? { P2PAutoLANBridgeBuilder.defaultLocalInterfaces() }

@@ -14,7 +14,7 @@ private let logger = Logger(label: "com.codebutler.aftertalk.lobby")
 /// who is there and what they say (docs/P2P_PROTOCOL.md section 11).
 ///
 /// It passes on what others say also when nobody at this node is in the Lobby. It doesn't know how the
-/// links work: whoever has one calls ``connect(send:)``, ``receive(_:from:)`` and ``disconnect(_:)``.
+/// links work: whoever has one calls ``connect(_:to:send:)``, ``receive(_:from:)`` and ``disconnect(_:)``.
 public actor LobbyService {
     public enum Update: Sendable, Equatable {
         /// Someone said something. Lines come in an order in which an answer is never before its question.
@@ -40,7 +40,7 @@ public actor LobbyService {
     private var mesh: LobbyMesh<UUID>?
     /// Lobby IDs of computers whose people are not shown here. Their lines are still passed on.
     private var blocked: Set<Data> = []
-    /// Keys of nodes that the user wrote to. The mesh only keeps those of authors whose lines it has.
+    /// Keys that ``LobbyMail`` keeps. The mesh only keeps those of authors whose lines it has.
     private var rememberedKeys: [Data: Data] = [:]
     /// What ``start()`` and ``stop()`` last asked for.
     private var isWanted = false
@@ -54,7 +54,11 @@ public actor LobbyService {
     /// The answer of ``nodes``, until something changes.
     private var knownNodes: [LobbyNode]?
 
+    private var lastWriters: [Data: LobbyWriter] = [:]
+
     private var links: [UUID: AsyncStream<LobbyMessage>.Continuation] = [:]
+    /// Whose links they are, if known.
+    private var linkPeers: [UUID: String] = [:]
     /// Links on which something could not be sent, so that the exchange has to start again.
     private var failedLinks: Set<UUID> = []
     private var listeners: [UUID: AsyncStream<Update>.Continuation] = [:]
@@ -90,9 +94,10 @@ public actor LobbyService {
         // It may have been turned on twice, or off, meanwhile.
         guard isWanted, mesh == nil else { return }
         var mesh = Mesh(keys: keys, run: .random(in: 1...UInt64.max), saved: saved, limits: limits, now: Date())
-        for link in links.keys { mesh.open(link, now: Date()) }
+        for link in links.keys { mesh.open(link, of: linkPeers[link], now: Date()) }
         savedVersion = mesh.historyVersion
         self.mesh = mesh
+        for record in mesh.records { LobbyLine(record, own: keys.author).map(noteWriter) }
         announcePeople()
         send()
         clock = Task { [weak self] in
@@ -115,6 +120,7 @@ public actor LobbyService {
         for link in links.values { link.yield(.leave) }
         let unsaved = mesh.flatMap { $0.historyVersion == savedVersion ? nil : $0 }
         mesh = nil
+        lastWriters = [:]
         tell(.people)
         if let unsaved { _ = await write(unsaved) }
     }
@@ -162,11 +168,13 @@ public actor LobbyService {
     ///
     /// - Parameters:
     ///   - id: The caller's name for the link.
+    ///   - peer: Whose link it is, so that the limits for a peer go on when it connects again.
     ///   - send: Sends a message. They are sent one after the other.
-    public func connect(_ id: UUID, send: @escaping @Sendable (LobbyMessage) async throws -> Void) {
+    public func connect(_ id: UUID, to peer: String? = nil, send: @escaping @Sendable (LobbyMessage) async throws -> Void) {
         // The mesh limits how much is underway, and with it how much can wait here.
         let (stream, continuation) = AsyncStream.makeStream(of: LobbyMessage.self)
         links[id] = continuation
+        linkPeers[id] = peer
         Task { [weak self] in
             var hasFailed = false
             for await message in stream {
@@ -185,12 +193,13 @@ public actor LobbyService {
                 }
             }
         }
-        mesh?.open(id, now: Date())
+        mesh?.open(id, of: peer, now: Date())
         self.send()
     }
 
     public func disconnect(_ link: UUID) {
         links.removeValue(forKey: link)?.finish()
+        linkPeers[link] = nil
         failedLinks.remove(link)
         mesh?.close(link)
     }
@@ -308,6 +317,23 @@ public actor LobbyService {
         mesh?.records.compactMap { blocked.contains($0.stamp.run.author) ? nil : LobbyLine($0, own: keys.author) } ?? []
     }
 
+    /// Who wrote at the other nodes in the last week, newest first. A node need not say that anybody is there
+    /// to write, so this is how the user finds it to block it.
+    public var writers: [LobbyWriter] {
+        let now = Date()
+        return lastWriters.values.filter { now.timeIntervalSince($0.date) <= LobbyMail.retention }.sorted { $0.date > $1.date }
+    }
+
+    private func noteWriter(_ line: LobbyLine) {
+        let id = line.id.run.author
+        guard !line.isOwn, line.date >= lastWriters[id]?.date ?? .distantPast else { return }
+        lastWriters[id] = LobbyWriter(id: id, name: line.node, person: line.person, user: lastWriters[id]?.user, date: line.date)
+        // The Lobby has no more lines than that.
+        if lastWriters.count > 2 * limits.lines {
+            lastWriters = Dictionary(uniqueKeysWithValues: writers.prefix(limits.lines).map { ($0.id, $0) })
+        }
+    }
+
     /// What is here that only this node can read, also from blocked nodes: ``LobbyMail`` keeps it from the user.
     public var sealed: [LobbySealed] { mesh?.records.compactMap(opened) ?? [] }
 
@@ -322,9 +348,10 @@ public actor LobbyService {
     /// Whether something can be sent to a node alone. It arrives when that node is back within a week.
     public func canReach(_ node: Data) -> Bool { node != keys.author && publicKeys(of: node) != nil }
 
-    /// Lets the user write to these nodes again after a restart, also while they are away.
-    func remember(keys bundles: [Data]) {
-        for bundle in bundles { if let node = keys.author(of: bundle) { rememberedKeys[node] = bundle } }
+    /// Lets the user write to these nodes again after a restart, also while they are away, and to no others that
+    /// the Lobby has forgotten.
+    func remember(_ keys: [Data: Data]) {
+        rememberedKeys = keys.filter { rememberedKeys[$0.key] == $0.value || self.keys.author(of: $0.value) == $0.key }
     }
 
     /// Hides what the people at these computers say from now on.
@@ -377,6 +404,7 @@ public actor LobbyService {
     private func take(_ news: LobbyMesh<UUID>.News) {
         for record in news.lines {
             if let line = LobbyLine(record, own: keys.author) {
+                noteWriter(line)
                 if !blocked.contains(record.stamp.run.author) { tell(.line(line)) }
             } else if let sealed = opened(record) {
                 tell(.sealed(sealed))
