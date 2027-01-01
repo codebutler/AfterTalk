@@ -97,7 +97,7 @@ private actor PretendLAN: LANPort {
         case .discover:
             guard let next = offers.first else { return }
             (kind, address) = (.offer, next)
-        case .request where !request.ciaddr.isZero:
+        case .request where request.ciaddr != .zero:
             (kind, address) = (refusesRenewal ? .nak : .ack, IPv4Address(rawValue: request.ciaddr.rawValue))
         case .request:
             let wanted = try #require(request.optionValue(.requestedIPAddress).flatMap { IPv4Address(bigEndianBytes: $0) })
@@ -162,7 +162,7 @@ private final class Harness: Sendable {
         _ = try await network.start { _ in holder.withLock { $0?.moves.withLock { $0 += 1 } } }
     }
 
-    func mac(_ node: UInt8) -> DirectClient { DirectClient(AppleTalkAddress(network: 1, node: node), uplink: uplink) }
+    func mac(_ node: UInt8) -> DirectClient { DirectClient(AppleTalkAddress(network: 1, node: node, socket: 72), uplink: uplink) }
 
     func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
         let end = ContinuousClock.now + .seconds(20)
