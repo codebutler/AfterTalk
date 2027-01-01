@@ -243,6 +243,7 @@ static Boolean StartUp(void) {
         return false;
     }
     gHasColor = system.hasColorQD;
+    gHasIcons = Gestalt('icon', &answer) == noErr && (answer & 1) != 0;
     gIsPlatinum = gHasColor && Gestalt('appr', &answer) == noErr && (answer & 1) != 0;  // Appearance Manager
     gHasWaitNextEvent = HasTrap(kWaitNextEventTrap);
     gHasAppleEvents = Gestalt('evnt', &answer) == noErr && (answer & 1) != 0;

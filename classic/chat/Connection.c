@@ -298,7 +298,7 @@ Boolean GetPerson(const Connection *connection, short index, Person *person) {
 
 // Finds the room again, which can have moved to another address, and then joins.
 static void LookAgain(Connection *connection, short seconds) {
-    if (!connection->hasToldTrouble) ShowNote(connection, "\pThe room does not answer. Trying again.");
+    if (!connection->hasToldTrouble) ShowNote(connection, 0, "\pThe room does not answer. Trying again.");
     connection->hasToldTrouble = true;
     connection->state = kFinding;
     connection->nextTry = Ticks() + seconds * kTicksPerSecond;
@@ -351,7 +351,7 @@ static void Joined(Connection *connection, Reader *answer) {
             ShowEvent(connection, &event);
         }
     } else if (connection->hasToldTrouble) {
-        ShowNote(connection, "\pConnected again.");
+        ShowNote(connection, 0, "\pConnected again.");
     }
     if (oldest > connection->lastEvent + 1) connection->lastEvent = oldest - 1;
     connection->state = kJoined;
@@ -361,15 +361,16 @@ static void Joined(Connection *connection, Reader *answer) {
 }
 
 static void RunJoining(Connection *connection) {
+    Str31 machine;
     short result;
     Reader answer;
     if (Ended(&connection->door, &result, &answer)) {
         switch (result) {
         case kOK: Joined(connection, &answer); return;
         case kTooFast: connection->nextTry = Ticks() + 2 * kTicksPerSecond; return;
-        case kWrongVersion: ShowNote(connection, "\pThis room needs another version of AfterTalk Chat."); break;
-        case kBadName: ShowNote(connection, "\pThe room does not allow this name. Someone else may be using it."); break;
-        case kFull: ShowNote(connection, "\pThe room is full."); break;
+        case kWrongVersion: ShowNote(connection, 0, "\pThis room needs another version of AfterTalk Chat."); break;
+        case kBadName: ShowNote(connection, 0, "\pThe room does not allow this name. Someone else may be using it."); break;
+        case kFull: ShowNote(connection, 0, "\pThe room is full."); break;
         default: LookAgain(connection, 5); return;
         }
         connection->isOver = true;
@@ -385,6 +386,8 @@ static void RunJoining(Connection *connection) {
     Begin(&connection->door);
     Put(&connection->door, connection->nonce, 4);
     PutString(&connection->door, connection->nickname);
+    GetMachineName(machine);
+    PutString(&connection->door, machine);
     connection->nextTry = Ticks() + 2 * kTicksPerSecond;
     Start(connection, &connection->door, kJoin, true);
 }
@@ -457,6 +460,7 @@ static void ReadPeople(Connection *connection, Reader *answer) {
         person.level = Get(answer, 1);
         person.flags = Get(answer, 1);
         GetName(answer, person.name);
+        GetName(answer, person.machine);
         if (answer->isBad) return;
         ((Person *)*connection->loading)[connection->peopleLoading++] = person;
     }
@@ -480,14 +484,16 @@ static void RunQueue(Connection *connection) {
         case kNoSession: SessionEnded(connection); return;
         case kOK: break;
         case kNoText: break;
-        case kNoPerson: ShowNote(connection, "\pThis person has left, so your message was not sent."); break;
+        case kNoPerson:
+            ShowNote(connection, connection->queue[0].to, "\pThis person has left, so your message was not sent.");
+            break;
         default:
             if (result < 0) {
                 // It may have arrived or not. The same number is sent again, so it can't be posted twice.
                 Failed(connection);
                 return;
             }
-            ShowNote(connection, "\pThe room did not take your message.");
+            ShowNote(connection, 0, "\pThe room did not take your message.");
         }
         connection->queued--;
         for (i = 0; i < connection->queued; i++) connection->queue[i] = connection->queue[i + 1];

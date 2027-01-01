@@ -161,6 +161,13 @@ data 'SICN' (128) {
 };
 
 #include "SmallIcon.r"
+#include "PeopleIcons.r"
+
+// How the list of people is drawn: three instructions that jump to the address after them, which the program
+// fills in (PeopleList.c): move.l 4(pc),-(sp); rts.
+data 'LDEF' (128) {
+        $"2F3A 0004 4E75 0000 0000"
+};
 
 // The words for the commands of Script.c (Interapplication Communication, p. 8-9). The flags are one number here:
 // optional $8000, a list $4000, and for the direct parameter changes something $1000.

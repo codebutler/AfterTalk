@@ -14,6 +14,7 @@ add_application(AfterTalkChat
     chat/Connection.c
     chat/Drag.c
     chat/Links.c
+    chat/PeopleList.c
     chat/RoomList.c
     chat/Script.c
     chat/Speech.c

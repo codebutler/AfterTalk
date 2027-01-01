@@ -153,6 +153,7 @@ static pascal OSErr SendMessage(const AppleEvent *event, AppleEvent *reply, long
             if (!GetPerson(connection, i, &person)) return Fail(reply, kNoSuchThing, "\pThat person is not in the room.");
             if (person.id != 0 && EqualString(person.name, name, false, true)) to = person.id;
         }
+        if ((person.flags & kPersonIsMe) != 0) return Fail(reply, kFailed, "\pThat person is you.");
         if ((person.flags & kPersonTakesDirect) == 0) {
             return Fail(reply, kFailed, "\pThat person does not take direct messages.");
         }

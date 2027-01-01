@@ -10,14 +10,13 @@
 #include "Chat.h"
 
 enum {
-    kWidth = 460, kHeight = 260,
-    kMinWidth = 300, kMinHeight = 140,
-    kPeopleWidth = 130,
+    kWidth = 490, kHeight = 260,
+    kMinWidth = 330, kMinHeight = 140,
+    kPeopleWidth = 160,
     kInputHeight = 31,           // Two lines of text
     kMargin = 4,
     kFontSize = 9,
     kZoomWindow = 8,             // A document window with a zoom box (Toolbox Essentials, p. 4-9)
-    kIndent = 8,                 // Of people behind a computer
     // TextEdit stops at 32,767 characters, and at as many dots from top to bottom.
     kTranscriptLimit = 20000, kTranscriptCut = 5000,
     kLineLimit = 1800,
@@ -30,6 +29,7 @@ typedef struct Chat {
     Connection *connection;
     long person;                 // 0 for the room
     TEHandle transcript, input;
+    Boolean isUnread;            // A direct message came while the window was not in front
     Boolean writes;              // Typing goes to the input. Otherwise text in the transcript is selected
     ControlHandle bar;
     ListHandle people;           // Only in a room's window
@@ -132,16 +132,17 @@ static Chat *OpenChat(Connection *connection, long person, ConstStringPtr title,
     Chat *chat;
     Rect bounds, screen = qd.screenBits.bounds;
     Layout layout;
-    WindowPtr behind = inFront ? (WindowPtr)-1 : NULL;
-    short line;
+    WindowPtr behind = inFront || FrontWindow() == NULL ? (WindowPtr)-1 : FrontWindow();
+    short line, step = gOpened++ % 4;
 
     if (FreeMem() < kSpareMemory || (chat = (Chat *)NewPtr(sizeof *chat)) == NULL) return NULL;
     Clear(chat, sizeof *chat);
     SetRect(&bounds, 0, 0, person == 0 ? kWidth : kWidth - kPeopleWidth, person == 0 ? kHeight : kHeight - 80);
-    OffsetRect(&bounds, 10 + gOpened % 4 * 14, 44 + gOpened % 4 * 20);
+    OffsetRect(&bounds, 10 + step * 14, 44 + step * 20);
+    // Away from the room's window, as it can open behind that one.
+    if (person != 0) OffsetRect(&bounds, screen.right - 20 - step * 28 - bounds.right, screen.bottom - 10 - step * 40 - bounds.bottom);
     if (bounds.right > screen.right - 6) bounds.right = screen.right - 6;
     if (bounds.bottom > screen.bottom - 6) bounds.bottom = screen.bottom - 6;
-    gOpened++;
     chat->window = gHasColor
         ? NewCWindow(NULL, &bounds, title, false, kZoomWindow, behind, true, 0)
         : NewWindow(NULL, &bounds, title, false, kZoomWindow, behind, true, 0);
@@ -160,14 +161,7 @@ static Chat *OpenChat(Connection *connection, long person, ConstStringPtr title,
     chat->transcript = TEStyleNew(&layout.transcript, &layout.transcript);
     chat->input = TENew(&layout.input, &layout.input);
     chat->bar = NewControl(chat->window, &layout.bar, "\p", true, 0, 0, 0, scrollBarProc, 0);
-    if (person == 0) {
-        Rect one = {0, 0, 0, 1};
-        Point cell;
-        cell.h = layout.people.right - layout.people.left;
-        cell.v = line + 1;
-        chat->people = LNew(&layout.people, &one, cell, 0, chat->window, true, false, false, true);
-        if (chat->people != NULL) (*chat->people)->selFlags = lOnlyOne;
-    }
+    if (person == 0) chat->people = NewPeopleList(chat->window, &layout.people, connection);
     chat->next = gFirst;
     gFirst = chat;
     if (chat->transcript == NULL || chat->input == NULL || chat->bar == NULL
@@ -363,7 +357,11 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     Str255 words;
     Boolean isTalk = event->kind == kEventMessage || event->kind == kEventAction;
 
-    if (chat == NULL && person != 0 && isTalk) chat = OpenChat(connection, person, event->name, false);
+    if (chat == NULL && person != 0 && isTalk) {
+        // What the person wrote in a window that is closed by now.
+        if (event->flags & kEventIsMine) return;
+        chat = OpenChat(connection, person, event->name, false);
+    }
     if (chat == NULL) chat = FindChat(connection, 0);
     if (chat == NULL) return;
     if (event->kind >= kEventCame && event->kind <= kEventLost && !gSettings.showsPresence) return;
@@ -373,6 +371,8 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     switch (event->kind) {
     case kEventMessage:
         AddString(&line, event->name, bold);
+        // There was no memory for a window.
+        if (person != chat->person) AddString(&line, "\p (only to you)", bold);
         AddString(&line, "\p: ", bold);
         AddWords(&line, event->text, event->length, normal);
         break;
@@ -394,14 +394,21 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     }
     AddLine(chat, &line);
     if (isTalk && (event->flags & kEventIsMine) == 0) {
+        if (person != 0 && chat->person == person && !chat->isUnread && chat->window != FrontWindow()) {
+            CopyString(words, event->name, 31);
+            AppendString(words, "\p wrote to you in another window.", 255);
+            ShowNote(connection, 0, words);
+            chat->isUnread = true;
+        }
         Notify();
         Speak(event);
     }
 }
 
-void ShowNote(Connection *connection, ConstStringPtr text) {
-    Chat *chat = FindChat(connection, 0);
+void ShowNote(Connection *connection, long person, ConstStringPtr text) {
+    Chat *chat = FindChat(connection, person);
     ChatLine line;
+    if (chat == NULL) chat = FindChat(connection, 0);
     if (chat == NULL) return;
     BeginLine(chat, &line);
     AddRun(&line, text + 1, text[0], normal, true);
@@ -410,43 +417,7 @@ void ShowNote(Connection *connection, ConstStringPtr text) {
 
 void ShowPeople(Connection *connection) {
     Chat *chat = FindChat(connection, 0);
-    short count = CountPeople(connection), i, rows;
-    Cell cell;
-    Person person;
-    long selected = 0;
-    GrafPtr port;
-    if (chat == NULL) return;
-    GetPort(&port);
-    SetPort(chat->window);
-    SetPt(&cell, 0, 0);
-    // Each row holds the person's number and name, and shows the name: the number would be drawn too. So
-    // the selection is kept by row, which is right unless someone above came or left.
-    if (LGetSelect(true, &cell, chat->people)) selected = cell.v + 1;
-    LSetDrawingMode(false, chat->people);
-    rows = (*chat->people)->dataBounds.bottom;
-    if (rows > count) LDelRow(rows - count, count, chat->people);
-    if (rows < count) LAddRow(count - rows, rows, chat->people);
-    for (i = 0; GetPerson(connection, i, &person); i++) {
-        Str63 text;
-        short spaces = person.level * 3;
-        for (text[0] = 0; spaces > 0 && text[0] < 24; spaces--) text[++text[0]] = ' ';
-        AppendString(text, person.name, 63);
-        if (person.flags & kPersonIsMe) AppendString(text, "\p (you)", 63);
-        SetPt(&cell, 0, i);
-        LSetCell((Ptr)text + 1, text[0], cell, chat->people);
-    }
-    if (selected > count) {
-        SetPt(&cell, 0, selected - 1);
-        LSetSelect(false, cell, chat->people);
-    }
-    LSetDrawingMode(true, chat->people);
-    {
-        Layout layout;
-        MakeLayout(chat, &layout);
-        layout.people.right += kScrollBarWidth;
-        InvalRect(&layout.people);
-    }
-    SetPort(port);
+    if (chat != NULL) UpdatePeopleList(chat->people);
 }
 
 // MARK: - Direct conversations
@@ -520,6 +491,7 @@ void ActivateChatWindow(WindowPtr window, Boolean active) {
     Rect box = window->portRect;
     SetPort(window);
     if (active) {
+        chat->isUnread = false;
         FocusText(chat, chat->writes);
     } else {
         TEDeactivate(chat->transcript);

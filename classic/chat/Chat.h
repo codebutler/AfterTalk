@@ -8,6 +8,7 @@
 // - Connection.c    one chat room, over AppleTalk
 // - RoomList.c      the window with the rooms on the network
 // - ChatWindow.c    the window with a conversation
+// - PeopleList.c    how the people in it are drawn
 // - Drag.c          text dragged in and out
 // - Links.c         web addresses in messages
 // - Script.c        commands for AppleScript
@@ -36,7 +37,8 @@ enum {
     kUndoItem = 1, kCutItem = 3, kCopyItem, kPasteItem, kClearItem, kSelectAllItem,
     kDirectItem = 1, kPresenceItem = 3, kSoundItem, kSpeakItem,
     kAboutAlert = 128, kMessageAlert,
-    kNoticeIcon = 128,
+    kNoticeIcon = 128, kComputerIcon, kPersonIcon,
+    kPeopleList = 128,        // `LDEF`
 };
 
 // MARK: - Support.c
@@ -50,6 +52,7 @@ typedef struct {
 
 extern Settings gSettings;
 extern Boolean gInBackground, gQuit, gHasColor;
+extern Boolean gHasIcons;    // Icon Utilities, from System 7
 extern Boolean gIsPlatinum;  // Mac OS 8 and later in color: gray dialogs with sunken fields
 
 // `TickCount` as a signed number, so that times can be compared and subtracted.
@@ -58,6 +61,8 @@ static inline long Ticks(void) { return TickCount(); }
 void CopyString(StringPtr to, ConstStringPtr from, short limit);
 void AppendString(StringPtr to, ConstStringPtr more, short limit);
 void Clear(void *memory, long size);
+// The model of this Mac, such as `Macintosh SE/30`, or an empty string.
+void GetMachineName(Str31 name);
 // Shows a dialog with one or two sentences.
 void Tell(ConstStringPtr text, ConstStringPtr more);
 void LoadSettings(void);
@@ -91,7 +96,7 @@ typedef struct {
     long id;              // 0 for a computer
     unsigned char level;  // How far it is indented below the computers it is behind
     unsigned char flags;
-    Str31 name;
+    Str31 name, machine;  // The Mac that the person uses, for those who use one
 } Person;
 
 enum { kPersonIsMe = 1, kPersonTakesDirect = 2 };
@@ -148,6 +153,15 @@ void StopDrops(WindowPtr window);
 // Drags the selected text if the mouse went down on it and moves. Otherwise the click is still to be handled.
 Boolean DragSelection(TEHandle text, const EventRecord *event);
 
+// MARK: - PeopleList.c
+
+enum { kPersonHeight = 17 };  // Of a row: an icon and a dot
+
+// Makes the list, which draws its rows from `connection`.
+ListHandle NewPeopleList(WindowPtr window, const Rect *frame, Connection *connection);
+// Shows the people as they are now. The same person stays selected.
+void UpdatePeopleList(ListHandle list);
+
 // MARK: - ChatWindow.c, called by Drag.c
 
 void GetInputFrame(WindowPtr window, Rect *frame);
@@ -157,8 +171,9 @@ Boolean DropInChatWindow(WindowPtr window, Handle text, Point where);
 // MARK: - ChatWindow.c, called by Connection.c
 
 void ShowEvent(Connection *connection, const ChatEvent *event);
-// A gray line from the program itself, not from the room.
-void ShowNote(Connection *connection, ConstStringPtr text);
+// A gray line from the program itself, not from the room: in the window of a person, or of the room if `person`
+// is 0 or has no window.
+void ShowNote(Connection *connection, long person, ConstStringPtr text);
 void ShowPeople(Connection *connection);
 
 // MARK: - ChatWindow.c and RoomList.c, called by Main.c

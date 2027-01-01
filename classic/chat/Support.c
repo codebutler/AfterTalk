@@ -13,6 +13,7 @@ enum {
     kSettingsVersion = 2,
     kChooserName = -16096,   // `STR ` of the System file with the owner's name from the Chooser
     kNotificationType = 8,   // `nmType`
+    kMachineNames = -16395,  // `STR#` of the System file, by `gestaltMachineType`
     kAllSmallIcons = 0xFF00,  // `svAllSmallData`
 };
 
@@ -22,7 +23,7 @@ typedef struct {
 } SettingsFile;
 
 Settings gSettings;
-Boolean gInBackground, gQuit, gHasColor, gIsPlatinum;
+Boolean gInBackground, gQuit, gHasColor, gHasIcons, gIsPlatinum;
 
 static NMRec gNotice;
 static Handle gNoticeIcon;
@@ -108,14 +109,32 @@ void SaveSettings(void) {
     FSClose(file);
 }
 
+// The system's own names for the models, and for System 6 those of its time, by the numbers of the Gestalt Manager
+// (Inside Macintosh: Operating System Utilities, Chapter 1).
+void GetMachineName(Str31 name) {
+    static const ConstStringPtr known[] = {
+        "\pMacintosh", "\pMacintosh XL", "\pMacintosh 512K enhanced", "\pMacintosh Plus", "\pMacintosh SE",
+        "\pMacintosh II", "\pMacintosh IIx", "\pMacintosh IIcx", "\pMacintosh SE/30", "\pMacintosh Portable",
+        "\pMacintosh IIci", "\p", "\pMacintosh IIfx", "\p", "\p", "\p", "\pMacintosh Classic",
+        "\pMacintosh IIsi", "\pMacintosh LC",
+    };
+    Str255 text;
+    long model;
+    name[0] = 0;
+    if (Gestalt(gestaltMachineType, &model) != noErr || model < 1) return;
+    text[0] = 0;
+    GetIndString(text, kMachineNames, model);
+    // System 6 may not have the list.
+    if (text[0] == 0 && model <= (long)(sizeof known / sizeof *known)) CopyString(text, known[model - 1], 31);
+    CopyString(name, text, 31);
+}
+
 // MARK: - Notification
 
 // An icon suite where there are Icon Utilities (More Macintosh Toolbox, Chapter 5), which is from System 7. See `Chat.r`.
 static Handle LoadNoticeIcon(void) {
     Handle icon = NULL;
-    long answer;
-    if (Gestalt('icon', &answer) != noErr || (answer & 1) == 0
-        || GetIconSuite(&icon, kNoticeIcon, kAllSmallIcons) != noErr) {
+    if (!gHasIcons || GetIconSuite(&icon, kNoticeIcon, kAllSmallIcons) != noErr) {
         icon = GetResource('SICN', kNoticeIcon);
     }
     // The Notification Manager reads the icon when it blinks, which can be at any time.

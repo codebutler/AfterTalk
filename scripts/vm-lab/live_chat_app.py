@@ -19,7 +19,7 @@ import time
 import traceback
 import wave
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -105,6 +105,38 @@ def say(mac: Mac, text: str, room: Server, expected: str) -> None:
     room.wait_for(expected, 20, since)
 
 
+def write_directly(sender: Mac, receiver: Mac, people: List[str], room: Server) -> bool:
+    """Grace double-clicks Alan in the list and writes to Alan alone. A window opens there by itself, and Alan answers."""
+    ok = True
+    row = 1 + sorted(people).index("Alan")  # After the computer
+    sender.click(400, 44 + 17 * row + 8)
+    time.sleep(1)
+    sender.screenshot("selected")
+    sender.click(400, 44 + 17 * row + 8, 2)
+    time.sleep(2)
+    sender.type("Nobody else can read this.")
+    sender.key("Return")
+    try:
+        # A part of the new window that is outside the room's window
+        wait_until(f"{receiver.id} to open a window for it", lambda: receiver.shows(555, 340, WHITE), 30)
+    except Exception as error:
+        log(f"PROBLEM {error}")
+        ok = False
+    time.sleep(1)
+    receiver.screenshot("direct-arrived")
+    receiver.click(450, 340)
+    receiver.type("Good, a secret!")
+    receiver.key("Return")
+    time.sleep(5)
+    for mac in (sender, receiver):
+        mac.screenshot("direct")
+    if "Nobody else" in room.text() or "a secret" in room.text():
+        log("PROBLEM: the room shows a message to one person")
+        ok = False
+    sender.click(150, 200)  # Back to the room
+    return ok
+
+
 def find_link(mac: Mac) -> Optional[Tuple[int, int]]:
     """A dot of a line under a link in the transcript, where the window opens: blue, and blue beside it."""
     pixels = mac.pixels()
@@ -166,7 +198,8 @@ def main() -> int:
     ok = True
     macs: Dict[str, Mac] = {}
     with Network("afta") as network:
-        room = Server("chat room", [str(args.aft.resolve()), "--log-level", "debug", "chat", "serve", "--name", ROOM,
+        # The name of this computer is above the people. In a namespace of its own it has the same one everywhere.
+        room = Server("chat room", ["unshare", "--uts", "sh", "-c", 'hostname Studio && exec "$@"', "aft", str(args.aft.resolve()), "--log-level", "debug", "chat", "serve", "--name", ROOM,
                                     "--interface", network.add_host_port("ch")], work / "room.log")
         try:
             room.wait_for("is open", 30)
@@ -196,6 +229,8 @@ def main() -> int:
             for name in joined:
                 macs[name].screenshot("talked")
             if "Alan" in joined and "Grace" in joined:
+                if not write_directly(macs["Grace"], macs["Alan"], joined, room):
+                    ok = False
                 # In the background, the program blinks in the menu bar.
                 away = [name for name in ("Alan", "Edsger") if name in joined]
                 for name in away:
@@ -260,7 +295,7 @@ def main() -> int:
                     room.wait_for(f"{name}: ", 20, since)  # Which word it is depends on who else is there
                 # The menu of a Control-click, on the first person.
                 for name in away:
-                    show_menu(macs[name], 360, 52, "menu")
+                    show_menu(macs[name], 400, 44 + 17 + 8, "menu")  # Below the computer
                 # A click on a web address. System 7.5.5 has no Internet Config, so there it stays plain text.
                 text = "Look at http://example.com/ (and not at http://)."
                 say(macs["Grace"], text, room, f"Grace: {text}")
