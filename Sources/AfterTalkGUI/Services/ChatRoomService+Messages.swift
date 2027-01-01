@@ -46,7 +46,16 @@ extension ChatRoomService {
                 let (messages, blocks) = (await mail.messages, await mail.blocks)
                 guard let self, !Task.isCancelled else { return }
                 (self.messages, self.blocks) = (messages, blocks)
-                if case .message(let message) = update { show(message) }
+                switch update {
+                case .message(let message): show(message)
+                case .typing:
+                    let typing = await mail.typing
+                    for window in windows {
+                        guard let person = window.correspondent else { continue }
+                        window.typing = typing.contains(person.address.node) ? [person.name] : []
+                    }
+                case .blocked: break
+                }
             }
         }
     }

@@ -66,7 +66,7 @@ Boot a golden image directly (e.g., via `~/macemu/macos81/boot.sh`) once to conf
    - Copy `scripts/vm-lab/AfterTalkTestAgent.applescript` into `~/macemu/macos*/shared/`.
    - Open it from the `Shared` volume in **Script Editor** -> **Save As…** -> Format: **Application**, check **Stay Open** and **Never Show Startup Screen**.
    - Move `AfterTalkTestAgent` into `Macintosh HD:System Folder:Startup Items:`.
-4. **Install Standard Classic Test Utilities** (from `/Volumes/mediaz/Retro Mac/`):
+4. **Install Standard Classic Test Utilities** (from your own collection of Mac software):
    - `SimpleText`, `ResEdit`, `InterPoll_Admin.sit` (`AT-005`), `timelord_1_6_tardis_1_4.sit_.hqx` (`TIM-001`)
    - Printer drivers: `LaserWriter 8`, `ImageWriter`, `ImageWriter LQ`, `DeskWriter`, `Color_SW_2200.sit` / `Printer Share` (`PRT-*`)
    - On `macos81`+: `ARA_Client_Only_3.1.3.smi_.bin` (Remote Access over Modem port for `ARP-004`), `Desktop Printer Utility` (LPR `PRT-007`), and Netscape/IE (`PRX-*`).
@@ -97,7 +97,7 @@ qemu-system-ppc \
 
 - Enable **File Sharing over TCP/IP** (and **Program Linking over TCP/IP** on `macos922` for `PPC-004`).
 - Install Remote Access, IE 5 / Classilla, Desktop Printer Utility, and ANA/ARD Client (`ANA-*`).
-- Optionally unpack `/Volumes/mediaz/Retro Mac/NetBoot9.dmg_.zip` (or extract `MacOS92Default.nbi`) into `~/AfterTalkTestVMs/netboot/` for `NBT-001..005`.
+- Optionally unpack `NetBoot9.dmg_.zip` (or extract `MacOS92Default.nbi`) into `~/AfterTalkTestVMs/netboot/` for `NBT-001..005`.
 
 ### Diskless Classic Mac NetBoot 2.0 (`--netboot`)
 

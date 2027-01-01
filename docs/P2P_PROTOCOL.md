@@ -673,6 +673,16 @@ One message of the exchange between two nodes that share the Lobby (§11.4), sen
 }
 ```
 
+#### `lobbyTyping`
+
+The user of the sender starts (`true`) or stops (`false`) writing a Lobby message to the user of the recipient alone (§11.8).
+
+```json
+{
+  "lobbyTyping": { "_0": true }
+}
+```
+
 ### 5.2 Startup, Sync & Teardown Semantics
 
 1. **Startup (`P2PRouterPort.open`):**
@@ -1109,9 +1119,9 @@ The body of a record is JSON:
 | Record | Body |
 | --- | --- |
 | line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna waves". |
-| presence | `{"node": "Anna's Mac", "people": [{"name": "Anna"}, {"name": "Ben", "computer": "Macintosh SE/30"}]}` |
+| presence | `{"node": "Anna's Mac", "people": [{"name": "Anna"}, {"name": "Ben", "computer": "Macintosh SE/30"}], "idle": [1]}` |
 
-`computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Only the first 32 people of a node count. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked.
+`computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Only the first 32 people of a node count. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked. `idle` has the places in `people`, counted from 0, of those who have not touched their mouse or keyboard for five minutes. It is left out when there are none.
 
 Before showing them, a node removes control and format characters and cuts names to 30 characters and texts to 500. It passes on bodies that it doesn't understand and doesn't show them.
 
@@ -1153,6 +1163,7 @@ A message to one person is a sealed line too (§11.7), with the type `2`. Its pa
 
 - `kind` is `say` or `do`, as in a line (§11.5). `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room.
 - It is encrypted to the recipient's **node**, so that node's user can read it, also where `to` names a person at a Mac behind it. AfterTalk only writes to its own users so far, because GlobalTalk Chat has no messages to one person.
+- Whether somebody is writing is never part of a line, as all nodes would see and keep it. Two nodes with a link of their own tell each other with the control message `lobbyTyping` (§5), only between Trusted Peers, and say it again every 4 seconds. It ends after 8 seconds without a word and when the message arrives, and is ignored from a blocked node. Nobody is told who writes to the room as a whole.
 - All can see who wrote to someone, when, and how long the message is, but not to whom or what.
 - The sender can't open its own sealed line again. Each node keeps the messages that it sent and received for 7 days, at most 2,000 with Trusted Peers and people to whom the user wrote, and apart from those 200 from others. Of each, the node with most messages makes room first. They are in `lobby-messages.json` beside its keys, which only the user can read.
 - Names are not unique. Where the user writes to a node by name (`/msg`, MCP), Trusted Peers that are away count too, so that a stranger who took the name of one doesn't get the message. If several nodes fit, the user has to give the Lobby ID.

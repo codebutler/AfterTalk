@@ -20,15 +20,16 @@ final class EmojiInput {
     /// Where the cursor or the selection was last, in bytes. The field forgets it when it loses the focus.
     private var selection: Range<Int> = 0..<0
     private var text: [UInt8] = []
-    private var picked: Unicode.Scalar?
+    private var picked: String?
 
     /// The emoji goes in as soon as the field has the focus again.
-    func insert(_ emoji: Unicode.Scalar) { picked = emoji }
+    func insert(_ emoji: Unicode.Scalar) { insert(String(emoji)) }
+    /// Any other text goes in the same way.
+    func insert(_ text: String) { picked = text }
 
     func edit(_ field: InputTextCallbackData) {
         let text = Array(field.buf.utf8)
-        func replace(_ range: Range<Int>, with emoji: Unicode.Scalar) {
-            let emoji = String(emoji)
+        func replace(_ range: Range<Int>, with emoji: String) {
             field.deleteChars(pos: Int32(range.lowerBound), count: Int32(range.count))
             field.insertChars(pos: Int32(range.lowerBound), text: emoji)
             field.cursorPos = min(Int32(range.lowerBound + emoji.utf8.count), field.bufTextLen)
@@ -36,11 +37,14 @@ final class EmojiInput {
         }
         if let emoji = picked {
             picked = nil
-            replace(selection.clamped(to: 0..<text.count), with: emoji)
+            let range = selection.clamped(to: 0..<text.count)
+            // A name right after a word calls nobody.
+            let isJoined = emoji.first == "@" && String(decoding: text[..<range.lowerBound], as: UTF8.self).last.map(ChatMention.isPartOfWord) == true
+            replace(range, with: isJoined ? " \(emoji)" : emoji)
         } else if !field.hasSelection,
                   Self.isTyped(before: Int(field.cursorPos), in: text, previous: self.text, selection: selection),
                   let (range, emoji) = Self.name(before: Int(field.cursorPos), in: text) {
-            replace(range, with: emoji)
+            replace(range, with: String(emoji))
         }
         self.text = Array(field.buf.utf8)
         let ends = (Int(field.selectionStart), Int(field.selectionEnd))

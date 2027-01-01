@@ -140,10 +140,19 @@ public enum PlatformFactory {
     /// Get the default/best Ethernet interface.
     /// Prefers the default route interface, falls back to first active Ethernet interface.
     public static func defaultEthernetInterface() -> String? {
-        if let defaultRoute = defaultRouteInterface() {
-            return defaultRoute
-        }
-        return activeEthernetInterfaces().first
+        defaultEthernetInterface(
+            defaultRoute: defaultRouteInterface(), active: activeEthernetInterfaces(),
+            hasHardwareAddress: { (try? macAddress(for: $0)) != nil }
+        )
+    }
+
+    /// With a VPN on, the default route can lead into its tunnel (`utun4`, `wg0`), which carries IP packets and no
+    /// Ethernet frames. It has no hardware address, so AppleTalk can't use it.
+    static func defaultEthernetInterface(
+        defaultRoute: String?, active: [String], hasHardwareAddress: (String) -> Bool
+    ) -> String? {
+        if let defaultRoute, active.contains(defaultRoute) || hasHardwareAddress(defaultRoute) { return defaultRoute }
+        return active.first
     }
 }
 #endif // !os(WASI)

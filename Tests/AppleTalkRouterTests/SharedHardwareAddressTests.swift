@@ -118,6 +118,26 @@ struct RouterNeighborTests {
         first.close()
     }
 
+    @Test("A router without a chosen node starts with a random one")
+    func randomNode() async throws {
+        // Two that start together on one computer would send the same probes, and not notice each other.
+        var nodes: Set<UInt8> = []
+        for _ in 0..<8 {
+            let cable = VirtualEthernet()
+            defer { cable.closeAll() }
+            let port = EtherTalkRouterPort(
+                config: RouterPortConfig(id: "port", kind: .etherTalk, interface: "port", seedMode: .softSeed),
+                device: cable.attach(), mac: Self.computer, probeCount: 1, probeInterval: .milliseconds(1)
+            )
+            nodes.insert(try await port.open(
+                onPacket: { _ in }, onExteriorEvent: { _ in }, exportRoutesAndZones: { ([], [:]) }
+            ).node)
+            await port.close()
+        }
+        #expect(nodes.count > 1)
+        #expect(nodes.allSatisfy { (1...253).contains($0) })
+    }
+
     @Test("Two routers joined by LocalTalk learn all of each other's networks and zones")
     func localTalkBetweenRouters() async throws {
         let bus = LToUDPPacketBus()

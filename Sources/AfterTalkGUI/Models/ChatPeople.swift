@@ -35,9 +35,25 @@ struct ChatPersonRow: Equatable {
     /// Who gets a message for this row: the one who uses AfterTalk there. Nobody can write to people at Macs
     /// behind it, whose program has no messages to one person.
     var correspondent: ChatCorrespondent?
+    /// The nickname with which a message can call this person. `nil` for computers and the user.
+    var nickname: String?
 
     /// One row for each name, for a room without a tree.
-    static func list(_ names: [String]) -> [ChatPersonRow] { names.map { ChatPersonRow(kind: .person, name: $0) } }
+    ///
+    /// - Parameter user: The nickname of the user.
+    static func list(_ people: [(name: String, isIdle: Bool)], user: String) -> [ChatPersonRow] {
+        people.map { person in
+            let name = EmojiPictures.readable(person.name)
+            return ChatPersonRow(
+                kind: .person, name: name + (person.isIdle ? idle : ""), detail: person.isIdle ? "\(name) \(idleDetail)" : "",
+                nickname: person.name == user ? nil : person.name
+            )
+        }
+    }
+
+    /// Not "away": that is who has left the Lobby.
+    private static let idle = " (idle)"
+    private static let idleDetail = "has not used the mouse or keyboard for \(Int(ChatRoomService.idleTime / 60)) minutes."
 
     /// The people in the Lobby under their AfterTalk computers, this one first. A computer with one person has
     /// a row of its own too: "Radia, Studio" would look like someone at a Mac called Studio.
@@ -89,10 +105,13 @@ struct ChatPersonRow: Equatable {
             return [ChatPersonRow(kind: .computer, name: title, detail: "\(title) runs AfterTalk. \(PlatinumForm.plural(node.people.count, "person", "people")) here.", computer: computer, correspondent: user)]
                 + (node.people.filter { $0.computer == nil } + node.people.filter { $0.computer != nil }).map { person in
                     let (name, mac) = (shown(person.name), person.computer.map(shown))
+                    let isIdle = node.idle.contains(person)
                     return ChatPersonRow(
-                        kind: .member, name: [name, mac].compactMap(\.self).joined(separator: ", "),
-                        detail: "\(name) uses \(mac.map { "a \($0) behind \(place)" } ?? "AfterTalk on \(place)").",
-                        computer: computer, correspondent: person.computer == nil ? user : nil
+                        kind: .member, name: [name + (isIdle ? idle : ""), mac].compactMap(\.self).joined(separator: ", "),
+                        detail: "\(name) uses \(mac.map { "a \($0) behind \(place)" } ?? "AfterTalk on \(place)")."
+                            + (isIdle ? " \(name) \(idleDetail)" : ""),
+                        computer: computer, correspondent: person.computer == nil ? user : nil,
+                        nickname: node.isSelf && person.computer == nil ? nil : person.name
                     )
                 }
         } + away + gone

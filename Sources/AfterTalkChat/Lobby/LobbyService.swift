@@ -47,6 +47,7 @@ public actor LobbyService {
     /// The name under which the others see this node.
     public private(set) var nodeName: String
     private var people: [LobbyPerson] = []
+    private var idle: Set<LobbyPerson> = []
     /// What the presences say, as long as they are there, so that each is read only once. `nil` for one that
     /// can't be read.
     private var readPresences: [LobbyRun: (stamp: LobbyStamp, node: LobbyNode?)] = [:]
@@ -262,7 +263,7 @@ public actor LobbyService {
         }
         readPresences = read
         return read.values.compactMap(\.node).map {
-            LobbyNode(id: $0.id, name: $0.name, isSelf: $0.isSelf, people: $0.people, isBlocked: blocked.contains($0.id))
+            LobbyNode(id: $0.id, name: $0.name, isSelf: $0.isSelf, people: $0.people, idle: $0.idle, isBlocked: blocked.contains($0.id))
         }.sorted {
             let (a, b) = ($0.name.lowercased(), $1.name.lowercased())
             return a == b ? $0.id.lexicographicallyPrecedes($1.id) : a < b
@@ -272,15 +273,19 @@ public actor LobbyService {
     private func node(of record: LobbyRecord) -> LobbyNode? {
         guard let content = try? JSONDecoder().decode(LobbyPeopleContent.self, from: record.body),
               let name = LobbyText.clean(content.node) else { return nil }
-        let people = content.people.prefix(LobbyPeopleContent.maxPeople).compactMap { LobbyText.clean($0) }
+        let all = content.people.prefix(LobbyPeopleContent.maxPeople).map { LobbyText.clean($0) }
+        let people = all.compactMap(\.self)
+        let idle = Set((content.idle ?? []).compactMap { all.indices.contains($0) ? all[$0] : nil })
         let author = record.stamp.run.author
-        return people.isEmpty ? nil : LobbyNode(id: author, name: name, isSelf: author == keys.author, people: people)
+        return people.isEmpty ? nil : LobbyNode(id: author, name: name, isSelf: author == keys.author, people: people, idle: idle)
     }
 
     /// Who is in the Lobby at this node, at its own computer and behind it. Empty when nobody is any more.
-    public func setPeople(_ people: [LobbyPerson]) {
-        guard people != self.people else { return }
-        self.people = people
+    ///
+    /// - Parameter idle: Those of them who have not touched their computers for a while.
+    public func setPeople(_ people: [LobbyPerson], idle: Set<LobbyPerson> = []) {
+        guard people != self.people || idle != self.idle else { return }
+        (self.people, self.idle) = (people, idle)
         announcePeople()
         send()
     }
@@ -295,7 +300,9 @@ public actor LobbyService {
     private func announcePeople() {
         guard mesh != nil else { return }
         do {
-            let body = people.isEmpty ? nil : try LobbyPeopleContent(node: nodeName, people: people).encoded()
+            let idle = people.indices.filter { self.idle.contains(people[$0]) }
+            let content = LobbyPeopleContent(node: nodeName, people: people, idle: idle.isEmpty ? nil : idle)
+            let body = people.isEmpty ? nil : try content.encoded()
             try mesh?.setPresence(body, now: Date())
         } catch {
             logger.warning("Could not tell the Lobby who is here: \(error)")

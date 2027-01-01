@@ -60,6 +60,13 @@ extension AppState {
         #endif
     }
 
+    /// Tells a linked peer that the user is writing to it, or not any more.
+    func sendLobbyTyping(_ isTyping: Bool, to id: Data) async {
+        #if !os(WASI)
+        await p2pService.manager?.sendLobbyTyping(isTyping, toNode: id)
+        #endif
+    }
+
     // MARK: - Rooms in the Chooser
 
     /// A room that the Chooser lists.

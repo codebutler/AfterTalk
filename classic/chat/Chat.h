@@ -165,6 +165,8 @@ void OpenLink(const unsigned char *text, short length);
 
 // One turn of the event loop that leaves the events alone: for a script's command that must wait.
 void RunWhileWaiting(void);
+// Whether nobody has touched the mouse or the keyboard for five minutes, in any program.
+Boolean IsUnattended(void);
 
 // MARK: - Script.c
 
@@ -180,11 +182,11 @@ typedef struct {
     Str31 machine;        // The Mac that the person uses, for those who use one
 } Person;
 
-enum { kPersonIsMe = 1, kPersonTakesDirect = 2 };
+enum { kPersonIsMe = 1, kPersonTakesDirect = 2, kPersonIsIdle = 4 };
 
 enum {
     kEventMessage = 1, kEventAction, kEventCame, kEventLeft, kEventLost, kEventNote,
-    kEventIsMine = 1,
+    kEventIsMine = 1, kEventMentionsMe = 2,
 };
 
 typedef struct {
@@ -203,6 +205,10 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address);
 void LeaveRoom(Connection *connection);
 // Sends to one person, or to the room if `to` is 0. Returns false if too much waits to be sent already.
 Boolean SendText(Connection *connection, long to, Boolean isAction, const unsigned char *text, short length);
+// The person is writing to somebody, or to the room if `to` is 0, or has stopped. To be called at each change.
+void SayTyping(Connection *connection, long to, Boolean isTyping);
+// Whether somebody is writing something now that will be seen here, only here if `isDirect`.
+Boolean IsTyping(const Connection *connection, long person, Boolean isDirect);
 // To be called from the event loop: none of our code runs at interrupt time.
 void RunConnections(void);
 Boolean HasConnections(void);
@@ -242,6 +248,8 @@ enum { kPersonHeight = 17 };  // Of a row: an icon and a dot
 ListHandle NewPeopleList(WindowPtr window, const Rect *frame, Connection *connection);
 // Shows the people as they are now. The same person stays selected.
 void UpdatePeopleList(ListHandle list);
+// Draws one person again, who began or stopped writing.
+void UpdatePerson(ListHandle list, long person);
 
 // MARK: - ChatWindow.c, called by Drag.c
 
@@ -256,6 +264,8 @@ void ShowEvent(Connection *connection, const ChatEvent *event);
 // is 0 or has no window.
 void ShowNote(Connection *connection, long person, ConstStringPtr text);
 void ShowPeople(Connection *connection);
+// Somebody began or stopped writing.
+void ShowTyping(Connection *connection, long person);
 
 // MARK: - ChatWindow.c and RoomList.c, called by Main.c
 
