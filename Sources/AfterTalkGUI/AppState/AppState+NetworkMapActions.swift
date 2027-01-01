@@ -136,9 +136,11 @@ extension AppState {
                 return hNet == net && hNode == nd && (node.interfaceName == nil || host.primaryInterface == node.interfaceName)
             }
         }
+        // A router can forward one IP address to several Macs, so the name has to fit as well.
         guard let ip = node.tcpHost, !ip.isEmpty else { return nil }
         return remoteControlHosts.first { host in
-            [host.anaEndpoint?.ipAddress, host.timbuktuEndpoint?.ipAddress, host.programLinkingEndpoint?.ipAddress].contains(ip)
+            host.name.caseInsensitiveCompare(node.title) == .orderedSame
+                && [host.anaEndpoint?.ipAddress, host.timbuktuEndpoint?.ipAddress, host.programLinkingEndpoint?.ipAddress].contains(ip)
         }
     }
 

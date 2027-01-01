@@ -423,7 +423,7 @@ public actor AirPrintIPPServer {
     ) async -> HTTPResponsePayload {
         // RFC 9110 §7.4: a request for a name that is not this server's is misdirected. Without this check, a web
         // page whose own name leads here would count as the same site to a browser (DNS rebinding).
-        guard Self.isOwnHost(hostHeader) else {
+        guard Self.isOwnHost(hostHeader, ownNames: [ProcessInfo.processInfo.hostName, configuration.bindHost]) else {
             return HTTPResponsePayload(
                 status: .misdirectedRequest,
                 contentType: "text/plain; charset=utf-8",
@@ -1782,8 +1782,9 @@ public actor AirPrintIPPServer {
     private static let localNameEndings = [".local", ".localhost", ".home.arpa", ".internal", ".lan", ".localdomain"]
 
     /// Whether `Host` (RFC 9110 §7.2) can only mean this computer: an IP address, a name of the local network, or
-    /// the computer's own name. A web page can't have any of these, except an address it was really loaded from.
-    static func isOwnHost(_ header: String?, computerName: String = ProcessInfo.processInfo.hostName) -> Bool {
+    /// one of `ownNames`: the computer's name and the one chosen for listening. A web page can't have
+    /// any of these, except an address it was really loaded from.
+    static func isOwnHost(_ header: String?, ownNames: [String]) -> Bool {
         var host = (header ?? "").trimmingCharacters(in: .whitespaces).lowercased()
         // HTTP/1.0 clients may leave it out. Browsers never do.
         guard !host.isEmpty else { return true }
@@ -1798,7 +1799,7 @@ public actor AirPrintIPPServer {
         if host.hasSuffix(".") { host.removeLast() }
         if !host.contains(".") { return true }
         if (try? SocketAddress(ipAddress: host, port: 0)) != nil { return true }
-        return host == computerName.lowercased() || localNameEndings.contains { host.hasSuffix($0) }
+        return ownNames.contains { $0.lowercased() == host } || localNameEndings.contains { host.hasSuffix($0) }
     }
 
     private func resolveHostForURI(hostHeader: String?) -> String {
