@@ -901,7 +901,7 @@ export function createYoreFSAdapter(yorefs) {
   const pendingChanges = new Set();
 
   /**
-   * path -> `{ bytes, size, version, storedVersion, changedAt, storing, timer }`.
+   * path -> `{ mount, bytes, size, version, storedVersion, changedAt, storing, timer }`.
    * `bytes` may be longer than `size`. `version` counts changes, so that a change made while the
    * file is being stored is not lost.
    */
@@ -973,9 +973,10 @@ export function createYoreFSAdapter(yorefs) {
       await opening.get(p);
     }
     const open = (async () => {
+      const { mount } = yorefs.resolveMount(p);
       const st = await yorefs.stat(p);
       if (st?.type === 'dir') throw new VfsError('EISDIR', p);
-      if (yorefs.resolveMount(p).mount?.meta.readOnly) throw new VfsError('EROFS', p);
+      if (mount?.meta.readOnly) throw new VfsError('EROFS', p);
       let bytes = new Uint8Array(0);
       if (!st) {
         const parent = dirname(p);
@@ -987,6 +988,7 @@ export function createYoreFSAdapter(yorefs) {
         bytes = new Uint8Array(await yorefs.readFile(p));
       }
       const buffer = {
+        mount,
         bytes,
         size: bytes.length,
         version: 0,
@@ -1022,6 +1024,8 @@ export function createYoreFSAdapter(yorefs) {
         buffers.delete(p);
         return;
       }
+      // Without its volume, the path would be one on another disk.
+      if (yorefs.resolveMount(p).mount !== buffer.mount) throw new VfsError('EIO', p);
       const { version } = buffer;
       buffer.storing = yorefs.writeFile(p, buffer.bytes.slice(0, buffer.size));
       try {
@@ -1260,5 +1264,20 @@ export function createYoreFSAdapter(yorefs) {
     if (failed) throw failed.reason;
   }
 
-  return { stat, list, read, write, truncate, close, mkdir, remove, move, sync };
+  /** Stores everything that was written to files in `dir`, and keeps what can't be stored. */
+  async function flush(dir = '/') {
+    await Promise.allSettled(pendingChanges);
+    const written = new Set([...buffers.keys(), ...opening.keys()]
+      .filter((p) => dir === '/' || p.startsWith(dir + '/')));
+    await Promise.all(Array.from(written, (p) => store(p).catch((err) => { throw normalizeError(err, p); })));
+  }
+
+  const stopWatchingUnmounts = yorefs.onBeforeUnmount(flush);
+  /** The last call: stores what was written. */
+  async function dispose() {
+    await sync().catch(() => {});
+    stopWatchingUnmounts();
+  }
+
+  return { stat, list, read, write, truncate, close, mkdir, remove, move, sync, flush, dispose };
 }

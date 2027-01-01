@@ -2,6 +2,7 @@
 // Window-hosted WebGL2 + WebAssembly driver for `AfterTalkGUI.wasm` connected to
 // the shared in-browser L2EthernetSwitch via `aftertalk_eth_tx` / `aftertalk_eth_rx`.
 
+import { createYoreFSImports } from './yorefs.mjs';
 import { createWasiShim } from './wasi-shim.js';
 import { createKeyboardForwarder } from './keyboard.js';
 import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
@@ -679,58 +680,6 @@ function createPrintImports({ onPrintJobReceived, onPrintJobOpen, getMemory, rea
   };
 }
 
-function createYoreFSImports({ onYoreFSMount, onYoreFSUnmount, onYoreFSReveal, getExports, readUTF8, withWasmBytes }) {
-  return {
-    aftertalk_yorefs_mount(reqId, jsonPtr, jsonLen) {
-      const id = reqId >>> 0;
-      const jsonStr = readUTF8(jsonPtr, jsonLen);
-      let req = {};
-      try {
-        req = jsonStr ? JSON.parse(jsonStr) : {};
-      } catch {
-        req = {};
-      }
-      if (!onYoreFSMount) {
-        queueMicrotask(() => {
-          const msgBytes = encoder.encode('Volumes cannot be mounted here.');
-          withWasmBytes(msgBytes, (mPtr, mLen) => {
-            getExports()?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
-          });
-        });
-        return;
-      }
-      queueMicrotask(() => {
-        Promise.resolve()
-          .then(() => onYoreFSMount(id, req))
-          .catch((err) => {
-            const msgBytes = encoder.encode(String(err?.message || err));
-            withWasmBytes(msgBytes, (mPtr, mLen) => {
-              getExports()?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
-            });
-          });
-      });
-    },
-    aftertalk_yorefs_unmount(pathPtr, pathLen) {
-      const mountPath = readUTF8(pathPtr, pathLen);
-      if (!mountPath || !onYoreFSUnmount) return;
-      queueMicrotask(() => {
-        Promise.resolve(onYoreFSUnmount(mountPath)).catch((err) => {
-          console.warn('[AfterTalk YoreFS] Unmount error:', err);
-        });
-      });
-    },
-    aftertalk_yorefs_reveal(pathPtr, pathLen) {
-      const mountPath = readUTF8(pathPtr, pathLen);
-      if (!mountPath || !onYoreFSReveal) return;
-      queueMicrotask(() => {
-        Promise.resolve(onYoreFSReveal(mountPath)).catch((err) => {
-          console.warn('[AfterTalk YoreFS] Reveal error:', err);
-        });
-      });
-    },
-  };
-}
-
 function createVfsXattrImports({ wasi, getMemory, readUTF8 }) {
   return {
     aftertalk_vfs_getxattr(pathPtr, pathLen, namePtr, nameLen, outPtr, outCap) {
@@ -791,31 +740,45 @@ function createVfsXattrImports({ wasi, getMemory, readUTF8 }) {
   };
 }
 
+/** How long a tool may take: 30 seconds, and more when it sends a file, for servers on a LocalTalk cable (about 16 KB a second). */
+function mcpTimeout(args) {
+  const size = Object.values(args ?? {}).reduce((sum, v) => sum + (typeof v === 'string' ? v.length : 0), 0);
+  return 30_000 + size / 16;
+}
+
 function createWebSerialImports({ webSerial, getMemory, getExports, withWasmBytes }) {
+  const openSerial = (baudRate, hardwareFlowControl, again) => {
+    if (!webSerial || !webSerial.isSupported()) return 0;
+    const sendResult = (ok, text) => {
+      const exp = getExports();
+      if (typeof exp?.aftertalk_serial_open_result !== 'function') return;
+      const msgBytes = encoder.encode(String(text || ''));
+      withWasmBytes(msgBytes, (ptr, len) => {
+        exp.aftertalk_serial_open_result(ok ? 1 : 0, ptr, len);
+      });
+    };
+    // Invoke `openArap` immediately so `navigator.serial.requestPort()` executes
+    // within Chromium's transient user-gesture activation from the Start click.
+    Promise.resolve()
+      .then(() => webSerial.openArap({
+        baudRate: baudRate > 0 ? baudRate : 57600,
+        hardwareFlowControl: hardwareFlowControl !== 0,
+        again,
+      }))
+      .then((opened) => sendResult(true, opened?.label || `WebSerial (${baudRate} bps)`))
+      .catch((err) => sendResult(false, err?.message || 'WebSerial port selection cancelled.'));
+    return 1;
+  };
+
   return {
     aftertalk_serial_is_supported() {
       return (webSerial ? webSerial.isSupported() : isWebSerialSupported()) ? 1 : 0;
     },
     aftertalk_serial_open(baudRate, hardwareFlowControl) {
-      if (!webSerial || !webSerial.isSupported()) return 0;
-      const sendResult = (ok, text) => {
-        const exp = getExports();
-        if (typeof exp?.aftertalk_serial_open_result !== 'function') return;
-        const msgBytes = encoder.encode(String(text || ''));
-        withWasmBytes(msgBytes, (ptr, len) => {
-          exp.aftertalk_serial_open_result(ok ? 1 : 0, ptr, len);
-        });
-      };
-      // Invoke `openArap` immediately so `navigator.serial.requestPort()` executes
-      // within Chromium's transient user-gesture activation from the Start click.
-      Promise.resolve()
-        .then(() => webSerial.openArap({
-          baudRate: baudRate > 0 ? baudRate : 57600,
-          hardwareFlowControl: hardwareFlowControl !== 0,
-        }))
-        .then((opened) => sendResult(true, opened?.label || `WebSerial (${baudRate} bps)`))
-        .catch((err) => sendResult(false, err?.message || 'WebSerial port selection cancelled.'));
-      return 1;
+      return openSerial(baudRate, hardwareFlowControl, false);
+    },
+    aftertalk_serial_reopen(baudRate, hardwareFlowControl) {
+      return openSerial(baudRate, hardwareFlowControl, true);
     },
     aftertalk_serial_tx(dataPtr, dataLen) {
       if (!dataPtr || dataLen <= 0 || !webSerial) return;
@@ -827,7 +790,7 @@ function createWebSerialImports({ webSerial, getMemory, getExports, withWasmByte
     aftertalk_serial_close() {
       if (!webSerial) return;
       queueMicrotask(() => {
-        webSerial.closeArap('Closed by AfterTalk').catch(() => {});
+        webSerial.closeArap('Closed by AfterTalk', { quietly: true }).catch(() => {});
       });
     },
     aftertalk_tashtalk_open(baudRate) {
@@ -857,7 +820,7 @@ function createWebSerialImports({ webSerial, getMemory, getExports, withWasmByte
   };
 }
 
-function createRemoteAdminImports({ onAdminConnectLAN, onAdminConnectP2P, onAdminBrowsePath, onAdminDisconnect, readUTF8 }) {
+function createRemoteAdminImports({ onAdminConnectLAN, onAdminConnectP2P, onAdminBrowsePath, onAdminServiceAction, onAdminDisconnect, readUTF8 }) {
   return {
     aftertalk_admin_connect_lan(urlPtr, urlLen, fpPtr, fpLen, keyPtr, keyLen) {
       if (typeof onAdminConnectLAN === 'function') {
@@ -880,6 +843,14 @@ function createRemoteAdminImports({ onAdminConnectLAN, onAdminConnectP2P, onAdmi
       if (typeof onAdminBrowsePath === 'function') {
         const pathStr = readUTF8(pathPtr, pathLen);
         return onAdminBrowsePath(pathStr) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_admin_service_action(idPtr, idLen, actionPtr, actionLen) {
+      if (typeof onAdminServiceAction === 'function') {
+        const serviceID = readUTF8(idPtr, idLen);
+        const action = readUTF8(actionPtr, actionLen);
+        return onAdminServiceAction({ serviceID, action }) ? 1 : 0;
       }
       return 0;
     },
@@ -915,6 +886,7 @@ export async function startAfterTalkHost({
   onAdminConnectLAN,
   onAdminConnectP2P,
   onAdminBrowsePath,
+  onAdminServiceAction,
   onAdminDisconnect,
   onYoreFSMount,
   onYoreFSUnmount,
@@ -1021,6 +993,7 @@ export async function startAfterTalkHost({
     onAdminConnectLAN,
     onAdminConnectP2P,
     onAdminBrowsePath,
+    onAdminServiceAction,
     onAdminDisconnect,
     onWakeRenderer: () => wakeRendererFn?.(),
     getMemory: () => memory,
@@ -1566,7 +1539,7 @@ export async function startAfterTalkHost({
         );
       });
     },
-    callMCPTool(name, args = {}, { clientName = 'WebMCP', timeoutMs = 30000 } = {}) {
+    callMCPTool(name, args = {}, { clientName = 'WebMCP', timeoutMs = mcpTimeout(args) } = {}) {
       if (typeof exports.aftertalk_mcp_call_start !== 'function'
           || typeof exports.aftertalk_mcp_call_poll !== 'function') {
         return Promise.resolve({
