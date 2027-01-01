@@ -30,6 +30,9 @@ struct NBPBrowseTests {
         try await room.start()
         while browser.chatRooms.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(browser.chatRooms.map(\.object) == ["Lounge"])
+        #expect(browser.people(in: browser.chatRooms[0]) == nil, "Nobody looks at the list")
+        browser.countsRoomPeople = { true }
+        while browser.people(in: browser.chatRooms[0]) != 0 { try await Task.sleep(for: .milliseconds(20)) }
         browser.stop()
         await room.stop()
     }

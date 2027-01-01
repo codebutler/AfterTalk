@@ -26,6 +26,7 @@ public struct SelectableList: UIComponent {
     private var _sectionHeaderFont: UnsafeMutablePointer<ImFont>?
     private var _rowID: ((Int) -> String)?
     private var _rowHeight: Float?
+    private var _heightOfRow: ((Int) -> Float)?
     private var _rowInset: Float = 0
     private var _centersRows = false
 
@@ -105,6 +106,13 @@ public struct SelectableList: UIComponent {
         return copy
     }
 
+    /// A height for each row, for a list with more than one kind of row.
+    public func rowHeight(_ height: @escaping (Int) -> Float) -> SelectableList {
+        var copy = self
+        copy._heightOfRow = height
+        return copy
+    }
+
     /// Space between the left edge and the content of a row. The highlight still starts at the edge.
     public func rowInset(_ inset: Float) -> SelectableList {
         var copy = self
@@ -113,9 +121,9 @@ public struct SelectableList: UIComponent {
     }
 
     /// Puts a line of text in the middle of the row's height instead of at its top.
-    public func centersRows() -> SelectableList {
+    public func centersRows(_ centers: Bool = true) -> SelectableList {
         var copy = self
-        copy._centersRows = true
+        copy._centersRows = centers
         return copy
     }
 
@@ -221,6 +229,7 @@ public struct SelectableList: UIComponent {
                     continue
                 }
 
+                let rowHeight = max(_heightOfRow?(i) ?? minRowH, ImGui.GetTextLineHeight())
                 var isSelected = selection.value == Int32(i)
                 let disabled = _rowDisabled?(i) ?? false
 
@@ -236,7 +245,7 @@ public struct SelectableList: UIComponent {
                 if pushNoTabStop {
                     CImGui_PushItemFlagNoTabStop()
                 }
-                let clicked = ImGui.Selectable("##row", &isSelected, selectableFlags, ImVec2(0, minRowH))
+                let clicked = ImGui.Selectable("##row", &isSelected, selectableFlags, ImVec2(0, rowHeight))
                 if pushNoTabStop {
                     CImGui_PopItemFlagNoTabStop()
                 }
@@ -325,7 +334,7 @@ public struct SelectableList: UIComponent {
                     ImGui.SetCursorPosX(ImGui.GetCursorPosX() + _rowInset)
                 }
                 if _centersRows {
-                    let gap = floor((minRowH - ImGui.GetTextLineHeight()) * 0.5)
+                    let gap = floor((rowHeight - ImGui.GetTextLineHeight()) * 0.5)
                     ImGui.SetCursorPosY(ImGui.GetCursorPosY() + gap)
                 }
                 let pushedSelColor = !disabled && isSelected

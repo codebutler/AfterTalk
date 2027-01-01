@@ -131,7 +131,7 @@ Expect to meet people you don’t know. Everyone in the Lobby can see your compu
 
 ### Trust someone you meet
 
-To share files and printers with someone, select their computer and click **Trust…**, then **Trust**. They have to agree first: only they see your request, in **Settings → Peers → Requests**, and click **Trust** there. This works even if neither of you is listed in the Directory.
+To share files and printers with someone, right-click their computer, choose **Trust…**, then click **Trust**. They have to agree first: only they see your request, in **Settings → Peers → Requests**, and click **Trust** there. This works even if neither of you is listed in the Directory.
 
 ### Check who someone is
 
@@ -148,7 +148,7 @@ For someone on a vintage Mac, the window also shows the Mac’s model and the Af
 
 ### Write to one person
 
-Double-click someone in the list, or select them and click **Message…**. Only that person can read what you write, and they don’t have to be your peer. Others can tell that you wrote to someone, but not to whom. If their computer is off, the message waits for up to seven days.
+Double-click someone in the list, or right-click them and choose **Message…**. Only that person can read what you write, and they don’t have to be your peer. Others can tell that you wrote to someone, but not to whom. If their computer is off, the message waits for up to seven days.
 
 While you write to one of your peers, they can see that you’re typing, as long as your computers are connected directly. Nobody sees when you type in the Lobby itself.
 

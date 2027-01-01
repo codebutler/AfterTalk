@@ -181,7 +181,7 @@ struct ANACommand: AsyncParsableCommand {
         // AppleTalk DDP transport on authentic static socket 0x27 (39) with DDP type 0xAF (175).
         return try await transport.withClient(globalOptions: globalOptions) { client in
             let endpoint: ANAClientEndpoint
-            if let parsed = try? AddressParser.parseAddress(host) {
+            if let parsed = AddressParser.parseNodeOrSocketAddress(host) {
                 let resolvedSock = parsed.socket != 0 ? parsed.socket : ANAConstants.ddpSocket
                 endpoint = ANAClientEndpoint(
                     name: host,
@@ -333,7 +333,7 @@ struct ANACommand: AsyncParsableCommand {
                     setup: AppleTalkClientSetup(probeTimeout: .milliseconds(400))
                 ) { client in
                     let targetAddr: AppleTalkAddress
-                    if let parsed = try? AddressParser.parseAddress(host) {
+                    if let parsed = AddressParser.parseNodeOrSocketAddress(host) {
                         targetAddr = AppleTalkAddress(
                             network: parsed.network,
                             node: parsed.node,

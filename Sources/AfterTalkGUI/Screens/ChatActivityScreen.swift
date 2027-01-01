@@ -4,7 +4,6 @@
 // Who uses the chat room of this computer, and from which Mac.
 
 import AfterTalkChat
-import AfterTalkClient
 import CImGui
 import Foundation
 import SwiftImGui
@@ -100,16 +99,11 @@ struct ChatActivityScreen: Screen {
             let user = users[session.user]
             return Row(
                 name: user?.nickname ?? session.login.nickname,
-                computer: Self.computer(of: session),
+                computer: session.macModel ?? "This computer",
                 system: session.login.systemVersion ?? "",
                 address: session.node.map { "\($0.network).\($0.node)" } ?? "",
                 lastActive: user.map { Self.timeFormatter.string(from: $0.lastActive) } ?? ""
             )
         }
-    }
-
-    private static func computer(of session: ChatSession) -> String {
-        guard session.node != nil else { return "This computer" }
-        return ChatInfo.model(of: session)
     }
 }
