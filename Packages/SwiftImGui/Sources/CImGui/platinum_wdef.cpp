@@ -607,6 +607,15 @@ extern "C" void CImGui_FocusControlInCurrentScope(ImGuiID targetID)
     g.NavHighlightItemUnderNav = true;
 }
 
+extern "C" bool CImGui_IsMenuOpenAboveCurrentWindow(void)
+{
+    if (!GImGui) return false;
+    ImGuiContext& g = *GImGui;
+    // NewFrame() closes the menu before the window is drawn, so the key press is over by then.
+    return g.OpenPopupStack.Size > g.BeginPopupStack.Size
+        || (g.CancelClosedPopupFrame != 0 && g.CancelClosedPopupFrame == g.FrameCount);
+}
+
 extern "C" bool CImGui_IsCancelKeyPressed(void)
 {
     if (!GImGui) return false;

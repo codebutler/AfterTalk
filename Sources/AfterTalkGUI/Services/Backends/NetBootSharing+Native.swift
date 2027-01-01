@@ -133,6 +133,7 @@ extension NetBootSharingService {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
 
+        detectServerIP()
         let config: NetBootServerConfiguration
         do {
             config = try NetBootServerConfiguration.build(

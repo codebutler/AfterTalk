@@ -72,6 +72,9 @@ public struct KeyboardShortcut: UIComponent {
             return
         }
 
+        // Escape that just closed a menu of this window does nothing else.
+        if !allowInPopup && key == ImGuiKey_Escape && CImGui_IsMenuOpenAboveCurrentWindow() { return }
+
         // Classic Mac OS convention: Escape shortcuts with no modifiers also accept Cmd+.
         if key == ImGuiKey_Escape && modifiers.isEmpty && CImGui_IsCancelKeyPressed() {
             action()

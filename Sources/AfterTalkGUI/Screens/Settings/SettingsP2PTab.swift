@@ -102,6 +102,15 @@ extension SettingsScreen {
         renderP2PBackupPassphraseModal()
     }
 
+    /// Passes a changed setting on to the running service.
+    private func applied(_ setting: Binding<String>) -> Binding<String> {
+        Binding(get: { setting.value }, set: { val in
+            guard val != setting.value else { return }
+            setting.value = val
+            p2p.applySettingsChanges()
+        })
+    }
+
     // MARK: - Tab 0: Settings (Identity, Visibility, Peer Code, Backup/Restore, TURN & LAN Bridging)
 
     @UIBuilder private func renderP2PSettingsTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
@@ -190,14 +199,9 @@ extension SettingsScreen {
         Spacing()
 
         PlatinumGroupBox("Network & LAN Bridging", width: innerWidth) { [self] in
-            let turnHostBinding = Binding<String>(
-                get: { p2p.turnHost },
-                set: { val in
-                    guard val != p2p.turnHost else { return }
-                    p2p.turnHost = val
-                    p2p.applySettingsChanges()
-                }
-            )
+            let turnPortBinding = applied(Binding(
+                get: { p2p.turnPort }, set: { p2p.turnPort = String($0.filter(\.isNumber).prefix(5)) }
+            ))
             let relayOnlyBinding = Binding<Bool>(
                 get: { p2p.turnRelayOnly },
                 set: { val in
@@ -208,10 +212,31 @@ extension SettingsScreen {
             )
             Text("TURN Relay:").alignTextToFramePadding()
             SameLine(offsetFromStartX: labelColX)
-            SetNextItemWidth(max(120, fieldWidth - 110))
-            InputTextWithHint("##p2p_turn_host", hint: "Optional TURN server host", text: turnHostBinding)
+            SetNextItemWidth(max(120, fieldWidth - 195))
+            InputTextWithHint("##p2p_turn_host", hint: "Optional TURN server host", text: applied(p2p.$turnHost))
+                .onDeactivatedAfterEdit { [self] in p2p.splitTURNAddress() }
             SameLine(spacing: 8)
+            Text("Port:").alignTextToFramePadding()
+            SameLine(spacing: 6)
+            SetNextItemWidth(52)
+            InputTextWithHint("##p2p_turn_port", hint: "3478", text: turnPortBinding)
+            SameLine(spacing: 10)
             Checkbox("Relay Only", value: relayOnlyBinding)
+
+            let loginFieldW = max(90, floor((fieldWidth - 79) * 0.5))
+            Text("User Name:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            SetNextItemWidth(loginFieldW)
+            InputTextWithHint("##p2p_turn_user", hint: "If the server needs one", text: applied(p2p.$turnUsername))
+            SameLine(spacing: 8)
+            Text("Password:").alignTextToFramePadding()
+            SameLine(spacing: 6)
+            SetNextItemWidth(loginFieldW)
+            InputText(
+                "##p2p_turn_password",
+                text: applied(p2p.$turnPassword),
+                flags: ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue)
+            )
 
             Spacing()
 

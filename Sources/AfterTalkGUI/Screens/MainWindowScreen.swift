@@ -129,7 +129,7 @@ struct MainWindowScreen: Screen {
                         ChooserBodyView(state: state)
                     }
                     // The Chooser and the Network Map both open these.
-                    ANAActionModals(appState: state)
+                    if state.mainWindowShowsANADialogs { ANAActionModals(appState: state) }
                 }
             }
         }

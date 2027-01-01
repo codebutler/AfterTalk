@@ -14,24 +14,18 @@ struct RenameDialog: Screen {
         OpenPopupTrigger("Rename", trigger: session.$showRenameDialog) { [self] in
             session.dialogItems = session.selectedItem.map { [$0] } ?? []
             session.renameName = session.dialogItems.first?.name ?? ""
-            session.operationError = ""
-            session.shouldCloseActiveModal = false
+            session.beginDialog()
         }
         PopupModal("Rename",
                    size: ImVec2(310, 0),
-                   sizeCondition: .always) { [self] in
-            if session.shouldCloseActiveModal {
-                let _ = { session.shouldCloseActiveModal = false }()
+                   sizeCondition: .always,
+                   onDismiss: { [self] in session.beginDialog() }) { [self] in
+            if session.isDialogFinished.value {
+                let _ = { session.isDialogFinished.value = false }()
                 CloseCurrentPopup()
             }
 
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInPopup: true, allowInTextInput: true) { [self] in
-                session.operationError = ""
-                CloseCurrentPopup.now()
-            }
-
-            let trimmed = session.renameName.trimmingCharacters(in: .whitespaces)
-            let canSubmit = !session.isOperationRunning && !trimmed.isEmpty
+            let canSubmit = !session.isOperationRunning && !session.renameName.isEmpty
 
             Text("New name:")
             if UI.isWindowAppearing {
@@ -40,9 +34,7 @@ struct RenameDialog: Screen {
             SetNextItemWidth(-1)
             InputText("##rename_input", text: session.$renameName)
                 .onSubmit { [self] in
-                    if canSubmit, let item = session.dialogItems.first {
-                        session.renameItem(item, to: session.renameName)
-                    }
+                    if canSubmit { rename() }
                 }
 
             if !session.operationError.isEmpty {
@@ -52,7 +44,7 @@ struct RenameDialog: Screen {
 
             DialogButtonBar(trailing: [
                 DialogButton("Cancel", minWidth: 82) { [self] in
-                    session.operationError = ""
+                    session.beginDialog()
                     CloseCurrentPopup.now()
                 },
                 DialogButton(
@@ -61,11 +53,18 @@ struct RenameDialog: Screen {
                     enabled: canSubmit,
                     isDefault: true
                 ) { [self] in
-                    if let item = session.dialogItems.first {
-                        session.renameItem(item, to: session.renameName)
-                    }
+                    rename()
                 },
             ])
+        }
+    }
+
+    private func rename() {
+        guard let item = session.dialogItems.first else { return }
+        if session.renameName == item.name {
+            session.finishChange(inDialog: session.dialogNumber)
+        } else {
+            session.renameItem(item, to: session.renameName, inDialog: session.dialogNumber)
         }
     }
 }

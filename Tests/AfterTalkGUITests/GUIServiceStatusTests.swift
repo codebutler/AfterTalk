@@ -518,6 +518,8 @@ struct GUIServiceStatusTests {
             monitor.filterASP = false
             monitor.filterPAP = false
             monitor.filterAEP = false
+            monitor.filterADSP = false
+            monitor.filterDDP = false
             #expect(try await count(nil) == 0)
             let named = monitor.packets.count { $0.protocolKind == .nbp }
             #expect(named > 0)

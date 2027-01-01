@@ -53,6 +53,12 @@ If a peer appears offline, click **Activity…** in Peers settings to see whethe
 
 To end the connection to a peer, select it in Peers Activity and click **Disconnect**. You stay trusted peers, but it can’t connect again until you click **Connect** or restart Peer Sharing.
 
+### Use your own relay
+
+Some firewalls block every direct connection. A TURN server gets around that by passing the encrypted traffic on. If you have an account with one, enter its address in **Settings → Peers** under **TURN Relay**, along with the **User Name** and **Password** you got from the provider. Change the port only if yours isn’t 3478.
+
+Check **Relay Only** if you don’t want peers to see your internet address. AfterTalk then never connects directly.
+
 ### Play games
 
 Games like Marathon and Bolo stutter if their packets arrive late. AfterTalk sends game traffic ahead of everything else, so you can keep playing while files copy. There’s nothing to turn on. The [Network Map](/AfterTalk/docs/network-map/#find-network-games) shows who’s hosting a game.

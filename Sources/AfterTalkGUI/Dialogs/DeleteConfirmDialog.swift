@@ -14,10 +14,9 @@ struct DeleteConfirmDialog: Screen {
             trigger: session.$showDeleteDialog,
             onOpen: { [self] in
                 session.dialogItems = session.selectedItems
-                session.operationError = ""
-                session.shouldCloseActiveModal = false
+                session.beginDialog()
             },
-            isFinished: session.$shouldCloseActiveModal
+            isFinished: session.isDialogFinished
         ) { [self] in
             let targets = session.dialogItems
             return Alert(
@@ -30,7 +29,7 @@ struct DeleteConfirmDialog: Screen {
                 ) { [self] in
                     session.deleteItems(targets)
                 },
-                dismiss: { [self] in session.operationError = "" }
+                dismiss: { [self] in session.cancelDelete() }
             )
         }
     }

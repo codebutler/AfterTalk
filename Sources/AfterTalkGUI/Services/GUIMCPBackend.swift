@@ -149,6 +149,14 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             return try await standalone.p2pConfigure(params: params)
         }
 
+        var turnServer = await mgr.currentConfig().turnServer
+        try turnServer.update(
+            server: params["turn_server"]?.stringValue,
+            username: params["turn_username"]?.stringValue,
+            password: params["turn_password"]?.stringValue,
+            relayOnly: params["relay_only"]?.boolValue
+        )
+        let newTURNServer = turnServer
         let requestedEnabled = params["enabled"]?.boolValue
         let requestedAutoBridge = params["auto_lan_bridge"]?.boolValue
         let requestedAutoBridgeIfaces = params["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue)
@@ -171,7 +179,11 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             if let relays = params["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty {
                 p2p.relaysText = relays.joined(separator: "\n")
             }
-            if let relayOnly = params["relay_only"]?.boolValue { p2p.turnRelayOnly = relayOnly }
+            p2p.turnHost = newTURNServer.host
+            p2p.turnPort = "\(newTURNServer.port)"
+            p2p.turnUsername = newTURNServer.username
+            p2p.turnPassword = newTURNServer.password
+            p2p.turnRelayOnly = newTURNServer.relayOnly
             if let autoBridge = requestedAutoBridge { p2p.autoLANBridgeEnabled = autoBridge }
             if let lobby = params["lobby"]?.boolValue { p2p.lobbyEnabled = lobby }
             if let vis = requestedVisibility, let idx = PeerVisibility.allCases.firstIndex(of: vis) {
@@ -194,7 +206,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             if let relays = params["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty {
                 cfg.relays = relays
             }
-            if let relayOnly = params["relay_only"]?.boolValue { cfg.turnServer.relayOnly = relayOnly }
+            cfg.turnServer = newTURNServer
             if let autoBridge = requestedAutoBridge { cfg.autoLANBridge.enabled = autoBridge }
             if let lobby = params["lobby"]?.boolValue { cfg.lobbyEnabled = lobby }
             if let bridgeIfaces = requestedAutoBridgeIfaces {

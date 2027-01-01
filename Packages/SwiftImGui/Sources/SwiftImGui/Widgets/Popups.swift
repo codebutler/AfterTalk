@@ -116,12 +116,9 @@ public struct PopupModal: UIComponent {
             if dismissOnEscape
                 && ImGui.IsWindowFocused(ImGuiFocusedFlags(ImGuiFocusedFlags_RootAndChildWindows.rawValue))
                 && CImGui_IsCancelKeyPressed() {
-                let nestedPopupOpen: Bool = {
-                    if NativeWindowManager.shared.isEnabled {
-                        return NativeWindowManager.shared.hasOpenMenuOrComboPopup
-                    }
-                    return false
-                }()
+                // A pop-up menu in a dialog is drawn by ImGui itself, also in native window mode.
+                let nestedPopupOpen = CImGui_IsMenuOpenAboveCurrentWindow()
+                    || (NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.hasOpenMenuOrComboPopup)
                 if !nestedPopupOpen {
                     onDismiss?()
                     open?.setIfChanged(false)

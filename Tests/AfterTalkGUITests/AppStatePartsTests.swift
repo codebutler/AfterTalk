@@ -5,6 +5,7 @@
 
 import AppleTalkCore
 import Foundation
+import RetroProxy
 import Testing
 @testable import AfterTalkGUI
 
@@ -407,5 +408,93 @@ struct AppStatePartsTests {
         chooser.reconcileSelection()
         #expect(chooser.selectedIndex == -1)
         #expect(chooser.rows.isEmpty)
+    }
+
+    // MARK: - Peers, tunnels and monitors
+
+    @Test("A pasted TURN address fills in its own fields")
+    func turnAddress() async throws {
+        try await keepingSettings {
+            let peers = P2PService()
+            peers.turnHost = "turn:eve:p%40ss@relay.example:5349"
+            peers.splitTURNAddress()
+            #expect([peers.turnHost, peers.turnPort, peers.turnUsername, peers.turnPassword]
+                == ["relay.example", "5349", "eve", "p@ss"])
+            #expect(peers.turnError.isEmpty)
+            peers.turnPort = "99999"
+            #expect(!peers.turnError.isEmpty)
+            peers.turnPort = ""
+            peers.turnHost = "turn:eve:secret@two words"
+            #expect(!peers.turnError.isEmpty && !peers.turnError.contains("secret"))
+            #expect(peers.turnHostWithoutLogin == "two words", "Only this is saved in the preferences")
+            peers.turnHost = ""
+            peers.turnRelayOnly = true
+            #expect(!peers.turnError.isEmpty)
+        }
+    }
+
+    @Test("The Chooser searches an AURP tunnel on its own local port")
+    func tunnelPort() async throws {
+        try await keepingSettings {
+            let app = AppState()
+            app.routerService.ports = []
+            app.routerService.addAURPTunnel(peer: "127.0.0.1:25387", localPort: "25388")
+            #expect(app.browseInterfaces.contains { $0.contains("25388") })
+        }
+    }
+
+    @Test("Cleared messages of the helper do not come back")
+    func clearedLog() {
+        func row(_ text: String, _ date: Date) -> HelperLogRow {
+            HelperLogRow(timestamp: date, level: "info", category: "test", message: text)
+        }
+        let monitor = HelperMonitorService()
+        let old = row("old", Date(timeIntervalSinceNow: -5))
+        monitor.show([old])
+        monitor.clearLogs()
+        monitor.show([old, row("new", Date(timeIntervalSinceNow: 5))])
+        #expect(monitor.logs.map(\.message) == ["new"])
+    }
+
+    @Test("The packet monitor can show only ADSP or only DDP", arguments: ["ADSP", "DDP"])
+    func packetFilter(name: String) {
+        let monitor = AppleTalkPacketMonitorService()
+        GUIMCPBackend.applyPacketMonitorFilters([name.lowercased()], to: monitor)
+        #expect(monitor.enabledProtocols.map(\.displayLabel) == [name])
+    }
+
+    @Test("TLS bridge rules that were all deleted stay deleted")
+    func noTLSRules() throws {
+        try withDefaults { defaults in
+            let proxy = RetroProxyService()
+            proxy.tlsRules = []
+            RetroProxyService.settings.save(proxy, to: defaults)
+            let next = RetroProxyService()
+            next.tlsRules = TLSBridgePreset.defaultRules()
+            RetroProxyService.settings.load(into: next, from: defaults)
+            #expect(next.tlsRules.isEmpty)
+        }
+    }
+
+    @Test("NetBoot stores an address only if the user entered one")
+    func netBootAddress() throws {
+        try withDefaults { defaults in
+            @MainActor func afterRelaunch(_ service: NetBootSharingService) -> NetBootSharingService {
+                NetBootSharingService.settings.save(service, to: defaults)
+                let next = NetBootSharingService(persistsSettings: false)
+                NetBootSharingService.settings.load(into: next, from: defaults)
+                return next
+            }
+            let netBoot = NetBootSharingService(persistsSettings: false)
+            #expect(netBoot.serverIPText == NetBootSharingService.defaultServerIP)
+            #expect(afterRelaunch(netBoot).serverIPText == netBoot.detectedServerIP)
+            let data = try #require(defaults.data(forKey: "AfterTalkGUI.NetBootConfig.v1"))
+            let stored = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(stored["serverIPText"] as? String == "")
+
+            netBoot.serverIPText = "10.99.0.5"
+            netBoot.detectServerIP()
+            #expect(afterRelaunch(netBoot).serverIPText == "10.99.0.5")
+        }
     }
 }

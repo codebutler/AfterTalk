@@ -205,7 +205,7 @@ extension PlatformBridge {
         )
     }
 
-    static func drainShutdownCleanup(_ work: @escaping @Sendable () async -> Void) {
+    static func drainShutdownCleanup(waitingUpTo _: Duration, _ work: @escaping @Sendable () async -> Void) {
         Task { await work() }
     }
 

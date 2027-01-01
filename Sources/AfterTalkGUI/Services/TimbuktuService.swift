@@ -99,6 +99,8 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
     let input = RemoteInputQueue()
     fileprivate var session: TimbuktuScreenSession?
     fileprivate var pumpTask: Task<Void, Never>?
+    /// The connection failed or ended, so this window gets no more pictures.
+    fileprivate(set) var hasEnded = false
 
     init(entry: TimbuktuHostEntry, controlMode: Bool) {
         self.hostID = entry.id
@@ -123,6 +125,16 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
     var windowID: String { "###timbuktu_screen_\(id.uuidString)" }
 
     var windowTitle: String { computerName }
+
+    /// Switches between Observe and Control, where the host allows it.
+    func setControlMode(_ controlMode: Bool) {
+        guard canControl || !controlMode, controlMode != isControlMode else { return }
+        isControlMode = controlMode
+        // Before the first picture the text says that the window connects, and afterwards why it ended.
+        if frameCount > 0, !hasEnded {
+            statusText = controlMode ? "Controlling" : "Observing"
+        }
+    }
 
     func uploadFrame(_ frame: TimbuktuFrame) {
         guard frame.width > 0, frame.height > 0, frame.rgba.count >= frame.width * frame.height * 4 else { return }
@@ -350,8 +362,14 @@ final class TimbuktuService {
 
     func openRemoteScreen(for entry: TimbuktuHostEntry, controlMode: Bool, credentials: TimbuktuCredentials) {
         if let existing = remoteWindows.first(where: { $0.hostID == entry.id && $0.isOpen }) {
-            SetWindowFocus.now(existing.windowID)
-            return
+            // The host fixes at the login whether it takes clicks and keys (Service 0 or 1), so an
+            // Observe window cannot become a Control window.
+            if !existing.hasEnded, existing.canControl || !controlMode {
+                existing.setControlMode(controlMode)
+                SetWindowFocus.now(existing.windowID)
+                return
+            }
+            disconnectRemoteWindow(existing)
         }
 
         let entry = listedHost(entry)
@@ -408,6 +426,7 @@ final class TimbuktuService {
                 }
             }
             win?.session = nil
+            win?.hasEnded = true
             // Another window for the same host may have opened since this one was closed.
             if self?.remoteWindows.contains(where: { $0 !== win && $0.hostID == entry.id && $0.isOpen }) != true {
                 entry.statusText = "Available"
@@ -589,13 +608,15 @@ final class TimbuktuService {
         credentials: TimbuktuCredentials? = nil,
         overrideContent: MacClipboardContent? = nil
     ) {
+        // Read before the content, so that Auto-Sync also sends what is copied during the push.
+        let clipboardGen = PlatformBridge.clipboardChangeGeneration()
         guard let content = overrideContent ?? PlatformBridge.readClipboardContent(), !content.isEmpty else {
             window?.clipboardStatusText = "Host clipboard is empty"
             return
         }
         if isDemoMode {
             window?.clipboardStatusText = "Pushed \(content.summaryDescription)"
-            window?.lastLocalClipboardGen = PlatformBridge.clipboardChangeGeneration()
+            window?.lastLocalClipboardGen = clipboardGen
             entry.statusText = "Clipboard Pushed"
             return
         }
@@ -621,7 +642,7 @@ final class TimbuktuService {
                 }
                 await MainActor.run {
                     window?.isClipboardBusy = false
-                    window?.lastLocalClipboardGen = PlatformBridge.clipboardChangeGeneration()
+                    window?.lastLocalClipboardGen = clipboardGen
                     window?.clipboardStatusText = "Pushed \(content.summaryDescription)"
                     entry.statusText = "Clipboard Pushed"
                 }

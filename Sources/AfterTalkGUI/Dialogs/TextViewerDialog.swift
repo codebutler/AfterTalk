@@ -52,7 +52,7 @@ struct TextViewerDialog: Screen {
                                   fileType: item.finderInfo?.fileType,
                                   creator: item.finderInfo?.creator
                               ) == .diskImage {
-                        session.openDiskImageItem(item, appState: appState)
+                        session.openDiskImages([item], appState: appState)
                     } else if item.resourceForkLength > 0 && (item.dataForkLength == 0 || !QuickLookClassifier.shouldProbeDataFork(
                         name: item.name,
                         isDirectory: item.isDirectory,
