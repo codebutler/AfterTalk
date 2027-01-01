@@ -126,7 +126,7 @@ final class ChatRoomService {
         self.snapshot = snapshot
         guard let window = windows.first(where: { $0.room == nil }), window.phase == .joined else { return }
         window.show(
-            snapshot.lines, people: snapshot.users.filter { $0.presence == .online }.map(\.nickname)
+            snapshot.lines, people: snapshot.users.filter { $0.presence == .online }.map { EmojiNames.spellOut($0.nickname) }
         )
     }
 
@@ -371,7 +371,7 @@ final class ChatRoomService {
     }
 
     private static func online(_ people: [ChatWireUser]) -> [String] {
-        people.filter { $0.presence == .online }.map(\.nickname)
+        people.filter { $0.presence == .online }.map { EmojiNames.spellOut($0.nickname) }
     }
 
     static func message(_ error: any Error) -> String {

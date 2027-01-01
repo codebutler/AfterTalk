@@ -54,6 +54,7 @@ static Boolean HasMissedParameters(const AppleEvent *event) {
     return AEGetAttributePtr((AppleEvent *)event, 'miss', '****', &type, NULL, 0, &length) == noErr;
 }
 
+// In MacRoman, as scripts have it.
 static OSErr PutName(AEDescList *list, ConstStringPtr name) { return AEPutPtr(list, 0, 'TEXT', name + 1, name[0]); }
 
 // The window that a script means: by the name of its room, or else the first.
@@ -129,30 +130,32 @@ static pascal OSErr LeaveRoomCommand(const AppleEvent *event, AppleEvent *reply,
 }
 
 static pascal OSErr SendMessage(const AppleEvent *event, AppleEvent *reply, long reference) {
-    static unsigned char text[kMaxText];
+    static unsigned char roman[kMaxText], text[kMaxText];
     WindowPtr window;
     Connection *connection;
-    Str31 name;
+    Str255 name, other;
     Person person;
     DescType type;
     Size length;
     long to = 0;
     short i;
-    OSErr error = AEGetParamPtr((AppleEvent *)event, kDirect, 'TEXT', &type, (Ptr)text, kMaxText, &length);
+    OSErr error = AEGetParamPtr((AppleEvent *)event, kDirect, 'TEXT', &type, (Ptr)roman, kMaxText, &length);
     (void)reference;
-    if (error == noErr) error = GetText(event, kToPerson, name, 31);
+    if (error == noErr) error = GetText(event, kToPerson, name, 255);
     if (error != noErr) return error;
     error = GetRoomWindow(event, reply, kInRoom, &window);
     if (error != noErr) return error;
     if (HasMissedParameters(event)) return errAEParamMissed;
     if (length == 0) return Fail(reply, kFailed, "\pThe message is empty.");
-    if (length > kMaxText) return Fail(reply, kFailed, "\pThe message is longer than 500 characters.");
+    if (length <= kMaxText) length = RomanToText(roman, length, text, sizeof text);
+    if (length < 0 || length > kMaxText) return Fail(reply, kFailed, "\pThe message is longer than 500 characters.");
     connection = WindowConnection(window);
     if (name[0] != 0) {
         // Nicknames are not unique. Only one who can get the message counts, and it must be clear who is meant.
         Boolean isHere = false, isMe = false;
         for (i = 0; GetPerson(connection, i, &person); i++) {
-            if (person.id == 0 || !EqualString(person.name, name, false, true)) continue;
+            NameToRoman(person.name, other);
+            if (person.id == 0 || !EqualString(other, name, false, true)) continue;
             isHere = true;
             if ((person.flags & kPersonIsMe) != 0) {
                 isMe = true;
@@ -175,6 +178,7 @@ static pascal OSErr ListPeople(const AppleEvent *event, AppleEvent *reply, long 
     WindowPtr window;
     AEDescList list;
     Person person;
+    Str255 name;
     short i;
     OSErr error = GetRoomWindow(event, reply, kDirect, &window);
     (void)reference;
@@ -183,7 +187,8 @@ static pascal OSErr ListPeople(const AppleEvent *event, AppleEvent *reply, long 
     error = AECreateList(NULL, 0, false, &list);
     if (error != noErr) return error;
     for (i = 0; error == noErr && GetPerson(WindowConnection(window), i, &person); i++) {
-        if (person.id != 0) error = PutName(&list, person.name);
+        NameToRoman(person.name, name);
+        if (person.id != 0) error = PutName(&list, name);
     }
     if (error == noErr) error = AEPutParamDesc(reply, kDirect, &list);
     AEDisposeDesc(&list);
@@ -193,16 +198,17 @@ static pascal OSErr ListPeople(const AppleEvent *event, AppleEvent *reply, long 
 static pascal OSErr ReadTranscript(const AppleEvent *event, AppleEvent *reply, long reference) {
     WindowPtr window;
     TEHandle transcript;
-    Handle text;
+    Handle text, roman;
     OSErr error = GetRoomWindow(event, reply, kDirect, &window);
     (void)reference;
     if (error != noErr) return error;
     if (HasMissedParameters(event)) return errAEParamMissed;
     transcript = WindowTranscript(window);
-    text = (*transcript)->hText;
-    HLock(text);
-    error = AEPutParamPtr(reply, kDirect, 'TEXT', *text, (*transcript)->teLength);
-    HUnlock(text);
+    if (!GetFieldTexts(transcript, 0, (*transcript)->teLength, &text, &roman)) return memFullErr;
+    DisposeHandle(text);
+    HLock(roman);
+    error = AEPutParamPtr(reply, kDirect, 'TEXT', *roman, GetHandleSize(roman));
+    DisposeHandle(roman);
     return error;
 }
 

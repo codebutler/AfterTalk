@@ -293,7 +293,7 @@ public struct ChatRoom: Sendable {
     ) throws(Problem) -> (session: ChatSession, ended: [UInt32]) {
         let nickname = memberName(login.nickname)
         guard !nickname.isEmpty else { throw .nickname }
-        let known = usersByID.values.first { AppleTalkNameCodec.equalsCaseInsensitive($0.nickname, nickname) }
+        let known = usersByID.values.first { Self.isSameName($0.nickname, nickname) }
         guard known?.place == nil else { throw .nickname }
         // Nobody else may speak as the person at this computer.
         if node != nil, let known, sessionsByID.values.contains(where: { $0.user == known.id && $0.node == nil }) {
@@ -448,7 +448,7 @@ public struct ChatRoom: Sendable {
     private mutating func number(ofMember nickname: String, date: Date) throws(Problem) -> UInt32 {
         guard !nickname.isEmpty else { throw .nickname }
         let known = usersByID.values.first {
-            $0.place == nil && AppleTalkNameCodec.equalsCaseInsensitive($0.nickname, nickname)
+            $0.place == nil && Self.isSameName($0.nickname, nickname)
         }
         if let known { return known.id }
         return try addUser(nickname, guest: nil, date: date).id
@@ -480,6 +480,11 @@ public struct ChatRoom: Sendable {
             switch scalar.properties.generalCategory {
             case .control, .lineSeparator, .paragraphSeparator: scalars.append(" ")
             // Among them those that reverse the direction of text (Unicode Standard Annex #9).
+            // What nobody can see (UAX #44, Default_Ignorable_Code_Point) stays only where it changes an emoji: it joins
+            // several or chooses their look (UTS #51, section 1.4).
+            case _ where scalar.properties.isDefaultIgnorableCodePoint:
+                let isOfEmoji = scalar == "\u{200D}" || scalar == "\u{FE0F}"
+                if isOfEmoji, let last = scalars.last, last.properties.isEmoji || last == "\u{FE0F}" { scalars.append(scalar) }
             case .format: break
             default: scalars.append(scalar)
             }
@@ -491,6 +496,21 @@ public struct ChatRoom: Sendable {
             return view
         }
         return String(trimmed(trimmed(scalars[...]).prefix(limit)))
+    }
+
+    /// Whether two nicknames look the same, whatever the case of the letters. Emoji count as their names, because
+    /// that is how some programs show them. AppleTalk's own rule sees a question mark for everything that MacRoman
+    /// lacks, so it can't tell two names in Greek apart.
+    private static func isSameName(_ first: String, _ second: String) -> Bool {
+        let names = [first, second].map { name in
+            let seen = name.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint }
+            return EmojiNames.spellOut(String(String.UnicodeScalarView(seen)))
+        }
+        if names.allSatisfy({ MacRomanCodec.encode($0) != nil }) {
+            return AppleTalkNameCodec.normalizedBytes(names[0], maxBytes: .max)
+                == AppleTalkNameCodec.normalizedBytes(names[1], maxBytes: .max)
+        }
+        return names[0].lowercased() == names[1].lowercased()
     }
 
     /// Takes one token from the allowance of a Mac.

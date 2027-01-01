@@ -6,7 +6,8 @@ import Foundation
 import Utilities
 
 /// The lines of a chat room as text with styles: the time in gray, the names bold, and what people do or
-/// who comes and goes in italics. A note from the program can follow the last line.
+/// who comes and goes in italics. A note from the program can follow the last line. Emoji are names such as `:tada:`,
+/// because the fonts of the window have none.
 struct ChatTranscript: Equatable {
     let text: DecodedMacStyledText
 
@@ -35,7 +36,7 @@ struct ChatTranscript: Equatable {
 
     private static func run(_ text: String, face: MacTextFace = [], color: MacRGBColor = .black) -> MacStyledTextRun {
         let plain = MacStyleRecord.defaultPlain
-        return MacStyledTextRun(text: text, style: MacStyleRecord(
+        return MacStyledTextRun(text: EmojiNames.spellOut(text), style: MacStyleRecord(
             startChar: 0, lineHeight: plain.lineHeight, ascent: plain.ascent, fontID: plain.fontID, fontName: plain.fontName,
             fontCategory: plain.fontCategory, face: face, fontSize: plain.fontSize, color: color
         ))
