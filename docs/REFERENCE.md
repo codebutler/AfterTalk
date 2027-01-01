@@ -431,13 +431,13 @@ In AfterTalk, configure router ports in **Settings → Router** and monitor live
 | Rule | What is blocked |
 |------|-----------------|
 | `malformed_ddp`, `_nbp`, `_rtmp`, `_zip`, `_aep`, `_atp`, `_adsp`, `_ip` | Names over 32 characters, lengths that do not fit, and numbers that the protocol does not have |
-| `forged_sender` | A tunnel's datagram from an address of a cable here, a lookup whose answers would go to a cable here, IP from a loopback, multicast, or broadcast address |
+| `forged_sender` | A tunnel's datagram from an address of a cable here or of another tunnel, a lookup whose answers would go there, IP from a loopback, multicast, or broadcast address |
 | `sent_to_itself` | Same sender and receiver (LAND, CVE-1999-0016) |
 | `remote_routing` | RTMP Data to socket 1 from another network |
 | `remote_zone_change` | ZIP Notify (also CVE-2009-1236) or GetNetInfo Reply to socket 6 from another network |
 | `broadcast_echo` | Echo requests to a whole network, lookups answered to one |
 | `ping_of_death` | IP fragments that end beyond 65,535 bytes (CVE-1999-0128) |
-| `syn_flood` | More than 100 new TCP connections to one Mac in a second |
+| `syn_flood` | More than 100 new TCP connections to one Mac in a second, or more than 50 of them from one sender |
 | `unsolicited_from_internet` | MacIP connected directly to the network: new TCP connections, UDP, and pings from an internet address that the Mac did not contact in the last 10 minutes |
 
 ### Apple Network Assistant (`aft ana`)

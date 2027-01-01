@@ -78,7 +78,7 @@ Click **Activity…** in **Settings → Router** to see what the router is doing
 Classic Mac OS was written for networks where everyone could be trusted. AfterTalk therefore checks what comes from peers, AURP tunnels such as GlobalTalk, and dial-in callers before it reaches your Macs, and drops:
 
 - **Malformed packets:** DDP, NBP, RTMP, ZIP, AEP, ATP, ADSP, and MacIP packets with names, lengths, or numbers that the protocol doesn’t allow.
-- **Forged senders:** packets from a tunnel that claim to come from a Mac on your own network, or that send the answers to one.
+- **Forged senders:** packets from a tunnel that claim to come from a Mac on your own network or behind another tunnel, or that send the answers to one.
 - **Changes to your network from outside:** routing tables and zone changes, which only a router on the same cable may send. A broken zone change also crashes Mac OS X 10.5.6 and earlier.
 - **Echo requests to a whole network**, which make every Mac answer at once.
 - **Known attacks inside MacIP and between dial-in callers:** the ping of death, which crashes System 7; packets with the same sender and receiver (LAND), which crash MacTCP and Mac OS 8.0; and floods of new TCP connections, which crash MacTCP.
