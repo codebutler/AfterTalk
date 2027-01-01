@@ -5,7 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from live_mac import HFSDisk, fetch_asset, load_machine, log, print_screenshots, run
 import live_tests as lt
 import time
-import base64, copy, signal, subprocess, zlib
+import base64, collections, copy, os, pty, signal, subprocess, threading, tty, zlib
 from live_mac import Mac
 
 CACHE = Path("/var/cache/aft-live/assets")
@@ -719,13 +719,51 @@ def pair():
 
 
 JOBS = {
-    "ratio": "eNrl2E1oE0EUAOA3k/jTNmk0BsSiMIhiEJU2aZtUQSKl0pQoMQmKIkgwGxONWVgiRtHiQUHoRRA8KApeFMGDQsGLIPQiCB4FjwHxJP6cBEFYZzfZZ/yJQl+fF9+S5e3M7M43CckLAwIgMgNOCAjo87Q+dMhPMmW/tz/6/DJXksuivq/CGVIRFad38NFACoRuKYHb3L5/S0hn7bwTqa7cvm3fD0UGbsLKzmw/xJp5b1ZYLe0A2Dq8Pt2mezoXAvpx5DboA//yfWa9eNwE8IEfgrpllatwjihsgHBk2qjVTFW2zNNqT7lhWIVi7RTovjiEj2SqdUONKLOsiqpmNHTvDnXWtEr0kzPDbggnFnt7FNKeL8blK5B8xzxfnMt3kuQ74/lGuXyXSL45zzfG5btB8t31fONcvock3xPPl+DyLZB8Lz1fksv3muR74/kmuHwfSL4v+Ps8zADUPuGHcJKwPhFC4QiTcIgo3IzCGJNwmCjchcI4k3AvUXgAhaNMwqNE4QkUjjEJLaLwIgrHmYRXicLrKEwwCe8QhQ9QmGQSzhOFz1A4wSR8QRS+wv/UXDWlRRS+QyFXTflME0qBQqaaIgNE4VoUMtUUuZEo3I5Cppoik0ThJAqZaorcTxQeRiFTTZElotBEIVNNkeeJwisoZKop8hpReAuFTDVF3iMKH+M+CFNNkU+Jwuco5Kkpzk7d5faWnm8ngNQvmIX/L7L9mfYb22g2luqZqq9r07JHhAbzjXM145BV1SNVOq2bmkuymdsz/riZu67zHJGeycV+4ouwbf99RYP5StEySiprVet66G9GBLtW7C74lxBb/8VHHuwQlSterKPHN2e9zmW+kFN6wFA2NzUJEmLZ/FRG9x1s+b7vkLcW3LzgXlxw86aTvg24+ZzbPuvkYoU7Xrj5Jif/BhuLBjw=",
-    "clip720": "eNrl2E2IUlEUAOBzr/YzMzqSCdFQcIkiiYoZnRmdgjCGiTEsTKUogpB8pmU+eBhZ1NCiIJhNELQoCtoUQYuCgTZBMJsgCNoELYVoFVOtgiB43ff0nezHgjlz2nTEx/Hc+977rqJHLgiASAqcEBDQx2n90CE/yZS9YH/0+WWuJJdFfV+FM6UiKs7o4KOBFAhdKYFbbp+/OaSzdt6JVFdu37bvhyIDN2Fl524/xOo5766wStoBsHV4Y7qmRzovBPS7tVe6uhX6wL98n1kvHjcBfOCHoK5EYT2EI9NGrWaqsmWeVrvLDcMqFGunQI/FIXwkU60bakSZZVVUNaOhR7ers6ZVoh+cO+yCcGKxp0ch7fliXL4CyXfM88W5fCdJvjOeb5TLd4nkm/V8Y1y+GyTfXc83zuV7SPI98XwJLt88yffS8yW5fG9Ivreeb4LL94Hk+4K/z8MMQO0TfggnCesTIRSOMAmHiMJNKIwxCYeJwp0ojDMJ9xCFB1A4yiQ8ShSeQOEYk9AiCi+icJxJeJUovI7CBJPwDlH4AIVJJuEcUfgMhRNMwhdE4Wv8T83VU1pE4XsUcvWUzzShFChk6ikyQBSuQSFTT5EbiMJtKGTqKTJJFE6ikKmnyP1E4WEUMvUUWSIKTRQy9RR5nii8gkKmniKvEYW3UMjUU+Q9ovAx7oMw9RT5lCh8jkKenuLsz11ub+T5dgBI/YQZ+P8i259pv7GNZmOprqn6ujYte0RoMN84VzMOWVU9U6XTutRcki3cnvHHLdy1neuI9N5c7Ce+CNv231c0mK8ULaOksla1rqf+Zkawa8Xugn8JseVffOTBDlG54sU6enxz1ulc5gs5pScMZXNTkyAhls1PZfTYwZbv+754a97NC+6LC27edNJ3ATefdeszTi5WuPOFm2908m9l0gX+",
-    "applehead": "eNrl2E1oE0EUAOA3k/jTNj8YA2JRGEQxiEqbtE2qIJFSSSRKTIJiKUgwGxONWVgiRtHiQUHoRRA8KAq9KIIHBcFLQehFEAQPCh4D4qn4cxIEYZ2dZMf4E4W+Pi8+yPJ23uzuNwnJCwMMIJwCJxj45DEF6ox/4kn7vf3R4+W5El8R8XxlzpQKqzjVwMOBJDA5UgI13L5+a1Bm7bwTya7cvm3fC4YHbsLqztN+iLXz7lNhDbd9YMtwa3JMVjonc/AKuLq+X9Veyup26APvygNmvXjcBPCAF/xyJAIbIRROGbWaKcqWeVrsLTcMq1CsnQJZi0FoKlOtG2JYmGVRFDWjIas7xVnTKuEPzhP2QCi+1MsjkHZ9USpfAeU75vpiVL6TKN8Z1zdC5buE8s26vlEq3w2Ub871jVH5HqB8T1xfnMq3gPK9cH0JKt8blO+t6xun8n1A+b7o3+chAqD0MS+EEoj1saAWDhMJB5HCLVoYJRIOIYW7tTBGJNyHFB7SwhEi4TRSeEILR4mEFlJ4UQvHiIRXkcLrWhgnEt5BCu9rYYJI+BgpfKqF40TC50jha/2fmqqntJDCRS2k6imfcULOtJCop3AfUrhOC4l6Ct+EFO7QQqKewhNI4YQWEvUUfhApPKqFRD2Fl5BCUwuJego/jxRe0UKinsKvIYW3tJCop/C7SOEjvQ9C1FP4PFL4TAtpeoqzT3e5vaHn2QXA5Qtm4P+LbH+m/cY2mo3luqfo69q07BHBQL5xrmYcsapypkin5VBzWbZye8Yft3LXd+7D0vtz0Z/4LGTbf19RIF8pWkZJZK1qXU79zQx/14rVgn8Jtu1ffOT+DlEo8VIdPb45G2TO84WckBMGs7nJCeAQzeYnM7J2uOX5vj/eWlB5QZ1cUHnTSd/5VD6rxmecnK1S85nKNzv5N76/B4U=",
-    "applestate": "eNrl2E1oE0EUAOA3s/GnbZpoDKhFYRDFIFrapG1SBYmWaiNB0iQoFkEC2ZhoTGCJGkWLBwWhF0HwoCj0oggeFAQvgtCLICgeFHoMiCfx5yQIwjo7yY7xJwp9fV58S5a387P7TULywgADCE6BEwy88jwhDxn8E4/b7+2Phoen83xJyPjKnCFFVnR6ffd74sBkSx5Uc3P+Zr/Mmnkr4m25fdO+4w/2XIflraf9EKteuE+Fldz2gi3D7ZNtsqd1MQuvgKv53arvpezdCl1gLN1rVsxTOQBDHr1yLf3gUTNW7F4zCc4LQrAeAsEJs1yuioJVPSF2FWqmlc2Vjzt9EQhMJUsVUwyKakHkRNmsyd5+cbpq5fEn5wk7IRBd6PQQJFxfmMqXRfmOuL4Ile8YynfS9Q1R+S6gfDOub5jKdw3lm3V9I1S+eyjfI9cXpfLNoXzPXV+MyjeP8r1xfaNUvg8o3xf9+zxAAJQ+5oFADLE+5tfCQSJhH1K4SQvDRMIBpHCHFkaIhHuQwkktHCISHkYKj2rhMJHQQgrPa+EIkfAyUnhVC6NEwltI4V0tjBEJHyKFT7RwlEj4DCl8rf9TU9WUBlL4TgupaspnnJAzLSSqKdyLFK7WQqKawjcghdu0kKim8BhSOKaFRDWF70cKD2khUU3heaSwqoVENYWfRQovaSFRTeFXkMIbWkhUU/htpPCB3gchqin8MVL4VAtpaoqzc3exucVnbAfg8gXT8P9FqjvZfGNr9dpi3VN0tW1adgi/L1M7UzYPWiU5UiQSsqm+KJu7HeOPm7trW/dhiX3p8E98FrDtv6/IlynmLDMvUlapIof+ZkRv24rVgn8JtuVffOS9LaJQ4oU6Onxz1smcZ7JpIQf0pdLjY8AhnMqMJ2XfgYbxfce8MafyrLo4p/K6k771qnxGtU87OVumxjOVb3Tyb3wTCTs=",
-    "ten": "eNpjYGRgYL7GAAKMDDxA0gMIgYDpA5PD/7f/3zOzMAWlMLFqMP9hBCnJYMwAyfJt4HZgYASKpDCAhSH61fmBLAgbChyQ2P/n/l/OL8I9i4EDahsKYPaC2cogyPSfh+E/EMDkgGJAGSiHkYELrlKHgZOBhc03Py8xOR9oBAMLAy9QRINBlkFIxCM1JydfIa0oP1fBMa0ktSgkMSebAShnzCAU5ZOZl6pgqJCfppCokJNaApTVUyjPL0qhnADZYMcgZE6udg0GT5j7jGjlvhCK3BcPc58xrdyXRZH7SmHuM6GV+xoocl83zH2mtHEfKNe0QLIXsxUwnwAxQx3DyAMBXD6QkC2pKKGWmQqcSEUJDsDPF1xSmZMaXpQJVKng6QkUqqBKwYoT4C1YJaHmMHp6BRmhOZ9R6P9/wj7iC85ILEpNUQgoyswDKsWighfJx2APYwBGLXpEOS/UiQpgF5PrDhw5RwbIZgoOCVIAKpAKCHJ1ZmBiMAoIdvUByoU9YEbUVg8OgdkhYE4NmF0BYj7lAbO7weJ1IDYjO1g9I5itAmIDAKdFb5w=",
-    "thirty": "eNpjYGRg4FJgAAFGBh4g6QGEQMD0gcnh/9v/75lZmIJSmFg1mP8wgpRkMGaAZPk2cDswMAJFUhjAwhD96vxAFoQNBQ5I7P9z/y/nF+GexcABtQ0FcE6B2cogyPSfh+E/EMDkgGJAGSiHkYELrlKHgZOBhc03Py8xOZ+BgZmBhYEXKKLBIMsgJOKRmpOTr5BWlJ+r4JhWkloUkpiTzQCUM2YQivLJzEtVMFTIT1NIVMhJLQHK6imU5xelUE6AbLBjEDInV7sGgyfMfUa0cl8IRe6Lh7nPmFbuy6LIfaUw95nQyn0NFLmvG+Y+U1q5bxpF7lsIc58Zrdy3hiL3bYe5z5xW7jtEkfvOwtxnQSv33aDIfY9h7rOklfveUeS+n/Dy2YAGDgS6j5GFQciCAv8x8sNdaEgjF0pR6EJVuAuNaORCAwpdaA13oTGNXOhGoQsD4S40oZELYyh0YTrchaY0cSGo/dUCaagxWwFbXEDMUMcw8kAAlw8kYEsqSqhlpgInUqMUB+DnCy6pzEkNL8oEqlTw9AQKVVCliY4T4G2iS0LNYfT0CjJCcz6j0P//hH3EF5yRWJSaohBQlJkHVIpFBS+Sj8EexgCMWvSIcl6oExXALibXHThyjgyQzRQcEqQAVCAVEOTqzMDEYBQQ7OoDlAt7wIzo9zw4BGaHgDk1YHYFiPmUB8zuBovXgdiM7GD1jGC2CogNACNAlIE=",
+    "letter": "eNrl2ktoE0EcBvDZSXxU0wZDoVgUFlGsYqW2Nd1akEpRrFTpI1QUQYpJHxobCFFr0eJBQfAiCB4UBS+K4EFB9CIIXoSiF0HwUiiKJ/FxEgRhndns/q2PKvTr58UJDZOdSfMbkvTf/XaUo1R9s7ItphLmfqe5maY/6Xb/vf8xFte9Wb2gLvbVTFTOsDNsR6vuLm1XjjmSVcHh4PnO2qTplftha5/R96/5t5LVS6+oxeXZ6odW3R+9qlqm/YTyTYvGzDEzEj5w1BKZuUFVqPjC3YXRgUMF64+rSnOkTq1UqeqduXy+4A4WC0fdbYOlXDEzkD+izFiTSu3vGhnNuZvcwqA74OZzJTO60T1RKGbxO/sKW1WqZa5Pr1Odka+R5ctAvoORr4nlOwz5jkW+ZpbvDOS7EPk2s3yXId+NyJdm+e5AvoeRr4XlewL5nkc+j+V7BfneRL5Wlu8D5Psif58bCEDjc+Iq5QHrc5Ii3EQS1oLCNSJsJAkbQGGbCJtIwh2gsEeEzSThAVA4JMLNJGERFJ4WYZokPA8KL4mwhSS8Dgpvi9AjCe+DwscibCUJJ0HhS/mfmlVTpkHhOxGyaspnTKgdEZJqik6AwhoRkmqKXgUK60VIqinaA4UdIiTVFL0HFO4TIamm6CwoLIiQVFP0OCg8J0JSTdEXQeFVEZJqir4JCu9JDkKqKfoRKHwqQlJN0S9A4ZQIOTXFJohng3Tx2fymi8iqzS1aNalO2YzTAxPMUEiqUzbl9MAMMxSS6pTNOT0wxQyFpDplk04PzDFDIalO2azTA5PMUEiqUzbt9MAsMxSS6pTNOz0wzQzzcFKdsomnB+aZoZBUp2zm6YGJZigknfvY1BM6f4yLkJWnJUFhrQhZedoaUNggQlae1gYKd4iQlaf1gMIDImTlaUOgsChCVp52GhSeFyErT7sECq/LNUxWnnYbFN4XIStPewwKJ0XIukbzEhROi5BVU96Bws8iZOVpDniGmxAhK0+rAYWrRMjK0+pBoSdCVp7WAQr3iJCVp+0DhVkRsvK0Aigcl30nrDztHCi8KEJWnnYVFN4UIesazT1Q+EiErGs0T0HhCxGyasoUJPSVqn4dbNc8Pr+ZZrhqVp5WB56Dy77NNCtP2woKZedmmpWnZUCh7N1Ms/K0w6BQdm+mWXnaGfTbt+5BefNybIv5TpkfNaH+v9a9pKv8xpTGSvP1O92KGRu1Z2nJqr7SyXxub3HEzHQ7O82hsXnZtj5r++O29eXlT4JyOnf1Nv7Ed1K+//cVVfUNDxRzWbe7ODJqpv5mRuWMFQcL/qU56//FW14ZEt1APFfHLN+cFaav+zK9rplQ2927vUNp1djdt73LjPVPx75XtuknQT8TPDgV9Mds920i6F8Ijk/YvrMomO8E/dW2/w1l32FH",
+    "gray": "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f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+V8z/i4JuyTskrBLwi4JuyTskrBLwv/2JeGLhq8bXRL2JMmfP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/F0SdknYJWGXhF0SdknYJWGXhOfoJeGNw9dNLgl7kuTPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//i4JuyTskrBLwi4JuyTskrBLwnP0kvCm4SNAXBL2JMmfP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/F0SdknYJWGXhF0SdknYJWGXhOfmJeGR6UeAxS4Je5Lkz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/4uCbsk7JKwS8IuCbsk7JKwS8Jz9JLw4uEjwJhLwp4k+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz5+/S8IuCbsk7JKwS8IuCbsk7JLwHL0kPDZ8BFjikrAnSf78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPn75KwS8IuCbsk7JKwS8IuCbskPEcvCS8ZPgIsdUnYkyR//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz583dJ2CVhl4RdEnZJ2CVhl4RdEp6jl4SnbwiPuyTsSZI/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+bsk7JKwS8IuCbsk7JKwS8IuCc/RS8Ljw0eAlS4Je5Lkz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/78+fPnz58/f/4uCbsk7JKwS8IuCbsk7JKwS8Jz9JLwyuEjwFqXhD1J8ufPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9//vz58+fPnz9/l4RdEnZJ2CVhl4RdEnZJ2CXhOXpJeO3wEWC9S8KeJPnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+fP3/+/Pnz58+f/zV0SXj6JuDJycjwZd4+yejw75yU/3+NbzO++tjjjt1r7dqj/8++5tg2+x5x3OHrDj7sqCP/5cyihSuOO+Goww9dt2Y4ObZs2fBDx2fBzCnnmWPOo5tGl05dNnX5vC1Gl68a3XKPeW2aamT1yOrpzy7cMH9pRoYfWTUjOFLHnXdftPndP23qrKlzFu04/8zNJ6KvPrnT5q8zsuzA5Xv/px9/ZIepqf/+N1q4YvVh6w5fNTa+bs0xw9F/MrHdP/zGM7/wf2lkz2uCfLvNP+LYzE/8v/05/sV/ObsM34+uOHj52HBg5/Hl+++X0ew9vmL/g4afO2TjvKmrbnFvPH/m/cEzfzhx5v3x028vWTDz/tSZj580/X5kq5n5kZn3u02//w+fgxjX",
+    "short": "eNpjYGRgYJzCAAKMDDxA0gMIgYDpA5PD/7f/3zOzMAWlMLFqMP9hBCnJYMwAyfJt4HZgYASKpDCAhSH61fmBLAgbChyQ2P/n/l/OL8I9i4EDahsKYOSA2cogyPSfh+E/EMDkgGJAGZhCBi64Sh0GTgYWNt/8vMTkfAYGZgYWBl6giAaDLIOQiEdqTk6+QlpRfq6CY1pJalFIYk42A1DOmEEoyiczL1XBUCE/TSFRISe1BCirp1CeX5RCOQGywY5ByJxc7SA/t0ACh9kK6EsgZqhjGHkggMsHEi8lFSXUMlOBEykh4AD8fMEllTmp4UWZQJUKnp5AoQqqZAucAG+2kISaw+jpFWSE5nxGof//CfuILzgjsSg1RSGgKDMPqBSLCl4kH4M9jAEYtegR5bxQJyqAXUyuO3DkHBkgmyk4JEgBqEAqIMjVmYGJwSgg2NUHKBf2gBlR1jw4BGaHgDk1YHYFiPmUB8zuBovXgdiM7GD1jGC2CogNAG2fqcI=",
+    "apple-text": "eNrlU79PwkAUfncF5TdiGNA4dDCRIGFgdEINEQxDbRudiT1DY4WkNgYTw+Tmf2Di4OTq3+Do5ODgyOJoNM6a890BASWoIcTF79Lme7+u373rAwJAbkGAQgTfJVzCeKEF/sSfFR/VLepPK2+YCKRGaiIauw4XgKDHAumW9WQpjozAA12BLgrQB7/gV/Fk+BwCnWz4jHTvq5CgPAIc0QuhDyNd4xLuUamoD8nYHUazEARlaoPV2VEVQMEVxbPkwCcrZtZSWyAeWM5biRJznIZqeMcO23Ftj7lYHYCk37QP2CFWJrE2BRkrbLDdRt1SHbvOUDzuczqWzt9qS4P1/jq+OpLttFTB3sv+t+D/QQtVmIdNy3lNb1J7qsHVPdzSrDr7I3PisYEbU8tldDUnMkwj8e0wzUmbAilv6vkv8sks5z+fKGbUqi6zVM216+InHEZ04MTywEMgmb+48mhXoioVj6tjxOQsIKeGqauYMK/pxXVsal4zihWMbbeV/uS3byQ3pXEieVPQx4jkZ9LfEpxMy3wi+aLgHxsKndA=",
 }
+
+
+class FakePrinter:
+    """Answers on a serial port as a StyleWriter II, and keeps what it gets.
+
+    `?` asks for the name, which ends with a return. Three 0xFF bytes and a letter ask for one byte of state.
+    """
+
+    def __init__(self, folder, name):
+        self.master, slave = pty.openpty()
+        tty.setraw(slave)
+        self.path = os.ttyname(slave)
+        self.slave = slave
+        self.name = name
+        self.log = open(folder / f"{name}.serial", "wb")
+        self.asked = collections.Counter()
+        self.first = []
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        tail = b""
+        while True:
+            try:
+                got = os.read(self.master, 65536)
+            except OSError:
+                return
+            self.log.write(got)
+            self.log.flush()
+            for byte in got:
+                tail = (tail + bytes([byte]))[-4:]
+                reply = None
+                if tail[:3] == b"\xff\xff\xff" and byte != 0xFF:
+                    reply = {0x42: b"\x80"}.get(byte, b"\0")
+                elif byte == 0x3F and len(got) < 8:
+                    reply = b"SW\r"
+                if reply is not None:
+                    self.asked[chr(byte)] += 1
+                    if len(self.first) < 40:
+                        self.first.append((round(time.time() % 1000, 1), chr(byte), reply.hex()))
+                    os.write(self.master, reply)
 
 
 def watch():
@@ -747,6 +785,10 @@ def watch():
             local = lab.dir / "PrintMonitor.bin"
             disk.save_macbinary(disk.find(":System Folder:", "PrintMonitor"), local)
             disk.add_macbinary(":Desktop Folder:", local)
+        printers = [FakePrinter(lab.dir, n) for n in ("seriala", "serialb")]
+        with open(lab.mac.dir / "prefs", "a") as prefs:
+            for printer in printers:
+                prefs.write(f"{printer.name} {printer.path}\n")
         lab.boot(); share_printer(lab)
         host=lab.mac
         tap=(host.dir/"tap").read_text().strip(); pcap=lab.dir/"wire.pcap"
@@ -795,6 +837,12 @@ def watch():
         finally:
             td.terminate(); td.wait()
             if client: client.mac.stop()
+        for printer in printers:
+            data = (lab.dir / f"{printer.name}.serial").read_bytes()
+            print("PRINTER", printer.name, len(data), dict(printer.asked), data[:400].hex())
+            for row in printer.first:
+                print("  ", row)
+            print("@@SERIAL", printer.name, base64.b64encode(zlib.compress(data[:3_000_000], 9)).decode())
         for f in sorted(lab.dir.glob("t*.*src")) + sorted(lab.dir.glob("t*.data")):
             print("@@SPOOL", f.name, base64.b64encode(f.read_bytes()).decode())
         show(pcap.read_bytes())

@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        step: [pair "Color SW 2500", pair "Color SW Pro", pair "Color SW 1500", watch raw ratio, watch raw clip720, watch raw applehead, watch raw applestate, watch raw ten, watch raw thirty]
+        step: [watch raw letter, watch raw short, watch raw gray, watch raw apple-text, pair "Color SW 2500", pair "Color SW 1500", pair "Color SW Pro"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: aft
