@@ -64,6 +64,9 @@ function storedRecord(path, node) {
 /** A file that changes this soon after it was stored is still being written. */
 const STILL_WRITTEN_MS = 1000;
 
+/** How many files that do not fit are tried one by one before the rest waits for the next time. */
+const MOST_MISSES = 20;
+
 const recordSize = (record) => (record.data?.byteLength ?? 0)
   + Object.values(record.xattrs ?? {}).reduce((sum, value) => sum + (value?.byteLength ?? value?.length ?? 0), 0);
 
@@ -536,22 +539,35 @@ export class DemoPersistenceStore {
     }
 
     units.sort((a, b) => recordSize(a.record) - recordSize(b.record));
+    let misses = 0;
+    /** Stores what fits of `some`, and returns the error when something does not. */
     const applyWhatFits = async (some) => {
       try {
-        await apply(some);
+        if (some.length > 0) await apply(some);
+        return null;
       } catch (err) {
-        if (!isStorageFull(err) || some.length === 1) throw err;
+        if (!isStorageFull(err)) throw err;
+        // A later file can still fit where it replaces an older copy, but trying each of thousands takes too long.
+        if (some.length === 1 || misses >= MOST_MISSES) {
+          misses++;
+          return err;
+        }
         const half = some.length >> 1;
-        await applyWhatFits(some.slice(0, half));
-        await applyWhatFits(some.slice(half));
+        const first = await applyWhatFits(some.slice(0, half));
+        return (await applyWhatFits(some.slice(half))) ?? first;
       }
     };
     try {
-      // The first part of a big file must not take the room that others need, and is of no use.
-      const cutOff = Array.from(nodes.keys()).filter((path) => this._cutOff.has(path));
-      if (freeDeletes.size + cutOff.length > 0) await apply([], [...freeDeletes, ...cutOff]);
-      if (units.length > 0) await applyWhatFits(units);
-      return null;
+      if (freeDeletes.size > 0) await apply([], freeDeletes);
+      const error = await applyWhatFits(units);
+      // The first part of a big file gives up its room when something smaller needs it.
+      const left = units.filter(({ record }) => nodes.has(record.path));
+      const cutOff = left.filter(({ record }, i) => i > 0 && this._cutOff.has(record.path)
+        && !this._cutOff.has(left[0].record.path)).map(({ record }) => record.path);
+      if (cutOff.length === 0) return error;
+      await apply([], cutOff);
+      misses = 0;
+      return await applyWhatFits(left);
     } catch (err) {
       return err;
     }

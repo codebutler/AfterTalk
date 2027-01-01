@@ -97,7 +97,6 @@ export const OP = {
   SYNC: 31,
   CLOSE: 32,
   FORK_CAPTURED: 33,
-  TAKE_POSITIONS: 34,
 };
 
 export const POLL_READABLE = 1;
@@ -116,6 +115,17 @@ const DEFAULT_DATA_BYTES = 1024 * 1024; // 1 MiB data region
 
 export function createSab(dataBytes = DEFAULT_DATA_BYTES) {
   return new SharedArrayBuffer(DATA_OFFSET + dataBytes);
+}
+
+/** The offset for `write` that stands for the end of the file, wherever it is by then (`O_APPEND`). */
+export const AT_END = -1;
+
+/** `position`, a position in a file, in memory that other workers can share. */
+export function sharedPosition(position) {
+  if (position.buffer instanceof SharedArrayBuffer) return position;
+  const shared = new BigInt64Array(new SharedArrayBuffer(8));
+  shared.set(position);
+  return shared;
 }
 
 export function viewsOf(buffer, byteOffset = 0, byteLength = buffer.byteLength - byteOffset) {
@@ -589,11 +599,6 @@ export class SyncVfsClient {
     if (res.status !== 0) return -1;
     return decodeSpawnResult(this._v);
   }
-
-  /** Where the last program left the files of its `descriptors`: one position for each entry, or null. */
-  takePositions() {
-    return JSON.parse(dec.decode(this._round(OP.TAKE_POSITIONS, {}, '').bytes));
-  }
 }
 
 // ── Main Thread Side: Async Servicer ────────────────────────────────────────
@@ -614,7 +619,6 @@ export function createServicer(sab, vfs, opts = {}) {
   const doStdinReadable = opts.stdinReadable;
   /** For a forked shell: what its `HostStream`s read and write. */
   const { streams } = opts;
-  let positions = [];
 
   let stdinBuf = new Uint8Array(0);
   let stdinEof = false;
@@ -624,10 +628,6 @@ export function createServicer(sab, vfs, opts = {}) {
   const wake = () => {
     Atomics.store(v.ctrl, I_TURN, TURN_WORKER);
     Atomics.notify(v.ctrl, I_TURN);
-  };
-
-  const keepPositions = (descriptors) => {
-    positions = descriptors?.entries.map((entry) => entry.pos ?? null) ?? [];
   };
 
   async function service(longBlock, descriptors) {
@@ -724,9 +724,6 @@ export function createServicer(sab, vfs, opts = {}) {
           result = { wrote: outBytes.length };
           break;
         }
-        case OP.TAKE_POSITIONS:
-          result = { bytes: enc.encode(JSON.stringify(positions)) };
-          break;
         case OP.STAT:
           result = { bytes: enc.encode(JSON.stringify(await vfs.stat(req.path))) };
           break;
@@ -775,7 +772,6 @@ export function createServicer(sab, vfs, opts = {}) {
             }
           }
           encodeSpawnResult(v, exitCode);
-          keepPositions(descriptors);
           wake();
           return;
         }
@@ -790,7 +786,6 @@ export function createServicer(sab, vfs, opts = {}) {
             }
           }
           encodeSpawnResult(v, pipeExitCode);
-          keepPositions(descriptors);
           wake();
           return;
         }
@@ -805,7 +800,6 @@ export function createServicer(sab, vfs, opts = {}) {
             }
           }
           encodeSpawnResult(v, rdExitCode);
-          keepPositions(descriptors);
           wake();
           return;
         }
@@ -820,7 +814,6 @@ export function createServicer(sab, vfs, opts = {}) {
             }
           }
           encodeSpawnResult(v, forkExitCode);
-          keepPositions(descriptors);
           wake();
           return;
         }
@@ -836,7 +829,6 @@ export function createServicer(sab, vfs, opts = {}) {
           }
           encodeForkCaptureResult(v, forkCaptured);
           if (!forkCaptured || forkCaptured.captured.length <= v.capacity) forkCaptured = null;
-          keepPositions(descriptors);
           wake();
           return;
         }
@@ -858,7 +850,6 @@ export function createServicer(sab, vfs, opts = {}) {
             }
           }
           encodeSpawnResult(v, plExitCode);
-          keepPositions(descriptors);
           wake();
           return;
         }
@@ -1168,8 +1159,8 @@ export function createYoreFSAdapter(yorefs) {
         await bufferFor(p); // Creates the file.
         return 0;
       }
-      const start = Math.max(0, offset | 0);
       await edit(p, false, (buffer) => {
+        const start = offset === AT_END ? buffer.size : Math.max(0, offset | 0);
         resize(buffer, Math.max(buffer.size, start + bytes.length));
         buffer.bytes.set(bytes, start);
       });

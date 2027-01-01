@@ -23,6 +23,7 @@
 import { AFT_SUBCOMMANDS, runAftCommand } from './aft-cli.mjs';
 import { runXattrCommand } from './xattr-cli.mjs';
 import {
+  AT_END,
   createSab,
   createServicer,
   createYoreFSAdapter,
@@ -257,14 +258,14 @@ function makePipe(onBroken) {
   };
 }
 
-function bytesStream(bytes, pos = 0) {
+function bytesStream(bytes, position = new BigInt64Array(1)) {
   return {
     ...EMPTY_STREAM,
-    pos,
     read(size = Infinity) {
-      if (this.pos >= bytes.length) return Promise.resolve(null);
-      const chunk = bytes.subarray(this.pos, this.pos + Math.min(size, READ_SIZE));
-      this.pos += chunk.length;
+      const pos = Number(position[0]);
+      if (pos >= bytes.length) return Promise.resolve(null);
+      const chunk = bytes.subarray(pos, pos + Math.min(size, READ_SIZE));
+      position[0] += BigInt(chunk.length);
       return Promise.resolve(chunk);
     },
   };
@@ -273,24 +274,24 @@ function bytesStream(bytes, pos = 0) {
 const READ_SIZE = 16384;
 
 /** A file that the shell has open, from the place where the shell or its last program was. */
-function fileStream(vfs, { path, pos, append }) {
+function fileStream(vfs, { path, position, append }) {
   let lastWrite = Promise.resolve();
   let hasWritten = false;
   let error = null;
   return {
     ...EMPTY_STREAM,
-    pos,
     async read(size = Infinity) {
-      const bytes = await vfs.read(path, this.pos, Math.min(size, READ_SIZE));
-      this.pos += bytes.length;
+      const bytes = await vfs.read(path, Number(Atomics.load(position, 0)), Math.min(size, READ_SIZE));
+      Atomics.add(position, 0, BigInt(bytes.length));
       return bytes.length > 0 ? bytes : null;
     },
     write(bytes) {
       hasWritten = true;
       lastWrite = lastWrite.then(async () => {
         if (error) return;
-        if (append) this.pos = (await vfs.stat(path))?.size ?? 0;
-        this.pos += await vfs.write(path, this.pos, bytes);
+        // Another program may write here at the same time, so this takes its place in the file first.
+        await vfs.write(path, append ? AT_END : Number(Atomics.add(position, 0, BigInt(bytes.length))), bytes);
+        if (append) Atomics.store(position, 0, BigInt((await vfs.stat(path))?.size ?? 0));
       }).catch((err) => { error = err; });
       return lastWrite;
     },
@@ -1258,26 +1259,25 @@ export class BusyBoxShell {
     };
 
     /**
-     * Calls `run` with what the descriptors stand for: a map from descriptor to stream. Afterwards `descriptors`
-     * holds the new positions in the files, and what was written is stored.
+     * Calls `run` with what the descriptors stand for: a map from descriptor to stream. Afterwards what was written
+     * is stored.
      */
     const withOpenFiles = ({ fds, entries } = PLAIN_DESCRIPTORS, run) => withStreams(async (own) => {
       const opened = entries.map((entry) => {
         if (entry.stream !== undefined) return own[entry.stream];
-        if (entry.bytes) return bytesStream(entry.bytes, entry.pos);
+        if (entry.bytes) return bytesStream(entry.bytes, entry.position);
         if (entry.terminal) return this._terminalStream();
         return fileStream(this._vfsAdapter, entry);
       });
       const open = new Map(fds.map(([fd, index]) => [fd, opened[index]]));
       let exitCode = await run(open);
-      for (const [index, stream] of opened.entries()) {
+      for (const stream of opened) {
         try {
           await stream.store?.();
         } catch (err) {
           open.get(2)?.write(enc.encode(`sh: can't save '${stream.path}': ${err?.message || err}\n`));
           exitCode ||= 1;
         }
-        if (entries[index].pos !== undefined) entries[index].pos = stream.pos;
       }
       return exitCode;
     });
@@ -1485,12 +1485,6 @@ export class BusyBoxShell {
           } else if (m.t === 'err') {
             (streamOf(2) ?? own[2])?.write(m.b);
           } else if (m.t === 'exit') {
-            // The child shares the positions in files that were open before. Several stages of a pipeline can have one.
-            if (!options.background) {
-              m.positions?.forEach((pos, i) => {
-                if (pos !== null) childEntries[i].pos = Math.max(childEntries[i].pos, pos);
-              });
-            }
             done(m.code ?? 0);
           }
         });

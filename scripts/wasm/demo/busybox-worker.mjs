@@ -12,7 +12,7 @@
 //                          for the SAB, and for a program to start what the shell's descriptors stand for
 //   { t: 'out', b }      — stdout Uint8Array chunk
 //   { t: 'err', b }      — stderr Uint8Array chunk
-//   { t: 'exit', code, positions } — process exited with exit code; where it left the files of `descriptors`
+//   { t: 'exit', code } — process exited with exit code
 //   { t: 'copied', src, dst, isFolder } — `cp` has started to copy `src` to `dst`
 //
 // Main -> Worker start message:
@@ -20,13 +20,14 @@
 //     blockingStdout, tty, stdinIsTty, hasTerminal, applets, descriptors }
 //
 // `descriptors` is `{ fds: [[fd, index]], entries }`. Descriptors with the same index are copies of each other
-// and share one position in a file. An entry is one of:
+// and share one position in a file, which is the only number in `position`. That is shared memory, because programs
+// that run at the same time, as the stages of a pipeline do, move on in the file together. An entry is one of:
 //   { stream, isTty }      — number `stream` of the streams that the main thread keeps for this shell
-//   { path, pos, append }  — an open file
-//   { bytes, pos }         — the text of a here-document
+//   { path, position, append } — an open file
+//   { bytes, position }    — the text of a here-document
 //   { terminal: true }     — `/dev/tty`
 
-import { SyncVfsClient, NET_ERR } from './sync-vfs-bridge.mjs';
+import { SyncVfsClient, NET_ERR, AT_END, sharedPosition } from './sync-vfs-bridge.mjs';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -266,8 +267,10 @@ function waitMs(ms) {
 export class BytesStdin {
   constructor(bytes) {
     this.data = bytes ?? new Uint8Array(0);
-    this.pos = 0;
+    this.position = new BigInt64Array(1);
   }
+  get pos() { return Number(this.position[0]); }
+  set pos(pos) { this.position[0] = BigInt(pos); }
   fd_fdstat_get() {
     return { ret: 0, filetype: FILETYPE_UNKNOWN, flags: 0, rightsBase: RIGHTS_FD_READ, rightsInh: 0n };
   }
@@ -398,12 +401,15 @@ class SyncVfsFile {
     this.vfs = vfs;
     this.path = path;
     this.append = append;
-    this.pos = append ? BigInt(vfs.stat(path)?.size ?? 0) : 0n;
+    this.position = new BigInt64Array(1);
+    if (append) this.pos = BigInt(vfs.stat(path)?.size ?? 0);
     /** Whether the file system took the first piece of data that the shell wrote. See `fd_write`. */
     this.accepted = false;
     /** Whether there are changes that `store()` must store. */
     this.wrote = wrote;
   }
+  get pos() { return Atomics.load(this.position, 0); }
+  set pos(pos) { Atomics.store(this.position, 0, pos); }
   _size() {
     return BigInt(this.vfs.stat(this.path)?.size ?? 0);
   }
@@ -459,17 +465,18 @@ class SyncVfsFile {
   }
   fd_write(data) {
     try {
-      if (this.append) this.pos = this._size();
       const maxChunk = Math.max(4096, (this.vfs.capacity || 1048576) - 4096);
       let written = 0;
       while (written < data.length) {
         const chunk = data.subarray(written, Math.min(data.length, written + maxChunk));
         this.wrote = true;
-        const n = this.vfs.write(this.path, Number(this.pos), chunk);
-        this.pos += BigInt(n);
+        // Another program may write here at the same time, so this takes its place in the file first.
+        const at = this.append ? AT_END : Number(Atomics.add(this.position, 0, BigInt(chunk.length)));
+        const n = this.vfs.write(this.path, at, chunk);
         written += n;
         if (n === 0) break;
       }
+      if (this.append) this.pos = this._size();
       return { ret: 0, nwritten: written };
     } catch (e) {
       return { ret: errnoOf(e), nwritten: 0 };
@@ -691,10 +698,11 @@ function describeDescriptors(fds) {
       if (object instanceof HostStream) entry = { stream: object.stream };
       else if (object instanceof BlockingStdin) entry = { stream: 0 };
       else if (object instanceof SinkStdout) entry = { stream: object.stream };
-      else if (object instanceof SyncVfsFile) entry = { path: object.path, pos: Number(object.pos), append: object.append };
-      else if (object instanceof BytesStdin) entry = { bytes: object.data, pos: object.pos };
+      else if (object instanceof SyncVfsFile) entry = { path: object.path, position: object.position, append: object.append };
+      else if (object instanceof BytesStdin) entry = { bytes: object.data, position: object.position };
       else if (object instanceof TerminalFd) entry = { terminal: true };
       else continue;
+      if (entry.position) entry.position = object.position = sharedPosition(entry.position);
       index = objects.push(object) - 1;
       table.entries.push(entry);
     }
@@ -710,20 +718,13 @@ function openDescriptors({ entries }, client, terminal) {
     if (entry.terminal) return new TerminalFd(terminal);
     if (entry.bytes) {
       const text = new BytesStdin(entry.bytes);
-      text.pos = entry.pos;
+      text.position = entry.position;
       return text;
     }
     const file = new SyncVfsFile(client, entry.path, entry.append);
-    file.pos = BigInt(entry.pos);
+    file.position = entry.position;
     return file;
   });
-}
-
-function movePosition(object, pos) {
-  if (object instanceof BytesStdin) object.pos = pos;
-  if (!(object instanceof SyncVfsFile) || object.pos === BigInt(pos)) return;
-  object.pos = BigInt(pos);
-  object.wrote = true; // Perhaps. Storing a file without changes does nothing.
 }
 
 /**
@@ -1445,15 +1446,15 @@ function handleStartMessage(data, postMsg) {
     /** Output of the last `$(...)`, when it was too long for the shell's buffer. */
     let captured = null;
 
-    /** Starts programs with the shell's own descriptors (POSIX 2.12), and moves on in files as far as they got. */
+    /** Starts programs with the shell's own descriptors (POSIX 2.12). */
     const withDescriptors = (start) => {
       const { table, objects } = describeDescriptors(wasiObj.fds);
+      const files = objects.filter((object) => object instanceof SyncVfsFile);
+      const before = files.map((file) => file.pos);
       const result = start(table);
-      if (table.entries.some((entry) => entry.pos !== undefined)) {
-        client.takePositions().forEach((pos, i) => {
-          if (pos !== null) movePosition(objects[i], pos);
-        });
-      }
+      files.forEach((file, i) => {
+        if (file.pos !== before[i]) file.wrote = true; // Perhaps. Storing a file without changes does nothing.
+      });
       return result;
     };
 
@@ -1553,8 +1554,7 @@ function handleStartMessage(data, postMsg) {
       postMsg({ t: 'err', b: enc.encode(`sh.wasm: ${err?.stack ?? err?.message ?? err}\n`) });
       code = 1;
     }
-    const positions = inherited.map((object) => (object.pos === undefined ? null : Number(object.pos)));
-    postMsg({ t: 'exit', code, positions });
+    postMsg({ t: 'exit', code });
     return;
   }
 

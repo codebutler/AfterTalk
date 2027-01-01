@@ -394,6 +394,31 @@ test('the first part of a file that is too big does not take the room of others'
   await store.close();
 });
 
+test('a new version that does not fit leaves the saved one alone', async () => {
+  const { store, wasi, names } = await storeWithLittleRoom(1000);
+  const home = '/home/aftertalk/Shared';
+  wasi.writeFile(`${home}/Letter`, new Uint8Array(500));
+  await store.flush();
+  wasi.writeFile(`${home}/Letter`, new Uint8Array(1100));
+  wasi.writeFile(`${home}/Movie`, new Uint8Array(5000));
+  assert.equal(await store.flush(), false);
+  assert.deepEqual(await names(), ['Letter']);
+  await store.close();
+});
+
+test('a bigger file that fits over its old copy is saved after one that does not fit', async () => {
+  const { store, wasi, unsaved, names } = await storeWithLittleRoom(1000);
+  const home = '/home/aftertalk/Shared';
+  wasi.writeFile(`${home}/Report`, new Uint8Array(900));
+  await store.flush();
+  wasi.writeFile(`${home}/Report`, new Uint8Array(950));
+  wasi.writeFile(`${home}/Photo`, new Uint8Array(200));
+  assert.equal(await store.flush(), false);
+  assert.deepEqual(unsaved.at(-1), [`${home}/Photo`]);
+  assert.deepEqual(await names(), ['Report']);
+  await store.close();
+});
+
 test('a renamed file that does not fit stays saved under its old name', async () => {
   const { store, wasi, names } = await storeWithLittleRoom(1000);
   const home = '/home/aftertalk/Shared';

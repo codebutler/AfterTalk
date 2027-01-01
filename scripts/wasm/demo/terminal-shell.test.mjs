@@ -1003,6 +1003,11 @@ test('programs in a group, loop or function use its redirections', async () => {
     ['exec 3> f; echo g > g; cat < g; cat f', 'g\n'],
     ['{ { seq 2 >&3; echo in; } | wc -l; } 3>&1', '1\n2\n1\n'],
     ['{ cat; } <<X\nhere\nX', 'here\n'],
+    // Programs that run at the same time share the place in the file.
+    ['{ { sleep 1; seq 2; } | { echo start; cat; } >&2; } 2> f; cat f', 'start\n1\n2\n'],
+    ['{ { echo one >&3; sleep 2; echo three >&3; } | { sleep 1; echo two >&3; cat; }; } 3> f; cat f', 'one\ntwo\nthree\n'],
+    ['{ { seq 2 >&3; sleep 2; } | { sleep 1; seq 3 >&3; cat; }; } 3> f; cat f', '1\n2\n1\n2\n3\n'],
+    ['exec 3> f; { sleep 1; seq 2 >&3; } & echo first >&3; sleep 3; exec 3>&-; cat f', 'first\n1\n2\n'],
     // What one program or `read` leaves is for the next.
     ['seq 3 > f; while read x; do echo "got $x"; cat; done < f', 'got 1\n2\n3\n'],
     ['seq 3 | { read x; echo "got $x"; cat; }', 'got 1\n2\n3\n'],
