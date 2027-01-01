@@ -460,7 +460,10 @@ static void Turn(void) {
             if (GetShort(reply) == kErrorSession && gLoggedIn) Lost("The room ended the session.");
         } else if (gReportDue) {
             gReportDue = false;
-            if (gReportIsLast) gQuit = true;
+            if (gReportIsLast) {
+                gQuit = true;
+                return;
+            }
         } else {
             gStats.sent++;
             gNumber++;
