@@ -9,7 +9,8 @@ public enum ChatMention {
     ///   `@computer/nickname`, which is how the room shows them.
     public static func ranges(of nickname: String, at computer: String? = nil, in text: String) -> [Range<String.Index>] {
         guard !nickname.isEmpty else { return [] }
-        let names = [nickname] + (computer.map { ["\($0)/\(nickname)"] } ?? [])
+        // The long form first: someone can have the name of their computer.
+        let names = (computer.map { ["\($0)/\(nickname)"] } ?? []) + [nickname]
         var found: [Range<String.Index>] = []
         var index = text.startIndex
         while let at = text[index...].firstIndex(of: "@") {

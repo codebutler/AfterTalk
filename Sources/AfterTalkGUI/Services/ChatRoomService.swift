@@ -86,8 +86,11 @@ final class ChatRoomService {
         if UI.hasUserInput { lastInput = .now }
     }
 
+    /// How long ago the user last did something in any program, where the system tells. A test sets its own.
+    var secondsSinceInput: @MainActor () -> TimeInterval? = { PlatformBridge.secondsSinceInput }
+
     private var isIdle: Bool {
-        PlatformBridge.secondsSinceInput.map { $0 >= Self.idleTime } ?? (.now - lastInput >= .seconds(Self.idleTime))
+        secondsSinceInput().map { $0 >= Self.idleTime } ?? (.now - lastInput >= .seconds(Self.idleTime))
     }
 
     /// Tells the others when the user changes what is in the message field. Not in the Lobby, where strangers

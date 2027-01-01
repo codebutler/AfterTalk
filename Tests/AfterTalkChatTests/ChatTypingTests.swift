@@ -188,7 +188,7 @@ struct ChatTypingTests {
         ("Ada", "Hello @ada!", 1), ("Ada", "@Ada, @ADA", 2), ("Ada", "mail@ada.org", 0), ("Ada", "@Adam", 0),
         ("Ada", "Ada", 0), ("Ada", "@Den/Ada is here", 1), ("Ada", "@Attic/Ada", 0), ("Ada L.", "(@ada l.)", 1),
         ("Éva 🎉", "@éva 🎉 hi", 1), ("", "@ @", 0), ("Ada", "@", 0), ("Ada", "@@Ada", 1),
-        ("Studio", "@Studio/Grace", 0), ("Ada", "@Ada/@Ben", 1),
+        ("Studio", "@Studio/Grace", 0), ("Ada", "@Ada/@Ben", 1), ("Den", "@Den/Den", 1), ("Den", "@Den/Ben", 0),
     ])
     func calledByName(nickname: String, text: String, count: Int) {
         #expect(ChatMention.ranges(of: nickname, at: "Den", in: text).count == count)
