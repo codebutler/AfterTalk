@@ -2262,7 +2262,7 @@ public actor AppleTalkRouter {
     /// What a peer outside may make this router do, refilled with time. A small request can have a large answer,
     /// and the router serves all its ports one after another.
     struct AnswerAllowance {
-        static let requestBurst = 400.0, requestRate = 100.0
+        static let requestBurst = 100.0, requestRate = 25.0
         /// As for the zone lists of the AURP session itself.
         static let byteBurst = 524_288.0, byteRate = 65_536.0
         /// Counted for each packet besides its contents: headers and the work to send it.
