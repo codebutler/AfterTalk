@@ -86,7 +86,7 @@ extension SettingsScreen {
                     + "name \"\(chat.nickname)\", also people you don't know. Macs on your network find the room too.",
                 wrapped: true
             )
-            Checkbox("Accept messages from people who are not my peers", value: Binding(
+            Checkbox("Accept messages from people who are not my trusted peers", value: Binding(
                 get: { appState.p2pService.lobbyMessagesFromAnyone },
                 set: { appState.p2pService.lobbyMessagesFromAnyone = $0; appState.p2pService.applySettingsChanges() }
             ))
@@ -99,7 +99,7 @@ extension SettingsScreen {
         renderPaneError(chat.errorMessage.isEmpty ? chat.networkWarning : chat.errorMessage)
 
         renderBottomSoftwareLinks(
-            prefix: "Classic Mac software:",
+            prefix: "Vintage Mac software:",
             links: [
                 ExternalLinkItem(label: "GlobalTalk Chat (System 7+)", url: "https://github.com/kalleboo/GlobalTalk-Chat/releases"),
             ]

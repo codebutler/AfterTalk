@@ -195,7 +195,7 @@ enum WASIMCPError: Error, LocalizedError {
         switch self {
         case .unknownTool(let name): return "Unknown MCP tool '\(name)'."
         case .disabled: return "AfterTalk WebMCP is currently turned off. Enable it in MCP Activity or Settings -> MCP."
-        case .readOnlyMode(let tool): return "Tool '\(tool)' is blocked because AfterTalk WebMCP is in Read-Only Mode."
+        case .readOnlyMode(let tool): return "Tool '\(tool)' is blocked because AfterTalk WebMCP is in Read-only mode."
         case .invalidArgument(let msg): return msg
         case .notFound(let msg): return msg
         case .sessionNotFound(let id): return "No active session with id '\(id)'."
