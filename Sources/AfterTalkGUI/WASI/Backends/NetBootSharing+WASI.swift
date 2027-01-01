@@ -6,6 +6,7 @@
 
 #if os(WASI)
 
+import AppleTalkCore
 import NetBootServer
 
 extension NetBootSharingService {
