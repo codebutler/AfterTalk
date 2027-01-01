@@ -5,9 +5,11 @@
 
 import Foundation
 import SwiftImGui
+import AfterTalkChat
 import AfterTalkClient
 import AFPProtocol
 import AppleTalkCore
+import AppleTalkP2P
 import ClassicMacArchives
 import PAPProtocol
 import Shared
@@ -457,6 +459,9 @@ extension AppState: LoginHost {
         arapService.stop(persistStop: false)
         retroProxyService.stopAll(persistStop: false)
         routerService.stop(persistStop: false)
+        #if !os(WASI)
+        let lobby = p2pService.manager?.lobby
+        #endif
         p2pService.stop(persistStop: false)
         let mounts = fskitService.stopAllManagedMounts()
         helperMonitor.disconnect()
@@ -465,9 +470,17 @@ extension AppState: LoginHost {
         pingService.stop()
         packetMonitor.stop()
         let servers = Task(operation: closeServers())
+        // It saves what was said since the last time, which nobody else may have. So it doesn't wait for a slow
+        // server. The browser has no Lobby.
+        #if !os(WASI)
+        let savedLobby = Task { await lobby?.stop() }
+        #endif
         return { [p2pService] in
             await servers.value
             await mounts.value
+            #if !os(WASI)
+            await savedLobby.value
+            #endif
             await ServiceRunner.waitUntilAllStopped()
             await p2pService.waitUntilStopped()
         }

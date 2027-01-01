@@ -101,9 +101,10 @@ struct GUIStateTree {
             .object([
                 "window_id": .string("chat_room:\(window.id.uuidString)"),
                 "room": .string(window.title),
-                "is_own": .bool(window.room == nil),
+                "is_own": .bool(window.isOwn),
+                "is_lobby": .bool(window.isLobby),
                 "joined": .bool(window.phase == .joined),
-                "people": .array(window.people.map { .string($0) }),
+                "people": .array(window.people.filter { $0.kind != .computer }.map { .string($0.name) }),
                 "lines": .int(window.lines.count),
             ])
         }

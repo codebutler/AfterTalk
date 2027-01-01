@@ -85,7 +85,7 @@ aft ppc run Disks.applescript --host eppc://192.168.1.50 \
 
 # Pull or push the vintage Mac's clipboard (text or PNG/PICT)
 aft ppc clipboard get --interface en0 "Power Mac G4" --user alex --password-stdin
-aft ppc clipboard set --host eppc://192.168.1.50 "Hello from AfterTalk" \
+aft ppc clipboard set eppc://192.168.1.50 "Hello from AfterTalk" \
   --user alex --password-stdin
 ```
 

@@ -212,7 +212,7 @@ open AfterTalk.xcodeproj
 aft [--log-level <level>] <command> [subcommand] [options]
 ```
 
-Subcommands: `talk`, `afp`, `print`, `ppc`, `macip`, `time`, `netboot`, `router`, `p2p`, `proxy`, `ana`, `timbuktu`, `mac`, `mcp`, `update`.
+Subcommands: `talk`, `afp`, `print`, `ppc`, `macip`, `time`, `netboot`, `router`, `p2p`, `proxy`, `ana`, `timbuktu`, `mac`, `chat`, `daemon`, `mcp`, `update`.
 
 ### AppleTalk Operations (`aft talk`)
 
@@ -652,7 +652,7 @@ aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
 - AfterTalk Chat on a classic Mac shows emoji and the letters of most European languages, and picks emoji from a palette or by name (`:tada:`). Macs with GlobalTalk Chat and the chat windows of the desktop app get the names.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
 - Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
-- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**.
+- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**. With Peer Sharing on, the same list has the **Lobby**, one room shared with your peers and their peers; **Settings → Chat** turns it off.
 - As a background service: `aft daemon config add-service chat` with the settings `room`, `nickname`, `zone`, `socket` and, for one network only, `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`.
 
 ### AppleTalk Printing (`aft print`)
@@ -1045,7 +1045,7 @@ aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749 --identity-path ~/.
 
 In the desktop app, use **Switch Host → Add → Direct LAN Connection** with the daemon's `wss://` URL and a single-use Admin Key. Check the certificate fingerprint against the daemon before trusting it. The app saves the paired identity and certificate pin. Connecting to that saved host verifies access again. Desktop service controls still operate locally. Use the browser admin page or `aft daemon remote` to manage the daemon. The admin page lists the services of `daemon.json` and starts, stops and restarts them until the daemon restarts; settings are changed on the host.
 
-Reference `systemd`, `launchd`, Docker (`Dockerfile` / `docker-compose.yml`), and turnkey Raspberry Pi installer / `.deb` appliance scripts live in [`deploy/`](../deploy/). The Docker setup keeps the identity, settings and passwords on the volume `aftertalk_state`, so a new container is the same computer to its peers. When deploying a macOS SwiftPM build, install its matching Sentry framework beside `aft` as described in the [launchd instructions](../deploy/README.md#macos-launchd).
+Reference `systemd`, `launchd`, Docker (`Dockerfile` / `docker-compose.yml`), and turnkey Raspberry Pi installer / `.deb` appliance scripts live in [`deploy/`](../deploy/). The Docker setup keeps the settings, passwords and the daemon's own identity on the volume `aftertalk_config`, and trusted peers, the identity for peers and the file IDs of shared folders on `aftertalk_state`. Back up both: a new container with them is the same computer to its peers. When deploying a macOS SwiftPM build, install its matching Sentry framework beside `aft` as described in the [launchd instructions](../deploy/README.md#macos-launchd).
 
 ### Software Updates (`aft update`)
 
@@ -1169,6 +1169,7 @@ cask "aftertalk" do
 
   zap trash: [
     "~/Library/Application Support/AfterTalk",
+    "~/Library/Application Support/AfterTalkGUI",
     "~/Library/Caches/com.codebutler.aftertalk",
     "~/Library/Preferences/com.codebutler.aftertalk.plist",
   ]

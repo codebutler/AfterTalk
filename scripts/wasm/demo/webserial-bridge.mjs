@@ -430,6 +430,15 @@ export class TashTalkEtherTalkBridge {
     if (net !== 0) this.bridgeNetwork = net;
   }
 
+  /**
+   * The physical LocalTalk Mac with this address. An AppleTalk node is known by its network and node number
+   * together (*Inside AppleTalk, 2nd Ed.*, Ch. 4): another network can have the same node number.
+   */
+  _localTalkNode(net, node) {
+    const known = this.localTalkNodes.get(node);
+    return known && (net === 0 || net === known.net || net === this.bridgeNetwork) ? known : null;
+  }
+
   _noteEtherTalkNode(node, net, srcMac) {
     if (node < 1 || node > 254) return;
     // Ignore frames sourced by our own synthetic LocalTalk MACs.
@@ -515,7 +524,7 @@ export class TashTalkEtherTalkBridge {
     this._noteLocalTalkNode(srcNode, srcNet);
     const srcMac = syntheticLocalTalkMac(srcNode);
     const knownDst = dstNode !== 0xFF ? this.etherTalkNodes.get(dstNode) : null;
-    const dstMac = knownDst ? knownDst.mac : ETHERTALK_BROADCAST_MAC;
+    const dstMac = knownDst?.net === dstNet ? knownDst.mac : ETHERTALK_BROADCAST_MAC;
 
     const ethFrame = buildEtherTalkSNAPFrame(dstMac, srcMac, SNAP_DDP, longDDP);
     this.framesFromLocalTalk++;
@@ -554,13 +563,15 @@ export class TashTalkEtherTalkBridge {
 
       // Learn EtherTalk peer from AARP Request (1) or Response (2) (not unconfirmed Probe).
       if (func === 1 || func === 2) {
-        this._noteCableNetwork(srcProtoNet, srcMac);
+        // Without a router, each Mac on EtherTalk picks its own network in the startup range (Ch. 4). Moving the
+        // LocalTalk Mac with the same node number to that network would give both the same address.
+        if (!this.localTalkNodes.has(srcProtoNode)) this._noteCableNetwork(srcProtoNet, srcMac);
         this._noteEtherTalkNode(srcProtoNode, srcProtoNet, srcMac);
       }
 
       // Proxy AARP Response (func=2) for any physical LocalTalk node we know about.
-      if ((func === 1 || func === 3) && this.localTalkNodes.has(dstProtoNode)) {
-        const lt = this.localTalkNodes.get(dstProtoNode);
+      const lt = func === 1 || func === 3 ? this._localTalkNode(dstProtoNet, dstProtoNode) : null;
+      if (lt) {
         const aarpReply = new Uint8Array(28);
         aarpReply.set([0x00, 0x01, 0x80, 0x9b, 0x06, 0x04, 0x00, 0x02], 0); // hw=1, proto=0x809B, hlen=6, plen=4, func=2 (Response)
         aarpReply.set(lt.mac, 8);
@@ -600,7 +611,7 @@ export class TashTalkEtherTalkBridge {
       this._noteEtherTalkNode(srcNode, srcNet, srcMac);
 
       // Don't loop packets sourced by a physical LocalTalk node back onto LocalTalk.
-      if (this.localTalkNodes.has(srcNode)) return false;
+      if (this._localTalkNode(srcNet, srcNode)) return false;
 
       const llap = {
         destinationNode: dstNode,

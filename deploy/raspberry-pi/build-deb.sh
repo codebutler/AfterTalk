@@ -61,6 +61,7 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: AfterTalk Maintainers <aftertalk@codebutler.com>
 Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1
+Recommends: ghostscript, cups-client
 Conflicts: aftertalk-cli, aftertalk
 Replaces: aftertalk-cli, aftertalk
 Provides: aftertalk-cli
@@ -86,10 +87,34 @@ fi
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
   systemctl enable aftertalk-daemon.service || true
+  # After an upgrade ($2 is the version before), the old program is still running. Respects a policy-rc.d.
+  if [ -n "$2" ]; then action=restart; else action=start; fi
+  deb-systemd-invoke "$action" aftertalk-daemon.service || true
 fi
 exit 0
 EOF
 chmod 0755 "$PKG_ROOT/DEBIAN/postinst"
+
+cat > "$PKG_ROOT/DEBIAN/prerm" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = remove ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  deb-systemd-invoke stop aftertalk-daemon.service || true
+  systemctl disable aftertalk-daemon.service || true
+fi
+exit 0
+EOF
+chmod 0755 "$PKG_ROOT/DEBIAN/prerm"
+
+cat > "$PKG_ROOT/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+fi
+exit 0
+EOF
+chmod 0755 "$PKG_ROOT/DEBIAN/postrm"
 
 OUT_DEB="${OUT_DIR}/aftertalk-daemon_${VERSION}_${ARCH}.deb"
 dpkg-deb --build --root-owner-group "$PKG_ROOT" "$OUT_DEB"

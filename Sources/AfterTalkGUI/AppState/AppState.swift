@@ -280,6 +280,8 @@ final class AppState {
         timbuktuService.confirmReadablePassword = { [weak self] hostName in
             await self?.login.confirmCleartextPassword(serverName: hostName) ?? false
         }
+        p2pService.lobbyNetworks = { [weak self] in self?.serviceNetworks }
+        chatRoomService.lobbyAccess = { [weak self] in self?.lobbyAccess ?? .closed("") }
         p2pService.onConnectionFailure = { [weak self] title, message in
             self?.showError(title: title, message: message)
         }

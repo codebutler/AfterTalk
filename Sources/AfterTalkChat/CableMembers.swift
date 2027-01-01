@@ -53,8 +53,12 @@ final class CableMembers: @unchecked Sendable {
 extension AppleTalkServerSocket {
     /// Registers all the names of this socket, which only Macs on the same cable find.
     func registerNBPNames(_ names: [NBPName], for members: CableMembers) throws {
-        let names = names.map {
-            NBPRegisteredName(object: $0.object, type: $0.type, zone: $0.zone, socket: boundAddress.socket, isForCableOnly: true)
+        // Each name of a socket has a number of its own (*Inside AppleTalk*, 2nd Ed., Ch. 7 p. 7-6).
+        let names = names.enumerated().map { number, name in
+            NBPRegisteredName(
+                object: name.object, type: name.type, zone: name.zone, socket: boundAddress.socket,
+                enumerator: UInt8(clamping: number), isForCableOnly: true
+            )
         }
         try answerNBPLookups { request in
             let found = names.filter { $0.matches(object: request.object, type: request.type) }

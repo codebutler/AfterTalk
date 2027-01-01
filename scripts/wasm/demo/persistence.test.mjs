@@ -338,3 +338,79 @@ test('changes that could not be saved are kept, tried again and do not overwrite
   assert.equal(await store.flush(), true);
   await store.close();
 });
+
+test('a file written in many small pieces is copied only when it is stored', async () => {
+  const backend = createMemoryPersistenceBackend();
+  const stored = [];
+  const { applyVfsBatch } = backend;
+  backend.applyVfsBatch = async (puts, deletes) => {
+    stored.push(...puts.filter((put) => put.type === 'file').map((put) => put.data.byteLength));
+    await applyVfsBatch(puts, deletes);
+  };
+  const store = new DemoPersistenceStore({ profileConfig: resolveProfileConfig(''), backend, storage: null, debounceMs: 60_000 });
+  const wasi = createWasiShim();
+  await store.hydrateVfs(wasi);
+  wasi.setMutationObserver((ev) => store.recordVfsMutation(ev));
+
+  const path = '/home/aftertalk/Shared/Big';
+  const guest = openGuestFile(wasi, path);
+  const started = performance.now();
+  for (let i = 0; i < 4500; i++) guest.write(4624, i & 0xff);
+  assert.ok(performance.now() - started < 5000, '20 MB took over half a minute when every piece copied the file');
+  await store.flush();
+  assert.deepEqual(stored, [4500 * 4624]);
+  const { data } = (await backend.getAllVfs()).find((rec) => rec.path === path);
+  assert.ok(data.every((byte, i) => byte === (Math.floor(i / 4624) & 0xff)));
+
+  // Cut off, then longer again: the gap must be zeros, not what was there before.
+  guest.resize(10);
+  guest.resize(5000);
+  const after = wasi.readFile(path);
+  assert.equal(after.byteLength, 5000);
+  assert.ok(after.every((byte) => byte === 0));
+  await store.close();
+});
+
+test('the peer data of a profile stays in it, and an ephemeral visit leaves nothing behind', async () => {
+  const storage = createMockLocalStorage();
+  const open = (query) => new DemoPersistenceStore({
+    profileConfig: resolveProfileConfig(query), backend: createMemoryPersistenceBackend(), storage,
+  });
+  const ephemeral = open('?ephemeral=1').scopedStorage();
+  ephemeral.setItem('aftertalk.p2p.peer-keys.x', '[]');
+  assert.equal(ephemeral.getItem('aftertalk.p2p.peer-keys.x'), '[]');
+  assert.deepEqual(storage._keys(), []);
+
+  const named = open('?profile=a');
+  named.scopedStorage().setItem('aftertalk.p2p.peer-keys.x', '[1]');
+  const normal = open('');
+  normal.scopedStorage().setItem('aftertalk.p2p.peer-keys.x', '[2]');
+  await normal.reset();
+  assert.equal(normal.scopedStorage().getItem('aftertalk.p2p.peer-keys.x'), null);
+  assert.equal(named.scopedStorage().getItem('aftertalk.p2p.peer-keys.x'), '[1]');
+  await named.reset();
+  assert.deepEqual(storage._keys(), []);
+});
+
+/** Opens a file the way the WebAssembly program does. */
+function openGuestFile(wasi, path) {
+  const memory = new WebAssembly.Memory({ initial: 4 });
+  const view = new DataView(memory.buffer);
+  const bytes = new Uint8Array(memory.buffer);
+  const name = new TextEncoder().encode(path);
+  bytes.set(name, 64);
+  wasi.setMemory(memory);
+  assert.equal(wasi.imports.path_open(3, 0, 64, name.length, 1, 0n, 0n, 0, 0), 0);
+  const fd = view.getUint32(0, true);
+  return {
+    write(length, value) {
+      bytes.fill(value, 4096, 4096 + length);
+      view.setUint32(8, 4096, true);
+      view.setUint32(12, length, true);
+      assert.equal(wasi.imports.fd_write(fd, 8, 1, 0), 0);
+    },
+    resize(length) {
+      assert.equal(wasi.imports.fd_filestat_set_size(fd, BigInt(length)), 0);
+    },
+  };
+}

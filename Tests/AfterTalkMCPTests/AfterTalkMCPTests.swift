@@ -1634,6 +1634,34 @@ struct AfterTalkMCPTests {
         #expect(!schemaJSON.contains("hub_mode"))
     }
 
+    @Test("The Agent Skill lists every tool and every kind of service")
+    func skillListsEveryTool() async throws {
+        let skill = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "skills/aftertalk/references/mcp-tools.md")
+        let text = try String(contentsOf: skill, encoding: .utf8)
+        let config = MCPConfiguration(mode: .standalone, enabledProfiles: Set(MCPProfile.allCases), readOnly: false)
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: StandaloneMCPBackend(configuration: config))
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "SkillTestClient", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            eventTask.cancel()
+            Task { await client.disconnect(); await server.stop() }
+        }
+        let tools = try await client.listTools().tools
+        #expect(tools.count > 50)
+        #expect(tools.map(\.name).filter { !text.contains("| `\($0)` |") } == [])
+
+        let start = try #require(tools.first { $0.name == "service_start" })
+        let kinds = try #require(
+            start.inputSchema.objectValue?["properties"]?.objectValue?["kind"]?.objectValue?["enum"]?.arrayValue
+        ).compactMap(\.stringValue)
+        // Other names of a kind that is listed.
+        let aliases: Set = ["file_sharing", "airprint"]
+        #expect(kinds.filter { !aliases.contains($0) && !text.contains("`\($0)`") } == [])
+    }
+
     @Test("p2p_status says why a peer on another protocol version cannot be reached")
     func p2pStatusReportsVersionProblems() throws {
         let trusted = try NodeIdentity(), requested = try NodeIdentity()

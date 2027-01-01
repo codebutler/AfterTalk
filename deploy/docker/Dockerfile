@@ -32,6 +32,8 @@ FROM ubuntu:24.04 AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    cups-client \
+    ghostscript \
     libatomic1 \
     libcurl4 \
     libpcap0.8 \

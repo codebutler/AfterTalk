@@ -1498,7 +1498,8 @@ def test_lobby(lab: Lab) -> None:
             nodes["Anna"].wait_for('"event":"peer_connected"', 60)
             alan.boot()
             with concurrent.futures.ThreadPoolExecutor() as pool:
-                list(pool.map(lambda person: boot_to_desktop(person[0], person[1], timeout=180), with_globaltalk))
+                # The two with the same system have the same name, which one of them says in an alert.
+                list(pool.map(lambda person: boot_to_desktop(person[0], person[1], timeout=180, answer_alerts=True), with_globaltalk))
             for name, (mac, _, _) in people.items():
                 if mac is alan:
                     live_chat_app.enter_room(mac, name)
