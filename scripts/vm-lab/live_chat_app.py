@@ -267,7 +267,7 @@ def main() -> int:
                 time.sleep(3)
                 for name in ("Grace", *away):
                     macs[name].screenshot("link")
-                # Mac OS 9.0.4 has a web browser on this disk, and 8.1 has none, which the program says.
+                # No browser is on these disks, which the program says: error -666 on 8.1, -5012 on 9.0.4.
                 for name in away:
                     place = find_link(macs[name])
                     if place is None:
