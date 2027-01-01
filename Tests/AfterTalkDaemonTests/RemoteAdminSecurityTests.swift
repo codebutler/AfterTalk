@@ -699,9 +699,10 @@ struct AdminHTTPTests {
 
     @Test("Frames beyond the limit are not queued")
     func inboundBudget() {
-        let budget = AdminInboundBudget(limit: 100)
+        let budget = AdminInboundBudget(limit: 100 + AdminInboundBudget.frameOverhead)
         #expect(budget.admit(60))
         #expect(!budget.admit(60))
+        #expect(!budget.admit(0))
         budget.release(60)
         #expect(budget.admit(60))
         budget.sessionAuthenticated()

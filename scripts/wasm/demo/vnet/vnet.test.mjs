@@ -195,6 +195,9 @@ test('DHCPv4 DISCOVER -> OFFER -> REQUEST -> ACK assigns lease in 10.0.2.100-199
   assert.equal(ack.yiaddr, '10.0.2.100');
   assert.equal(router.dhcp.getLeases().length, 1);
   assert.equal(router.dns.resolve('quadra650.internal'), '10.0.2.100');
+  // A Mac can't take a name of the page's own services.
+  router.dns.setGuestRecord('Proxy.internal', '10.0.2.100');
+  assert.equal(router.dns.resolve('proxy.internal'), '10.0.2.1');
 
   // INFORM & RELEASE
   sw.send('guest', encodeEthernetFrame({

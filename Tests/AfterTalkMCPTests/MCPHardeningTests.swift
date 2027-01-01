@@ -12,6 +12,7 @@ import FoundationNetworking
 #if canImport(Glibc)
 import Glibc
 #endif
+import Synchronization
 import Testing
 import TestSupport
 import MCP
@@ -816,7 +817,10 @@ struct MCPHardeningTests {
         #expect(try await post(port, Self.ping, session: firstID).statusCode == 404)
         #expect(try await post(port, Self.ping, session: secondID).statusCode == 200)
 
-        #expect(try await post(port, Data(repeating: 0x20, count: 5 * 1024 * 1024)).statusCode == 413)
+        let tooLong = Data(repeating: 0x20, count: 5 * 1024 * 1024)
+        #expect(try await post(port, tooLong).statusCode == 413)
+        // Nothing of it is kept without the token.
+        #expect(try await post(port, tooLong, authorization: nil).statusCode == 401)
 
         try await Task.sleep(for: .seconds(4))
         #expect(try await post(port, Self.ping, session: secondID).statusCode == 404)
@@ -883,6 +887,85 @@ struct MCPHardeningTests {
             await #expect(throws: (any Error).self) { try await transport.send(Data("late".utf8)) }
             close(ends[1])
         }
+    }
+
+    @Test("A client that reads no replies over a tunnel is not served further until it does", .timeLimit(.minutes(2)))
+    func unreadTunnelReplies() async throws {
+        final class Counter: Sendable { let value = Mutex(0) }
+        let supervisor = DaemonSupervisor()
+        let (toDaemon, daemonIn) = AsyncStream.makeStream(of: Data.self)
+        let (toClient, clientIn) = AsyncStream.makeStream(of: Data.self)
+        let client = BinaryTunnelMultiplexer(isClient: true, sendRawFrame: { daemonIn.yield($0) })
+        let daemon = BinaryTunnelMultiplexer(isClient: false, sendRawFrame: { clientIn.yield($0) }, onOpenChannel: { channel, _ in
+            DaemonMCPTunnelFactory.acceptMCPChannel(channel: channel, supervisor: supervisor, config: DaemonConfig(), role: .readOnly)
+        })
+        let pumps = [
+            Task { for await frame in toDaemon { await daemon.handleIncomingFrame(frame) } },
+            Task { for await frame in toClient { await client.handleIncomingFrame(frame) } },
+        ]
+        defer { pumps.forEach { $0.cancel() } }
+        let channel = try await client.openChannel(kind: .mcp).0
+        func line(_ text: String) -> Data { Data((text + "\n").utf8) }
+        try await channel.send(Self.initialize + [0x0A])
+        try await channel.send(line(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#))
+
+        // 3 MB of requests, with more than that in replies.
+        let count = 300, sent = Counter()
+        let padding = String(repeating: "x", count: 10_000)
+        let sender = Task {
+            for id in 1...count {
+                try await channel.send(line(#"{"jsonrpc":"2.0","id":\#(id),"method":"tools/list","params":{"_meta":{"x":"\#(padding)"}}}"#))
+                sent.value.withLock { $0 = id }
+            }
+        }
+        var last = -1
+        while sent.value.withLock({ $0 }) != last {
+            last = sent.value.withLock { $0 }
+            try await Task.sleep(for: .seconds(1))
+        }
+        #expect(last < count / 2, "\(last) requests were taken")
+
+        var replies = 0
+        while replies < count + 1, let chunk = try await channel.nextChunk() {
+            replies += chunk.count { $0 == 0x0A }
+        }
+        try await sender.value
+        #expect(replies == count + 1)
+        await channel.close()
+        await daemon.closeAll()
+    }
+
+    @Test("A tunnel message may be as long as the limit and not a byte longer", arguments: [0, 1])
+    func tunnelLineLimit(extra: Int) async throws {
+        let (toDaemon, daemonIn) = AsyncStream.makeStream(of: Data.self)
+        let (toClient, clientIn) = AsyncStream.makeStream(of: Data.self)
+        let (opened, openedIn) = AsyncStream.makeStream(of: BinaryTunnelChannel.self)
+        let client = BinaryTunnelMultiplexer(isClient: true, sendRawFrame: { daemonIn.yield($0) })
+        let daemon = BinaryTunnelMultiplexer(
+            isClient: false, sendRawFrame: { clientIn.yield($0) }, onOpenChannel: { channel, _ in
+                openedIn.yield(channel)
+                return BinaryTunnelOpenAck(ok: true)
+            }
+        )
+        let pumps = [
+            Task { for await frame in toDaemon { await daemon.handleIncomingFrame(frame) } },
+            Task { for await frame in toClient { await client.handleIncomingFrame(frame) } },
+        ]
+        defer { pumps.forEach { $0.cancel() } }
+        let channel = try await client.openChannel(kind: .mcp).0
+        let served = try #require(await opened.first { _ in true })
+        let count = MCPBinaryTunnelTransport.maxLineBytes + extra
+        // The line's last bytes and its end come in one chunk.
+        let sender = Task { try? await channel.send(Data(repeating: 0x20, count: count) + [0x0A]) }
+        defer { sender.cancel() }
+        var lines = await MCPBinaryTunnelTransport(channel: served).receive().makeAsyncIterator()
+        if extra == 0 {
+            #expect(try await lines.next()?.count == count)
+        } else {
+            await #expect(throws: AfterTalkMCPError.self) { _ = try await lines.next() }
+        }
+        await daemon.closeAll()
+        await client.closeAll()
     }
 
     @Test("The stdio proxy delivers replies that arrive after the client closes its input")

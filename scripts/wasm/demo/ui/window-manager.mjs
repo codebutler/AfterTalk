@@ -128,6 +128,9 @@ export class DesktopWindowManager {
   focus(id) {
     const entry = this.windows.get(id);
     if (!entry) return;
+    // The button or field used last, such as the window's taskbar button, must not keep the keys.
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && !entry.el.contains(focused)) focused.blur?.();
     this.zCounter++;
     entry.el.style.zIndex = String(this.zCounter);
     if (this.activeId !== id) {

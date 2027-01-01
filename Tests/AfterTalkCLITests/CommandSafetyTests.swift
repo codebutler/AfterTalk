@@ -38,6 +38,19 @@ struct CommandSafetyTests {
         #expect(!FileManager.default.fileExists(atPath: computer.home.appendingPathComponent("small/Big").path))
         let allowed = try await computer.aft(["mac", "decode", "Big.\(format)", "-o", "large", "--max-size-mb", "2"])
         #expect(allowed.exitCode == 0, "\(allowed)")
+
+        // Only the file counts, not the archive's own headers, checksums and Finder information.
+        try Data(count: 1_048_576).write(to: computer.home.appendingPathComponent("Exact"))
+        let exact = try await computer.aft(
+            ["mac", "encode", "Exact", "--format", format, "--type", "TEXT", "--creator", "ttxt", "-o", "Exact.\(format)"]
+        )
+        #expect(exact.exitCode == 0, "\(exact)")
+        for options in [[], ["--recursive"]] {
+            let decoded = try await computer.aft(
+                ["mac", "decode", "Exact.\(format)", "-o", "exact\(options.count)", "--max-size-mb", "1"] + options
+            )
+            #expect(decoded.exitCode == 0, "\(decoded)")
+        }
     }
 
     @Test("An admin key can come from standard input or the environment", arguments: [

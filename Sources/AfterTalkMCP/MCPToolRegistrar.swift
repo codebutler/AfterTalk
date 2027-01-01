@@ -32,13 +32,18 @@ public enum MCPToolRegistrar {
         let resolveClientName: (@Sendable (Server.HandlerContext) async -> String)?
 
         /// Whether a tool does its work without connecting to another computer. The file tools reach other
-        /// computers only through a session that `afp_connect` opened, and `talk_sniff` only listens.
+        /// computers only through a session that `afp_connect` opened.
         private static func staysOnThisComputer(_ tool: Tool) -> Bool {
             tool.annotations.openWorldHint == false || [
                 "afp_ls", "afp_stat", "afp_read_file", "mac_metadata", "mac_list_resources", "mac_read_resource",
                 "mac_get_icon", "mac_unpack_archive", "mac_decode_media", "p2p_status", "p2p_lobby_messages",
-                "talk_sniff",
             ].contains(tool.name)
+        }
+
+        /// Whether a tool shows packets that others sent. Like the daemon's Packet Monitor tunnel, such tools are
+        /// for administrators when the client is on another computer.
+        private static func showsTraffic(_ tool: Tool) -> Bool {
+            ["talk_sniff", "talk_packets"].contains(tool.name)
         }
 
         /// - Parameter unrecorded: Arguments that the list of recent calls leaves out, such as private messages.
@@ -51,6 +56,7 @@ public enum MCPToolRegistrar {
             handler: @escaping @Sendable ([String: Value], Server.HandlerContext) async throws -> CallTool.Result
         ) async {
             let readOnly = standalone.configuration.readOnly
+            let isTrafficRefused = !standalone.configuration.allowsConnections && Self.showsTraffic(tool)
             let isAllowed = standalone.configuration.allowsConnections || Self.staysOnThisComputer(tool)
             let approvalStore = self.approvalStore
             let defaultClientName = self.defaultClientName
@@ -73,6 +79,9 @@ public enum MCPToolRegistrar {
                 do {
                     if effectiveMutating && isReadOnly {
                         throw AfterTalkMCPError.readOnlyMode(tool.name)
+                    }
+                    guard !isTrafficRefused else {
+                        throw AfterTalkMCPError.trafficNotAllowed(tool.name)
                     }
                     guard isAllowed || staysOnThisComputer?(args) == true else {
                         throw AfterTalkMCPError.connectionsNotAllowed(tool.name)

@@ -84,7 +84,7 @@ if [[ -n "$PREBUILT_WASM" ]]; then
   fi
   echo "==> Assembling AfterTalk browser virtual AppleTalk LAN demo in $OUT (from prebuilt WASM: $PREBUILT_WASM)..."
   cp "$PREBUILT_WASM" "$OUT/AfterTalkGUI.wasm"
-  cp scripts/wasm/gui/wasi-shim.js scripts/wasm/gui/webgl-imgui.js scripts/wasm/gui/keyboard.js "$OUT/"
+  cp scripts/wasm/gui/wasi-shim.js scripts/wasm/gui/webgl-imgui.js scripts/wasm/gui/keyboard.js scripts/wasm/gui/file-drop.js "$OUT/"
   cp scripts/wasm/gui/main.js "$OUT/gui-host.js"
   cp Sources/AfterTalkGUI/Resources/Fonts/* "$OUT/assets/Fonts/"
   cp Sources/AfterTalkGUI/Resources/Icons/*.png "$OUT/assets/Icons/"
@@ -107,7 +107,7 @@ else
 
   echo "==> Assembling AfterTalk browser virtual AppleTalk LAN demo in $OUT..."
   cp "$GUI_DIST/AfterTalkGUI.wasm" "$OUT/AfterTalkGUI.wasm"
-  cp "$GUI_DIST/wasi-shim.js" "$GUI_DIST/webgl-imgui.js" scripts/wasm/gui/keyboard.js "$OUT/"
+  cp "$GUI_DIST/wasi-shim.js" "$GUI_DIST/webgl-imgui.js" scripts/wasm/gui/keyboard.js scripts/wasm/gui/file-drop.js "$OUT/"
   cp scripts/wasm/gui/main.js "$OUT/gui-host.js"
   cp -R "$GUI_DIST/assets/." "$OUT/assets/"
 fi

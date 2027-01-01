@@ -44,7 +44,7 @@ enum RoomRequest: Equatable {
     case join(nonce: UInt32, nickname: String, machine: String)
     /// `typing` is the ``RoomTyping/mark`` that the Mac got last.
     case poll(session: UInt32, run: UInt32, after: UInt32, people: UInt32, wait: UInt8, isIdle: Bool, typing: UInt32)
-    case post(session: UInt32, number: UInt32, to: UInt32, isAction: Bool, text: String)
+    case post(session: UInt32, number: UInt32, to: UInt32, isAction: Bool, text: String, styles: ChatStyles)
     case people(session: UInt32, from: Int)
     case leave(session: UInt32)
     case typing(session: UInt32, to: UInt32, isTyping: Bool)
@@ -66,9 +66,10 @@ enum RoomRequest: Equatable {
                 typing: try reader.long()
             )
         case 4:
+            let (session, number, to) = (try reader.long(), try reader.long(), try reader.long())
+            let isAction = try reader.byte() & 1 != 0, text = try reader.text()
             self = .post(
-                session: try reader.long(), number: try reader.long(), to: try reader.long(),
-                isAction: try reader.byte() & 1 != 0, text: try reader.text()
+                session: session, number: number, to: to, isAction: isAction, text: text, styles: try reader.styles(of: text)
             )
         case 5:
             let session = try reader.long()
@@ -102,11 +103,24 @@ enum RoomRequest: Equatable {
         }
         mutating func string() throws(RoomProtocol.Result) -> String { try characters(Int(try byte())) }
         mutating func text() throws(RoomProtocol.Result) -> String { try characters(Int(try short())) }
+        /// How many stretches (1), and for each its length in bytes (2) and its style (1).
+        mutating func styles(of text: String) throws(RoomProtocol.Result) -> ChatStyles {
+            var bytes = Data(text.utf8), runs: [ChatRun] = []
+            for _ in 0..<(try byte()) {
+                let length = Int(try short()), style = ChatStyle(byte: try byte())
+                guard length > 0, length <= bytes.count, let text = String(bytes: bytes.prefix(length), encoding: .utf8) else {
+                    throw .request
+                }
+                runs.append(ChatRun(text, style))
+                bytes = bytes.dropFirst(length)
+            }
+            return ChatStyles(runs)
+        }
     }
 }
 
 /// Something that happened in a room, as sent: number (4), time (4), kind (1), flags (1), from (4), to (4),
-/// nickname (length byte first), text (length word first).
+/// nickname (length byte first), text (length word first), styles (``RoomAnswer/styled(_:_:)``).
 struct RoomEvent: Equatable {
     enum Kind: UInt8 { case message = 1, action, came, left, lost, note }
 
@@ -122,6 +136,7 @@ struct RoomEvent: Equatable {
     var to: UInt32 = 0
     var nickname: String
     var text: String
+    var styles = ChatStyles.plain
 
     var encoded: Data {
         var data = Data()
@@ -132,7 +147,7 @@ struct RoomEvent: Equatable {
         data.appendUInt32BE(from)
         data.appendUInt32BE(to)
         data.append(RoomAnswer.string(nickname))
-        data.append(RoomAnswer.text(text))
+        data.append(RoomAnswer.styled(text, styles))
         return data
     }
 }
@@ -216,6 +231,25 @@ enum RoomAnswer {
         var data = Data()
         data.appendUInt16BE(UInt16(bytes.count))
         return data + bytes
+    }
+
+    /// A text and its styles: how many stretches (1), and for each its length in bytes (2) and its style (1). What
+    /// follows the last one is plain.
+    static func styled(_ text: String, _ styles: ChatStyles) -> Data {
+        var bytes = Data(), list = Data(), count: UInt8 = 0
+        // One after the other, as joining accents with their letters changes the lengths.
+        for run in styles.runs(of: text) {
+            let part = utf8(run.text, limit: maxTextLength - bytes.count)
+            bytes += part
+            guard !part.isEmpty, count < ChatStyles.maxRuns else { continue }
+            list.appendUInt16BE(UInt16(part.count))
+            list.append(run.style.rawValue)
+            count += 1
+        }
+        if styles.isPlain { (list, count) = (Data(), 0) }
+        var data = Data()
+        data.appendUInt16BE(UInt16(bytes.count))
+        return data + bytes + [count] + list
     }
 
     /// Without half a character at the end. Accents are joined with their letters, as the fonts of the Mac have them.

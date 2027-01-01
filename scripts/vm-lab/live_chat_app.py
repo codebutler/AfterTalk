@@ -243,6 +243,58 @@ def use_emoji(macs: Dict[str, Mac], room: Server) -> bool:
     return ok
 
 
+def use_styles(macs: Dict[str, Mac], away: List[str], room: Server) -> bool:
+    """Bold, italic and underlined words with the keys, and a red one from the submenu, which all other Macs must show."""
+    ok = True
+    new_page(room)  # Emoji can be red too
+    for name, mac in macs.items():
+        command = "super" if isinstance(mac, SnowMac) else "alt"
+        for word, key in (("bold", "b"), ("italic", "i"), ("under", "u")):
+            mac.key(f"{command}+{key}")
+            mac.type(word)
+            mac.key(f"{command}+{key}")
+            mac.type(" ")
+        mac.screenshot("styles-typed")
+        if name in away:
+            mac.move(128, 10)
+            mac._x(["xdotool", "mousedown", "1"])
+            time.sleep(1.5)
+            mac._glide((128, 10), (150, 108))
+            time.sleep(1)
+            mac._glide((150, 108), (250, 108))
+            mac._glide((250, 108), (250, 131))
+            mac.screenshot("colors")
+            mac._x(["xdotool", "mouseup", "1"])
+            time.sleep(1)
+        say(mac, "end", room, f"{shown(name)}: bold italic under end")
+        time.sleep(4)
+        for other, receiver in macs.items():
+            receiver.screenshot("styles")
+            if name in away and other != name and not isinstance(receiver, SnowMac) and not has_red(receiver):
+                log(f"PROBLEM {other}: no red word from {name}")
+                ok = False
+        new_page(room)
+    return ok
+
+
+def new_page(room: Server) -> None:
+    for _ in range(20):
+        room.type("Next")
+    time.sleep(6)
+
+
+def has_red(mac: Mac) -> bool:
+    """Whether some dots in the transcript have the red of a message."""
+    pixels = mac.pixels()
+    dots = 0
+    for y in range(45, 265):
+        row = (y - MENU_BAR_ROWS) * mac.width * 3
+        for x in range(12, 320):
+            red, green, blue = pixels[row + x * 3:row + x * 3 + 3]
+            dots += red > 180 and green < 50 and blue < 50
+    return dots > 15
+
+
 def fill_up(macs: Dict[str, Mac], room: Server) -> bool:
     """Many long messages: the program forgets the oldest lines and goes on. The forward Delete key deletes."""
     for number in range(40):
@@ -399,7 +451,7 @@ def main() -> int:
                 # without sound stops for ever at the first word.
                 speaker = macs["Alan"]
                 if speaker.sound:
-                    speaker.choose_menu((128, 10), (150, 98), "speak")
+                    speaker.choose_menu((172, 10), (192, 98), "speak")
                     time.sleep(5)
                     before = speaker.sound.stat().st_size if speaker.sound.exists() else 0
                     for text in ("This is a test", "And one more [[volm 0]] test"):
@@ -429,6 +481,8 @@ def main() -> int:
                 for name in away:
                     show_menu(macs[name], 400, 44 + 17 + 8, "menu")  # Below the computer
                 if not use_emoji({name: macs[name] for name in joined}, room):
+                    ok = False
+                if not use_styles({name: macs[name] for name in joined}, away, room):
                     ok = False
                 # A click on a web address. System 7.5.5 has no Internet Config, so there it stays plain text.
                 text = "Look at http://example.com/ (and not at http://)."

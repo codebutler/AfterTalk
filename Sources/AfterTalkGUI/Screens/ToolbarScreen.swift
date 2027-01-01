@@ -128,7 +128,7 @@ struct MainToolbarStrip: Screen {
                 iconSize: 32,
                 size: btnSize,
                 hasPopupArrow: false,
-                tooltip: "Connect to Server… (⌘K)",
+                tooltip: "Connect to Server... (⌘K)",
                 action: { [self] in
                     appState.openServerAddressModal()
                 }
@@ -144,7 +144,7 @@ struct MainToolbarStrip: Screen {
                 icon: icons.finder32,
                 iconSize: 32,
                 size: btnSize,
-                tooltip: "Mounts"
+                tooltip: "Mounted Volumes"
             ) { [self] in
                 renderMountsMenuItems()
             }
@@ -218,7 +218,7 @@ struct MainToolbarStrip: Screen {
 
     private func serviceTooltip(_ service: ToolbarServiceButton, state: ToolbarServiceRuntimeState) -> String {
         if state.isStarting {
-            return "\(service.toolbarLabel) (Starting…)"
+            return "\(service.toolbarLabel) (Starting...)"
         }
         if state.hasError {
             return "\(service.toolbarLabel) (Error)"
@@ -379,7 +379,7 @@ struct MainToolbarStrip: Screen {
                 appState.openTimeActivityWindow()
             }
             Separator()
-            MenuItem("Network Time Settings...") {
+            MenuItem("Time Settings...") {
                 appState.openTimeSettingsWindow()
             }
 

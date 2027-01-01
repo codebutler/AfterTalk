@@ -51,15 +51,15 @@ struct TimeActivityScreen: Screen {
                 let headerControl: ServiceHeaderControl
 
                 if timeServer.isRunning {
-                    headerTitle = "Network Time Server is on."
+                    headerTitle = "Time Server is on."
                     headerSubtitle = "\(timeServer.statusMessage), \(PlatinumForm.plural(Int(min(timeServer.totalRequests, UInt64(Int.max))), "sync"))"
                     headerControl = .running { [self] in timeServer.stop() }
                 } else if timeServer.isStarting {
-                    headerTitle = "Starting Network Time Server..."
+                    headerTitle = "Starting Time Server..."
                     headerSubtitle = "Binding TimeLord ATP and/or SNTP UDP..."
                     headerControl = .starting { [self] in timeServer.stop() }
                 } else {
-                    headerTitle = "Network Time Server is off."
+                    headerTitle = "Time Server is off."
                     headerSubtitle = "Start the time server here or in Settings > Time."
                     let effectiveSNTP = PlatformBridge.supportsSNTP && timeServer.enableSNTP
                     let validSNTP = !effectiveSNTP || timeServer.parsedSNTPPort != nil

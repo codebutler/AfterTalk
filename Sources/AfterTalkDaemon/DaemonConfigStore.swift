@@ -51,8 +51,38 @@ public enum DaemonConfigStore {
         #endif
     }
 
-    /// Default path to `daemon.json`.
+    /// Settings of a daemon that starts with the system (`deploy/`), on Linux.
+    static let installedConfigPath = "/etc/aftertalk/daemon.json"
+    /// Folder in memory that systemd makes for the installed daemon (`RuntimeDirectory=`) while it runs.
+    static let installedRuntimeFolder = "/run/aftertalk"
+
+    /// The `daemon.json` that `aft daemon` uses unless told otherwise.
+    ///
+    /// It is the user's own one (``userConfigURL()``). On Linux, it is that of the installed daemon if
+    /// there is one and the user has none, so that `aft daemon` commands manage the daemon that runs.
     public static func defaultConfigURL() -> URL {
+        let own = userConfigURL()
+        #if os(macOS)
+        return own
+        #else
+        let isChosen = !(ProcessInfo.processInfo.environment["AFTERTALK_DAEMON_CONFIG"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return isChosen ? own : defaultConfigURL(own: own, installed: URL(fileURLWithPath: installedConfigPath))
+        #endif
+    }
+
+    /// Chooses the user's own file, or that of the installed daemon if only its folder exists. The
+    /// folder decides because other users may not look into it.
+    static func defaultConfigURL(own: URL, installed: URL) -> URL {
+        let files = FileManager.default
+        guard !files.fileExists(atPath: own.path),
+              files.fileExists(atPath: installed.deletingLastPathComponent().path)
+        else { return own }
+        return installed
+    }
+
+    /// The user's own `daemon.json`, or the one named in `AFTERTALK_DAEMON_CONFIG`.
+    public static func userConfigURL() -> URL {
         if let explicit = ProcessInfo.processInfo.environment["AFTERTALK_DAEMON_CONFIG"],
            !explicit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return URL(fileURLWithPath: expandPath(explicit))
@@ -60,10 +90,25 @@ public enum DaemonConfigStore {
         return defaultConfigDirectory().appendingPathComponent("daemon.json")
     }
 
+    /// Throws if this user may not look at `url`, which would otherwise seem not to exist.
+    public static func requireAccess(to url: URL) throws {
+        guard access(url.path, R_OK) != 0, errno == EACCES else { return }
+        throw DaemonError.accessDenied(url.path)
+    }
+
     /// Resolves the runtime status JSON file path for a given config and config URL.
+    ///
+    /// The installed daemon keeps it in ``installedRuntimeFolder``. It is written every few seconds,
+    /// which would wear out the memory card of a Raspberry Pi.
     public static func statusFileURL(for config: DaemonConfig?, configURL: URL) -> URL {
         if let custom = config?.statusFilePath, !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return URL(fileURLWithPath: expandPath(custom))
+        }
+        var isFolder: ObjCBool = false
+        if configURL.path == installedConfigPath,
+           FileManager.default.fileExists(atPath: installedRuntimeFolder, isDirectory: &isFolder), isFolder.boolValue {
+            return URL(fileURLWithPath: installedRuntimeFolder, isDirectory: true)
+                .appendingPathComponent("daemon-status.json")
         }
         return configURL.deletingLastPathComponent().appendingPathComponent("daemon-status.json")
     }
@@ -100,6 +145,7 @@ public enum DaemonConfigStore {
 
     /// Loads and validates `daemon.json` from `url`.
     public static func load(from url: URL = defaultConfigURL()) throws -> DaemonConfig {
+        try requireAccess(to: url)
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw DaemonError.configNotFound(url.path)
         }
@@ -157,7 +203,8 @@ public enum DaemonConfigStore {
         _ edit: @escaping @Sendable (inout DaemonConfig) throws -> T
     ) async throws -> (config: DaemonConfig, revision: UInt64, value: T) {
         try await onConfigQueue {
-            try InterProcessFileLock.withExclusiveLock(for: url) {
+            try requireAccess(to: url)
+            return try InterProcessFileLock.withExclusiveLock(for: url) {
                 var config: DaemonConfig
                 do {
                     config = try load(from: url)
@@ -200,6 +247,7 @@ public enum DaemonConfigStore {
         defaultInterface: String? = nil,
         force: Bool = false
     ) throws -> (config: DaemonConfig, credentialStore: EncryptedFileCredentialStore) {
+        try requireAccess(to: url)
         if !force && FileManager.default.fileExists(atPath: url.path) {
             throw DaemonError.configAlreadyExists(url.path)
         }

@@ -925,6 +925,22 @@ public enum PrintOutputBackend {
         }
         let pageCount = pages.count
 
+        // Courier's own encoding has no accented letters where Latin-1 has them, so text with any of these gets
+        // the font with `ISOLatin1Encoding` (PostScript Language Reference, Appendix E.5). A few printers with
+        // PostScript Level 1 don't know that name, and keep the font as it is.
+        // Latin-1 has the longer minus sign in the place of the hyphen.
+        let font = normalized.unicodeScalars.contains { (0xA0...0xFF).contains($0.value) } ? """
+            /Courier findfont
+            /ISOLatin1Encoding where {
+            pop dup length dict begin
+            {1 index /FID ne {def} {pop pop} ifelse} forall
+            /Encoding ISOLatin1Encoding 256 array copy dup 45 /hyphen put def
+            currentdict end
+            /Courier-Latin1 exch definefont
+            } if
+            10 scalefont setfont
+            """ : "/Courier findfont 10 scalefont setfont"
+
         // Emit DSC 2.0 header comments (Inside AppleTalk 2nd Ed., Ch. 14 pp. 14-20–14-27).
         var ps = """
         %!PS-Adobe-2.0
@@ -933,7 +949,7 @@ public enum PrintOutputBackend {
         %%Pages: \(pageCount)
         %%DocumentFonts: Courier
         %%EndComments
-        /Courier findfont 10 scalefont setfont
+        \(font)
         /lm 72 def
         /lh 12 def
 
@@ -947,7 +963,7 @@ public enum PrintOutputBackend {
             for (index, line) in lines.enumerated() {
                 // 636 points lie between the first and the last of 54 lines.
                 let y = 720 - (lines.count <= linesPerPage ? index * 12 : index * 636 / (lines.count - 1))
-                let escaped = escapePostScriptString(line)
+                let escaped = escapePostScriptString(line, latin1: true)
                 ps += "lm \(y) moveto (\(escaped)) show\n"
             }
             ps += "grestore\nshowpage\n"
@@ -968,7 +984,8 @@ public enum PrintOutputBackend {
 
     /// Escape a string for inclusion inside a PostScript literal `(...)` per the PostScript
     /// Language Reference Manual §3.2.2 (`\\`, `\(`, `\)`), replacing non-printable ASCII with `?`.
-    static func escapePostScriptString(_ string: String) -> String {
+    /// With `latin1`, characters of the upper half of ISO 8859-1 become octal codes (`\351` for "é").
+    static func escapePostScriptString(_ string: String, latin1: Bool = false) -> String {
         var out = ""
         out.reserveCapacity(string.count)
         for scalar in string.unicodeScalars {
@@ -979,6 +996,8 @@ public enum PrintOutputBackend {
             default:
                 if scalar.value >= 0x20 && scalar.value < 0x7F {
                     out.unicodeScalars.append(scalar)
+                } else if latin1, (0xA0...0xFF).contains(scalar.value) {
+                    out += "\\" + String(scalar.value, radix: 8)
                 } else {
                     out.append("?")
                 }

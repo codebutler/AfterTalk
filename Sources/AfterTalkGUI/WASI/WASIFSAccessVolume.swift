@@ -636,13 +636,17 @@ actor WASIFSAccessVolume: AFPServerVolume {
     func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
         let relativePath = try await resolveExistingPath(directoryID: directoryID, path: path)
 
-        // Mac OS 7 occasionally queries root by passing the volume name as the path
-        // (ASIP 6.2.0 `s1[0x2904c]`).
-        let isRoot = relativePath.isEmpty
-            || MacRomanFastRelString.equal(relativePath, AFPBrowserFolderName.hostName(name))
-            || MacRomanFastRelString.equal(path, name)
+        let st: WASIFSEntry?
+        do {
+            st = relativePath.isEmpty ? nil : try await bridge.stat(handleID: handleID, relPath: relativePath)
+        } catch {
+            // Mac OS 7 occasionally queries root by passing the volume name as the path
+            // (ASIP 6.2.0 `s1[0x2904c]`). An item with that name goes first.
+            guard directoryID == 2, MacRomanFastRelString.equal(path, name) else { throw error }
+            st = nil
+        }
 
-        if isRoot {
+        guard let st else {
             let rootStat = try? await bridge.stat(handleID: handleID, relPath: "")
             var info = ServerFileInfo()
             info.nodeID = 2
@@ -661,7 +665,6 @@ actor WASIFSAccessVolume: AFPServerVolume {
             return info
         }
 
-        let st = try await bridge.stat(handleID: handleID, relPath: relativePath)
         let parentPath = parentDirectoryPath(of: relativePath)
         let parentNodeID = getOrCreateNodeID(for: parentPath)
         return buildFileInfo(entry: st, parentID: parentNodeID, basePath: parentPath)

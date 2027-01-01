@@ -15,6 +15,7 @@ let cimguiCoreSources: [String] = [
     "platinum_cdef.cpp",
     "platinum_wdef.cpp",
     "platinum_widgets.cpp",
+    "styled_text.cpp",
 ]
 
 let backendSources: [String]

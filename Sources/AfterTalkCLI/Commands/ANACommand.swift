@@ -701,8 +701,8 @@ struct ANACommand: AsyncParsableCommand {
         @OptionGroup var transport: TransportOptions
         @OptionGroup var auth: AuthOptions
 
-        @Option(name: .long, help: "Output PNG file path for the decoded remote framebuffer")
-        var out: String = "/tmp/ana-screen.png"
+        @Option(name: .long, help: "Output PNG file path for the decoded remote framebuffer, in the current folder if only a name is given")
+        var out: String = "ana-screen.png"
 
         @Option(name: .long, help: "Observation capture duration in seconds, longer if the first picture is not complete by then (default: 4.0)")
         var duration: Double = 4.0
@@ -781,7 +781,7 @@ struct ANACommand: AsyncParsableCommand {
                 guard let png = fb.toPNG() else {
                     throw ValidationError("Failed to encode \(fb.width)x\(fb.height) framebuffer as PNG")
                 }
-                try png.write(to: URL(fileURLWithPath: outputPath))
+                try png.write(to: URL(fileURLWithPath: outputPath), options: .atomic)
                 printLine("Saved decoded framebuffer: \(outputPath) (\(fb.width)x\(fb.height), \(png.count) B, frames=\(frameCount), tiles=\(totalTiles), bitDepth=\(fb.bitDepth), cursor=(\(fb.cursorPosition.h),\(fb.cursorPosition.v)))")
             }
         }
