@@ -110,10 +110,10 @@ struct LobbyRoomTests {
         await Computer.link(eric, dana)
         let bob = try await Mac("Bob", on: eric.ether, node: 9, room: eric.address())
         let zoe = try await Mac("Zoe", on: dana.ether, node: 9, room: dana.address())
-        try await dana.room.enter(as: "Dana")
+        try await dana.room.enter()
 
-        #expect(await eventually { await bob.people == ["Bob", "Dana's Mac/Dana", "Dana's Mac/Zoe"] })
-        #expect(await eventually { await zoe.people == ["Dana", "Eric/Bob", "Zoe"] })
+        #expect(await eventually { await bob.people == ["Bob", "Dana's Mac/AfterTalk", "Dana's Mac/Zoe"] })
+        #expect(await eventually { await zoe.people == ["Dana's Mac", "Eric/Bob", "Zoe"] })
         #expect(await eventually {
             let nodes = await eric.lobby.nodes
             return nodes.map(\.name) == ["Dana's Mac", "Eric"] && nodes[0].people.map(\.computer) == [nil, "AfterTalk"]
@@ -125,9 +125,9 @@ struct LobbyRoomTests {
         try await zoe.send("/me waves")
         #expect(await eventually { await bob.messages == [Self.note, "Bob: Hello", "* Dana's Mac/Zoe waves"] })
         try await dana.room.post("Hi Bob")
-        #expect(await eventually { await bob.messages.last == "Dana's Mac/Dana: Hi Bob" })
+        #expect(await eventually { await bob.messages.last == "Dana's Mac/AfterTalk: Hi Bob" })
         #expect(await eventually { await zoe.messages.count == 4 })
-        #expect(await zoe.messages.last == "Dana: Hi Bob")
+        #expect(await zoe.messages.last == "Dana's Mac: Hi Bob")
         #expect(await dana.lobby.lines.map(\.text) == ["Hello", "waves", "Hi Bob"])
 
         await zoe.leave()
@@ -167,13 +167,15 @@ struct LobbyRoomTests {
     func offAndOn() async throws {
         let eric = Computer(1, name: "Eric")
         await eric.start()
-        try await eric.room.enter(as: "Eric")
+        try await eric.room.enter()
         #expect(await eventually { await eric.lobby.nodes.count == 1 })
         await eric.lobby.stop()
         #expect(await eventually { await eric.room.snapshot == nil })
         await #expect(throws: LobbyService.Problem.isOff) { try await eric.room.post("Anyone?") }
         await eric.lobby.start()
         #expect(await eventually { await eric.lobby.nodes.first?.people == [LobbyPerson(name: "Eric")] })
+        await eric.lobby.setNodeName("Attic")
+        #expect(await eventually { await eric.lobby.nodes.first?.people == [LobbyPerson(name: "Attic")] })
         await eric.room.leave()
         #expect(await eventually { await eric.lobby.nodes.isEmpty })
         await eric.stop()
@@ -287,6 +289,10 @@ struct LobbyRoomTests {
             LobbyRoom.guest(LobbyPerson(name: person), at: node, Data([1])).nickname
         }
         #expect(name("Bob", "Eric") == "Eric/Bob")
+        #expect(name("Eric", "Eric") == "Eric/AfterTalk")
+        #expect(LobbyRoom.shortName("Eric/AfterTalk", here: "Ada") == "Eric")
+        #expect(LobbyRoom.shortName("Eric/AfterTalk", here: "eric") == "Eric/AfterTalk")
+        #expect(LobbyRoom.shortName("Eric/Bob", here: nil) == "Eric/Bob")
         #expect(name("Bob", "A/C") == "A-C/Bob")
         #expect(name("Bob", "A very long name of a computer") == "A very long name of a comp/Bob")
         #expect(name("Someone with quite a long name", "A very long name") == "A very long/Someone with quite")

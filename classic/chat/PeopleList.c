@@ -48,7 +48,7 @@ static void DrawPerson(const Person *person, const Rect *row, Boolean isSelected
     FontInfo font;
     Str255 name;
     short left = row->left + 3 + (person->level > 4 ? 4 : person->level) * kStep;
-    short icon = person->id == 0 ? kComputerIcon : kPersonIcon;
+    short icon = person->level == 0 ? kComputerIcon : kPersonIcon;
     short top = row->top + (row->bottom - row->top - kIconSize) / 2;
 
     // With Icon Utilities the icon comes last, as the system darkens it for a selected row.

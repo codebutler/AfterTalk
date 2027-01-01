@@ -32,8 +32,10 @@ public actor LobbyRoom {
     public private(set) var server: ChatServer?
     private var work: Task<Void, Never>?
     private var events: AsyncStream<Event>.Continuation?
-    /// The person at this computer, while they are in the Lobby.
-    private var nickname: String?
+    /// Whether the person at this computer is in the Lobby.
+    private var isVisited = false
+    /// What stands for someone who uses AfterTalk, whose own name is that of the computer.
+    private static let user = "AfterTalk"
     /// Who the people in the room are for the others. Also those who left, because their last words can
     /// still be underway.
     private var people: [UInt32: LobbyPerson] = [:]
@@ -87,7 +89,7 @@ public actor LobbyRoom {
         work?.cancel()
         work = nil
         willLookAtPeople = false
-        nickname = nil
+        isVisited = false
         await close()
     }
 
@@ -97,6 +99,8 @@ public actor LobbyRoom {
         guard isOn, events != nil else { return await close() }
         guard server == nil, let events, var configuration = try? ChatServerConfiguration(roomName: Self.name) else { return }
         configuration.sharedNote = Self.note
+        configuration.computerName = await lobby.nodeName
+        guard self.server == nil, self.events != nil else { return }
         let server = makeServer(configuration) { event in
             if case .line(let line) = event, !line.isRelayed { events.yield(.line(line)) }
         }
@@ -112,7 +116,7 @@ public actor LobbyRoom {
         guard self.server === server else { return }
         shown = Set(lines.map(\.id))
         await server.relay(lines.map(Self.relayed))
-        if let nickname { try? await server.enter(as: nickname) }
+        if isVisited { try? await server.enter(as: server.computerNickname) }
         await showGuests()
     }
 
@@ -127,15 +131,22 @@ public actor LobbyRoom {
 
     // MARK: - The person at this computer
 
-    /// Enters the Lobby. Everyone in it sees that.
-    public func enter(as nickname: String) async throws {
+    /// Enters the Lobby under the name of this computer. Everyone in it sees that.
+    public func enter() async throws {
         guard let server else { throw LobbyService.Problem.isOff }
-        try await server.enter(as: nickname)
-        self.nickname = nickname
+        try await server.enter(as: server.computerNickname)
+        isVisited = true
+    }
+
+    /// Takes over a new name of this computer.
+    private func followName() async {
+        guard isVisited, let server, let old = await server.snapshot().nickname else { return }
+        let new = await server.computerNickname
+        if new != old { try? await server.enter(as: new) }
     }
 
     public func leave() async {
-        nickname = nil
+        isVisited = false
         await server?.leave()
     }
 
@@ -165,6 +176,7 @@ public actor LobbyRoom {
             willLookAtPeople = false
             await follow()
             await showGuests()
+            await followName()
         case .lobby(.line(let line)):
             guard let server, shown.insert(line.id).inserted else { return }
             await server.relay([Self.relayed(line)])
@@ -221,6 +233,23 @@ public actor LobbyRoom {
 
     // MARK: - Names
 
+    /// The nickname of someone in the Lobby for programs that show who is at which computer: `eric` instead of
+    /// `eric/AfterTalk`, unless the person at this computer has that name too.
+    public static func shortName(_ nickname: String, here own: String?) -> String {
+        guard nickname.hasSuffix("/\(user)") else { return nickname }
+        let short = String(nickname.dropLast(user.count + 1))
+        return own.map { AppleTalkNameCodec.equalsCaseInsensitive($0, short) } == true ? nickname : short
+    }
+
+    /// The lines of a room with names as in ``shortName(_:here:)``.
+    public static func shownLines(of snapshot: ChatServerSnapshot) -> [ChatLine] {
+        snapshot.lines.map { line in
+            var line = line
+            line.nickname = shortName(line.nickname, here: snapshot.nickname)
+            return line
+        }
+    }
+
     private static func relayed(_ line: LobbyLine) -> ChatRelayedLine {
         ChatRelayedLine(
             author: line.isOwn ? .member(line.person.name) : .guest(guest(line.person, at: line.node, line.id.run.author)),
@@ -228,17 +257,19 @@ public actor LobbyRoom {
         )
     }
 
-    /// Someone at another node, as Macs see them: `eric/bob`.
-    static func guest(_ person: LobbyPerson, at node: String, _ author: Data) -> ChatGuest {
+    /// Someone at another node, as Macs see them: `eric/bob`, or `eric/AfterTalk` for who uses AfterTalk there
+    /// and has the name of the computer. Without a slash, they could not be told from a Mac here.
+    static func guest(_ whole: LobbyPerson, at node: String, _ author: Data) -> ChatGuest {
         func length(_ text: some StringProtocol) -> Int { text.unicodeScalars.count }
         // Each name can use what the other one leaves.
         let free = GlobalTalkChat.maxNicknameLength - 1
+        let person = whole.isUser(of: node) ? LobbyPerson(name: user) : whole
         let forNode = max(12, free - length(person.name))
         let computer = ChatGuest.Computer(id: author.base64EncodedString(), name: node)
         let node = ChatRoom.clean(node.replacingOccurrences(of: "/", with: "-"), limit: forNode)
         let name = ChatRoom.clean(person.name, limit: free - length(node))
         return ChatGuest(
-            computer: computer, name: person.name, machine: person.computer ?? "", nickname: "\(node)/\(name)"
+            computer: computer, name: whole.name, machine: person.computer ?? "", nickname: "\(node)/\(name)"
         )
     }
 }

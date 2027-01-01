@@ -116,21 +116,13 @@ extension SettingsScreen {
     @UIBuilder private func renderP2PSettingsTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
         let boxInnerWidth = max(240, innerWidth - 20)
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Display Name:", "Visibility:", "Peer ID:", "TURN Relay:"],
+            labels: ["Zone:", "Visibility:", "Peer ID:", "TURN Relay:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(160, boxInnerWidth - labelColX)
 
         PlatinumGroupBox("Peer Identity", width: innerWidth) { [self] in
-            let nameBinding = Binding<String>(
-                get: { p2p.displayName },
-                set: { val in
-                    guard val != p2p.displayName else { return }
-                    p2p.displayName = val
-                    p2p.applySettingsChanges()
-                }
-            )
             let zoneBinding = Binding<String>(
                 get: { p2p.zoneName },
                 set: { val in
@@ -139,17 +131,9 @@ extension SettingsScreen {
                     p2p.applySettingsChanges()
                 }
             )
-            let rowOriginX = UI.cursorPos.x
-            let halfFieldW = max(120, floor((fieldWidth - 62) * 0.5))
-            Text("Display Name:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: labelColX)
-            SetNextItemWidth(halfFieldW)
-            InputTextWithHint("##p2p_display_name", hint: "AfterTalk Mac", text: nameBinding)
-            SameLine(spacing: 12)
             Text("Zone:").alignTextToFramePadding()
-            SameLine(spacing: 8)
-            let zoneInputW = max(100, boxInnerWidth - (UI.cursorPos.x - rowOriginX))
-            SetNextItemWidth(zoneInputW)
+            SameLine(offsetFromStartX: labelColX)
+            SetNextItemWidth(fieldWidth)
             InputTextWithHint("##p2p_zone_name", hint: "AfterTalk", text: zoneBinding)
 
             let visBinding = Binding<Int32>(
@@ -170,6 +154,13 @@ extension SettingsScreen {
                 items: PeerVisibility.allCases.map(\.displayLabel)
             )
             .itemWidth(fieldWidth)
+            SetCursorPosX(UI.cursorPos.x + labelColX)
+            Caption(
+                p2p.visibility == .unlisted
+                    ? "Your peers see this computer as \"\(p2p.computerName())\", the Computer Name in Network."
+                    : "Strangers see the name \"\(p2p.computerName())\" in the directory. It is the Computer Name in Network.",
+                wrapped: true
+            )
 
             Spacing()
 

@@ -50,7 +50,7 @@ struct SetupWizardDefaultsTests {
 
         // P2P defaults on and Discoverable (index 1)
         #expect(draft.enableP2P)
-        #expect(draft.p2pDisplayName == "Quadra 800")
+        #expect(draft.computerName == "Quadra 800")
         #expect(draft.p2pZoneName == "AfterTalk")
         #expect(draft.p2pVisibilityIndex == 1)
 

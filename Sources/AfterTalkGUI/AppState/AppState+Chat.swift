@@ -50,13 +50,12 @@ extension AppState {
     func isLobbyPeer(_ id: Data) -> Bool { p2pService.snapshot.trustedPeers.contains { $0.lobbyID == id } }
 
     /// Asks a computer in the Lobby to become a trusted peer.
-    /// - Parameter name: Who asks.
-    func requestLobbyLink(_ id: Data, from name: String) async throws {
+    func requestLobbyLink(_ id: Data) async throws {
         #if os(WASI)
         throw LobbyService.Problem.isOff
         #else
         guard let manager = p2pService.manager else { throw LobbyService.Problem.isOff }
-        try await manager.requestLink(toLobbyNode: id, from: name)
+        try await manager.requestLink(toLobbyNode: id)
         #endif
     }
 

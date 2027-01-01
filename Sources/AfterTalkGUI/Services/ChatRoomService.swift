@@ -19,7 +19,6 @@ final class ChatRoomService {
         key: "AfterTalkGUI.ChatRoomConfig.v1",
         fields: [
             .value("roomName", \.roomName),
-            .value("nickname", \.nickname),
             .value("autoStart", \.autoStart),
         ]
     )
@@ -29,8 +28,9 @@ final class ChatRoomService {
     private(set) var server: ChatServer?
 
     @State var roomName: String = ChatServerConfiguration.defaultRoomName()
+    var computerName: () -> String = { ComputerName.system }
     /// The name of the person at this computer, in every room.
-    @State var nickname: String = ""
+    var nickname: String { ChatServerConfiguration.nickname(forComputer: computerName()) }
     @State var autoStart: Bool = false
 
     @State var isRunning: Bool = false
@@ -48,8 +48,8 @@ final class ChatRoomService {
 
     /// Asked again and again while the Lobby's window is open.
     var lobbyAccess: () -> LobbyAccess = { .closed("This computer has no Lobby.") }
-    /// Asks a computer in the Lobby, by its Lobby ID, to become a trusted peer. The name is of who asks.
-    var requestLink: (Data, String) async throws -> Void = { _, _ in throw LobbyService.Problem.isOff }
+    /// Asks a computer in the Lobby, by its Lobby ID, to become a trusted peer.
+    var requestLink: (Data) async throws -> Void = { _ in throw LobbyService.Problem.isOff }
 
     /// Whether a computer in the Lobby is a trusted peer.
     var isPeer: (Data) -> Bool = { _ in false }
@@ -99,9 +99,10 @@ final class ChatRoomService {
     func start(on networks: AppleTalkNetworks) {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
-        let configuration: ChatServerConfiguration
+        var configuration: ChatServerConfiguration
         do {
             configuration = try ChatServerConfiguration(roomName: roomName)
+            configuration.computerName = computerName()
         } catch {
             errorMessage = error.localizedDescription
             return
@@ -158,7 +159,7 @@ final class ChatRoomService {
         isStarting = false
         isRunning = false
         Self.roomsChanged()
-        if let window = windows.first(where: \.isOwn), window.phase != .nickname {
+        if let window = windows.first(where: \.isOwn), window.isOpen {
             window.end("The room is closed.")
         }
     }
@@ -228,21 +229,8 @@ final class ChatRoomService {
         SetWindowFocus.now(window.windowID)
     }
 
-    /// Saves the nickname and enters the room of a window that asked for it.
-    func join(_ window: ChatWindow, as nickname: String) {
-        self.nickname = nickname
-        persistConfig()
-        join(window)
-    }
-
-    /// Enters the room of a window. Asks for a nickname first if there is none that can be used.
+    /// Enters the room of a window.
     func join(_ window: ChatWindow) {
-        guard Self.isUsable(nickname: nickname, in: window) else {
-            window.nicknameDraft = nickname
-            window.phase = .nickname
-            window.asksNickname = true
-            return
-        }
         let nickname = nickname
         window.nickname = nickname
         if window.correspondent != nil {
@@ -254,7 +242,7 @@ final class ChatRoomService {
         let room: DiscoveredServer
         switch window.place {
         case .own: return joinOwnRoom(window, as: nickname)
-        case .lobby: return joinLobby(window, as: nickname)
+        case .lobby: return joinLobby(window)
         case .person: return
         case .network(let found): room = found
         }
@@ -303,7 +291,7 @@ final class ChatRoomService {
 
     /// Keeps a window in the Lobby until it is closed, also when Peer Sharing or the Lobby is turned off and
     /// on again.
-    private func joinLobby(_ window: ChatWindow, as nickname: String) {
+    private func joinLobby(_ window: ChatWindow) {
         window.runner.start { [self] run in
             var entered: LobbyRoom?
             run.onStop { await entered?.leave() }
@@ -319,15 +307,16 @@ final class ChatRoomService {
                         // Someone else can have left for this computer, such as an agent that wrote a line.
                         if snapshot.nickname == nil {
                             entered = room
-                            try await room.enter(as: nickname)
+                            try await room.enter()
                             try run.checkWanted()
                         }
                         let (now, nodes) = (await room.snapshot, await room.lobby.nodes)
                         try run.checkWanted()
                         if let now {
                             window.chat = room
+                            window.nickname = now.nickname ?? nickname
                             window.phase = .joined
-                            window.show(now.lines, people: ChatPersonRow.tree(nodes, known: knownCorrespondents))
+                            window.show(LobbyRoom.shownLines(of: now), people: ChatPersonRow.tree(nodes, known: knownCorrespondents))
                         }
                     } else {
                         try run.checkWanted()
@@ -346,7 +335,7 @@ final class ChatRoomService {
         window.notice = ""
         Task {
             do {
-                try await requestLink(computer.id, window.nickname)
+                try await requestLink(computer.id)
                 window.notice = "You asked \(computer.name) to link. It becomes a trusted peer when its user approves."
             } catch {
                 window.notice = "\(computer.name) was not asked: \(Self.message(error))"
@@ -358,8 +347,6 @@ final class ChatRoomService {
     func send(from window: ChatWindow) {
         let text = window.draft
         guard window.canSend else { return }
-        // A conversation that someone else began did not ask for it yet.
-        if window.correspondent != nil, !Self.isUsable(nickname: window.nickname) { return join(window) }
         window.draft = ""
         // A new field: the old one may hold the text and write it back, if Return also made it active.
         window.fieldVersion += 1
@@ -424,17 +411,17 @@ final class ChatRoomService {
             _ = try? room.post(text, isAction: isAction, in: session, date: now - minutesAgo * 60)
             messages += 1
         }
-        let ada = come("Ada", nil, machine: "", system: 0, minutesAgo: 14)
+        let workshop = come("Workshop", nil, machine: "", system: 0, minutesAgo: 14)
         let grace = come("Grace", 42, machine: "Macintosh SE/30", system: 0x0755, minutesAgo: 12)
         say("Hello! 👋 Is anyone else on the LAN tonight?", grace, minutesAgo: 11)
-        say("I am, from my desk.", ada, minutesAgo: 10)
+        say("I am, from my desk.", workshop, minutesAgo: 10)
         let alan = come("Alan", 87, machine: "Quadra 650", system: 0x0810, minutesAgo: 8)
         say("waves", alan, isAction: true, minutesAgo: 8)
-        say("Ada, did the new ImageWriter ribbon arrive?", alan, minutesAgo: 6)
-        say("Yes, and it prints again! 🎉 I put the page in the shared folder.", ada, minutesAgo: 4)
+        say("Workshop, did the new ImageWriter ribbon arrive?", alan, minutesAgo: 6)
+        say("Yes, and it prints again! 🎉 I put the page in the shared folder.", workshop, minutesAgo: 4)
         say("Nice 👍🏽 I will copy it to the Quadra. 💾", alan, minutesAgo: 3)
         roomName = "Lounge"
-        nickname = "Ada"
+        computerName = { "Workshop" }
         errorMessage = ""
         guard let configuration = try? ChatServerConfiguration(roomName: roomName) else { return }
         isRunning = true
@@ -445,14 +432,13 @@ final class ChatRoomService {
         ))
     }
 
-    /// Opens the window of the demo room, or the question for a nickname.
-    func openDemoWindow(asksNickname: Bool = false) {
+    /// Opens the window of the demo room.
+    func openDemoWindow() {
         let window = ChatWindow(title: roomName, place: .own)
         window.nickname = nickname
-        window.phase = asksNickname ? .nickname : .joined
-        window.asksNickname = asksNickname
+        window.phase = .joined
         windows = [window]
-        if let snapshot, !asksNickname { show(snapshot) }
+        if let snapshot { show(snapshot) }
         focus(window)
     }
 
@@ -462,32 +448,32 @@ final class ChatRoomService {
             LobbyNode(id: Data([id]), name: name, isSelf: id == 0, people: people)
         }
         let nodes = [
-            node(0, "Workshop", [LobbyPerson(name: "Ada"), LobbyPerson(name: "Grace", computer: "Macintosh SE/30")]),
+            node(0, "Workshop", [LobbyPerson(name: "Workshop"), LobbyPerson(name: "Grace", computer: "Macintosh SE/30")]),
             node(1, "Basement", [
-                LobbyPerson(name: "Alan"), LobbyPerson(name: "Joan", computer: "Quadra 650"),
+                LobbyPerson(name: "Basement"), LobbyPerson(name: "Joan", computer: "Quadra 650"),
                 LobbyPerson(name: "Edsger", computer: "PowerBook 180"),
             ]),
-            node(2, "Studio", [LobbyPerson(name: "Radia")]),
+            node(2, "Studio", [LobbyPerson(name: "Studio")]),
         ]
         let now = Date()
         var room = ChatRoom(shared: (LobbyRoom.name, LobbyRoom.note))
-        let ada = (try? room.logIn(ChatLogin(nickname: "Ada"), from: nil, date: now - 840))?.session.id ?? 0
+        let workshop = (try? room.logIn(ChatLogin(nickname: "Workshop"), from: nil, date: now - 840))?.session.id ?? 0
         let mac = ChatNode(network: 65280, node: 42)
         let grace = (try? room.logIn(ChatLogin(nickname: "Grace"), from: mac, date: now - 720))?.session.id ?? 0
         func guest(_ name: String) -> ChatGuest { ChatGuest(computer: .init(id: name, name: name), name: name, nickname: name) }
         func say(_ name: String, _ text: String, isAction: Bool = false, minutesAgo: Double) {
             room.relay(ChatRelayedLine(author: .guest(guest(name)), text: text, isAction: isAction, date: now - minutesAgo * 60))
         }
-        say("Basement/Alan", "Is the Lobby on at your place too?", minutesAgo: 11)
-        _ = try? room.post("It is. Grace is here as well, on the SE/30.", in: ada, date: now - 600)
+        say("Basement", "Is the Lobby on at your place too?", minutesAgo: 11)
+        _ = try? room.post("It is. Grace is here as well, on the SE/30.", in: workshop, date: now - 600)
         _ = try? room.post("Hello from System 7.5!", in: grace, date: now - 540)
         say("Basement/Joan", "waves from a Quadra", isAction: true, minutesAgo: 8)
-        say("Studio/Radia", "I only know Alan, but I can read all of you.", minutesAgo: 6)
-        _ = try? room.post("That is the idea. Welcome!", in: ada, date: now - 240)
+        say("Studio", "I only know Basement, but I can read all of you.", minutesAgo: 6)
+        _ = try? room.post("That is the idea. Welcome!", in: workshop, date: now - 240)
         let window = ChatWindow(title: LobbyRoom.name, place: .lobby)
-        window.nickname = "Ada"
+        window.nickname = "Workshop"
         window.phase = .joined
-        let away = ChatCorrespondent(node: node(3, "Attic", []), person: LobbyPerson(name: "Barbara"))
+        let away = ChatCorrespondent(node: node(3, "Attic", []), person: LobbyPerson(name: "Attic"))
         window.show(room.lines, people: ChatPersonRow.tree(nodes, known: [away]))
         window.selectedPerson = Int32(window.people.firstIndex { $0.computer?.name == "Basement" } ?? -1)
         windows = [window]
@@ -497,21 +483,21 @@ final class ChatRoomService {
     /// Opens a conversation that someone at a computer in the Lobby began.
     func openDemoConversation() {
         let person = ChatCorrespondent(
-            node: LobbyNode(id: Data([2]), name: "Studio", isSelf: false, people: []), person: LobbyPerson(name: "Radia")
+            node: LobbyNode(id: Data([2]), name: "Studio", isSelf: false, people: []), person: LobbyPerson(name: "Studio")
         )
         let window = ChatWindow(title: person.title, place: .person(person))
-        window.nickname = "Ada"
+        window.nickname = "Workshop"
         window.phase = .joined
         let now = Date()
         func line(_ id: UInt32, _ name: String, _ text: String, isAction: Bool = false) -> ChatLine {
             ChatLine(id: id, date: now - Double(9 - id) * 60, event: isAction ? .action : .message, user: 1, nickname: name, text: text)
         }
         window.show([
-            line(1, "Radia", "Hello Ada! Alan says you have a working ImageWriter."),
-            line(2, "Ada", "I do, and it is as loud as ever."),
-            line(3, "Radia", "Could I print a page on it?"),
-            line(4, "Ada", "Sure. Ask me to link, then you find it in your Chooser."),
-            line(5, "Radia", "looks for the button", isAction: true),
+            line(1, "Studio", "Hello! Basement says you have a working ImageWriter."),
+            line(2, "Workshop", "I do, and it is as loud as ever."),
+            line(3, "Studio", "Could I print a page on it?"),
+            line(4, "Workshop", "Sure. Ask me to link, then you find it in your Chooser."),
+            line(5, "Studio", "looks for the button", isAction: true),
         ], people: [])
         windows = [window]
         focus(window)
@@ -529,16 +515,9 @@ final class ChatRoomService {
         windows = []
         showStopped()
         roomName = ChatServerConfiguration.defaultRoomName()
-        nickname = ""
     }
 
     // MARK: - Texts
-
-    /// Whether someone can use a nickname, in the room of `window` if given. In the Lobby, its own name signs the note.
-    static func isUsable(nickname: String, in window: ChatWindow? = nil) -> Bool {
-        guard let name = (try? ChatServerConfiguration(roomName: "Room", nickname: nickname))?.nickname else { return false }
-        return !(window?.isLobby == true && AppleTalkNameCodec.equalsCaseInsensitive(name, LobbyRoom.name))
-    }
 
     private static func online(_ people: [(name: String, presence: ChatPresence)]) -> [ChatPersonRow] {
         ChatPersonRow.list(people.filter { $0.presence == .online }.map { EmojiPictures.readable($0.name) })
@@ -568,8 +547,6 @@ extension LobbyRoom: ChatVisit {
 @MainActor
 final class ChatWindow: Identifiable {
     enum Phase: Equatable {
-        /// It asks for a nickname.
-        case nickname
         case joining
         case joined
         /// The visit is over, and why.
@@ -601,9 +578,8 @@ final class ChatWindow: Identifiable {
     @State var phase: Phase = .joining
     @State var status: String = ""
     @State var notice: String = ""
-    /// The name of this visit. The one in Settings can change meanwhile.
+    /// The name of this visit. The Computer Name can change meanwhile.
     var nickname = ""
-    @State var nicknameDraft: String = ""
     let emojiInput = EmojiInput()
     @State var draft: String = ""
     /// Goes up when the program changes the draft. A field with the cursor in it would ignore that, so it
@@ -626,8 +602,6 @@ final class ChatWindow: Identifiable {
     var scrollsToEnd = false
     /// The cursor goes to the message field at the next frame.
     var focusesField = true
-    /// Opens the dialog for the nickname at the next frame.
-    @State var asksNickname: Bool = false
 
     /// Whether it opened by itself, while the user may be typing elsewhere.
     let opensBehind: Bool
@@ -682,7 +656,6 @@ final class ChatWindow: Identifiable {
     /// What the last line of the conversation says about this window, such as why a message was not sent.
     var note: String {
         switch phase {
-        case .nickname: ""
         case .joining: status
         case .ended(let reason): reason
         case .joined where draftLength > GlobalTalkChat.maxTextLength:

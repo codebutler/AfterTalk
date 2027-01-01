@@ -690,7 +690,13 @@ final class WASIVirtualEnvironment {
             rootPath: Self.sharedVolumePath
         )
         primaryVolume = volume
-        if !Self.isVirtualLANMode { appState.computerName.systemName = "Macintosh Quadra 840AV" }
+        // A browser has no name, so its peer ID gives it one of its own, such as "AfterTalk-A7F2".
+        let p2p = appState.p2pService
+        let hadPersistedP2P = UserDefaults.standard.data(forKey: "AfterTalkGUI.P2PPreferences.v1") != nil
+        let fingerprint = [p2p.identity?.fingerprint, p2p.snapshot.fingerprint].compactMap(\.self).first { !$0.isEmpty }
+            ?? (try? NodeIdentity.loadOrCreate())?.fingerprint ?? ""
+        appState.computerName.systemName = Self.isVirtualLANMode
+            ? NodeIdentity.defaultBrowserDisplayName(fingerprint: fingerprint) : "Macintosh Quadra 840AV"
         let serverName = appState.computerName.name
         hostedServerName = serverName
 
@@ -719,31 +725,11 @@ final class WASIVirtualEnvironment {
         appState.refreshInterfaces()
         WASIWebSerialBridge.configureDefaults(appState: appState)
 
-        // Initialize uncustomized P2P display names synchronously before the first
-        // frame renders so the Network Map Hub, Chooser, Settings -> Peers, and the public
-        // Nostr Peers Directory immediately show a clean deterministic handle (e.g.,
-        // "AfterTalk-A7F2") instead of "localhost", while preserving any custom user-edited
-        // display name.
-        let p2p = appState.p2pService
-        let hadPersistedP2P = UserDefaults.standard.data(forKey: "AfterTalkGUI.P2PPreferences.v1") != nil
-        let resolvedFingerprint: String = {
-            if let fp = p2p.identity?.fingerprint, !fp.isEmpty { return fp }
-            if !p2p.snapshot.fingerprint.isEmpty { return p2p.snapshot.fingerprint }
-            if let id = try? NodeIdentity.loadOrCreate(), !id.fingerprint.isEmpty { return id.fingerprint }
-            return ""
-        }()
-        let trimmedP2PName = p2p.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedP2PName.isEmpty || trimmedP2PName.lowercased() == "localhost" {
-            p2p.displayName = NodeIdentity.defaultBrowserDisplayName(fingerprint: resolvedFingerprint)
-            if hadPersistedP2P {
-                p2p.persistPreferences()
-            }
-        }
         // In virtual LAN demo mode on a fresh profile, seed a unique per-browser AppleTalk
         // zone name matching this peer's retro handle (<= 32 bytes) so two browser demos
         // immediately show distinct remote zones in Classic Mac Chooser.
         if Self.isVirtualLANMode && !hadPersistedP2P {
-            let uniqueZone = NBPNameMatcher.fitted(p2p.displayName, maxBytes: 32)
+            let uniqueZone = NBPNameMatcher.fitted(appState.computerName.name, maxBytes: 32)
             p2p.zoneName = uniqueZone.isEmpty ? "AfterTalk" : uniqueZone
             if let pubIdx = PeerVisibility.allCases.firstIndex(of: .publicOpen) {
                 p2p.visibilityIndex = Int32(pubIdx)

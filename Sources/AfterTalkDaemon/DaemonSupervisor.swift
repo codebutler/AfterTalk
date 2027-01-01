@@ -557,6 +557,7 @@ public actor DaemonSupervisor {
                 id: sid,
                 name: lowerKind,
                 config: cfg,
+                computerName: ComputerName.fitted(config.hostName),
                 secrets: secrets,
                 options: options,
                 defaults: defaults,

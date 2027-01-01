@@ -85,9 +85,7 @@ extension P2PManager {
 
     /// Asks a computer in the Lobby to become a trusted peer (`docs/P2P_PROTOCOL.md` §11.7). Only that
     /// computer learns who we are. It shows up among the trusted peers once its user approved.
-    ///
-    /// - Parameter person: Who asks, for the one who gets the request.
-    public func requestLink(toLobbyNode id: Data, from person: String? = nil) async throws {
+    public func requestLink(toLobbyNode id: Data) async throws {
         guard isRunning else { throw LobbyService.Problem.isOff }
         guard await lobby.canReach(id) else { throw LobbyService.Problem.hasLeft }
         // Asked again with the same token, so that it doesn't matter which request is approved.
@@ -95,7 +93,7 @@ extension P2PManager {
         lobbyRequests[id] = token
         let message = InboxMessage(
             kind: TrustInboxKind.trustRequest.rawValue, displayName: config.displayName, zoneName: config.zoneName,
-            note: person.map { "\($0) asked in the Lobby." } ?? "Asked in the Lobby.", inviteToken: token
+            note: "Asked in the Lobby.", inviteToken: token
         )
         let (frame, _) = try SignedMessage.sign(
             JSONEncoder().encode(message), label: Self.linkContext, sender: identity.keys, recipientID: id, includesKeys: true
@@ -106,9 +104,9 @@ extension P2PManager {
 
     /// Asks the one computer in the Lobby that has this name or Lobby ID (in hexadecimal).
     /// - Returns: Its name.
-    public func requestLink(toLobbyNodeNamed name: String, from person: String? = nil) async throws -> String {
+    public func requestLink(toLobbyNodeNamed name: String) async throws -> String {
         let node = try await lobbyNode(named: name)
-        try await requestLink(toLobbyNode: node.id, from: person)
+        try await requestLink(toLobbyNode: node.id)
         return node.name
     }
 
@@ -138,9 +136,7 @@ extension P2PManager {
     /// - Parameter text: `/me waves` tells what the sender does.
     /// - Returns: The message, with the names that it went to.
     @discardableResult
-    public func sendLobbyMessage(
-        _ text: String, toNodeNamed name: String, as sender: String
-    ) async throws -> LobbyMessageToOne {
+    public func sendLobbyMessage(_ text: String, toNodeNamed name: String) async throws -> LobbyMessageToOne {
         let node = try await lobbyNode(named: name)
         // Only Macs may be there now, and the one who uses AfterTalk come back.
         let known = await lobbyMail.correspondents.first { $0.id == node.id }?.people ?? []
@@ -148,6 +144,7 @@ extension P2PManager {
             throw LobbyAddressError.nobody(node.name)
         }
         let parsed = ChatText.parse(text)
+        let sender = ChatServerConfiguration.nickname(forComputer: await lobby.nodeName)
         return try await lobbyMail.send(
             parsed.text, to: person, at: node.id, named: node.name, as: LobbyPerson(name: sender), isAction: parsed.isAction
         )

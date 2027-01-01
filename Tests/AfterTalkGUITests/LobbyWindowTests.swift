@@ -19,11 +19,11 @@ struct LobbyWindowTests {
         var closed: String?
         let mail: LobbyMail
 
-        init(_ name: String, user: String) throws {
+        init(_ name: String) throws {
             lobby = LobbyService(keys: try NodeIdentity().lobbyKeys, nodeName: name)
             room = LobbyRoom(lobby, on: AppleTalkNetworks(find: { [] }, make: { _ in throw CancellationError() }))
             mail = LobbyMail(lobby)
-            chat.nickname = user
+            chat.computerName = { name }
             chat.lobbyAccess = { [unowned self] in closed.map(ChatRoomService.LobbyAccess.closed) ?? .open(room) }
         }
 
@@ -55,7 +55,7 @@ struct LobbyWindowTests {
 
     @Test("Opening the window enters the Lobby, closing it leaves, and the switch can be used meanwhile")
     func visit() async throws {
-        let (a, b) = (try Computer("Workshop", user: "Ada"), try Computer("Studio", user: "Radia"))
+        let (a, b) = (try Computer("Workshop"), try Computer("Studio"))
         let id = UUID(), (toA, toB) = (a.lobby, b.lobby)
         await a.start()
         await b.start()
@@ -68,27 +68,27 @@ struct LobbyWindowTests {
         b.chat.openLobby()
         #expect(b.chat.windows.count == 1)
         try await poll("Each sees the other") {
-            try a.window.people.map(\.name) == ["This computer", "Ada", "Studio", "Radia"]
-                && b.window.people.map(\.name) == ["This computer", "Radia", "Workshop", "Ada"]
+            try a.window.people.map(\.name) == ["Workshop, this computer", "Studio"]
+                && b.window.people.map(\.name) == ["Studio, this computer", "Workshop"]
         }
 
         let (first, second) = (try a.window, try b.window)
         first.draft = "Hello"
         a.chat.send(from: first)
-        try await poll("The message arrives") { second.lines.contains { $0.nickname == "Workshop/Ada" && $0.text == "Hello" } }
+        try await poll("The message arrives") { second.lines.contains { $0.nickname == "Workshop" && $0.text == "Hello" } }
 
         b.closed = "Off"
         await b.room.stop()
         try await poll("The window says why") { second.phase == .joining && second.note == "Off" && second.people.isEmpty }
         #expect(second.lines.contains { $0.text == "Hello" }, "What was said stays")
-        try await poll("Radia is gone") { first.people.count == 2 }
+        try await poll("Radia is gone") { first.people.count == 1 }
         await b.room.start()
         b.closed = nil
-        try await poll("Radia is back") { second.phase == .joined && first.people.count == 4 }
+        try await poll("Radia is back") { second.phase == .joined && first.people.count == 2 }
 
         second.isOpen = false
         b.chat.removeClosedWindows()
-        try await poll("Radia left") { first.people.map(\.name) == ["This computer", "Ada"] }
+        try await poll("Radia left") { first.people.map(\.name) == ["Workshop, this computer"] }
         await a.stop()
         await b.stop()
     }
@@ -98,30 +98,30 @@ struct LobbyWindowTests {
         let window = ChatWindow(title: LobbyRoom.name, place: .lobby)
         func show(_ names: [(UInt8, String)]) {
             window.show([], people: ChatPersonRow.tree(names.map {
-                LobbyNode(id: Data([$0.0]), name: $0.1, isSelf: $0.0 == 0, people: [.init(name: "Ada"), .init(name: "Ben")])
+                LobbyNode(id: Data([$0.0]), name: $0.1, isSelf: $0.0 == 0, people: [.init(name: $0.1), .init(name: "Ben", computer: "Quadra 650")])
             }))
         }
         show([(0, "Workshop"), (1, "Den")])
-        #expect((0..<7).map { window.computer(at: $0)?.name } == [nil, nil, nil, "Den", "Den", "Den", nil])
-        window.askAboutLink(to: try #require(window.computer(at: 4)))
+        #expect((0..<5).map { window.computer(at: $0)?.name } == [nil, nil, "Den", "Den", nil])
+        window.askAboutLink(to: try #require(window.computer(at: 3)))
         show([(0, "Workshop"), (2, "Attic"), (1, "Den")])
 
         let chat = ChatRoomService()
         window.nickname = "Ada"
         window.phase = .joined
-        var asked: [String] = []
-        chat.requestLink = { asked.append("\($1) \($0.first ?? 0)") }
+        var asked: [Data] = []
+        chat.requestLink = { asked.append($0) }
         chat.askToLink(try #require(window.linkTarget), from: window)
         try await poll("It tells what happens now") { window.note.hasPrefix("You asked Den to link.") }
-        #expect(asked == ["Ada 1"])
-        chat.requestLink = { _, _ in throw LobbyService.Problem.hasLeft }
+        #expect(asked == [Data([1])])
+        chat.requestLink = { _ in throw LobbyService.Problem.hasLeft }
         chat.askToLink(try #require(window.linkTarget), from: window)
         try await poll("It tells what went wrong") { window.note.hasPrefix("Den was not asked:") }
     }
 
     /// Two computers whose users are in the Lobby and see each other.
     private func pair() async throws -> (Computer, Computer) {
-        let (a, b) = (try Computer("Workshop", user: "Ada"), try Computer("Studio", user: "Radia"))
+        let (a, b) = (try Computer("Workshop"), try Computer("Studio"))
         let id = UUID(), (toA, toB) = (a.lobby, b.lobby)
         await a.start()
         await b.start()
@@ -129,15 +129,15 @@ struct LobbyWindowTests {
         await toB.connect(id) { await toA.receive($0, from: id) }
         a.chat.openLobby()
         b.chat.openLobby()
-        try await poll("Each sees the other") { try a.window.people.count == 4 && b.window.people.count == 4 }
+        try await poll("Each sees the other") { try a.window.people.count == 2 && b.window.people.count == 2 }
         return (a, b)
     }
 
     @Test("A message to one person opens a window there, and blocking ends it")
     func conversation() async throws {
         let (a, b) = try await pair()
-        let person = try #require(try a.window.correspondent(at: 3))
-        #expect(person.title == "Radia, Studio")
+        let person = try #require(try a.window.correspondent(at: 1))
+        #expect(person.title == "Studio")
         a.chat.openConversation(with: person)
         a.chat.openConversation(with: person)
         #expect(a.chat.windows.count == 2)
@@ -147,19 +147,19 @@ struct LobbyWindowTests {
         try await poll("A window opens") { b.chat.windows.count == 2 && b.chat.windows[1].lines.map(\.text) == ["Only for you"] }
         let second = b.chat.windows[1]
         #expect(second.opensBehind && !second.focusesField, "It does not disturb the user")
-        #expect(second.title == "Ada, Workshop")
+        #expect(second.title == "Workshop")
         second.draft = "/me reads"
         b.chat.send(from: second)
         try await poll("The answer arrives") { first.lines.map(\.text) == ["Only for you", "reads"] }
         #expect(first.lines.map(\.event) == [.message, .action])
-        #expect(second.lines.map(\.nickname) == ["Ada", "Radia"])
+        #expect(second.lines.map(\.nickname) == ["Workshop", "Studio"])
         #expect(try !a.window.lines.contains { $0.text == "Only for you" } && !b.window.lines.contains { $0.text == "reads" })
 
         second.isOpen = false
         b.chat.removeClosedWindows()
         let ada = try #require(second.correspondent?.address.node)
         b.chat.setBlocked(true, ada, name: "Workshop")
-        try await poll("The list tells it") { try b.window.people.map(\.name) == ["This computer", "Radia", "Workshop, blocked"] }
+        try await poll("The list tells it") { try b.window.people.map(\.name) == ["Studio, this computer", "Workshop, blocked"] }
         #expect(b.chat.blocks.map(\.name) == ["Workshop"])
         first.draft = "Hello?"
         a.chat.send(from: first)
@@ -167,7 +167,7 @@ struct LobbyWindowTests {
         a.chat.send(from: try a.window)
         try await poll("Ada sees no difference") { try first.lines.count == 3 && a.window.lines.contains { $0.text == "Hello all" } }
         b.chat.setBlocked(false, ada, name: "Workshop")
-        try await poll("The list shows Ada again") { try b.window.people.map(\.name) == ["This computer", "Radia", "Workshop", "Ada"] }
+        try await poll("The list shows Ada again") { try b.window.people.map(\.name) == ["Studio, this computer", "Workshop"] }
         #expect(try !b.window.lines.contains { $0.text == "Hello all" })
         #expect(b.chat.windows.count == 1)
 
@@ -181,7 +181,7 @@ struct LobbyWindowTests {
         try b.window.isOpen = false
         b.chat.removeClosedWindows()
         try await poll("The list keeps Radia") {
-            try a.window.people.map(\.name) == ["This computer", "Ada", "Studio, away", "Radia"]
+            try a.window.people.map(\.name) == ["Workshop, this computer", "Studio, away"]
         }
         await a.stop()
         await b.stop()
@@ -189,12 +189,12 @@ struct LobbyWindowTests {
 
     @Test("Strangers can't fill the screen with windows")
     func manyStrangers() async throws {
-        let b = try Computer("Studio", user: "Radia")
+        let b = try Computer("Studio")
         await b.start()
         b.chat.openLobby()
         var strangers: [Computer] = []
         for i in 0..<7 {
-            let stranger = try Computer("Den \(i)", user: "Ben")
+            let stranger = try Computer("Den \(i)")
             strangers.append(stranger)
             await stranger.start()
             let id = UUID(), (to, from) = (b.lobby, stranger.lobby)
@@ -202,18 +202,18 @@ struct LobbyWindowTests {
             await from.connect(id) { await to.receive($0, from: id) }
             stranger.chat.openLobby()
         }
-        try await poll("All are there") { try b.window.people.count == 16 }
+        try await poll("All are there") { try b.window.people.count == 8 }
         // The last one is a peer.
         let peer = try #require(try b.window.people.first { $0.computer?.name == "Den 6" }?.computer?.id)
         b.chat.isPeer = { $0 == peer }
         for (i, stranger) in strangers.enumerated() {
             try await poll("Radia is there") { try stranger.window.people.contains { $0.computer?.name == "Studio" } }
             let radia = try #require(try stranger.window.people.first { $0.computer?.name == "Studio" }?.correspondent)
-            try await stranger.chat.send("Buy this", to: radia, as: "Ben")
+            try await stranger.chat.send("Buy this", to: radia, as: stranger.chat.nickname)
             try await poll("It arrives") { b.chat.messages.count == i + 1 }
         }
         try await poll("Five and the peer") { b.chat.windows.count == 1 + ChatRoomService.maxStrangerWindows + 1 }
-        #expect(try b.window.note.hasPrefix("Ben, Den 5 wrote to you."))
+        #expect(try b.window.note.hasPrefix("Den 5 wrote to you."))
         await b.stop()
         for stranger in strangers { await stranger.stop() }
     }
@@ -224,23 +224,25 @@ struct LobbyWindowTests {
             LobbyNode(id: Data([id]), name: name, isSelf: id == 0, people: people)
         }
         let rows = ChatPersonRow.tree([
-            node(1, "Basement", [.init(name: "Alan"), .init(name: "Joan", computer: "Quadra 650")]),
+            node(1, "Basement", [.init(name: "Joan", computer: "Quadra 650"), .init(name: "Basement")]),
             node(2, "Den", [.init(name: "Edsger", computer: "Macintosh")]),
-            node(0, "Workshop", [.init(name: "Ada")]),
-            node(3, "Radia", [.init(name: "Radia")]),
+            node(0, "Workshop", [.init(name: "Workshop")]),
+            node(3, "Büro 🏢", [.init(name: "Büro")]),
+            node(4, "Attic", [.init(name: "Radia")]),
         ])
-        #expect(rows.map(\.name) == ["This computer", "Ada", "Basement", "Alan", "Joan, Quadra 650", "Den", "Edsger, Macintosh", "Radia", "Radia"])
-        #expect(rows.map(\.kind) == [.computer, .member, .computer, .member, .member, .computer, .member, .computer, .member])
-        #expect(rows.map(\.correspondent?.name) == [nil, nil, "Alan", "Alan", nil, nil, nil, "Radia", "Radia"])
-        #expect(rows[4].detail == "Joan uses a Quadra 650 behind Basement.")
+        #expect(rows.map(\.name) == [
+            "Workshop, this computer", "Basement", "Joan, Quadra 650", "Den, away", "Edsger, Macintosh", "Büro 🏢", "Attic", "Radia",
+        ])
+        #expect(rows.map(\.kind) == [.computer, .computer, .member, .computer, .member, .computer, .computer, .member])
+        #expect(rows.map(\.correspondent?.name) == [nil, "Basement", nil, nil, nil, "Büro", "Radia", "Radia"])
+        #expect(rows[2].detail == "Joan uses a Quadra 650 behind Basement.")
 
-        let alan = node(1, "Basement", [.init(name: "Alan")]), radia = node(3, "Studio", [])
-        let known = [
-            ChatCorrespondent(node: alan, person: .init(name: "Alan")), ChatCorrespondent(node: radia, person: .init(name: "Radia")),
-        ]
-        let later = ChatPersonRow.tree([alan], known: known)
-        #expect(later.map(\.name) == ["Basement", "Alan", "Studio, away", "Radia"])
-        #expect(later[3].correspondent == known[1] && later[3].computer?.isHere == false)
+        let den = node(2, "Den", [.init(name: "Edsger", computer: "Macintosh")]), studio = node(3, "Studio", [])
+        let known = [den, studio].map { ChatCorrespondent(node: $0, person: .init(name: $0.name)) }
+        let later = ChatPersonRow.tree([den], known: known)
+        #expect(later.map(\.name) == ["Den, away", "Edsger, Macintosh", "Studio, away"])
+        #expect(later.map(\.correspondent) == [known[0], nil, known[1]])
+        #expect(later[0].computer?.isHere == false && later[2].computer?.isHere == false)
     }
 
     @Test("The Chooser lists the Lobby first, unless it is turned off")
@@ -264,16 +266,6 @@ struct LobbyWindowTests {
             AppleTalkServedNetwork(interface: "eth0", address: AppleTalkAddress(network: 1, node: 7, socket: 129)),
         ]
         #expect(app.chooserChatRooms.map(\.id) == [app.discovery.nbp.chatRooms[1].id])
-    }
-
-    @Test("Nobody can enter the Lobby under its own name, which signs the note")
-    func reservedNickname() throws {
-        let chat = ChatRoomService()
-        chat.nickname = " lobby "
-        chat.openLobby()
-        let window = try #require(chat.windows.first)
-        #expect(window.phase == .nickname && window.asksNickname)
-        #expect(ChatRoomService.isUsable(nickname: "Lobby Fan", in: window))
     }
 
     @Test("What was said just before the app quits is there the next time")

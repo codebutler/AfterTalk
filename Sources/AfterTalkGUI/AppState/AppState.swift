@@ -271,6 +271,9 @@ final class AppState {
         netBootService.computerName = { computerName.name }
         arapService.computerName = { computerName.name }
         anaService.computerName = { computerName.name }
+        chatRoomService.computerName = { computerName.name }
+        p2pService.computerName = { computerName.name }
+        computerName.onChange = { [weak self] in self?.p2pService.updateName() }
         macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         macIPGatewayService.usesHelper = { [weak self] in self?.shouldUseHelper(forInterface: $0) ?? false }
         arapService.routerProvider = { [weak self] in self?.routerService.activeRouter }
@@ -281,8 +284,8 @@ final class AppState {
             await self?.login.confirmCleartextPassword(serverName: hostName) ?? false
         }
         p2pService.lobbyNetworks = { [weak self] in self?.serviceNetworks }
-        chatRoomService.requestLink = { [weak self] id, name in
-            try await self?.requestLobbyLink(id, from: name)
+        chatRoomService.requestLink = { [weak self] id in
+            try await self?.requestLobbyLink(id)
         }
         chatRoomService.lobbyAccess = { [weak self] in self?.lobbyAccess ?? .closed("") }
         chatRoomService.isPeer = { [weak self] in self?.isLobbyPeer($0) ?? false }

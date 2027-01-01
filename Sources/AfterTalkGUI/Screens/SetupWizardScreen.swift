@@ -682,15 +682,15 @@ struct SetupWizardScreen: Screen {
         BeginDisabled(!wizard.draft.enableP2P) { [self] in
             PlatinumGroupBox("Your Peer Profile", width: width) { [self] in
                 let innerW = width - 20
-                let labelX = PlatinumForm.labelColumnX(labels: ["Display Name:", "Visibility:"], startX: 0, gap: 10)
+                let labelX = PlatinumForm.labelColumnX(labels: ["Computer Name:", "Visibility:"], startX: 0, gap: 10)
                 let fieldW = max(180, innerW - labelX)
 
                 let nameBinding = Binding<String>(
-                    get: { wizard.draft.p2pDisplayName },
-                    set: { wizard.draft.p2pDisplayName = $0 }
+                    get: { wizard.draft.computerName },
+                    set: { wizard.draft.computerName = $0 }
                 )
 
-                Text("Display Name:").alignTextToFramePadding()
+                Text("Computer Name:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelX)
                 SetNextItemWidth(fieldW)
                 InputText("##wiz_p2p_name", text: nameBinding)
@@ -710,6 +710,12 @@ struct SetupWizardScreen: Screen {
 
                 SetCursorPosX(UI.cursorPos.x + labelX)
                 Caption(wizard.p2pVisibilityDescription, wrapped: true)
+                SetCursorPosX(UI.cursorPos.x + labelX)
+                Caption(
+                    "Everything you share has the Computer Name. Strangers see it too, if they find you in the directory or "
+                        + "the chat Lobby.",
+                    wrapped: true
+                )
             }
         }
     }
@@ -855,7 +861,7 @@ struct SetupWizardScreen: Screen {
                 ? "Zone \"\(d.routerZoneName)\" (\(wizard.routerSeedModeLabel))"
                 : "—"
             let fsDetails = d.enableFileSharing
-                ? "\"\(appState.computerName.name)\", sharing \(abbreviateHome(d.sharedFolderPath))"
+                ? "\"\(wizard.computerName)\", sharing \(abbreviateHome(d.sharedFolderPath))"
                 : "—"
             let prnDetails = d.enablePrinting
                 ? "\(PlatinumForm.plural(d.enabledVirtualPrinterCount, "printer")) (saved as PDF)"
@@ -872,7 +878,7 @@ struct SetupWizardScreen: Screen {
                 return "—"
             }()
             let p2pDetails = d.enableP2P
-                ? "\"\(d.p2pDisplayName)\" (\(wizard.p2pVisibility.displayLabel))"
+                ? "\"\(wizard.computerName)\" (\(wizard.p2pVisibility.displayLabel))"
                 : "—"
             let mcpDetails: String = {
                 guard d.enableMCP else { return "—" }

@@ -6,7 +6,7 @@
 
 import AFPServer
 public import AfterTalkChat
-import AppleTalkCore
+public import AppleTalkCore
 import AppleTalkRouter
 import Foundation
 
@@ -32,18 +32,8 @@ public struct P2PNodeConfig: Equatable, Sendable {
     /// Whether people in the Lobby who are no trusted peers may write to this computer alone.
     public var lobbyMessagesFromAnyone: Bool
 
-    /// Non-blocking local host name suitable for calling from any Swift cooperative context
-    /// without invoking deprecated `Host.current()` Mach/DNS lookups.
-    public static var defaultLocalHostName: String {
-        let raw = ProcessInfo.processInfo.hostName
-        if raw.lowercased().hasSuffix(".local") {
-            return String(raw.dropLast(6))
-        }
-        return raw
-    }
-
     public init(
-        displayName: String = P2PNodeConfig.defaultLocalHostName,
+        displayName: String = ComputerName.system,
         zoneName: String = "AfterTalk",
         note: String = "",
         visibility: PeerVisibility = .unlisted,

@@ -11,9 +11,9 @@ import Foundation
 struct ChatPersonRow: Equatable {
     enum Kind: Equatable {
         case person
-        /// An AfterTalk computer, with the people who use it in the rows below.
+        /// An AfterTalk computer and who uses it, with the people at Macs behind it in the rows below.
         case computer
-        /// Someone who uses the computer above.
+        /// Someone behind the computer above.
         case member
     }
 
@@ -39,39 +39,69 @@ struct ChatPersonRow: Equatable {
     /// One row for each name, for a room without a tree.
     static func list(_ names: [String]) -> [ChatPersonRow] { names.map { ChatPersonRow(kind: .person, name: $0) } }
 
-    /// The people in the Lobby under their AfterTalk computers, this one first. A computer with one person has
-    /// a row of its own too: "Radia, Studio" would look like someone at a Mac called Studio.
+    /// The people in the Lobby under their AfterTalk computers, this one first. Who uses AfterTalk has the name of
+    /// the computer, so its row stands for both: below it are only the people at Macs behind it. "Away" means that
+    /// nobody is at the computer itself.
     ///
-    /// - Parameter known: Who the user has a conversation with. Those who are not here come last.
+    /// - Parameter known: Who the user has a conversation with. Those whose computers are not here come last.
     static func tree(_ nodes: [LobbyNode], known: [ChatCorrespondent] = []) -> [ChatPersonRow] {
-        let shown = EmojiPictures.readable
-        let present = Set(nodes.filter { node in node.isBlocked || node.people.contains { $0.computer == nil } }.map(\.id))
-        let away = known.filter { !present.contains($0.address.node) }.flatMap { person -> [ChatPersonRow] in
-            let computer = ChatPersonRow.Computer(id: person.address.node, name: person.node, isHere: false)
-            let (name, place) = (shown(person.name), shown(person.node))
-            let detail = "\(name) is not in the Lobby now. A message waits up to seven days."
-            return [
-                ChatPersonRow(kind: .computer, name: "\(place), away", detail: detail, computer: computer, correspondent: person),
-                ChatPersonRow(kind: .member, name: name, detail: detail, computer: computer, correspondent: person),
-            ]
+        let present = Set(nodes.map(\.id))
+        let away = known.filter { !present.contains($0.address.node) }.flatMap { person in
+            awayRows(
+                person, title: shown(person.node), computer: Computer(id: person.address.node, name: person.node, isHere: false)
+            )
         }
         return (nodes.filter(\.isSelf) + nodes.filter { !$0.isSelf }).flatMap { node -> [ChatPersonRow] in
-            let computer = node.isSelf ? nil : ChatPersonRow.Computer(id: node.id, name: node.name)
-            let place = node.isSelf ? "this computer" : shown(node.name)
+            let name = shown(node.name)
+            var computer = node.isSelf ? nil : Computer(id: node.id, name: node.name)
             if node.isBlocked {
-                return [ChatPersonRow(kind: .computer, name: "\(place), blocked", detail: "You don't see what people on \(place) write.", computer: computer)]
+                return [ChatPersonRow(kind: .computer, name: "\(name), blocked", detail: "You don't see what people on \(name) write.", computer: computer)]
             }
-            let user = node.isSelf ? nil : node.people.first { $0.computer == nil }.map { ChatCorrespondent(node: node, person: $0) }
-            let title = node.isSelf ? "This computer" : shown(node.name)
-            return [ChatPersonRow(kind: .computer, name: title, detail: "\(title) runs AfterTalk. \(PlatinumForm.plural(node.people.count, "person", "people")) here.", computer: computer, correspondent: user)]
-                + (node.people.filter { $0.computer == nil } + node.people.filter { $0.computer != nil }).map { person in
-                    let (name, mac) = (shown(person.name), person.computer.map(shown))
-                    return ChatPersonRow(
-                        kind: .member, name: [name, mac].compactMap(\.self).joined(separator: ", "),
-                        detail: "\(name) uses \(mac.map { "a \($0) behind \(place)" } ?? "AfterTalk on \(place)").",
-                        computer: computer, correspondent: person.computer == nil ? user : nil
-                    )
-                }
+            let user = node.people.first { $0.computer == nil }
+            let correspondent = node.isSelf ? nil : user.map { ChatCorrespondent(node: node, person: $0) }
+            let macs = node.people.filter { $0.computer != nil }
+            let behind = macs.isEmpty ? "" : " \(PlatinumForm.plural(macs.count, "person", "people")) at Macs on its network."
+            var rows: [ChatPersonRow]
+            if node.isSelf {
+                rows = [ChatPersonRow(kind: .computer, name: "\(name), this computer", detail: "This is how others see you.\(behind)")]
+            } else if user != nil {
+                rows = [ChatPersonRow(
+                    kind: .computer, name: name, detail: "\(name) runs AfterTalk.\(behind)", computer: computer,
+                    correspondent: correspondent
+                )]
+            } else {
+                computer?.isHere = false
+                let person = known.first { $0.address.node == node.id }
+                rows = person.map { awayRows($0, title: name, computer: computer) } ?? [ChatPersonRow(
+                    kind: .computer, name: "\(name), away", detail: "Nobody at \(name) is in the Lobby now.\(behind)", computer: computer
+                )]
+            }
+            // Only programs that are not like ours have someone with another name here.
+            if let user, !user.isUser(of: node.name) {
+                rows.append(ChatPersonRow(
+                    kind: .member, name: shown(user.name), detail: "\(shown(user.name)) uses AfterTalk on \(name).",
+                    computer: computer, correspondent: correspondent
+                ))
+            }
+            return rows + macs.map { person in
+                let (who, mac) = (shown(person.name), shown(person.computer ?? ""))
+                return ChatPersonRow(
+                    kind: .member, name: "\(who), \(mac)", detail: "\(who) uses a \(mac) behind \(node.isSelf ? "this computer" : name).",
+                    computer: computer
+                )
+            }
         } + away
     }
+
+    /// Someone who gets a message when they come back.
+    private static func awayRows(_ person: ChatCorrespondent, title: String, computer: Computer?) -> [ChatPersonRow] {
+        let name = shown(person.name), isUser = LobbyPerson(name: person.name).isUser(of: person.node)
+        let detail = "\(isUser ? title : name) is not in the Lobby now. A message waits up to seven days."
+        let heading = ChatPersonRow(kind: .computer, name: "\(title), away", detail: detail, computer: computer, correspondent: person)
+        return isUser ? [heading] : [
+            heading, ChatPersonRow(kind: .member, name: name, detail: detail, computer: computer, correspondent: person),
+        ]
+    }
+
+    private static func shown(_ name: String) -> String { EmojiPictures.readable(name) }
 }

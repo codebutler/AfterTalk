@@ -138,7 +138,7 @@ struct ServiceContract: Sendable, CustomTestStringConvertible {
         ),
         ServiceContract(
             kind: "chat",
-            config: { here in ["transport": here.transport, "room": .string("Lounge"), "nickname": .string("Host")] },
+            config: { here in ["transport": here.transport, "room": .string("Lounge")] },
             actions: [
                 Request("send_message", { _ in ["text": .string("/me waves")] }),
                 Request("send_message", { _ in ["text": .string(" ")] }),
@@ -199,7 +199,7 @@ struct ServiceContract: Sendable, CustomTestStringConvertible {
                 Request("refresh", { _ in [:] }),
             ]
         ),
-        ServiceContract(kind: "p2p", config: { _ in ["display_name": .string("Peer"), "zone": .string("Garden")] }),
+        ServiceContract(kind: "p2p", config: { _ in ["zone": .string("Garden")] }),
     ]
 
     private static func backupJob(id: String, folder: String) -> DaemonValue {

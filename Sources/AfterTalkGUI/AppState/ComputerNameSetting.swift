@@ -16,6 +16,9 @@ final class ComputerNameSetting {
     /// What the user typed, empty for `systemName`.
     @State private(set) var chosen: String
 
+    /// Called when the name is another one.
+    var onChange: () -> Void = {}
+
     private let defaults: UserDefaults
 
     init(systemName: String = ComputerName.system, defaults: UserDefaults = .standard) {
@@ -33,7 +36,9 @@ final class ComputerNameSetting {
 
     /// - Parameter save: `false` for demo data.
     func choose(_ text: String, save: Bool = true) {
+        let old = name
         chosen = text
+        if name != old { onChange() }
         guard save else { return }
         if isBlank || name == systemName {
             defaults.removeObject(forKey: Self.key)

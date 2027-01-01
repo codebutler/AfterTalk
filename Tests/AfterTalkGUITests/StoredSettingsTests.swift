@@ -74,7 +74,6 @@ struct StoredSettingsTests {
             stored: """
             {
               "autoStart": true,
-              "nickname": "Ada",
               "roomName": "Lounge"
             }
             """
@@ -270,7 +269,6 @@ struct StoredSettingsTests {
               "autoLANBridgeEnabled": true,
               "lobbyEnabled": true,
               "lobbyMessagesFromAnyone": true,
-              "displayName": "Me",
               "enabled": true,
               "note": "n",
               "privacyPolicy": "codes_only",
