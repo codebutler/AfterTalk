@@ -1403,6 +1403,8 @@ When any trusted peer has **Bridge Local Macs** enabled, AfterTalk automatically
 - **Plays nicely with your own router:** If you already configured and started **Settings → Router**, AfterTalk attaches bridged peers directly to your running router without disturbing your ports or stopping your router when peers disconnect.
 - **Easy opt-out & clean fallback:** Uncheck **Automatically bridge local AppleTalk LAN for bridged peers** in **Settings → Peers** (or pass `--no-auto-lan-bridge` to `aft p2p run`) to opt out. If a local interface cannot be opened (for example, missing BPF permissions), AfterTalk keeps direct P2P file sharing and printing online and notes the fallback status.
 
+Packets from peers are also checked for broken formats and known attacks before they reach your Macs. See [Protection for old Macs](https://codebutler.github.io/AfterTalk/docs/routing/#protection-for-old-macs).
+
 ### Peering Classic Macs in the Web Demo
 
 The interactive browser [Web Demo](https://codebutler.github.io/AfterTalk/demo/) runs the exact same AppleTalk Router, `NetworkNumberRemapper`, and low-latency P2P transport inside WebAssembly — bridging its virtual EtherTalk switch (`wasm0`) directly across WebRTC and same-browser tabs:
@@ -1725,12 +1727,29 @@ To connect directly with another AfterTalk user without manual port forwarding, 
 
 ## Monitor ports, routes & zones
 
-Click **Activity…** in **Settings → Router** (or choose **Activity…** from the toolbar’s **Router** menu) to open **Router Activity**. Inspect live port status, the **Phase** column (`Phase 1`, `Phase 1/2`, or `Phase 2`), and packet counters under **Ports**; learned RTMP/AURP networks and their **Phase** (`Phase 1` or `Phase 2`) under **Routing Table**; ZIP zone mappings under **Zones**; and router lifecycle events under **Log**.
+Click **Activity…** in **Settings → Router** (or choose **Activity…** from the toolbar’s **Router** menu) to open **Router Activity**. Inspect live port status, the **Phase** column (`Phase 1`, `Phase 1/2`, or `Phase 2`), and packet counters under **Ports**; learned RTMP/AURP networks and their **Phase** (`Phase 1` or `Phase 2`) under **Routing Table**; ZIP zone mappings under **Zones**; router lifecycle events under **Log**; and what was blocked under **Firewall**.
 
 ![Router Activity window in AfterTalk showing active EtherTalk, LocalTalk over UDP, and AURP ports with the Phase column and live packet counters](https://codebutler.github.io/AfterTalk/gui/light/router-activity.png)
 ![Router Activity window in AfterTalk showing active EtherTalk, LocalTalk over UDP, and AURP ports with the Phase column and live packet counters](https://codebutler.github.io/AfterTalk/gui/dark/router-activity.png)
 
 *Router Activity showing live ports, Phase 1/2 status, routes, zones, and packet counters*
+
+## Protection for old Macs
+
+Classic Mac OS was written for networks where everyone could be trusted. AfterTalk therefore checks what comes from peers, AURP tunnels such as GlobalTalk, and dial-in callers before it reaches your Macs, and drops:
+
+- **Malformed packets:** DDP, NBP, RTMP, ZIP, AEP, ATP, ADSP, and MacIP packets with names, lengths, or numbers that the protocol doesn’t allow.
+- **Forged senders:** packets from a tunnel that claim to come from a Mac on your own network, or that send the answers to one.
+- **Changes to your network from outside:** routing tables and zone changes, which only a router on the same cable may send. A broken zone change also crashes Mac OS X 10.5.6 and earlier.
+- **Echo requests to a whole network**, which make every Mac answer at once.
+- **Known attacks inside MacIP and between dial-in callers:** the ping of death, which crashes System 7; packets with the same sender and receiver (LAND), which crash MacTCP and Mac OS 8.0; and floods of new TCP connections, which crash MacTCP.
+
+There is nothing to set up. **Router Activity → Firewall** shows the reason, sender, receiver, and number of blocked packets, also when the router is off. `aft router start` prints them with its status.
+
+![Router Activity window in AfterTalk with the Firewall tab open, listing the reason, sender, receiver, port and number of blocked packets](https://codebutler.github.io/AfterTalk/gui/light/router-firewall.png)
+![Router Activity window in AfterTalk with the Firewall tab open, listing the reason, sender, receiver, port and number of blocked packets](https://codebutler.github.io/AfterTalk/gui/dark/router-firewall.png)
+
+Only clear violations are blocked, because some old software bends the rules. A harmful packet that follows the rules and isn’t a known attack still gets through. Macs on the same cable can also reach each other without AfterTalk, so it can’t protect them from one another. MacIP and PPP Macs are behind network address translation, so computers on the internet can’t open connections to them.
 
 ## Start a router from Terminal
 
@@ -3035,6 +3054,7 @@ When managing services and transports through MCP tools (`talk_list_interfaces`,
 - **One status format:** `service_status` and `service_action` answer with the same fields for a service of the desktop app (`gui:file_sharing`, `gui:router`, …) as for one that `aft mcp` or the daemon runs. The app adds `gui_service_id`, `kind`, `managed_by`, and `is_running`; while one of its services is stopped, the rest of the status is left out.
 - **Services on every network (`afp_server`, `print_server`, `airprint_bridge`, `netboot` for the Apple II, `macip`, `time_server`):** Without `transport`, these services run on every Ethernet network and on LocalTalk over UDP, and follow networks that come and go. The `networks` list in `service_status` has an entry for each, with its `interface` and `address`. `problem` tells why the service does not run there, and `same_network_as` names another interface that serves the same network. Pass `transport` to use one network only.
 - **Zero-root UDP Ethernet (QEMU) router ports (`router`):** Pass string specs (`"udp-eth://127.0.0.1:15000:110-115:QEMU Lab"` or `"udp://127.0.0.1:15000:nonseed"`) or structured port objects (`{kind: "udp-eth", interface: "127.0.0.1:15000", seed_mode: "seed", network_range: "110-115", zones: ["QEMU Lab"]}`) in `service_start(kind: "router")` to bridge QEMU `-netdev dgram` Classic Mac VMs to P2P, EtherTalk, LToUDP, TashTalk, ARAP, and AURP without elevated privileges.
+- **Blocked packets (`router`):** `service_status` lists what the [firewall](https://codebutler.github.io/AfterTalk/docs/routing/#protection-for-old-macs) blocked under `blocked`, with `origin`, `source`, `destination`, `rule`, `reason`, `count`, and `last_seen`.
 - **TashTalk adapters & hotplug:** Omit `serial_device` (or pass `"auto"`) on `type: "tashtalk"` transports to use the only USB serial port, or choose one from `talk_list_interfaces`, and configure `tashtalk@auto:<net>:<zone>` plus optional `tashtalk_hotplug: false` on `router` services (whose `service_status` counters include `bogus_source_drops`).
 - **Passwords from the environment (`password_env` and the other `…_env` arguments):** The variable's name must begin with `AFTERTALK_`, so an assistant cannot send any other secret of this computer to a server. `credentials.mode: "env"` without `password_env` uses `AFTERTALK_PASSWORD`; nothing is taken from the environment unless a call asks for it. For AFP servers that accept passwords only unencrypted, pass `uam: "cleartext"` where the tool has it, or `allow_cleartext_password: true` in `credentials`. Timbuktu Pro 1.x–2.x hosts need the same argument, because their passwords can be read by others on the network.
 - **Settings of a service (`config`):** When an assistant passes `config`, the service runs with those settings, beside the services set up in the app, until it is stopped or AfterTalk quits. The settings you saved in AfterTalk stay as they are. Without `config`, `service_start` starts the service you set up in the app.
