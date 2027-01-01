@@ -106,5 +106,5 @@ Choose the cleanest, most reliable layer for the job:
 
 ## 5. References
 
-- **MCP tools, resources, prompts & WebMCP:** See [references/mcp-tools.md](references/mcp-tools.md) for all 58 verified MCP tools, `aftertalk://` resources, guided prompts, and browser WebMCP (`/demo/`) tools.
-- **CLI cheat sheet:** See [references/cli-cheatsheet.md](references/cli-cheatsheet.md) for all 15 `aft` subcommands, shared transport flags, REPL commands, and copy-paste examples.
+- **MCP tools, resources, prompts & WebMCP:** See [references/mcp-tools.md](references/mcp-tools.md) for all MCP tools, `aftertalk://` resources, guided prompts, and browser WebMCP (`/demo/`) tools.
+- **CLI cheat sheet:** See [references/cli-cheatsheet.md](references/cli-cheatsheet.md) for all `aft` subcommands, shared transport flags, REPL commands, and copy-paste examples.

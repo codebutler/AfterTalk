@@ -122,7 +122,7 @@ if [[ "$USE_DOCKER" == "1" ]]; then
 
   echo "==> Running headless Wayland (Sway) verification in Docker (swift:6.4.4-noble)..."
   docker run --rm \
-    "${DOCKER_EXTRA_ARGS[@]}" \
+    ${DOCKER_EXTRA_ARGS[@]+"${DOCKER_EXTRA_ARGS[@]}"} \
     -v "$ROOT_DIR":/src \
     -v "$OUT_DIR":/out \
     -v aftertalk-wayland-build:/src/.build \

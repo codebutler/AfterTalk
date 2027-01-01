@@ -286,18 +286,19 @@ extension WASIMCPBridge {
 
         let decoded: DecodedAppleTalkPacket
         if layer == "ddp_datagram" {
-            guard bytes.count >= 5 else {
-                throw WASIMCPError.invalidArgument("DDP datagram must be at least 5 bytes.")
+            // LLAP type 2: always the 13-byte extended header (*Inside AppleTalk, 2nd Ed.*, Ch. 4).
+            guard let ddp = DDPHelper.parse(bytes, lapType: 2) else {
+                throw WASIMCPError.invalidArgument("Not a whole DDP datagram with a long (13-byte) header.")
             }
             let dgram = AppleTalkDatagram(
-                sourceNet: 0,
-                sourceNode: 0,
-                sourceSocket: 0,
-                destinationNet: 0,
-                destinationNode: 0,
-                destinationSocket: 0,
-                protocolType: bytes[0],
-                payload: Data(bytes.dropFirst())
+                sourceNet: ddp.source.network,
+                sourceNode: ddp.source.node,
+                sourceSocket: ddp.source.socket,
+                destinationNet: ddp.destination.network,
+                destinationNode: ddp.destination.node,
+                destinationSocket: ddp.destination.socket,
+                protocolType: ddp.protocolType,
+                payload: ddp.payload
             )
             decoded = AppleTalkPacketDecoder.decodeDatagram(dgram, interface: "wasm0")
         } else {
