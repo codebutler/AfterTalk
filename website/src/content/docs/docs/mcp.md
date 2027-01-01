@@ -5,7 +5,7 @@ description: Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any
 
 AI assistants such as Claude can use AfterTalk to work with your vintage Macs. Ask one to find a file on your Power Mac, unpack an old StuffIt archive, print a document, write an AppleScript or work out why a server doesn’t show up, and it does that through AfterTalk. You approve each assistant before it can do anything, and **Read-Only Mode** keeps it from changing anything.
 
-AfterTalk does this with the [Model Context Protocol (MCP)](https://modelcontextprotocol.io), so it works with any assistant that supports it. It offers 69 tools in 6 profiles, 16 resources and 7 prompts, listed [below](#available-tools-profiles--resources).
+AfterTalk does this with the [Model Context Protocol (MCP)](https://modelcontextprotocol.io), so it works with any assistant that supports it. It offers 69 tools in 6 profiles, 17 resources and 8 prompts, listed [below](#available-tools-profiles--resources).
 
 > **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted.
 
@@ -178,9 +178,9 @@ Pass `--profile <all|core|services|p2p|mounts|remote|gui>` to restrict which too
 
 ### Resources & guided prompts
 
-- **10 static `aftertalk://` resources:** `capabilities`, `interfaces`, `saved-servers`, `sessions`, `transfers`, `services`, `packets`, `network/topology`, `p2p/state`, and `gui/state`.
+- **11 static `aftertalk://` resources:** `capabilities`, `interfaces`, `saved-servers`, `sessions`, `transfers`, `services`, `packets`, `network/topology`, `p2p/state`, `gui/state`, and `guides/install-aftertalk-chat`.
 - **6 parameterized URI templates:** `sessions/{session_id}/messages`, `services/{service_id}/snapshot`, `packets/{packet_id}`, `gui/state/{+path}`, `afp/{session_id}/{volume}/{+path}`, and `diskimage/{encoded_path}/{+inner_path}`.
-- **7 guided prompts:** `explore_appletalk_network`, `inspect_classic_mac_app`, `diagnose_appletalk_issue`, `install_vintage_software`, `bridge_local_macs_with_peer`, `script_classic_mac_app`, and `test_classic_mac_build`.
+- **8 guided prompts:** `explore_appletalk_network`, `inspect_classic_mac_app`, `diagnose_appletalk_issue`, `install_vintage_software`, `install_aftertalk_chat`, `bridge_local_macs_with_peer`, `script_classic_mac_app`, and `test_classic_mac_build`.
 - **Browser WebMCP (`/demo/`):** The interactive WebAssembly demo also exposes a 20-tool subset (`navigator.modelContext`), including `ppc_list_ports`, `gui_state`, and `gui_action` (with Network Map, Quick Look, and LaserWriter Utility support). Its `afp_manage_entry` can create a folder, rename, `move` an entry to another folder of the volume, or delete, and `afp_write_file` also takes a `resource_fork` and `finder_info` (base64, the latter as `afp_stat` returns it) so that a copied Mac file stays complete.
 
 ## Classic Mac resource inspection & 68K disassembly

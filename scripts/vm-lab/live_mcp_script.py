@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Runs AfterTalk Chat on an emulated Mac (8.1) with AppleScript, through `aft mcp`.
 
-AfterTalk's tools copy the program to the Mac, turn on Program Linking there and send it scripts. Needs the Mac
-program from `classic/` (see its README.md).
+AfterTalk's tools copy the program to the Mac and send it scripts. Then they install it in the other two ways of the
+guide that AfterTalk gives to assistants (`ClassicChatInstallGuide.swift`): with File Sharing, and from a shared disk.
+Needs the Mac program from `classic/` (see its README.md).
 
     sudo python3 scripts/vm-lab/live_mcp_script.py --aft aft-bin/aft
 """
@@ -10,6 +11,7 @@ program from `classic/` (see its README.md).
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
 import time
@@ -20,11 +22,14 @@ from typing import Any, Dict, List, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from live_chat_app import NAME, PROGRAM, ROOM, ROOT, named  # noqa: E402
-from live_mac import MENU_BAR_ROWS, Mac, Network, Server, log, print_screenshots  # noqa: E402
+from live_mac import MENU_BAR_ROWS, LiveMacError, Mac, Server, log, print_screenshots  # noqa: E402
 from live_mcp_chat import MCP  # noqa: E402
-from live_tests import APPLE_MENU, ASSISTANT_HOST, MAC_OS_81, boot_to_desktop  # noqa: E402
+from live_tests import APPLE_MENU, ASSISTANT_HOST, MAC_OS_81, Lab, boot_to_desktop  # noqa: E402
 
 PASSWORD = "secret8"  # At most 8 characters
+GUIDE = "aftertalk://guides/install-aftertalk-chat"
+FILE = "AfterTalkChat"  # The program's name in the files that Retro68 makes, and the name of the floppy disk
+HARD_DISK = "Macintosh HD"
 
 
 def empty_boxes(mac: Mac) -> List[Tuple[int, int]]:
@@ -110,6 +115,65 @@ def drive(mcp: MCP, room: Server, mac: Mac, program: Path, wire: Dict[str, Any])
         room.wait_for(line, 15)
 
 
+def script(mcp: MCP, linking: Dict[str, Any], text: str) -> None:
+    answer = json.loads(mcp.call("applescript_run", linking, script=text, default_target=ASSISTANT_HOST))
+    if not answer["ok"]:
+        raise LiveMacError(f"The script failed: {text}")
+
+
+def join(mcp: MCP, room: Server, ana: Dict[str, Any], name: str) -> None:
+    """Enter the room in the program that was just opened, and quit it."""
+    time.sleep(15)
+    mcp.call("ana_input", ana, action="type", text=name)
+    mcp.call("ana_input", ana, action="key", key="return", capture_screenshot=True, settle_ms=4000)
+    room.wait_for(f"{name} joined", 30)
+    mcp.call("ana_input", ana, action="key", key="q", modifiers=["command"])
+    room.wait_for(f"{name} left", 30)
+    time.sleep(3)
+
+
+def follow_guide(mcp: MCP, room: Server, lab: Lab, program: Path, wire: Dict[str, Any]) -> None:
+    """Install the program with File Sharing, then from a shared disk. `drive` has turned on sharing and linking."""
+    guide = mcp.read(GUIDE)
+    for tool in ("ana_copy_items", "afp_transfer", "applescript_run", "service_start"):
+        if tool not in guide:
+            raise LiveMacError(f"The guide does not mention {tool}")
+    password = {"mode": "password", "password": "xyzzy"}
+    ana = {**wire, "credentials": password, "target": ASSISTANT_HOST}
+    owner = {"mode": "password", "username": "Owner", "password": PASSWORD}
+    linking = {**wire, "credentials": owner}
+
+    # With File Sharing
+    mcp.call("talk_discover", wire, nbp_type="=", group_by_machine=True)
+    packed = {"kind": "archive", "source": {"kind": "local", "path": str(program)}}
+    original = json.loads(mcp.call("afp_stat", target=packed))
+    there = {"transport": {**wire["transport"], "host": ASSISTANT_HOST}, "credentials": owner}
+    session = json.loads(mcp.call("afp_connect", there))["session_id"]
+    mcp.call("afp_volumes", session_id=session, action="list")
+    copy = {"kind": "afp", "session_id": session, "volume": HARD_DISK, "path": f"/{FILE}"}
+    mcp.call("afp_transfer", source=packed, destination=copy)
+    copied = json.loads(mcp.call("afp_stat", target=copy))
+    for field in ("file_type", "creator", "data_fork_bytes", "resource_fork_bytes"):
+        if copied[field] != original[field]:
+            raise LiveMacError(f"{field} of the copy is {copied[field]}, not {original[field]}")
+    mcp.call("afp_disconnect", session_id=session)
+    script(mcp, linking, f'tell application "Finder" to open item "{HARD_DISK}:{FILE}"')
+    join(mcp, room, ana, "Grace")
+
+    # From a shared disk, which a person opens in the Chooser
+    disk = {"image_path": str(program.with_suffix(".dsk"))}
+    mcp.call("service_start", kind="afp_server", config={
+        **wire, "server_name": "AfterTalk Chat Disk", "enable_tcp": False, "volumes": [disk]})
+    lab.mount(mcp, FILE)
+    # In place of the person's drag to the hard disk. A copy of the program is there already.
+    script(mcp, linking, f'tell application "Finder" to make new folder at disk "{HARD_DISK}" with properties {{name:"Chat"}}')
+    script(mcp, linking, f'tell application "Finder" to duplicate item "{FILE}:{FILE}" to folder "{HARD_DISK}:Chat"')
+    script(mcp, linking, f'tell application "Finder" to open item "{HARD_DISK}:Chat:{FILE}"')
+    join(mcp, room, ana, "Alan")
+
+    mcp.call("service_start", kind="chat", config={**wire, "room": "Lounge"})
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--aft", type=Path, required=True)
@@ -117,22 +181,23 @@ def main() -> int:
     parser.add_argument("--print-screenshots", action="store_true", help="also write screenshots to the log as base64")
     args = parser.parse_args()
     aft = args.aft.resolve()
-    shots, work = ROOT / "shots" / "script", ROOT / "work" / "script"
-    for folder in (shots, work):
-        shutil.rmtree(folder, ignore_errors=True)
-        folder.mkdir(parents=True)
+    shutil.rmtree(ROOT / "shots" / "script", ignore_errors=True)
+    lab = Lab("script", MAC_OS_81, 21, aft, ROOT / "work", ROOT / "assets", ROOT / "shots")
+    shots, work, mac = lab.shots, lab.dir, lab.mac
+    shots.mkdir(parents=True, exist_ok=True)
     program = work / f"{NAME}.bin"
     program.write_bytes(named(args.program.read_bytes(), NAME))
-    with Network("afts") as network:
-        mac = Mac("mac-os-8.1", network, work, ROOT / "assets", shots, 91)
+    with lab:
+        network = lab.network
         room = Server("chat room", [str(aft), "--log-level", "debug", "chat", "serve", "--name", ROOM,
                                     "--interface", network.add_host_port("ch")], work / "room.log")
         mcp = None
         try:
-            mac.prepare()
             boot_to_desktop(mac, MAC_OS_81, 180)
             mcp = MCP(aft, shots, work / "mcp.log")
-            drive(mcp, room, mac, program, {"transport": {"type": "ethertalk", "interface": network.add_host_port("mc")}})
+            wire = {"transport": {"type": "ethertalk", "interface": network.add_host_port("mc")}}
+            drive(mcp, room, mac, program, wire)
+            follow_guide(mcp, room, lab, args.program.resolve(), wire)
             print("PASS")
             return 0
         except Exception:
@@ -142,7 +207,6 @@ def main() -> int:
         finally:
             if mcp:
                 mcp.stop()
-            mac.stop()
             room.stop()
             for path in (work / "mcp.log", work / "room.log"):
                 print(f"--- {path.name}\n" + "\n".join(path.read_text(errors="replace").splitlines()[-25:]) if path.exists() else "")

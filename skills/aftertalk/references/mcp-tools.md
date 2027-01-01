@@ -143,9 +143,9 @@ Enable profiles via `aft mcp --profile <all|core|services|p2p|mounts|remote|gui>
 
 ## MCP Resources & Guided Prompts
 
-- **Static resources:** `aftertalk://capabilities`, `aftertalk://interfaces`, `aftertalk://saved-servers`, `aftertalk://sessions`, `aftertalk://transfers`, `aftertalk://services`, `aftertalk://packets`, `aftertalk://network/topology`, `aftertalk://p2p/state`, `aftertalk://gui/state`.
+- **Static resources:** `aftertalk://capabilities`, `aftertalk://interfaces`, `aftertalk://saved-servers`, `aftertalk://sessions`, `aftertalk://transfers`, `aftertalk://services`, `aftertalk://packets`, `aftertalk://network/topology`, `aftertalk://p2p/state`, `aftertalk://gui/state`, `aftertalk://guides/install-aftertalk-chat` (how to put AfterTalk Chat on a classic Mac).
 - **Parameterized templates:** `aftertalk://sessions/{session_id}/messages`, `aftertalk://services/{service_id}/snapshot`, `aftertalk://packets/{packet_id}`, `aftertalk://gui/state/{+path}`, `aftertalk://afp/{session_id}/{volume}/{+path}`, `aftertalk://diskimage/{encoded_path}/{+inner_path}`.
-- **Guided prompts:** `explore_appletalk_network`, `inspect_classic_mac_app`, `diagnose_appletalk_issue`, `install_vintage_software`, `bridge_local_macs_with_peer`, `script_classic_mac_app`, `test_classic_mac_build`.
+- **Guided prompts:** `explore_appletalk_network`, `inspect_classic_mac_app`, `diagnose_appletalk_issue`, `install_vintage_software`, `install_aftertalk_chat`, `bridge_local_macs_with_peer`, `script_classic_mac_app`, `test_classic_mac_build`.
 
 ---
 
