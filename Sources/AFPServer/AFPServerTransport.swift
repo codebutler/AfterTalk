@@ -91,6 +91,10 @@ public protocol AFPServerSession: Sendable {
     /// Verified transport origin (local LAN vs P2P Trusted Peer vs P2P Public Guest).
     var sessionOrigin: AFPSessionOrigin { get }
 
+    /// False when the client's address belongs to a peer but the session was not opened over the peer's link
+    /// (``AFPServerConfig/peerLinkVerifier``).
+    var isOriginVerified: Bool { get }
+
     /// Receive the next AFP command from the client
     /// Blocks until a command is received or the session is closed
     func receiveCommand() async throws -> AFPIncomingCommand
@@ -149,6 +153,8 @@ public protocol AFPServerSession: Sendable {
 }
 
 extension AFPServerSession {
+    public var isOriginVerified: Bool { true }
+
     public func noteLogin(_ loggedIn: Bool) async {}
 
     public func beginDrain(reply: Int32) async {}

@@ -217,7 +217,7 @@ struct AFP11ServerTests {
         // AppleTalk-only default config
         let atConfig = AFPServerConfig(serverName: "MacPlusHost", enableAppleTalk: false, enableTCP: false)
         let atServer = try await AFPServerCore(config: atConfig, volumes: [volume])
-        let atRaw = await atServer.buildServerInfo(forTCP: false, tcpPort: nil)
+        let atRaw = atServer.buildServerInfo(forTCP: false, tcpPort: nil)
         let atInfo = try AFPServerInfo(data: atRaw)
         #expect(atInfo.afpVersions == ["AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"])
         #expect(atInfo.uamList == ["No User Authent"])
@@ -233,14 +233,14 @@ struct AFP11ServerTests {
             enableSLP: false
         )
         let tcpServer = try await AFPServerCore(config: tcpConfig, volumes: [volume])
-        let tcpRaw = await tcpServer.buildServerInfo(forTCP: true, tcpPort: 548)
+        let tcpRaw = tcpServer.buildServerInfo(forTCP: true, tcpPort: 548)
         let tcpInfo = try AFPServerInfo(data: tcpRaw)
         #expect(tcpInfo.afpVersions == ["AFP3.2", "AFP3.1", "AFPX03", "AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"])
         #expect(tcpInfo.serverFlags.contains(.supportsUTF8ServerName))
         #expect(tcpInfo.utf8ServerName == "DualHost")
 
         // Classic AppleTalk/ASP GetStatus on the same dual-stack server MUST NOT advertise AFP 3.x
-        let aspOnDualRaw = await tcpServer.buildServerInfo(forTCP: false, tcpPort: 548)
+        let aspOnDualRaw = tcpServer.buildServerInfo(forTCP: false, tcpPort: 548)
         let aspOnDualInfo = try AFPServerInfo(data: aspOnDualRaw)
         #expect(aspOnDualInfo.afpVersions == ["AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"])
         #expect(!aspOnDualInfo.serverFlags.contains(.supportsUTF8ServerName))
@@ -568,6 +568,15 @@ struct AFP11ServerTests {
         // Inside AppleTalk p. 13-19 explicit example: $32 / $5775 -> 'p2Wu' / 'pdos'
         let exampleFI = AFPProDOSInfo(fileType: 0x32, auxType: 0x5775).applyingToFinderInfo(Data(count: 32))
         #expect(String(decoding: exampleFI.prefix(8), as: UTF8.self) == "p2Wupdos")
+
+        // A bridge has only the Finder type: an auxiliary type goes into it, and a zero must replace it.
+        let withAux = gsApp.applyingToFinderInfo(s16FI, keepingAuxType: true)
+        #expect(AFPProDOSInfo.derivedFromFinderInfo(withAux) == gsApp)
+        let cleared = AFPProDOSInfo(fileType: 0xB3, auxType: 0).applyingToFinderInfo(withAux, keepingAuxType: true)
+        #expect(AFPProDOSInfo.derivedFromFinderInfo(cleared, existingAuxType: 0xDB03) == AFPProDOSInfo(fileType: 0xB3, auxType: 0))
+
+        let text = AFPProDOSInfo(fileType: 0x04, auxType: 0).applyingToFinderInfo(withAux, keepingAuxType: true)
+        #expect(String(decoding: text.prefix(8), as: UTF8.self) == "TEXTpdos")
 
         // FinderInfo -> ProDOS round-trips (including Special Format #1 'p'XYY and #2 'XX  ')
         #expect(AFPProDOSInfo.derivedFromFinderInfo(txtFI) == AFPProDOSInfo(fileType: 0x04, auxType: 0x0000))

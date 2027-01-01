@@ -143,6 +143,9 @@ public struct ServerFileInfo: Sendable {
     public var dataForkLength: Int64 = 0
     public var resourceForkLength: Int64 = 0
     public var offspringCount: UInt16 = 0
+    /// The object's permission bits (`rwxrwxrwx`) on the server's disk. Nil where the volume keeps none, and then
+    /// clients get the usual ones (AFP 3.0+ `UnixPrivs`, bit 15 `0x8000`).
+    public var unixMode: UInt16?
 
     public init() {}
 }
@@ -1188,7 +1191,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.creationDate = creationDateCache[rootKey]
                 ?? afpTimestamp(from: Self.creationDate(of: resolvedRoot) ?? created ?? Date())
             info.modificationDate = afpTimestamp(from: modified ?? Date())
-            if let finderInfo = finderInfoCache[rootKey] ?? storedFinderInfo(resolvedURL: resolvedRoot, relativePath: "") {
+            info.unixMode = Self.unixMode(of: resolvedRoot)
+            if let finderInfo = finderInfo(at: rootKey, resolvedURL: resolvedRoot, relativePath: "") {
                 info.finderInfo = finderInfo
             }
             // The System 7.5 Finder trusts this count when a whole volume is dragged to another
@@ -1607,6 +1611,13 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             parsedProDOS = decoded
         }
 
+        // Bit 15 (0x8000): AFP 3.0+ UNIX privileges, of which the permission bits are kept. The server always acts as
+        // the user who runs it, so the owner and group stay. This is the one change that the host can refuse, so it
+        // comes first: a request that fails has changed nothing.
+        if params.bitmap & SettableFileDirParams.unixPrivsBit != 0 {
+            try setUnixMode(params.unixPermissions, isDirectory: isDir.boolValue, resolvedURL: resolvedURL)
+        }
+
         // Bit 0 (0x0001): File/Directory Attributes (bit 15 = Set/Clear flag; Inside AppleTalk pp. 13-17, 13-20–13-21).
         if params.bitmap & SettableFileDirParams.attributesBit != 0 {
             let mask = params.attributes & 0x7FFF
@@ -1621,14 +1632,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         // Capture existing FinderInfo before overwriting so we can apply Inside AppleTalk p. 13-19's
         // bidirectional FinderInfo <-> ProDOSInfo derivation only when fdType/fdCreator actually change.
-        let previousFinderInfo: Data = finderInfoCache[key]
-            ?? storedFinderInfo(resolvedURL: resolvedURL, relativePath: relativePath)
-            ?? Data(count: 32)
+        let previousFinderInfo = finderInfo(at: key, resolvedURL: resolvedURL, relativePath: relativePath) ?? Data(count: 32)
 
         // Bit 5 (0x0020): 32-byte FinderInfo (FInfo + FXInfo for files, DInfo + DXInfo for folders).
         if settingFinderInfo {
-            finderInfoCache[key] = params.finderInfo
-            persistFinderInfo(params.finderInfo, isDirectory: isDir.boolValue, resolvedURL: resolvedURL, relativePath: relativePath)
+            keepFinderInfo(
+                params.finderInfo, at: key, isDirectory: isDir.boolValue, resolvedURL: resolvedURL, relativePath: relativePath)
             // Inside AppleTalk pp. 13-19–13-20: if FinderInfo is set without ProDOSInfo on a file,
             // derive ProDOSInfo only when fdType or fdCreator actually changed.
             if !settingProDOSInfo && !isDir.boolValue {
@@ -1653,8 +1662,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 // Inside AppleTalk p. 13-19: if ProDOSInfo is set without FinderInfo on a file,
                 // derive FinderInfo (fdCreator='pdos', mapped fdType) preserving bytes 8..<32.
                 let derivedFinderInfo = pd.applyingToFinderInfo(previousFinderInfo)
-                finderInfoCache[key] = derivedFinderInfo
-                persistFinderInfo(derivedFinderInfo, isDirectory: false, resolvedURL: resolvedURL, relativePath: relativePath)
+                keepFinderInfo(derivedFinderInfo, at: key, isDirectory: false, resolvedURL: resolvedURL, relativePath: relativePath)
             }
         }
 
@@ -1811,18 +1819,61 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         try relativePath.isEmpty ? contained("._.") : sidecar(relativePath)
     }
 
+    /// An object's FinderInfo. It is read from the disk, where programs on this computer can change it too, unless
+    /// what a client set could not be saved there.
+    private func finderInfo(at key: [UInt8], resolvedURL: URL, relativePath: String) -> Data? {
+        finderInfoCache[key] ?? storedFinderInfo(resolvedURL: resolvedURL, relativePath: relativePath)
+    }
+
     /// Keep FinderInfo on disk so Type, Creator and icon positions survive a server restart. On
-    /// failure it is still served from memory while the server runs.
-    private func persistFinderInfo(_ finderInfo: Data, isDirectory: Bool, resolvedURL: URL, relativePath: String) {
+    /// failure it is served from memory while the server runs.
+    private func keepFinderInfo(
+        _ finderInfo: Data, at key: [UInt8], isDirectory: Bool, resolvedURL: URL, relativePath: String
+    ) {
+        finderInfoCache[key] = nil
         #if os(macOS)
-        MetadataPreserver.setFinderInfo(FinderInfo(data: finderInfo, isDirectory: isDirectory), at: resolvedURL.path)
+        if !MetadataPreserver.setFinderInfo(FinderInfo(data: finderInfo, isDirectory: isDirectory), at: resolvedURL.path) {
+            logger.warning("FinderInfo could not be saved")
+            finderInfoCache[key] = finderInfo
+        }
         #else
         do {
             try AppleDoubleSidecar.writeFinderInfo(finderInfo, at: finderInfoSidecar(relativePath))
         } catch {
             logger.warning("FinderInfo could not be saved: \(error)")
+            finderInfoCache[key] = finderInfo
         }
         #endif
+    }
+
+    /// The permission bits of a file or folder, without the special ones (setuid, setgid, sticky).
+    private static func unixMode(of url: URL) -> UInt16? {
+        allModeBits(of: url).map { $0 & 0o777 }
+    }
+
+    /// The permission bits of a file or folder with the special ones.
+    private static func allModeBits(of url: URL) -> UInt16? {
+        var info = stat()
+        guard unsafe stat(url.path, &info) == 0 else { return nil }
+        return UInt16(truncatingIfNeeded: info.st_mode) & 0o7777
+    }
+
+    /// Changes the permission bits of a file or folder as `chmod` on a client asks for.
+    ///
+    /// The server's own user keeps the access it needs to go on serving the object, and write permission for the group
+    /// or others is never added: it would let other users of this computer change what is shared. The special bits stay as
+    /// they are, because clients don't see them: without its sticky bit, a folder would let its group delete the files
+    /// of others.
+    private func setUnixMode(_ permissions: UInt32, isDirectory: Bool, resolvedURL: URL) throws {
+        guard let current = Self.allModeBits(of: resolvedURL) else { throw AFPVolumeError.accessDenied }
+        let wanted = UInt16(truncatingIfNeeded: permissions) & 0o777
+        let mode = wanted & ~(0o022 & ~current) | (isDirectory ? 0o700 : 0o600) | (current & 0o7000)
+        guard mode != current else { return }
+        do {
+            try FileManager.default.setAttributes([.posixPermissions: Int(mode)], ofItemAtPath: resolvedURL.path)
+        } catch {
+            throw AFPVolumeError(.accessDenied, "permissions could not be changed: \(error.localizedDescription)")
+        }
     }
 
     // MARK: - Private Helpers
@@ -2048,18 +2099,16 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.modificationDate = afpTimestamp(from: modified)
         }
 
+        info.unixMode = Self.unixMode(of: resolvedURL)
+
         if !info.isDirectory {
             info.dataForkLength = Int64(resourceValues.fileSize ?? 0)
             logger.debug("buildFileInfo: \(url.lastPathComponent) dataForkLength=\(info.dataForkLength)")
 
-            // Load persisted 32-byte HFS FinderInfo: check in-memory cache first (populated by
-            // `FPSetFileDirParms` on both macOS and Linux), then macOS `com.apple.FinderInfo` xattr.
             let key = pathKey(relativePath)
             info.attributes = attributesCache[key] ?? 0
             info.backupDate = backupDateCache[key] ?? 0x8000_0000
-            if let cachedFinderInfo = finderInfoCache[key], cachedFinderInfo.count == 32 {
-                info.finderInfo = cachedFinderInfo
-            } else if let stored = storedFinderInfo(resolvedURL: resolvedURL, relativePath: relativePath) {
+            if let stored = finderInfo(at: key, resolvedURL: resolvedURL, relativePath: relativePath) {
                 info.finderInfo = stored
             }
 
@@ -2131,9 +2180,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.attributes = attributesCache[key] ?? 0
             info.backupDate = backupDateCache[key] ?? 0x8000_0000
             info.proDOSInfo = (proDOSInfoCache[key] ?? AFPProDOSInfo.defaultDirectory).wireData
-            if let cachedFinderInfo = finderInfoCache[key], cachedFinderInfo.count == 32 {
-                info.finderInfo = cachedFinderInfo
-            } else if let stored = storedFinderInfo(resolvedURL: resolvedURL, relativePath: relativePath) {
+            if let stored = finderInfo(at: key, resolvedURL: resolvedURL, relativePath: relativePath) {
                 info.finderInfo = stored
             }
             info.offspringCount = offspringCount(ofDirectoryAt: url, relativePath: relativePath)

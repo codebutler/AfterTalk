@@ -12,6 +12,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import Utilities
 
 /// Accumulates incoming data and extracts complete DSI packets
 /// This allows testing of frame parsing without network I/O
@@ -102,7 +103,7 @@ public struct DSIFramer: Sendable {
                 : Data()
 
             // Remove processed data
-            buffer.removeFirst(totalNeeded)
+            buffer.discardFirst(totalNeeded)
 
             packets.append(Packet(header: header, payload: payload))
         }

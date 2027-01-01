@@ -195,6 +195,12 @@ public actor AFPSessionHandler {
         return .localLAN
     }
 
+    /// The origin that decides how the client may log in. Only a session that came over the peer's link gets a
+    /// peer's login without a password.
+    var loginOrigin: AFPSessionOrigin {
+        session.isOriginVerified ? resolvedSessionOrigin : .localLAN
+    }
+
     /// What the host sees of this session.
     func snapshot() -> AFPServerSessionInfo {
         let origin = resolvedSessionOrigin

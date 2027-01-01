@@ -169,6 +169,23 @@ struct LocalVolumeNameTests {
         }
     }
 
+    @Test("A type that a program on this computer gives a file is seen after a client has set one")
+    func finderInfoChangedOnHost() async throws {
+        try await withVolume { volume, root in
+            try await volume.createFile(directoryID: 2, name: "Note")
+            var params = SettableFileDirParams()
+            params.bitmap = SettableFileDirParams.finderInfoBit
+            params.finderInfo = Data("TEXTttxt".utf8) + Data(count: 24)
+            try await volume.setFileDirParams(directoryID: 2, path: "Note", params: params)
+            // Another server for the same folder writes to the same place that other programs do.
+            let host = LocalFilesystemVolume(name: "Names", volumeID: 1, rootPath: root)
+            params.finderInfo = Data("TEXTMSWD".utf8) + Data(count: 24)
+            try await host.setFileDirParams(directoryID: 2, path: "Note", params: params)
+            let seen = try await volume.getFileDirParams(directoryID: 2, path: "Note").finderInfo
+            #expect(Data(seen.prefix(8)) == Data("TEXTMSWD".utf8))
+        }
+    }
+
     @Test("A host folder with the name of a resource fork file is left alone")
     func folderInPlaceOfSidecar() async throws {
         try await withVolume { volume, root in

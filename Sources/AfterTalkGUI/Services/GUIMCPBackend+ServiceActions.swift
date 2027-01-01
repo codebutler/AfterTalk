@@ -433,7 +433,7 @@ extension GUIMCPBackend {
             answer["ok"] = true
         case "list_snapshots":
             let jobID = try jobID()
-            let snapshots = try await manager.listSnapshots(forJobID: jobID).map { $0.withoutEntries() }
+            let snapshots = try await manager.listSnapshots(forJobID: jobID)
             answer["job_id"] = .string(jobID)
             answer["count"] = .int(snapshots.count)
             answer["snapshots"] = DaemonValue.fromEncodable(snapshots)

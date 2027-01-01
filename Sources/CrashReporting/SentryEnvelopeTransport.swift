@@ -211,6 +211,9 @@ public actor PendingCrashUploader {
         let authHeader = dsn.authHeader()
 
         for fileURL in crashFiles {
+            // Crash reports were turned off. The files stay until they are turned on again, or get too old.
+            if Task.isCancelled { break }
+
             // 1. Check age based on filesystem mtime first.
             if let values = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
                let modifiedAt = values.contentModificationDate,
@@ -273,6 +276,8 @@ public actor PendingCrashUploader {
                     }
                 }
             } catch {
+                // Not the fault of the report, so it doesn't count as a failed try.
+                if Task.isCancelled { break }
                 logger.debug("Pending crash upload failed: \(error.localizedDescription)")
                 if recordFailureAndShouldDiscard(fileURL) {
                     deletedMaxRetries += 1

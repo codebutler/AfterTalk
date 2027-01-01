@@ -448,7 +448,7 @@ struct DSIServerTests {
         // 1. Verify raw FPGetSrvrInfo header includes non-zero volumeIconOffset >= 0x2a (42)
         //    and 256-byte ICN# (prevents AppleShare 3.7.4/3.8.8 FSMT 1801 `lea (-0x2a, A2), A1`
         //    NULL-dereference Bus Error at 0xFFFFFFD6 on AFP2.2).
-        let rawSrvrInfo = await server.buildServerInfo(forTCP: true, tcpPort: 548)
+        let rawSrvrInfo = server.buildServerInfo(forTCP: true, tcpPort: 548)
         let volIconOffset = UInt16(rawSrvrInfo[6]) << 8 | UInt16(rawSrvrInfo[7])
         #expect(volIconOffset >= UInt16(AFPServerCore.minimumSafeVolumeIconOffset))
         #expect(Int(volIconOffset) + 256 <= rawSrvrInfo.count)
@@ -475,7 +475,7 @@ struct DSIServerTests {
             ),
             volumes: [volume]
         )
-        let minimalInfo = await minimalServer.buildServerInfo(forTCP: true, tcpPort: 548)
+        let minimalInfo = minimalServer.buildServerInfo(forTCP: true, tcpPort: 548)
         let minimalIconOffset = UInt16(minimalInfo[6]) << 8 | UInt16(minimalInfo[7])
         #expect(minimalIconOffset >= 0x2A)
         #expect(try AFPServerInfo(data: minimalInfo).volumeIconAndMask?.count == 256)

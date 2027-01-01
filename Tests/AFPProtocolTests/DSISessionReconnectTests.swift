@@ -125,3 +125,71 @@ private actor ReconnectTransport: DSIFrameTransport {
         while requests.count < count { await Task.yield() }
     }
 }
+
+@Suite("A server that has stopped reading")
+struct DSIStoppedServerTests {
+    @Test("Its requests do not pile up answers, and closing does not wait for it")
+    func stoppedServer() async throws {
+        let transport = StoppedTransport()
+        let session = DSISession(frameTransport: transport)
+        try await session.connect()
+        try await session.openSession()
+        for id in 0..<2_000 as Range<UInt16> {
+            await transport.deliver(id % 2 == 0 ? DSIPacketBuilder.ticklePacket(requestID: id) : Self.attention(id))
+        }
+        while await !transport.hasReadAll { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await (1...20).contains(transport.heldSends.count))
+
+        await session.disconnect()
+        #expect(await transport.heldSends.isEmpty)
+    }
+
+    /// DSIAttention request without an attention code.
+    private static func attention(_ id: UInt16) -> Data {
+        Data([0, 8, UInt8(id >> 8), UInt8(id & 255)] + [UInt8](repeating: 0, count: 12))
+    }
+}
+
+/// Answers DSIOpenSession, and takes nothing after it until the connection is closed.
+private actor StoppedTransport: DSIFrameTransport {
+    private(set) var heldSends: [CheckedContinuation<Void, any Error>] = []
+    private var inbox: [Data] = []
+    private var receiver: CheckedContinuation<Data, any Error>?
+    private var isConnected = false
+
+    var hasReadAll: Bool { inbox.isEmpty && receiver != nil }
+
+    func connect() async throws { isConnected = true }
+
+    func disconnect() async {
+        isConnected = false
+        heldSends.forEach { $0.resume(throwing: DSIError.connectionClosed) }
+        heldSends = []
+        receiver?.resume(throwing: DSIError.connectionClosed)
+        receiver = nil
+    }
+
+    func send(_ frame: Data) async throws {
+        let header = [UInt8](frame.prefix(4))
+        guard header[1] == DSICommand.openSession.rawValue else {
+            return try await withCheckedThrowingContinuation { heldSends.append($0) }
+        }
+        deliver(Data([1, header[1], header[2], header[3]] + [UInt8](repeating: 0, count: 12)))
+    }
+
+    func deliver(_ frame: Data) {
+        if let receiver {
+            self.receiver = nil
+            receiver.resume(returning: frame)
+        } else {
+            inbox.append(frame)
+        }
+    }
+
+    func recv() async throws -> Data {
+        guard isConnected else { throw DSIError.notConnected }
+        if !inbox.isEmpty { return inbox.removeFirst() }
+        return try await withCheckedThrowingContinuation { receiver = $0 }
+    }
+}

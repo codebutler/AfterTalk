@@ -11,6 +11,7 @@ public import Foundation
 import Foundation
 #endif
 import Logging
+import Utilities
 #if !os(WASI)
 import Dispatch
 import NIOCore
@@ -1525,7 +1526,7 @@ public actor UserspaceNATEngine: MacIPUplink {
             // acknowledge (RFC 1122 section 4.2.3.4).
             if chunkLen < wanted && !flow.unacked.isEmpty { break }
             let chunk = Data(flow.sendBuffer.prefix(chunkLen))
-            flow.sendBuffer.removeFirst(chunkLen)
+            flow.sendBuffer.discardFirst(chunkLen)
 
             let seq = flow.serverNextSeq
             let isLastBuffered = flow.sendBuffer.isEmpty

@@ -91,7 +91,7 @@ struct Get: AsyncParsableCommand {
         info: AFPFileInfo,
         localPath: String
     ) async throws {
-        guard let safeRootName = sanitizeLocalComponent(rootName) else {
+        guard let safeRootName = sanitizeLocalComponent(rootName).map(MacZipEntry.component(named:)) else {
             throw ValidationError("Invalid remote name '\(remotePath.string)'")
         }
 
@@ -180,11 +180,14 @@ struct Get: AsyncParsableCommand {
                 }
                 let children = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
                 try limit.count(items: children.count)
+                var folderNames: Set<String> = []
                 for child in children {
-                    guard let safeComp = sanitizeLocalComponent(AFPPath(components: [child.name]).localName) else {
+                    guard var safeComp = sanitizeLocalComponent(AFPPath(components: [child.name]).localName)
+                        .map(MacZipEntry.component(named:)) else {
                         skipped.append((prefix + [child.name]).joined(separator: "/"))
                         continue
                     }
+                    if child.isDirectory { safeComp = MacZipEntry.folderComponent(safeComp, taken: &folderNames) }
                     let components = prefix + [safeComp]
                     // The archive's directory, with all paths, stays in memory until the end.
                     try limit.count(path: components.joined(separator: "/"))

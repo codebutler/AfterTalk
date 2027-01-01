@@ -468,7 +468,7 @@ final class AFPServerSharedState: @unchecked Sendable {
     private var sessionTokens: [Data: SessionTokenRecord] = [:]
     /// Cached per-transport `FPGetSrvrInfo` payloads populated by ``AFPServerCore/start()``
     /// so in-session `FPGetSrvrInfo` (`0x0F`) commands return byte-identical replies to `GetStatus`.
-    private var serverInfos: [AFPTransportKind: (local: Data, peer: Data)] = [:]
+    private var serverInfos: [AFPTransportKind: @Sendable (_ isP2P: Bool) -> Data] = [:]
     /// Callback wired by ``AFPServerCore`` so `FPDisconnectOldSession` (`0x41`) can terminate
     /// the prior session immediately after verifying same-user ownership.
     private var disconnectSessionHandler: (@Sendable (UInt32) async -> Void)?
@@ -779,14 +779,14 @@ final class AFPServerSharedState: @unchecked Sendable {
         }
     }
 
-    /// Store pre-built `FPGetSrvrInfo` payloads for in-session `0x0F` queries.
-    func setServerInfo(_ local: Data, forPeers peer: Data, on transport: AFPTransportKind) {
-        lock.withLock { serverInfos[transport] = (local, peer) }
+    /// Store what builds the `FPGetSrvrInfo` payload for in-session `0x0F` queries.
+    func setServerInfo(on transport: AFPTransportKind, _ build: @escaping @Sendable (_ isP2P: Bool) -> Data) {
+        lock.withLock { serverInfos[transport] = build }
     }
 
-    /// Retrieve the cached `FPGetSrvrInfo` payload matching a session's transport and P2P origin.
+    /// The `FPGetSrvrInfo` payload matching a session's transport and P2P origin.
     func serverInfo(on transport: AFPTransportKind, isP2P: Bool) -> Data? {
-        lock.withLock { serverInfos[transport].map { isP2P ? $0.peer : $0.local } }
+        lock.withLock { serverInfos[transport] }?(isP2P)
     }
 
     /// Wire the server callback used by `FPDisconnectOldSession` (`0x41`) to drain and close an old session.
@@ -1525,13 +1525,16 @@ public actor AFPServerCore {
             return
         }
 
-        let dsiInfo = buildServerInfo(
-            forTCP: true,
-            tcpPort: resolvedTCPPort,
-            origin: .localLAN,
-            transportKind: .tcp
-        )
-        shared.setServerInfo(dsiInfo, forPeers: dsiInfo, on: .tcp)
+        // Built for each request, because it has this computer's addresses, and these can change while the server runs.
+        let dsiInfo: @Sendable () -> Data = { [weak self, resolvedTCPPort] in
+            self?.buildServerInfo(
+                forTCP: true,
+                tcpPort: resolvedTCPPort,
+                origin: .localLAN,
+                transportKind: .tcp
+            ) ?? Data()
+        }
+        shared.setServerInfo(on: .tcp) { _ in dsiInfo() }
         shared.setDisconnectSessionHandler { [weak self] oldSessionID in
             await self?.disconnectSession(id: oldSessionID, grace: .zero, replyTimeout: .seconds(2))
         }
@@ -1677,20 +1680,22 @@ public actor AFPServerCore {
     private func prepare(_ listener: ASPServer, tcpPort: UInt16?) async {
         // Which login methods are offered can depend on the kind of network.
         let kind = listener.transportKind
-        func build(_ origin: AFPSessionOrigin) -> Data {
-            buildServerInfo(forTCP: false, tcpPort: tcpPort, origin: origin, transportKind: kind)
+        let build: @Sendable (_ isP2P: Bool) -> Data = { [weak self] isP2P in
+            self?.buildServerInfo(
+                forTCP: false, tcpPort: tcpPort, origin: isP2P ? .p2pTrusted(peerID: "", displayName: "") : .localLAN,
+                transportKind: kind
+            ) ?? Data()
         }
-        let info = build(.localLAN)
-        let peerInfo = build(.p2pTrusted(peerID: "", displayName: ""))
-        shared.setServerInfo(info, forPeers: peerInfo, on: kind)
-        await listener.setServerInfo(info)
-        if let originResolver = config.sessionOriginResolver {
-            // Advertise "No User Authent" (Guest) in ASPGetStatus/FPGetSrvrInfo to verified
-            // P2P peer networks even when LAN allowGuest == false, while continuing to omit
-            // Guest for local LAN requesters.
-            await listener.setServerInfoProvider { requester in
-                originResolver(requester).isVerifiedP2PPeer ? peerInfo : info
-            }
+        shared.setServerInfo(on: kind, build)
+        // Advertise "No User Authent" (Guest) in ASPGetStatus/FPGetSrvrInfo to verified
+        // P2P peer networks even when LAN allowGuest == false, while continuing to omit
+        // Guest for local LAN requesters. Built for each request: this computer's addresses can change.
+        let originResolver = config.sessionOriginResolver
+        if let originResolver {
+            await listener.setPeerChecks(origin: originResolver, arrivedOverLink: config.peerLinkVerifier)
+        }
+        await listener.setServerInfoProvider { requester in
+            build(originResolver?(requester).isVerifiedP2PPeer ?? false)
         }
         await listener.registerNBP(object: config.serverName, type: "AFPServer", zone: "*")
     }
@@ -2016,7 +2021,7 @@ public actor AFPServerCore {
     ///   when `enableTCP == false` (`includeTCPMeta == false`), explicitly clears both bits so the
     ///   server never advertises `supportsServerSignature` without writing the 16-byte signature
     ///   (verified against `ASIP 6.2.0 SetupGetStatus @ 1006ff9c`).
-    var advertisedFlags: UInt16 {
+    nonisolated var advertisedFlags: UInt16 {
         var flags = config.serverFlags
         if config.supportsPasswordChange {
             flags |= AFPServerFlags.supportsChangePassword
@@ -2112,7 +2117,7 @@ public actor AFPServerCore {
     ///   ``AFPServerConfig/advertisedUAMs(for:)`` (verified P2P peers always see `"No User Authent"`
     ///   even when local LAN `allowGuest == false`). They never see the TCP address, and are told the
     ///   same as by a server without TCP.
-    func buildServerInfo(
+    nonisolated func buildServerInfo(
         forTCP: Bool,
         tcpPort: UInt16?,
         origin: AFPSessionOrigin = .localLAN,

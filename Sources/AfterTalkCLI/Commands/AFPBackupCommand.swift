@@ -232,7 +232,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
                 health: health.health.rawValue,
                 overdueWarning: health.overdueWarning,
                 snapshotCount: snapshots.count,
-                snapshots: snapshots.map { $0.withoutEntries() }
+                snapshots: snapshots
             )
             printJSON(payload)
             return

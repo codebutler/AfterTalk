@@ -31,6 +31,12 @@ import Testing
         #expect(result == Data([0x80]))
     }
 
+    /// Also without Foundation's own normalization, which the browser build doesn't have.
+    @Test func encodeDecomposedAccents() {
+        #expect(MacRomanCodec.encode("Cafe\u{301} A\u{30A}") == MacRomanCodec.encode("Caf\u{E9} \u{C5}"))
+        #expect(MacRomanCodec.encode("Cafe\u{301}") == Data([0x43, 0x61, 0x66, 0x8E]))
+    }
+
     @Test func decodeSpecialCharacters() {
         // 0x80 = A-umlaut in MacRoman
         let data = Data([0x80])

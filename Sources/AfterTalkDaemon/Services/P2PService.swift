@@ -25,6 +25,7 @@ final class DaemonPeerLink: Sendable {
         config.sessionOriginResolver = { [self] address in
             manager?.makeAFPSessionOriginResolver()(address) ?? .localLAN
         }
+        config.peerLinkVerifier = { [self] opening in manager?.takeDelivery(of: opening) ?? false }
         config.dynamicAccessResolver = { [self] volumeID, origin, user, isGuest in
             guard origin != .localLAN else { return nil }
             // No manager, no peers: not reached. Hidden is the safe answer.
