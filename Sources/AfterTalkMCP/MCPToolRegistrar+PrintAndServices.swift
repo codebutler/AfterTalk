@@ -36,7 +36,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "print_send",
-            description: "Send a local file (.ps, .pdf, .txt, .png, .jpg, or raw printer stream), inline text, or PostScript payload to a LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, or Color StyleWriter 6500 over PAP. Color StyleWriters that a Mac shares only take jobs from Macs with their driver.",
+            description: "Send a local file (.ps, .pdf, .txt, .png, .jpg, or raw printer stream), inline text, or PostScript payload to a LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, or Color StyleWriter 6500 over PAP. Only a LaserWriter takes PostScript and PDF. Color StyleWriters that a Mac shares only take jobs from Macs with their driver.",
             inputSchema: objSchema(
                 properties: [
                     "printer": ["type": "string"],

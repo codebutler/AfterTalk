@@ -768,6 +768,10 @@ public enum PrintOutputBackend {
         if ext == "pdf" || data.starts(with: Data("%PDF-".utf8)) {
             throw PrintBackendError.unsupportedInputFormat("PDF files can only be sent to a PostScript printer")
         }
+        // Printed as text, a PostScript file would come out as its source code.
+        if ext == "ps" || ext == "eps" || data.starts(with: Data("%!".utf8)) || data.starts(with: Data("\u{04}%!".utf8)) {
+            throw PrintBackendError.unsupportedInputFormat("PostScript files can only be sent to a PostScript printer")
+        }
         let signatures: [Data] = [
             Data(RasterPageEncoder.pngSignature),
             Data([0xFF, 0xD8, 0xFF]),

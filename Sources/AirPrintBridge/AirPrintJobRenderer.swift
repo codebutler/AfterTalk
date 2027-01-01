@@ -325,13 +325,18 @@ public enum AirPrintJobRenderer {
         let isPicture = format == .png || format == .jpeg
         // A sheet loses the edges that the printer can't reach. At the bottom, rows beyond them would move on to the
         // next sheet.
+        func paper(for page: RasterPage) -> PCLPaper? {
+            isPicture ? nil : PCLPaper(holding: Double(page.height) / Double(page.dpiY))
+        }
         func height(of page: RasterPage) -> Int {
             if isPicture { return area.height }
             guard let edges = targetPrinterType.sheetEdges else { return .max }
             // A page shorter than Letter paper, such as a label, goes on a Letter sheet and keeps its size.
+            guard targetPrinterType == .epsonStylus else {
+                return Int((paper(for: page) ?? .letter).height * Double(area.dpi)) - edges
+            }
             let sheet = max(11 * area.dpi, page.height * area.dpi / page.dpiY)
             let rows = sheet - edges
-            guard targetPrinterType == .epsonStylus else { return rows }
             // Whole bands, so that the last one doesn't reach past the edge either.
             return rows / ESCP2Encoder.bandHeight * ESCP2Encoder.bandHeight
         }
@@ -356,7 +361,9 @@ public enum AirPrintJobRenderer {
                     colorMode: colorMode
                 )
             case .colorStyleWriter6500:
-                encoded = VintagePrinterEncoder.encodeImageForColorStyleWriter6500(dithered, color: colorMode)
+                encoded = VintagePrinterEncoder.encodeImageForColorStyleWriter6500(
+                    dithered, color: colorMode, paper: paper(for: page)
+                )
             case .deskWriter, .styleWriter:
                 encoded = VintagePrinterEncoder.encodeImageForDeskWriter(
                     dithered,

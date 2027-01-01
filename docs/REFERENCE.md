@@ -619,7 +619,7 @@ aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
 
 ### AppleTalk Printing (`aft print`)
 
-Discover classic AppleTalk printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **EPSON Stylus**, and **Color StyleWriter / GrayShare**), query live PAP status, print PostScript/PDF/images/text to real vintage printers (all but the StyleWriters that a Mac shares), or host multiple virtual AppleTalk printers simultaneously (supports EtherTalk, `--ltoudp`, `--serial-device` TashTalk, `--aurp`, and RFC 1179 `--lpr`):
+Discover classic AppleTalk printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **EPSON Stylus**, and **Color StyleWriter / GrayShare**), query live PAP status, print images and text to real vintage printers (all but the StyleWriters that a Mac shares) and PostScript/PDF to LaserWriters, or host multiple virtual AppleTalk printers simultaneously (supports EtherTalk, `--ltoudp`, `--serial-device` TashTalk, `--aurp`, and RFC 1179 `--lpr`):
 
 ```bash
 # Discover all classic AppleTalk printers and query live PAP status (filter optionally with --type)

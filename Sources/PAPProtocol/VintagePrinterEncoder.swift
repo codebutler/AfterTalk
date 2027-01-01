@@ -23,6 +23,29 @@
 
 public import Foundation
 
+/// A paper size that PCL printers know, as `ESC & l <n> A` takes it (*HP PCL 5 Printer Language Technical Reference
+/// Manual*, Ch. 5, "Page Size").
+public enum PCLPaper: Int, Sendable, CaseIterable {
+    case letter = 2
+    case a4 = 26
+    case legal = 3
+
+    /// In inches.
+    public var height: Double {
+        switch self {
+        case .letter: 11
+        case .a4: 11.69
+        case .legal: 14
+        }
+    }
+
+    /// The shortest paper that holds a page of this height, in inches. Small pages, such as labels, go on Letter.
+    public init(holding height: Double) {
+        // A raster can be a few dots taller than its paper.
+        self = Self.allCases.first { height < $0.height + 0.1 } ?? .legal
+    }
+}
+
 /// Pure-Swift encoders producing wire-ready print job streams for physical vintage
 /// AppleTalk printers (`ImageWriter`, `LQ`, `DeskWriter`, and `StyleWriter` text/PCL3).
 public enum VintagePrinterEncoder {
@@ -359,11 +382,15 @@ public enum VintagePrinterEncoder {
     /// series): four planes, black first, at 300 dpi (`doc/reports.txt` of Martin Lottermoser's `pcl3` 3.3, in
     /// Ghostscript). `ESC & l 0 L` turns off the perforation skip and with it the top margin of half an inch
     /// (`pclgen.c`, same source).
-    public static func encodeImageForColorStyleWriter6500(_ page: RasterPage, color: Bool) -> Data {
+    ///
+    /// - Parameter paper: The sheet to print on, or `nil` for the size that the printer is set to.
+    public static func encodeImageForColorStyleWriter6500(
+        _ page: RasterPage, color: Bool, paper: PCLPaper? = nil
+    ) -> Data {
         Data("\u{1B}%-12345X@PJL ENTER LANGUAGE=PCL3GUI\n".utf8)
             + encodeImageForDeskWriter(
                 page, colorMode: color ? .kcmy : .monochrome, compression: .tiffPackBits, dpi: 300,
-                setup: "\u{1B}&l1H\u{1B}&l0L"
+                setup: (paper.map { "\u{1B}&l\($0.rawValue)A" } ?? "") + "\u{1B}&l1H\u{1B}&l0L"
             )
             + Data("\u{1B}%-12345X".utf8)
     }

@@ -21,6 +21,14 @@ struct ColorStyleWriter6500Tests {
         #expect(!ClassicPrinterType.hostable.contains(.colorStyleWriter6500))
     }
 
+    @Test("A PostScript file is refused, not printed as its source code", arguments: [ClassicPrinterType.colorStyleWriter6500, .deskWriter])
+    func postScript(_ printer: ClassicPrinterType) throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).txt")
+        try Data("%!PS-Adobe-3.0\nshowpage\n".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(throws: PrintBackendError.self) { try PrintOutputBackend.prepareJob(from: file, for: printer) }
+    }
+
     @Test("A picture starts like a job of Apple's driver, and has four inks at 300 dpi", arguments: [false, true])
     func picture(_ color: Bool) throws {
         var page = RasterPage(width: 72, height: 36, dpiX: 72, dpiY: 72)

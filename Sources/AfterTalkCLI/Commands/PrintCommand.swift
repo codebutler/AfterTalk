@@ -252,7 +252,7 @@ struct PrintCommand: AsyncParsableCommand {
     struct Send: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "send",
-            abstract: "Send a PostScript, PDF, image, plain-text, or raw file to a LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, or Color StyleWriter 6500 over PAP"
+            abstract: "Send a PostScript, PDF, image, plain-text, or raw file to a LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, or Color StyleWriter 6500 over PAP (PostScript and PDF only to a LaserWriter)"
         )
 
         @OptionGroup var parent: PrintCommand
