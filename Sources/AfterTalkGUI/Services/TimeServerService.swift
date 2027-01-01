@@ -57,7 +57,7 @@ final class TimeServerService {
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
-    @State var statusMessage: String = "Network Time Server is off."
+    @State var statusMessage: String = "Time Server is off."
     @State var errorMessage: String = ""
 
     @State var timeLordRunning: Bool = false
@@ -128,7 +128,7 @@ final class TimeServerService {
         }
         persistConfig()
         isStarting = true
-        statusMessage = "Starting Network Time Server..."
+        statusMessage = "Starting Time Server..."
         runner.start { [self] run in
             try await serve(run, configuration: configuration, networks: networks)
         } ended: { [self] error in
@@ -136,7 +136,7 @@ final class TimeServerService {
             if let error {
                 errorMessage = PlatinumForm.friendlyError(error)
             }
-            statusMessage = errorMessage.isEmpty ? "Network Time Server is off." : "Network Time Server stopped."
+            statusMessage = errorMessage.isEmpty ? "Time Server is off." : "Time Server stopped."
         }
     }
 
@@ -145,9 +145,9 @@ final class TimeServerService {
             autoStart = false
             persistConfig()
         }
-        statusMessage = runner.isActive ? "Stopping Network Time Server..." : "Network Time Server is off."
+        statusMessage = runner.isActive ? "Stopping Time Server..." : "Time Server is off."
         showStopped()
-        runner.stop { [self] in statusMessage = "Network Time Server is off." }
+        runner.stop { [self] in statusMessage = "Time Server is off." }
     }
 
     /// The settings to start with. `nil` after setting `errorMessage`.
@@ -193,7 +193,7 @@ final class TimeServerService {
         guard timeLordRunning || sntpRunning else {
             errorMessage = !sntpWarning.isEmpty
                 ? sntpWarning
-                : (!timeLordWarning.isEmpty ? timeLordWarning : "Failed to start Network Time Server.")
+                : (!timeLordWarning.isEmpty ? timeLordWarning : "Could not start Time Server.")
             return false
         }
         isStarting = false
@@ -250,7 +250,7 @@ final class TimeServerService {
             parts.append("SNTP :\(port)")
         }
         if parts.isEmpty {
-            statusMessage = "Network Time Server is off."
+            statusMessage = "Time Server is off."
         } else {
             statusMessage = parts.joined(separator: ", ")
         }
@@ -324,6 +324,6 @@ final class TimeServerService {
         timeLordRequests = 0
         sntpRequests = 0
         recentSyncs = []
-        statusMessage = "Network Time Server is off."
+        statusMessage = "Time Server is off."
     }
 }

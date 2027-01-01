@@ -91,7 +91,7 @@ struct TimbuktuRemoteScreenView: Screen {
                 RemoteToolbarIconButton(
                     id: "##tb_fn_btn_\(window.id.uuidString)",
                     icon: icons.remoteFlashNote16,
-                    tooltip: "Send FlashNote…"
+                    tooltip: "Send FlashNote..."
                 ) { [self] in
                     window.flashNoteDraft = ""
                     window.showFlashNoteModal = true

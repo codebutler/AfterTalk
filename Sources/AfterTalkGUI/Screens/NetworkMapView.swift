@@ -662,19 +662,19 @@ struct NetworkMapView: Screen {
 
                 switch node.kind {
                 case .hub:
-                    MenuItem("File Sharing Settings...") {
+                    MenuItem("AppleShare Settings...") {
                         state.openAppleShareSettingsWindow()
                     }
-                    MenuItem("Print Server...") {
+                    MenuItem("Printing Settings...") {
                         state.openPrintersWindow()
                     }
                     MenuItem("Router Settings...") {
                         state.openRouterSettingsWindow()
                     }
-                    MenuItem("MacIP Gateway...") {
+                    MenuItem("MacIP Settings...") {
                         state.openMacIPSettingsWindow()
                     }
-                    MenuItem("P2P Peering...") {
+                    MenuItem("Peers Settings...") {
                         state.openP2PSettingsWindow()
                     }
                     MenuItem("Switch Host...") {
@@ -713,10 +713,10 @@ struct NetworkMapView: Screen {
                         mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                         state.pingP2PPeerFromNetworkMap(node)
                     }
-                    MenuItem("Invite Peer...") {
+                    MenuItem("Create Invite Link...") {
                         state.invitePeerFromNetworkMap()
                     }
-                    MenuItem("Peer Settings...") {
+                    MenuItem("Peers Settings...") {
                         state.openSettingsForNetworkMapGateway(node)
                     }
                     Separator()
@@ -762,7 +762,7 @@ struct NetworkMapView: Screen {
                         }
                         if node.hasActiveGameLobby {
                             Separator()
-                            MenuItem("Invite Peer...") {
+                            MenuItem("Create Invite Link...") {
                                 state.invitePeerFromNetworkMap()
                             }
                         }
@@ -825,7 +825,7 @@ struct NetworkMapView: Screen {
                         }
                         if node.hasActiveGameLobby {
                             Separator()
-                            MenuItem("Invite Peer...") {
+                            MenuItem("Create Invite Link...") {
                                 state.invitePeerFromNetworkMap()
                             }
                         }
@@ -2289,15 +2289,15 @@ struct NetworkMapView: Screen {
         switch capability {
         case .afp:
             if node.kind == .hub {
-                return ("AFP File Sharing", "Hosting local shared volumes over AppleTalk & TCP :548")
+                return ("AppleShare", "Hosting local shared volumes over AppleTalk & TCP :548")
             }
             if node.fabric == .tcpIP {
                 let port = node.tcpPort ?? 548
                 let ver = node.afpVersions.last ?? "AFP/TCP"
-                return ("AFP File Sharing", "\(ver) over TCP/IP (:\(port))")
+                return ("AppleShare", "\(ver) over TCP/IP (:\(port))")
             }
             let ver = node.afpVersions.last ?? "AFP over AppleTalk (ASP/DDP)"
-            return ("AFP File Sharing", ver)
+            return ("AppleShare", ver)
 
         case .ana:
             if let os = node.osVersion, !os.isEmpty {
@@ -2310,7 +2310,7 @@ struct NetworkMapView: Screen {
 
         case .pap:
             if node.kind == .hub {
-                return ("PAP Print Server", "Virtual LaserWriter & CUPS Bridge Active")
+                return ("Virtual Printers", "Virtual LaserWriter & CUPS Bridge Active")
             }
             if !node.canPrint {
                 return ("AppleTalk Printer", "Only for Macs with its driver")
@@ -2348,7 +2348,7 @@ struct NetworkMapView: Screen {
             return ("MacIP IPv4 Lease", "IPv4 over AppleTalk DDP")
 
         case .time:
-            return ("TimeLord Time Server", "Serving Classic Mac clock sync via ATP")
+            return ("TimeLord Time Server", "Syncing the clocks of vintage Macs via ATP")
 
         case .chat:
             return ("Chat Room", node.kind == .hub ? "Open for Macs with GlobalTalk Chat" : "Click to join")
@@ -2360,9 +2360,9 @@ struct NetworkMapView: Screen {
             let peerCount = snapshot?.nodes.filter { $0.kind == .p2pPeer }.count ?? 0
             if peerCount > 0 {
                 let word = peerCount == 1 ? "1 peer connected" : "\(peerCount) peers connected"
-                return ("P2P Peering", "Active, \(word)")
+                return ("Peer Sharing", "Active, \(word)")
             }
-            return ("P2P Peering", "Active, Ready for WebRTC peers")
+            return ("Peer Sharing", "Active, Ready for WebRTC peers")
 
         case .workstation, .other:
             return (capability.displayName, node.fabric.displayName)

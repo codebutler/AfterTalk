@@ -30,7 +30,7 @@ extension SettingsScreen {
             control = .starting { arap.stop() }
         } else {
             title = "Dial-In Server is off."
-            subtitle = "Accepts Classic Mac ARAP & PPP dial-in sessions over serial, modem, or TCP."
+            subtitle = "Accepts ARAP & PPP dial-in sessions of vintage Macs over serial, modem, or TCP."
             control = .stopped(canStart: arap.canStart) {
                 arap.start()
             }
@@ -53,7 +53,7 @@ extension SettingsScreen {
         let arap = appState.arapService
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Protocol:", "Serial Port:", "Device Path:", "Baud Rate:", "TCP Port:", "Network:", "PPP Subnet:", "Username:"],
+            labels: ["Protocol:", "Serial Port:", "Device Path:", "Baud Rate:", "TCP Port:", "Network:", "PPP Subnet:", "User Name:"],
             startX: 0,
             gap: 10
         )
@@ -325,7 +325,7 @@ extension SettingsScreen {
                 let userW = (availUserPass * 0.48).rounded(.down)
                 let passW = max(80, availUserPass - userW)
 
-                Text("Username:").alignTextToFramePadding()
+                Text("User Name:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(userW)
                 InputTextWithHint("##arap_user", hint: "Optional ARAP / PPP user", text: userBinding)
@@ -353,7 +353,7 @@ extension SettingsScreen {
         renderPaneError(arap.errorMessage.isEmpty ? problems.joined(separator: "\n") : arap.errorMessage)
 
         renderBottomSoftwareLinks(
-            prefix: "Classic Mac software:",
+            prefix: "Vintage Mac software:",
             links: [
                 ExternalLinkItem(label: "Apple Remote Access 2.1", url: "https://macintoshgarden.org/apps/apple-remote-access"),
                 ExternalLinkItem(label: "FreePPP / Open Transport PPP", url: "https://macintoshgarden.org/apps/freeppp"),
