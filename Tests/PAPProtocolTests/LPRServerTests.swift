@@ -8,6 +8,7 @@ import Foundation
 import Testing
 @testable import PAPProtocol
 #if !os(WASI)
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOPosix
 #endif
@@ -956,6 +957,38 @@ struct LPRServerTests {
         #expect(privErr.localizedDescription.contains("1515"))
 
         await server1.stop()
+    }
+
+    @Test("The server stops reading from a client that doesn't read its replies, and goes on when it does", .timeLimit(.minutes(5)))
+    func clientThatDoesNotRead() async throws {
+        let server = LPRServer(configuration: LPRServerConfiguration(bindHost: "127.0.0.1", port: 0))
+        let port = try await server.start()
+        let client = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelOption(ChannelOptions.autoRead, value: false)
+            .connect(host: "127.0.0.1", port: Int(port)).get()
+        try await client.writeAndFlush(ByteBuffer(string: "\u{02}lp\n"))
+        // Each of these commands to abort the job gets a reply.
+        let commands = ByteBuffer(string: String(repeating: "\u{01}\n", count: 32_768))
+        let sent = NIOLockedValueBox(0)
+        let writer = Task {
+            while sent.withLockedValue({ $0 }) < 256 << 20 {
+                try await client.writeAndFlush(commands)
+                sent.withLockedValue { $0 += commands.readableBytes }
+            }
+        }
+        var before = -1
+        while before != sent.withLockedValue({ $0 }) {
+            before = sent.withLockedValue { $0 }
+            try await Task.sleep(for: .seconds(1))
+        }
+        // The system's own buffers take a few megabytes.
+        #expect(before < 64 << 20)
+        try await client.setOption(ChannelOptions.autoRead, value: true).get()
+        while sent.withLockedValue({ $0 }) < before + (1 << 20) { try await Task.sleep(for: .milliseconds(20)) }
+        writer.cancel()
+        client.close(promise: nil)
+        _ = try? await writer.value
+        await server.stop()
     }
 
     @Test("Connections above the limit are closed and idle ones end", .timeLimit(.minutes(1)))

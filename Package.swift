@@ -610,6 +610,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "TestSupport",
             "PAPProtocol", "AppleTalkCore", "ClassicMacArchives", "Utilities",
+            .product(name: "NIOConcurrencyHelpers", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ]
