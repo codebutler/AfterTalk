@@ -86,6 +86,8 @@ class SnowMac(Mac):
         self._spawn(["snowemu", str(self.dir / "mac.snoww"), "--zen"], "emulator")
         time.sleep(5)
         wait_until("Snow's window", lambda: self._x(["xdotool", "search", "--name", "Snow"], check=False).stdout.strip(), 60)
+        # Without a window manager nothing gives the window the keyboard.
+        self._x(["xdotool", "search", "--name", "Snow", "windowfocus"], check=False)
 
     def stop(self) -> None:
         super().stop()

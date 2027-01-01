@@ -10,7 +10,9 @@ messages. What the Macs said is checked in the server's log, and how it looks on
 from __future__ import annotations
 
 import argparse
+import binascii
 import shutil
+import struct
 import sys
 import time
 import traceback
@@ -24,11 +26,19 @@ from live_snow import SnowMac  # noqa: E402
 
 ROOT = Path("/var/cache/aft-live")
 PROGRAM = Path(__file__).resolve().parents[2] / "classic" / "build" / "AfterTalkChat.bin"
-NAME = "AfterTalkChat"  # As in the MacBinary file
+NAME = "AfterTalk Chat"
 ROOM = "Test Room"
 PEOPLE = {"Ada": "system-6.0.8", "Grace": "system-7.5.5", "Alan": "mac-os-8.1", "Edsger": "mac-os-9.0.4"}
 STARTUP_ITEMS = ":System Folder:Startup Items:"
 WHITE = (255, 255, 255)
+
+
+def named(blob: bytes, name: str) -> bytes:
+    """A MacBinary file with another file name (MacBinary II: name at 1, checksum of the header at 124)."""
+    header = bytearray(blob[:128])
+    header[1:65] = bytes([len(name)]) + name.encode("mac_roman").ljust(63, b"\0")
+    struct.pack_into(">H", header, 124, binascii.crc_hqx(bytes(header[:124]), 0))
+    return bytes(header) + blob[128:]
 
 
 def install(mac: Mac, program: Path) -> None:
@@ -80,6 +90,8 @@ def main() -> int:
     shutil.rmtree(shots, ignore_errors=True)
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
+    program = work / "program.bin"
+    program.write_bytes(named(args.program.read_bytes(), NAME))
     ok = True
     macs: Dict[str, Mac] = {}
     with Network("afta") as network:
@@ -91,7 +103,7 @@ def main() -> int:
                 kind = SnowMac if PEOPLE[name] == "system-6.0.8" else Mac
                 macs[name] = kind(PEOPLE[name], network, work, ROOT / "assets", shots, 70 + index)
                 macs[name].prepare()
-                install(macs[name], args.program)
+                install(macs[name], program)
                 macs[name].boot()
             for name in names:
                 try:

@@ -25,7 +25,7 @@ static WindowPtr gWindow;
 static ListHandle gList;
 static TEHandle gName;
 static ControlHandle gJoin;
-static const Rect kListFrame = {26, 12, 130, 288}, kNameFrame = {142, 82, 162, 288}, kJoinFrame = {176, 208, 196, 288};
+static const Rect kListFrame = {26, 12, 130, 288}, kNameFrame = {142, 92, 162, 288}, kJoinFrame = {176, 208, 196, 288};
 
 static Room gRooms[kMaxRooms];
 static short gCount;
