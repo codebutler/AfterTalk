@@ -961,6 +961,8 @@ sudo aft netboot serve --images-dir ~/NetBoot \
   --apple2 --boot-dir ~/NetBoot/a2boot
 ```
 
+**PowerPC client isolation.** The integrated AFP server gives every PowerPC Mac its own AFP account (`netboot-<mac>`, with a random 8-character password kept owner-only in `client-<mac>/.afp-login`) and its own writable volume (`NetBootClients-<mac>`, rooted at that Mac's `client-<mac>` folder). BSDP sends each login only in the reply to that MAC address (DHCP tags 232/233), and one Mac's login cannot open another Mac's volume. The read-only `NetBootImages` volume and TFTP never show the clients folder. BSDP cannot prove a MAC address, so a device on the LAN that copies a Mac's MAC address still gets that one Mac's shadow image. To let only known Macs start up, list them with `--allow-mac AA:BB:CC:DD:EE:FF` (repeatable; daemon: `allowed_macs`). `--afp-user` and its password apply only when the shadow images are on another AFP server (`--no-afp`).
+
 In AfterTalk, open **Settings → NetBoot** (or **Network → NetBoot Settings...**) to configure **PowerPC Macs** (`.nbi` / `Mac OS ROM` images and optional NetBoot 1.0 BOOTP reservations) and **Apple IIgs / IIe** (`a2boot` Stage 0–2 boot files and paired AFP 1.1/2.0 ProDOS/GS/OS startup volume), and open **NetBoot Activity** (**Network → NetBoot Activity...** or **Activity...** in the Settings header) to monitor live BSDP, NetBoot 1.0, TFTP, `a2boot`, and AFP boot events.
 
 ### Classic Mac Archives, Disk Images & Resources (`aft mac`)
