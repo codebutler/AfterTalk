@@ -214,7 +214,7 @@
 </tr>
 <tr>
 <td><code dir="auto">aft talk sniff</code></td>
-<td>Live AppleTalk packet dissector</td>
+<td>Live AppleTalk packet dissector (EtherTalk requires standalone BPF access, not <code dir="auto">--mode xpc</code>)</td>
 <td><code dir="auto">--filter &#x3C;aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp></code>, <code dir="auto">-c, --count &#x3C;n></code>, <code dir="auto">--hex</code></td>
 </tr>
 <tr>
@@ -427,12 +427,12 @@
 <tr>
 <td><code dir="auto">aft print airprint</code> <em>(default: <code dir="auto">start</code>)</em></td>
 <td>Bridge AppleTalk printers to AirPrint / IPP 2.0 &#x26; IPP Everywhere over HTTP &#x26; Bonjour (<code dir="auto">_ipp._tcp</code>)</td>
-<td><code dir="auto">--bind &#x3C;0.0.0.0></code>, <code dir="auto">--port &#x3C;8631></code>, <code dir="auto">-p, --printer &#x3C;name|object:Type|net.node.socket></code> (repeatable; skips auto-discovery unless <code dir="auto">--all</code> is passed), <code dir="auto">--all</code>, <code dir="auto">--type &#x3C;laserwriter|imagewriter|lq|deskwriter|epson></code> (repeatable), <code dir="auto">--name &#x3C;name></code>, <code dir="auto">--color</code> / <code dir="auto">--no-color</code>, <code dir="auto">--bonjour</code> / <code dir="auto">--no-bonjour</code>, <code dir="auto">--zone &#x3C;*></code>, <code dir="auto">--timeout &#x3C;3.0></code></td>
+<td><code dir="auto">--bind &#x3C;0.0.0.0></code>, <code dir="auto">--port &#x3C;8631></code>, <code dir="auto">-p, --printer &#x3C;name|object:Type|net.node.socket></code> (repeatable; skips auto-discovery unless <code dir="auto">--all</code> is passed), <code dir="auto">--all</code>, <code dir="auto">--type &#x3C;laserwriter|imagewriter|lq|deskwriter|stylewriter|epson></code> (repeatable), <code dir="auto">--name &#x3C;name></code>, <code dir="auto">--color</code> / <code dir="auto">--no-color</code>, <code dir="auto">--bonjour</code> / <code dir="auto">--no-bonjour</code>, <code dir="auto">--zone &#x3C;*></code>, <code dir="auto">--timeout &#x3C;3.0></code></td>
 </tr>
 <tr>
 <td><code dir="auto">aft print airprint list</code></td>
 <td>Discover AppleTalk printers and preview their AirPrint URIs and Bonjour TXT keys</td>
-<td><code dir="auto">--zone &#x3C;*></code>, <code dir="auto">--timeout &#x3C;3.0></code>, <code dir="auto">--type &#x3C;laserwriter|imagewriter|lq|deskwriter|epson></code>, <code dir="auto">--port &#x3C;8631></code></td>
+<td><code dir="auto">--zone &#x3C;*></code>, <code dir="auto">--timeout &#x3C;3.0></code>, <code dir="auto">--type &#x3C;laserwriter|imagewriter|lq|deskwriter|stylewriter|epson></code>, <code dir="auto">--port &#x3C;8631></code></td>
 </tr>
 <tr>
 <td><code dir="auto">aft print cups</code></td>
