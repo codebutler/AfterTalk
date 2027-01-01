@@ -1489,6 +1489,21 @@ public actor GrayShareClient {
         guard hdr.errorCode == 0 else { throw GrayShareClientError.serverError(hdr.errorCode) }
     }
 
+    /// Opcode `0x10` -> `0x11`: Get a resource of the printer driver on the Mac that shares the printer
+    /// (`Printer Share` `CODE 12` `FUN_00000b16`, `_Get1Resource`).
+    public func driverResource(jobToken: UInt32, type: String, id: Int16) async throws -> Data {
+        var payload = Data(capacity: 10)
+        appendBE32(jobToken, to: &payload)
+        appendBE32(fourCharToUInt32(type), to: &payload)
+        appendBE16(UInt16(bitPattern: id), to: &payload)
+        let (hdr, body) = try await rpc(opcode: .getDriverResourceRequest, payload: payload)
+        guard hdr.errorCode == 0 else { throw GrayShareClientError.serverError(hdr.errorCode) }
+        guard body.count >= 4, Int(readBE32(body, at: body.startIndex)) == body.count - 4 else {
+            throw GrayShareClientError.malformedReply
+        }
+        return Data(body.dropFirst(4))
+    }
+
     /// Opcode `0x0A` -> `0x0B`: Create a spool file. Returns its token, which the opcodes that write to it take
     /// (`Printer Share` `CODE 12` `FUN_00001398 @ 0x14b6`).
     public func createSpoolFile(jobToken: UInt32) async throws -> UInt32 {

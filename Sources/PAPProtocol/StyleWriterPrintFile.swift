@@ -66,7 +66,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         header.append(be32: UInt32(out.count))
         header.append(be32: 0)
         header.append(be16: UInt16(pages.count))
-        header.append(Self.printRecord(ofJob: false))
+        header.append(Self.printRecord())
         out.replaceSubrange(0..<Self.headerSize, with: header)
         return out
     }
@@ -121,10 +121,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     /// The print record for one copy of all pages on US Letter paper, upright, at the driver's normal quality.
     ///
     /// The recorded record, without the address of the application's idle procedure, which means nothing here.
-    ///
-    /// - Parameter ofJob: Whether it is for the resource fork. Two flags are off in that one,
-    ///   as recorded. What the driver uses them for is unknown.
-    static func printRecord(ofJob: Bool) -> Data {
+    static func printRecord() -> Data {
         var record = Data()
         record.append(be16: 0x000C) // iPrVersion: driver version 12
         for value in [0, 72, 72, 0, 0, pageHeight, pageWidth] { record.append(be16: UInt16(value)) } // prInfo
@@ -136,12 +133,96 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         // prXInfo: the driver's own band sizes
         for value: UInt16 in [1, 0x0100, 100, 1, 0, 1, 0, 0] { record.append(be16: value) }
         // prJob: first and last page, copies, bJDocLoop 0 and fFromUsr, no idle procedure, no file
-        for value: UInt16 in [1, 9999, 1, ofJob ? 0 : 0x0001, 0, 0, 0, 0, 0, 0] { record.append(be16: value) }
-        // printX: the driver's private part. After a flag, it has the paper at 360 dpi.
-        for value in [ofJob ? 0 : 0x4000, 0, 0, 0, 0, 0, -99, -89, 3860, 2970, 8, 0, 0, 1, 0, 0, 0, 0, 0] {
+        for value: UInt16 in [1, 9999, 1, 0x0001, 0, 0, 0, 0, 0, 0] { record.append(be16: value) }
+        // printX: the driver's private part. After some flags, it has the paper at 360 dpi.
+        for value in [0x4000, 0, 0, 0, 0, 0, -99, -89, 3860, 2970, 8, 0, 0, 1, 0, 0, 0, 0, 0] {
             record.append(be16: UInt16(truncatingIfNeeded: value))
         }
         return record
+    }
+
+    /// The record of a data fork as it goes into the resource fork: two flags are off there, as recorded.
+    private static func recordInResourceFork(_ record: Data) -> Data {
+        var bytes = [UInt8](record)
+        bytes[69] = 0 // fFromUsr
+        bytes[82] &= ~0x40
+        return Data(bytes)
+    }
+
+    // MARK: - The driver that prints
+
+    /// Apple's driver on the Mac that shares the printer. Each of them only prints files that name it: another
+    /// one says "Someone tried to print document ... using out-of-date printer software".
+    struct Driver: Equatable {
+        /// `PREC 124`, such as "Color StyleWriter 2500".
+        var name: String
+        /// `STR -4096`, the NBP type of its printers.
+        var nbpType: String
+        /// `PREC 0`, its print record for a new document.
+        var record: Data
+
+        static let styleWriterII = Driver(name: "StyleWriter II", nbpType: "StyleWriterII", record: printRecord())
+
+        init(name: String, nbpType: String, record: Data) {
+            self.name = name
+            self.nbpType = nbpType
+            self.record = record
+        }
+
+        /// From the driver's own resources. `nil` if they are not what Apple's drivers have.
+        init?(name: Data, nbpType: Data, record: Data) {
+            func string(_ field: Data) -> String? {
+                guard let length = field.first.map(Int.init), length > 0, length < field.count else { return nil }
+                // Some have an ellipsis after the type.
+                return AppleTalkNameCodec.decode(field.dropFirst().prefix(length).filter { $0 != 0xC5 })
+            }
+            guard let name = string(name), let nbpType = string(nbpType), record.count == 120 else { return nil }
+            self.init(name: name, nbpType: nbpType, record: Data(record))
+        }
+
+        /// The creator of the driver's file, as it goes into `PREC 126`.
+        fileprivate var creator: String {
+            switch name {
+            case "Color StyleWriter 1500": "chle"
+            case "Color StyleWriter 2500": "auro"
+            case "Color StyleWriter Pro": "CRKt"
+            case "StyleWriter 1200": "dblo"
+            default: "IJR2"
+            }
+        }
+
+        /// Turns a print record for any StyleWriter into one for this driver. The size of the page stays.
+        fileprivate func adapt(_ other: Data) -> Data {
+            var bytes = [UInt8](other)
+            let own = [UInt8](record)
+            bytes.replaceSubrange(0..<2, with: own[0..<2]) // iPrVersion: 12, or 15 for the 1500 and 2500
+            bytes.replaceSubrange(24..<26, with: own[24..<26]) // wDev: 0x64, or the printer's model
+            bytes.replaceSubrange(46..<62, with: own[46..<62]) // prXInfo
+            // The private part, as recorded. Its first word has a flag that only differs between the forks.
+            let isColor = own[59] == 2, isNew = own[1] >= 15
+            let flags = Int(bytes[82]) & 0x40 | (isColor ? 0x20 : 0) | (isNew ? 0x10 : 0)
+            for (word, value) in [(0, flags << 8), (1, isNew ? 0x10 : 0), (5, isNew ? 0x1000 : 0),
+                                  (10, isColor ? 32 : 8), (18, isNew ? 0x1901 : 0)] {
+                bytes[82 + 2 * word] = UInt8(value >> 8)
+                bytes[83 + 2 * word] = UInt8(value & 0xFF)
+            }
+            return Data(bytes)
+        }
+    }
+
+    /// Makes both forks of a job name `driver`, unless they already do.
+    static func forks(_ job: (data: Data, resources: Data), for driver: Driver) -> (data: Data, resources: Data) {
+        let named = ResourceFork.getResource(from: job.resources, type: "PREC", id: 124)
+        guard named.map(Data.init) != driver.name.pascalField(driver.name.utf8.count + 1),
+              let pages = pageCount(ofDataFork: job.data) else { return job }
+        let record = driver.adapt(Data(job.data.dropFirst(12).prefix(120)))
+        let names = names(inResourceFork: job.resources)
+        return (
+            job.data.prefix(12) + record + job.data.dropFirst(headerSize),
+            resourceFork(
+                title: names.title ?? "Untitled", user: names.user ?? "AfterTalk", pages: pages, driver: driver, record: record
+            )
+        )
     }
 
     // MARK: - Pages
@@ -404,21 +485,29 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     ///
     /// The recorded one also has `ics#` 131, the icon of the application that printed, which is left out.
     public static func resourceFork(title: String, user: String, pages: Int) -> Data {
+        resourceFork(title: title, user: user, pages: pages, driver: .styleWriterII, record: printRecord())
+    }
+
+    /// - Parameter record: The print record in the data fork.
+    private static func resourceFork(title: String, user: String, pages: Int, driver: Driver, record: Data) -> Data {
         var target = Data()
         target.append(be16: 0xFFFF)
         // PSEL: the user, the shared printer, an empty name, and who gets the Mac's messages, as name, type and zone.
         // Nobody listens for messages here, so that part has no name.
-        for name in [user, "Shared Printer", "StyleWriterII", "*", "", "", "Printer Share", "*"] {
+        for name in [user, "Shared Printer", driver.nbpType, "*", "", "", "Printer Share", "*"] {
             target.append(name.pascalField(34))
         }
         // PREC 126: the number of pages, and the program that printed. PrintMonitor shows "3 pages from AfterTalk".
         var application = Data()
         for value in [1, 0, UInt16(clamping: pages), 1] { application.append(be16: value) }
-        application.append(contentsOf: "IJR2".utf8) // Creator of `StyleWriter II`
+        application.append(contentsOf: driver.creator.utf8)
         application.append("AfterTalk".pascalField(13))
         return resourceFork([
             ("STR ", [(-8189, title.pascalField(80)), (-7998, user.pascalField(32))]),
-            ("PREC", [(124, "StyleWriter II".pascalField(15)), (-6900, printRecord(ofJob: true)), (126, application)]),
+            ("PREC", [
+                (124, driver.name.pascalField(driver.name.utf8.count + 1)), (-6900, recordInResourceFork(record)),
+                (126, application),
+            ]),
             ("PSEL", [(-8191, target)]),
         ])
     }

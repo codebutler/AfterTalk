@@ -134,11 +134,11 @@ import Utilities
         #expect(ResourceFork.getResource(from: fork, type: "STR ", id: -7998)?.prefix(4) == Data([3]) + Data("Ada".utf8))
         #expect(ResourceFork.getResource(from: fork, type: "PREC", id: 126)?.count == 25)
         #expect(ResourceFork.getResource(from: fork, type: "PREC", id: 126)?.prefix(6) == Data([0, 1, 0, 0, 0, 3]), "3 pages")
-        #expect(ResourceFork.getResource(from: fork, type: "PREC", id: -6900) == StyleWriterPrintFile.printRecord(ofJob: true))
+        #expect(ResourceFork.getResource(from: fork, type: "PREC", id: -6900)?.count == 120)
         #expect(ResourceFork.getResource(from: fork, type: "PSEL", id: -8191)?.count == 274)
         // In Apple's file the two print records differ in the flag at byte 69 and the first word of `printX`.
-        let records = [false, true].map { [UInt8](StyleWriterPrintFile.printRecord(ofJob: $0)) }
-        #expect(zip(records[0], records[1]).enumerated().filter { $1.0 != $1.1 }.map(\.offset) == [69, 82])
+        let inResources = [UInt8](ResourceFork.getResource(from: fork, type: "PREC", id: -6900) ?? Data())
+        #expect(zip([UInt8](StyleWriterPrintFile.printRecord()), inResources).enumerated().filter { $1.0 != $1.1 }.map(\.offset) == [69, 82])
         #expect(StyleWriterPrintFile.names(inResourceFork: Data()).title == nil)
     }
 
@@ -166,6 +166,42 @@ import Utilities
         }
     }
 
+    @Test("A job names the color driver of the Mac that shares the printer", .timeLimit(.minutes(1)))
+    func colorDriver() async throws {
+        // `PREC 0` of `Color SW 1500` 2.2.1: version 15, wDev 0x6302, and 2 in prXInfo.
+        var record: [UInt8] = Array(StyleWriterPrintFile.printRecord())
+        (record[1], record[24], record[59]) = (15, 0x63, 2)
+        let resources = [
+            GrayShareSpoolResource(type: "PREC", id: 124, data: Data([22]) + Data("Color StyleWriter 1500".utf8)),
+            GrayShareSpoolResource(type: "STR ", id: -4096, data: Data([16]) + Data("StyleWriter1200".utf8) + Data([0xC5])),
+            GrayShareSpoolResource(type: "PREC", id: 0, data: Data(record)),
+        ]
+        try await withServer(password: nil, resources: resources) { driver, printer, link, received in
+            var file = StyleWriterPrintFile()
+            try file.appendText("Hello")
+            try await driver.send(file.job(title: "T"), to: printer, over: link, status: nil, progress: nil)
+            let print = try #require(await received.first { _ in true })
+            let forks = try #require(StyleWriterPrintFile.forks(of: print.data))
+            #expect(StyleWriterPrintFile(dataFork: forks.data)?.pages == file.pages)
+            func resource(_ type: String, _ id: Int16) -> [UInt8] {
+                Array(ResourceFork.getResource(from: forks.resources, type: type, id: id) ?? Data())
+            }
+            #expect(resource("PREC", 124) == [22] + Array("Color StyleWriter 1500".utf8))
+            #expect(resource("PREC", 126)[8..<12].elementsEqual("chle".utf8))
+            #expect(resource("PSEL", -8191)[70..<86].elementsEqual([15] + Array("StyleWriter1200".utf8)))
+            #expect(print.metadata.title == "T")
+            // printX as recorded from this driver. In the data fork, its first word also has 0x4000.
+            let words: [UInt8] = [0x30, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0x10, 0]
+            let inResources = resource("PREC", -6900)
+            #expect(Array(inResources[82..<94]) == words)
+            #expect(Array(inResources[102..<104]) == [0, 32])
+            #expect(Array(inResources[118..<120]) == [0x19, 1])
+            let inData = Array(forks.data.dropFirst(12).prefix(120))
+            #expect(Array(inData[0..<2]) == [0, 15])
+            #expect(zip(inData, inResources).enumerated().filter { $1.0 != $1.1 }.map(\.offset) == [69, 82])
+        }
+    }
+
     @Test("A printer with a password says so", .timeLimit(.minutes(1)))
     func password() async throws {
         try await withServer(password: "secret") { driver, printer, link, _ in
@@ -180,6 +216,7 @@ import Utilities
 
     private func withServer(
         password: String?,
+        resources: [GrayShareSpoolResource] = GrayShareServerConfiguration.defaultDriverResources,
         _ body: (StyleWriterPrinterDriver, AppleTalkAddress, PrinterLink, AsyncStream<PAPReceivedJob>) async throws -> Void
     ) async throws {
         let hub = VirtualEthernet()
@@ -192,7 +229,9 @@ import Utilities
         }
         let (received, continuation) = AsyncStream.makeStream(of: PAPReceivedJob.self)
         let server = GrayShareServer(
-            node: serverNode, configuration: GrayShareServerConfiguration(printerName: "StyleWriter", password: password)
+            node: serverNode, configuration: GrayShareServerConfiguration(
+                printerName: "StyleWriter", password: password, driverResources: resources
+            )
         ) { continuation.yield($0.asReceivedPrintJob()) }
         let address = try await server.start()
         let socket = try await clientNode.openSocket()

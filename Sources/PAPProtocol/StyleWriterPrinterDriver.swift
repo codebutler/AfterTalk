@@ -74,7 +74,7 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
         }
     }
 
-    /// Sends the file as Apple's driver does: open, create the spool file, data fork, resource fork, commit, close.
+    /// Sends the file as Apple's driver does: open, look at the Mac's driver, create the spool file, data fork, resource fork, commit, close.
     ///
     /// The Mac prints it after this returns, and shows its user any problem with the printer.
     public func send(
@@ -87,6 +87,8 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
         guard let forks = StyleWriterPrintFile.forks(of: job) else { throw GrayShareClientError.notAPrintFile }
         try await withSession(at: printer, over: link) { client, session in
             guard !session.passwordRequired else { throw GrayShareClientError.passwordRequired }
+            let forks = try await Self.driver(of: client, jobToken: session.jobToken)
+                .map { StyleWriterPrintFile.forks(forks, for: $0) } ?? forks
             let spool = try await client.createSpoolFile(jobToken: session.jobToken)
             do {
                 try await client.writeFork(.data, spoolToken: spool, data: forks.data) { progress?($0, job.count) }
@@ -99,6 +101,19 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
                 throw error
             }
             try await client.commitJob(jobToken: spool)
+        }
+    }
+
+    /// Asks the Mac which of Apple's drivers prints the file. `nil` if it doesn't say, as AfterTalk's own server.
+    private static func driver(of client: GrayShareClient, jobToken: UInt32) async throws -> StyleWriterPrintFile.Driver? {
+        do {
+            return StyleWriterPrintFile.Driver(
+                name: try await client.driverResource(jobToken: jobToken, type: "PREC", id: 124),
+                nbpType: try await client.driverResource(jobToken: jobToken, type: "STR ", id: -4096),
+                record: try await client.driverResource(jobToken: jobToken, type: "PREC", id: 0)
+            )
+        } catch GrayShareClientError.serverError {
+            return nil
         }
     }
 
