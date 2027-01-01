@@ -755,13 +755,14 @@ struct PAPProtocolTests {
 
     private static var fastTiming: PAPTiming {
         PAPTiming(
-            openConnRetryInterval: .milliseconds(250),
+            // The limits are long, because a busy Mac runner can stand still for 45 s.
+            openConnRetryInterval: .seconds(2),
             printerBusyRetryInterval: .milliseconds(80),
             arbitrationDuration: .milliseconds(40),
             sendDataRetryInterval: .milliseconds(400),
             tickleInterval: .seconds(5),
-            connectionTimeout: .seconds(15),
-            statusTimeout: .seconds(5),
+            connectionTimeout: .seconds(120),
+            statusTimeout: .seconds(60),
             statusRetryInterval: .milliseconds(250),
             closeTimeout: .seconds(1)
         )

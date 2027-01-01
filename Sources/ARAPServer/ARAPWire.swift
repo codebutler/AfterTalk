@@ -133,7 +133,7 @@ public enum ARAPConstants {
     /// Default AppleTalk zone name advertised for the ARAP dial-in network.
     public static let defaultZone: String = "Dial-In"
     /// Default ARAP server name displayed during authentication & in `STARTINFOFROMSERVER`.
-    public static let defaultServerName: String = "AfterTalk ARAP"
+    public static var defaultServerName: String { ComputerName.system }
 
     /// Length in bytes of an ARAP DES authentication challenge or response block (64 bits).
     public static let desBlockLength: Int = 8

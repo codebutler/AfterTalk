@@ -199,7 +199,7 @@ public struct AFPServerConfig: Sendable {
     /// Canonical single-source-of-truth default values shared by `AfterTalkCLI`,
     /// `AfterTalkGUI`, and `AfterTalkMCP` (`StandaloneMCPBackend` and `GUIMCPBackend`).
     public enum Defaults {
-        public static let serverName = "AfterTalk"
+        public static var serverName: String { ComputerName.system }
         public static let localNode: UInt8 = 0
         public static let network: UInt16 = 0xFF00
         public static let enableAppleTalk = true

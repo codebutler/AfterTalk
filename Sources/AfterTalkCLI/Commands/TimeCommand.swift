@@ -55,7 +55,7 @@ struct TimeCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Serve host local wall-clock timestamps in TimeLord (default; matches Timelord 1.4 & Netatalk timelord -l)")
         var local: Bool = false
 
-        @Option(name: [.short, .long], help: "TimeLord NBP server name (default: host name)")
+        @Option(name: [.short, .long], help: "TimeLord NBP server name (default: the computer's name)")
         var name: String?
 
         @Option(name: .long, help: "AppleTalk zone for TimeLord NBP registration (default: '*')")

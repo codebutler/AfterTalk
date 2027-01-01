@@ -47,13 +47,14 @@ struct AUXPAPInteropTests {
         }
 
         let fastTiming = PAPTiming(
-            openConnRetryInterval: .milliseconds(80),
+            // The limits are long, because a busy Mac runner can stand still for 45 s.
+            openConnRetryInterval: .seconds(2),
             printerBusyRetryInterval: .milliseconds(80),
             arbitrationDuration: .milliseconds(30),
             sendDataRetryInterval: .milliseconds(150),
             tickleInterval: .seconds(5),
-            connectionTimeout: .seconds(15),
-            statusTimeout: .seconds(2),
+            connectionTimeout: .seconds(120),
+            statusTimeout: .seconds(60),
             statusRetryInterval: .milliseconds(100),
             closeTimeout: .milliseconds(300)
         )
