@@ -162,7 +162,7 @@ extension StandaloneMCPBackend {
         let requestedFamily = try printerType.map { token in
             guard let family = ClassicPrinterType.from(cliToken: token) else {
                 throw AfterTalkMCPError.invalidArgument(
-                    "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, or epson."
+                    "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, stylewriter, or epson."
                 )
             }
             return family

@@ -16,6 +16,7 @@ Every cryptographic derivation, Nostr event envelope, JSON schema, WebRTC DataCh
 | **Network Number Remapping** | `Sources/AppleTalkP2P/NetworkNumberRemapper.swift` | `Sources/AppleTalkP2P/NetworkNumberRemapper.swift` (compiled into WASI) |
 | **Orchestration & WASI Bridge** | `Sources/AppleTalkP2P/P2PManager.swift`, `P2PManager+Trust.swift`, `P2PManager+LANBridge.swift` (both builds), `P2PManager+Signaling.swift`, `P2PManager+Links.swift` | the same shared files, `Sources/AppleTalkP2P/P2PManager+Browser.swift`, `Sources/AfterTalkGUI/WASI/WASIVNetBridge.swift`, `Sources/AfterTalkGUI/WASI/WASIVirtualEnvironment.swift`, `scripts/wasm/demo/aftertalk-host.mjs` |
 | **Router Exterior Port & Isolation** | `Sources/AppleTalkRouter/AppleTalkRouter.swift`, `Sources/AppleTalkRouter/RouterConfiguration.swift` | `Sources/AppleTalkRouter/AppleTalkRouter.swift`, `Sources/AppleTalkRouter/EtherTalkRouterPort.swift` (safe `.softSeed` `wasm0` bridge) |
+| **Lobby** | `Sources/AfterTalkChat/Lobby/` | |
 | **Golden Vectors & Interop Tests** | `Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift`, `Tests/AppleTalkP2PTests/LiveP2PIntegrationTests.swift`, `Tests/AppleTalkP2PTests/P2PWebDemoWasm0BridgeTests.swift` | `scripts/wasm/demo/p2p-crypto.test.mjs`, `scripts/wasm/demo/p2p-nostr.test.mjs`, `scripts/wasm/demo/p2p-bridge.test.mjs`, `scripts/wasm/demo/verify-p2p-interop.mjs` |
 
 ---
@@ -778,8 +779,8 @@ A native node opens sockets on its P2P link through one `AppleTalkSocketHost` (`
 
 - **File server:** `AFPServerCore` listens on DDP socket `250` of the node, in addition to its other transports (also when it otherwise serves TCP only), and the node answers NBP lookups for `<server>:AFPServer@<zone>`. The server information that it sends to peers does not contain its TCP address.
 - **Printers:** `PAPMultiPrinterServer.servePeers` runs the virtual printers on the node as well, each on a free dynamic socket, whenever Peer Sharing and the printers both run.
-- **Chooser:** sends NBP `LkUp` for `=:=@*` to all connected peers, whatever zone is selected, and again when a peer connects or leaves, and lists the file servers among the answers, and the printers that AfterTalk has a driver for (PAP printers, not Color StyleWriters, which speak ADSP). AFP and PAP connections open a dynamic socket on the node. The Chooser, saved servers and backups name the peer as well (`p2p:<peer ID>`). A socket opened with such a name sends only to that peer, so a login or a print job never goes to another peer that has the same address later.
-- **Permissions:** A peer's permissions cover what it may use here, not what this node uses at the peer. `P2PAppleTalkService` therefore always accepts NBP `LkUp-Reply`, and ATP to a socket from which this node sent the peer an ASP `GetStatus` or `OpenSess` or a PAP `OpenConn` or `SendStatus`.
+- **Chooser:** sends NBP `LkUp` for `=:=@*` to all connected peers, whatever zone is selected, and again when a peer connects or leaves, and lists the file servers among the answers, and the printers that AfterTalk has a driver for (PAP printers, and StyleWriters over ADSP). AFP and printer connections open a dynamic socket on the node. The Chooser, saved servers and backups name the peer as well (`p2p:<peer ID>`). A socket opened with such a name sends only to that peer, so a login or a print job never goes to another peer that has the same address later.
+- **Permissions:** A peer's permissions cover what it may use here, not what this node uses at the peer. `P2PAppleTalkService` therefore always accepts NBP `LkUp-Reply`, and ATP to a socket from which this node sent the peer an ASP `GetStatus` or `OpenSess` or a PAP `OpenConn` or `SendStatus`. The same goes for ADSP (shared StyleWriters): a socket from which this node sent the peer an Open Connection Request gets the peer's ADSP packets, except new Open Connection Requests.
 - **What a peer may not use stays hidden:** `LkUp-Reply` tuples of printers are removed for a peer without `allowPrinting`, and those of file servers for a peer without `allowAppleShare`. Without `allowPrinting`, every datagram to a socket of a printer is dropped, also to one that it opened for a connection. So neither PAP nor ADSP (Color StyleWriter) reaches a printer at a known address, and taking the permission away ends an open job. Public guests never have `allowPrinting`.
 
 `aft daemon` runs the same node while its `p2p` service runs. It offers its `afp_server` volumes by their `p2p_audience` (default `local_only`) and its `print_server` printers. With `transport: {"type": "p2p"}` the printers are on this node only, and need no local AppleTalk network. The services can start in any order. With several `afp_server` services, peers see the one started last.
@@ -955,7 +956,7 @@ Alice's Mac SE/30 now opens an ASP/AFP session directly to `40000.77:250`, and e
 ## 9. Known Limitations & Future Extensions
 
 - **DDP-Only Tunneling (Non-Goal: Raw TCP/IP):** AfterTalk P2P tunnels AppleTalk Layer-3 DDP datagrams only. AFP-over-TCP (DSI port 548), HTTP, and general IPv4/IPv6 traffic are intentionally out of scope.
-- **No Transitive Multi-Hop P2P Mesh:** Exterior-to-exterior transit (`.p2p ↔ .p2p`, `.p2p ↔ .aurp`) is unconditionally disabled to preserve pairwise trust boundaries and prevent GlobalTalk routing loops.
+- **No Transitive Multi-Hop P2P Mesh:** Only chat lines pass from peer to peer (§11). Exterior-to-exterior transit (`.p2p ↔ .p2p`, `.p2p ↔ .aurp`) is unconditionally disabled to preserve pairwise trust boundaries and prevent GlobalTalk routing loops.
 - **Browser WASI Identity Backup Export/Import:** `.aftkey` PBKDF2 + AES-GCM export/import is currently supported only in native Swift builds (`P2PIdentityError.unavailableOnWASI` on WASI).
 
 ---
@@ -1008,3 +1009,65 @@ invite_proof = HMAC-SHA256(SHA256(oneTimeSecret), clientID || daemonID || SHA256
 ```
 
 The daemon ignores offers from unknown keys without the proof of an open invite. Strangers can therefore not use up its connections. The keys that signed the offer are the only ones that may complete the handshake.
+
+---
+
+## 11. The Lobby (Shared Chat Room)
+
+The Lobby is one chat room that all nodes share which are connected through any chain of Trusted Peers. Each node hosts it for its own network, keeps the newest lines and passes them on. No node is in charge, and the room goes on when one stops. Implementation: `Sources/AfterTalkChat/Lobby/`. Not connected to the links between peers yet.
+
+**What is passed on are chat lines, never AppleTalk packets.** The isolation rules of §7.3 stay as they are: a friend of a friend can read and write in the Lobby, and can't reach anything else. Public Guests (§2.4) take no part.
+
+Everything in the Lobby can be read by everyone in it and by each node that passes it on.
+
+### 11.1 Lobby ID
+
+A node signs with keys made for the Lobby only, so that others there don't learn its peer ID:
+
+```text
+lobbySeed = HKDF-SHA256(IKM = seed, salt = "aftertalk.identity.v2", info = "lobby", L = 32)
+```
+
+All keys follow from `lobbySeed` as in §2.1, and the **Lobby ID** is the hash of their bundle, made like a peer ID. Linked peers can tell which Lobby ID belongs to whom, others can't.
+
+### 11.2 Records
+
+```text
+content   = kind (1B) || Lobby ID of the author (32B) || run (8B) || number (4B) || time (8B) || body (at most 4096B)
+signature = composite signature (§3.2) of content, with the label "aftertalk.lobby.v1"
+```
+
+Integers are big-endian. Nodes pass on both as they are.
+
+| Kind | Meaning |
+| --- | --- |
+| `1` line | Part of the conversation. Numbers count up from 1 within a run. |
+| `2` presence | Who is at the author's node now. Its number counts the presences of the run, apart from the lines. Only the one with the highest number counts, whatever its time says, because the author's clock may have been set back. An empty body means nobody. Repeated every 5 minutes and forgotten after 15. |
+
+- **Run:** a random number, new with each start of the program. So no number is used twice, even if a node lost its files or two computers have the same keys.
+- **Time:** milliseconds since 1970, later than every line that the author had received (a hybrid logical clock). The only exception are lines more than 20 minutes ahead, left from before a wrong clock was corrected, which other nodes don't show yet. `time || Lobby ID || run || number` is the line's **stamp**. Sorting by stamp gives the same order everywhere, in which an answer never comes before what it answers.
+
+### 11.3 What a Node Keeps
+
+- The lines with the **2,000** highest stamps, of the last **7 days**. Which ones are dropped depends on the stamps only, so nodes that have received the same lines keep the same ones. For the age, a node takes its own clock or the corrected one (below), whichever is behind, because a dropped line never comes back.
+- A line that it still has, or that is older than the last one dropped, is refused. This stops loops and repetitions without a hop count.
+- A line more than **10 minutes** ahead of the node's clock waits until its time has come, and is neither shown nor passed on before. An answer to it has a later time and so waits as well. A line more than a day ahead is refused.
+- A node compares its clock with those of its peers (`hello`) and uses the middle of all, its own included, if that is more than a minute away. Of two it takes the one ahead. If its clock was set, it starts the exchange again with a new `hello`.
+
+### 11.4 Messages
+
+Two nodes speak over an ordered, reliable channel. Messages are the JSON encodings of `LobbyMessage`:
+
+| Message | Contents | When |
+| --- | --- | --- |
+| `hello` | version `1`, a random session number, the session that it answers (if any), the sender's time | First, and once in answer to each new session. A side takes nothing else before a `hello` that answers its session. |
+| `have` | the floor (the newest stamp that it refuses as too old) and for each run (the first 16 bytes of the author, and the number) the ranges of numbers that it has, ascending | After `hello`, and every 10 minutes in case something was missed |
+| `records` | records, and the keys of their authors where they are new on this link | |
+| `received` | how many records arrived in this session | After `records` |
+| `leave` | | The Lobby was turned off |
+
+- **Order:** a node sends the lines that the peer lacks in the order in which it received them itself, old ones and new ones alike. So whoever gets a line has got what its author had seen, or gets it first, unless the sender has dropped that to make room.
+- **Flow control:** once 256 KiB of records are on the way, no more are added until `received` comes. A node delays it for a peer that sends more than 20 records a second after the first 4,000, and takes nothing more from one that doesn't wait.
+- **Verification:** the hash of an author's keys must be its Lobby ID, and the signature must be valid. Anything else is dropped.
+
+Nobody can be removed from the Lobby as a whole. A node that doesn't want to show someone's lines still passes them on, so that the others don't miss any.

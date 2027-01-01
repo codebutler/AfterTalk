@@ -35,19 +35,19 @@ struct PeerDiscoveryTests {
     @Test("The Chooser lists only printers that it can print to, on every interface")
     func printableOnly() {
         let browser = NBPBrowseService()
-        for (socket, type) in zip(UInt8(130)..., ["LaserWriter", "ImageWriter", "LQ", "DeskWriter", "ColorStyleWriter2400", "StyleWriter1200"]) {
+        for (socket, type) in zip(UInt8(130)..., ["LaserWriter", "ImageWriter", "LQ", "DeskWriter", "ColorStyleWriter2400", "ColorShare"]) {
             let printer = AfterTalkGUI.DiscoveredServer(
                 object: type, type: type, zone: "*", network: 1, node: 2, socket: socket, interface: "en0"
             )
             browser.entriesByInterface["en0", default: [:]][printer.id] = printer
         }
         browser.recomputePublished()
-        #expect(browser.laserWriters.map(\.object) == ["DeskWriter", "ImageWriter", "LaserWriter", "LQ"])
+        #expect(browser.laserWriters.map(\.object) == ["ColorStyleWriter2400", "DeskWriter", "ImageWriter", "LaserWriter", "LQ"])
         PrinterDrivers.$registered.withValue(PrinterDrivers.registered + [OtherDriver()]) {
             browser.recomputePublished()
         }
-        #expect(browser.laserWriters.count == 5)
-        #expect(browser.laserWriters.contains { $0.type == "StyleWriter1200" }, "A new driver adds its printers")
+        #expect(browser.laserWriters.count == 6)
+        #expect(browser.laserWriters.contains { $0.type == "ColorShare" }, "A new driver adds its printers")
         #expect(browser.allEntries.count == 6, "The Network Map shows them all")
     }
 
@@ -72,7 +72,7 @@ struct PeerDiscoveryTests {
         try printer.registerNBPName(object: "Bob's Printer", type: "LaserWriter", zone: "*")
         try printer.registerNBPName(object: "Bob's Room", type: GlobalTalkChat.nbpType, zone: "*")
         try printer.registerNBPName(object: "Bob's Mac", type: "Workstation", zone: "*")
-        try printer.registerNBPName(object: "Bob's Printer", type: "ColorStyleWriter2400", zone: "*")
+        try printer.registerNBPName(object: "Bob's StyleWriter", type: "ColorStyleWriter2400", zone: "*")
 
         let browser = NBPBrowseService()
         browser.selectedZone = "Far Away"
@@ -87,11 +87,13 @@ struct PeerDiscoveryTests {
         )
         try await poll("the link is up") { await alice.snapshot().connectionStates[bobID.peerID]?.isConnected == true }
         browser.lookUpPeersAgain()
-        try await poll("the server and the printer are listed") { !browser.afpServers.isEmpty && !browser.laserWriters.isEmpty && !browser.chatRooms.isEmpty }
+        try await poll("the server, the printers and the room are listed") {
+            !browser.afpServers.isEmpty && browser.laserWriters.count == 2 && !browser.chatRooms.isEmpty
+        }
         #expect(browser.afpServers.map(\.object) == ["Bob's Mac"])
-        #expect(browser.laserWriters.map(\.object) == ["Bob's Printer"])
+        #expect(browser.laserWriters.map(\.object) == ["Bob's Printer", "Bob's StyleWriter"])
         #expect(browser.chatRooms.map(\.object) == ["Bob's Room"])
-        // The Chooser cannot print to a StyleWriter, but the Network Map shows it. Neither uses a Workstation.
+        // Neither the Chooser nor the Network Map uses a Workstation.
         #expect(browser.allEntries.map(\.type).sorted() == ["AFPServer", "ColorStyleWriter2400", GlobalTalkChat.nbpType, "LaserWriter"])
         #expect(browser.afpServers.first?.interface == PeerAppleTalkNode.interface(ofPeer: bobID.peerID))
         #expect(browser.afpServers.first?.network == bobID.defaultVirtualNetwork)
@@ -195,7 +197,7 @@ struct PeerDiscoveryTests {
 
 /// A driver for one more kind of printer.
 private struct OtherDriver: PrinterDriver {
-    func supports(nbpType: String) -> Bool { nbpType == "StyleWriter1200" }
+    func supports(nbpType: String) -> Bool { nbpType == "ColorShare" }
     func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data { Data() }
     func status(of printer: AppleTalkAddress, over link: PrinterLink) async throws -> PrinterStatus { .init(text: "") }
     func send(

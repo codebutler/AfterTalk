@@ -4,6 +4,7 @@
 // Files and settings a service refuses to start with.
 
 import Foundation
+import Shared
 import Testing
 @testable import AfterTalkDaemon
 
@@ -42,5 +43,17 @@ struct ServiceStartTests {
         #expect(throws: DaemonError.self) {
             try DaemonServiceConfigParser.parsePrintServer(settings.mapValues { .string($0) }, kind: "print_server")
         }
+    }
+
+    @Test("BackupService honors daemon useXPC setting when constructing its session opener")
+    func backupServiceXPCSessionOpener() throws {
+        _ = try BackupService.makeSessionOpener(useXPC: false, receiveInterface: nil)
+        #if os(macOS)
+        _ = try BackupService.makeSessionOpener(useXPC: true, receiveInterface: "pktap")
+        #else
+        #expect(throws: ServiceFactoryError.self) {
+            _ = try BackupService.makeSessionOpener(useXPC: true, receiveInterface: nil)
+        }
+        #endif
     }
 }

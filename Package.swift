@@ -214,6 +214,7 @@ var packageTargets: [Target] = [
         name: "AfterTalkChat",
         dependencies: [
             "AppleTalkCore",
+            .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             "TimeServer",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
@@ -650,7 +651,7 @@ var packageTargets: [Target] = [
     ),
     .testTarget(
         name: "AfterTalkChatTests",
-        dependencies: ["TestSupport", "AfterTalkChat", "AppleTalkCore", "Utilities"]
+        dependencies: ["TestSupport", "AfterTalkChat", "AppleTalkCore", "HybridCrypto", "Utilities"]
     ),
     .testTarget(
         name: "ARAPServerTests",

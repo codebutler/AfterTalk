@@ -119,18 +119,25 @@ public import Foundation
     /// Packet payload data
     @objc public let data: Data
 
+    /// Optional 6-byte Ethernet source MAC address from the receiving BPF frame, preserved so
+    /// server session checks (`ASPServerSessionImpl.isOnSession`) can verify peer MAC identity
+    /// even over XPC. `nil` when absent (e.g., older helper builds).
+    @objc public let linkSource: Data?
+
     public init(
         sourceNetwork: UInt16,
         sourceNode: UInt8,
         sourceSocket: UInt8,
         ddpType: UInt8,
-        data: Data
+        data: Data,
+        linkSource: Data? = nil
     ) {
         self.sourceNetwork = sourceNetwork
         self.sourceNode = sourceNode
         self.sourceSocket = sourceSocket
         self.ddpType = ddpType
         self.data = data
+        self.linkSource = (linkSource?.count == 6) ? linkSource : nil
         super.init()
     }
 
@@ -142,11 +149,14 @@ public import Foundation
               let data = coder.decodeObject(of: NSData.self, forKey: "data") as? Data else {
             return nil
         }
+        // Optional key for backward compatibility with older AfterTalkHelper builds.
+        let decodedLink = coder.decodeObject(of: NSData.self, forKey: "linkSource") as? Data
         self.sourceNetwork = sourceNetwork
         self.sourceNode = sourceNode
         self.sourceSocket = sourceSocket
         self.ddpType = ddpType
         self.data = data
+        self.linkSource = (decodedLink?.count == 6) ? decodedLink : nil
         super.init()
     }
 
@@ -156,6 +166,9 @@ public import Foundation
         coder.encode(Int32(sourceSocket), forKey: "sourceSocket")
         coder.encode(Int32(ddpType), forKey: "ddpType")
         coder.encode(data as NSData, forKey: "data")
+        if let linkSource {
+            coder.encode(linkSource as NSData, forKey: "linkSource")
+        }
     }
 }
 #endif

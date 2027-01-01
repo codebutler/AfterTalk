@@ -947,7 +947,8 @@ public enum AppleTalkZoneDiscovery {
         fetchZoneList: Bool = true,
         localOnlyZones: Bool = false,
         probeTimeout: Duration = .milliseconds(400),
-        queryTimeout: Duration = .milliseconds(1200)
+        queryTimeout: Duration = .milliseconds(1200),
+        isAddressAvailable: (@Sendable (_ network: UInt16, _ node: UInt8) -> Bool)? = nil
     ) async throws -> (address: AppleTalkAddress, discovery: AppleTalkZoneDiscoveryResult) {
         try await acquireRoutedAddress(
             interface: interface,
@@ -958,7 +959,8 @@ public enum AppleTalkZoneDiscovery {
             fetchZoneList: fetchZoneList,
             localOnlyZones: localOnlyZones,
             probeTimeout: probeTimeout,
-            queryTimeout: queryTimeout
+            queryTimeout: queryTimeout,
+            isAddressAvailable: isAddressAvailable
         )
     }
 
@@ -971,7 +973,8 @@ public enum AppleTalkZoneDiscovery {
         fetchZoneList: Bool = true,
         localOnlyZones: Bool = false,
         probeTimeout: Duration = .milliseconds(400),
-        queryTimeout: Duration = .milliseconds(1200)
+        queryTimeout: Duration = .milliseconds(1200),
+        isAddressAvailable: (@Sendable (_ network: UInt16, _ node: UInt8) -> Bool)? = nil
     ) async throws -> (address: AppleTalkAddress, discovery: AppleTalkZoneDiscoveryResult) {
         var localAddress: AppleTalkAddress
         let isSelfAddressing: Bool
@@ -980,7 +983,11 @@ public enum AppleTalkZoneDiscovery {
             localAddress = acquired
             isSelfAddressing = true
         } else {
-            localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
+            localAddress = try await AppleTalkAddressAcquirer.acquire(
+                interface: interface,
+                io: io,
+                isAddressAvailable: isAddressAvailable
+            )
             try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
             isSelfAddressing = false
         }
@@ -1003,7 +1010,8 @@ public enum AppleTalkZoneDiscovery {
             localAddress = try await AppleTalkAddressAcquirer.acquire(
                 interface: interface,
                 io: io,
-                networkRange: cableRange
+                networkRange: cableRange,
+                isAddressAvailable: isAddressAvailable
             )
             try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
         }

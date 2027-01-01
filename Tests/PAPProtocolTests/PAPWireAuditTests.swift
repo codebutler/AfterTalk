@@ -303,7 +303,7 @@ struct PAPWireAuditTests {
         let authRaw = handler.handleMessage(makeReq(.authenticateRequest, txID: 2, payload: authPayload))
         _ = try #require(authRaw)
 
-        let startRaw = handler.handleMessage(makeReq(.getStatusRequest, txID: 3, payload: Data(be32(jobToken))))
+        let startRaw = handler.handleMessage(makeReq(.createSpoolFileRequest, txID: 3, payload: Data(be32(jobToken))))
         let startRes = try #require(startRaw)
         let spoolToken = readU32(startRes.replyFrame, at: 12)
 

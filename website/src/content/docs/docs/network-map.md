@@ -59,7 +59,7 @@ AfterTalk automatically matches discovered Macs and printers to 32×32 Classic M
 Drag files or folders directly from your OS (macOS Finder, Linux file manager, or browser) — or drag selected items out of an open AFP File Browser or Disk Image Browser window — onto any capable Network Map node:
 
 - **Mac / File Server nodes (`AFP` / `ANA` / `Timbuktu`):** Uploads dropped files and folders (preserving Classic Mac resource forks and Finder metadata) into an open AFP volume, prompts to pick a destination volume if multiple are open or when connecting, or opens **Copy Items** when only Apple Network Assistant is available.
-- **Printer nodes (`LaserWriter`, `ImageWriter`, `DeskWriter`):** Dropping a PDF, PostScript, image, or text file opens the Print dialog pre-targeted to that printer.
+- **Printer nodes (`LaserWriter`, `ImageWriter`, `DeskWriter`, `StyleWriter`):** Dropping a PDF, PostScript, image, or text file opens the Print dialog pre-targeted to that printer.
 - **Center AfterTalk Hub node:** Dropping a Classic Mac disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.image`) opens it in the Disk Image Browser (or offers read-only AppleShare sharing when File Sharing is running); dropping a classic archive (`.sit`, `.hqx`, `.bin`) opens the Archive Inspector; dropping regular files or folders copies them into your local shared AppleShare folder when File Sharing is active.
 - **Non-droppable nodes:** Pure routers, local transport ports, and gateways never highlight as drop targets.
 

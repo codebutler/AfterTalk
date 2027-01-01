@@ -224,6 +224,18 @@ struct AppleTalkTests {
         let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
         return output.split(whereSeparator: \.isWhitespace).lazy.compactMap { try? style.parse(String($0)) }.first
     }
+
+    @Test("talk sniff rejects promiscuous EtherTalk capture in --mode xpc")
+    func xpcRejectsPromiscuousEtherTalkSniff() async throws {
+        defer { finish() }
+        let result = try await computer.aft(["--mode", "xpc", "talk", "sniff", "-i", "en0"])
+        #expect(result.exitCode == 64, "\(result)")
+        #if os(macOS)
+        #expect(result.errorOutput.contains("Promiscuous EtherTalk packet capture is not supported in --mode xpc"), "\(result)")
+        #else
+        #expect(result.errorOutput.contains("--mode xpc is only supported on macOS"), "\(result)")
+        #endif
+    }
 }
 
 #endif
