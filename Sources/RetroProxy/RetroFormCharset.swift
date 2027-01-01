@@ -23,11 +23,13 @@ enum RetroFormCharset {
     /// takes the place of this one. Its value then has this name after the character set and a space.
     private static let charsetFieldName = "_charset_"
 
-    /// The character set of the page that the browser gets, and so of what it sends. The value is the word for it
-    /// in the hidden field.
-    enum SentCharset: String {
-        case latin1 = "from-latin1"
-        case utf8 = "from-utf8"
+    /// The word in the hidden field that says that the browser got the page in UTF-8, not in Latin-1.
+    private static let fromUTF8 = "from-utf8"
+
+    /// The character set of the page that the browser gets, and so of what it sends.
+    enum SentCharset {
+        case latin1
+        case utf8
 
         fileprivate func isSame(as charset: HTMLTextDecoder.Charset) -> Bool {
             switch (self, charset) {
@@ -68,7 +70,8 @@ enum RetroFormCharset {
                   try !form.attr("action").lowercased().hasPrefix("mailto:") else { continue }
             let field = Element(try Tag.valueOf("input"), "")
             try field.attr("type", "hidden").attr("name", fieldName)
-            var value = "\(encodingName(of: charset) ?? name) \(source.rawValue)"
+            var value = encodingName(of: charset) ?? name
+            if source == .utf8 { value += " \(fromUTF8)" }
             // A disabled field is not sent. Browsers of the time do not know the `form` attribute, so a field
             // belongs to the form around it.
             let charsetField = try form.select("input[name]").array().first { input in
@@ -188,10 +191,10 @@ enum RetroFormCharset {
     private static func parse(_ value: [UInt8]) -> Marker? {
         guard value.count < 100 else { return nil }
         let words = String(decoding: value, as: UTF8.self).split(separator: " ").map(String.init)
-        guard words.count >= 2, let name = words.first, let charset = HTMLTextDecoder.Charset(name: name),
-              let source = SentCharset(rawValue: words[1]) else { return nil }
+        guard let name = words.first, let charset = HTMLTextDecoder.Charset(name: name) else { return nil }
         return Marker(
-            charset: charset, source: source, charsetFieldValue: words.last == charsetFieldName ? name : nil
+            charset: charset, source: words.contains(fromUTF8) ? .utf8 : .latin1,
+            charsetFieldValue: words.contains(charsetFieldName) ? name : nil
         )
     }
 

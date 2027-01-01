@@ -1,0 +1,134 @@
+// TimbuktuDrawingTests.swift
+// TimbuktuProtocolTests
+//
+// Clipping, outlines and lines in the picture, and screenshots of a slow Mac.
+
+import Foundation
+import NIOCore
+import NIOPosix
+import TestSupport
+import Testing
+@testable import TimbuktuProtocol
+
+private func be(_ v: Int16) -> [UInt8] { let u = UInt16(bitPattern: v); return [0x03, UInt8(u >> 8), UInt8(u & 255)] }
+
+/// L-shaped region in 16x16: everything but the lower right quarter.
+private func lRegion() -> [UInt8] {
+    var out: [UInt8] = [40] + TimbuktuQDPEncoder.encodeDeltaRect(dt: 0, dl: 0, dh: 16, dw: 16)
+    var px: Int16 = 0, py: Int16 = 0
+    func y(_ v: Int16) { out += be(v &- py); py = v }
+    func x(_ v: Int16) { out += be(v &- px); px = v }
+    y(0); x(0); x(16); x(0x7FFF)
+    y(8); x(8); x(16); x(0x7FFF)
+    y(16); x(0); x(8); x(0x7FFF)
+    y(0x7FFF)
+    return out
+}
+private let same = TimbuktuQDPEncoder.encodeDeltaRect(dt: 0, dl: 0, dh: 0, dw: 0)
+
+private func dec() throws -> TimbuktuQDPDecoder {
+    let d = TimbuktuQDPDecoder(initialWidth: 16, initialHeight: 16, initialDepth: 8)
+    _ = try d.feed(TimbuktuQDPEncoder.encodeStreamHeader(width: 16, height: 16, depth: 8, qdpVersion: 11))
+    return d
+}
+private func rows(_ d: TimbuktuQDPDecoder) -> [String] {
+    let f = d.snapshot()
+    return (0..<16).map { y in String((0..<16).map { f.rgba[(y * 16 + $0) * 4] == 0 ? "#" : "." }) }
+}
+private func draw(_ p: [UInt8], _ d: TimbuktuQDPDecoder) throws { _ = try d.feed(Data(TimbuktuQDPEncoder.wrapChunk(payload: p))) }
+
+private final class SlowStream: TimbuktuStreamTransport, @unchecked Sendable {
+    let base: any TimbuktuStreamTransport; var left: Int
+    init(_ b: any TimbuktuStreamTransport, _ n: Int) { base = b; left = n }
+    func send(_ data: Data) async throws { try await base.send(data) }
+    func receive(maxBytes: Int) async throws -> Data? {
+        if left > 0 {
+            let d = try await base.receive(maxBytes: min(left, maxBytes)); left -= d?.count ?? 0
+            if left == 0 { left = -1 }
+            return d
+        }
+        if left == -1 { left = 0; try await Task.sleep(for: .milliseconds(700)) }
+        return try await base.receive(maxBytes: maxBytes)
+    }
+    func close() async { await base.close() }
+}
+private struct SlowHost: TimbuktuTransportProvider {
+    let host: TimbuktuMockHost; let header: Int
+    var endpointDescription: String { "slow" }
+    func sendTransaction(_ p: Data, timeout: Duration) async throws -> Data { try await host.sendTransaction(p, timeout: timeout) }
+    func openStream(port: UInt16, timeout: Duration) async throws -> any TimbuktuStreamTransport {
+        SlowStream(try await host.openStream(port: port, timeout: timeout), header)
+    }
+}
+/// The screens are 16 by 16 pixels, and `#` is black.
+@Suite("Timbuktu drawing")
+struct TimbuktuDrawingTests {
+    private func line(from start: (v: Int16, h: Int16), by: (v: Int16, h: Int16)) -> [UInt8] {
+        [0x36] + TimbuktuQDPEncoder.encodeAbsoluteDeltaPoint(v: start.v, h: start.h)
+            + TimbuktuQDPEncoder.encodeAbsoluteDeltaPoint(v: by.v, h: by.h)
+    }
+
+    @Test("Only the visible region is painted, not its whole bounding box")
+    func visibleRegion() throws {
+        let decoder = try dec()
+        try draw([0x09] + lRegion() + [0x46] + same, decoder)
+        #expect(rows(decoder)[3] == "################")
+        #expect(rows(decoder)[12] == "########........")
+    }
+
+    @Test("FrameRgn draws the outline, and PaintRgn fills the region")
+    func regions() throws {
+        let framed = try dec()
+        try draw([0x4A] + lRegion(), framed)
+        #expect(rows(framed)[3] == "#..............#")
+        #expect(rows(framed)[12] == "#......#........")
+        let painted = try dec()
+        try draw([0x4B] + lRegion(), painted)
+        #expect(rows(painted)[12] == "########........")
+    }
+
+    @Test("A line drawn twice with an XOR pen disappears")
+    func xorLine() throws {
+        let decoder = try dec()
+        try draw([0x11, 10] + line(from: (-12, -16), by: (0, 15)), decoder)
+        #expect(rows(decoder)[4] == "################")
+        try draw(line(from: (0, -15), by: (0, 15)), decoder)
+        #expect(rows(decoder)[4] == "................")
+    }
+
+    @Test("The pen's size is the thickness of a line")
+    func thickLine() throws {
+        let decoder = try dec()
+        // Points are relative to the last one, which is at 16, 16 in the beginning: the pen is 3 by 3, and the
+        // line goes from row 1, column 2 to column 12.
+        try draw(
+            [0x10] + TimbuktuQDPEncoder.encodeAbsoluteDeltaPoint(v: -13, h: -13)
+                + line(from: (-2, -1), by: (0, 10)), decoder
+        )
+        #expect(rows(decoder).enumerated().filter { $0.element.contains("#") }.map(\.offset) == [1, 2, 3])
+        #expect(rows(decoder)[2] == "..#############.")
+    }
+
+    @Test("A screenshot waits for the picture of a slow Mac")
+    func slowScreenshot() async throws {
+        let host = TimbuktuMockHost()
+        let header = TimbuktuQDPEncoder.encodeStreamHeader(width: 64, height: 48, depth: 8).count + 5
+        let frame = try await TimbuktuClient.captureScreenshot(
+            provider: SlowHost(host: host, header: header), timeout: .seconds(30)
+        )
+        #expect(frame.hasPicture)
+        #expect(frame.rgba.contains { $0 != 0xFF })
+        await host.stop()
+    }
+
+    @Test("The screen's TCP connection opens")
+    func tcpStream() async throws {
+        let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .bind(host: "127.0.0.1", port: 0).get()
+        let port = try #require(server.localAddress?.port)
+        let stream = try await TimbuktuTCPIPTransportProvider(host: "127.0.0.1")
+            .openStream(port: UInt16(port), timeout: .seconds(30))
+        await stream.close()
+        try await server.close().get()
+    }
+}

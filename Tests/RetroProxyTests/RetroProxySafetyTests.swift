@@ -409,6 +409,27 @@ struct RetroProxyAccessControlTests {
         try await resetting.close()
     }
 
+    @Test("A link with https:// does not take away a site that works only over plain HTTP")
+    func httpsLinkToPlainSite() async throws {
+        let closed = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton).bind(host: "127.0.0.1", port: 0).get()
+        let closedPort = UInt16(closed.localAddress!.port!)
+        try await closed.close().get()
+        // The page's link names the site itself, as a "Secure login" link does. The origin closes a TLS connection.
+        try await withProxy(
+            page: "<a href=\"https://127.0.0.1:1/\">other</a>", allowLocal: true, limits: { .init(httpPort: $0, httpsPort: closedPort) }
+        ) { proxy, _, originPort, log, send in
+            await proxy.rememberHTTPSLink(to: HTTPSAuthorityKey(host: "127.0.0.1", port: originPort))
+            // A form that a page sends with https:// stays secret.
+            let form = try await send("POST http://127.0.0.1:\(originPort)/ HTTP/1.0\r\nContent-Length: 6\r\n\r\nsecret")
+            #expect(form.contains(" 502 "))
+            #expect(!log.text.contains("secret"))
+            for _ in 0..<2 {
+                let page = try await send("GET http://127.0.0.1:\(originPort)/ HTTP/1.0\r\n\r\n")
+                #expect(page.contains("other"))
+            }
+        }
+    }
+
     @Test("A host known to use HTTPS never gets the request in the clear")
     func noCleartextFallbackForHTTPSHost() async throws {
         try await withProxy(allowLocal: true) { proxy, _, originPort, log, send in

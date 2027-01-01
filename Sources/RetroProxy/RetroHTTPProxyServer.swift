@@ -298,7 +298,7 @@ public actor RetroHTTPProxyServer {
     }
 
     /// Remember that `authority` was linked with `https://`.
-    private func rememberHTTPSLink(to authority: HTTPSAuthorityKey) {
+    func rememberHTTPSLink(to authority: HTTPSAuthorityKey) {
         if linkedHTTPSAuthorities.count >= 4096 { linkedHTTPSAuthorities.removeAll(keepingCapacity: true) }
         linkedHTTPSAuthorities.insert(authority)
     }

@@ -199,4 +199,33 @@ struct PrintJobContentTests {
         #expect(printer.pagesWithInk(full + "\n\n") == [true])
         #expect(printer.pagesWithInk("One\u{0C}\u{0C}Two") == [true, false, true])
     }
+
+    @Test("Full pages of text are not followed by an empty one", arguments: [(53, 1), (54, 1), (55, 2), (108, 2)])
+    func textPages(lines: Int, pages: Int) {
+        let text = (1...lines).map { "line \($0)\n" }.joined()
+        #expect(PostScriptMetadata.parse(PrintOutputBackend.wrapPlainTextAsPostScript(text)).pages == pages)
+    }
+
+    @Test("A title with escapes is read as the text it stands for")
+    func escapedTitle() {
+        let job = #"%!PS-Adobe-3.0\#r%%Title: (Report \(1\)\012end)\#r%%For: Ann\#r%%EndComments\#r"#
+        let metadata = PostScriptMetadata.parse(Data(job.utf8))
+        #expect(metadata.title == "Report (1) end")
+        #expect(metadata.forUser == "Ann")
+    }
+
+    @Test("ESC/P 2 text has no byte order mark and no empty page at the end")
+    func escp2Text() {
+        let job = ESCP2Encoder.encodeText("\u{FEFF}Hello\u{0C}")
+        #expect(job.range(of: Data("Hello".utf8)) != nil)
+        #expect(job.range(of: Data("?".utf8)) == nil)
+        #expect(job.filter { $0 == 0x0C }.count == 1)
+    }
+
+    @Test("StyleWriter tags are found wherever they are, in the order of the job")
+    func styleWriterTags() {
+        let job = Data("xxPixMPixMBitBitM".utf8) + Data(repeating: 0, count: 1000) + Data("Text".utf8)
+        #expect(StyleWriterDecoder().detectQuickDrawStreamTags(in: job) == [.pixmap, .bitmap, .text])
+        #expect(StyleWriterDecoder().detectQuickDrawStreamTags(in: Data("Pix".utf8)).isEmpty)
+    }
 }

@@ -5,7 +5,9 @@
 
 import AppleTalkCore
 import Foundation
+import NIOCore
 import NIOHTTP1
+import NIOPosix
 import PAPProtocol
 import Testing
 import Utilities
@@ -405,7 +407,95 @@ struct AirPrintLimitsTests {
         }
     }
 
+    @Test("A document that takes longer than the time limit for the next operation still prints", .timeLimit(.minutes(1)))
+    func slowUpload() async throws {
+        let server = try makeServer(holdTimeout: 1)
+        let port = try await server.start()
+        let job = try #require(
+            try await send(.createJob, to: server, from: "127.0.0.1").jobAttributes?.intValue(for: "job-id")
+        )
+        let request = IPPMessage(
+            version: .v2_0, operation: .sendDocument, requestID: 1,
+            groups: [IPPAttributeGroup(tag: .operationAttributes, attributes: [
+                IPPAttribute(name: "attributes-charset", value: .charset("utf-8")),
+                IPPAttribute(name: "attributes-natural-language", value: .naturalLanguage("en")),
+                IPPAttribute(name: "printer-uri", value: .uri("ipp://127.0.0.1/printers/lab")),
+                IPPAttribute(name: "job-id", value: .integer(job)),
+            ] + lastDocument)], data: Data(repeating: 0x41, count: 8000)
+        ).encode()
+        let connection = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .connect(host: "127.0.0.1", port: Int(port)).get()
+        let head = "POST /printers/lab HTTP/1.1\r\nHost: a\r\nContent-Type: application/ipp\r\nContent-Length: \(request.count)\r\n\r\n"
+        try await connection.writeAndFlush(ByteBuffer(string: head)).get()
+        try await connection.writeAndFlush(ByteBuffer(bytes: request.prefix(4000))).get()
+        try await Task.sleep(for: .milliseconds(2500))
+        #expect(await server.listTrackedJobs().first?.state == .pendingHeld)
+        try await connection.writeAndFlush(ByteBuffer(bytes: request.dropFirst(4000))).get()
+        while await server.listTrackedJobs().first?.state != .completed { try await Task.sleep(for: .milliseconds(20)) }
+        // Without an upload the limit still holds.
+        _ = try await send(.createJob, to: server, from: "127.0.0.1")
+        while await server.listTrackedJobs().contains(where: { $0.state == .pendingHeld }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try? await connection.close().get()
+        await server.stop()
+    }
+
+    @Test("Completed jobs are listed newest first, with their pages")
+    func completedJobs() async throws {
+        let server = try makeServer()
+        _ = try await server.start()
+        for _ in 0..<3 {
+            _ = try await send(.printJob, to: server, extra: [lastDocument[1]], data: Data("x".utf8))
+        }
+        while await server.listTrackedJobs().contains(where: { $0.state != .completed }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        func list(_ extra: [IPPAttribute]) async throws -> [IPPAttributeGroup] {
+            let all = IPPAttribute(name: "requested-attributes", value: .keyword("all"))
+            return try await send(
+                .getJobs, to: server, extra: [IPPAttribute(name: "which-jobs", value: .keyword("completed")), all] + extra
+            ).groups.filter { $0.tag == .jobAttributes }
+        }
+        #expect(try await list([]).compactMap { $0.intValue(for: "job-id") } == [3, 2, 1])
+        let newest = try await list([IPPAttribute(name: "limit", value: .integer(1))])
+        #expect(newest.compactMap { $0.intValue(for: "job-id") } == [3])
+        #expect(newest.first?.intValue(for: "job-impressions-completed") == 2)
+        await server.stop()
+    }
+
     #if canImport(CoreGraphics)
+    /// The page is 200 by 100 points with a black square in its lower left corner.
+    @Test("A page with /Rotate is turned clockwise", arguments: [
+        (0, 200, 100, 10, 90), (90, 100, 200, 10, 10), (180, 200, 100, 190, 10), (270, 100, 200, 90, 190),
+    ])
+    func rotatedPage(degrees: Int, width: Int, height: Int, squareX: Int, squareY: Int) throws {
+        let objects = [
+            "<</Type/Catalog/Pages 2 0 R>>",
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Rotate \(degrees)/Contents 4 0 R/Resources<<>>>>",
+            "<</Length 14>>stream\n0 0 20 20 re f\nendstream",
+        ]
+        var pdf = "%PDF-1.4\n"
+        var offsets: [Int] = []
+        for (index, object) in objects.enumerated() {
+            offsets.append(pdf.utf8.count)
+            pdf += "\(index + 1) 0 obj\(object)\nendobj\n"
+        }
+        let table = pdf.utf8.count
+        pdf += "xref\n0 5\n0000000000 65535 f \n"
+        for offset in offsets { pdf += String(repeating: "0", count: 10 - "\(offset)".count) + "\(offset) 00000 n \n" }
+        pdf += "trailer<</Size 5/Root 1 0 R>>\nstartxref\n\(table)\n%%EOF\n"
+        var pages: [RasterPage] = []
+        try AirPrintJobRenderer.rasterizePDFViaCoreGraphics(Data(pdf.utf8), dpi: 72) { pages.append($0) }
+        let page = try #require(pages.first)
+        #expect(page.width == width)
+        #expect(page.height == height)
+        func isBlack(_ x: Int, _ y: Int) -> Bool { page.rgba[(y * page.width + x) * 4] < 100 }
+        #expect(isBlack(squareX, squareY))
+        #expect(!isBlack(width - 1 - squareX, height - 1 - squareY))
+    }
+
     @Test("A wide PDF page keeps its proportions on a StyleWriter")
     func wideStyleWriterPage() throws {
         let pdf = NSMutableData()

@@ -802,6 +802,34 @@ struct PPPProtocolAndSessionTests {
         try? await echoGroup.shutdownGracefully()
     }
 
+    @Test("A ping in fragments is answered, in packets that fit the link", .timeLimit(.minutes(1)))
+    func fragmentedPing() async throws {
+        let bridge = PPPNATBridge()
+        let (packets, continuation) = AsyncStream<Data>.makeStream()
+        let caller = try #require(
+            await bridge.allocateIPv4(sessionID: "caller", requestedIP: nil) { continuation.yield($0) }
+        )
+        let data = Data((0..<4000).map { UInt8(truncatingIfNeeded: $0 * 7) })
+        let request = IPv4Packet(
+            identification: 6, protocolNumber: 1, source: caller.clientIP, destination: caller.gatewayIP,
+            payload: ICMPPacket(type: 8, identifier: 6, sequence: 1, payload: data).serialize()
+        )
+        for fragment in request.fragment(mtu: 1500) {
+            await bridge.forwardInboundIPv4(fragment, fromSessionID: "caller")
+        }
+        var reassembler = IPv4Reassembler()
+        var answer: IPv4Packet?
+        for await packet in packets {
+            #expect(packet.count <= 1500)
+            answer = reassembler.process(try #require(IPv4Packet.parse(packet)))
+            if answer != nil { break }
+        }
+        let reply = try #require(answer.flatMap { ICMPPacket.parse($0.payload) })
+        #expect(reply.type == ICMPPacket.typeEchoReply)
+        #expect(reply.payload == data)
+        await bridge.stop()
+    }
+
     @Test("PPPNATBridge maps virtual gatewayIP HTTP TCP requests to host 127.0.0.1 and replies with gatewayIP source")
     func testPPPNATBridgeGatewayIPLoopbackHTTP() async throws {
         final class LocalHTTPResponderHandler: ChannelInboundHandler, @unchecked Sendable {
