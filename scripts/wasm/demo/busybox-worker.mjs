@@ -8,7 +8,7 @@
 //   - Node `worker_threads` (for `node --test` unit tests)
 //
 // Worker -> Main messages:
-//   { t: 'go' }          — SAB futex request awaiting main-thread service
+//   { t: 'go', longBlock } — SAB futex request awaiting main-thread service, and its data if too long for the SAB
 //   { t: 'out', b }      — stdout Uint8Array chunk
 //   { t: 'err', b }      — stderr Uint8Array chunk
 //   { t: 'exit', code }  — process exited with exit code
@@ -1321,7 +1321,7 @@ function handleStartMessage(data, postMsg) {
     applets,
   } = data;
 
-  const client = new SyncVfsClient(sab, { onGo: () => postMsg({ t: 'go' }) });
+  const client = new SyncVfsClient(sab, { onGo: (longBlock) => postMsg({ t: 'go', longBlock }) });
   const terminal = hasTerminal
     ? {
         read: (size) => client.readTty(size),
@@ -1338,6 +1338,8 @@ function handleStartMessage(data, postMsg) {
 
     let wasmMemory = null;
     let wasiObj = null;
+    /** Output of the last `$(...)`, when it was too long for the shell's buffer. */
+    let captured = null;
 
     const shYoreImports = {
       spawn(argbufPtr, len, argc) {
@@ -1355,15 +1357,6 @@ function handleStartMessage(data, postMsg) {
         const copy = new Uint8Array(wasmMemory.buffer, bufPtr, len).slice();
         return client.spawnRedirect(copy, argc, nredirs);
       },
-      spawn_capture(argbufPtr, argbufLen, argc, outbufPtr, outbufSize) {
-        if (!wasmMemory) return -1;
-        const copy = new Uint8Array(wasmMemory.buffer, argbufPtr, argbufLen).slice();
-        const result = client.spawnCapture(copy, argc);
-        if (result.error) return -1;
-        const toWrite = Math.min(result.capturedBytes, outbufSize);
-        new Uint8Array(wasmMemory.buffer, outbufPtr, toWrite).set(result.dataView.subarray(0, toWrite));
-        return toWrite;
-      },
       fork_run(blockPtr, len, bg) {
         if (!wasmMemory) return -1;
         const block = new Uint8Array(wasmMemory.buffer, blockPtr, len).slice();
@@ -1374,10 +1367,18 @@ function handleStartMessage(data, postMsg) {
         const block = new Uint8Array(wasmMemory.buffer, blockPtr, len).slice();
         const result = client.forkCapture(block);
         if (result.error) return -1;
-        const toWrite = Math.min(result.capturedBytes, outbufSize);
-        new Uint8Array(wasmMemory.buffer, outbufPtr, toWrite).set(result.dataView.subarray(0, toWrite));
         new DataView(wasmMemory.buffer).setInt32(statusPtr, result.status, true);
-        return toWrite;
+        // What doesn't fit is asked for again with `fork_captured`.
+        const fits = result.captured.length <= outbufSize;
+        if (fits) new Uint8Array(wasmMemory.buffer, outbufPtr, outbufSize).set(result.captured);
+        captured = fits ? null : result.captured;
+        return result.captured.length;
+      },
+      fork_captured(outbufPtr, outbufSize) {
+        if (!wasmMemory || captured?.length !== outbufSize) return -1;
+        new Uint8Array(wasmMemory.buffer, outbufPtr, outbufSize).set(captured);
+        captured = null;
+        return outbufSize;
       },
       fork_pipeline(bufPtr, len, bg) {
         if (!wasmMemory) return -1;

@@ -23,18 +23,20 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
     }
 
     /// Starts at 1 and goes up from line to line. A number is left out for each message to one person
-    /// (``ChatRoom/whisper(_:in:now:date:)``).
+    /// (``ChatRoom/whisper(_:styles:in:now:date:)``).
     public let id: UInt32
     public let date: Date
     public let event: Event
     public let user: UInt32
     public let nickname: String
     public let text: String
+    public let styles: ChatStyles
     /// Whether the room got the line from elsewhere (``ChatRoom/relay(_:)``), and not from someone in it.
     public let isRelayed: Bool
 
     public init(
-        id: UInt32, date: Date, event: Event, user: UInt32, nickname: String, text: String = "", isRelayed: Bool = false
+        id: UInt32, date: Date, event: Event, user: UInt32, nickname: String, text: String = "", styles: ChatStyles = .plain,
+        isRelayed: Bool = false
     ) {
         self.id = id
         self.date = date
@@ -42,6 +44,7 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
         self.user = user
         self.nickname = nickname
         self.text = text
+        self.styles = styles
         self.isRelayed = isRelayed
     }
 
@@ -120,12 +123,14 @@ public struct ChatRelayedLine: Sendable, Equatable {
 
     public let author: Author
     public let text: String
+    public let styles: ChatStyles
     public let isAction: Bool
     public let date: Date
 
-    public init(author: Author, text: String, isAction: Bool, date: Date) {
+    public init(author: Author, text: String, styles: ChatStyles = .plain, isAction: Bool, date: Date) {
         self.author = author
         self.text = text
+        self.styles = styles
         self.isAction = isAction
         self.date = date
     }
@@ -413,7 +418,8 @@ public struct ChatRoom: Sendable {
     /// Adds a message to the history. Control characters are taken out: they would let someone fake
     /// other lines, and a line break is one.
     public mutating func post(
-        _ text: String, isAction: Bool = false, in session: UInt32, now: ContinuousClock.Instant = .now, date: Date
+        _ text: String, styles: ChatStyles = .plain, isAction: Bool = false, in session: UInt32,
+        now: ContinuousClock.Instant = .now, date: Date
     ) throws(Problem) {
         guard let session = sessionsByID[session] else { throw .session }
         let line: String
@@ -421,7 +427,7 @@ public struct ChatRoom: Sendable {
         try spend(session.node, now: now)
         setIdle(false, in: session.id, now: now)
         usersByID[session.user]?.lastActive = date
-        add(isAction ? .action : .message, user: session.user, text: line, date: date)
+        add(isAction ? .action : .message, user: session.user, text: line, styles: styles.moved(from: text, to: line), date: date)
     }
 
     /// A message as it is sent. One that is too long is refused, not cut, so that nobody thinks that all of it
@@ -433,11 +439,11 @@ public struct ChatRoom: Sendable {
         return clean
     }
 
-    /// Checks a message to one person like ``post(_:isAction:in:now:date:)``, and gives it the next number.
+    /// Checks a message to one person like ``post(_:styles:isAction:in:now:date:)``, and gives it the next number.
     /// It is no line of the room, so that nobody else ever gets to see it.
     mutating func whisper(
-        _ text: String, in session: UInt32, now: ContinuousClock.Instant, date: Date
-    ) throws(Problem) -> (number: UInt32, text: String) {
+        _ text: String, styles: ChatStyles = .plain, in session: UInt32, now: ContinuousClock.Instant, date: Date
+    ) throws(Problem) -> (number: UInt32, text: String, styles: ChatStyles) {
         guard let session = sessionsByID[session] else { throw .session }
         let line: String
         do { line = try Self.message(text) } catch { throw .text(error) }
@@ -445,7 +451,7 @@ public struct ChatRoom: Sendable {
         setIdle(false, in: session.id, now: now)
         usersByID[session.user]?.lastActive = date
         defer { nextLine += 1 }
-        return (nextLine, line)
+        return (nextLine, line, styles.moved(from: text, to: line))
     }
 
     // MARK: - People elsewhere
@@ -495,7 +501,10 @@ public struct ChatRoom: Sendable {
         }
         guard let author, let known = usersByID[author] else { return }
         usersByID[author]?.lastActive = max(known.lastActive, line.date)
-        add(line.isAction ? .action : .message, user: author, text: text, date: line.date, isRelayed: true)
+        add(
+            line.isAction ? .action : .message, user: author, text: text, styles: line.styles.moved(from: line.text, to: text),
+            date: line.date, isRelayed: true
+        )
     }
 
     private mutating func number(of guest: ChatGuest, date: Date) throws(Problem) -> UInt32 {
@@ -633,11 +642,12 @@ public struct ChatRoom: Sendable {
     }
 
     private mutating func add(
-        _ event: ChatLine.Event, user: UInt32, nickname: String? = nil, text: String = "", date: Date, isRelayed: Bool = false
+        _ event: ChatLine.Event, user: UInt32, nickname: String? = nil, text: String = "", styles: ChatStyles = .plain,
+        date: Date, isRelayed: Bool = false
     ) {
         lines.append(ChatLine(
             id: nextLine, date: date, event: event, user: user, nickname: nickname ?? usersByID[user]?.nickname ?? "", text: text,
-            isRelayed: isRelayed
+            styles: styles, isRelayed: isRelayed
         ))
         nextLine += 1
         guard lines.count > limits.lines else { return }

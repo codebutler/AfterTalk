@@ -546,11 +546,15 @@ public final class TrustStore: @unchecked Sendable {
     /// is handled only once, and never after a newer one from the same sender: an old
     /// `trust_revoked` must not undo a later approval.
     ///
+    /// - Parameter isSaved: false for a message that changes nothing. It is remembered as well, but only
+    ///   written to the file with the next real change.
     /// - Returns: false if the message was handled before or is older than the last handled one.
-    public func markInboxMessageHandled(peerID: String, timestamp: Int64, digest: Data) -> Bool {
+    public func markInboxMessageHandled(
+        peerID: String, timestamp: Int64, digest: Data, isSaved: Bool = true
+    ) -> Bool {
         let key = peerID.lowercased()
         let digest = digest.p2pHexString
-        return change {
+        func mark() -> Bool {
             var marks = state.inboxMarks
             guard Self.isNew(timestamp, digest, after: marks[key]) else { return false }
             if marks[key]?.timestamp == timestamp {
@@ -567,9 +571,10 @@ public final class TrustStore: @unchecked Sendable {
                 }
             }
             state.inboxMarks = marks
-            persistLocked()
+            if isSaved { persistLocked() }
             return true
         }
+        return isSaved ? change(mark) : lock.withLock(mark)
     }
 
     #if !os(WASI)

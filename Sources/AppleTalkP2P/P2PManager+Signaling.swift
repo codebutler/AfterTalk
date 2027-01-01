@@ -157,11 +157,21 @@ extension P2PManager {
         // The node that serves the peers handles it, now or when it starts.
         guard linksToPeers else { return }
         // Handle each message once (§3.4). A `public_hello` is short-lived and never stored, so
-        // memory is enough for it.
+        // memory is enough for it. So it is for an answer nobody waits for: everybody can send those
+        // without proof of work, and they must not make this node write its file.
+        let isExpected = switch kind {
+        case .trustRequest, .publicHello: true
+        case .trustAccepted, .trustRevoked:
+            trustStore.isTrusted(peerID) || trustStore.hasOutgoingRequest(to: peerID)
+                || message.inviteToken.map { trustStore.hasInvite($0) } == true
+        }
         guard message.isStored
-                ? trustStore.markInboxMessageHandled(peerID: peerID, timestamp: message.timestamp, digest: digest)
+                ? trustStore.markInboxMessageHandled(
+                    peerID: peerID, timestamp: message.timestamp, digest: digest, isSaved: isExpected
+                )
                 : markSignalHandled(digest, from: peerID) else { return }
         if message.isFresh() { recordPeerVersion(message.version, peerID: peerID) }
+        guard isExpected else { return }
         trustStore.rememberKeys(sender)
 
         await handleTrustMessage(IncomingTrustMessage(
@@ -422,6 +432,9 @@ extension P2PManager {
             return
         }
         p2pLogger.debug("Pairwise signal \(signal.kind.rawValue) nonce=\(signal.sessionNonce) from \(peerID.prefix(12))")
+        // The peer may be disconnected, or stop being a guest, during any of the waits below.
+        let generation = currentGeneration(of: peerID)
+        guard mayLink(to: peerID, isPublicGuest: isPublicGuest) else { return }
 
         switch signal.kind {
         case .offer:
@@ -484,6 +497,9 @@ extension P2PManager {
                 if let old = activeSessions.removeValue(forKey: peerID) {
                     await teardownSession(old)
                 }
+                guard isCurrent(generation, for: peerID), mayLink(to: peerID, isPublicGuest: isPublicGuest),
+                      // Another offer came meanwhile.
+                      pendingWebRTCTransports[peerID] == nil else { return }
             }
 
             let transport = WebRTCDataChannelTransport(
@@ -511,7 +527,8 @@ extension P2PManager {
                     transport: transport,
                     peerID: peerID,
                     displayName: displayName,
-                    isPublicGuest: isPublicGuest
+                    isPublicGuest: isPublicGuest,
+                    generation: generation
                 )
             }
 
@@ -573,17 +590,19 @@ extension P2PManager {
         transport: WebRTCDataChannelTransport,
         peerID: String,
         displayName: String,
-        isPublicGuest: Bool
+        isPublicGuest: Bool,
+        generation: SessionGeneration
     ) async {
+        func isStillWanted() -> Bool {
+            isCurrent(generation, for: peerID) && mayLink(to: peerID, isPublicGuest: isPublicGuest)
+                && pendingWebRTCTransports[peerID]?.nonce == sessionNonce
+        }
         do {
             let answerSDP = try await transport.acceptOfferAndCreateAnswerSDP(
                 remoteSDP,
                 gatherTimeoutMs: enableSTUN ? 2500 : 800
             )
-            guard isRunning,
-                  !trustStore.isBlocked(peerID),
-                  (isPublicGuest || trustStore.trustedPeer(for: peerID) != nil),
-                  pendingWebRTCTransports[peerID]?.nonce == sessionNonce else {
+            guard isStillWanted() else {
                 await transport.close()
                 if pendingWebRTCTransports[peerID]?.nonce == sessionNonce {
                     pendingWebRTCTransports.removeValue(forKey: peerID)
@@ -601,10 +620,7 @@ extension P2PManager {
                 sharedSecret: sharedSecret, offerHash: offerHash, answerHash: answer.hash
             ), as: .responder)
             await publishSignal(answer, to: peerID)
-            guard isRunning,
-                  !trustStore.isBlocked(peerID),
-                  (isPublicGuest || trustStore.trustedPeer(for: peerID) != nil),
-                  pendingWebRTCTransports[peerID]?.nonce == sessionNonce else {
+            guard isStillWanted() else {
                 await transport.close()
                 if pendingWebRTCTransports[peerID]?.nonce == sessionNonce {
                     pendingWebRTCTransports.removeValue(forKey: peerID)

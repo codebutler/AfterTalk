@@ -209,18 +209,20 @@ struct AirPrintRasterCodecTests {
 struct AirPrintJobRendererTests {
     /// A Letter page loses 9 points above and 40 below, 245 dots at 360 dpi. A label of 6 inches keeps its size.
     @Test("The last line of a page lands on the same sheet of an EPSON Stylus", arguments: [(3300, 3600...3715), (1800, 2160...2160)])
-    func stylusSheetHeight(_ rows: Int, _ end: ClosedRange<Int>) throws {
-        // A narrow strip of a 300 dpi page, with ink at the very end.
-        var page = RasterPage(width: 80, height: rows, dpiX: 300, dpiY: 300)
-        for x in 0..<80 { page.setPixel(x: x, y: rows - 1, color: .pureBlack) }
-        let job = [UInt8](try AirPrintJobRenderer.render(
-            documentData: AppleURFCodec.encode([page], colorSpace: .sRGB), declaredMimeType: "image/urf",
-            title: "Footer", targetPrinterType: .epsonStylus, colorMode: false
-        ).wireData)
-        // `ESC ( v 2 0 nL nH` moves the paper, here only down to the band of 24 lines that has the footer.
-        let move = try #require(job.indices.first { job[$0...].starts(with: [0x1B, 0x28, 0x76, 2, 0]) })
-        let top = Int(job[move + 5]) + Int(job[move + 6]) << 8
-        #expect(end.contains(top + 24))
+    func stylusSheetHeight(_ rows: Int, _ end: ClosedRange<Int>) async throws {
+        try await onOwnThreads {
+            // A narrow strip of a 300 dpi page, with ink at the very end.
+            var page = RasterPage(width: 80, height: rows, dpiX: 300, dpiY: 300)
+            for x in 0..<80 { page.setPixel(x: x, y: rows - 1, color: .pureBlack) }
+            let job = [UInt8](try AirPrintJobRenderer.render(
+                documentData: AppleURFCodec.encode([page], colorSpace: .sRGB), declaredMimeType: "image/urf",
+                title: "Footer", targetPrinterType: .epsonStylus, colorMode: false
+            ).wireData)
+            // `ESC ( v 2 0 nL nH` moves the paper, here only down to the band of 24 lines that has the footer.
+            let move = try #require(job.indices.first { job[$0...].starts(with: [0x1B, 0x28, 0x76, 2, 0]) })
+            let top = Int(job[move + 5]) + Int(job[move + 6]) << 8
+            #expect(end.contains(top + 24))
+        }
     }
 
     /// A Letter page loses half an inch, 150 dots at 300 dpi. A label of 6 inches keeps its size.
@@ -258,87 +260,89 @@ struct AirPrintJobRendererTests {
     }
 
     @Test("Renders URF and PWG-Raster jobs into valid PostScript, ImageWriter II/LQ, and DeskWriter PCL3")
-    func renderRasterToAllClassicPrinters() throws {
-        var page = RasterPage(width: 64, height: 32, dpiX: 150, dpiY: 150)
-        for y in 4..<28 {
-            for x in 8..<56 {
-                let color = x < 32 ? RasterColor.pureBlack : RasterColor.cyan
-                page.setPixel(x: x, y: y, color: color)
+    func renderRasterToAllClassicPrinters() async throws {
+        try await onOwnThreads {
+            var page = RasterPage(width: 64, height: 32, dpiX: 150, dpiY: 150)
+            for y in 4..<28 {
+                for x in 8..<56 {
+                    let color = x < 32 ? RasterColor.pureBlack : RasterColor.cyan
+                    page.setPixel(x: x, y: y, color: color)
+                }
             }
+            let urfData = AppleURFCodec.encode([page], colorSpace: .sRGB)
+            let pwgData = PWGRasterCodec.encode([page], colorSpace: .sRGB, bitsPerColor: 8)
+
+            // 1. URF -> LaserWriter monochrome PostScript DSC 2.0
+            let lwMono = try AirPrintJobRenderer.render(
+                documentData: urfData,
+                declaredMimeType: "image/urf",
+                title: "Test URF",
+                targetPrinterType: .laserWriter,
+                colorMode: false
+            )
+            let lwText = String(decoding: lwMono.wireData, as: UTF8.self)
+            #expect(lwText.hasPrefix("%!PS-Adobe-2.0"))
+            #expect(lwText.contains("readhexstring"))
+            #expect(lwText.contains("showpage"))
+            #expect(lwText.contains("%%EOF"))
+
+            // 2. PWG-Raster -> ImageWriter II 8-pin color -> round-trip verify with ImageWriterDecoder!
+            let iw2 = try AirPrintJobRenderer.render(
+                documentData: pwgData,
+                declaredMimeType: "image/pwg-raster",
+                title: "Test PWG",
+                targetPrinterType: .imageWriterII,
+                colorMode: true
+            )
+            let decodedIW2 = ImageWriterDecoder(options: .init(model: .imageWriterII)).decode(iw2.wireData)
+            #expect(!decodedIW2.pages.isEmpty)
+            #expect(decodedIW2.pages[0].hasInk)
+
+            // 3. URF -> ImageWriter LQ 24-pin -> round-trip verify with ImageWriterDecoder!
+            let iwlq = try AirPrintJobRenderer.render(
+                documentData: urfData,
+                declaredMimeType: "image/urf",
+                title: "Test LQ",
+                targetPrinterType: .imageWriterLQ,
+                colorMode: false
+            )
+            let decodedLQ = ImageWriterDecoder(options: .init(model: .imageWriterLQ)).decode(iwlq.wireData)
+            #expect(!decodedLQ.pages.isEmpty)
+            #expect(decodedLQ.pages[0].hasInk)
+
+            // 4. PWG-Raster -> HP DeskWriter PCL3 color -> round-trip verify with PCL3Decoder!
+            let dw = try AirPrintJobRenderer.render(
+                documentData: pwgData,
+                declaredMimeType: "image/pwg-raster",
+                title: "Test DW",
+                targetPrinterType: .deskWriter,
+                colorMode: true
+            )
+            let decodedDW = PCL3Decoder().decode(dw.wireData)
+            #expect(!decodedDW.pages.isEmpty)
+            #expect(decodedDW.pages[0].hasInk)
+
+            // 5. Plain text -> LaserWriter & ImageWriter II
+            let txtPS = try AirPrintJobRenderer.render(
+                documentData: Data("Hello Vintage Mac!\n".utf8),
+                declaredMimeType: "text/plain",
+                title: "Greeting",
+                targetPrinterType: .laserWriter,
+                colorMode: false
+            )
+            #expect(String(decoding: txtPS.wireData, as: UTF8.self).contains("(Hello Vintage Mac!) show"))
+
+            // 6. PostScript passthrough to LaserWriter
+            let rawPS = Data("%!PS-Adobe-3.0\nshowpage\n%%EOF\n".utf8)
+            let passthrough = try AirPrintJobRenderer.render(
+                documentData: rawPS,
+                declaredMimeType: "application/postscript",
+                title: "Passthrough",
+                targetPrinterType: .laserWriter,
+                colorMode: false
+            )
+            #expect(passthrough.wireData == rawPS)
         }
-        let urfData = AppleURFCodec.encode([page], colorSpace: .sRGB)
-        let pwgData = PWGRasterCodec.encode([page], colorSpace: .sRGB, bitsPerColor: 8)
-
-        // 1. URF -> LaserWriter monochrome PostScript DSC 2.0
-        let lwMono = try AirPrintJobRenderer.render(
-            documentData: urfData,
-            declaredMimeType: "image/urf",
-            title: "Test URF",
-            targetPrinterType: .laserWriter,
-            colorMode: false
-        )
-        let lwText = String(decoding: lwMono.wireData, as: UTF8.self)
-        #expect(lwText.hasPrefix("%!PS-Adobe-2.0"))
-        #expect(lwText.contains("readhexstring"))
-        #expect(lwText.contains("showpage"))
-        #expect(lwText.contains("%%EOF"))
-
-        // 2. PWG-Raster -> ImageWriter II 8-pin color -> round-trip verify with ImageWriterDecoder!
-        let iw2 = try AirPrintJobRenderer.render(
-            documentData: pwgData,
-            declaredMimeType: "image/pwg-raster",
-            title: "Test PWG",
-            targetPrinterType: .imageWriterII,
-            colorMode: true
-        )
-        let decodedIW2 = ImageWriterDecoder(options: .init(model: .imageWriterII)).decode(iw2.wireData)
-        #expect(!decodedIW2.pages.isEmpty)
-        #expect(decodedIW2.pages[0].hasInk)
-
-        // 3. URF -> ImageWriter LQ 24-pin -> round-trip verify with ImageWriterDecoder!
-        let iwlq = try AirPrintJobRenderer.render(
-            documentData: urfData,
-            declaredMimeType: "image/urf",
-            title: "Test LQ",
-            targetPrinterType: .imageWriterLQ,
-            colorMode: false
-        )
-        let decodedLQ = ImageWriterDecoder(options: .init(model: .imageWriterLQ)).decode(iwlq.wireData)
-        #expect(!decodedLQ.pages.isEmpty)
-        #expect(decodedLQ.pages[0].hasInk)
-
-        // 4. PWG-Raster -> HP DeskWriter PCL3 color -> round-trip verify with PCL3Decoder!
-        let dw = try AirPrintJobRenderer.render(
-            documentData: pwgData,
-            declaredMimeType: "image/pwg-raster",
-            title: "Test DW",
-            targetPrinterType: .deskWriter,
-            colorMode: true
-        )
-        let decodedDW = PCL3Decoder().decode(dw.wireData)
-        #expect(!decodedDW.pages.isEmpty)
-        #expect(decodedDW.pages[0].hasInk)
-
-        // 5. Plain text -> LaserWriter & ImageWriter II
-        let txtPS = try AirPrintJobRenderer.render(
-            documentData: Data("Hello Vintage Mac!\n".utf8),
-            declaredMimeType: "text/plain",
-            title: "Greeting",
-            targetPrinterType: .laserWriter,
-            colorMode: false
-        )
-        #expect(String(decoding: txtPS.wireData, as: UTF8.self).contains("(Hello Vintage Mac!) show"))
-
-        // 6. PostScript passthrough to LaserWriter
-        let rawPS = Data("%!PS-Adobe-3.0\nshowpage\n%%EOF\n".utf8)
-        let passthrough = try AirPrintJobRenderer.render(
-            documentData: rawPS,
-            declaredMimeType: "application/postscript",
-            title: "Passthrough",
-            targetPrinterType: .laserWriter,
-            colorMode: false
-        )
-        #expect(passthrough.wireData == rawPS)
     }
 
     @Test("Preserves full US Letter physical page dimensions (612x792 pt) when downsampling 300-DPI AirPrint rasters for LaserWriter")

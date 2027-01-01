@@ -655,3 +655,49 @@ test('a guest that closes only its sending side still gets the reply', (t) => {
   assert.equal(guestRx.at(-1).tcp.fin, true);
   router.destroy();
 });
+
+test('names are looked up over TCP when the relay carries no UDP', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sw = new L2EthernetSwitch();
+  const router = new VirtualTCPIPRouter();
+  t.after(() => router.destroy());
+  router.attachToSwitch(sw);
+  const replies = [];
+  sw.attach('guest', (frame) => replies.push(parseEthernet(frame)));
+
+  const sock = makeFakeSocket();
+  const streams = new Map();
+  const send = sock.send.bind(sock);
+  sock.send = (bytes) => {
+    send(bytes);
+    const frame = parseWispFrame(bytes);
+    if (frame.type === WISP_TYPE.CONNECT) streams.set(frame.streamId, frame.streamType);
+    if (frame.type !== WISP_TYPE.DATA || streams.get(frame.streamId) !== WISP_STREAM_TYPE.TCP) return;
+    const query = frame.data.subarray(2);
+    assert.equal((frame.data[0] << 8) | frame.data[1], query.byteLength);
+    const answer = new Uint8Array(query.byteLength + 18);
+    new DataView(answer.buffer).setUint16(0, query.byteLength + 16);
+    answer.set(query, 2);
+    answer.set([0x81, 0x80], 4);
+    answer[9] = 1;
+    answer.set([0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 0x3c, 0, 4, 93, 184, 216, 34], query.byteLength + 2);
+    // In two parts, the first of which has only one byte of the length.
+    sock.emitFrame(encodeData(frame.streamId, answer.subarray(0, 1)));
+    sock.emitFrame(encodeData(frame.streamId, answer.subarray(1)));
+  };
+  router.enableWisp({ url: 'wss://mock-wisp.local/', wispVersion: 1, connect: () => sock, reconnectMs: 0 });
+  sock.emitOpen();
+
+  const ask = (id) => sw.send('guest', encodeEthernetFrame({
+    eth: { dest: router.gatewayMac, src: parseMac('b2:22:33:44:55:66'), ethertype: ETHERTYPE_IPV4 },
+    ipv4: { proto: IPV4_PROTO_UDP, src: parseIpv4('10.0.2.100'), dest: parseIpv4('10.0.2.1') },
+    udp: { sport: 53001, dport: DNS_PORT, data: encodeDnsQuery('example.com', id, DNS_TYPE_A) },
+  }));
+  ask(1);
+  assert.equal(replies.length, 0);
+  t.mock.timers.tick(3000);
+  assert.equal(parseDnsResponse(replies[0].udp.data).answers[0].ip, '93.184.216.34');
+  // The next one does not wait for UDP.
+  ask(2);
+  assert.equal(parseDnsResponse(replies[1].udp.data).id, 2);
+});

@@ -914,6 +914,73 @@ struct P2PLinkAndGuestTests {
         await sender.stop()
     }
 
+    @Test("A guest's offer is not answered once it is no longer a guest")
+    func offerAfterPublicEnded() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(try identity(107), signaling: signaling, visibility: .publicOpen)
+        await node.start()
+        let guest = try identity(108)
+        let topic = TrysteroTopics.pairwiseTopicHash(try identity(107).peerID, guest.peerID)
+        let guestSide = WebRTCDataChannelTransport(
+            localPeerID: guest.peerID, remotePeerID: try identity(107).peerID, sessionNonce: "x", enableSTUN: false,
+            bindAddress: "127.0.0.1"
+        )
+        let sdp = try await guestSide.createOfferSDP(gatherTimeoutMs: 1200)
+        let key = try XWingPrivateKey().publicKey
+        /// Lets the node answer an offer that arrived in `generation`.
+        func answer(in generation: P2PManager.SessionGeneration) async {
+            await node.answerTestOffer(sdp, key: key, from: guest.peerID, in: generation)
+        }
+        await node.admitTestGuest(guest)
+        let before = await node.currentGeneration(of: guest.peerID)
+        // The offer waits while the user leaves Public.
+        await node.setVisibility(.unlisted)
+        await answer(in: before)
+        #expect(signaling.contents(topic).isEmpty)
+        // The same when the guest went and came back meanwhile.
+        await node.admitTestGuest(guest)
+        await answer(in: before)
+        #expect(signaling.contents(topic).isEmpty)
+        #expect(await !node.hasSession(with: guest.peerID))
+
+        await answer(in: await node.currentGeneration(of: guest.peerID))
+        #expect(signaling.contents(topic).count == 1)
+        await node.stop()
+        await guestSide.close()
+    }
+
+    @Test("Answers that nobody waits for do not write the trust file")
+    func unaskedAnswers() async throws {
+        let file = try makeTempDir().appendingPathComponent("peers.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let trust = TrustStore(storageURL: file)
+        let hub = InMemorySignalingHub()
+        let host = try identity(109), friend = try identity(110)
+        let node = manager(host, store: trust, signaling: await hub.makeClient())
+        await node.start()
+        let sender = await hub.makeClient()
+        await sender.start()
+        trust.rememberKeys(friend.keys.publicKeys)
+        _ = trust.recordOutgoingRequest(peerID: friend.peerID, displayName: "F")
+
+        await node.sendWaitingRequests()
+        #expect(trust.outgoingRequests.first?.sentAt != nil)
+        let before = try Data(contentsOf: file), last = try identity(10).peerID
+        for number in UInt8(1)...10 {
+            for kind in [TrustInboxKind.trustAccepted, .trustRevoked] {
+                try await sendInbox(kind, from: identity(number), to: host, via: sender)
+            }
+        }
+        // Messages are handled in order.
+        #expect(await poll { !trust.isNewInboxMessage(peerID: last, timestamp: 0, digest: Data()) })
+        #expect(try Data(contentsOf: file) == before)
+        try await sendInbox(.trustAccepted, from: friend, to: host, via: sender)
+        #expect(await poll { trust.isTrusted(friend.peerID) })
+        #expect(trust.trustedPeers.count == 1)
+        await node.stop()
+        await sender.stop()
+    }
+
     @Test("A trusted link that failed is offered again and comes back")
     func linkRecovery() async throws {
         let hub = InMemorySignalingHub()
@@ -1209,6 +1276,20 @@ struct P2PLinkAndGuestTests {
 private extension P2PManager {
     func admitTestGuest(_ guest: NodeIdentity) {
         publicGuests[guest.peerID] = PublicGuest(keys: guest.keys.publicKeys, displayName: "G", isInbound: true)
+    }
+
+    func answerTestOffer(_ sdp: String, key: Data, from peerID: String, in generation: SessionGeneration) async {
+        let transport = WebRTCDataChannelTransport(
+            localPeerID: identity.peerID, remotePeerID: peerID, sessionNonce: "x", enableSTUN: false,
+            bindAddress: "127.0.0.1"
+        )
+        pendingWebRTCTransports[peerID] = PendingWebRTC(
+            nonce: "x", transport: transport, isOfferer: false, answered: true
+        )
+        await answerOffer(
+            sdp, remoteKey: key, offerHash: Data(count: 32), sessionNonce: "x", transport: transport,
+            peerID: peerID, displayName: "G", isPublicGuest: true, generation: generation
+        )
     }
 
     func hasSession(with peerID: String) -> Bool { activeSessions[peerID] != nil }

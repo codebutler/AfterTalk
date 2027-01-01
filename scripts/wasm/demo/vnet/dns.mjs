@@ -184,6 +184,13 @@ export class DNSServer {
     for (const [host, ip] of Object.entries(defaults)) {
       this.setRecord(host, ip);
     }
+    /** Names of this router's own services. */
+    this.ownNames = new Set(this.records.keys());
+  }
+
+  /** Registers the name that a guest gave itself. It can't take one of the router's own. */
+  setGuestRecord(hostname, ip) {
+    if (!this.ownNames.has(hostname.trim().toLowerCase().replace(/\.+$/, ''))) this.setRecord(hostname, ip);
   }
 
   /**

@@ -11,6 +11,7 @@ public import Foundation
 import Crypto
 public import AfterTalkChat
 public import HybridCrypto
+import Utilities
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -839,6 +840,7 @@ enum PrivateFile {
             .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
         let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw failure("create", url) }
+        FileOwnership.inherit(fd, at: url.path)
         do {
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             try handle.write(contentsOf: data)

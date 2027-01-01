@@ -15,6 +15,7 @@ import {
   onProfilePageCache,
   resolveProfileConfig,
   resourceLocksSupported,
+  showProfileNotice,
 } from './profile-lock.mjs';
 
 function createMockBroadcastChannelClass() {
@@ -384,4 +385,51 @@ test('confirmErase erases only after Erase was clicked', async () => {
     assert.equal(await answer, isConfirmed);
     assert.equal(closed, 1);
   }
+});
+
+/** Just enough of a page for a notice: children of the body that can be inert. */
+class FakeElement {
+  constructor() {
+    this.children = [];
+    this.parts = new Map();
+    this.dataset = {};
+    this.inert = false;
+    this.classList = { add() {}, remove() {} };
+  }
+  setAttribute() {}
+  focus() {}
+  appendChild(child) {
+    this.children.push(child);
+    child.parent = this;
+  }
+  remove() {
+    if (this.parent) this.parent.children = this.parent.children.filter((el) => el !== this);
+  }
+  querySelector(selector) {
+    if (!this.parts.has(selector)) this.parts.set(selector, new FakeElement());
+    return this.parts.get(selector);
+  }
+}
+
+test('a second notice replaces the first, and closing it gives the page back', (t) => {
+  const saved = { document: globalThis.document, HTMLElement: globalThis.HTMLElement };
+  t.after(() => Object.assign(globalThis, saved));
+  const body = new FakeElement();
+  const desktop = new FakeElement();
+  body.appendChild(desktop);
+  globalThis.HTMLElement = FakeElement;
+  globalThis.document = { body, documentElement: body, createElement: () => new FakeElement() };
+
+  const first = showProfileNotice('One', '');
+  const second = showProfileNotice('Two', '');
+  assert.deepEqual(body.children, [desktop, second.element]);
+  assert.equal(desktop.inert, true);
+
+  // The replaced notice can no longer uncover the page under the new one.
+  first.close();
+  assert.equal(desktop.inert, true);
+
+  second.close();
+  assert.deepEqual(body.children, [desktop]);
+  assert.equal(desktop.inert, false);
 });

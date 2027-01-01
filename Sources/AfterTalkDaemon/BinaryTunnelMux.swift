@@ -110,6 +110,9 @@ public struct BinaryTunnelFrame: Equatable, Sendable {
     public static let headerLength = 6
     /// Default flow-control receive window per channel (256 KiB).
     public static let defaultWindowBytes: UInt32 = 256 * 1024
+
+    /// Most unread bytes that a channel sends ahead, whatever window the other side names.
+    static let maximumSendWindow = 1024 * 1024
     /// Default chunk size for streaming file/protocol transfers (32 KiB, safe for SCTP/WebRTC).
     public static let defaultChunkSize: Int = 32 * 1024
 
@@ -200,6 +203,8 @@ actor BinaryTunnelInbox {
     private let grantThreshold: Int
     /// Most unread bytes kept before the peer counts as ignoring flow control.
     private let bufferLimit: Int
+    /// Most unread chunks kept. The window limits only their bytes, and a chunk can be empty.
+    private static let maximumChunks = 16_384
     private let sendGrant: @Sendable (UInt32) async -> Void
 
     init(windowBytes: UInt32, sendGrant: @escaping @Sendable (UInt32) async -> Void) {
@@ -220,7 +225,7 @@ actor BinaryTunnelInbox {
             await consumed(chunk.count)
             return true
         }
-        guard bufferedBytes + chunk.count <= bufferLimit else { return false }
+        guard bufferedBytes + chunk.count <= bufferLimit, chunks.count < Self.maximumChunks else { return false }
         chunks.append(chunk)
         bufferedBytes += chunk.count
         return true
@@ -298,6 +303,9 @@ public actor BinaryTunnelChannel {
     private var sendWaiters: [CheckedContinuation<Void, Never>] = []
     /// Frames sent before the peer was told that the channel is open, or `nil` afterwards.
     private var heldFrames: [Data]?
+    /// Data bytes in ``heldFrames``. Above ``maximumHeldBytes``, a send waits for the acknowledgement.
+    private var heldBytes = 0
+    private static let maximumHeldBytes = 64 * 1024
 
     init(
         channelID: UInt32,
@@ -311,7 +319,9 @@ public actor BinaryTunnelChannel {
         self.channelID = channelID
         self.kind = kind
         self.heldFrames = holdsFramesUntilAcknowledged ? [] : nil
-        self.sendWindowRemaining = max(BinaryTunnelFrame.defaultChunkSize, Int(initialSendWindow))
+        self.sendWindowRemaining = min(
+            max(BinaryTunnelFrame.defaultChunkSize, Int(initialSendWindow)), BinaryTunnelFrame.maximumSendWindow
+        )
         self.sendRawFrame = sendRawFrame
         self.onClosed = onClosed
         let inbox = BinaryTunnelInbox(windowBytes: receiveWindowBytes) { grant in
@@ -327,7 +337,7 @@ public actor BinaryTunnelChannel {
     ///
     /// Unlike ``incoming``, this can be used again after a read that was cancelled. One reader at a time.
     /// - Throws: `CancellationError` if the task is cancelled while it waits. Nothing is lost then.
-    nonisolated func nextChunk() async throws -> Data? {
+    public nonisolated func nextChunk() async throws -> Data? {
         if let chunk = await inbox.next() { return chunk }
         try Task.checkCancellation()
         return nil
@@ -337,8 +347,8 @@ public actor BinaryTunnelChannel {
     ///
     /// The peer creates the channel when the `.openAck` arrives and drops frames for a channel
     /// that it does not know. The open handler starts its work before it returns the
-    /// acknowledgement, so its first data could otherwise overtake it and be lost. The send window
-    /// limits how much is kept.
+    /// acknowledgement, so its first data could otherwise overtake it and be lost. Only the beginning is
+    /// kept: a peer that reads nothing never gets the acknowledgement.
     private func sendFrame(_ frame: Data) async throws {
         if heldFrames != nil {
             heldFrames?.append(frame)
@@ -352,9 +362,21 @@ public actor BinaryTunnelChannel {
         while let frames = heldFrames, !frames.isEmpty {
             // Frames that are added meanwhile are sent in the next round.
             heldFrames = []
+            heldBytes = 0
             for frame in frames { try? await sendRawFrame(frame) }
         }
         heldFrames = nil
+        resumeSender()
+    }
+
+    /// Whether ``sendChunks(_:)`` may send a chunk now.
+    private var canSend: Bool {
+        sendWindowRemaining > 0 && (heldFrames == nil || heldBytes < Self.maximumHeldBytes)
+    }
+
+    private func resumeSender() {
+        creditWaiter?.cont.resume()
+        creditWaiter = nil
     }
 
     /// Waits until the sends that were asked for earlier are done, then runs `body`.
@@ -399,8 +421,9 @@ public actor BinaryTunnelChannel {
             guard !closed else {
                 throw DaemonError.operationFailed(remoteError ?? "Binary tunnel channel \(channelID) closed mid-transfer.")
             }
-            // Wait cooperatively if the peer's receive credit window is exhausted.
-            while sendWindowRemaining <= 0 && !closed {
+            // Wait cooperatively if the peer's receive credit window is exhausted, or it does not know yet
+            // that the channel is open.
+            while !canSend && !closed {
                 do {
                     try await waitForCredit()
                 } catch let cancelled as CancellationError {
@@ -417,12 +440,13 @@ public actor BinaryTunnelChannel {
             let nextOffset = data.index(offset, offsetBy: chunkLen)
             let slice = Data(data[offset..<nextOffset])
             sendWindowRemaining -= chunkLen
+            if heldFrames != nil { heldBytes += chunkLen }
             try await sendFrame(BinaryTunnelFrame(channelID: channelID, opcode: .data, payload: slice).encode())
             offset = nextOffset
         }
     }
 
-    /// Waits until the peer grants credit.
+    /// Waits until the peer grants credit or learns that the channel is open.
     ///
     /// - Throws: An error if the channel closes, `CancellationError` if the task is cancelled. A peer that
     ///   no longer reads grants nothing, so a cancelled sender would otherwise never end.
@@ -433,7 +457,7 @@ public actor BinaryTunnelChannel {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
                 if Task.isCancelled {
                     cont.resume(throwing: CancellationError())
-                } else if closed || sendWindowRemaining > 0 {
+                } else if closed || canSend {
                     cont.resume()
                 } else {
                     creditWaiter = (id, cont)
@@ -499,10 +523,9 @@ public actor BinaryTunnelChannel {
     }
 
     func grantSendCredits(_ bytes: UInt32) {
-        // Capped so that repeated grants from a faulty peer cannot overflow the counter.
-        sendWindowRemaining = min(sendWindowRemaining + Int(bytes), Int(Int32.max))
-        creditWaiter?.cont.resume()
-        creditWaiter = nil
+        // Capped, because a faulty peer could grant any amount.
+        sendWindowRemaining = min(sendWindowRemaining + Int(bytes), BinaryTunnelFrame.maximumSendWindow)
+        resumeSender()
     }
 
     func handleRemoteEOF() async {
@@ -541,6 +564,8 @@ public actor BinaryTunnelMultiplexer {
     private var openingCount = 0
     /// Most channels one peer may have open at once. Each holds sockets, tasks and buffers.
     private static let maximumOpenChannels = 256
+    /// Most `.mcp` channels among them. Each has an MCP server that keeps requests and answers in memory.
+    private static let maximumMCPChannels = 4
 
     public init(
         isClient: Bool,
@@ -610,7 +635,8 @@ public actor BinaryTunnelMultiplexer {
             }
             // Reusing the ID of an open channel would orphan the old one with its sockets open.
             guard channels[frame.channelID] == nil,
-                  max(channels.count, openingCount) < Self.maximumOpenChannels else {
+                  max(channels.count, openingCount) < Self.maximumOpenChannels,
+                  req.kind != .mcp || channels.values.count(where: { $0.kind == .mcp }) < Self.maximumMCPChannels else {
                 let reason = channels[frame.channelID] != nil
                     ? "Tunnel channel ID \(frame.channelID) is already open."
                     : "Too many open tunnel channels."

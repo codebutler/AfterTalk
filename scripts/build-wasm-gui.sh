@@ -138,7 +138,7 @@ else
 fi
 
 # Copy browser WebGL2 host & Classic Mac font/icon assets
-cp scripts/wasm/gui/index.html scripts/wasm/gui/main.js scripts/wasm/gui/webgl-imgui.js scripts/wasm/gui/wasi-shim.js scripts/wasm/gui/keyboard.js "$OUT/"
+cp scripts/wasm/gui/index.html scripts/wasm/gui/main.js scripts/wasm/gui/webgl-imgui.js scripts/wasm/gui/wasi-shim.js scripts/wasm/gui/keyboard.js scripts/wasm/gui/file-drop.js "$OUT/"
 cp Sources/AfterTalkGUI/Resources/Fonts/* "$OUT/assets/Fonts/"
 cp Sources/AfterTalkGUI/Resources/Icons/*.png "$OUT/assets/Icons/"
 

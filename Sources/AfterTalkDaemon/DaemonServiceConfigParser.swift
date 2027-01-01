@@ -197,6 +197,12 @@ public enum DaemonServiceConfigParser {
         return text
     }
 
+    /// Names neither the URL nor what is wrong in it. A URL that cannot be read may still have a password in it, and
+    /// read-only administrators and the log get to see this.
+    private static let unreadableProxyURL = DaemonError.invalidArgument(
+        "The URL of a remote AppleShare volume cannot be read. Expected afp://user:password@host:port/volume, with special characters percent-encoded."
+    )
+
     /// Reads a volume of another AFP server: an `afp://` URL, or an object with `url` or with
     /// `host` and `volume`.
     public static func parseProxyVolumeValue(
@@ -218,7 +224,7 @@ public enum DaemonServiceConfigParser {
                     guestReadOnly: !defaults.guestWrite
                 )
             } catch {
-                throw DaemonError.invalidArgument("Invalid proxy_volumes URL '\(rawURL)': \(error.localizedDescription)")
+                throw Self.unreadableProxyURL
             }
         }
 
@@ -234,7 +240,7 @@ public enum DaemonServiceConfigParser {
             do {
                 parsed = try RemoteAFPProxyConfig.parse(rawURL)
             } catch {
-                throw DaemonError.invalidArgument("Invalid proxy volume url '\(rawURL)': \(error.localizedDescription)")
+                throw Self.unreadableProxyURL
             }
             if let displayOverride = obj["display_name"]?.stringValue ?? obj["name"]?.stringValue,
                !displayOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -416,8 +422,12 @@ public enum DaemonServiceConfigParser {
         }
 
         if let proxyArray = cfg["proxy_volumes"]?.arrayValue {
-            for entry in proxyArray {
-                parsedVolumes.append(try parseProxyVolumeValue(entry, defaults: volumeDefaults, secrets: secrets))
+            for (index, entry) in proxyArray.enumerated() {
+                do {
+                    parsedVolumes.append(try parseProxyVolumeValue(entry, defaults: volumeDefaults, secrets: secrets))
+                } catch {
+                    throw DaemonError.invalidArgument("Entry \(index + 1) of proxy_volumes: \(error.localizedDescription)")
+                }
             }
         }
 

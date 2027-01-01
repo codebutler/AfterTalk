@@ -241,13 +241,16 @@ func wasi_gui_open_mounted_volume(
     _ userPtr: UnsafeRawPointer?,
     _ userLen: Int32,
     _ passPtr: UnsafeRawPointer?,
-    _ passLen: Int32
+    _ passLen: Int32,
+    _ volumePassPtr: UnsafeRawPointer?,
+    _ volumePassLen: Int32
 ) -> Int32 {
     guard wasiRuntimeReady else { return 0 }
     let host = wasiUTF8String(hostPtr, hostLen)
     let volume = wasiUTF8String(volumePtr, volumeLen)
     let user = wasiUTF8String(userPtr, userLen)
     let pass = wasiUTF8String(passPtr, passLen)
+    let volumePass = wasiUTF8String(volumePassPtr, volumePassLen)
     guard !host.isEmpty || !volume.isEmpty else { return 0 }
     let dispatched: Bool = MainActor.assumeIsolated {
         guard let appState = wasiAppState else { return false }
@@ -256,6 +259,7 @@ func wasi_gui_open_mounted_volume(
             volume: volume,
             username: user,
             password: pass,
+            volumePassword: volumePass,
             appState: appState
         )
         return true
@@ -392,6 +396,7 @@ extension WASIVirtualEnvironment {
         volume: String,
         username: String = "",
         password: String = "",
+        volumePassword: String = "",
         isReadOnly: Bool? = nil,
         appState: AppState
     ) {
@@ -459,7 +464,9 @@ extension WASIVirtualEnvironment {
                         finalVolumeName = first.name
                     }
 
-                    let openedVolID = try await client.openVolume(name: finalVolumeName)
+                    let openedVolID = try await client.openVolume(
+                        name: finalVolumeName, password: volumePassword.isEmpty ? nil : volumePassword
+                    )
                     let session = BrowserSession(
                         client: client,
                         volumeID: openedVolID,
@@ -467,6 +474,7 @@ extension WASIVirtualEnvironment {
                         serverName: resolved.serverName,
                         serverAddress: resolved.address,
                         ownsVolume: true,
+                        volumePassword: volumePassword.isEmpty ? nil : volumePassword,
                         isReadOnly: effectiveReadOnly
                     )
                     session.onError = { [weak appState] msg in
