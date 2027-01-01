@@ -10,6 +10,7 @@
 #if !os(WASI)
 public import Foundation
 import Crypto
+import Utilities
 
 /// Persisted record of an approved MCP client identity.
 public struct ApprovedMCPClient: Codable, Equatable, Identifiable, Sendable {
@@ -279,7 +280,9 @@ public actor MCPApprovalStore {
     public func identity(forClientToken token: String) -> MCPClientIdentity? {
         guard !token.isEmpty else { return nil }
         let hash = Self.hashClientToken(token)
-        guard let record = approved.values.first(where: { $0.tokenHash == hash }) else { return nil }
+        guard let record = approved.values.first(where: { record in
+            record.tokenHash.map { constantTimeEqual($0.utf8, hash.utf8) } ?? false
+        }) else { return nil }
         return MCPClientIdentity(clientID: record.id, displayName: record.displayName)
     }
 
@@ -297,7 +300,8 @@ public actor MCPApprovalStore {
     /// this run has not issued one yet. Only the token's hash is persisted.
     public func clientToken(for clientID: String) -> String? {
         guard approved[clientID] != nil else { return nil }
-        if let token = issuedTokens[clientID], approved[clientID]?.tokenHash == Self.hashClientToken(token) {
+        if let token = issuedTokens[clientID], let stored = approved[clientID]?.tokenHash,
+           constantTimeEqual(stored.utf8, Self.hashClientToken(token).utf8) {
             return token
         }
         let token = Self.makeClientToken()
