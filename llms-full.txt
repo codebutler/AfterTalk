@@ -1672,7 +1672,7 @@ Claude, Codex, Cursor, VS Code and other apps that support MCP can work with a r
 
 ```bash
 # The first time, with a new key
-aft mcp --pair aftadmin1...
+AFTERTALK_ADMIN_KEY=aftadmin1... aft mcp --pair -
 
 # After that, with the daemon’s Peer ID
 aft mcp --remote aft1...
@@ -1709,10 +1709,12 @@ Then, on your computer:
 
 ```bash
 aft daemon remote ws-status wss://192.168.1.50:8749/ws \
-  --pair aftadmin1... \
+  --pair - \
   --tls-fingerprint AA:BB:CC:... \
   --identity-path ~/.config/aftertalk/client-id.json
 ```
+
+The command asks for the key. You can also write the key in place of the `-`, but then other people with an account on your computer can see it while the command runs.
 
 `--tls-mode` sets where the certificate comes from:
 
@@ -2935,7 +2937,7 @@ Run a single supervised multi-service headless daemon (`daemon.json` + `0600` en
 | `aft daemon config` | Inspect, validate, edit supervised services, and store/read encrypted vault secrets (`path`, `show`, `validate`, `add-service`, `remove-service`, `enable-service`, `disable-service`, `set-secret`, `get-secret`) | `--config <path>`, `--config-json <json>`, `--value-stdin`                                                                                                                                                                                                   |
 | `aft daemon invite` | Generate a single-use `aftadmin1…` pairing key (persists only `SHA256(secret)`, burned on first use)                                                                                                               | `--config <path>`, `--role <admin\|read_only>`, `--label <name>`, `--ttl <seconds>`, `--json`                                                                                                                                                                |
 | `aft daemon keys`   | List or revoke paired remote administrator keys (`list`, `revoke <peer-or-fp>`)                                                                                                                                    | `--config <path>`, `--json`                                                                                                                                                                                                                                  |
-| `aft daemon remote` | Pair and operate against a remote daemon (`pair`, `status`, `browse`, `upload`, `download`, `afp-check`, `ws-status`, `mount-proxy`)                                                                               | `--peer <aft1…>`, `--endpoint <host:port\|wss://…>`, `--tls-fingerprint <sha256>`, `--identity-path <json>`                                                                                                                                                  |
+| `aft daemon remote` | Pair and operate against a remote daemon (`pair`, `status`, `browse`, `upload`, `download`, `afp-check`, `ws-status`, `mount-proxy`). `pair` asks for the key or reads it from `AFTERTALK_ADMIN_KEY`               | `--peer <aft1…>`, `--endpoint <host:port\|wss://…>`, `--tls-fingerprint <sha256>`, `--identity-path <json>`                                                                                                                                                  |
 
 ```bash
 # Initialize and run with direct LAN HTTPS/WSS enabled
@@ -3209,7 +3211,7 @@ Connect local AI clients (Claude Desktop, Claude Code, Codex, Cursor, VS Code) t
 }
 ```
 
-For first-time pairing, pass `--pair aftadmin1...` once to register the client’s identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools that do not connect to other computers, so no `talk_discover`, `talk_probe` or `afp_connect`. See [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/docs/remote-daemon/).
+For first-time pairing, set the environment variable `AFTERTALK_ADMIN_KEY` to the key and pass `--pair -` once to register the client’s identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools that do not connect to other computers, so no `talk_discover`, `talk_probe` or `afp_connect`. See [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/docs/remote-daemon/).
 
 ## Real-hardware service & transport options
 
