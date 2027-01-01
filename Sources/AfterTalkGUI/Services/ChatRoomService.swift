@@ -339,7 +339,7 @@ final class ChatRoomService {
                 let people = await chat.users
                 try run.checkWanted()
                 window.add(line, people: Self.online(people.map { ($0.nickname, $0.presence) }, user: nickname))
-                alertMentions(in: window)
+                self.alertMentions(in: window)
             }
         } ended: { error in
             window.end(error.map(Self.message) ?? "The room is closed.")

@@ -26,17 +26,18 @@ GlobalTalk Chat, which speak another protocol and find a room by another type of
 |---|------|-----|---------|--------|
 | 1 | Info | ALO | nothing | kind (1: 1 Lobby, 2 room), people (2), name (`pstr`), note (`text`) |
 | 2 | Join | XO | nonce (4), nickname (`pstr`), Mac model (`pstr`, may be empty) | session (4), me (4), run (4), start (4), note (`text`) |
-| 3 | Poll | ALO | session (4), run (4), after (4), people version (4), wait (1, seconds, at most 20) | run (4), people version (4), more (1), count (1), events |
+| 3 | Poll | ALO | session (4), run (4), after (4), people version (4), wait (1, seconds, at most 20), flags (1, bit 0 = idle), typing mark (4) | run (4), people version (4), more (1), count (1), events, typing mark (4), writers (1, at most 8), then for each person (4), to me (1) |
 | 4 | Post | XO | session (4), number (4), to (4, 0 = the room), flags (1, bit 0 = action), text (`text`) | event (4) |
 | 5 | People | ALO | session (4), version (4), from (2) | version (4), total (2), count (2), entries |
 | 6 | Leave | XO | session (4) | nothing |
+| 7 | Typing | ALO | session (4), to (4, 0 = the room), typing (1) | nothing |
 
 An event: number (4), time (4, seconds since 1904, local), kind (1: 1 message, 2 action, 3 came, 4 left,
-5 connection lost, 6 note), flags (1, bit 0 = mine), from (4), to (4), nickname (`pstr`),
+5 connection lost, 6 note), flags (1, bit 0 = mine, bit 1 = mentions me), from (4), to (4), nickname (`pstr`),
 text (`text`).
 
 An entry of the people list: person (4), 0 for a computer; level (1); flags (1, bit 0 = me, bit 1 = can
-get direct messages); name (`pstr`); Mac model (`pstr`), empty for a computer and for someone who uses the room at
+get direct messages, bit 2 = idle); name (`pstr`); Mac model (`pstr`), empty for a computer and for someone who uses the room at
 it. The people after a computer with a higher level are behind it. Every computer has its entry, also with one
 person. The one that hosts the room comes first, then the others by name.
 
@@ -71,14 +72,31 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   But nicknames are not protected: the list can't tell who a new person with a known name really is.
 - If that person is not in the room any more, the answer is result 7 and nothing is kept.
 
-## 5. Limits and safety
+## 5. Signals that are not kept
+
+- **Typing.** A Mac says when somebody starts to write, again every 4 seconds while they go on, and when the field is
+  empty. The room forgets it after 8 seconds without a word, when the message is there, and when they leave. A new
+  start counts at most once a second. The list in a Poll's answer is always whole, and has only what this Mac may
+  know: who writes to the room, and who writes to this one person. The Mac sends back the mark of the list it shows,
+  0 for nobody. When the list changes, the room answers a waiting Poll at once. The Mac treats the mark as a number
+  without a meaning.
+- In the Lobby the room ignores Typing with `to` 0, because strangers would see it.
+- **Idle.** A Mac sets the flag in its Polls when nobody has touched the mouse or the keyboard for 5 minutes, in any
+  program. The people list then has bit 2 for them, and gets a new version. Somebody who came back counts as idle
+  again after a minute at the earliest, so that the list doesn't change all the time.
+- **Mentions.** `@` and a nickname, whole and in any case, mention that person: `@Grace`, and for people at other
+  computers in the Lobby also `@Anna/Ben`. The room looks for them and sets bit 1 of the event for that Mac. The Mac
+  shows the name in bold, and calls for attention if the window isn't in front.
+- Macs with GlobalTalk Chat neither send nor get any of this.
+
+## 6. Limits and safety
 
 - A session belongs to the node and network that opened it. It ends after 90 seconds without a request.
 - The room removes control characters, and limits messages, joins and sessions for each Mac.
 - Both sides check every length against the packet. A Mac drops an answer that doesn't add up.
 - Everything is sent in the clear on the local network, direct messages too. The app says so.
 
-## 6. Characters on the Mac
+## 7. Characters on the Mac
 
 - The Mac has glyphs for what MacRoman has, for about 1,500 more characters (Central European, Turkish, Greek, Cyrillic,
   Vietnamese, symbols) and for 1,368 emoji. It shows `?` for others, such as Chinese.
@@ -87,7 +105,7 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   and `?` for the rest, because hundreds of them keep a slow Mac busy for more than a minute.
 - Macs with GlobalTalk Chat take MacRoman only. The room sends them the names of emoji, such as `:tada:`.
 
-## 7. The Lobby
+## 8. The Lobby
 
 - Peers share one room, the Lobby (docs/P2P_PROTOCOL.md section 11.6). Info has kind 1 for it. Only Macs on the same
   cable find it and get answers.
@@ -95,7 +113,7 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
 - The people list has an entry for each computer that shares the Lobby and has people in it, then those people.
 - Events name people from other computers with both names, as in `eric/bob`.
 
-## 8. Not done yet
+## 9. Not done yet
 
 - Bold and colored text, and pictures and files, are planned. A text stays plain UTF-8: styles and attachments will be
   fields of their own after it, so that a reader can skip what it doesn't know.
