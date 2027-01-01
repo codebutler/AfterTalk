@@ -37,8 +37,8 @@ public actor AURPRouterPort: RouterPort {
     private var rxTask: Task<Void, Never>?
     private var timer = AURPSessionTimer()
     private var rxContinuation: AsyncStream<Data>.Continuation?
-    /// Resumed when the peer's initial routes and zones are known, or the wait for them expires.
-    private var syncWaiter: CheckedContinuation<Void, Never>?
+    /// Warns when the peer has not answered after ``handshakeTimeout``.
+    private var answerCheck: Task<Void, Never>?
 
     private var onPacketCallback: (@Sendable (IncomingRouterPacket) -> Void)?
     private var onExteriorEventCallback: (@Sendable (ExteriorPortRoutingEvent) async -> Void)?
@@ -144,10 +144,11 @@ public actor AURPRouterPort: RouterPort {
         if let output = session?.start(now: .now) {
             await apply(output)
         }
+        // The peer's routes come as events whenever it answers. Waiting here would hold up the other ports.
         if !passiveOnly && !isWildcard {
-            await waitForInitialSync()
-            if isOpen, openGeneration == gen, session?.isReceiverOpen != true {
-                portLogger.warning("AURP router port '\(id)' got no answer from its peer yet; it keeps trying")
+            answerCheck = Task { [weak self, handshakeTimeout] in
+                guard (try? await Task.sleep(for: handshakeTimeout)) != nil else { return }
+                await self?.warnWithoutAnswer()
             }
         }
         return address
@@ -195,7 +196,8 @@ public actor AURPRouterPort: RouterPort {
         isOpen = false
         session = nil
         link = nil
-        finishSyncWait()
+        answerCheck?.cancel()
+        answerCheck = nil
 
         timer.cancel()
         rxTask?.cancel()
@@ -216,22 +218,9 @@ public actor AURPRouterPort: RouterPort {
 
     // MARK: - Session Driving & Packet Handling
 
-    /// Wait, at most ``handshakeTimeout``, for the peer's initial routes and zones, so that they
-    /// are normally known when the router starts. The session keeps trying after that.
-    private func waitForInitialSync() async {
-        guard isOpen, session?.isZoneDiscoveryComplete == false else { return }
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            self.syncWaiter = cont
-            Task { [weak self, handshakeTimeout] in
-                try? await Task.sleep(for: handshakeTimeout)
-                await self?.finishSyncWait()
-            }
-        }
-    }
-
-    private func finishSyncWait() {
-        syncWaiter?.resume()
-        syncWaiter = nil
+    private func warnWithoutAnswer() {
+        guard isOpen, session?.isReceiverOpen != true else { return }
+        portLogger.warning("AURP router port '\(id)' got no answer from its peer yet; it keeps trying")
     }
 
     /// Transmit what the session produced, report route changes to the router and re-arm the timer.
@@ -263,9 +252,6 @@ public actor AURPRouterPort: RouterPort {
                 routes: session.routes.values.sorted { $0.rangeStart < $1.rangeStart },
                 zonesByNetwork: session.zones
             ))
-        }
-        if session?.isZoneDiscoveryComplete == true {
-            finishSyncWait()
         }
         armTimer()
     }

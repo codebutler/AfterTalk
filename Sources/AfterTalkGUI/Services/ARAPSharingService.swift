@@ -449,6 +449,8 @@ final class ARAPSharingService {
         var parts: [String] = []
         if snap.serialActive, let dev = snap.serialDevice {
             parts.append(TashTalkConstants.shortDeviceName(for: dev))
+        } else if snap.serialProblem != nil, let dev = snap.serialDevice {
+            parts.append("\(TashTalkConstants.shortDeviceName(for: dev)) (not open)")
         }
         if let port = snap.tcpBoundPort {
             parts.append("TCP :\(port)")

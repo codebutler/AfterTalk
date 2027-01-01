@@ -130,21 +130,12 @@ public struct PPPIPAddressPool: Sendable {
     /// Allocate (or return the existing) IPv4 assignment for `sessionID`.
     ///
     /// If `requestedIP` is a usable address within the configured pool that is currently
-    /// unallocated (or already held by `sessionID`), that address is honored; otherwise the
-    /// lowest free pool address is allocated.
+    /// unallocated (or already held by `sessionID`), that address is honored, in place of one that
+    /// the session has already; otherwise the lowest free pool address is allocated.
     public mutating func allocate(
         forSessionID sessionID: String,
         requestedIP: IPv4Address? = nil
     ) -> PPPIPAssignment? {
-        if let existing = ipBySessionID[sessionID] {
-            return PPPIPAssignment(
-                clientIP: existing,
-                gatewayIP: gatewayIP,
-                primaryDNS: primaryDNS,
-                secondaryDNS: secondaryDNS
-            )
-        }
-
         if let req = requestedIP,
            !req.isZero,
            req != gatewayIP,
@@ -152,10 +143,20 @@ public struct PPPIPAddressPool: Sendable {
            req <= poolEnd,
            subnet.isUsableHost(req),
            sessionIDByIP[req] == nil {
+            release(sessionID: sessionID)
             ipBySessionID[sessionID] = req
             sessionIDByIP[req] = sessionID
             return PPPIPAssignment(
                 clientIP: req,
+                gatewayIP: gatewayIP,
+                primaryDNS: primaryDNS,
+                secondaryDNS: secondaryDNS
+            )
+        }
+
+        if let existing = ipBySessionID[sessionID] {
+            return PPPIPAssignment(
+                clientIP: existing,
                 gatewayIP: gatewayIP,
                 primaryDNS: primaryDNS,
                 secondaryDNS: secondaryDNS
@@ -278,6 +279,9 @@ public actor PPPSession {
     private var peerMagicNumber: UInt32 = 0
     private var peerMRU: UInt16 = PPPConstants.defaultMRU
     private var peerACCM: UInt32 = PPPConstants.defaultACCM
+    /// The control characters that the peer is asked to escape (RFC 1662 section 7.1): none, until it says
+    /// that the line needs some.
+    private var proposedACCM: UInt32 = 0
     private var peerRequestedPFC: Bool = false
     private var peerRequestedACFC: Bool = false
 
@@ -635,8 +639,7 @@ public actor PPPSession {
             opts.append(LCPOptionCodec.mru(configuration.mru))
         }
         if proposeACCM {
-            // Request 0x00000000 (no control-char escaping required on RX once LCP opens).
-            opts.append(LCPOptionCodec.accm(0x0000_0000))
+            opts.append(LCPOptionCodec.accm(proposedACCM))
         }
         if let auth = proposedAuthProtocol {
             opts.append(auth.toConfigOption())
@@ -696,6 +699,10 @@ public actor PPPSession {
                            suggested <= PPPConstants.defaultMRU {
                             proposeMRU = (suggested != PPPConstants.defaultMRU)
                         }
+                    case .accm:
+                        // The peer needs these characters escaped, so that joins what this side needs
+                        // (RFC 1662 section 7.1). The framer takes escaped characters in any case.
+                        if let needed = LCPOptionCodec.decodeUInt32(opt.value) { proposedACCM |= needed }
                     case .magicNumber:
                         // Loopback or duplicate magic number: pick a fresh non-zero random magic.
                         localMagicNumber = UInt32.random(in: 1...UInt32.max)
@@ -1066,8 +1073,14 @@ public actor PPPSession {
     }
 
     private func ensureIPAssignment(requestedIP: IPv4Address? = nil) async -> PPPIPAssignment? {
-        if let assignment { return assignment }
-        guard let bridge = networkBridge else { return nil }
+        if let assignment {
+            // The address was picked when IPCP began. The caller may ask for another one of the pool until
+            // the connection is open (RFC 1332 section 3.3).
+            guard let requestedIP, !requestedIP.isZero, requestedIP != assignment.clientIP, !ipcpOpened else {
+                return assignment
+            }
+        }
+        guard let bridge = networkBridge else { return assignment }
         let allocated = await bridge.allocateIPv4(
             sessionID: id,
             requestedIP: requestedIP,
@@ -1079,7 +1092,7 @@ public actor PPPSession {
             self.assignment = allocated
             self.assignedIP = allocated.clientIP
         }
-        return allocated
+        return allocated ?? assignment
     }
 
     private func beginIPCP() async {

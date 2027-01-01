@@ -348,7 +348,8 @@ extension SettingsScreen {
             }
         }
 
-        renderPaneError(arap.errorMessage.isEmpty ? arap.snapshot.routerProblem ?? "" : arap.errorMessage)
+        let problems = [arap.snapshot.serialProblem, arap.snapshot.routerProblem].compactMap { $0 }
+        renderPaneError(arap.errorMessage.isEmpty ? problems.joined(separator: "\n") : arap.errorMessage)
 
         renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",

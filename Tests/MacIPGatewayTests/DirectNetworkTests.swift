@@ -154,7 +154,7 @@ private final class Harness: Sendable {
                 return harness.place.withLock { $0 }
             }, pace: 0.1, firewallLog: log
         )
-        let inUse = { @Sendable (address: IPv4Address) in
+        let inUse = { @Sendable (address: IPv4Address, _: Bool) in
             holder.withLock { $0?.used.withLock { $0.contains(address) } ?? false }
         }
         let arrive = { @Sendable (data: Data) in

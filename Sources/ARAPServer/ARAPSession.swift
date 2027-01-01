@@ -540,6 +540,8 @@ public actor ARAPSession {
             // AR2 3-way LR -> LR -> LA handshake complete. Wait for the client's mandatory
             // 22-byte Startup Greeting (0x0001, 0x0000, version, "\x0dRemote Access")
             // before transmitting SRVRVERSION (0x0001).
+            await forgetEarlierCall()
+            guard !isStopped else { return }
             awaitingStartupGreeting = true
             phase = .versionNegotiation
             sessionLogger.info("ARAP session \(id) AR2/MNP4 established (k=\(mnpLink.negotiatedParameters.windowSize), N401=\(mnpLink.negotiatedParameters.maxInfoLength)); awaiting 22-byte startup greeting")
@@ -563,6 +565,28 @@ public actor ARAPSession {
         if let reason = step.disconnectedReason {
             sessionLogger.info("ARAP session \(id) received AR2/MNP4 LD (reason 0x\(String(reason, radix: 16)))")
             await finishSession(sendDisconnect: false)
+        }
+    }
+
+    /// Starts from the beginning. Over a null-modem cable, a Mac that crashed calls again without an `LD`, and
+    /// then the link comes up a second time in one session.
+    private func forgetEarlierCall() async {
+        arapReassembler = ARAPStreamReassembler()
+        internalRetransmitTask?.cancel()
+        internalRetransmitTask = nil
+        tickleTask?.cancel()
+        tickleTask = nil
+        inFlightInternal = nil
+        pendingInternalQueue.removeAll()
+        username = ""
+        isGuest = false
+        negotiatedVersion = nil
+        serverChallenge = nil
+        authChallengesSent = 0
+        zoneListSent = false
+        if assignment != nil {
+            assignment = nil
+            await routerBridge?.unregisterSession(sessionID: id)
         }
     }
 

@@ -45,6 +45,8 @@ struct DirectHolding: Equatable, Sendable {
     var lease: Lease?
     /// When to find out whether the Mac still uses it, and to renew the lease.
     var checkAt: ContinuousClock.Instant
+    /// How often the DHCP server was asked in vain to confirm an address without a lease.
+    var unconfirmed = 0
 }
 
 /// The addresses held for Macs, and the other computers of the local network. Behind a lock, because name

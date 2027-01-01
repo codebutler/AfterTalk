@@ -192,6 +192,8 @@ public func withAppleTalkClients<Result>(
         await $0.io.close()
     }
     try await service.start()
+    // Else what is asked on all of them would find everything twice on a network with two connections.
+    await service.waitUntilCompared()
     do {
         let result = try await body(await service.serversByNetwork)
         await service.stop()
