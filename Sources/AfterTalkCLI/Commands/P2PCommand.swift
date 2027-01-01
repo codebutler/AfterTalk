@@ -716,6 +716,11 @@ struct P2PCommand: AsyncParsableCommand {
                         dirPath = spec
                         volName = URL(fileURLWithPath: spec).lastPathComponent
                     }
+                    // A Mac opens a volume by its name (*Inside AppleTalk, 2nd Ed.*, Ch. 13, FPOpenVol), so it
+                    // could never open the second of two.
+                    guard !volumes.contains(where: { MacRomanFastRelString.equal($0.name, volName) }) else {
+                        throw ValidationError("Two shared folders are named '\(volName)'. Give each its own name with --share Name=path.")
+                    }
                     let vol = LocalFilesystemVolume(
                         name: volName,
                         volumeID: volID,

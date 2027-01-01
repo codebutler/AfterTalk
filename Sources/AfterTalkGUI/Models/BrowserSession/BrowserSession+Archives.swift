@@ -258,6 +258,8 @@ extension BrowserSession {
                 }
                 PlatformBridge.finalizeExportDirectory(at: localParent)
             }
+            // What could be read is there, but the person must know that files are missing.
+            if let truncation = archive.truncation { throw truncation }
         }
     }
 

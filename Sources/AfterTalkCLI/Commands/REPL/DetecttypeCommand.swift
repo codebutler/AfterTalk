@@ -21,11 +21,11 @@ struct Detecttype: AsyncParsableCommand {
             return
         }
 
-        print("Detected: \(result.displayString)")
+        printLine("Detected: \(result.displayString)")
 
         if apply {
             try await REPLCommands.state.setFileType(afpPath, type: result.type, creator: result.creator)
-            print("Applied to: \(path)")
+            printLine("Applied to: \(path)")
         }
     }
 }

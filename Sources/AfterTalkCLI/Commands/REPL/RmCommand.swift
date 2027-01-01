@@ -12,6 +12,6 @@ struct Rm: AsyncParsableCommand {
 
     func run() async throws {
         try await REPLCommands.state.deleteFile(AFPPath(path))
-        print("Deleted: \(path)")
+        printLine("Deleted: \(path)")
     }
 }

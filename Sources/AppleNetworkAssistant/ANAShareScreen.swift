@@ -284,16 +284,31 @@ public actor ANAShareScreenSession {
     private var clientLeft: Bool = false
     private var fatalClientError: Bool = false
     private var needsResyncKeyFrame: Bool = false
-    /// Last packet of a classic batch that the workstation had not acknowledged when the next one was sent.
-    private var unacknowledgedBatchEnd: UInt32?
+    /// Classic batches that the workstation has not confirmed although the sender moved on.
+    ///
+    /// A later answer says nothing about them: in classic mode `0x05` confirms one batch, by its `frameSeq`
+    /// (`PROC_501.bin` `FUN_10002448`), and not everything before it.
+    private var lostClassicBatches: Set<UInt32> = []
+    /// When the workstation first owed an answer (`0x05`) in classic mode, `nil` when it owes none.
+    private var classicAnswerOwedSince: ContinuousClock.Instant?
+    /// Whether the connection to the workstation ended while the screen was being shared.
+    private var connectionLost: Bool = false
     private var throttleRequested: Bool = false
+
+    /// The last picture, to send it again when a part was lost and the screen doesn't change any more.
+    private var lastPicture: (image: ANARGBAImage, cursor: ANAQuickDrawPoint)?
+    /// Whether `sendFrame` is at work. Batches of two pictures must not mix.
+    private var isSendingFrame: Bool = false
+    private var frameTurnWaiters: [CheckedContinuation<Void, Never>] = []
 
     private var framesSent: Int = 0
     private var packetsSent: Int = 0
     private var bytesSent: Int = 0
     private var dirtyRegionsEncoded: Int = 0
     private var cacheHits: Int = 0
-    private var arqWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Waits for an answer, by number, so that a timer can end only its own.
+    private var arqWaiters: [UInt64: CheckedContinuation<Void, Never>] = [:]
+    private var nextARQWaiterID: UInt64 = 0
     private var readyWaiters: [CheckedContinuation<Void, Never>] = []
 
     internal init(
@@ -369,6 +384,16 @@ public actor ANAShareScreenSession {
         cursor: ANAQuickDrawPoint = .hidden,
         forceKeyFrame: Bool = false
     ) async throws -> Int {
+        while isSendingFrame {
+            await withCheckedContinuation { frameTurnWaiters.append($0) }
+        }
+        isSendingFrame = true
+        defer {
+            isSendingFrame = false
+            let waiters = frameTurnWaiters
+            frameTurnWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+        }
         guard active else {
             throw ANAClientError.sessionClosed
         }
@@ -387,11 +412,12 @@ public actor ANAShareScreenSession {
         }
 
         // The encoder sends only what changed since the last frame. If part of that was lost, send everything.
-        let hasLostBatch = unacknowledgedBatchEnd.map { arqWindow.lastAckedSeq < $0 } ?? false
-        let doKeyFrame = forceKeyFrame || needsResyncKeyFrame || hasLostBatch
+        let doKeyFrame = forceKeyFrame || needsResyncKeyFrame || !lostClassicBatches.isEmpty
         needsResyncKeyFrame = false
-        unacknowledgedBatchEnd = nil
+        // The whole picture replaces whatever is missing. Its own batches are added again when they get lost.
+        lostClassicBatches.removeAll()
 
+        lastPicture = (prepared, cursor)
         let encoded = try encoder.encodeFrame(prepared, cursor: cursor, forceKeyFrame: doKeyFrame)
         if encoded.packets.isEmpty {
             return 0
@@ -455,16 +481,24 @@ public actor ANAShareScreenSession {
 
     /// Send a Share Screen keepalive (`0x03 sub=8`) and session keepalive (`0x2C`) to prevent
     /// the Classic Mac receiver's idle timeout from expiring while the shared screen is static.
+    ///
+    /// Also sends the last picture again if the workstation did not confirm all of it.
     public func sendKeepalive() async throws {
         guard active else { throw ANAClientError.sessionClosed }
         let ka = ANAWireCodec.encodeScreenPacket(.keepalive(sessionID: sessionID))
         try await session.sendRawDatagram(ANADatagram(handlerID: ANAOpcodes.screenData, payload: ka))
         try await session.sendKeepalive()
+        // No new picture comes while the screen stays as it is, so a part that got lost would stay wrong.
+        if !lostClassicBatches.isEmpty, !isSendingFrame, let lastPicture {
+            try await sendFrame(lastPicture.image, cursor: lastPicture.cursor)
+        }
     }
 
     /// Consume live `ANARGBAImage` frames from an `ANAHostCaptureStream` (macOS `ScreenCaptureKit`,
     /// Linux `grim` PPM / `ffmpeg` X11, or a synthetic test stream) and broadcast only changed
     /// dirty tiles / scanline rects onto the Classic Mac workstation.
+    ///
+    /// Throws `ANAClientError.sessionClosed` when the connection to the workstation ends meanwhile.
     ///
     /// Automatically enforces optional `duration`, transmits periodic `0x03 sub=8` + `0x2C`
     /// keepalives while the shared screen is static, reacts promptly to client leave (`0x23 sub=7`),
@@ -532,6 +566,7 @@ public actor ANAShareScreenSession {
                 await onStatsUpdate(await self.stats)
             }
         }
+        if await connectionLost { throw ANAClientError.sessionClosed }
     }
 
     /// Stop Share Screen cleanly, sending `0x03 sub=0x10` (stream stop) and `0x23 sub=6`
@@ -574,11 +609,24 @@ public actor ANAShareScreenSession {
         await session.clearActiveShareScreen(sessionID: sessionID)
     }
 
+    /// Ends the sharing when the connection to the workstation is gone. `stream` then ends with an error.
+    internal func handleSessionDisconnected() {
+        guard !isStopped else { return }
+        connectionLost = true
+        isActive = false
+        wakeReadyWaiters()
+        wakeARQWaiters()
+    }
+
     // MARK: - Incoming Receiver ARQ (`0x05`), Leave (`0x23 sub=7`), Error (`0x04`)
 
     /// Handle an incoming `0x05` ARQ ACK/NACK packet from the receiving workstation.
     internal func handleIncomingARQ(_ packet: ANAARQPacket) async {
         Self.logger.debug("Share Screen RX 0x05 ARQ status=\(packet.status) seq=\(packet.sequence) mask=0x\(String(packet.missingBitmask, radix: 16))")
+        classicAnswerOwedSince = nil
+        if packet.status == .ack, packet.sessionID == sessionID || packet.sessionID == 0 {
+            lostClassicBatches.remove(packet.sequence)
+        }
         let action = arqWindow.handleARQ(packet)
         if action.shouldThrottle {
             throttleRequested = true
@@ -627,7 +675,8 @@ public actor ANAShareScreenSession {
             throw ANAClientError.remoteError(.busy, "Workstation rejected Share Screen setup (0x04 status=0x20)")
         }
         let timer = Task { [weak self] in
-            try? await Task.sleep(for: timeout)
+            // `sleep` throws when the wait is over and the timer was cancelled.
+            guard (try? await Task.sleep(for: timeout)) != nil else { return }
             await self?.wakeReadyWaiters()
         }
         defer { timer.cancel() }
@@ -719,40 +768,67 @@ public actor ANAShareScreenSession {
             }
             let probe = ANAWireCodec.encodeScreenPacket(arqWindow.makeSyncProbe())
             try await session.sendRawDatagram(ANADatagram(handlerID: ANAOpcodes.screenData, payload: probe))
+            // The answer can come while the probe is still being sent.
+            guard active && arqWindow.isWindowFull else { return }
             await waitForARQSignal(timeout: .milliseconds(min(1000, 80 + attempt * 40)))
             attempt += 1
         }
     }
 
+    /// Waits until the workstation confirms the classic batch that was just sent, for about one second.
+    ///
+    /// Asks again with `0x03 sub=4` when there is no answer in time, and at once after a NACK, whose missing
+    /// packets were sent again. A batch that stays unconfirmed is noted, so that the next frame sends the whole
+    /// picture. A workstation that says nothing at all for `acknowledgementTimeout` ends the session.
     private func waitForClassicBatchAck() async throws {
-        let targetSeq = arqWindow.lastSentSeq
+        let batch = arqWindow.lastSentSeq
+        // The answer can come while the batch is still being sent. Then nothing is owed, however long the screen
+        // stays unchanged from now on.
+        guard active, arqWindow.lastAckedSeq < batch else { return }
+        if classicAnswerOwedSince == nil { classicAnswerOwedSince = .now }
         for attempt in 0..<8 {
-            guard active else { return }
-            if arqWindow.lastAckedSeq >= targetSeq { return }
+            let nacksBefore = arqWindow.nackCount
             if attempt > 0 {
                 let probe = ANAWireCodec.encodeScreenPacket(arqWindow.makeSyncProbe())
                 try? await session.sendRawDatagram(ANADatagram(handlerID: ANAOpcodes.screenData, payload: probe))
             }
-            await waitForARQSignal(timeout: .milliseconds(attempt == 0 ? 150 : 120))
+            let end = ContinuousClock.now.advanced(by: .milliseconds(attempt == 0 ? 150 : 120))
+            while active, arqWindow.lastAckedSeq < batch, arqWindow.nackCount == nacksBefore {
+                let remaining = end - ContinuousClock.now
+                guard remaining > .zero else { break }
+                await waitForARQSignal(timeout: remaining)
+            }
+            guard active, arqWindow.lastAckedSeq < batch else { return }
+            if let since = classicAnswerOwedSince, ContinuousClock.now - since >= options.acknowledgementTimeout {
+                isActive = false
+                throw ANAClientError.timeout("Share Screen acknowledgement from the workstation")
+            }
         }
-        if arqWindow.lastAckedSeq < targetSeq { unacknowledgedBatchEnd = targetSeq }
+        lostClassicBatches.insert(batch)
     }
 
+    /// Waits for the next `0x05` from the workstation, or anything that ends the sharing, but at most `timeout`.
     private func waitForARQSignal(timeout: Duration) async {
+        let id = nextARQWaiterID
+        nextARQWaiterID += 1
+        // Wakes this wait only. Waking all would end a later wait when this timer is late.
         let timer = Task { [weak self] in
-            try? await Task.sleep(for: timeout)
-            await self?.wakeARQWaiters()
+            guard (try? await Task.sleep(for: timeout)) != nil else { return }
+            await self?.wakeARQWaiter(id)
         }
         defer { timer.cancel() }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            arqWaiters.append(cont)
+            arqWaiters[id] = cont
         }
     }
 
+    private func wakeARQWaiter(_ id: UInt64) {
+        arqWaiters.removeValue(forKey: id)?.resume()
+    }
+
     private func wakeARQWaiters() {
-        guard !arqWaiters.isEmpty else { return }
-        let waiters = arqWaiters
-        arqWaiters.removeAll(keepingCapacity: true)
+        let waiters = arqWaiters.values
+        arqWaiters.removeAll()
         for cont in waiters {
             cont.resume()
         }
@@ -809,7 +885,11 @@ extension ANASession {
         // Ensure even width (QuickDraw `rowBytes` invariant) and cap within client bounds if scaling.
         let clampedW = options.scaleToFit ? min(clientW, desiredW) : desiredW
         let clampedH = options.scaleToFit ? min(clientH, desiredH) : desiredH
-        let finalW = min(maxDimension, max(32, clampedW & ~1))
+        // Apple's tile decoder counts only the whole tiles of a row (width >> 5, `Remote Desktop` `FUN_00003bb0`), so
+        // with any other width every row after the first would land in the wrong place. It cuts off the last row of
+        // tiles by itself, so the height may be anything.
+        let widthStep = resolvedMode == .tile16Bit ? 32 : 2
+        let finalW = min(maxDimension, max(32, clampedW / widthStep * widthStep))
         let finalH = min(maxDimension, max(32, clampedH))
 
         let sid: UInt16 = options.sessionID != 0 ? options.sessionID : UInt16.random(in: 1...0x7FFF)

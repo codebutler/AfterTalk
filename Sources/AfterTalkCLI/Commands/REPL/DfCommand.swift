@@ -19,7 +19,7 @@ struct Df: AsyncParsableCommand {
         let usedBytes = info.totalBytes > info.freeBytes ? info.totalBytes - info.freeBytes : 0
 
         print("Volume Statistics:")
-        print("  Name:          \(await state.volumeName)")
+        printLine("  Name:          \(await state.volumeName)")
         print("  Total:         \(REPLHelpers.formatSize(Int64(clamping: info.totalBytes)))")
         print("  Free:          \(REPLHelpers.formatSize(Int64(clamping: info.freeBytes)))")
         print("  Used:          \(REPLHelpers.formatSize(Int64(clamping: usedBytes)))")

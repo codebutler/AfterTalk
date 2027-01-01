@@ -475,6 +475,10 @@ public struct TimbuktuFrame: Sendable, Equatable {
     public let cursorY: Int
     /// Latest decoded 1-bit cursor shape, if received.
     public let cursor: TimbuktuCursor?
+    /// Whether the host has drawn anything yet. Until then the picture is plain white.
+    public let hasPicture: Bool
+    /// Whether the host has drawn every pixel. If not, white areas may be parts that are still to come.
+    public let isFullyDrawn: Bool
 
     public init(
         width: Int,
@@ -484,8 +488,12 @@ public struct TimbuktuFrame: Sendable, Equatable {
         sequenceNumber: UInt64,
         cursorX: Int = 0,
         cursorY: Int = 0,
-        cursor: TimbuktuCursor? = nil
+        cursor: TimbuktuCursor? = nil,
+        hasPicture: Bool = true,
+        isFullyDrawn: Bool = true
     ) {
+        self.hasPicture = hasPicture
+        self.isFullyDrawn = isFullyDrawn
         self.width = width
         self.height = height
         self.pixelDepth = pixelDepth

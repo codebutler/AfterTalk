@@ -313,7 +313,9 @@ public enum SVGRasterizer {
         let pixelH = clamped(targetH.rounded(), to: 1...hardMaxDimension)
 
         var shapes: [DrawableShape] = []
-        collectShapes(from: svgRoot, inherited: PaintState(), into: &shapes)
+        collectShapes(
+            from: svgRoot, inherited: PaintState(), viewBox: Point(x: vbWidth, y: vbHeight), into: &shapes
+        )
 
         return ParsedScene(
             pixelWidth: pixelW,
@@ -332,13 +334,14 @@ public enum SVGRasterizer {
     private static func collectShapes(
         from element: Element,
         inherited: PaintState,
+        viewBox: Point,
         into shapes: inout [DrawableShape]
     ) {
         // Not recursive: the file chooses the nesting depth (up to the parser's limit), and the
         // proxy runs this on threads with small stacks. Children go on the list in reverse, so shapes keep document (paint) order.
         var remaining = [(element, inherited)]
         while let (current, state) = remaining.popLast() {
-            guard let childState = collectShape(from: current, inherited: state, into: &shapes) else { continue }
+            guard let childState = collectShape(from: current, inherited: state, viewBox: viewBox, into: &shapes) else { continue }
             for child in current.children().array().reversed() {
                 remaining.append((child, childState))
             }
@@ -350,17 +353,19 @@ public enum SVGRasterizer {
     private static func collectShape(
         from element: Element,
         inherited: PaintState,
+        viewBox: Point,
         into shapes: inout [DrawableShape]
     ) -> PaintState? {
         let tag = element.tagName().lowercased()
         // Skip non-rendered definition/metadata containers (W3C SVG 1.1 §5.3.3).
         if tag == "defs" || tag == "clippath" || tag == "mask" || tag == "pattern" ||
            tag == "lineargradient" || tag == "radialgradient" || tag == "metadata" ||
+           tag == "symbol" || // drawn only where a `<use>` names it (§5.5)
            tag == "title" || tag == "desc" || tag == "style" || tag == "script" {
             return nil
         }
 
-        let state = applyPresentationAttributes(from: element, base: inherited)
+        let state = applyPresentationAttributes(from: element, base: inherited, viewBox: viewBox)
         if state.opacity <= 0.001 { return nil }
 
         // Check `display: none` or `visibility: hidden` in attribute or inline style.
@@ -381,13 +386,13 @@ public enum SVGRasterizer {
                 let d = (try? element.attr("d")) ?? ""
                 segments = parseSVGPathData(d)
             case "rect":
-                segments = makeRectSegments(element)
+                segments = makeRectSegments(element, in: viewBox)
             case "circle":
-                segments = makeCircleSegments(element)
+                segments = makeCircleSegments(element, in: viewBox)
             case "ellipse":
-                segments = makeEllipseSegments(element)
+                segments = makeEllipseSegments(element, in: viewBox)
             case "line":
-                segments = makeLineSegments(element)
+                segments = makeLineSegments(element, in: viewBox)
             case "polyline":
                 segments = makePolySegments(element, closed: false)
             case "polygon":
@@ -417,7 +422,9 @@ public enum SVGRasterizer {
 
     /// Merges presentation attributes and inline CSS `style="..."` properties on `element`
     /// onto `base` per W3C SVG 1.1 §6.4 (inline `style` takes precedence over attributes).
-    private static func applyPresentationAttributes(from element: Element, base: PaintState) -> PaintState {
+    private static func applyPresentationAttributes(
+        from element: Element, base: PaintState, viewBox: Point
+    ) -> PaintState {
         var state = base
         let styleMap = parseInlineCSSDeclarations((try? element.attr("style")) ?? "")
 
@@ -445,7 +452,7 @@ public enum SVGRasterizer {
             }
         }
 
-        if let swStr = prop("stroke-width"), let sw = parseSVGLength(swStr) {
+        if let swStr = prop("stroke-width"), let sw = parseSVGLength(swStr, percentOf: diagonal(of: viewBox)) {
             state.strokeWidth = max(0.0, sw)
         }
 
@@ -475,16 +482,16 @@ public enum SVGRasterizer {
     // MARK: - Basic SVG 1.1 Shape Converters (W3C SVG 1.1 §9)
 
     /// Converts `<rect x y width height rx ry>` (SVG 1.1 §9.2) into path segments.
-    private static func makeRectSegments(_ el: Element) -> [PathSegment]? {
-        let x = parseSVGLength((try? el.attr("x")) ?? "") ?? 0.0
-        let y = parseSVGLength((try? el.attr("y")) ?? "") ?? 0.0
-        guard let w = parseSVGLength((try? el.attr("width")) ?? ""), w > 0,
-              let h = parseSVGLength((try? el.attr("height")) ?? ""), h > 0 else {
+    private static func makeRectSegments(_ el: Element, in viewBox: Point) -> [PathSegment]? {
+        let x = parseSVGLength((try? el.attr("x")) ?? "", percentOf: viewBox.x) ?? 0.0
+        let y = parseSVGLength((try? el.attr("y")) ?? "", percentOf: viewBox.y) ?? 0.0
+        guard let w = parseSVGLength((try? el.attr("width")) ?? "", percentOf: viewBox.x), w > 0,
+              let h = parseSVGLength((try? el.attr("height")) ?? "", percentOf: viewBox.y), h > 0 else {
             return nil
         }
 
-        let rawRx = parseSVGLength((try? el.attr("rx")) ?? "")
-        let rawRy = parseSVGLength((try? el.attr("ry")) ?? "")
+        let rawRx = parseSVGLength((try? el.attr("rx")) ?? "", percentOf: viewBox.x)
+        let rawRy = parseSVGLength((try? el.attr("ry")) ?? "", percentOf: viewBox.y)
         let rx = min(w * 0.5, max(0.0, rawRx ?? rawRy ?? 0.0))
         let ry = min(h * 0.5, max(0.0, rawRy ?? rawRx ?? 0.0))
 
@@ -532,19 +539,19 @@ public enum SVGRasterizer {
     }
 
     /// Converts `<circle cx cy r>` (SVG 1.1 §9.3) into a 4-cubic-Bezier ellipse path.
-    private static func makeCircleSegments(_ el: Element) -> [PathSegment]? {
-        let cx = parseSVGLength((try? el.attr("cx")) ?? "") ?? 0.0
-        let cy = parseSVGLength((try? el.attr("cy")) ?? "") ?? 0.0
-        guard let r = parseSVGLength((try? el.attr("r")) ?? ""), r > 0 else { return nil }
+    private static func makeCircleSegments(_ el: Element, in viewBox: Point) -> [PathSegment]? {
+        let cx = parseSVGLength((try? el.attr("cx")) ?? "", percentOf: viewBox.x) ?? 0.0
+        let cy = parseSVGLength((try? el.attr("cy")) ?? "", percentOf: viewBox.y) ?? 0.0
+        guard let r = parseSVGLength((try? el.attr("r")) ?? "", percentOf: diagonal(of: viewBox)), r > 0 else { return nil }
         return makeEllipsePath(cx: cx, cy: cy, rx: r, ry: r)
     }
 
     /// Converts `<ellipse cx cy rx ry>` (SVG 1.1 §9.4) into a 4-cubic-Bezier ellipse path.
-    private static func makeEllipseSegments(_ el: Element) -> [PathSegment]? {
-        let cx = parseSVGLength((try? el.attr("cx")) ?? "") ?? 0.0
-        let cy = parseSVGLength((try? el.attr("cy")) ?? "") ?? 0.0
-        guard let rx = parseSVGLength((try? el.attr("rx")) ?? ""), rx > 0,
-              let ry = parseSVGLength((try? el.attr("ry")) ?? ""), ry > 0 else {
+    private static func makeEllipseSegments(_ el: Element, in viewBox: Point) -> [PathSegment]? {
+        let cx = parseSVGLength((try? el.attr("cx")) ?? "", percentOf: viewBox.x) ?? 0.0
+        let cy = parseSVGLength((try? el.attr("cy")) ?? "", percentOf: viewBox.y) ?? 0.0
+        guard let rx = parseSVGLength((try? el.attr("rx")) ?? "", percentOf: viewBox.x), rx > 0,
+              let ry = parseSVGLength((try? el.attr("ry")) ?? "", percentOf: viewBox.y), ry > 0 else {
             return nil
         }
         return makeEllipsePath(cx: cx, cy: cy, rx: rx, ry: ry)
@@ -564,11 +571,11 @@ public enum SVGRasterizer {
     }
 
     /// Converts `<line x1 y1 x2 y2>` (SVG 1.1 §9.5) into a 2-point path.
-    private static func makeLineSegments(_ el: Element) -> [PathSegment]? {
-        let x1 = parseSVGLength((try? el.attr("x1")) ?? "") ?? 0.0
-        let y1 = parseSVGLength((try? el.attr("y1")) ?? "") ?? 0.0
-        let x2 = parseSVGLength((try? el.attr("x2")) ?? "") ?? 0.0
-        let y2 = parseSVGLength((try? el.attr("y2")) ?? "") ?? 0.0
+    private static func makeLineSegments(_ el: Element, in viewBox: Point) -> [PathSegment]? {
+        let x1 = parseSVGLength((try? el.attr("x1")) ?? "", percentOf: viewBox.x) ?? 0.0
+        let y1 = parseSVGLength((try? el.attr("y1")) ?? "", percentOf: viewBox.y) ?? 0.0
+        let x2 = parseSVGLength((try? el.attr("x2")) ?? "", percentOf: viewBox.x) ?? 0.0
+        let y2 = parseSVGLength((try? el.attr("y2")) ?? "", percentOf: viewBox.y) ?? 0.0
         return [.moveTo(Point(x: x1, y: y1)), .lineTo(Point(x: x2, y: y2))]
     }
 
@@ -939,6 +946,18 @@ public enum SVGRasterizer {
     }
 
     // MARK: - SVG Attribute Lexers (Lengths, Style, Colors, Transforms — Zero Regexes)
+
+    /// What a percentage refers to when it is neither a width nor a height (SVG 1.1 §7.10).
+    private static func diagonal(of viewBox: Point) -> Double {
+        ((viewBox.x * viewBox.x + viewBox.y * viewBox.y) / 2).squareRoot()
+    }
+
+    /// Parses an SVG length, which may be a percentage of the `viewBox` (SVG 1.1 §7.10).
+    private static func parseSVGLength(_ raw: String, percentOf reference: Double) -> Double? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasSuffix("%") else { return parseSVGLength(trimmed) }
+        return parseSVGLength(String(trimmed.dropLast())).map { $0 / 100 * reference }
+    }
 
     /// Parses an SVG numeric length (`"18"`, `"18px"`, `"18.5pt"`, `"100%"`), returning
     /// `nil` for percentage or unparseable values when used for intrinsic dimensions.

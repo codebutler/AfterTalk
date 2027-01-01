@@ -645,6 +645,10 @@ public struct AppleScriptParser: Sendable {
                 )
             }
             advance()
+        } else if name.lowercased() == "run", case .word(let arguments) = current.kind {
+            // `on run argv`: the arguments are one list, and the parentheses are left out.
+            params.append(arguments)
+            advance()
         }
 
         try expectStatementEnd()
@@ -690,6 +694,12 @@ public struct AppleScriptParser: Sendable {
             return .command(verb: "display dialog", directObject: msg, parameters: params, location: loc)
         }
 
+        // A raw event, `«event fndrfupd» file 1 given «class insh»:desktop`
+        if case .rawChevron(let code) = current.kind, case .event? = AppleScriptRawCode(code) {
+            advance()
+            return try parseCommandArguments(verb: "«\(code)»", location: loc)
+        }
+
         // Built-in / standard single-word verbs that take optional direct objects + labeled parameters
         if let verbWord = current.lowercasedWord, Self.knownCommandVerbs.contains(verbWord),
            peek().kind != .lparen || !handlerNames.contains(verbWord),
@@ -715,7 +725,7 @@ public struct AppleScriptParser: Sendable {
     /// Known parameter prepositions accepted on AppleScript verb commands.
     private static let commandPrepositions: Set<String> = [
         "saving", "to", "at", "in", "with", "without", "using", "from", "by", "as",
-        "replacing", "buttons", "default", "giving", "each", "for", "of",
+        "replacing", "buttons", "default", "giving", "given", "each", "for", "of",
     ]
 
     /// The second word of the labels `with properties`, `with data`, `with icon` and `with title`, which a value follows.
@@ -808,15 +818,47 @@ public struct AppleScriptParser: Sendable {
     private func isCommandPrepositionStart() -> Bool {
         guard let w = current.lowercasedWord else { return false }
         if w == "in" { return inNamesParameter }
-        if w == "saving" || w == "at" || w == "to" || w == "with" || w == "without" || w == "using" || w == "replacing" || w == "buttons" || w == "giving" {
+        if w == "saving" || w == "at" || w == "to" || w == "with" || w == "without" || w == "using" || w == "replacing" || w == "buttons" || w == "giving" || w == "given" {
             return true
         }
         return false
     }
 
+    /// Parses the labels and values after `given`, separated by commas: `given «class insh»:desktop, replacing:true`
+    /// (*AppleScript Language Guide*, "Using Commands"). A raw code as a label keeps its « and ».
+    private mutating func parseGivenParameters() throws -> [CommandParameter] {
+        var params: [CommandParameter] = []
+        repeat {
+            let label: String
+            if case .rawChevron(let code) = current.kind, case .type? = AppleScriptRawCode(code) {
+                label = "«\(code)»"
+                advance()
+            } else {
+                var words: [String] = []
+                while let word = current.lowercasedWord {
+                    words.append(word)
+                    advance()
+                }
+                label = words.joined(separator: " ")
+            }
+            guard !label.isEmpty, current.kind == .colon else {
+                throw AppleScriptError.parseError(
+                    message: "Expected a parameter name and ':' after 'given'", location: current.location
+                )
+            }
+            advance()
+            params.append(CommandParameter(label: label, value: try parseExpression(stopAtPrepositions: true)))
+        } while matchComma()
+        return params
+    }
+
     private mutating func parseCommandParameters() throws -> [CommandParameter] {
         var params: [CommandParameter] = []
         while !isStatementTerminator() {
+            if matchWord("given") {
+                params += try parseGivenParameters()
+                continue
+            }
             // Parameter labels of several words, like `with properties`, `default button`, `giving up after`
             if checkWord("with"), let word = peek().lowercasedWord, Self.wordsAfterWith.contains(word) {
                 advance(); advance()
@@ -1512,8 +1554,17 @@ public struct AppleScriptParser: Sendable {
             advance()
             return .string(s)
         case .rawChevron(let inner):
-            advance()
-            return .rawChevron(inner, location: loc)
+            switch AppleScriptRawCode(inner) {
+            case nil:
+                throw AppleScriptError.parseError(message: "Unknown raw code '«\(inner)»'", location: loc)
+            case .event:
+                throw AppleScriptError.parseError(
+                    message: "The command '«\(inner)»' must be a statement or the value of 'set'", location: loc
+                )
+            case .type, .constant, .data:
+                advance()
+                return .rawChevron(inner, location: loc)
+            }
         case .lparen:
             advance()
             let inner = try parseExpression()

@@ -17,7 +17,7 @@ public enum WaybackURLRewriter {
     /// `YYYYMMDDhhmmss`, starting from the Internet Archive's 1996 founding year).
     public static func isValidDatePin(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 4, trimmed.count <= 14, trimmed.allSatisfy(\.isNumber) else {
+        guard trimmed.count >= 4, trimmed.count <= 14, trimmed.allSatisfy({ ("0"..."9").contains($0) }) else {
             return false
         }
         guard let year = Int(trimmed.prefix(4)), year >= 1996, year <= 2099 else {

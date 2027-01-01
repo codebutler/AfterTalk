@@ -33,7 +33,7 @@ struct Size: AsyncParsableCommand {
             // Calculate size of current directory
             let cp = await state.currentPath
             let displayPath = cp.isEmpty ? "/" : cp
-            print("Calculating size of \(displayPath)...")
+            printLine("Calculating size of \(displayPath)...")
 
             var stats = SizeStats()
             // List current directory and calculate sizes
@@ -43,7 +43,7 @@ struct Size: AsyncParsableCommand {
                     do {
                         try await calculateDirectorySize(state: state, path: AFPPath(components: [item.name]), stats: &stats)
                     } catch {
-                        print("  (skipped: \(item.name))")
+                        printLine("  (skipped: \(item.name))")
                     }
                 } else {
                     stats.fileCount += 1
@@ -60,7 +60,7 @@ struct Size: AsyncParsableCommand {
 
         if info.isDirectory {
             // Recursive directory size
-            print("Calculating size of \(afpPath.string)/...")
+            printLine("Calculating size of \(afpPath.string)/...")
 
             var stats = SizeStats()
             try await state.inParent(of: afpPath) { folder in
@@ -73,9 +73,9 @@ struct Size: AsyncParsableCommand {
             let dataSize = info.dataForkLength
             let rsrcSize = info.resourceForkLength
 
-            print("  Name:          \(info.name)")
+            printLine("  Name:          \(info.name)")
             if let finderInfo = info.finderInfo {
-                print("  Type/Creator:  \(finderInfo.fileType.stringValue)/\(finderInfo.creator.stringValue)")
+                printLine("  Type/Creator:  \(finderInfo.fileType.stringValue)/\(finderInfo.creator.stringValue)")
             }
             print("  Data fork:     \(REPLHelpers.formatSize(dataSize))")
             print("  Resource fork: \(REPLHelpers.formatSize(rsrcSize))")
@@ -114,7 +114,7 @@ struct Size: AsyncParsableCommand {
                         )
                     } catch {
                         // Skip inaccessible directories
-                        print("  (skipped: \(item.name))")
+                        printLine("  (skipped: \(item.name))")
                     }
                 } else {
                     stats.fileCount += 1

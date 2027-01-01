@@ -651,7 +651,7 @@ public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @u
                     let bootstrap = ClientBootstrap(group: group)
                         .connectTimeout(.nanoseconds(connectNanos))
                         .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-                        .channelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
+                        .channelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
                         .channelInitializer { ch in
                             ch.pipeline.addHandler(TimbuktuTCPHandler(queue: queue))
                         }

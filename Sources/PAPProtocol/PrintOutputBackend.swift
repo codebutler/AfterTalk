@@ -868,12 +868,12 @@ public enum PrintOutputBackend {
         var pages: [[String]] = []
         for section in sections {
             var lines = wrapped(section)
-            if usesFormFeeds {
-                while lines.count > 1, lines.last?.allSatisfy(\.isWhitespace) == true { lines.removeLast() }
-                if lines.count <= 66 {
-                    pages.append(lines)
-                    continue
-                }
+            // Blank lines at the end, such as the one after the last line break, would start an empty page when
+            // the page before them is full.
+            while lines.count > 1, lines.last?.allSatisfy(\.isWhitespace) == true { lines.removeLast() }
+            if usesFormFeeds, lines.count <= 66 {
+                pages.append(lines)
+                continue
             }
             for start in stride(from: 0, to: max(1, lines.count), by: linesPerPage) {
                 pages.append(Array(lines[start..<min(lines.count, start + linesPerPage)]))

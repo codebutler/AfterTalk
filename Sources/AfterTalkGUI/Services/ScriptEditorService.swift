@@ -596,10 +596,23 @@ final class ScriptEditorService {
 
         var resolvedHost: String?
         var resolvedInterface = defaultInterface
+        /// The machines that the user name and password are for, in the ways that a script can name them.
+        var credentialHosts: [(machine: String, zone: String)] = []
+        func addCredentialHost(_ entry: PPCHostEntry) {
+            credentialHosts = [(entry.addressString, "*"), (entry.name, entry.zone), (entry.name, zone)]
+        }
         switch choice.kind {
         case .fromScript:
             resolvedHost = nil
+            // The script names its machines itself. The password was entered for the one in Program Linking.
+            if ppcService.activeTransportMode == .appleTalk {
+                if let entry = ppcService.selectedHost { addCredentialHost(entry) }
+            } else {
+                let host = ppcService.eppcHost.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !host.isEmpty { credentialHosts = [("eppc://\(host):\(ppcService.eppcPort)", "*")] }
+            }
         case .appleTalkHost(let entry):
+            addCredentialHost(entry)
             resolvedHost = entry.addressString
             resolvedInterface = entry.interface
         case .eppcHost(let host, let port):
@@ -622,6 +635,7 @@ final class ScriptEditorService {
 
         let shouldUseXPC = useHelper(resolvedInterface)
         let ifaceCopy = resolvedInterface
+        let hostsWithCredentials = credentialHosts
 
         runTask?.cancel()
         runGeneration &+= 1
@@ -643,7 +657,8 @@ final class ScriptEditorService {
                 defaultTarget: PPCAppleScriptDefaultTarget(
                     host: resolvedHost,
                     zone: zone,
-                    auth: auth
+                    auth: auth,
+                    credentialHosts: hostsWithCredentials
                 ),
                 openAppleTalk: { replySocket, setup in
                     try await PlatformBridge.openPPCClient(

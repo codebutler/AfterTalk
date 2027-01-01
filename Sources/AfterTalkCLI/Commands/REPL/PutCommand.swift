@@ -20,10 +20,10 @@ struct Put: AsyncParsableCommand {
 
     func run() async throws {
         let state = REPLCommands.state
-        let url = URL(fileURLWithPath: localPath)
+        let url = MacCommandHelpers.expandURL(localPath)
 
         // Validate file exists
-        guard FileManager.default.fileExists(atPath: localPath) else {
+        guard FileManager.default.fileExists(atPath: url.path) else {
             throw CLIError.fileNotFound(localPath)
         }
 
@@ -46,7 +46,7 @@ struct Put: AsyncParsableCommand {
         let data = try Data(contentsOf: url)
 
         // Read resource fork (macOS named fork or Linux AppleDouble sidecar)
-        let resourceFork = MetadataPreserver.readResourceFork(at: localPath) ?? Data()
+        let resourceFork = MetadataPreserver.readResourceFork(at: url.path) ?? Data()
 
         // Get FinderInfo from xattr or infer from extension
         var finderInfo = MetadataPreserver.getFinderInfo(at: url.path)
@@ -71,7 +71,7 @@ struct Put: AsyncParsableCommand {
 
         if showProgress {
             try await state.uploadFileWithProgress(
-                localPath,
+                url.path,
                 remoteName: targetName,
                 data: data,
                 resourceFork: resourceFork,
@@ -91,7 +91,7 @@ struct Put: AsyncParsableCommand {
                 print("Uploading: \(localPath)")
             }
             try await state.uploadFile(
-                localPath,
+                url.path,
                 remoteName: targetName,
                 data: data,
                 resourceFork: resourceFork,
@@ -111,9 +111,9 @@ struct Put: AsyncParsableCommand {
         } else {
             let rsrcInfo = resourceFork.isEmpty ? "" : " +\(REPLHelpers.formatSize(Int64(resourceFork.count))) rsrc"
             if let tc = typeCreator {
-                print("Uploaded: \(targetName) (\(tc)) [\(REPLHelpers.formatSize(Int64(data.count)))\(rsrcInfo)]")
+                printLine("Uploaded: \(targetName) (\(tc)) [\(REPLHelpers.formatSize(Int64(data.count)))\(rsrcInfo)]")
             } else {
-                print("Uploaded: \(targetName) [\(REPLHelpers.formatSize(Int64(data.count)))\(rsrcInfo)]")
+                printLine("Uploaded: \(targetName) [\(REPLHelpers.formatSize(Int64(data.count)))\(rsrcInfo)]")
             }
         }
     }

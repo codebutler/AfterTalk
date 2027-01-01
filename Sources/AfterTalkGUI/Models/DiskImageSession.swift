@@ -537,7 +537,11 @@ final class DiskImageSession: Identifiable {
     }
 
     /// Validate that `componentName` under `parentURL` cannot traverse outside `canonicalRootPath`
-    /// via `..`, path separators, or pre-existing symbolic links.
+    /// via `..`, path separators, or pre-existing symbolic links. `parentURL` must exist.
+    ///
+    /// The folder's path is resolved and not the new item's: on macOS Foundation shortens
+    /// `/private/var` to `/var` only for a path that exists, so an item still to be written looked as if
+    /// it were outside its folder.
     nonisolated static func resolveSafeExtractionURL(
         canonicalRootPath: String,
         parentURL: URL,
@@ -561,9 +565,9 @@ final class DiskImageSession: Identifiable {
             throw BrowserTransferError.pathEscape(componentName)
         }
 
-        let resolvedPath = candidate.standardizedFileURL.resolvingSymlinksInPath().path
+        let resolvedParent = parentURL.standardizedFileURL.resolvingSymlinksInPath().path
         let requiredPrefix = canonicalRootPath.hasSuffix("/") ? canonicalRootPath : canonicalRootPath + "/"
-        guard resolvedPath.hasPrefix(requiredPrefix) else {
+        guard resolvedParent == canonicalRootPath || resolvedParent.hasPrefix(requiredPrefix) else {
             throw BrowserTransferError.pathEscape(componentName)
         }
         return candidate

@@ -44,6 +44,53 @@ public struct AFPVolumeError: Error, Sendable {
     public static let diskFull = AFPVolumeError(.diskFull)
 }
 
+#if !os(WASI)
+extension AFPVolumeError {
+    /// The AFP result for an error of the host's file system (*Inside AppleTalk, 2nd Ed.*, Ch. 13: AccessDenied, "User
+    /// does not have the access rights"; DiskFull; ObjectNotFound). Everything else is MiscErr.
+    init(hostErrno code: Int32, _ action: String) {
+        let result: AFPResultCode = switch code {
+        case EACCES, EPERM, EROFS: .accessDenied
+        case ENOSPC, EDQUOT: .diskFull
+        case ENOENT: .objectNotFound
+        case EEXIST: .objectExists
+        default: .miscErr
+        }
+        self.init(result, "\(action): errno \(code)")
+    }
+
+    /// The same for an error that Foundation throws.
+    init(hostError error: any Error, _ action: String) {
+        if let error = error as? AFPVolumeError {
+            self = error
+        } else if let code = Self.hostErrno(of: error) {
+            self.init(hostErrno: code, action)
+        } else {
+            self.init(.miscErr, "\(action): \(error)")
+        }
+    }
+
+    /// The `errno` behind an error, or the one that says the same.
+    private static func hostErrno(of error: any Error) -> Int32? {
+        if let error = error as? POSIXError { return error.code.rawValue }
+        let error = error as NSError
+        if error.domain == NSPOSIXErrorDomain { return Int32(exactly: error.code) }
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? any Error, let code = hostErrno(of: underlying) {
+            return code
+        }
+        guard error.domain == NSCocoaErrorDomain else { return nil }
+        return switch CocoaError.Code(rawValue: error.code) {
+        case .fileReadNoPermission, .fileWriteNoPermission: EACCES
+        case .fileWriteVolumeReadOnly: EROFS
+        case .fileWriteOutOfSpace: ENOSPC
+        case .fileNoSuchFile, .fileReadNoSuchFile: ENOENT
+        case .fileWriteFileExists: EEXIST
+        default: nil
+        }
+    }
+}
+#endif
+
 /// Volume info returned by `AFPServerVolume.getVolumeInfo()` for `FPOpenVol` (`0x18`) and
 /// `FPGetVolParms` (`0x11`) (*Inside AppleTalk, Second Edition*, Ch. 13, pp. 13-102–13-103,
 /// 13-121–13-122; *AFP Version 2.1*, p. 8; *Inside Macintosh: Files*, Ch. 2, pp. 2-59–2-62).
@@ -1083,7 +1130,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 ]
             )
         } catch {
-            throw AFPVolumeError(.miscErr, "Failed to enumerate: \(error)")
+            throw AFPVolumeError(hostError: error, "Failed to enumerate")
         }
 
         // Get parent nodeID
@@ -1093,7 +1140,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         return contents.compactMap { url -> ServerFileInfo? in
             // Skip hidden files starting with .
             let fileName = url.lastPathComponent
-            if fileName.hasPrefix(".") { return nil }
+            if Self.isHidden(fileName) { return nil }
             if isShadowed(fileName) { return nil }
             // A link leading out of the share is not listed.
             guard (try? contained(join(dirPath, fileName))) != nil else { return nil }
@@ -1173,9 +1220,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         try removeOrphanSidecar(join(dirPath, hostLeaf))
-        guard FileManager.default.createFile(atPath: fullPath.path, contents: nil) else {
-            throw AFPVolumeError(.miscErr, "Failed to create file")
-        }
+        // `FileManager.createFile` does not say why it failed.
+        let descriptor = unsafe open(fullPath.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
+        guard descriptor >= 0 else { throw AFPVolumeError(hostErrno: errno, "Failed to create file") }
+        close(descriptor)
         await forgetReplaced(join(dirPath, hostLeaf))
 
         catalogMutationCount &+= 1
@@ -1197,7 +1245,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         do {
             try FileManager.default.createDirectory(at: fullPath, withIntermediateDirectories: false)
         } catch {
-            throw AFPVolumeError(.miscErr, "Failed to create directory: \(error)")
+            throw AFPVolumeError(hostError: error, "Failed to create directory")
         }
         await forgetReplaced(join(dirPath, hostLeaf))
 
@@ -1257,7 +1305,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 // it was checked must survive.
                 guard unsafe rmdir(fullPath.path) == 0 else {
                     if errno == ENOTEMPTY || errno == EEXIST { throw AFPVolumeError.dirNotEmpty }
-                    throw AFPVolumeError(.miscErr, "rmdir: errno \(errno)")
+                    throw AFPVolumeError(hostErrno: errno, "rmdir")
                 }
             } else {
                 try FileManager.default.removeItem(at: fullPath)
@@ -1265,7 +1313,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         } catch let error as AFPVolumeError {
             throw error
         } catch {
-            throw AFPVolumeError(.miscErr, "Failed to delete: \(error)")
+            throw AFPVolumeError(hostError: error, "Failed to delete")
         }
 
         if isDirectory {
@@ -1411,7 +1459,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         do {
             try FileManager.default.removeItem(at: url)
         } catch {
-            throw AFPVolumeError(.miscErr, "Failed to remove an old resource fork: \(error)")
+            throw AFPVolumeError(hostError: error, "Failed to remove an old resource fork")
         }
         guard type == .typeRegular else { return }
         quotaTracker.recordShrink(UInt64(max(0, attributes[.size] as? Int64 ?? 0)))
@@ -1427,7 +1475,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         do {
             try manager.moveItem(at: source, to: destination)
         } catch {
-            throw AFPVolumeError(.miscErr, "Failed to move: \(error)")
+            throw AFPVolumeError(hostError: error, "Failed to move")
         }
         guard manager.fileExists(atPath: sourceFork.path) else { return }
         do {
@@ -1440,7 +1488,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             try manager.moveItem(at: sourceFork, to: destinationFork)
         } catch {
             try? manager.moveItem(at: destination, to: source)
-            throw AFPVolumeError(.miscErr, "Failed to move the resource fork: \(error)")
+            throw AFPVolumeError(hostError: error, "Failed to move the resource fork")
         }
     }
 
@@ -1681,6 +1729,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// with `:` (which no AFP long name has), NUL, or that is `.` or `..`
     /// (POSIX path syntax here, and refused rather than given a meaning)
     /// is ParamErr.
+    ///
+    /// Host files whose names start with a period are hidden from clients, as they are on the host. A client's
+    /// own name that starts with one, such as `.Notes`, is therefore kept as `:2eNotes` and listed as `.Notes`
+    /// again (Netatalk 2 wrote such names the same way). So no name that a client sends means a hidden host file,
+    /// or the AppleDouble file of another one.
     private func hostElement(_ macName: String) throws -> String {
         guard !macName.isEmpty, macName != ".", macName != "..", !macName.containsASCII(anyOf: ":\0") else {
             throw AFPVolumeError(.paramErr, "bad name")
@@ -1689,13 +1742,44 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         return Self.hostName(normalized)
     }
 
-    /// Mac name → host file name (`/` ↔ `:`).
+    /// Mac name → host file name (`/` → `:`, and a period at the start → `:2e`).
     static func hostName(_ macName: String) -> String {
-        macName.replacingScalars { $0 == "/" ? ":" : $0 == ":" ? "/" : $0 }
+        let name = swapSeparators(macName)
+        if isHidden(name) { return ":2e" + String(Substring(name.utf8.dropFirst())) }
+        // A Mac name that looks like one of these two gets its own "/" written out, so that it can be told apart.
+        return escapeCode(name) == nil ? name : ":2f" + String(Substring(name.utf8.dropFirst()))
     }
 
-    /// Host file name → Mac name (`:` ↔ `/`).
-    static func macName(_ hostName: String) -> String { Self.hostName(hostName) }
+    /// Host file name → Mac name, the reverse of ``hostName(_:)``.
+    static func macName(_ hostName: String) -> String {
+        let rest = String(Substring(hostName.utf8.dropFirst(3)))
+        switch escapeCode(hostName) {
+        // Not `.` and `..`, which are no names.
+        case UInt8(ascii: "e") where !rest.isEmpty && rest != ".":
+            return "." + swapSeparators(rest)
+        // Any other name was not written here, such as `:2fNotes` from a host program.
+        case UInt8(ascii: "f") where escapeCode(":" + rest) != nil:
+            return "/" + swapSeparators(rest)
+        default:
+            return swapSeparators(hostName)
+        }
+    }
+
+    /// The last letter of `:2e` or `:2f`, in lower case, if the host name starts with one. In any case,
+    /// because a disk may not tell `:2E` from `:2e`.
+    private static func escapeCode(_ hostName: String) -> UInt8? {
+        let start = Array(hostName.utf8.prefix(3))
+        guard start.count == 3, start[0] == UInt8(ascii: ":"), start[1] == UInt8(ascii: "2") else { return nil }
+        let letter = start[2] | 0x20
+        return letter == UInt8(ascii: "e") || letter == UInt8(ascii: "f") ? letter : nil
+    }
+
+    /// Whether the host hides the name. Looks at bytes, because a period with an accent after it is another `Character`.
+    private static func isHidden(_ hostName: String) -> Bool { hostName.utf8.first == UInt8(ascii: ".") }
+
+    private static func swapSeparators(_ name: String) -> String {
+        name.replacingScalars { $0 == "/" ? ":" : $0 == ":" ? "/" : $0 }
+    }
 
     private func join(_ directory: String, _ name: String) -> String {
         directory.isEmpty ? name : directory + "/" + name
@@ -1882,8 +1966,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     private func shadowCheck(_ names: some Sequence<String>) -> (String) -> Bool {
         var all: Set<[UInt8]>?
         return { [self] name in
-            // ASCII has one form only.
-            guard name.utf8.contains(where: { $0 >= 0x80 }), let sent = try? hostElement(Self.macName(name)),
+            // Other names have one form only.
+            guard name.utf8.contains(where: { $0 >= 0x80 }) || Self.escapeCode(name) != nil, let sent = try? hostElement(Self.macName(name)),
                   !sent.utf8.elementsEqual(name.utf8) else { return false }
             if all == nil { all = Set(names.map { Array($0.utf8) }) }
             return all?.contains(Array(sent.utf8)) == true
@@ -1900,7 +1984,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
         let canonicalTarget = UnicodeCanonicalNormalizer.toNFC(macName)
         let matches = entries.filter { entry in
-            guard !entry.hasPrefix(".") else { return false }
+            guard !Self.isHidden(entry) else { return false }
             let entryMacName = Self.macName(entry)
             return macEncoding.equal(entryMacName, macName)
                 || macEncoding.equal(UnicodeCanonicalNormalizer.toNFC(entryMacName), canonicalTarget)
@@ -2130,7 +2214,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let isShadowed = shadowCheck(contents.lazy.map(\.lastPathComponent))
         return UInt16(clamping: contents.count { item in
             let name = item.lastPathComponent
-            if name.hasPrefix(".") || isShadowed(name) { return false }
+            if Self.isHidden(name) || isShadowed(name) { return false }
             // Only a link can lead out, only one name can be the hidden store, and checking every file would slow down large folders.
             let isLink = (try? item.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? true
             return !(isLink || name == storeGuard?.name) || (try? contained(join(relativePath, name))) != nil
@@ -2180,7 +2264,11 @@ actor LocalForkHandle: ForkHandle {
 
     /// Open the file now (creating a writable resource fork's sidecar).
     func openNow() throws {
-        if readOnly { _ = try readingHandle() } else { _ = try writingHandle() }
+        do {
+            if readOnly { _ = try readingHandle() } else { _ = try writingHandle() }
+        } catch {
+            throw AFPVolumeError(hostError: error, "Failed to open \(url.lastPathComponent)")
+        }
     }
 
     func read(offset: Int64, length: Int32) async throws -> Data {

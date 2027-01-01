@@ -1,62 +1,56 @@
 ---
 title: Chooser
-description: Browse AppleShare file servers, AppleTalk printers, remote control hosts, chat rooms, AppleTalk zones, Bonjour and SLP services, Saved Servers, and unified Remote Computer Get Info in AfterTalk’s Classic Mac Chooser.
+description: Find file servers, printers, remote Macs and chat rooms in a list, organized like the Chooser on a classic Mac.
 ---
 
-AfterTalk’s **Chooser** (**⌘2**, or click the **Chooser** icon in the top-right segmented toggle) brings the classic Mac OS two-column Chooser experience into the main window directly beneath the unified 48×42 toolbar. Use it whenever you want a traditional zone-and-list browser for file servers, printers, remote computers, or chat rooms alongside Saved Servers and one-keystroke **Get Info (`⌘I`)**.
+AfterTalk’s **Chooser** works like the one in the Apple menu of a classic Mac: pick what you’re looking for on the left, and see what’s on your network on the right. Press **⌘2** to open it, or click its button at the right end of the toolbar. Use it when you’d rather have a list than the [Network Map](/AfterTalk/docs/network-map/).
 
-![AfterTalk Chooser showing AppleShare servers discovered on the network, AppleTalk zones, and saved servers](/AfterTalk/gui/light/chooser.png)
-![AfterTalk Chooser showing AppleShare servers discovered on the network, AppleTalk zones, and saved servers](/AfterTalk/gui/dark/chooser.png)
+![AfterTalk’s Chooser with file servers found on the network, AppleTalk zones, and saved servers](/AfterTalk/gui/light/chooser.png)
+![AfterTalk’s Chooser with file servers found on the network, AppleTalk zones, and saved servers](/AfterTalk/gui/dark/chooser.png)
 
-*Classic Mac-inspired Chooser in AfterTalk*
+*The Chooser in AfterTalk*
 
-## Four service views
+## Choose a service
 
-Select a service icon in the top-left well to filter the right-hand browser:
+- **AppleShare** lists file servers, whether they use AppleTalk or TCP/IP, and the ones your [linked friends](/AfterTalk/docs/peers/) share with you. Double-click one to sign in and open its disks.
+- **Printers** lists AppleTalk printers. Select one to check its status or click **Print File…** to print on it. Right-click a LaserWriter to open [LaserWriter Utility](/AfterTalk/docs/printing/#laserwriter-utility-pap). You’ll also see StyleWriters that a Mac shares; that Mac does the printing, so it has to stay on.
+- **Remote Control** lists the Macs you can control with Apple Network Assistant, Apple Remote Desktop or Timbuktu, and the ones that accept [Program Linking](/AfterTalk/docs/linking/). Click **Observe…** to watch a screen or **Control…** to use it. See [Remote control](/AfterTalk/docs/remote/).
+- **Chat** lists [chat rooms](/AfterTalk/docs/chat/), including your own. Double-click one to join.
 
-- **AppleShare:** Lists every file server discovered across **AppleTalk NBP** (`AFPServer`), **Bonjour** (`_afpovertcp._tcp`), **SLPv1/v2** (Mac OS 8.5–9 Network Browser), and connected [Internet Peering](/AfterTalk/docs/peers/) peers under **On Network**, plus your bookmarked **Saved Servers** below. Double-click a server (or press **Enter**) to sign in and open its volumes in AfterTalk, macOS Finder (FSKit), or Linux FUSE 3.
-- **Printers:** Lists discovered AppleTalk printers (`LaserWriter`, `ImageWriter`, `ImageWriter II`, `LQ`, `DeskWriter`, `EPSONLQ2`, `ColorStyleWriter6000`, `StyleWriter`) with distinct vintage printer icons. Select a printer to query live PAP status, click **Print File…** to send a document, or right-click a LaserWriter to open [LaserWriter Utility](/AfterTalk/docs/printing/#laserwriter-utility-pap). A StyleWriter that a Mac shares is listed too. That Mac prints the file, so it must stay on.
-- **Remote Control:** Merges all remote administration and scripting hosts across your active interfaces — **Apple Network Assistant / ARD** (`MLS 2.0` over AppleTalk DDP and IPv4 UDP `3283`), **Timbuktu Pro** (`Timbuktu Host` over AppleTalk and TCP/IP), and **Program Linking** (`PPCToolBox` and `eppc://` TCP `3031`) — with quick actions to **Observe**, **Control**, open **Program Linking**, send messages, lock screens, or add a host by IP.
-- **Chat:** Lists the [chat rooms](/AfterTalk/docs/chat/) on your network, and the one of this computer. Double-click a room to join it.
+![The Chooser listing vintage Macs that can be observed and controlled](/AfterTalk/gui/light/remote.png)
+![The Chooser listing vintage Macs that can be observed and controlled](/AfterTalk/gui/dark/remote.png)
 
-![AfterTalk Chooser in Remote Control mode showing vintage Macs ready for Observe, Control, Program Linking, and administration](/AfterTalk/gui/light/remote.png)
-![AfterTalk Chooser in Remote Control mode showing vintage Macs ready for Observe, Control, Program Linking, and administration](/AfterTalk/gui/dark/remote.png)
+*Macs you can control, in the Chooser*
 
-*Chooser switched to Remote Control*
+If your network has more than one AppleTalk zone, a list of zones appears on the left. Click a zone to see only what’s in it.
 
-## AppleTalk zones & multi-protocol discovery
+## Connect to a server that isn’t listed
 
-- **Automatic AppleTalk Zones pane:** Matching authentic Classic Mac OS Chooser behavior, the left column automatically splits to display **AppleTalk Zones** whenever two or more zones exist on your network (from a local router, AURP tunnel, or connected Internet Peering friends). Click any zone to filter discovered services in that zone.
-- **Combined discovery:** Under **Settings → Network**, enable any combination of **EtherTalk**, **TashTalk USB LocalTalk**, **LocalTalk over UDP**, **Bonjour**, and **SLPv1/v2** so servers from System 6 through Mac OS X appear side by side.
-- **Direct connections (`⌘K`):** Click **Connect to Server…** on the top toolbar (or press **⌘K**) to connect directly to a TCP/IP hostname/IP (port `548`) or an AppleTalk `net.node.socket` address without waiting for discovery.
+Press **⌘K**, or click **Connect to Server…** in the toolbar, and enter the server’s IP address, hostname or AppleTalk address.
+
+If you expected to see the server, check **Settings → Network**. That’s where you choose the networks AfterTalk searches. [Troubleshooting](/AfterTalk/docs/troubleshooting/) covers other causes.
 
 ## Saved Servers
 
-Save frequently used Macs (over AppleTalk or TCP/IP) with their transport, username, saved password, and last mounted volume:
+AfterTalk remembers each server whose disk you open and lists it under **Saved Servers**, with your user name and, if you chose to save it, your password. Double-click a saved server to connect again. To remove one, right-click it and choose **Forget Server**.
 
-- Right-click any discovered server in **Chooser → AppleShare** and choose **Save Server…**, or save directly from the login dialog.
-- **Saved Servers** appear right below **On Network** in **Chooser → AppleShare**, and compatible TCP saved servers can also be picked directly in **Settings → AppleShare → Add… → Remote AFP Server…** to bridge a modern AFP-over-TCP server onto AppleTalk with zero host mounting, or imported directly into **Settings → Backups** for [Scheduled Backups](/AfterTalk/docs/file-sharing/#scheduled-incremental-backups).
+You can also pick a saved server when you set up a [scheduled backup](/AfterTalk/docs/file-sharing/#scheduled-incremental-backups), or when you share a [remote server with your vintage Macs](/AfterTalk/docs/file-sharing/#as-a-server).
 
 ## Remote Computer Get Info (`⌘I`)
 
-Select any Classic Mac, file server, or printer in the **Chooser** (AppleShare, Printers, or Remote Control) or on the [Network Map](/AfterTalk/docs/network-map/) and press **`⌘I`** — or right-click and choose **Get Info** — to open AfterTalk’s unified Platinum Computer Get Info window.
+Select a Mac, server or printer in the Chooser or on the Network Map and press **⌘I** to see what AfterTalk can find out about it:
 
-Get Info progressively enriches each host concurrently across every protocol it speaks:
+- **Identity & Network:** its name, zone, addresses, and how quickly it responds.
+- **Services & Capabilities:** what it offers, such as file sharing, remote control, Program Linking, printing and games.
+- **System & Software:** its model, system version, memory, screen, disks and running programs.
 
-- **Identity & Network:** Host name, zone, AppleTalk `net.node`, transport fabric, AARP Ethernet MAC address with IEEE OUI vendor hint (Apple, Asante, Farallon, Dayna, QEMU, and more), active MacIP IPv4 lease, advertised TCP/IP addresses, and live AEP Echo ping RTT. Click the 32×32 host icon to customize its vintage hardware silhouette or reset to **Automatic**.
-- **Services & Capabilities:** Multi-column Geneva list summarizing AFP `FPGetSrvrInfo` / `DSIGetStatus` (versions, UAMs, capabilities, and custom 32×32 `ICN#` server icon), Apple Network Assistant / ARD status, Timbuktu Pro `GetHostInfo`, Program Linking `IPCListPorts` running apps, active AppleTalk LAN game lobbies, and PAP printer status (including ImageWriter II/LQ 2-byte binary bitmask decoding and a quick link into LaserWriter Utility).
-- **System & Software:** OS version, hardware model, CPU, RAM, display resolution and color depth, current user, frontmost application, screen lock state, startup disk, mounted volumes, and running processes — populated automatically from unauthenticated beacons (`0x01` / `0x23`) and optionally expanded via **Actions → Deep Probe…** (authenticated ANA `0x16` inventory or Classic Mac OS `Finder` Apple Events on stock System 7–9 Macs).
+How much you see depends on the Mac. Some of this is only available after you sign in: open the **Actions** menu and choose **Deep Probe…**.
 
-![Remote Computer Get Info window in AfterTalk showing Identity and Network, Services and Capabilities, and System and Software for a Classic Mac](/AfterTalk/gui/light/remote-get-info.png)
-![Remote Computer Get Info window in AfterTalk showing Identity and Network, Services and Capabilities, and System and Software for a Classic Mac](/AfterTalk/gui/dark/remote-get-info.png)
+![Get Info for a classic Mac, with its network addresses, services, and system details](/AfterTalk/gui/light/remote-get-info.png)
+![Get Info for a classic Mac, with its network addresses, services, and system details](/AfterTalk/gui/dark/remote-get-info.png)
 
-*Unified Remote Computer Get Info (`⌘I`) aggregating multi-protocol host telemetry*
+*Get Info for a vintage Mac*
 
-## Keyboard navigation
+## Use the keyboard
 
-- **↑ / ↓ / Home / End:** Move through the active server, printer, or remote computer list.
-- **Type-ahead:** Start typing any host name to jump straight to the matching row.
-- **Enter / Return:** Connect to the selected AFP server, print to the selected printer, or open the primary remote action.
-- **⌘I:** Open unified Remote Computer / Printer Get Info.
-- **⌘1 / ⌘2:** Switch instantly between **Network Map** and **Chooser**.
-- **⌘K:** Open **Connect to Server…**.
+Press the arrow keys to move through the list, or start typing a name to jump to it. **Return** opens the selected item.

@@ -113,7 +113,7 @@ public struct PostScriptMetadata: Equatable, Sendable {
 
             let key = String(line[..<colonIdx])
             let rawValue = trimDSCWhitespace(String(line[line.index(after: colonIdx)...]))
-            let cleanedValue = stripOptionalDelimiters(rawValue)
+            let cleanedValue = commentText(rawValue)
 
             // Ch. 14 p. 14-21: `(atend)` defers the value until the `%%Trailer` section.
             if rawValue == "(atend)" {
@@ -623,10 +623,12 @@ private func splitLines(_ text: String) -> [String] {
     return lines
 }
 
-private func stripOptionalDelimiters(_ value: String) -> String {
-    guard value.count >= 2 else { return value }
-    if (value.hasPrefix("(") && value.hasSuffix(")")) || (value.hasPrefix("\"") && value.hasSuffix("\"")) {
-        return String(value.dropFirst().dropLast())
-    }
-    return value
+/// The text of a comment's value, which may be a PostScript string with escapes, such as `(Report \(1\))`
+/// (Ch. 14 p. 14-20; *PostScript Language Reference Manual* §3.2.2).
+private func commentText(_ value: String) -> String {
+    let text = LaserWriterPostScriptBuilder.unquotePostScriptValue(value)
+    // An escape can stand for a line break or another control character, which a name in a list must not have.
+    return trimDSCWhitespace(String(String.UnicodeScalarView(text.unicodeScalars.map { scalar in
+        scalar.value < 0x20 || scalar.value == 0x7F ? " " : scalar
+    })))
 }

@@ -245,9 +245,11 @@ public struct AFPServerConfig: Sendable {
     ///   - supportedVersions: AFP version strings advertised in `FPGetSrvrInfo`.
     ///   - allowGuest: Allow `"No User Authent"` logins.
     ///   - users: Registered user accounts.
-    ///   - allowChangePassword: When `true` and `users` is non-empty, backs `userStore` with
-    ///     ``InMemoryAFPUserStore`` so `FPChangePassword` (`0x24`) and `SupportsChgPwd` (`0x0002`)
-    ///     are active for the server lifetime.
+    ///   - allowChangePassword: Offer `FPChangePassword` (`0x24`, flag `SupportsChgPwd` `0x0002`) to the
+    ///     users whose `canChangePassword` is set. Needs `savePassword`.
+    ///   - savePassword: Keeps a new password (Mac Roman bytes) where the next start finds it. If it
+    ///     throws, the change fails. Without it nobody can change a password, because the old one would
+    ///     come back with the next start.
     ///   - minimumPasswordLength: Minimum password byte length for `FPChangePassword` (`0` = unlimited).
     ///   - disallowSamePassword: Reject changing to the identical password with `-5040`.
     ///   - loginMessage: Optional `FPGetSrvrMsg(type: .login)` greeting string.
@@ -275,6 +277,7 @@ public struct AFPServerConfig: Sendable {
         allowGuest: Bool = Defaults.allowGuest,
         users: [AFPServerUser] = [],
         allowChangePassword: Bool = Defaults.allowChangePassword,
+        savePassword: InMemoryAFPUserStore.Save? = nil,
         minimumPasswordLength: Int = Defaults.minimumPasswordLength,
         disallowSamePassword: Bool = Defaults.disallowSamePassword,
         sessionTiming: ASPServerTiming = .standard,
@@ -294,9 +297,10 @@ public struct AFPServerConfig: Sendable {
             || TashTalkConstants.parseSpec(effectiveInterface) != nil
         let effectiveNetwork: UInt16 = isLocalTalkTransport ? 0 : network
 
-        let userStore: (any AFPServerUserStore)? = (allowChangePassword && !users.isEmpty)
-            ? InMemoryAFPUserStore(users: users)
-            : nil
+        var userStore: (any AFPServerUserStore)?
+        if allowChangePassword, let savePassword, users.contains(where: \.canChangePassword) {
+            userStore = InMemoryAFPUserStore(users: users, save: savePassword)
+        }
         let effectiveUAMs = supportedUAMs ?? (users.isEmpty ? [AFPServerUAM.guest.rawValue] : AFPServerUAM.allNames)
 
         var config = AFPServerConfig(
@@ -329,31 +333,6 @@ public struct AFPServerConfig: Sendable {
         config.volumeAccess = volumeAccess
         config.volumeStateDirectory = volumeStateDirectory
         return config
-    }
-
-    /// Build a mutable credential pair (`users` + `InMemoryAFPUserStore`) for frontends
-    /// such as `aft afp serve --auth-user` and MCP `service_start(kind: "afp_server")`.
-    ///
-    /// Wiring `InMemoryAFPUserStore` enables `AFPServerFlags.supportsChangePassword` (`0x0002`)
-    /// in `FPGetSrvrInfo` (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-95; `ASIP 6.2.0`
-    /// `SetupGetStatus @ 1006ff9c`; `AppleShareClientAPI 3.8.8` `AFPCanChangePassword @ 10000cd8`)
-    /// so Classic Mac Chooser's `Set Password…` button is active and live `FPChangePassword`
-    /// (`0x24`) requests persist for the lifetime of the server.
-    ///
-    /// Returns `([], nil)` when `username` is `nil` or empty after trimming whitespace.
-    public static func makeMutableCredentials(
-        username: String?,
-        password: String
-    ) -> (users: [AFPServerUser], userStore: InMemoryAFPUserStore?) {
-        guard let rawUsername = username else {
-            return ([], nil)
-        }
-        let trimmed = trimWhitespace(rawUsername)
-        guard !trimmed.isEmpty else {
-            return ([], nil)
-        }
-        let user = AFPServerUser(username: trimmed, password: password)
-        return ([user], InMemoryAFPUserStore(users: [user]))
     }
 
     /// Build a normalized list of ``AFPServerUser`` entries from an optional single
@@ -855,13 +834,18 @@ public protocol AFPServerUserStore: Sendable {
     func updatePassword(username: String, newPasswordBytes: [UInt8]) async throws
 }
 
-/// Thread-safe in-memory implementation of `AFPServerUserStore` suitable for live password changes
-/// and loopback testing.
+/// The users of a running server. A new password also goes to `save`, if there is one.
 public actor InMemoryAFPUserStore: AFPServerUserStore {
-    private var users: [AFPServerUser]
+    /// Keeps a new password (Mac Roman bytes, never empty) for the next start.
+    public typealias Save = @Sendable (_ username: String, _ password: [UInt8]) async throws -> Void
 
-    public init(users: [AFPServerUser]) {
+    private var users: [AFPServerUser]
+    private let save: Save?
+    private var lastChange: Task<Void, any Error>?
+
+    public init(users: [AFPServerUser], save: Save? = nil) {
         self.users = users
+        self.save = save
     }
 
     public func findUser(macRomanName: [UInt8]) -> AFPServerUser? {
@@ -873,7 +857,23 @@ public actor InMemoryAFPUserStore: AFPServerUserStore {
         users
     }
 
-    public func updatePassword(username: String, newPasswordBytes: [UInt8]) throws {
+    /// Changes follow one another, so that the last one saved is also the one that counts here.
+    public func updatePassword(username: String, newPasswordBytes: [UInt8]) async throws {
+        let change = Task { [lastChange] in
+            _ = await lastChange?.result
+            try await saveAndSet(username: username, newPasswordBytes: newPasswordBytes)
+        }
+        lastChange = change
+        try await change.value
+    }
+
+    private func saveAndSet(username: String, newPasswordBytes: [UInt8]) async throws {
+        if let save {
+            // The UAMs pad a password with zeros. Accounts without a password are refused at the next start.
+            let end = newPasswordBytes.lastIndex { $0 != 0 }.map { $0 + 1 } ?? 0
+            guard end > 0 else { throw AFPVolumeError(.pwdTooShortErr, "empty password") }
+            try await save(username, Array(newPasswordBytes[..<end]))
+        }
         guard let index = users.firstIndex(where: { MacRomanFastRelString.equal($0.username, username) }) else {
             throw AFPVolumeError(.paramErr, "unknown user")
         }

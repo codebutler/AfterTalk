@@ -100,6 +100,20 @@ struct PPCClipboardTests {
         #expect(decodedPNG.rgba == rgba)
     }
 
+    @Test("A PICT descriptor that holds a JPEG gives the JPEG file")
+    func jpegInPICT() {
+        // A version 2 picture of 32 x 32 with a CompressedQuickTime opcode, $8200 (Imaging With QuickDraw, App. A).
+        let jpeg: [UInt8] = [0xFF, 0xD8, 0xFF, 0xE0] + [UInt8](repeating: 0x11, count: 200) + [0xFF, 0xD9]
+        let payload = [UInt8](repeating: 0, count: 154) + jpeg
+        let pict: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 32, 0, 32, 0x00, 0x11, 0x02, 0xFF, 0x0C, 0x00, 0xFF, 0xFF, 0xFF, 0xFF]
+            + [UInt8](repeating: 0, count: 20) + [0x82, 0x00, 0, 0, UInt8(payload.count / 256), UInt8(payload.count % 256)]
+            + payload + [0x00, 0xFF]
+        let content = PPCClipboardCodec.decodeDescriptor(.raw(type: AEConstants.typePICT, data: Data(pict)))
+        #expect(content.pngImage == nil)
+        #expect(content.jpegImage?.starts(with: jpeg.prefix(4)) == true)
+        #expect(content.imageWidth == 32)
+    }
+
     @Test("Auto getClipboard queries clipboard info and pulls both TEXT and PICT flavors")
     func testAutoGetClipboardFetchesTextAndPICT() async throws {
         let rgba: [UInt8] = [0xAA, 0xBB, 0xCC, 0xFF, 0x11, 0x22, 0x33, 0xFF]

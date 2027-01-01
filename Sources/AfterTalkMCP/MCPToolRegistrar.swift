@@ -81,7 +81,7 @@ public enum MCPToolRegistrar {
                     )
                     return result
                 } catch {
-                    let error = mapDaemonErrorToMCP(error)
+                    let error = MCPToolRegistrar.withText(mapDaemonErrorToMCP(error))
                     await approvalStore?.recordActivity(
                         clientName: resolvedClientName,
                         operation: tool.name,
@@ -92,6 +92,19 @@ public enum MCPToolRegistrar {
                 }
             }
         }
+    }
+
+    /// An error whose text comes from its description.
+    struct DescribedError: LocalizedError {
+        let errorDescription: String?
+    }
+
+    /// `error` with a text that the client gets to see: the MCP library sends only that of a `LocalizedError`, and
+    /// "The tool failed." for others. Many of ours, such as an AppleTalk request without an answer, have a description.
+    static func withText(_ error: any Error) -> any Error {
+        if error is any LocalizedError || error is MCPError || error is CancellationError { return error }
+        let text = type(of: error) is NSError.Type ? error.localizedDescription : String(describing: error)
+        return DescribedError(errorDescription: text)
     }
 
     public static func registerAll(

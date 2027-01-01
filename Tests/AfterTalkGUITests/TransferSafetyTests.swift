@@ -262,6 +262,18 @@ struct TransferSafetyTests {
         await sharing.runner.waitUntilStopped()
     }
 
+    @Test("A password changed from a Mac is the one that the next start uses")
+    @MainActor func changedSharingPassword() throws {
+        let sharing = FileSharingService(persistsSettings: false)
+        sharing.authUsername = " pat "
+        sharing.authPassword = "old"
+        // "é" in Mac Roman.
+        try sharing.saveChangedPassword([0x8E, 0x31], of: "pat")
+        #expect(sharing.authPassword == "\u{E9}1")
+        #expect(throws: AFPVolumeError.self) { try sharing.saveChangedPassword([0x31], of: "kim") }
+        #expect(sharing.authPassword == "\u{E9}1")
+    }
+
     @Test("AppleShare and dial-in refuse to start with an account that has no password")
     func emptyPasswordStart() {
         let sharing = FileSharingService()
