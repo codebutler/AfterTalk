@@ -24,6 +24,7 @@
 - [AppleTalk Router](https://codebutler.github.io/AfterTalk/docs/routing/): Route AppleTalk between Phase 1 and Phase 2 local networks and tunnel AppleTalk over IP with AURP and GlobalTalk.
 - [Dial-In & MacIP](https://codebutler.github.io/AfterTalk/docs/dial-in/): Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
 - [Time Server](https://codebutler.github.io/AfterTalk/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
+- [Chat Rooms](https://codebutler.github.io/AfterTalk/docs/chat/): Open a chat room that vintage Macs join over AppleTalk with GlobalTalk Chat.
 - [NetBoot](https://codebutler.github.io/AfterTalk/docs/netboot/): Start a compatible PowerPC Mac or Apple IIgs / Apple IIe from a system image on your network.
 - [AppleTalk Tools](https://codebutler.github.io/AfterTalk/docs/network-tools/): Inspect zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon with InterPoll-style diagnostic tools.
 - [Customization](https://codebutler.github.io/AfterTalk/docs/customization/): Adjust Platinum Light/Dark themes, classic color schemes, toolbar buttons, and startup options.
@@ -1865,6 +1866,51 @@ aft time query --sntp 127.0.0.1 --port 123
 
 See [`aft time`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-time--timelord--sntp-time-server) in the [CLI reference](https://codebutler.github.io/AfterTalk/docs/cli/) for running and querying both TimeLord and SNTP servers from Terminal.
 
+# Chat Rooms
+
+https://codebutler.github.io/AfterTalk/docs/chat/
+
+AfterTalk can open a chat room for the vintage Macs on your network. People join it with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases), a free program by Karl Baron for System 7 through Mac OS 9, and you can take part from Terminal.
+
+## Open a room
+
+Run this on the computer with AfterTalk, with the interface that your Macs are connected to:
+
+```bash
+aft chat serve --interface en0 --name "Lounge" --nickname Ada
+```
+
+Type a message and press Return to send it. A message such as `/me waves` tells what you do. The room closes when you press Control-C.
+
+Leave out `--nickname` if this computer should only host the room. To keep a room open in the background, add it to the [AfterTalk service](https://codebutler.github.io/AfterTalk/docs/remote-daemon/):
+
+```bash
+aft daemon config add-service chat --config-json '{"room":"Lounge","transport":{"type":"ethertalk","interface":"en0"}}'
+```
+
+## Join from a vintage Mac
+
+1. Download GlobalTalk Chat, copy it to the Mac and open it.
+2. Choose **Join…** from the **File** menu.
+3. Select the room, enter a nickname and click **Join**.
+
+People who join later see the last 500 lines of the conversation.
+
+## Join from Terminal
+
+You can also join rooms from another computer with AfterTalk, whether AfterTalk or a Mac hosts them:
+
+```bash
+aft chat rooms --interface en0
+aft chat join "Lounge" --nickname Ben --interface en0
+```
+
+## Who can read along
+
+GlobalTalk Chat has no passwords and no encryption. Everyone who can reach your AppleTalk network can join the room and read what is said, under any nickname except yours. That includes people whose networks you have linked to your own.
+
+See [`aft chat`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-chat--chat-rooms-for-classic-macs) in the [CLI reference](https://codebutler.github.io/AfterTalk/docs/cli/) for all options.
+
 # NetBoot
 
 https://codebutler.github.io/AfterTalk/docs/netboot/
@@ -2509,6 +2555,24 @@ aft time query --sntp 127.0.0.1 --port 123
 
 ***
 
+## `aft chat` — Chat rooms for classic Macs
+
+| Subcommand                       | Description                                                     | Key flags                                                                                                                                                   |
+| -------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft chat serve`                 | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `-n/--nickname <name>` (to write in it), `--zone <*>`, `-i/--interface <iface>`, `--transport <ethertalk\|ltoudp\|aurp>`, `--socket <205>` |
+| `aft chat rooms`                 | List the chat rooms on the network                              | `--zone <*>`, `-i/--interface <iface>`, `--transport`                                                                                                       |
+| `aft chat join <room>`           | Take part in a room, one message per line                       | `-n/--nickname <name>` (required), `--zone <*>`, `-i/--interface <iface>`, `--transport`                                                                    |
+| `aft chat send <room> <message>` | Send one message and leave                                      | the same as `join`                                                                                                                                          |
+
+```bash
+aft chat serve --interface en0 --name "Lounge" --nickname Ada
+aft chat join "Lounge" --nickname Ben --interface en0
+```
+
+See [Chat Rooms](https://codebutler.github.io/AfterTalk/docs/chat/) for how to join from a vintage Mac.
+
+***
+
 ## `aft netboot` — Classic Mac & Apple II NetBoot server
 
 | Subcommand            | Description                                                                                                                           | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -2820,7 +2884,7 @@ Pass `--profile <all|core|services|p2p|mounts|remote|gui>` to restrict which too
 | Profile              | Tools                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Capabilities                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`core`** *(29)*    | `talk_list_interfaces`, `talk_zones`, `talk_discover`, `talk_probe`, `time_query`, `talk_sniff`, `talk_packets`, `talk_decode_packet`, `app_update_check`; `afp_connect`, `afp_change_password`, `afp_disconnect`, `afp_volumes`, `afp_ls`, `afp_stat`, `afp_read_file`, `afp_write_file`, `afp_transfer`, `afp_manage_entry`; `mac_metadata`, `mac_list_resources`, `mac_read_resource`, `mac_get_icon`, `mac_encode_archive`, `mac_unpack_archive`, `mac_decode_media`; `print_printers`, `print_send`, `print_utility` | AppleTalk/SLP/Bonjour discovery (including `--games`), unified multi-protocol host probing (`talk_probe`), AEP ping/jitter, AARP resolve, live packet capture/dissection, AFP file transfer (`disk_image` and `archive` targets), ResEdit resource inspection & 68K disassembly, icons, lossless `maczip`/`macbinary`/`binhex` encoding, recursive archive unpacking (`mac_unpack_archive`), **MacPaint (`PNTG`) / HyperCard (`STAK`) / `PICT` decoding** (`mac_decode_media`), printing (including 4-color `color` mode), and **LaserWriter Utility over PAP** (`print_utility`). |
-| **`services`** *(5)* | `service_list`, `service_start`, `service_stop`, `service_status`, `service_action`                                                                                                                                                                                                                                                                                                                                                                                                                                       | Start, inspect, and control host services (`afp_server`, `backup`, `print_server`, `airprint_bridge`, `lpr`, `router`, `macip`, `time_server`, `netboot`, `retro_proxy`, `arap`, `packet_monitor`). Supports live read-only disk image volumes, bridged remote AFP-over-TCP proxy volumes, Time Machine `_adisk._tcp`, Scheduled Backups, AirPrint IPP 2.0 Bridge, PowerPC & Apple IIgs/IIe `a2boot` NetBoot, Phase 1 ↔ Phase 2 transition + `udp-eth` QEMU routing, and unified ARAP/PPP dial-in.                                                                                 |
+| **`services`** *(5)* | `service_list`, `service_start`, `service_stop`, `service_status`, `service_action`                                                                                                                                                                                                                                                                                                                                                                                                                                       | Start, inspect, and control host services (`afp_server`, `backup`, `print_server`, `airprint_bridge`, `lpr`, `router`, `macip`, `time_server`, `chat`, `netboot`, `retro_proxy`, `arap`, `packet_monitor`). Supports live read-only disk image volumes, bridged remote AFP-over-TCP proxy volumes, Time Machine `_adisk._tcp`, Scheduled Backups, AirPrint IPP 2.0 Bridge, PowerPC & Apple IIgs/IIe `a2boot` NetBoot, Phase 1 ↔ Phase 2 transition + `udp-eth` QEMU routing, and unified ARAP/PPP dial-in.                                                                         |
 | **`p2p`** *(3)*      | `p2p_status`, `p2p_configure`, `p2p_peer`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Manage Internet Peering identity, visibility, invites, trust approvals, permissions, per-folder ACLs, DDP priority queue telemetry, and automatic safe soft-seed local LAN bridging (`auto_lan_bridge`).                                                                                                                                                                                                                                                                                                                                                                           |
 | **`mounts`** *(3)*   | `mount_list`, `mount_volume`, `unmount_volume`                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | List, mount, and unmount vintage Mac volumes via macOS FSKit or Linux FUSE 3.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | **`remote`** *(22)*  | `ppc_list_ports`, `ppc_get_dictionary`, `ppc_send_event`, `ppc_clipboard_get`, `ppc_clipboard_set`, `applescript_run`; `ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`, `ana_share_screen`, `ana_copy_items`, `ana_quit_apps`, `ana_announce_audio`, `ana_chat`; `timbuktu_discover`, `timbuktu_info`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`, `timbuktu_clipboard_get`, `timbuktu_clipboard_set`                                                                                     | Program Linking & AppleScript, bidirectional Classic Mac clipboard sync (`ppc_clipboard_*` and `timbuktu_clipboard_*` for text + `PICT`/PNG), and full ANA/ARD 1.x & Timbuktu Pro remote observation, input (including special ADB key combos), screen projection, file push, chat, audio, and FlashNotes.                                                                                                                                                                                                                                                                         |

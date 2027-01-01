@@ -24,6 +24,7 @@
 - [AppleTalk Router](https://codebutler.github.io/AfterTalk/docs/routing/): Route AppleTalk between Phase 1 and Phase 2 local networks and tunnel AppleTalk over IP with AURP and GlobalTalk.
 - [Dial-In & MacIP](https://codebutler.github.io/AfterTalk/docs/dial-in/): Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
 - [Time Server](https://codebutler.github.io/AfterTalk/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
+- [Chat Rooms](https://codebutler.github.io/AfterTalk/docs/chat/): Open a chat room that vintage Macs join over AppleTalk with GlobalTalk Chat.
 - [NetBoot](https://codebutler.github.io/AfterTalk/docs/netboot/): Start a compatible PowerPC Mac or Apple IIgs / Apple IIe from a system image on your network.
 - [AppleTalk Tools](https://codebutler.github.io/AfterTalk/docs/network-tools/): Inspect zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon with InterPoll-style diagnostic tools.
 - [Customization](https://codebutler.github.io/AfterTalk/docs/customization/): Adjust Platinum Light/Dark themes, classic color schemes, toolbar buttons, and startup options.
