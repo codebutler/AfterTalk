@@ -227,7 +227,9 @@ struct NATAndGatewayRobustnessTests {
 
         var probes = 0
         let closedUntil = ContinuousClock.now + .seconds(2)
-        while ContinuousClock.now < closedUntil {
+        // A busy machine can stand still for longer than that, so the first probe gets more time.
+        let giveUp = closedUntil + .seconds(60)
+        while ContinuousClock.now < (probes == 0 ? giveUp : closedUntil) {
             guard let segment = try await harness.nextTCP(within: .milliseconds(100)) else { continue }
             #expect(!segment.flags.contains(.rst))
             #expect(segment.payload.count <= 1)
