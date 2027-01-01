@@ -18,28 +18,12 @@ extension SettingsScreen {
     // MARK: - Pane 0: Network
 
     @UIBuilder func renderAppleTalkHeader(width: Float) -> Void {
-        let scopeText: String = {
-            switch appState.links.browseScope {
-            case .automatic:
-                let count = max(appState.discovery.nbp.interfaceStatuses.count, appState.links.interfaceItems.count)
-                return count > 0
-                    ? "Automatic (\(PlatinumForm.plural(count, "interface")))"
-                    : "Automatic (All Active)"
-            case .interfaces(let set):
-                if set.isEmpty {
-                    return "No interfaces selected"
-                }
-                if set.count == 1, let only = set.first {
-                    return NetworkInterfaceDisplay.label(for: only)
-                }
-                return "\(PlatinumForm.plural(set.count, "interface")) selected"
-            }
-        }()
+        let count = appState.links.enabledNetworks.count
         renderPaneHeader(
             id: "network",
             icon: SystemIconTextures.shared.appleTalk32,
             title: "Network",
-            subtitle: scopeText,
+            subtitle: count == 0 ? "All networks are off." : "AfterTalk uses \(PlatinumForm.plural(count, "network")).",
             width: width,
             monitor: SettingsMonitorAction("Tools...", tooltip: "Open AppleTalk Tools") { [self] in
                 appState.openAppleTalkToolsWindow()
@@ -61,27 +45,26 @@ extension SettingsScreen {
 
         PlatinumTabView(
             "##settings_network_tabs",
-            tabs: ["Interfaces", "LocalTalk", "Advanced"],
+            tabs: ["Networks", "TashTalk", "Advanced"],
             selection: appState.$selectedNetworkSettingsTab,
             width: width,
             height: -2
         ) { [self] in
             switch appState.selectedNetworkSettingsTab {
             case 0:
-                renderNetworkInterfacesTab(innerWidth: tabInnerWidth)
+                renderNetworksTab(innerWidth: tabInnerWidth)
             case 1:
-                renderNetworkLocalTalkTab(innerWidth: tabInnerWidth, labelColX: labelColX)
+                renderNetworkTashTalkTab(innerWidth: tabInnerWidth, labelColX: labelColX)
             default:
                 renderNetworkAdvancedTab(innerWidth: tabInnerWidth, labelColX: labelColX)
             }
         }
     }
 
-    // MARK: - Tab 0: Interfaces
+    // MARK: - Tab 0: Networks
 
-    @UIBuilder private func renderNetworkInterfacesTab(innerWidth: Float) -> Void {
+    @UIBuilder private func renderNetworksTab(innerWidth: Float) -> Void {
         let labels = appState.mountLabels
-        let isAutomaticScope = (appState.links.browseScope == .automatic)
         let statuses = appState.discovery.nbp.interfaceStatuses
         let statusByInterface: [String: InterfaceBrowseStatus] = Dictionary(
             uniqueKeysWithValues: statuses.map { ($0.interface, $0) }
@@ -90,17 +73,10 @@ extension SettingsScreen {
             && PlatformBridge.supportsPrivilegedHelper
             && statuses.contains(where: { $0.state == .needsHelper })
 
-        // Top row: Automatic checkbox + Refresh button
+        // Top row: what the list does + Refresh button
         let topOriginX = UI.cursorPos.x
-        let autoBinding = Binding<Bool>(
-            get: { isAutomaticScope },
-            set: { newVal in
-                guard newVal != isAutomaticScope else { return }
-                appState.links.setBrowsesAutomatically(newVal)
-            }
-        )
-        Checkbox("Automatically use all active interfaces", value: autoBinding)
         let refreshW: Float = 74
+        Text("AfterTalk uses these networks:").alignTextToFramePadding()
         SameLine(spacing: 0)
         SetCursorPosX(max(UI.cursorPos.x + 8, topOriginX + innerWidth - refreshW))
         Button("Refresh##net_ifaces_refresh", size: ImVec2(refreshW, 0)) { [self] in
@@ -114,81 +90,84 @@ extension SettingsScreen {
             let helperReserve: Float = needsHelperRow ? 32 : 0
             let tableH = max(120, rem.y - helperReserve)
             let items = appState.links.interfaceItems
+                + (labels.supportsLToUDP ? NetworkInterfaceDisplay.items(for: [LToUDPConstants.interfaceString()]) : [])
 
-            BeginDisabled(isAutomaticScope) { [self] in
-                ListTable(
-                    "##network_interfaces_table",
-                    columns: 3,
-                    size: ImVec2(innerWidth, tableH)
-                ) { [self] in
-                    TableSetupColumn("On", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 32)
-                    TableSetupColumn("Interface", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.44)
-                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.56)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##network_interfaces_table",
+                columns: 3,
+                size: ImVec2(innerWidth, tableH)
+            ) { [self] in
+                TableSetupColumn("On", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 32)
+                TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.44)
+                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.56)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    if items.isEmpty {
-                        TableNextRow()
-                        TableNextColumn()
-                        TableNextColumn()
-                        TextDisabled("No active network interfaces detected.")
-                        TableNextColumn()
-                    } else {
-                        ForEachIndex(items.indices) { i in
-                            let item = items[i]
-                            let isChecked = appState.links.isBrowsed(item.bsdName)
-                            let checkBinding = Binding<Bool>(
-                                get: { isChecked },
-                                set: { newVal in
-                                    guard newVal != isChecked else { return }
-                                    appState.links.setBrowsed(item.bsdName, newVal)
-                                }
-                            )
-                            let st = statusByInterface[item.bsdName]
-
-                            TableNextRow()
-
-                            TableNextColumn()
-                            Checkbox("##iface_chk_\(i)", value: checkBinding)
-
-                            TableNextColumn()
-                            Text(item.label).alignTextToFramePadding()
-
-                            TableNextColumn()
-                            if !isChecked {
-                                TextDisabled("Off").alignTextToFramePadding()
-                            } else if let st {
-                                let detail: String = {
-                                    switch st.state {
-                                    case .browsing:
-                                        let base = st.serverCount > 0
-                                            ? "Browsing (\(PlatinumForm.plural(st.serverCount, "server")))"
-                                            : "Browsing"
-                                        if let router = appState.discovery.nbp.routerInfo(for: st.interface) {
-                                            if let zone = router.defaultZone, !zone.isEmpty {
-                                                return "\(base), Zone: \(zone)"
-                                            }
-                                            return "\(base), Net \(router.networkRange.start)–\(router.networkRange.end)"
-                                        }
-                                        return base
-                                    case .starting:
-                                        return "Starting..."
-                                    case .needsHelper:
-                                        return "Needs AfterTalk Helper"
-                                    case .failed(let msg):
-                                        return PlatinumForm.friendlyError(msg)
-                                    }
-                                }()
-                                if st.state == .needsHelper {
-                                    Text(detail)
-                                        .alignTextToFramePadding()
-                                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumWarningTextColor)
-                                } else {
-                                    Text(detail).alignTextToFramePadding()
-                                }
-                            } else {
-                                TextDisabled("Ready").alignTextToFramePadding()
+                if items.isEmpty {
+                    TableNextRow()
+                    TableNextColumn()
+                    TableNextColumn()
+                    TextDisabled("This computer is not on a network.")
+                    TableNextColumn()
+                } else {
+                    ForEachIndex(items.indices) { i in
+                        let item = items[i]
+                        let isChecked = appState.links.isOn(item.bsdName)
+                        let checkBinding = Binding<Bool>(
+                            get: { isChecked },
+                            set: { newVal in
+                                guard newVal != isChecked else { return }
+                                appState.links.setOn(item.bsdName, newVal)
                             }
+                        )
+                        let st = statusByInterface[item.bsdName]
+
+                        TableNextRow()
+
+                        TableNextColumn()
+                        Checkbox("##iface_chk_\(i)", value: checkBinding)
+
+                        TableNextColumn()
+                        if item.bsdName == LToUDPConstants.interfaceString() {
+                            Text(item.label).alignTextToFramePadding().tooltip(labels.ltoUDPCaption)
+                        } else {
+                            Text(item.label).alignTextToFramePadding()
+                        }
+
+                        TableNextColumn()
+                        if !isChecked {
+                            TextDisabled("Off").alignTextToFramePadding()
+                        } else if let st {
+                            let detail: String = {
+                                switch st.state {
+                                case .browsing:
+                                    let base = st.serverCount > 0
+                                        ? "Browsing (\(PlatinumForm.plural(st.serverCount, "server")))"
+                                        : "Browsing"
+                                    if let router = appState.discovery.nbp.routerInfo(for: st.interface) {
+                                        if let zone = router.defaultZone, !zone.isEmpty {
+                                            return "\(base), Zone: \(zone)"
+                                        }
+                                        return "\(base), Net \(router.networkRange.start)–\(router.networkRange.end)"
+                                    }
+                                    return base
+                                case .starting:
+                                    return "Starting..."
+                                case .needsHelper:
+                                    return "Needs AfterTalk Helper"
+                                case .failed(let msg):
+                                    return PlatinumForm.friendlyError(msg)
+                                }
+                            }()
+                            if st.state == .needsHelper {
+                                Text(detail)
+                                    .alignTextToFramePadding()
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumWarningTextColor)
+                            } else {
+                                Text(detail).alignTextToFramePadding()
+                            }
+                        } else {
+                            TextDisabled("Ready").alignTextToFramePadding()
                         }
                     }
                 }
@@ -221,24 +200,10 @@ extension SettingsScreen {
         }
     }
 
-    // MARK: - Tab 1: LocalTalk (LocalTalk over UDP + TashTalk USB LocalTalk)
+    // MARK: - Tab 1: TashTalk (USB LocalTalk)
 
-    @UIBuilder private func renderNetworkLocalTalkTab(innerWidth: Float, labelColX: Float) -> Void {
-        let labels = appState.mountLabels
+    @UIBuilder private func renderNetworkTashTalkTab(innerWidth: Float, labelColX: Float) -> Void {
         let boxInnerWidth = max(240, innerWidth - 20)
-
-        if labels.supportsLToUDP {
-            PlatinumGroupBox("LocalTalk over UDP", width: innerWidth) { [self] in
-                let ltoUDPBinding = Binding<Bool>(
-                    get: { appState.links.enableLToUDP },
-                    set: { appState.links.setEnableLToUDP($0) }
-                )
-                Checkbox("Enable LocalTalk over UDP", value: ltoUDPBinding)
-                Caption(labels.ltoUDPCaption, wrapped: true)
-            }
-
-            Spacing()
-        }
 
         PlatinumGroupBox("TashTalk (USB LocalTalk)", width: innerWidth) { [self] in
             let tashTalkBinding = Binding<Bool>(

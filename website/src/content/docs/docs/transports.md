@@ -11,12 +11,12 @@ Any vintage Mac with built-in Ethernet, a NuBus or PDS Ethernet card, or a SCSI-
 
 1. Connect your vintage Mac and modern computer to the same unmanaged Ethernet switch, or directly to each other with an Ethernet cable.
 2. On **macOS**, **Setup Assistant** installs the **AfterTalk Helper** automatically so AfterTalk can use physical Ethernet without `sudo`. On **Linux**, the `.deb` and Arch packages give Ethernet access to the members of the `aftertalk` group. Run `sudo usermod -aG aftertalk $USER` once, then log out and in again.
-3. Open **Settings → Network → Interfaces**. Leave **Automatically use all active interfaces** selected, or clear it to pick a specific wired Ethernet port.
+3. AfterTalk uses every network of your computer, also one you connect later. To keep it off a network, clear the checkbox beside it in **Settings → Network → Networks**. This applies to the Chooser and to all services.
 
-![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](/AfterTalk/gui/light/network-interfaces.png)
-![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](/AfterTalk/gui/dark/network-interfaces.png)
+![Network settings in AfterTalk with a checkbox for each Ethernet network and for LocalTalk over UDP](/AfterTalk/gui/light/network-interfaces.png)
+![Network settings in AfterTalk with a checkbox for each Ethernet network and for LocalTalk over UDP](/AfterTalk/gui/dark/network-interfaces.png)
 
-*Network interface selection in Settings → Network → Interfaces*
+*The networks that AfterTalk uses, in Settings → Network*
 
 4. On the vintage Mac, open **Apple menu → Control Panels → AppleTalk**, confirm **Connect via** is set to **Ethernet**, and open the **Chooser**.
 
@@ -40,10 +40,10 @@ AfterTalk talks to TashTalk directly over USB serial (1,000,000 baud, 8N1, RTS/C
 
 1. Plug the TashTalk adapter into your modern computer and connect it to the vintage Mac’s printer port using PhoneNET adapters, phone cable, and terminators at both ends.
 2. On the vintage Mac, open the **Chooser** (or **AppleTalk** control panel) and confirm AppleTalk is active on the **Printer Port**.
-3. In AfterTalk, open **Settings → Network → LocalTalk**, select **Enable TashTalk USB LocalTalk**, and pick the adapter under **USB Device**.
+3. In AfterTalk, open **Settings → Network → TashTalk**, select **Enable TashTalk USB LocalTalk**, and pick the adapter under **USB Device**.
 
-![Network LocalTalk settings in AfterTalk with LocalTalk over UDP and TashTalk USB LocalTalk enabled](/AfterTalk/gui/light/network-localtalk.png)
-![Network LocalTalk settings in AfterTalk with LocalTalk over UDP and TashTalk USB LocalTalk enabled](/AfterTalk/gui/dark/network-localtalk.png)
+![Network settings in AfterTalk with TashTalk USB LocalTalk enabled](/AfterTalk/gui/light/network-localtalk.png)
+![Network settings in AfterTalk with TashTalk USB LocalTalk enabled](/AfterTalk/gui/dark/network-localtalk.png)
 
 *LocalTalk over UDP and TashTalk USB settings in Settings → Network*
 
@@ -63,7 +63,7 @@ To let Macs on a LocalTalk cable see Ethernet Macs and servers, add both ports i
 **LocalTalk over UDP** sends LocalTalk frames over standard UDP multicast (`239.192.76.84:1954`) with zero special permissions. It works out of the box with classic Mac and Apple IIgs emulators — including **Mini vMac**, **Snow**, and **GSport** — as well as **TashRouter**.
 
 1. Enable LocalTalk over UDP in your emulator’s network settings.
-2. In AfterTalk, open **Settings → Network → LocalTalk** and select **Enable LocalTalk over UDP**.
+2. In AfterTalk, check that **LocalTalk over UDP** is on in **Settings → Network → Networks**.
 
 From Terminal, pass `--ltoudp`:
 

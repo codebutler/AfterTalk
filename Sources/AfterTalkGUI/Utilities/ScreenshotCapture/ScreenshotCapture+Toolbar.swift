@@ -55,7 +55,7 @@ extension ScreenshotCapture {
             ),
         ])
 
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
         appState.links.interfaces = ["en0", "vmenet0"]
         appState.discovery.nbp.seedDemo(
             entries: [

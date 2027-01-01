@@ -384,22 +384,7 @@ struct SettingsScreen: Screen {
         }
         let activeBrowseInterfaces = Set(appState.browseInterfaces)
         for status in appState.discovery.nbp.interfaceStatuses {
-            let isActive: Bool
-            if activeBrowseInterfaces.contains(status.interface) {
-                isActive = true
-            } else if status.interface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix)
-                || TashTalkConstants.isTashTalkInterface(status.interface)
-                || status.interface.lowercased().hasPrefix(AURPConstants.interfacePrefix) {
-                isActive = false
-            } else {
-                switch appState.links.browseScope {
-                case .automatic:
-                    isActive = true
-                case .interfaces(let selected):
-                    isActive = selected.contains(status.interface)
-                }
-            }
-            guard isActive else { continue }
+            guard activeBrowseInterfaces.contains(status.interface) else { continue }
             switch status.state {
             case .needsHelper, .failed:
                 return true

@@ -64,7 +64,7 @@ final class AppState {
     @State var showWidgetGallery: Bool = false
     @State var showSettings: Bool = false
     @State var selectedSettingsTab: Int32 = 0
-    @State var selectedNetworkSettingsTab: Int32 = 0 // 0 = Interfaces, 1 = LocalTalk, 2 = Advanced
+    @State var selectedNetworkSettingsTab: Int32 = 0 // 0 = Networks, 1 = TashTalk, 2 = Advanced
     @State var selectedApplicationSettingsTab: Int32 = 0 // 0 = General, 1 = Appearance
     @State var loginItemState: LoginItemState = .disabled
     @State var loginItemError: String = ""
