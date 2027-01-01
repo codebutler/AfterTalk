@@ -195,8 +195,12 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
     }
 
     /// All NBP entity types recognized during discovery for this printer type (canonical first).
+    ///
+    /// `"StyleWriterII"` (seen on the network, from `Printer Share` 1.1.1 on System 7.5.5) is only for finding
+    /// printers. AfterTalk's own virtual StyleWriter does not register it: Apple's `StyleWriter II` 1.2 would show
+    /// that printer in the Chooser, but fails to print to it.
     public var allNBPTypes: [String] {
-        [nbpType] + aliasNBPTypes
+        [nbpType] + aliasNBPTypes + (self == .styleWriter ? ["StyleWriterII"] : [])
     }
 
     /// Every canonical and alias NBP entity type across all supported classic AppleTalk printers.
@@ -208,6 +212,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         "ColorStyleWriter2400",
         "StyleWriter1200",
         "ColorStyleWriterPro",
+        "StyleWriterII",
         "EPSONLQ2",
     ]
 
@@ -439,7 +444,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
             return .imageWriterLQ
         case "deskwriter":
             return .deskWriter
-        case "stylewriter1200", "colorstylewriter2400", "colorstylewriterpro",
+        case "stylewriter1200", "stylewriterii", "colorstylewriter2400", "colorstylewriterpro",
              "colorstylewriter1500", "colorstylewriter2200", "colorstylewriter2500",
              "color stylewriter", "color stylewriter pro", "stylewriter", "grayshare":
             return .styleWriter

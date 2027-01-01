@@ -184,7 +184,8 @@ public enum AppleTalkDatagramOpener {
         }
 
         var openSpec = interface
-        if case .etherTalk = transport, let receiveInterface, !receiveInterface.isEmpty {
+        // The macOS helper chooses its own receive interface; only standalone EtherTalk uses `send,recv`.
+        if case .etherTalk = transport, mode != .xpc, let receiveInterface, !receiveInterface.isEmpty {
             openSpec += ",\(receiveInterface)"
         }
         return ConstructedAppleTalkIO(
@@ -192,6 +193,31 @@ public enum AppleTalkDatagramOpener {
             interface: interface,
             openSpec: openSpec,
             localEtherTalk: io as? LocalAppleTalkService
+        )
+    }
+
+    /// Validates that promiscuous EtherTalk packet capture is not requested in `--mode xpc`.
+    ///
+    /// macOS `AfterTalkHelper`'s `DDPHandler` isolates each client to its own AppleTalk node and
+    /// single bound socket (only forwarding unicast packets addressed to that node+socket plus cable
+    /// broadcasts), so it cannot act as a promiscuous EtherTalk packet sniffer.
+    ///
+    /// Non-EtherTalk transports (LToUDP, TashTalk, AURP), peer-to-peer nodes, and standalone EtherTalk
+    /// are unaffected.
+    ///
+    /// - Throws: ``ServiceFactoryError/transportCreationFailed(_:)`` when `transport` is a direct
+    ///   EtherTalk interface and `mode == .xpc`.
+    public static func validatePromiscuousCapture(
+        transport: NetworkTransport,
+        mode: RuntimeMode
+    ) throws {
+        guard mode == .xpc,
+              case .etherTalk(let interface) = transport,
+              !PeerAppleTalkNode.isPeerInterface(interface) else {
+            return
+        }
+        throw ServiceFactoryError.transportCreationFailed(
+            "Promiscuous EtherTalk packet capture is not supported in --mode xpc (the privileged helper isolates each client to its own AppleTalk node and socket). Run without --mode xpc (with sudo/BPF access) to sniff all EtherTalk traffic."
         )
     }
 

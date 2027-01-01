@@ -17,9 +17,10 @@
 //     - `0x04`/`0x05` `FUN_0000045a`: Authenticate (`jobToken` + 33B username + 33B XOR-scrambled password)
 //     - `0x06`/`0x07` `FUN_00000622`: Query Printer Capability
 //     - `0x08`/`0x09` `FUN_000007ae`: Query Installed Fonts
-//     - `0x0A`/`0x0B` `FUN_00001398`: Get Status
+//     - `0x0A`/`0x0B` `FUN_00001398`: Create Spool File (returns the `spoolToken` that `0x0C` and `0x0E` take)
 //     - `0x0C`/`0x0D` `FUN_00001508`: Commit / Cancel Job (`cancelFlag == 0` commits dual-fork spool)
-//     - `0x0E`/`0x0F` `FUN_000016e6` (`192a`/`1b74`): Write Spool Data Fork (`0x200`-byte ADSP chunks)
+//     - `0x0E`/`0x0F` `FUN_000016e6` (`192a`/`1b74`): Write a fork of the spool file (`0x200`-byte ADSP chunks).
+//       Flag 0 is the data fork, 1 the resource fork (recorded from `StyleWriter II` 1.2)
 //     - `0x10`/`0x11` `FUN_00000b16`: Get Driver Resource
 //     - `0x12`/`0x13` `FUN_00000f9a`: Count / Check Resource
 //     - `0x14`/`0x15` `FUN_0000111a`: Send Named Resource / Profile (two chunked handles)
@@ -95,18 +96,18 @@ public enum GrayShareOpcode: UInt8, Sendable, Equatable, CaseIterable {
     case queryFontsRequest = 0x08
     /// `0x09`: Query installed fonts reply (`[(fontID:i16, index:u16)]` per font).
     case queryFontsReply = 0x09
-    /// `0x0A` (`FUN_00001398`): Get printer status request (`[jobToken:u32]`).
-    case getStatusRequest = 0x0A
-    /// `0x0B`: Get printer status reply (`[status:u32]`).
-    case getStatusReply = 0x0B
-    /// `0x0C` (`FUN_00001508`): Commit or cancel spool job request (`[jobToken:u32][cancelFlag:u16]`).
+    /// `0x0A` (`FUN_00001398`): Create spool file request (`[jobToken:u32]`).
+    case createSpoolFileRequest = 0x0A
+    /// `0x0B`: Create spool file reply (`[spoolToken:u32]`).
+    case createSpoolFileReply = 0x0B
+    /// `0x0C` (`FUN_00001508`): Commit or cancel spool job request (`[spoolToken:u32][cancelFlag:u16]`).
     case commitJobRequest = 0x0C
     /// `0x0D`: Commit or cancel spool job reply (empty payload).
     case commitJobReply = 0x0D
-    /// `0x0E` (`FUN_000016e6`/`192a`/`1b74`): Write spool data fork request (`[jobToken:u32][flag:u8][pad:u8][byteCount:u32][data...]`).
-    case writeDataForkRequest = 0x0E
-    /// `0x0F`: Write spool data fork reply (empty payload).
-    case writeDataForkReply = 0x0F
+    /// `0x0E` (`FUN_000016e6`/`192a`/`1b74`): Write spool file fork request, flag 0 for the data fork and 1 for the resource fork (`[spoolToken:u32][flag:u8][pad:u8][byteCount:u32][data...]`).
+    case writeForkRequest = 0x0E
+    /// `0x0F`: Write spool file fork reply (empty payload).
+    case writeForkReply = 0x0F
     /// `0x10` (`FUN_00000b16`): Get host driver resource request (`[jobToken:u32][resType:4B][resID:i16]`).
     case getDriverResourceRequest = 0x10
     /// `0x11`: Get host driver resource reply (`[byteCount:u32][rawResourceBytes...]`).
@@ -351,8 +352,10 @@ public struct GrayShareSpoolJob: Equatable, Sendable {
     public let id: UUID
     /// 32-bit session `jobToken` allocated in opcode `0x01`.
     public let jobToken: UInt32
-    /// Accumulated QuickDraw `strm` spool **data fork** bytes (from opcode `0x0E`).
+    /// The data fork of the print file (opcode `0x0E` with flag 0, ``StyleWriterPrintFile``).
     public let dataFork: Data
+    /// The resource fork of the print file, as sent whole (opcode `0x0E` with flag 1).
+    public let resourceFork: Data
     /// Accumulated spool **resource fork** records (`PREC`, ColorSync profiles, etc., from opcode `0x16`).
     public let resources: [GrayShareSpoolResource]
     /// Named resources / profiles uploaded via opcode `0x14`.
@@ -370,6 +373,7 @@ public struct GrayShareSpoolJob: Equatable, Sendable {
         id: UUID = UUID(),
         jobToken: UInt32,
         dataFork: Data,
+        resourceFork: Data = Data(),
         resources: [GrayShareSpoolResource] = [],
         namedResources: [GrayShareNamedResource] = [],
         username: String? = nil,
@@ -380,6 +384,7 @@ public struct GrayShareSpoolJob: Equatable, Sendable {
         self.id = id
         self.jobToken = jobToken
         self.dataFork = dataFork
+        self.resourceFork = resourceFork
         self.resources = resources
         self.namedResources = namedResources
         self.username = username
@@ -392,11 +397,14 @@ public struct GrayShareSpoolJob: Equatable, Sendable {
     /// ``ClassicPrinterType/styleWriter`` for integration with ``PAPMultiPrinterServer``
     /// and ``PrintOutputBackend``.
     public func asReceivedPrintJob() -> PAPReceivedJob {
-        let title = username.map { "GrayShare Job (\($0))" } ?? "Color StyleWriter Job"
+        let names = StyleWriterPrintFile.names(inResourceFork: resourceFork)
+        let user = username ?? names.user
+        let title = names.title ?? user.map { "GrayShare Job (\($0))" } ?? "Color StyleWriter Job"
         return PAPReceivedJob(
             id: id,
-            data: dataFork,
-            metadata: PostScriptMetadata(title: title, creator: "Printer Share (GrayShare)", forUser: username),
+            // Both forks, so that nothing is lost. The length in the data fork tells where the other starts.
+            data: dataFork + resourceFork,
+            metadata: PostScriptMetadata(title: title, creator: "Printer Share (GrayShare)", forUser: user),
             sourceAddress: sourceAddress,
             receivedAt: receivedAt,
             printerType: .styleWriter,
@@ -590,6 +598,7 @@ public struct GrayShareSessionHandler: Sendable {
     private var isAuthenticated: Bool = false
     private var username: String?
     private var dataFork = Data()
+    private var resourceFork = Data()
     private var spoolResources: [GrayShareSpoolResource] = []
     private var namedResources: [GrayShareNamedResource] = []
     private var nextAutoResourceID: Int16 = 128
@@ -632,7 +641,7 @@ public struct GrayShareSessionHandler: Sendable {
         // Writes accumulate until commit, so bound them per session. Ending the session (`nil`)
         // discards the spool, as if the client had disconnected.
         switch opcode {
-        case .writeDataForkRequest, .sendNamedResourceRequest, .addSpoolResourceRequest:
+        case .writeForkRequest, .sendNamedResourceRequest, .addSpoolResourceRequest:
             // The 10-byte request header is counted too, so empty resources are not free.
             spooledBytes += message.count
             guard spooledBytes <= configuration.maxSpoolBytes else { return nil }
@@ -651,12 +660,12 @@ public struct GrayShareSessionHandler: Sendable {
             return handleQueryCapability(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
         case .queryFontsRequest:
             return handleQueryFonts(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
-        case .getStatusRequest:
+        case .createSpoolFileRequest:
             return handleGetStatus(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
         case .commitJobRequest:
             return handleCommitJob(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
-        case .writeDataForkRequest:
-            return handleWriteDataFork(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
+        case .writeForkRequest:
+            return handleWriteFork(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
         case .getDriverResourceRequest:
             return handleGetDriverResource(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
         case .countResourceRequest:
@@ -679,6 +688,7 @@ public struct GrayShareSessionHandler: Sendable {
         activeJobToken = token
         spooledBytes = 0
         dataFork.removeAll(keepingCapacity: true)
+        resourceFork.removeAll(keepingCapacity: true)
         spoolResources.removeAll(keepingCapacity: true)
         namedResources.removeAll(keepingCapacity: true)
         username = nil
@@ -893,6 +903,7 @@ public struct GrayShareSessionHandler: Sendable {
             committed = GrayShareSpoolJob(
                 jobToken: token,
                 dataFork: dataFork,
+                resourceFork: resourceFork,
                 resources: spoolResources,
                 namedResources: namedResources,
                 username: username,
@@ -910,12 +921,13 @@ public struct GrayShareSessionHandler: Sendable {
         )
     }
 
-    /// `0x0E` -> `0x0F` Write Spool Data Fork (`FUN_000016e6` / `192a` / `1b74`).
+    /// `0x0E` -> `0x0F` Write a Fork of the Spool File (`FUN_000016e6` / `192a` / `1b74`).
     ///
     /// Authentic `Printer Share` v1.1.3 wire layout (`FUN_000016e6` `0x8b2(..., 10, 0)`):
-    /// `[spoolJobToken: u32][modeFlag: u8][pad: u8][byteCount: u32][data: byteCount bytes]`.
+    /// `[spoolToken: u32][fork: u8][pad: u8][byteCount: u32][data: byteCount bytes]`, where fork 0 is the data fork and
+    /// 1 the resource fork.
     /// Also accepts compact `[spoolJobToken: u32][rawBytes...]` if `byteCount` header is absent.
-    private mutating func handleWriteDataFork(txID: UInt32, payload: Data, replyOpcode: GrayShareOpcode) -> DispatchResult {
+    private mutating func handleWriteFork(txID: UInt32, payload: Data, replyOpcode: GrayShareOpcode) -> DispatchResult {
         guard payload.count >= 4 else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.invalidSpoolJob)
         }
@@ -934,7 +946,9 @@ public struct GrayShareSessionHandler: Sendable {
             let remainingAfterHeader = payload.count - 10
             // Use `Int(exactly:)` so wire lengths >= 0x8000_0000 never trap on 32-bit WASI.
             if let declaredCount = Int(exactly: rawDeclared), declaredCount == remainingAfterHeader {
-                dataFork.append(payload[(s + 10)..<payload.endIndex])
+                let bytes = payload[(s + 10)..<payload.endIndex]
+                // The driver sends the file in two requests: first the data fork, then the resource fork.
+                if payload[s + 4] == 0 { dataFork.append(bytes) } else { resourceFork.append(bytes) }
                 return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.noError)
             }
         }
@@ -1090,6 +1104,7 @@ public struct GrayShareSessionHandler: Sendable {
         activeSpoolToken = nil
         spooledBytes = 0
         dataFork.removeAll(keepingCapacity: false)
+        resourceFork.removeAll(keepingCapacity: false)
         spoolResources.removeAll(keepingCapacity: false)
         namedResources.removeAll(keepingCapacity: false)
     }
@@ -1381,14 +1396,34 @@ public actor GrayShareServer {
     }
 }
 
-// MARK: - GrayShare ADSP Client (For Loopback Testing & Interop)
+// MARK: - GrayShare ADSP Client
 
 /// Errors thrown by ``GrayShareClient``.
-public enum GrayShareClientError: Error, Sendable, Equatable {
-    case notConnected
+public enum GrayShareClientError: Error, Sendable, Equatable, CustomStringConvertible {
     case malformedReply
+    /// The error number of the reply (``GrayShareErrorCode``).
     case serverError(Int16)
+    /// The Mac's user protects the printer with a password.
+    case passwordRequired
+    /// The job is not a ``StyleWriterPrintFile``.
+    case notAPrintFile
+
+    public var description: String {
+        switch self {
+        case .malformedReply: "The Mac that shares this printer ended the connection or sent a wrong reply."
+        case .serverError(let code): "The Mac that shares this printer refused the job (error \(code))."
+        case .passwordRequired:
+            "This printer needs a password, which AfterTalk can't send yet. Remove it in Printer Setup on the Mac."
+        case .notAPrintFile: "This file is not a StyleWriter print file."
+        }
+    }
 }
+
+#if !os(WASI)
+extension GrayShareClientError: LocalizedError {
+    public var errorDescription: String? { description }
+}
+#endif
 
 /// Reply returned by ``GrayShareClient/open()`` (opcode `0x01`).
 public struct GrayShareOpenReply: Equatable, Sendable {
@@ -1397,9 +1432,18 @@ public struct GrayShareOpenReply: Equatable, Sendable {
     public let passwordRequired: Bool
 }
 
+/// The forks of a print file, by their flag in opcode `0x0E`.
+public enum GrayShareFork: UInt8, Sendable {
+    case data = 0
+    case resource = 1
+}
+
 /// Lightweight ADSP client speaking the authentic 12-opcode Classic Mac GrayShare RPC
 /// (`0x00..0x17`) to a ``GrayShareServer`` or real Mac OS `Printer Share` host.
 public actor GrayShareClient {
+    /// How much of a request to hand to the connection at once.
+    private static let pieceSize = 4096
+
     private let connection: ADSPConnection
     private var nextTxID: UInt32 = 1
 
@@ -1445,25 +1489,49 @@ public actor GrayShareClient {
         guard hdr.errorCode == 0 else { throw GrayShareClientError.serverError(hdr.errorCode) }
     }
 
-    /// Opcode `0x0A` -> `0x0B`: Get printer status word.
-    public func getStatus(jobToken: UInt32) async throws -> UInt32 {
+    /// Opcode `0x10` -> `0x11`: Get a resource of the printer driver on the Mac that shares the printer
+    /// (`Printer Share` `CODE 12` `FUN_00000b16`, `_Get1Resource`).
+    public func driverResource(jobToken: UInt32, type: String, id: Int16) async throws -> Data {
+        var payload = Data(capacity: 10)
+        appendBE32(jobToken, to: &payload)
+        appendBE32(fourCharToUInt32(type), to: &payload)
+        appendBE16(UInt16(bitPattern: id), to: &payload)
+        let (hdr, body) = try await rpc(opcode: .getDriverResourceRequest, payload: payload)
+        guard hdr.errorCode == 0 else { throw GrayShareClientError.serverError(hdr.errorCode) }
+        guard body.count >= 4, readBE32(body, at: body.startIndex) == UInt32(body.count - 4) else {
+            throw GrayShareClientError.malformedReply
+        }
+        return Data(body.dropFirst(4))
+    }
+
+    /// Opcode `0x0A` -> `0x0B`: Create a spool file. Returns its token, which the opcodes that write to it take
+    /// (`Printer Share` `CODE 12` `FUN_00001398 @ 0x14b6`).
+    public func createSpoolFile(jobToken: UInt32) async throws -> UInt32 {
         var payload = Data(capacity: 4)
         appendBE32(jobToken, to: &payload)
-        let (hdr, body) = try await rpc(opcode: .getStatusRequest, payload: payload)
+        let (hdr, body) = try await rpc(opcode: .createSpoolFileRequest, payload: payload)
         guard hdr.errorCode == 0 else { throw GrayShareClientError.serverError(hdr.errorCode) }
         guard body.count >= 4 else { throw GrayShareClientError.malformedReply }
         return readBE32(body, at: body.startIndex)
     }
 
-    /// Opcode `0x0E` -> `0x0F`: Write bytes to the spool file data fork (authentic 10-byte sub-header).
-    public func writeDataFork(jobToken: UInt32, data: Data, modeFlag: UInt8 = 0) async throws {
-        var payload = Data(capacity: 10 + data.count)
-        appendBE32(jobToken, to: &payload)
-        payload.append(modeFlag)
-        payload.append(0)
-        appendBE32(UInt32(data.count), to: &payload)
-        payload.append(data)
-        let (hdr, _) = try await rpc(opcode: .writeDataForkRequest, payload: payload)
+    /// Opcode `0x0E` -> `0x0F`: Write a whole fork of the spool file.
+    ///
+    /// - Parameter progress: Called with the number of bytes of `data` handed to the connection.
+    public func writeFork(
+        _ fork: GrayShareFork,
+        spoolToken: UInt32,
+        data: Data,
+        progress: (@Sendable (Int) -> Void)? = nil
+    ) async throws {
+        var header = Data(capacity: 10)
+        appendBE32(spoolToken, to: &header)
+        header.append(fork.rawValue)
+        header.append(0)
+        appendBE32(UInt32(data.count), to: &header)
+        let (hdr, _) = try await rpc(opcode: .writeForkRequest, payload: header + data) { sent in
+            progress?(max(0, sent - header.count))
+        }
         guard hdr.errorCode == 0 else { throw GrayShareClientError.serverError(hdr.errorCode) }
     }
 
@@ -1515,16 +1583,28 @@ public actor GrayShareClient {
     }
 
     /// Send a raw GrayShare RPC request and receive its EOM-delimited reply.
-    public func rpc(opcode: GrayShareOpcode, payload: Data) async throws -> (GrayShareReplyHeader, Data) {
+    ///
+    /// - Parameter progress: Called with the number of bytes of `payload` handed to the connection.
+    public func rpc(
+        opcode: GrayShareOpcode,
+        payload: Data,
+        progress: ((Int) -> Void)? = nil
+    ) async throws -> (GrayShareReplyHeader, Data) {
         let txID = nextTxID
         nextTxID &+= 1
-        var request = GrayShareRequestHeader(
+        let request = GrayShareRequestHeader(
             opcode: opcode,
             txID: txID,
             payloadLength: UInt32(payload.count)
-        ).encode()
-        request.append(payload)
-        try await connection.send(request, eom: true)
+        ).encode() + payload
+        // In pieces, to report the progress of a long one. Only the last ends the message.
+        var sent = 0
+        while sent < request.count {
+            let end = min(sent + Self.pieceSize, request.count)
+            try await connection.send(Data(request[sent..<end]), eom: end == request.count)
+            sent = end
+            progress?(max(0, sent - GrayShareConstants.requestHeaderSize))
+        }
 
         guard let replyFrame = try await GrayShareServer.readEOMMessage(from: connection),
               let replyHeader = GrayShareReplyHeader.decode(replyFrame) else {

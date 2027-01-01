@@ -261,6 +261,169 @@ struct Phase3ProtocolTunnelsTests {
         await server.stop()
         await supervisor.shutdown()
     }
+
+    @Test("Raw EtherTalk DDP tunnels are rejected cleanly in XPC mode and for single-socket transports")
+    func testDDPTunnelRejectedInXPCModeAndSingleSocketIO() async throws {
+        actor SingleSocketStubIO: AppleTalkDatagramIO {
+            nonisolated var isSingleSocketBound: Bool { true }
+            private(set) var closed = false
+            func open(interface: String, promiscuous: Bool) async throws {}
+            func close() async { closed = true }
+            func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+            func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {}
+            func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
+            func readDDP() async throws -> AppleTalkDatagram? { nil }
+        }
+
+        // 1. Daemon running with useXPC: true rejects raw EtherTalk DDP tunnels upfront.
+        let xpcSupervisor = DaemonSupervisor(
+            config: DaemonConfig(hostName: "XPC-Tunnel-Test"),
+            options: DaemonSupervisorOptions(useXPC: true)
+        )
+        let xpcHandler = DaemonProtocolTunnelHandler(supervisor: xpcSupervisor)
+        let chXPC = BinaryTunnelChannel(
+            channelID: 1,
+            kind: .ddp,
+            initialSendWindow: BinaryTunnelFrame.defaultWindowBytes,
+            sendRawFrame: { _ in },
+            onClosed: { _ in }
+        )
+        let xpcAck = await xpcHandler.accept(
+            channel: chXPC,
+            request: BinaryTunnelOpenRequest(
+                kind: .ddp,
+                params: [
+                    "interface": .string("en0"),
+                    "transport_type": .string("ethertalk"),
+                ]
+            ),
+            role: .admin
+        )
+        #expect(xpcAck.ok == false)
+        #expect(xpcAck.error?.contains("single-socket") == true)
+        await xpcSupervisor.shutdown()
+
+        // 2. Defense-in-depth: any single-socket AppleTalkDatagramIO returned by factory is closed and rejected.
+        let singleStub = SingleSocketStubIO()
+        let standaloneSupervisor = DaemonSupervisor(
+            config: DaemonConfig(hostName: "SingleSocket-Tunnel-Test"),
+            options: DaemonSupervisorOptions(useXPC: false)
+        )
+        let singleHandler = DaemonProtocolTunnelHandler(
+            supervisor: standaloneSupervisor,
+            customDDPFactory: { _, _, _ in singleStub }
+        )
+        let chSingle = BinaryTunnelChannel(
+            channelID: 3,
+            kind: .ddp,
+            initialSendWindow: BinaryTunnelFrame.defaultWindowBytes,
+            sendRawFrame: { _ in },
+            onClosed: { _ in }
+        )
+        let singleAck = await singleHandler.accept(
+            channel: chSingle,
+            request: BinaryTunnelOpenRequest(
+                kind: .ddp,
+                params: [
+                    "interface": .string("en0"),
+                    "transport_type": .string("ethertalk"),
+                ]
+            ),
+            role: .admin
+        )
+        #expect(singleAck.ok == false)
+        #expect(singleAck.error?.contains("single-socket") == true)
+        #expect(await singleStub.closed == true)
+
+        await standaloneSupervisor.shutdown()
+    }
+
+    @Test("Rootless udp:// and udp-eth:// DDP tunnels stay allowed in XPC mode and honor config.defaultReceiveInterface")
+    func testUDPEthernetDDPTunnelAllowedInXPCModeAndReceiveInterfaceFallback() async throws {
+        // 1. defaultReceiveInterface prefers runtime option and falls back to daemon.json config.
+        var cfg = DaemonConfig(hostName: "RecvFallback-Test")
+        cfg.defaultReceiveInterface = "pktap"
+        let cfgOnlySupervisor = DaemonSupervisor(
+            config: cfg,
+            options: DaemonSupervisorOptions(useXPC: false, defaultReceiveInterface: nil)
+        )
+        #expect(await DaemonProtocolTunnelHandler.resolveDefaultReceiveInterface(supervisor: cfgOnlySupervisor) == "pktap")
+        await cfgOnlySupervisor.shutdown()
+
+        let optOverrideSupervisor = DaemonSupervisor(
+            config: cfg,
+            options: DaemonSupervisorOptions(useXPC: false, defaultReceiveInterface: "en9")
+        )
+        #expect(await DaemonProtocolTunnelHandler.resolveDefaultReceiveInterface(supervisor: optOverrideSupervisor) == "en9")
+        await optOverrideSupervisor.shutdown()
+
+        // 2. Rootless udp:// and udp-eth:// EtherTalk interfaces open cleanly even when
+        // useXPC == true AND defaultReceiveInterface (e.g. pktap) is configured — the BPF
+        // receiveInterface must not be attached to UDP Ethernet sockets.
+        var xpcCfg = DaemonConfig(hostName: "XPC-UDPEth-Tunnel")
+        xpcCfg.defaultReceiveInterface = "pktap"
+        let xpcSupervisor = DaemonSupervisor(
+            config: xpcCfg,
+            options: DaemonSupervisorOptions(useXPC: true, defaultReceiveInterface: "pktap")
+        )
+        let xpcHandler = DaemonProtocolTunnelHandler(supervisor: xpcSupervisor)
+
+        for iface in ["udp://127.0.0.1:0@127.0.0.1:19991", "udp-eth://127.0.0.1:0@127.0.0.1:19992"] {
+            let ch = BinaryTunnelChannel(
+                channelID: 5,
+                kind: .ddp,
+                initialSendWindow: BinaryTunnelFrame.defaultWindowBytes,
+                sendRawFrame: { _ in },
+                onClosed: { _ in }
+            )
+            let ack = await xpcHandler.accept(
+                channel: ch,
+                request: BinaryTunnelOpenRequest(
+                    kind: .ddp,
+                    params: [
+                        "interface": .string(iface),
+                        "transport_type": .string("ethertalk"),
+                    ]
+                ),
+                role: .admin
+            )
+            #expect(ack.ok == true, "Expected rootless \(iface) to open in standalone mode without attaching receiveInterface even with useXPC=true and defaultReceiveInterface=pktap, got error: \(ack.error ?? "nil")")
+            await ch.close()
+        }
+
+        await xpcSupervisor.shutdown()
+
+        // 3. Also verify standalone daemon with config.defaultReceiveInterface = "nonexistent-rx0"
+        // opens a udp:// tunnel cleanly without attempting to open a BPF receive interface.
+        var standaloneCfg = DaemonConfig(hostName: "Standalone-UDPEth-Tunnel")
+        standaloneCfg.defaultReceiveInterface = "nonexistent-rx0"
+        let standaloneSupervisor = DaemonSupervisor(
+            config: standaloneCfg,
+            options: DaemonSupervisorOptions(useXPC: false, defaultReceiveInterface: nil)
+        )
+        let standaloneHandler = DaemonProtocolTunnelHandler(supervisor: standaloneSupervisor)
+        let chStandalone = BinaryTunnelChannel(
+            channelID: 6,
+            kind: .ddp,
+            initialSendWindow: BinaryTunnelFrame.defaultWindowBytes,
+            sendRawFrame: { _ in },
+            onClosed: { _ in }
+        )
+        let standaloneAck = await standaloneHandler.accept(
+            channel: chStandalone,
+            request: BinaryTunnelOpenRequest(
+                kind: .ddp,
+                params: [
+                    "interface": .string("udp://127.0.0.1:0@127.0.0.1:19993"),
+                    "transport_type": .string("ethertalk"),
+                ]
+            ),
+            role: .admin
+        )
+        #expect(standaloneAck.ok == true, "Expected udp:// tunnel to ignore defaultReceiveInterface, got error: \(standaloneAck.error ?? "nil")")
+        await chStandalone.close()
+        await standaloneSupervisor.shutdown()
+    }
 }
 
 #endif
