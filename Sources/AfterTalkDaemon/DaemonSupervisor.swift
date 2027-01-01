@@ -456,6 +456,11 @@ public actor DaemonSupervisor {
         services.values.map(\.service).filter { type(of: $0).kind == kind }
     }
 
+    /// The node of the running `p2p` service.
+    public var peerManager: P2PManager? {
+        runningServices(of: .p2p).lazy.compactMap { ($0 as? P2PService)?.manager }.first
+    }
+
     public func stopService(
         serviceID: String,
         graceSeconds: Int? = nil,
