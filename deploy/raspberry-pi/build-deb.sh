@@ -4,6 +4,7 @@
 # Usage:
 #   ./deploy/raspberry-pi/build-deb.sh <path-to-aft-binary> <version> [arch] [out-dir]
 # Example:
+#   swift build -c release --static-swift-stdlib --product aft
 #   ./deploy/raspberry-pi/build-deb.sh .build/release/aft 1.0.0 arm64 dist/
 
 set -euo pipefail
@@ -20,6 +21,10 @@ OUT_DIR="${4:-dist}"
 
 if [[ ! -f "$AFT_BIN" ]]; then
   echo "Error: aft binary not found at '$AFT_BIN'" >&2
+  exit 1
+fi
+if LC_ALL=C grep -Fqa libswiftCore.so "$AFT_BIN"; then
+  echo "Error: '$AFT_BIN' needs Swift on the computer that it runs on. Build it with --static-swift-stdlib." >&2
   exit 1
 fi
 

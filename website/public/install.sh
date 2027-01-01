@@ -325,7 +325,10 @@ EOF
   run_root apt-get update
 
   info "Installing ${pkg}..."
-  run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg"
+  if ! run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg"; then
+    err "apt could not install ${pkg}. AfterTalk needs Debian 12, Ubuntu 24.04 or a later version."
+    exit 1
+  fi
 
   info ""
   if [ "$CLI_ONLY" -eq 1 ]; then

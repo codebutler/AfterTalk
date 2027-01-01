@@ -401,13 +401,15 @@ _XCTEST_LINUX_RE = re.compile(
     r"Test Case '(?P<suite>[A-Za-z0-9_]+)\.(?P<method>[A-Za-z0-9_]+)' "
     r"(?P<outcome>passed|failed|skipped) \((?P<secs>[0-9.]+) seconds\)"
 )
+# The end of a Swift Testing line, such as " with 2 issues (including 1 known issue)."
+_SWIFT_TESTING_END = r"(?:\s+after\s+(?P<secs>[0-9.]+)\s+seconds)?(?:\s+with\s+[^.]+)?\.\s*$"
 _SWIFT_TESTING_SUITE_RE = re.compile(
     r"^\s*\S+\s+Suite\s+(?:\"([^\"]+)\"|'([^']+)'|(\S+))\s+"
-    r"(started|passed|failed)(?:\s+after\s+(?P<secs>[0-9.]+)\s+seconds)?\.\s*$"
+    r"(started|passed|failed)" + _SWIFT_TESTING_END
 )
 _SWIFT_TESTING_CASE_RE = re.compile(
-    r"^\s*(?P<icon>\S+)\s+Test\s+(?P<name>\"[^\"]+\"|'[^']+'|\S+)\s+"
-    r"(?P<outcome>passed|failed|skipped)(?:\s+after\s+(?P<secs>[0-9.]+)\s+seconds)?\.\s*$"
+    r"^\s*(?P<icon>\S+)\s+Test\s+(?P<name>\"[^\"]+\"|'[^']+'|\S+)(?:\s+with\s+\d+\s+test\s+cases?)?\s+"
+    r"(?P<outcome>passed|failed|skipped)" + _SWIFT_TESTING_END
 )
 
 

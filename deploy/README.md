@@ -31,6 +31,8 @@ aft daemon run
 ```bash
 sudo useradd --system --home-dir /var/lib/aftertalk --shell /usr/sbin/nologin aftertalk
 sudo install -m 0755 aft /usr/local/bin/aft
+# systemd would create this folder for root, and the daemon could not write its settings there.
+sudo install -d -o aftertalk -g aftertalk -m 0700 /etc/aftertalk
 sudo install -m 0644 deploy/systemd/aftertalk-daemon.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now aftertalk-daemon
@@ -80,8 +82,10 @@ sudo ./deploy/raspberry-pi/install-pi-daemon.sh --host-name "Studio Pi" --interf
 
 Pass `--lan-port 8749` for direct LAN HTTPS/WSS connections (`wss://<pi-ip>:8749/ws` with an auto-generated persistent self-signed X.509 P-256 certificate and SHA-256 fingerprint pinning).
 
-To package a self-contained Debian `.deb` appliance from a release build:
+To package a self-contained Debian `.deb` appliance from a release build
+that contains the Swift libraries:
 
 ```bash
+swift build -c release --static-swift-stdlib --product aft
 ./deploy/raspberry-pi/build-deb.sh .build/release/aft 1.0.0 arm64 dist/
 ```
