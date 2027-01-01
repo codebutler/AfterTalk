@@ -44,100 +44,102 @@ struct MountedVolumesScreen: Screen {
             Spacing()
 
             let showStatusRow = !fskit.errorMessage.isEmpty || !fskit.statusMessage.isEmpty
-            let bottomReserve: Float = DialogButtonBar.reservedHeight(hasDefaultButton: false) + (showStatusRow ? 22 : 0)
 
-            if fskit.mountedVolumes.isEmpty {
-                ListWell("##mounted_volumes_empty", size: ImVec2(-1, -bottomReserve)) {
-                    TextDisabled("No AfterTalk volumes are currently mounted.")
-                    TextDisabled(canOfferMount ? labels.mountedVolumesEmptyHint : labels.mountUnavailableAlertMessage)
-                }
-            } else {
-                ListTable(
-                    "##mounted_volumes_table",
-                    columns: 4,
-                    size: ImVec2(-1, -bottomReserve)
-                ) { [self] in
-                    TableSetupColumn("Volume", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
-                    TableSetupColumn("Server", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                    TableSetupColumn("Available", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                    TableSetupColumn("Capacity", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            BottomDockedLayout("##mounted_volumes_layout", spacing: 0, minContentHeight: 100) { [self] listH in
+                let listW = UI.contentRegionAvail.x
+                if fskit.mountedVolumes.isEmpty {
+                    ListWell("##mounted_volumes_empty", size: ImVec2(listW, listH)) {
+                        TextDisabled("No AfterTalk volumes are currently mounted.")
+                        TextDisabled(canOfferMount ? labels.mountedVolumesEmptyHint : labels.mountUnavailableAlertMessage)
+                    }
+                } else {
+                    ListTable(
+                        "##mounted_volumes_table",
+                        columns: 4,
+                        size: ImVec2(listW, listH)
+                    ) { [self] in
+                        TableSetupColumn("Volume", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
+                        TableSetupColumn("Server", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                        TableSetupColumn("Available", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                        TableSetupColumn("Capacity", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
 
-                    ForEachIndex(0..<fskit.mountedVolumes.count) { [self] i in
-                        let vol = fskit.mountedVolumes[i]
-                        let isSelected = (fskit.selectedMountID == vol.id)
-                        let textCol = UI.platinumRowTextColor(selected: isSelected)
+                        ForEachIndex(0..<fskit.mountedVolumes.count) { [self] i in
+                            let vol = fskit.mountedVolumes[i]
+                            let isSelected = (fskit.selectedMountID == vol.id)
+                            let textCol = UI.platinumRowTextColor(selected: isSelected)
 
-                        ListTableRow(selected: isSelected)
+                            ListTableRow(selected: isSelected)
 
-                        TableNextColumn()
-                        Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        let roSuffix = vol.isReadOnly ? " (Read-only)" : ""
-                        let selFlags = ImGuiSelectableFlags(
-                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                            ImGuiSelectableFlags_AllowOverlap.rawValue
-                        )
-                        let selBinding = Binding<Bool>(
-                            get: { isSelected },
-                            set: { if $0 { fskit.selectedMountID = vol.id } }
-                        )
-                        Selectable("\(vol.name)\(roSuffix)##mv_\(i)", selected: selBinding, flags: selFlags)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            .onDoubleClicked { [self] in
-                                fskit.revealInFinder(vol)
-                            }
-                            .contextMenu { [self] in
-                                let _ = { fskit.selectedMountID = vol.id }()
-                                MenuItem(labels.mountedVolumesOpenMenuItem) {
+                            TableNextColumn()
+                            Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(14, 14))
+                            SameLine(spacing: 5)
+                            let roSuffix = vol.isReadOnly ? " (Read-only)" : ""
+                            let selFlags = ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue
+                            )
+                            let selBinding = Binding<Bool>(
+                                get: { isSelected },
+                                set: { if $0 { fskit.selectedMountID = vol.id } }
+                            )
+                            Selectable("\(vol.name)\(roSuffix)##mv_\(i)", selected: selBinding, flags: selFlags)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                .onDoubleClicked { [self] in
                                     fskit.revealInFinder(vol)
                                 }
-                                Separator()
-                                MenuItem(labels.mountedVolumesUnmountAction) {
-                                    fskit.unmountVolume(vol)
+                                .contextMenu { [self] in
+                                    let _ = { fskit.selectedMountID = vol.id }()
+                                    MenuItem(labels.mountedVolumesOpenMenuItem) {
+                                        fskit.revealInFinder(vol)
+                                    }
+                                    Separator()
+                                    MenuItem(labels.mountedVolumesUnmountAction) {
+                                        fskit.unmountVolume(vol)
+                                    }
                                 }
-                            }
 
-                        TableNextColumn()
-                        Text(vol.serverHost).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            TableNextColumn()
+                            Text(vol.serverHost).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                        TableNextColumn()
-                        let freeStr = vol.totalBytes > 0 ? Formatters.formatSize(Int64(clamping: vol.freeBytes)) : "—"
-                        rightAlignedCellText(freeStr, color: textCol)
+                            TableNextColumn()
+                            let freeStr = vol.totalBytes > 0 ? Formatters.formatSize(Int64(clamping: vol.freeBytes)) : "—"
+                            rightAlignedCellText(freeStr, color: textCol)
 
-                        TableNextColumn()
-                        let totalStr = vol.totalBytes > 0 ? Formatters.formatSize(Int64(clamping: vol.totalBytes)) : "—"
-                        rightAlignedCellText(totalStr, color: textCol)
+                            TableNextColumn()
+                            let totalStr = vol.totalBytes > 0 ? Formatters.formatSize(Int64(clamping: vol.totalBytes)) : "—"
+                            rightAlignedCellText(totalStr, color: textCol)
+                        }
                     }
                 }
-            }
-
-            if showStatusRow {
-                Spacing()
-                if !fskit.errorMessage.isEmpty {
-                    ErrorText(fskit.errorMessage)
-                } else {
-                    Caption(fskit.statusMessage)
+            } footer: { [self] in
+                if showStatusRow {
+                    Spacing()
+                    if !fskit.errorMessage.isEmpty {
+                        ErrorText(fskit.errorMessage)
+                    } else {
+                        Caption(fskit.statusMessage, wrapped: true)
+                    }
                 }
-            }
 
-            let selected = fskit.selectedMountEntry
-            DialogButtonBar(
-                leading: [
-                    DialogButton("Mount...", minWidth: 88, enabled: canOfferMount) { [self] in
-                        appState.openChooserWindow(preferFinderDestination: true)
-                    }
-                ],
-                trailing: [
-                    DialogButton("Open", minWidth: 76, enabled: selected != nil) {
-                        if let entry = selected { fskit.revealInFinder(entry) }
-                    },
-                    DialogButton(labels.mountedVolumesUnmountAction, minWidth: 80, enabled: selected != nil) {
-                        if let entry = selected { fskit.unmountVolume(entry) }
-                    }
-                ]
-            )
+                let selected = fskit.selectedMountEntry
+                DialogButtonBar(
+                    leading: [
+                        DialogButton("Mount...", minWidth: 88, enabled: canOfferMount) { [self] in
+                            appState.openChooserWindow(preferFinderDestination: true)
+                        }
+                    ],
+                    trailing: [
+                        DialogButton("Open", minWidth: 76, enabled: selected != nil) {
+                            if let entry = selected { fskit.revealInFinder(entry) }
+                        },
+                        DialogButton(labels.mountedVolumesUnmountAction, minWidth: 80, enabled: selected != nil) {
+                            if let entry = selected { fskit.unmountVolume(entry) }
+                        }
+                    ]
+                )
+            }
         }
     }
 
