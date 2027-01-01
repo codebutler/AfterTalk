@@ -65,18 +65,23 @@ public enum PrintToolRunner {
     /// - `-dSAFER` lets a program read only the files named in `arguments`, and read, change and delete everything in
     ///   the folder for temporary files (Ghostscript *Use*, "-dSAFER"). So each job gets a folder of its own, which is
     ///   deleted afterwards, also when Ghostscript was stopped and left files there.
+    ///   What it writes there counts as output.
     /// - `-K` limits the memory, so an endless array ends in a `VMerror`.
     ///
     /// - Parameter arguments: The device, the output and the input. The options for a run without a user are added.
     /// - Returns: `nil` if Ghostscript isn't installed.
-    public static func runGhostscript(arguments: [String], outputPath: String? = nil) -> SubprocessRunner.Result? {
+    public static func runGhostscript(
+        arguments: [String], limits: SubprocessRunner.Limits = .init(), outputPath: String? = nil
+    ) -> SubprocessRunner.Result? {
         guard let gs = SubprocessRunner.findExecutable("gs"),
               let scratch = try? makePrivateTemporaryDirectory() else { return nil }
         defer { try? FileManager.default.removeItem(at: scratch) }
         return SubprocessRunner.run(
             executablePath: gs,
             arguments: ["-K\(ghostscriptMemoryLimitKB)", "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER"] + arguments,
+            limits: limits,
             outputPath: outputPath,
+            scratchPath: scratch.path,
             environment: ["TMPDIR": scratch.path, "TEMP": scratch.path]
         )
     }

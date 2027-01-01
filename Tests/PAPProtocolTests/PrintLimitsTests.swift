@@ -123,6 +123,103 @@ struct PrintLimitsTests {
         #expect(deskWriter.isTruncated)
     }
 
+    @Test("Repeat commands of a few bytes take no more time than what they print", .timeLimit(.minutes(1)), arguments: [
+        "\u{1B}V9999\u{0}", "\u{1B}U9999\u{0}\u{0}\u{0}", "\u{1B}V9999\u{FF}",
+    ])
+    func repeatedColumns(command: String) {
+        let bytes = Data(command.unicodeScalars.map { UInt8($0.value) })
+        let job = Data("\u{1B}n".utf8) + Data(Array(repeating: bytes, count: 200_000).joined())
+        let decoder = ImageWriterDecoder(options: .init(model: .imageWriterLQ))
+        #expect(decoder.decode(job).pages.count <= 1)
+        // One repeat command prints the same as its columns one by one.
+        let repeated = decoder.decode(Data("\u{1B}V0300\u{81}\r\n".unicodeScalars.map { UInt8($0.value) })).pages
+        let single = decoder.decode(Data("\u{1B}G0300".utf8) + Data(repeating: 0x81, count: 300) + Data("\r\n".utf8)).pages
+        #expect(repeated.map(\.rgba) == single.map(\.rgba))
+        #expect(repeated.first?.hasInk == true)
+    }
+
+    @Test("A PCL 3 job can't ask for more than the printers' 600 dpi")
+    func resolution() {
+        let page = PCL3Decoder().decode(Data("\u{1B}*t1200Rx".utf8)).pages.first
+        #expect(page.map { $0.dpiX <= 600 } == true)
+    }
+
+    @Test("Text with very many pages is refused", arguments: [
+        String(repeating: "\u{0C}", count: 2_000), String(repeating: "\n", count: 100_000), String(repeating: "x\n", count: 60_000),
+    ])
+    func textPages(text: String) throws {
+        #expect(throws: PrintBackendError.self) { try PrintOutputBackend.wrapPlainTextAsPostScript(text) }
+        let most = try PrintOutputBackend.wrapPlainTextAsPostScript(String(repeating: "\u{0C}x", count: 999))
+        #expect(PostScriptMetadata.parse(most).pages == 1_000)
+        #expect(throws: PrintBackendError.self) {
+            try PrintOutputBackend.wrapPlainTextAsPostScript(String(repeating: "\u{0C}x", count: 1_000))
+        }
+    }
+
+    @Test("A file name has no control characters from the title")
+    func controlCharacters() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AfterTalkPrintNames-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func name(_ title: String) throws -> String {
+            try #require(PrintOutputBackend.process(
+                data: Data("%!PS".utf8), title: title, mode: .saveRaw(directory: directory), printerType: .laserWriter
+            ).outputURL).lastPathComponent
+        }
+        #expect(try name("Me\u{1B}]0;x\u{7}mo\u{202E}").hasPrefix("Me]0;xmo-2"))
+        #expect(try name("\u{1B}\u{7}").hasPrefix("Print Job-2"))
+        #expect(try name("Caf\u{E9} \u{65E5}\u{672C}").hasPrefix("Caf\u{E9} \u{65E5}\u{672C}-2"))
+    }
+
+    @Test("Dithering keeps the brightness, in gray and in color", arguments: [true, false])
+    func dithering(color: Bool) {
+        var page = RasterPage(width: 64, height: 64, dpiX: 72, dpiY: 72)
+        for index in page.rgba.indices where index % 4 != 3 { page.rgba[index] = 64 }
+        let dithered = page.dithered(color: color)
+        #expect(dithered.hasInk)
+        #expect(dithered.rgba.allSatisfy { $0 == 0 || $0 == 255 })
+        for channel in 0..<3 {
+            let sum = stride(from: channel, to: dithered.rgba.count, by: 4).reduce(0) { $0 + Int(dithered.rgba[$1]) }
+            #expect(abs(sum / (64 * 64) - 64) < 4)
+        }
+    }
+
+    @Test("A job of font queries gets a limited answer")
+    func fontQueries() {
+        let query = "%%?BeginFontListQuery\r%%?EndFontListQuery: *\r"
+        let one = PostScriptQueryResponder().respond(to: Data(("%!PS-Adobe-3.0 Query\r" + query).utf8)).count
+        #expect(one > 0)
+        let many = PostScriptQueryResponder().respond(to: Data(("%!PS-Adobe-3.0 Query\r" + String(repeating: query, count: 20_000)).utf8)).count
+        #expect(many <= 1 << 20)
+    }
+
+    @Test("A PostScript job can't use all memory or reach other temporary files", .timeLimit(.minutes(2)), .enabled(if: SubprocessRunner.findExecutable("gs") != nil))
+    func ghostscriptLimits() throws {
+        let folder = try PrintToolRunner.makePrivateTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let victim = FileManager.default.temporaryDirectory.appendingPathComponent("AfterTalk-victim-\(UUID().uuidString).txt")
+        try Data("mine".utf8).write(to: victim)
+        defer { try? FileManager.default.removeItem(at: victim) }
+        func run(_ program: String) throws -> SubprocessRunner.Result {
+            let input = folder.appendingPathComponent("job.ps")
+            try Data("%!PS\n\(program)\n".utf8).write(to: input)
+            return try #require(PrintToolRunner.runGhostscript(arguments: ["-sDEVICE=pdfwrite", "-sOutputFile=\(folder.path)/out.pdf", input.path]))
+        }
+        #expect(try run("72 72 moveto showpage").succeeded)
+        // Temporary files count as output.
+        let writer = folder.appendingPathComponent("writer.ps")
+        try Data("%!PS\nnull (w) .tempfile exch pop { dup 65535 string writestring } loop\n".utf8).write(to: writer)
+        let filled = PrintToolRunner.runGhostscript(
+            arguments: ["-sDEVICE=nullpage", writer.path], limits: .init(timeout: 60, maxOutputBytes: 20 << 20)
+        )
+        #expect(filled?.succeeded == false)
+        #expect(filled?.stopReason == .outputTooLarge)
+        let theft = try run("(\(victim.path)) (r) file 100 string readstring pop print (\(victim.path)) deletefile")
+        #expect(!theft.succeeded)
+        #expect(!String(decoding: theft.stdout, as: UTF8.self).contains("mine"))
+        #expect(try Data(contentsOf: victim) == Data("mine".utf8))
+        #expect(try !run("/a [] def { /a [ a 60000 array 60000 array 60000 array ] def } loop").succeeded)
+    }
+
     @Test("A page budget refuses pages beyond its pixel limit")
     func pixelBudget() {
         var budget = RasterJobBudget(limits: RasterJobLimits(maxPages: 100, maxTotalPixels: 250))

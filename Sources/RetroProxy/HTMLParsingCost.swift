@@ -64,11 +64,13 @@ enum HTMLParsingCost {
         /// Changes where elements begin inside which an end tag can't close a formatting element outside.
         var scope = 0
         var lastScope = 0
+        /// Elements of ``scopeTags`` that may be open, with ``scope`` before and after their start tags.
+        var scopes: [(name: String, outer: Int, inner: Int)] = []
         /// How often ``open`` has changed.
         var changes = 0
-        /// The pictures (`<svg>`) and formulas that may be open, with ``scope`` and ``changes`` at their beginning. Inside,
+        /// The pictures (`<svg>`) and formulas that may be open, with ``scope`` before and after their start tags and ``changes``. Inside,
         /// scripts, style sheets and titles have tags instead of text (§13.2.6.5, "the rules for parsing tokens in foreign content").
-        var foreign: [(name: String, scope: Int, changes: Int)] = []
+        var foreign: [(name: String, outer: Int, inner: Int, changes: Int)] = []
         /// Which of `<select>`, `<frameset>` and `<noscript>` may be open. In the first two most tags are ignored (§13.2.6.4.16
         /// and §13.2.6.4.20). In the last, SwiftSoup takes them for text if it is in the head.
         var ignoring: Set<String> = []
@@ -164,8 +166,9 @@ enum HTMLParsingCost {
                 textElement(name, from: end)
             } else if name == "svg" || name == "math" {
                 guard !isSelfClosing else { return }
-                foreign.append((name, scope, changes))
+                let outer = scope
                 newScope()
+                foreign.append((name, outer, scope, changes))
             } else if name == "frameset" {
                 ignoring.insert(name)
             } else if name == "noscript" {
@@ -174,7 +177,9 @@ enum HTMLParsingCost {
                 if name == "select" { ignoring.insert(name) }
                 if name == "template" { hasTemplate = true }
                 if name == "template", !ignoring.isEmpty || !foreign.isEmpty { isStuck = true }
+                let outer = scope
                 newScope()
+                scopes.append((name, outer, scope))
             }
         }
 
@@ -212,12 +217,19 @@ enum HTMLParsingCost {
             if Self.formattingTags.contains(name) {
                 // Inside a table cell, for example, `</b>` does not close a `<b>` outside (§13.2.6.4.7, "adoption agency").
                 if let last = open[name]?.last, last.scope == scope { change(name) { $0.removeLast() } }
-            } else if name == "select" || name == "noscript" {
+            } else if name == "noscript" {
                 if !isStuck { ignoring.remove(name) }
+            } else if Self.scopeTags.contains(name) {
+                if name == "select", !isStuck { ignoring.remove(name) }
+                // `<b><table>...</table></b>` closes the `<b>`. Where tags are not properly nested, it counts as open.
+                if name != "template", foreign.isEmpty, !isStuck, let last = scopes.last, last.name == name, last.inner == scope {
+                    scopes.removeLast()
+                    scope = last.outer
+                }
             } else if let last = foreign.last, last.name == name, !isStuck {
                 foreign.removeLast()
                 // A picture without formatting inside leaves everything as it was.
-                if last.changes == changes { scope = last.scope } else { newScope() }
+                if last.changes == changes, last.inner == scope { scope = last.outer } else { newScope() }
             }
         }
 

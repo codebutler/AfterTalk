@@ -148,8 +148,12 @@ public struct HTTPRequest: Sendable, Equatable {
         stripCredentials: Bool = false,
         via: String? = nil
     ) -> Data {
+        let isHTTPS = endpoint.scheme == "https"
+        // A script may have copied a cookie's value, for example into a form, and the site compares the two.
+        func unmarked(_ text: String) -> String { isHTTPS && !stripCredentials ? SecureCookie.unmarked(text) : text }
+        let body = isHTTPS && !stripCredentials ? SecureCookie.unmarked(body) : body
         var lines: [String] = []
-        lines.append("\(method) \(endpoint.pathAndQuery) HTTP/1.1")
+        lines.append("\(method) \(unmarked(endpoint.pathAndQuery)) HTTP/1.1")
         lines.append("Host: \(endpoint.hostHeaderValue)")
 
         // RFC 9110 §7.6.1 hop-by-hop headers plus proxy-only headers that must not leak upstream.
@@ -181,10 +185,12 @@ public struct HTTPRequest: Sendable, Equatable {
             if lower == "user-agent" { hasUserAgent = true }
             var value = value
             if lower == "cookie" {
-                guard let cookies = SecureCookie.cookies(from: value, overHTTPS: endpoint.scheme == "https") else { continue }
+                guard let cookies = SecureCookie.cookies(from: value, overHTTPS: isHTTPS) else { continue }
                 value = cookies
             } else if lower == "referer" {
-                value = Self.referer(value, for: endpoint)
+                value = unmarked(Self.referer(value, for: endpoint))
+            } else {
+                value = unmarked(value)
             }
             lines.append("\(name): \(value)")
         }
@@ -240,6 +246,28 @@ enum SecureCookie {
         guard let equals = pair.firstIndex(of: "=") else { return mark + pair }
         let value = pair[pair.index(after: equals)...].drop { $0 == " " || $0 == "\t" }
         return pair[...equals] + mark + value
+    }
+
+    /// `text`, such as another header that a script put a cookie's value into, without marks. The mark has only characters that
+    /// forms and scripts don't encode (WHATWG URL §5.2).
+    static func unmarked(_ text: String) -> String {
+        text.replacingOccurrences(of: mark, with: "")
+    }
+
+    /// The body of a request without marks.
+    static func unmarked(_ body: Data) -> Data {
+        let mark = Data(mark.utf8)
+        guard var found = body.range(of: mark) else { return body }
+        var result = Data()
+        var start = body.startIndex
+        while true {
+            result.append(body[start..<found.lowerBound])
+            start = found.upperBound
+            guard let next = body.range(of: mark, in: start..<body.endIndex) else { break }
+            found = next
+        }
+        result.append(body[start...])
+        return result
     }
 
     /// The `Cookie` header for the site, or `nil` if nothing of it may be sent.

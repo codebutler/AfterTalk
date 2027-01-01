@@ -58,7 +58,8 @@ In **Retro / Readability** mode, pages in Cyrillic, Japanese, and other older ch
 - **Clients outside your network:** Only computers with a private address, or on a network your computer is directly connected to, can use the proxy.
 - **Your own computer:** The proxy does not open pages served by the computer it runs on, or link-local addresses. Other servers on your LAN work.
 - **Unusual tunnels:** Browsers that open their own secure connections (`CONNECT`) can reach ports 443, 563, and 8443.
-- **Falling back to plain HTTP:** Once a site has worked over HTTPS, the proxy does not request it unencrypted. If the connection fails, you see an error page.
+- **Falling back to plain HTTP:** Once a site has worked over HTTPS, the proxy does not request it unencrypted. If the connection fails, you see an error page. A login that a site allows only over HTTPS is never sent unencrypted either.
+- **The rest of enormous pages:** A page with hundreds of thousands of elements would keep your computer busy for a long time. You see its beginning, and a note where the rest was left out.
 
 To check that the proxy is reachable, open its address, such as `http://192.168.1.42:1984/`, in the Mac’s browser. It answers with a short status page.
 

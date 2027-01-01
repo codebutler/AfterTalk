@@ -343,11 +343,17 @@ public enum SVGRasterizer {
         // Not recursive: the file chooses the nesting depth (up to the parser's limit), and the
         // proxy runs this on threads with small stacks. Children go on the list in reverse, so shapes keep document (paint) order.
         var remaining = [(element, inherited)]
-        var segments = 0, counted = 0
+        var segments = 0
         while let (current, state) = remaining.popLast() {
-            while counted < shapes.count { segments += shapes[counted].segments.count; counted += 1 }
-            if segments > maxPathSegments { return }
-            guard let childState = collectShape(from: current, inherited: state, viewBox: viewBox, into: &shapes) else { continue }
+            let count = shapes.count
+            let childState = collectShape(from: current, inherited: state, viewBox: viewBox, into: &shapes)
+            segments += shapes[count...].reduce(0) { $0 + $1.segments.count }
+            if segments > maxPathSegments {
+                // Only a part of the last shape fits.
+                shapes[shapes.count - 1].segments.removeLast(segments - maxPathSegments)
+                return
+            }
+            guard let childState else { continue }
             for child in current.children().array().reversed() {
                 remaining.append((child, childState))
             }

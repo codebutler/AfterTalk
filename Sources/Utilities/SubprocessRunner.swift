@@ -118,12 +118,14 @@ public enum SubprocessRunner {
     ///
     /// - Parameter outputPath: File or directory the tool writes to, checked against
     ///   ``Limits/maxOutputBytes`` while the tool runs.
+    /// - Parameter scratchPath: Directory of the tool's temporary files, which count as output too.
     /// - Parameter environment: Variables to set for the tool in addition to this program's own.
     public static func run(
         executablePath: String,
         arguments: [String],
         limits: Limits = Limits(),
         outputPath: String? = nil,
+        scratchPath: String? = nil,
         environment: [String: String] = [:]
     ) -> Result {
         let process = Process()
@@ -180,7 +182,7 @@ public enum SubprocessRunner {
                 stopReason = .cancelled
             } else if Date() >= deadline {
                 stopReason = .timedOut
-            } else if out.isOverflowed || (outputPath.map { sizeOnDisk($0) > limits.maxOutputBytes } ?? false) {
+            } else if out.isOverflowed || [outputPath, scratchPath].compactMap({ $0 }).reduce(0, { $0 + sizeOnDisk($1) }) > limits.maxOutputBytes {
                 stopReason = .outputTooLarge
             } else {
                 status = waitForExit(seconds: 0)

@@ -606,7 +606,7 @@ aft proxy tls --list-presets
 aft proxy tls --preset irc --forward 1143:imap.example.com:993:none
 ```
 
-The HTTP proxy serves only clients on private or directly attached networks. It does not connect them to services on this computer or to link-local addresses, however the address is written, and opens `CONNECT` tunnels only to ports 443, 563, and 8443. Other computers on the LAN stay reachable. A site that has once worked over HTTPS is never requested over plain HTTP again while the proxy runs.
+The HTTP proxy serves only clients on private or directly attached networks. It does not connect them to services on this computer or to link-local addresses, however the address is written, and opens `CONNECT` tunnels only to ports 443, 563, and 8443. Other computers on the LAN stay reachable. A site that has once worked over HTTPS is never requested over plain HTTP again while the proxy runs. Cookies marked `Secure` reach the browser with `aftertalk-https.` before their value, which the proxy takes off again, and only go out over HTTPS. Other sites get only the origin of the referring page (`Referer`), and none over HTTP if that page came over HTTPS. Pages are cut off where they would need more than about 300,000 elements.
 
 In AfterTalk, configure the Retro HTTP Proxy and TLS Bridge forwards in **Settings → Proxy** and inspect live request/connection logs in **Proxy Activity**.
 

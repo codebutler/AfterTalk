@@ -909,6 +909,7 @@ public enum PrintOutputBackend {
         if usesFormFeeds, sections.last?.allSatisfy(\.isWhitespace) == true { sections.removeLast() }
         var pages: [[String]] = []
         for section in sections {
+            guard pages.count < maxTextPages else { throw tooLong }
             var lines = wrapped(section)
             // Blank lines at the end, such as the one after the last line break, would start an empty page when
             // the page before them is full.

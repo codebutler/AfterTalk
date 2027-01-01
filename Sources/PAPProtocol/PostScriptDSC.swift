@@ -348,7 +348,7 @@ public struct PostScriptQueryResponder: Sendable {
         return completed && !inQueryBlock
     }
 
-    /// Queries after this many bytes of answers get none. Printer drivers ask for the font list once.
+    /// Most bytes of all answers together. Printer drivers ask for the font list once.
     private static let maxReplyBytes = 1 << 20
 
     /// Evaluate all DSC 2.0 query blocks in `queryData` and return the concatenated
@@ -365,8 +365,6 @@ public struct PostScriptQueryResponder: Sendable {
         var currentBodyLines: [String] = []
 
         for rawLine in lines {
-            // A short query for the font list has a long answer, so a job of nothing else could ask for gigabytes.
-            if output.utf8.count > Self.maxReplyBytes { break }
             let trimmed = trimDSCWhitespace(rawLine)
             if trimmed.hasPrefix("%%?Begin") {
                 let (keyword, args) = parseDirective(trimmed)
@@ -375,12 +373,15 @@ public struct PostScriptQueryResponder: Sendable {
                 currentBodyLines.removeAll(keepingCapacity: true)
             } else if trimmed.hasPrefix("%%?End"), let keyword = currentKeyword {
                 let (_, defaultVal) = parseDirective(trimmed)
-                output += answerQuery(
+                let answer = answerQuery(
                     keyword: keyword,
                     args: currentArgs,
                     body: currentBodyLines.joined(separator: "\n"),
                     defaultResponse: defaultVal
                 )
+                // A short query for the font list has a long answer, so a job of nothing else could ask for gigabytes.
+                guard output.utf8.count + answer.utf8.count <= Self.maxReplyBytes else { break }
+                output += answer
                 currentKeyword = nil
                 currentArgs = ""
                 currentBodyLines.removeAll(keepingCapacity: true)
