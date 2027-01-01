@@ -80,14 +80,9 @@ public enum RetroImageTranscoder {
 
     /// Whether `data` is a JPEG photo that is stored sideways, upside down or mirrored and only notes that in its
     /// EXIF orientation (EXIF 2.3, Section 4.6.4, tag 274). Browsers of the 1990s don't read it.
+    /// The first bytes of the file are enough. Always `false` if ``isPlatformTranscodingAvailable`` is `false`.
     public static func isTurnedPhoto(contentType: String?, data: Data) -> Bool {
-        #if canImport(ImageIO) && canImport(CoreGraphics)
-        guard isJPEG(contentType: contentType),
-              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
-        return imageOrientation(of: source) != 1
-        #else
-        return false
-        #endif
+        isPlatformTranscodingAvailable && isJPEG(contentType: contentType) && JPEGFrame.orientation(of: data) != 1
     }
 
     /// Whether an HTTP `Content-Type` names a JPEG picture.

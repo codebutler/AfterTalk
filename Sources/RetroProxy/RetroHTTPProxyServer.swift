@@ -634,10 +634,14 @@ public actor RetroHTTPProxyServer {
                 isRewrittenPart = upstreamResponse.statusCode == 206 && Self.rewriting(
                     of: upstreamResponse, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg
                 ) != nil
-                if !isRewrittenPart, upstreamResponse.statusCode == 416
-                    || !Self.namesMediaType(upstreamResponse.headerValue(named: "Content-Type")) {
+                let partType = upstreamResponse.headerValue(named: "Content-Type")
+                if !isRewrittenPart, upstreamResponse.statusCode == 416 || !Self.namesMediaType(partType)
+                    || (cfg.transformMode == .retro && cfg.transcodeModernImages
+                        && RetroImageTranscoder.isPlatformTranscodingAvailable
+                        && RetroImageTranscoder.isJPEG(contentType: partType)) {
                     // Without a type the first bytes tell what the file is, and this part may not have them. An
                     // error (416) says nothing about the file: the original may just be shorter than the page.
+                    // Only the start of a photo tells whether it is turned.
                     var startRequest = request
                     startRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
                     startRequest.headers.append((name: "Range", value: "bytes=0-1023"))
@@ -992,10 +996,7 @@ public actor RetroHTTPProxyServer {
         if mediaType == "text/css" { return (.css, contentType, mediaType) }
         if configuration.transformMode == .retro, configuration.transcodeModernImages,
            RetroImageTranscoder.shouldTranscode(contentType: contentType)
-            || RetroImageTranscoder.isTurnedPhoto(contentType: contentType, data: response.body)
-            // A part of a photo doesn't tell whether the proxy turns the whole one.
-            || (response.statusCode == 206 && RetroImageTranscoder.isPlatformTranscodingAvailable
-                && RetroImageTranscoder.isJPEG(contentType: contentType)) {
+            || RetroImageTranscoder.isTurnedPhoto(contentType: contentType, data: response.body) {
             return (.image, contentType, mediaType)
         }
         return nil
@@ -1014,7 +1015,7 @@ public actor RetroHTTPProxyServer {
 
     /// Resolves the effective MIME `Content-Type` for transformation, honoring explicit
     /// origin declarations while falling back to WHATWG MIME Sniffing §6 magic-byte
-    /// detection (PNG, WebP, AVIF, HEIC, SVG, HTML) when an origin omits `Content-Type`
+    /// detection (PNG, WebP, AVIF, HEIC, SVG, JPEG, HTML) when an origin omits `Content-Type`
     /// or returns generic `application/octet-stream`.
     private static func effectiveContentType(
         declared: String?,
@@ -1029,6 +1030,8 @@ public actor RetroHTTPProxyServer {
         ) {
             return sniffedImage
         }
+        // The JPEG signature (WHATWG MIME Sniffing §6.1)
+        if body.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
 
         // Sniff HTML documents lacking Content-Type (WHATWG MIME Sniffing §7.1).
         let head = String(decoding: body.prefix(512), as: UTF8.self)

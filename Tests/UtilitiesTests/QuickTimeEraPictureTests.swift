@@ -72,6 +72,26 @@ struct QuickTimeEraPictureTests {
         #expect(JPEGFrame.size(of: Data([0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8])) == nil)
     }
 
+    @Test("The orientation of a photo is read from its first bytes, in both byte orders")
+    func jpegOrientation() {
+        func photo(_ tiff: [UInt8]) -> Data {
+            let exif = Array("Exif\0\0".utf8) + tiff
+            let other: [UInt8] = [0xFF, 0xE1, 0, 6, 0x68, 0x74, 0x74, 0x70]
+            return Data([0xFF, 0xD8] + other + [0xFF, 0xE1, 0, UInt8(exif.count + 2)] + exif)
+        }
+        // Two entries: the maker (271) and the orientation (274)
+        let big: [UInt8] = [0x4D, 0x4D, 0, 42, 0, 0, 0, 8, 0, 2, 1, 15, 0, 2, 0, 0, 0, 1, 0x41, 0, 0, 0, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0]
+        let little: [UInt8] = [0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 8, 0, 0, 0]
+        #expect(JPEGFrame.orientation(of: photo(big)) == 6)
+        #expect(JPEGFrame.orientation(of: photo(little)) == 8)
+        #expect(JPEGFrame.orientation(of: Data([0]) + photo(big)) == 1)
+        #expect(JPEGFrame.orientation(of: (Data([0]) + photo(big)).dropFirst()) == 6)
+        // Cut off, pointing outside of the file, or without an orientation
+        for end in 0..<photo(big).count - 2 { #expect(JPEGFrame.orientation(of: photo(big).prefix(end)) == 1) }
+        #expect(JPEGFrame.orientation(of: photo([0x4D, 0x4D, 0, 42, 0xFF, 0xFF, 0xFF, 0xFF])) == 1)
+        #expect(JPEGFrame.orientation(of: Data([0xFF, 0xD8, 0xFF, 0xDA, 0, 2])) == 1)
+    }
+
     /// The `STAK` block of a 640 x 480 stack by HyperCard 2.x has the height at +440 and the width at +442,
     /// after the IDs of the font and style tables (+432 and +436). Checked with 23 real stacks.
     @Test("The size of a card comes from the right place in the stack")
