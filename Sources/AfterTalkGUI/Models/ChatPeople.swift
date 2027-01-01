@@ -37,6 +37,8 @@ struct ChatPersonRow: Equatable {
     var correspondent: ChatCorrespondent?
     /// The nickname with which a message can call this person. `nil` for computers and the user.
     var nickname: String?
+    /// Who this is, with the model of a vintage Mac. `nil` for computers and the user.
+    var person: LobbyPerson?
 
     /// One row for each name, for a room without a tree.
     ///
@@ -46,7 +48,8 @@ struct ChatPersonRow: Equatable {
             let name = EmojiPictures.readable(person.name)
             return ChatPersonRow(
                 kind: .person, name: name + (person.isIdle ? idle : ""), detail: person.isIdle ? "\(name) \(idleDetail)" : "",
-                nickname: person.name == user ? nil : person.name
+                nickname: person.name == user ? nil : person.name,
+                person: person.name == user ? nil : LobbyPerson(name: person.name)
             )
         }
     }
@@ -73,7 +76,10 @@ struct ChatPersonRow: Equatable {
             let detail = "\(name) is not in the Lobby now. A message waits up to seven days."
             return [
                 ChatPersonRow(kind: .computer, name: "\(place), away", detail: detail, computer: computer, correspondent: person),
-                ChatPersonRow(kind: .member, name: name, detail: detail, computer: computer, correspondent: person),
+                ChatPersonRow(
+                    kind: .member, name: name, detail: detail, computer: computer, correspondent: person,
+                    person: LobbyPerson(name: person.name)
+                ),
             ]
         }
         let listed = Set(nodes.map(\.id)).union(known.map(\.address.node))
@@ -90,7 +96,7 @@ struct ChatPersonRow: Equatable {
                 ChatPersonRow(
                     kind: .member, name: [person.name, person.computer].compactMap { $0.map(shown) }.joined(separator: ", "),
                     detail: "\(shown(person.name)) wrote here and has left.", computer: computer,
-                    correspondent: person == writer.user ? user : nil
+                    correspondent: person == writer.user ? user : nil, person: person
                 )
             }
         }
@@ -111,7 +117,8 @@ struct ChatPersonRow: Equatable {
                         detail: "\(name) uses \(mac.map { "a \($0) behind \(place)" } ?? "AfterTalk on \(place)")."
                             + (isIdle ? " \(name) \(idleDetail)" : ""),
                         computer: computer, correspondent: person.computer == nil ? user : nil,
-                        nickname: node.isSelf && person.computer == nil ? nil : person.name
+                        nickname: node.isSelf && person.computer == nil ? nil : person.name,
+                        person: node.isSelf && person.computer == nil ? nil : person
                     )
                 }
         } + away + gone

@@ -133,6 +133,7 @@ extension AppState {
         windows += anaService.remoteWindows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
         windows += anaService.chatWindows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
         windows += chatRoomService.windows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
+        windows += chatRoomService.infos.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
         windows += timbuktuService.remoteWindows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
         for session in browserSessions where session.isOpen {
             windows.append(("\(session.windowTitle) — \(session.serverName)", "###browser_\(session.id)"))
@@ -441,6 +442,7 @@ extension AppState {
             || anaService.remoteWindows.contains(where: \.isOpen)
             || anaService.chatWindows.contains(where: \.isOpen)
             || chatRoomService.windows.contains(where: \.isOpen)
+            || chatRoomService.infos.contains(where: \.isOpen)
             || timbuktuService.remoteWindows.contains(where: \.isOpen)
     }
 

@@ -127,6 +127,19 @@ Expect to meet people you don’t know. Everyone in the Lobby can see your name,
 
 To share files and printers with someone, select their computer, click **Ask to Link…**, then **Ask**. Only they see your request, in **Settings → Peers → Requests**, and your computers are linked once they approve it. This works even if neither of you is listed in the Directory.
 
+### Check who someone is
+
+Anyone can give a computer any name. To see whether a computer really is your friend’s, right-click it or someone at it in the list and choose **Get Info**. The window shows whether the computer is one of your trusted peers, and its ID. Ask your friend to choose **Get Info** for **This computer** and read the ID to you, for example on the phone. If the two match, it’s the right computer.
+
+For your trusted peers you see the Peer ID. Everyone else has a separate Lobby ID there, because the Lobby doesn’t tell strangers your Peer ID. You can select and copy both.
+
+![Get Info for a computer that is not a trusted peer](/AfterTalk/gui/light/chat-info.png)
+![Get Info for a computer that is not a trusted peer](/AfterTalk/gui/dark/chat-info.png)
+
+*Get Info for a computer in the Lobby*
+
+For someone on a vintage Mac, the window also shows the Mac’s model and the AfterTalk computer it’s connected to. If that’s your own computer, you see the Mac’s system version and AppleTalk address too. **Get Info** also works in other chat rooms.
+
 ### Write to one person
 
 Double-click someone in the list, or select them and click **Message…**. Only that person can read what you write, and they don’t have to be your peer. Others can tell that you wrote to someone, but not to whom. If their computer is off, the message waits for up to seven days.
@@ -134,6 +147,8 @@ Double-click someone in the list, or select them and click **Message…**. Only 
 While you write to one of your peers, they can see that you’re typing, as long as your computers are connected directly. Nobody sees when you type in the Lobby itself.
 
 People you have written with stay in the list for seven days, marked “away” when they aren’t in the Lobby. Double-click them to read the conversation again or write more.
+
+If their computer isn’t one of your trusted peers, a banner at the top of the conversation says so.
 
 ![A conversation in AfterTalk with someone who is not a peer](/AfterTalk/gui/light/chat-message.png)
 ![A conversation in AfterTalk with someone who is not a peer](/AfterTalk/gui/dark/chat-message.png)

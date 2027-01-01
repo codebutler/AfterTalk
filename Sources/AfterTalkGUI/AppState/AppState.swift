@@ -285,7 +285,8 @@ final class AppState {
             try await self?.requestLobbyLink(id, from: name)
         }
         chatRoomService.lobbyAccess = { [weak self] in self?.lobbyAccess ?? .closed("") }
-        chatRoomService.isPeer = { [weak self] in self?.isLobbyPeer($0) ?? false }
+        chatRoomService.peerID = { [weak self] in self?.lobbyPeerID($0) }
+        chatRoomService.ownIDs = { [weak self] in self?.ownChatIDs ?? .init() }
         chatRoomService.sendTyping = { [weak self] in await self?.sendLobbyTyping($0, to: $1) }
         chatRoomService.isInFront = { [weak self] window in
             guard PlatformBridge.isAppActive, case .chatRoom(let front) = self?._focusedWindow else { return false }

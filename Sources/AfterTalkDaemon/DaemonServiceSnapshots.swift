@@ -690,6 +690,7 @@ public enum DaemonServiceSnapshots {
                     "name": .string(node.name),
                     "is_this_computer": .bool(node.isSelf),
                     "is_trusted_peer": .bool(peers.contains { $0.lobbyID == node.id }),
+                    "peer_id": peers.first { $0.lobbyID == node.id }.map { .string($0.peerID) } ?? .null,
                     "is_blocked": .bool(node.isBlocked),
                     "people": .array(node.people.map { person in
                         .object([
