@@ -87,8 +87,9 @@ fi
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
   systemctl enable aftertalk-daemon.service || true
-  # Also after an upgrade, where the old program is still running. Respects a policy-rc.d.
-  deb-systemd-invoke restart aftertalk-daemon.service || true
+  # After an upgrade ($2 is the version before), the old program is still running. Respects a policy-rc.d.
+  if [ -n "$2" ]; then action=restart; else action=start; fi
+  deb-systemd-invoke "$action" aftertalk-daemon.service || true
 fi
 exit 0
 EOF
