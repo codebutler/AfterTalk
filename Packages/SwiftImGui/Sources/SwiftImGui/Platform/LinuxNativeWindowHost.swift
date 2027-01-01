@@ -434,6 +434,12 @@ final class LinuxNativeWindowHost: NativeWindowHost {
     private func updateTypedText(_ linux: LinuxNativeWindowHandle) {
         let wantsText = focusedWindowKey == linux.key && Application.forwardsControlKeys()
         if wantsText {
+            // All windows share one input method on Wayland, so stopping the last window later would stop it
+            // for this one as well.
+            for other in handlesByWindowID.values where other !== linux && other.forwardsTypedText {
+                _ = SDL_StopTextInput(other.sdlWindow)
+                other.forwardsTypedText = false
+            }
             // A text field that loses the focus stops it for the whole window.
             if !SDL_TextInputActive(linux.sdlWindow) { _ = SDL_StartTextInput(linux.sdlWindow) }
         } else if linux.forwardsTypedText, !ImGui.GetIO().pointee.WantTextInput {
@@ -913,7 +919,24 @@ enum TypedCharacter {
     @MainActor
     static func of(scancode: UInt32, modifiers: UInt16) -> UInt32? {
         guard modifiers & (0x0C0 | 0x300 | 0xC00) == 0 else { return nil }
+        if let character = keypadCharacter(scancode: scancode, hasNumLock: modifiers & 0x1000 != 0) { return character }
         return printable(SDL_GetKeyFromScancode(SDL_Scancode(scancode), modifiers, false))
+    }
+
+    /// SDL has keycodes of its own for the keys of the keypad. Its digits and period are for moving without
+    /// Num Lock.
+    private static func keypadCharacter(scancode: UInt32, hasNumLock: Bool) -> UInt32? {
+        let character: Unicode.Scalar? = switch scancode {
+        case 84: "/"
+        case 85: "*"
+        case 86: "-"
+        case 87: "+"
+        case 89...97 where hasNumLock: Unicode.Scalar(0x31 + scancode - 89)
+        case 98 where hasNumLock: "0"
+        case 99 where hasNumLock: "."
+        default: nil
+        }
+        return character?.value
     }
 
     /// The keycode of a key that types something is that character. Keys such as the arrows have

@@ -13,6 +13,15 @@ struct LinuxTypedCharacterTests {
         #expect(TypedCharacter.of(scancode: 44, modifiers: 0) == 0x20)
     }
 
+    @Test("The keypad types digits while Num Lock is on")
+    func keypad() {
+        #expect(TypedCharacter.of(scancode: 89, modifiers: 0x1000) == 0x31)
+        #expect(TypedCharacter.of(scancode: 97, modifiers: 0x1000) == 0x39)
+        #expect(TypedCharacter.of(scancode: 98, modifiers: 0x1000) == 0x30)
+        #expect(TypedCharacter.of(scancode: 98, modifiers: 0) == nil)
+        #expect(TypedCharacter.of(scancode: 87, modifiers: 0) == 0x2B)
+    }
+
     /// Ctrl, Alt and Super with A, then Return, forward Delete, Left, F1 and Shift.
     @Test("Shortcuts and keys without a character type nothing", arguments: [
         (4, 0x040), (4, 0x100), (4, 0x400),
