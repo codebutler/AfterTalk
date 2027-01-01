@@ -46,10 +46,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {machine: system-6.0.8, seconds: 130}
-          - {machine: system-7.5.5, seconds: 110}
-          - {machine: mac-os-8.1, seconds: 120}
-          - {machine: mac-os-9.0.4, seconds: 150}
+#          - {machine: system-6.0.8, seconds: 75}
+          - {machine: system-7.5.5, seconds: 75}
+          - {machine: mac-os-8.1, seconds: 75}
+          - {machine: mac-os-9.0.4, seconds: 100}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

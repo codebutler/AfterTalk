@@ -200,10 +200,52 @@ static void DrawChatPicture(void) {
     HUnlock(data);
 }
 
+// On a screen with thousands or millions of colors, QuickDraw of a 68k Mac draws color fonts in wrong colors. There the
+// text has the black and white ones, and this copies the color pictures over them, straight from the font resource.
+static void DrawColorsOver(void) {
+    PixMapHandle map;
+    short at, end = (*gText)->nLines > 20 ? (*gText)->lineStarts[20] : (*gText)->teLength;
+    if (Depth() <= 8) return;
+    map = NewPixMap();
+    (**map).pixelType = 0;
+    (**map).pixelSize = (**map).cmpSize = 8;
+    (**map).cmpCount = 1;
+    DisposeHandle((Handle)(**map).pmTable);
+    (**map).pmTable = GetCTable(8);
+    HLock((Handle)map);
+    for (at = 0; at < end; at++) {
+        TextStyle style;
+        short height, ascent, index;
+        short *record, *places;
+        Handle font;
+        Rect from, to;
+        Point where;
+        TEGetStyle(at, &style, &height, &ascent, gText);
+        if (style.tsFont < kEmoji || style.tsFont > kEmoji + 6) continue;
+        font = GetResource('NFNT', kEmoji + 2 + (style.tsFont - kEmoji) * 10);
+        if (font == NULL) continue;
+        HLock(font);
+        record = (short *)*font;
+        index = ((unsigned char *)*(*gText)->hText)[at] - record[1];
+        places = (short *)(*font + 26 + record[12] * 16L * 12);
+        SetRect(&from, places[index], 0, places[index + 1], 12);
+        (**map).baseAddr = *font + 26;
+        (**map).rowBytes = (short)0x8000 | record[12] * 16;
+        SetRect(&(**map).bounds, 0, 0, record[12] * 16, 12);
+        *(long *)&where = TEGetPoint(at, gText);
+        SetRect(&to, where.h, where.v - 12, where.h + 12, where.v);
+        CopyBits((BitMap *)*map, &gWindow->portBits, &from, &to, srcCopy, NULL);
+        HUnlock(font);
+    }
+    HUnlock((Handle)map);
+    DisposePixMap(map);
+}
+
 static void Draw(void) {
     SetPort(gWindow);
     EraseRect(&gWindow->portRect);
     TEUpdate(&gWindow->portRect, gText);
+    DrawColorsOver();
     DrawChatPicture();
 }
 
@@ -413,7 +455,7 @@ int main(void) {
     TryFamilies(true);
     gText = TEStyleNew(&inside, &inside);
     LogNumber("field, free", FreeMem());
-    gInColor = Depth() >= 4;
+    gInColor = Depth() >= 4 && Depth() <= 8;
     Fill();
     LogNumber("free with text", FreeMem());
     LogNumber("lines", (*gText)->nLines);
@@ -431,9 +473,9 @@ int main(void) {
             }
         }
         LogNumber("--- screen depth", Depth());
-        gInColor = Depth() >= 4;
+        gInColor = Depth() >= 4 && Depth() <= 8;
         // On a screen without a color table, srcOr turns the colors around.
-        (*gText)->txMode = Depth() > 8 ? 36 : srcOr;
+        (*gText)->txMode = srcOr;
         Fill();
         Draw();
         Pause(60);
@@ -450,6 +492,7 @@ int main(void) {
     sample = GetResource('NFNT', kEmoji);
     LogNumber("size of the first font", sample ? GetHandleSize(sample) : -1);
     MeasureMany();
+    DrawColorsOver();
     LogNumber("done", 1);
     TESetSelect(0, 400, gText);
     TEActivate(gText);
