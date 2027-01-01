@@ -57,6 +57,36 @@ struct SubprocessRunnerTests {
         #expect(result.stdout.count <= 10_000)
     }
 
+    @Test("Huge sparse output files stop the program instead of overflowing the size sum")
+    func sparseOutputOverflow() throws {
+        // tmpfs on Linux and APFS on macOS allow sparse files near 2^63 bytes; ext4 stops at 16 TiB.
+        let base = FileManager.default.fileExists(atPath: "/dev/shm") ? "/dev/shm" : NSTemporaryDirectory()
+        let output = (base as NSString).appendingPathComponent("aftertalk-sparse-\(UUID().uuidString)")
+        let scratch = output + "-scratch"
+        try FileManager.default.createDirectory(atPath: output, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: scratch, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(atPath: output)
+            try? FileManager.default.removeItem(atPath: scratch)
+        }
+        let huge = 1 << 62
+        let script = """
+            for file in "$1/page-000001.png" "$1/page-000002.png" "$2/tmp"; do
+              dd if=/dev/null of="$file" bs=1 seek=\(huge) 2>/dev/null || exit 1
+            done
+            exec sleep 50
+            """
+        let result = SubprocessRunner.run(
+            executablePath: "/bin/sh",
+            arguments: ["-c", script, "sh", output, scratch],
+            limits: .init(timeout: 30),
+            outputPath: output,
+            scratchPath: scratch
+        )
+        #expect(!result.succeeded)
+        #expect(result.stopReason == .outputTooLarge)
+    }
+
     @Test("Cancelling the task stops the program")
     func cancellation() async throws {
         let start = ContinuousClock.now
