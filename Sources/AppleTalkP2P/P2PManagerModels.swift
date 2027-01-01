@@ -204,11 +204,11 @@ final class PeerOriginTable: @unchecked Sendable {
     private var entries: [String: Entry] = [:]
     /// The latest ASP `OpenSess` requests that each peer's link delivered, oldest first, by the address and
     /// transaction they name here.
-    private var openings: [String: [(opening: AFPSessionOpening, at: ContinuousClock.Instant)]] = [:]
+    private var openings: [String: [(opening: AFPSessionOpening, at: ContinuousClock.Instant, isUsed: Bool)]] = [:]
     /// Enough for a peer that opens as many sessions as the server gives it at once.
     private static let maxOpenings = 128
     /// A server answers an `OpenSess`, or gives up checking who sent it, long before this.
-    private static let openingLifetime: Duration = .seconds(60)
+    private static let openingLifetime: Duration = .seconds(10)
 
     /// A datagram came in over the peer's link, already with the network numbers used here. An `OpenSess` is
     /// remembered, so that the file server can tell it from one that only carries the peer's network number.
@@ -222,19 +222,25 @@ final class PeerOriginTable: @unchecked Sendable {
         let now = ContinuousClock.now, key = peerID.lowercased()
         lock.withLock {
             var recent = openings[key, default: []]
-            recent.removeAll { $0.opening == opening || now - $0.at > Self.openingLifetime }
-            if recent.count >= Self.maxOpenings { recent.removeFirst() }
-            recent.append((opening, now))
+            recent.removeAll { now - $0.at > Self.openingLifetime }
+            // A repeat of a request that was used already gets the server's first answer again.
+            if !recent.contains(where: { $0.opening == opening }) { recent.append((opening, now, false)) }
+            if recent.count > Self.maxOpenings { recent.removeFirst() }
             openings[key] = recent
         }
     }
 
-    /// Whether the link of the peer that owns the address delivered this `OpenSess`.
-    func hasDelivered(_ opening: AFPSessionOpening) -> Bool {
+    /// Whether the link of the peer that owns the address delivered this `OpenSess`. Each one counts for one session,
+    /// so a copy of it from elsewhere opens none.
+    func takeDelivery(of opening: AFPSessionOpening) -> Bool {
         guard let peerID = resolve(opening.source).peerID?.lowercased() else { return false }
         let now = ContinuousClock.now
         return lock.withLock {
-            openings[peerID]?.contains { $0.opening == opening && now - $0.at <= Self.openingLifetime } ?? false
+            guard let index = openings[peerID]?.firstIndex(where: {
+                $0.opening == opening && !$0.isUsed && now - $0.at <= Self.openingLifetime
+            }) else { return false }
+            openings[peerID]?[index].isUsed = true
+            return true
         }
     }
 

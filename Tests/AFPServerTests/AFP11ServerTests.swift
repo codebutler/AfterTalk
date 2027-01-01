@@ -569,6 +569,12 @@ struct AFP11ServerTests {
         let exampleFI = AFPProDOSInfo(fileType: 0x32, auxType: 0x5775).applyingToFinderInfo(Data(count: 32))
         #expect(String(decoding: exampleFI.prefix(8), as: UTF8.self) == "p2Wupdos")
 
+        // A bridge has only the Finder type: an auxiliary type goes into it, and a zero must replace it.
+        let withAux = gsApp.applyingToFinderInfo(s16FI, keepingAuxType: true)
+        #expect(AFPProDOSInfo.derivedFromFinderInfo(withAux) == gsApp)
+        let cleared = AFPProDOSInfo(fileType: 0xB3, auxType: 0).applyingToFinderInfo(withAux, keepingAuxType: true)
+        #expect(AFPProDOSInfo.derivedFromFinderInfo(cleared, existingAuxType: 0xDB03) == AFPProDOSInfo(fileType: 0xB3, auxType: 0))
+
         // FinderInfo -> ProDOS round-trips (including Special Format #1 'p'XYY and #2 'XX  ')
         #expect(AFPProDOSInfo.derivedFromFinderInfo(txtFI) == AFPProDOSInfo(fileType: 0x04, auxType: 0x0000))
         #expect(AFPProDOSInfo.derivedFromFinderInfo(sysFI, existingAuxType: 0x2000) == AFPProDOSInfo(fileType: 0xFF, auxType: 0x2000))

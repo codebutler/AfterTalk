@@ -677,6 +677,22 @@ struct AFPBackupTests {
         #expect(try run(7, files: 400) == ["2025-10-06", "2025-10-07"])
     }
 
+    @Test("An older snapshot stays when the newer ones have less than a tenth of its files", arguments: [(109, 2), (101, 2), (100, 1)])
+    func pruningThreshold(files: Int, kept: Int) throws {
+        let dest = try makeTempDir("prune-tenth")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        _ = try makeManifest(
+            in: dest, id: "2025-10-01_000000", jobID: "mine", status: .completed, completedAt: Date(timeIntervalSince1970: 1_760_000_000),
+            files: files
+        )
+        let newest = try makeManifest(
+            in: dest, id: "2025-10-02_000000", jobID: "mine", status: .completed, completedAt: Date(timeIntervalSince1970: 1_760_000_100),
+            files: 10
+        )
+        AFPBackupEngine.pruneOldSnapshotsSync(AFPBackupEngine.listSnapshotsSync(in: dest.path), keep: 1, newest: newest)
+        #expect(AFPBackupEngine.listSnapshotsSync(in: dest.path).count == kept)
+    }
+
     @Test("Files are reused only from the same job or the same address")
     func snapshotSource() throws {
         let dest = try makeTempDir("source")

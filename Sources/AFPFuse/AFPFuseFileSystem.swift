@@ -824,8 +824,8 @@ public actor AFPFuseFileSystem {
                 if out.count + needed > maxBytes { break }
                 let entryOut: FuseEntryOut
                 if let item = entry.item {
-                    // The file may have been written to since the folder was read.
-                    entryOut = makeEntryOut(for: withOwnLength(item))
+                    // The file may have been written to since the folder was read, and the cache then knows more.
+                    entryOut = makeEntryOut(for: cache.get(fuseNodeID: item.fuseNodeID) ?? item)
                 } else {
                     // "." and ".." in READDIRPLUS carry nodeid = 0 so kernel skips refcount bump
                     let dirAttr = FuseAttr(

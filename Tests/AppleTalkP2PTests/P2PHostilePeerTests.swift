@@ -284,6 +284,31 @@ struct P2PNetworkOwnershipTests {
         #expect(table.resolve(address) == .p2pTrusted(peerID: "bb", displayName: "B"))
         #expect(table.resolve(AppleTalkAddress(network: 7, node: 1, socket: 0)) == .localLAN)
     }
+
+    @Test("A session request that came over a peer's link counts once")
+    func openingsCountOnce() {
+        let table = PeerOriginTable()
+        table.setServiceRanges([range(50000, 50000)], for: "bb")
+        let source = AppleTalkAddress(network: 50000, node: 1, socket: 130)
+        func request(_ id: UInt16) -> DDPDatagram {
+            DDPDatagram(
+                source: source, destination: AppleTalkAddress(network: 1, node: 1, socket: 250), protocolType: 3,
+                payload: ATPPacketBuilder.requestPacket(
+                    transactionID: id, userBytes: 0x0482_0100, payload: Data(), exactlyOnce: true, bitmap: 1
+                )
+            )
+        }
+        func take(_ id: UInt16) -> Bool {
+            table.takeDelivery(of: AFPSessionOpening(source: source, transactionID: id, userBytes: 0x0482_0100))
+        }
+        #expect(!take(1))
+        table.noteArrival(of: request(1), from: "bb")
+        #expect(!take(2))
+        #expect(take(1))
+        // The link repeats the request.
+        table.noteArrival(of: request(1), from: "bb")
+        #expect(!take(1))
+    }
 }
 
 @Suite("P2P Hostile Peer: Signaling")

@@ -421,12 +421,12 @@ extension P2PManager {
     public nonisolated func addPeerChecks(to config: inout AFPServerConfig) {
         let table = peerOriginTable
         config.sessionOriginResolver = { table.resolve($0) }
-        config.peerLinkVerifier = { table.hasDelivered($0) }
+        config.peerLinkVerifier = { table.takeDelivery(of: $0) }
     }
 
     /// Whether the link of the peer that owns the address has just delivered this `OpenSess`.
-    public nonisolated func hasDelivered(_ opening: AFPSessionOpening) -> Bool {
-        peerOriginTable.hasDelivered(opening)
+    public nonisolated func takeDelivery(of opening: AFPSessionOpening) -> Bool {
+        peerOriginTable.takeDelivery(of: opening)
     }
 
     /// The connected peer that `address` belongs to, or `nil`.

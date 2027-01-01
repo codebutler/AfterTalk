@@ -1046,16 +1046,29 @@ struct MountedVolumeTests {
         }
         // fuse_attr_out: valid times (16 bytes), then ino, size.
         func length() async throws -> UInt64 { try await rig.request(.getattr, node: file.node, Data(count: 16)).body.readLE64(at: 24) }
+        // A folder that was opened before the file grew.
+        let folder = try await rig.request(.opendir, node: 1, Data()).body.readLE64(at: 0)
+        #expect(try await rig.write(file, at: 5, Data(" world".utf8)) == 0)
+        func lengthInFolder() async throws -> UInt64 {
+            var read = Data()
+            read.appendLE64(folder)
+            read.appendLE64(0)
+            read.appendLE32(4096)
+            read.append(Data(count: 20))
+            // "." and ".." take 160 bytes each: fuse_entry_out (128), fuse_dirent (24) and the name.
+            return try await rig.request(.readdirplus, node: 1, read).body.readLE64(at: 320 + 48)
+        }
         try setLengthOnServer(0)
-        #expect(try await length() == 5)
+        #expect(try await length() == 11)
         // fuse_entry_out: 40 bytes before the attributes.
-        #expect(try await rig.request(.lookup, cStringPayload("Log")).body.readLE64(at: 48) == 5)
+        #expect(try await rig.request(.lookup, cStringPayload("Log")).body.readLE64(at: 48) == 11)
 
         // A flush brings the catalog up to date, so from then on it also has what others add.
         var flush = Data()
         flush.appendLE64(file.handle)
         flush.append(Data(count: 16))
         #expect(try await rig.request(.flush, node: file.node, flush).error == 0)
+        #expect(try await lengthInFolder() == 11)
         try setLengthOnServer(9)
         #expect(try await length() == 9)
         #expect(try await rig.write(file, at: 9, Data("!".utf8)) == 0)
