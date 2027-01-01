@@ -422,7 +422,7 @@ final class ChatRoomService {
         Task {
             do {
                 try await requestLink(computer.id, window.nickname)
-                window.notice = "You asked \(computer.name) to link. It becomes a trusted peer when its user approves."
+                window.notice = "\(computer.name) becomes a trusted peer once the person there agrees."
             } catch {
                 window.notice = "\(computer.name) was not asked: \(Self.message(error))"
             }
@@ -602,7 +602,7 @@ final class ChatRoomService {
             line(1, "Radia", "Hello Ada! Alan says you have a working ImageWriter."),
             line(2, "Ada", "I do, and it is as loud as ever."),
             line(3, "Radia", "Could I print a page on it?"),
-            line(4, "Ada", "Sure. Ask me to link, then you find it in your Chooser."),
+            line(4, "Ada", "Sure. Click Trust, then you find it in your Chooser."),
             line(5, "Radia", "looks for the button", isAction: true),
         ], people: [])
         windows = [window]

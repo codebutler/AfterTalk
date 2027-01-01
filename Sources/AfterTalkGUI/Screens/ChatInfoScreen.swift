@@ -103,7 +103,7 @@ struct ChatInfoScreen: Screen {
                 },
             ],
             trailing: [
-                DialogButton("Ask to Link...", minWidth: 82, enabled: canAsk && !isBlocked && !isAsked) { [self] in
+                DialogButton("Trust...", minWidth: 82, enabled: canAsk && !isBlocked && !isAsked) { [self] in
                     info.asksLink = true
                 },
                 DialogButton("Message...", minWidth: 82, enabled: info.correspondent != nil) { [self] in
@@ -114,7 +114,7 @@ struct ChatInfoScreen: Screen {
     }
 }
 
-/// Asks whether to send a link request to a computer in the Lobby.
+/// Asks whether to trust a computer in the Lobby, whose user then has to agree.
 @MainActor
 struct LinkQuestion: Screen {
     /// The ID of the window that it belongs to.
@@ -124,13 +124,13 @@ struct LinkQuestion: Screen {
     let ask: (ChatPersonRow.Computer) -> Void
 
     @UIBuilder var body: Void {
-        AlertModal(name: "Ask to Link\(id)", trigger: trigger) { [self] in
+        AlertModal(name: "Trust Computer\(id)", trigger: trigger) { [self] in
             Alert(
                 icon: .picture(SystemIconTextures.shared.peers32),
-                message: "Ask \"\(EmojiPictures.readable(computer?.name ?? ""))\" to link with this computer?",
-                detail: "Only its user sees this request, with your name and the peer code of this computer. "
-                    + "If the user approves, the two computers are trusted peers, and share files and printers as set in Peers.",
-                action: Alert.Action(title: "Ask", isEnabled: computer != nil) { [self] in
+                message: "Trust \"\(EmojiPictures.readable(computer?.name ?? ""))\"?",
+                detail: "The person there has to agree first. They see your name and the peer code of this computer. "
+                    + "Trusted peers share files and printers as set in Peers.",
+                action: Alert.Action(title: "Trust", isEnabled: computer != nil) { [self] in
                     if let computer { ask(computer) }
                 },
                 dismiss: {}

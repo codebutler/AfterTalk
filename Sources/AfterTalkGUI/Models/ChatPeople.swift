@@ -22,7 +22,7 @@ struct ChatPersonRow: Equatable {
         /// The Lobby ID.
         let id: Data
         let name: String
-        /// Whether someone there is in the Lobby now. Messages and link requests wait for who is away.
+        /// Whether someone there is in the Lobby now. Messages and trust requests wait for who is away.
         var isHere = true
     }
 

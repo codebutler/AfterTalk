@@ -78,7 +78,7 @@ struct ChatRoomScreen: Screen {
             Spacing()
         } else if !service.isPeer(id) {
             let actions = [
-                PlatinumBannerAction("Ask to Link...") { [self] in window.askAboutLink(to: .init(id: id, name: person.node)) },
+                PlatinumBannerAction("Trust...") { [self] in window.askAboutLink(to: .init(id: id, name: person.node)) },
                 PlatinumBannerAction("Block", tooltip: "Hides everything that comes from \(name). Its user is not told.") { [self] in
                     service.setBlocked(true, id, name: person.node)
                 },
@@ -102,8 +102,8 @@ struct ChatRoomScreen: Screen {
                 if let person { service.openConversation(with: person) }
             },
             ListButtonBar.Item(
-                "Ask to Link...", enabled: computer.map { !service.isPeer($0.id) } ?? false,
-                tooltip: "Asks the selected computer to become a trusted peer, to share files and printers."
+                "Trust...", enabled: computer.map { !service.isPeer($0.id) } ?? false,
+                tooltip: "Makes the selected computer a trusted peer, to share files and printers, once the person there agrees."
             ) { [self] in
                 if let computer { window.askAboutLink(to: computer) }
             },
@@ -152,7 +152,7 @@ struct ChatRoomScreen: Screen {
                 MenuItem("Message...", enabled: person != nil) { [self] in
                     if let person { service.openConversation(with: person) }
                 }
-                MenuItem("Ask to Link...", enabled: !isBlocked && !service.isPeer(computer.id)) { [self] in
+                MenuItem("Trust...", enabled: !isBlocked && !service.isPeer(computer.id)) { [self] in
                     window.askAboutLink(to: computer)
                 }
                 Separator()

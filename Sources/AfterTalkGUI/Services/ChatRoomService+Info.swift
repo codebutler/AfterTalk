@@ -31,7 +31,7 @@ final class ChatInfo: Identifiable {
     let facts: [Fact]
     /// Whether this is about this computer, or someone at it or behind it, in the Lobby.
     let isHere: Bool
-    /// The name that a link request or a message gets.
+    /// The name that a trust request or a message gets.
     let nickname: String
 
     struct Fact: Equatable {
@@ -123,7 +123,7 @@ extension ChatRoomService {
         return switch info.linkRequest {
         case .none: "Not a trusted peer"
         case .sending: "Not a trusted peer, asking..."
-        case .sent: "Not a trusted peer, asked to link"
+        case .sent: "Not a trusted peer, waiting for the person there to agree"
         case .failed(let reason): "Not a trusted peer, not asked: \(reason)"
         }
     }

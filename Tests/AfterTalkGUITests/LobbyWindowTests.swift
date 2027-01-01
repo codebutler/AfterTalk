@@ -117,7 +117,7 @@ struct LobbyWindowTests {
         var asked: [String] = []
         chat.requestLink = { asked.append("\($1) \($0.first ?? 0)") }
         chat.askToLink(try #require(window.linkTarget), from: window)
-        try await poll("It tells what happens now") { window.note.hasPrefix("You asked Den to link.") }
+        try await poll("It tells what happens now") { window.note == "Den becomes a trusted peer once the person there agrees." }
         #expect(asked == ["Ada 1"])
         chat.requestLink = { _, _ in throw LobbyService.Problem.hasLeft }
         chat.askToLink(try #require(window.linkTarget), from: window)
@@ -343,7 +343,7 @@ struct LobbyWindowTests {
         var asked: [String] = []
         chat.requestLink = { asked.append("\($1) \($0 == ChatRoomService.demoID(2))") }
         chat.askToLink(from: radia)
-        try await poll("It was asked") { chat.status(of: radia) == "Not a trusted peer, asked to link" }
+        try await poll("It was asked") { chat.status(of: radia) == "Not a trusted peer, waiting for the person there to agree" }
         #expect(asked == ["Ada true"])
     }
 
