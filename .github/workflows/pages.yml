@@ -178,16 +178,20 @@ jobs:
           fi
           echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
 
-      # Only main saves this. Every pull request used to save its own copy, about 2 GB that no
-      # other branch can read, which pushed main's copy out of the 10 GB the repository gets.
-      - name: Cache SwiftPM WASI GUI build
-        id: spm-cache
+      - name: Date the files by their content
+        run: python3 .github/scripts/dates_from_content.py
+
+      # Main's last build, so only what changed since then is compiled. Files count as changed by their
+      # dates, which the step before makes from their content. Only main saves it: no other branch can read a
+      # pull request's copy, and the repository gets 10 GB for all of them.
+      - name: Load main's last build
+        if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-wasm-gui
-          key: ${{ runner.os }}-swift-6.4.4-wasm-gui-v2-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-swift-6.4.4-wasm-gui-v3-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ${{ runner.os }}-swift-6.4.4-wasm-gui-v2-
+            ${{ runner.os }}-swift-6.4.4-wasm-gui-v3-
 
       - name: Build and stage browser demo
         run: |
@@ -204,12 +208,12 @@ jobs:
           mkdir -p .cache-wasm-gui-bin
           cp .build-wasm-demo/dist/AfterTalkGUI.wasm .cache-wasm-gui-bin/AfterTalkGUI.wasm
 
-      - name: Save SwiftPM WASI GUI build
-        if: github.ref == 'refs/heads/main' && steps.spm-cache.outputs.cache-hit != 'true'
+      - name: Save this build for later runs
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-wasm-gui
-          key: ${{ steps.spm-cache.outputs.cache-primary-key }}
+          key: ${{ runner.os }}-swift-6.4.4-wasm-gui-v3-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save compiled AfterTalkGUI.wasm binary to cache
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
