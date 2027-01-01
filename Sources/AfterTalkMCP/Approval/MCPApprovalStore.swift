@@ -46,6 +46,11 @@ public struct ApprovedMCPClient: Codable, Equatable, Identifiable, Sendable {
 
     /// Saved before approvals belonged to a program: the client has to be approved again.
     public var needsApprovalAgain: Bool { approvalKey == nil }
+
+    /// Given to one connection only, because its program does not identify an assistant. Never saved.
+    public var isSingleConnection: Bool {
+        approvalKey?.hasPrefix(MCPApprovalStore.singleConnectionKeyPrefix) ?? false
+    }
 }
 
 /// Pending first-time MCP client approval request shown in `MCPActivityScreen`.
@@ -77,6 +82,9 @@ public struct PendingMCPApproval: Equatable, Identifiable, Sendable {
         self.requestedAt = requestedAt
         self.program = program
     }
+
+    /// The approval would last for this connection only.
+    public var isSingleConnection: Bool { clientID.hasPrefix(MCPApprovalStore.singleConnectionKeyPrefix) }
 }
 
 /// Live connected MCP client session metadata.
@@ -144,6 +152,8 @@ public struct MCPApprovalSnapshot: Equatable, Sendable {
 /// continuations, revocation callbacks, and recent tool activity history.
 public actor MCPApprovalStore {
     public static let maxActivityEntries = 200
+    /// Starts the ``MCPLocalPeer/approvalKey`` of a peer whose approval lasts for one connection.
+    public static let singleConnectionKeyPrefix = "connection:"
 
     private let storageURL: URL?
     private var approved: [String: ApprovedMCPClient] = [:]
@@ -331,9 +341,13 @@ public actor MCPApprovalStore {
         return id
     }
 
-    /// Unregisters a closed client session.
+    /// Unregisters a closed client session. An approval for that connection only ends with it.
     public func unregisterConnection(id: UUID) {
-        connected.removeValue(forKey: id)
+        if let closed = connected.removeValue(forKey: id),
+           approved[closed.info.clientID]?.isSingleConnection == true,
+           !connected.values.contains(where: { $0.info.clientID == closed.info.clientID }) {
+            approved.removeValue(forKey: closed.info.clientID)
+        }
         emitChange()
     }
 
@@ -463,7 +477,7 @@ public actor MCPApprovalStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(Array(approved.values)) else { return }
+        guard let data = try? encoder.encode(approved.values.filter { !$0.isSingleConnection }) else { return }
         try? data.write(to: storageURL, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: storageURL.path)
     }

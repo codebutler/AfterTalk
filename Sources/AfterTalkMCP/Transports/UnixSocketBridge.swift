@@ -52,27 +52,48 @@ public struct MCPBridgePreamble: Codable, Equatable, Sendable {
 /// MCP approvals are bound to ``approvalKey``, which a client cannot set by what it sends, unlike `clientInfo.name`.
 /// Assistants start `aft mcp` themselves, so the program that started it is the assistant. Another program that connects
 /// to the socket, or starts `aft mcp` itself, has a key of its own and needs its own approval.
+///
+/// An interpreter such as `node` or `python3` runs whatever script its command line names, and a command line proves
+/// nothing, so it does not tell one assistant from another. Such a peer gets a key of its own for each connection: it is
+/// asked for every time, and its approval is neither saved nor given to another connection.
 public struct MCPLocalPeer: Sendable, Equatable {
     /// The program connected to the socket, normally `aft`.
     public let executablePath: String
     /// The program that started it, not counting shells and `env` in between: the assistant.
     public let launcherPath: String
+    /// Names the approval this program gets.
+    public let approvalKey: String
 
     public init(executablePath: String, launcherPath: String) {
         self.executablePath = executablePath
         self.launcherPath = launcherPath
+        if Self.isInterpreter(launcherPath) {
+            self.approvalKey = MCPApprovalStore.singleConnectionKeyPrefix + UUID().uuidString
+        } else {
+            // Any `aft` counts as the same bridge: an AppImage runs it from a new folder each time.
+            let bridge = URL(fileURLWithPath: executablePath).lastPathComponent == "aft" ? "aft" : executablePath
+            self.approvalKey = "\(launcherPath)\n\(bridge)"
+        }
     }
 
-    /// Names the approval this program gets.
-    ///
-    /// Any `aft` counts as the same bridge: an AppImage runs it from a new folder each time.
-    public var approvalKey: String {
-        let bridge = URL(fileURLWithPath: executablePath).lastPathComponent == "aft" ? "aft" : executablePath
-        return "\(launcherPath)\n\(bridge)"
-    }
+    /// Whether the approval lasts for this connection only, because the launcher does not identify an assistant.
+    public var isSingleConnection: Bool { approvalKey.hasPrefix(MCPApprovalStore.singleConnectionKeyPrefix) }
 
     /// Programs that start another without being the assistant.
     static let passThroughPrograms: Set<String> = ["sh", "bash", "dash", "zsh", "fish", "env"]
+
+    /// Programs that run code named on their command line, by name without a version (`python3.12` is `python`).
+    static let interpreters: Set<String> = [
+        "node", "nodejs", "bun", "deno", "python", "pypy", "ruby", "perl", "php", "java", "lua", "luajit",
+        "osascript", "tclsh", "wish", "pwsh", "uv", "electron",
+    ]
+
+    static func isInterpreter(_ path: String) -> Bool {
+        var name = Substring(URL(fileURLWithPath: path).lastPathComponent.lowercased())
+        if name.hasSuffix(".exe") { name = name.dropLast(4) }
+        while let last = name.last, last.isNumber || last == "." || last == "-" { name = name.dropLast() }
+        return interpreters.contains(String(name))
+    }
 
     /// The peer of the connected `AF_UNIX` socket `fd`, or `nil` when the system does not say which program it is,
     /// or the program that started it has ended.

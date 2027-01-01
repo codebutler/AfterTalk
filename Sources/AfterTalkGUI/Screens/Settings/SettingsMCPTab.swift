@@ -191,7 +191,8 @@ extension SettingsScreen {
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), statusCol)
 
                         TableNextColumn()
-                        Text(row.program.isEmpty ? row.transportDescription : "Started by \(row.program)")
+                        let once = row.isSingleConnection ? ", for this connection only" : ""
+                        Text(row.program.isEmpty ? row.transportDescription : "Started by \(row.program)\(once)")
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
@@ -241,7 +242,8 @@ extension SettingsScreen {
 
                         TableNextColumn()
                         let approvedOn = "Approved \(Self.mcpDateTimeFormatter.string(from: row.approvedAt))"
-                        Text(row.program.map { "Started by \($0), \(approvedOn.lowercased())" } ?? approvedOn)
+                        let scope = row.isSingleConnection ? "for this connection only" : approvedOn.lowercased()
+                        Text(row.program.map { "Started by \($0), \(scope)" } ?? approvedOn)
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()

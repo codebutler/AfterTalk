@@ -809,6 +809,52 @@ struct MCPHardeningTests {
         #expect(reloaded.first { $0.id == approval }?.approvalKey == Self.peer("Agent").approvalKey)
     }
 
+    @Test("A program started by an interpreter is asked for on each connection, and its approval is not kept")
+    func interpreterLaunchersAreAskedEachTime() async throws {
+        #expect(MCPLocalPeer.isInterpreter("/usr/bin/python3.12"))
+        #expect(MCPLocalPeer.isInterpreter("/opt/homebrew/bin/node"))
+        #expect(!MCPLocalPeer.isInterpreter("/usr/local/bin/claude"))
+        let first = MCPLocalPeer(executablePath: "/usr/bin/aft", launcherPath: "/usr/bin/node")
+        let second = MCPLocalPeer(executablePath: "/usr/bin/aft", launcherPath: "/usr/bin/node")
+        #expect(first.isSingleConnection && second.isSingleConnection)
+        #expect(first.approvalKey != second.approvalKey)
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("approved.json")
+        let store = MCPApprovalStore(storageURL: url)
+        await store.preApprove(name: "Agent", approvalKey: Self.peer("Agent").approvalKey)
+        func ask(_ peer: MCPLocalPeer) -> Task<String?, Never> {
+            Task {
+                await store.authorizeClient(
+                    name: "Agent", version: "1", transportDescription: "t",
+                    approvalKey: peer.approvalKey, program: peer.launcherPath
+                )
+            }
+        }
+        let asking = ask(first)
+        let request = try #require(try await Self.pending(in: store, count: 1).first)
+        #expect(request.isSingleConnection)
+        await store.approve(requestID: request.id)
+        let approval = try #require(await asking.value)
+        let connection = await store.registerConnection(
+            clientID: approval, clientName: "Agent", version: "1", transportDescription: "t", disconnect: {}
+        )
+        #expect(await store.isApproved(clientID: approval))
+
+        // Another connection from the same interpreter is asked for again, not given that approval.
+        let other = ask(second)
+        await store.deny(requestID: try #require(try await Self.pending(in: store, count: 1).first).id)
+        #expect(await other.value == nil)
+        let saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        #expect(saved.map { $0["id"] as? String } == [await store.snapshot().approvedClients.first { !$0.isSingleConnection }?.id])
+
+        // The approval ends with its connection.
+        await store.unregisterConnection(id: connection)
+        #expect(await !store.isApproved(clientID: approval))
+        #expect(await store.snapshot().approvedClients.count == 1)
+    }
+
     @Test("The socket's peer is the program the system reports")
     func socketPeer() throws {
         var sockets: [Int32] = [0, 0]
