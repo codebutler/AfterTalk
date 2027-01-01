@@ -335,7 +335,22 @@ public enum DaemonServiceSnapshots {
                 "no_route_drops": .int(Int(snap.stats.noRouteDrops)),
                 "checksum_drops": .int(Int(snap.stats.checksumDrops)),
                 "bogus_source_drops": .int(Int(snap.stats.bogusSourceDrops)),
+                "firewall_drops": .int(Int(snap.stats.firewallDrops)),
             ]),
+            "blocked": .array(PacketFirewallLog.shared.snapshot().map(encodeBlockedTraffic)),
+        ])
+    }
+
+    /// The sender chose the addresses, so they prove nothing about who it is.
+    private static func encodeBlockedTraffic(_ b: BlockedTraffic) -> DaemonValue {
+        .object([
+            "origin": .string(b.origin),
+            "source": .string(b.source),
+            "destination": .string(b.destination),
+            "rule": .string(b.rule.rawValue),
+            "reason": .string(b.rule.displayName),
+            "count": .int(b.count),
+            "last_seen": .string(b.lastSeen.ISO8601Format()),
         ])
     }
 

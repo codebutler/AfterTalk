@@ -954,9 +954,11 @@ let serviceContractAnswers: [String: String] = [
         """#,
     "router": #"""
         # start
+        blocked = []
         counters.bogus_source_drops = 0
         counters.checksum_drops = 0
         counters.dropped = 0
+        counters.firewall_drops = 0
         counters.forwarded = 0
         counters.hop_limit_drops = 0
         counters.local_delivered = 0
@@ -996,9 +998,11 @@ let serviceContractAnswers: [String: String] = [
         # dance
         error: Unsupported action 'dance' for service kind 'router'.
         # status
+        blocked = []
         counters.bogus_source_drops = 0
         counters.checksum_drops = 0
         counters.dropped = 0
+        counters.firewall_drops = 0
         counters.forwarded = 0
         counters.hop_limit_drops = 0
         counters.local_delivered = 0

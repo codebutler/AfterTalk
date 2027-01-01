@@ -69,14 +69,11 @@ struct PPCTransportOptions: ParsableArguments {
     ) async throws -> AppleTalkAddress {
         if let address = try? AddressParser.parseAddress(host) { return address }
 
-        let hosts = try await PPCClient.discoverHosts(
-            io: io,
-            localAddress: localAddress,
-            replySocket: replySocket,
-            zone: zone,
-            timeout: .seconds(max(0.5, timeout))
-        )
-        if let match = hosts.first(where: { $0.name.lowercased() == host.lowercased() }) {
+        if let match = try await AppleTalkZoneDiscovery.findHost(
+            named: host, types: [PPCConstants.nbpType],
+            io: io, localAddress: localAddress, replySocket: replySocket,
+            router: nil, targetZone: zone, timeout: .seconds(max(0.5, timeout))
+        ) {
             return match.address
         }
         throw ValidationError("Could not find PPCToolBox host '\(host)' in zone '\(zone)'. Run 'aft ppc hosts' to list available hosts.")
