@@ -10,6 +10,7 @@ import Glibc
 #elseif canImport(Darwin)
 import Darwin
 #endif
+import TestSupport
 import Testing
 @testable import RetroProxy
 #if !os(WASI)
@@ -17,15 +18,6 @@ import NIOCore
 import NIOPosix
 import NIOSSL
 #endif
-
-/// Runs `body` on a thread with the stack size of a Dispatch worker.
-private func onSmallStack<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
-    await withCheckedContinuation { continuation in
-        let thread = Thread { continuation.resume(returning: body()) }
-        thread.stackSize = 512 * 1024
-        thread.start()
-    }
-}
 
 @Suite("Retro Proxy: Hostile Documents")
 struct RetroProxyHostileDocumentTests {
