@@ -182,8 +182,9 @@ public enum MCPToolRegistrar {
         ])
     }
 
-    static func reqString(_ args: [String: Value], _ key: String) throws -> String {
-        guard let str = args[key]?.stringValue, !str.isEmpty else {
+    /// A string that must be there. It may be empty only when `allowingEmpty` is set.
+    static func reqString(_ args: [String: Value], _ key: String, allowingEmpty: Bool = false) throws -> String {
+        guard let str = args[key]?.stringValue, allowingEmpty || !str.isEmpty else {
             throw AfterTalkMCPError.invalidArgument("Missing required string parameter '\(key)'.")
         }
         return str

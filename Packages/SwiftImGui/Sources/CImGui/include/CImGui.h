@@ -48,6 +48,20 @@ inline ImFont* CImGui_MergeFontFromFile(const char* path, float sizePixels) {
     return ImGui::GetIO().Fonts->AddFontFromFileTTF(path, sizePixels, &cfg);
 }
 
+// Characters that are colored pictures, such as emoji (picture_font.cpp).
+enum {
+    CImGui_PictureKind_None,     // The character has no picture.
+    CImGui_PictureKind_Picture,
+    CImGui_PictureKind_Hidden,   // The character only changes the one before it, and takes no room.
+    CImGui_PictureSize = 32,     // Width and height of a picture in pixels.
+};
+typedef int  (*CImGui_PictureKindFn)(uint32_t codepoint);
+// Writes the picture's pixels: red, green, blue and alpha, not multiplied. False if that fails.
+typedef bool (*CImGui_PictureLoadFn)(uint32_t codepoint, uint8_t* pixels);
+void CImGui_SetPictureFont(CImGui_PictureKindFn kind, CImGui_PictureLoadFn load);
+// Lets `font` show the pictures of all characters that it lacks.
+void CImGui_MergePictureFont(ImFont* font);
+
 // Set the Platinum window chrome color scheme at runtime.
 // Pass the 5 scheme colors (c0 through c4) as RGB bytes.
 #ifdef __cplusplus
@@ -276,7 +290,7 @@ bool CImGui_InitOpenGLLoaderForSDL3(void);
 const char* CImGui_GLGetVersionString(void);
 void CImGui_GLClearViewport(int width, int height, float r, float g, float b, float a);
 void CImGui_GLReadPixelsRGBA(int width, int height, void* outPixels);
-uint8_t* CImGui_DecodePNG(const void* data, size_t len, int* outWidth, int* outHeight);
+uint8_t* CImGui_DecodePNG(const void* data, size_t len, size_t maxPixels, int* outWidth, int* outHeight);
 void CImGui_FreeBuffer(void* ptr);
 bool CImGui_WritePNG(const char* path, const void* rgba, int width, int height, bool flipVertical);
 #endif

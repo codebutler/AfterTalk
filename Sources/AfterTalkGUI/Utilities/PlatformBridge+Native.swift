@@ -63,6 +63,11 @@ extension PlatformBridge {
         return CImGui_LoadFontFromFile(url.path, pixelSize)
     }
 
+    nonisolated static func loadBundledData(named name: String, in folder: String) -> Data? {
+        AppResources.bundle.url(forResource: name, withExtension: nil, subdirectory: folder)
+            .flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }
+    }
+
     static func loadSystemMonospaceFont(pixelSize: Float) -> UnsafeMutablePointer<ImFont>? {
         let monoCandidates = [
             "/System/Library/Fonts/Monaco.ttf",
@@ -565,31 +570,13 @@ extension PlatformBridge {
 
     nonisolated static func decodePNG(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {
         #if os(macOS)
-        guard let image = NSImage(data: data),
-              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            return nil
-        }
-        let width = cgImage.width
-        let height = cgImage.height
-        guard width > 0, height > 0 else { return nil }
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        guard let context = CGContext(
-            data: &rgba,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        ) else { return nil }
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return (rgba, width, height)
+        return decodeImage(data)
         #else
         var w: Int32 = 0
         var h: Int32 = 0
         guard let rawPtr = data.withUnsafeBytes({ buf -> UnsafeMutablePointer<UInt8>? in
             guard let base = buf.baseAddress else { return nil }
-            return CImGui_DecodePNG(base, buf.count, &w, &h)
+            return CImGui_DecodePNG(base, buf.count, PreviewImageSize.maxPixels, &w, &h)
         }) else {
             return nil
         }
@@ -605,12 +592,16 @@ extension PlatformBridge {
     nonisolated static func decodeImage(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {
         #if os(macOS)
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let declaredWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+              let declaredHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+              PreviewImageSize.canDecode(width: declaredWidth, height: declaredHeight),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return nil
         }
         let width = cgImage.width
         let height = cgImage.height
-        guard width > 0, height > 0 else { return nil }
+        guard PreviewImageSize.canDecode(width: width, height: height) else { return nil }
         var rgba = [UInt8](repeating: 0, count: width * height * 4)
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard let ctx = CGContext(

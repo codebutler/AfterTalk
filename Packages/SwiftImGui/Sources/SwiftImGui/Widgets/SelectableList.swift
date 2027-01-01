@@ -24,6 +24,7 @@ public struct SelectableList: UIComponent {
     private var _rowSectionHeader: ((Int) -> String?)?
     private var _typeAheadLabels: ((Int) -> String?)?
     private var _sectionHeaderFont: UnsafeMutablePointer<ImFont>?
+    private var _rowID: ((Int) -> String)?
     private var _rowHeight: Float?
     private var _rowInset: Float = 0
     private var _centersRows = false
@@ -49,6 +50,14 @@ public struct SelectableList: UIComponent {
     public func rowContextMenu(@UIBuilder _ builder: @escaping @MainActor (Int) -> Void) -> SelectableList {
         var copy = self
         copy._rowContextMenu = builder
+        return copy
+    }
+
+    /// Gives each row an ID that stays with its item when rows are added above it. Without it, an open context menu
+    /// belongs to the place in the list and can act on another item.
+    public func rowID(_ id: @escaping (Int) -> String) -> SelectableList {
+        var copy = self
+        copy._rowID = id
         return copy
     }
 
@@ -144,7 +153,7 @@ public struct SelectableList: UIComponent {
             }
 
             for i in 0..<count {
-                ImGui.PushID(Int32(i))
+                if let id = _rowID?(i) { id.withCString { ImGui.PushID($0) } } else { ImGui.PushID(Int32(i)) }
 
                 if let headerTitle = _rowSectionHeader?(i) {
                     if i > 0 {
@@ -278,7 +287,7 @@ public struct SelectableList: UIComponent {
                         (io.pointee.KeyShift && ImGui.IsKeyPressed(ImGuiKey_F10, false))
                     )
                     if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
-                        let popupKey = "##sellist_\(rowID)_row_\(i)"
+                        let popupKey = "##sellist_\(rowID)"
                         if itemHovered && ImGui.IsMouseReleased(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue)) {
                             selection.setIfChanged(Int32(i))
                             NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImGui.GetMousePos())
@@ -296,13 +305,13 @@ public struct SelectableList: UIComponent {
                     } else {
                         if keyboardMenuKey {
                             selection.setIfChanged(Int32(i))
-                            ImGui.OpenPopup("##sellist_ctx_\(i)", 0)
+                            ImGui.OpenPopup("##sellist_ctx", 0)
                         }
                         if ImGui.BeginPopupContextItem(nil, ImGuiPopupFlags(ImGuiPopupFlags_MouseButtonRight.rawValue)) {
                             rowContextMenu(i)
                             ImGui.EndPopup()
                         }
-                        if ImGui.BeginPopup("##sellist_ctx_\(i)", 0) {
+                        if ImGui.BeginPopup("##sellist_ctx", 0) {
                             rowContextMenu(i)
                             ImGui.EndPopup()
                         }

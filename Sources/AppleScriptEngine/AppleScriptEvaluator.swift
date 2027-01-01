@@ -1372,6 +1372,25 @@ private final class ExecutionContext {
 
     // MARK: - Nested Object Specifier (`'obj '`) & `whose` (`'test'`) Construction
 
+    /// The element with a number or a name. A real without a fraction is a number too: `file (4 / 2)` is file 2.
+    private func elementSpecifier(
+        _ classCode: AEFourCC, selector: AppleScriptValue, of container: PPCToolbox.AEDesc, at loc: AppleScriptSourceLocation?
+    ) throws -> AEObjectSpecifier {
+        switch selector {
+        case .integer(let index):
+            return .element(classCode, index: Int32(clamping: index), of: container)
+        case .real(let number):
+            if let index = Int64(exactly: number) { return .element(classCode, index: Int32(clamping: index), of: container) }
+        case .string(let name):
+            return .element(classCode, named: name, of: container)
+        default:
+            break
+        }
+        throw AppleScriptError.runtimeError(
+            message: "Element selector must be an integer index or string name.", number: -1700, location: loc
+        )
+    }
+
     private func buildObjectSpecifier(
         _ node: ObjectRefNode,
         resolver: AppleScriptTermResolver,
@@ -1413,19 +1432,7 @@ private final class ExecutionContext {
                     location: loc
                 )
             }
-            let selVal = try await evalExpression(indexExpr)
-            switch selVal {
-            case .integer(let idx):
-                return AEObjectSpecifier.element(classCode, index: Int32(clamping: idx), of: container)
-            case .string(let name):
-                return AEObjectSpecifier.element(classCode, named: name, of: container)
-            default:
-                throw AppleScriptError.runtimeError(
-                    message: "Element selector must be an integer index or string name.",
-                    number: -1700,
-                    location: loc
-                )
-            }
+            return try elementSpecifier(classCode, selector: try await evalExpression(indexExpr), of: container, at: loc)
 
         case .elementOrdinal(let className, let ordinal, let inner):
             let container = try await buildContainerDesc(inner, resolver: resolver, baseContainer: baseContainer, at: loc)
@@ -1471,18 +1478,11 @@ private final class ExecutionContext {
             }
             let startVal = try await evalExpression(fromExpr)
             let stopVal = try await evalExpression(toExpr)
-            let startSpec: AEObjectSpecifier
-            if case .integer(let i) = startVal {
-                startSpec = AEObjectSpecifier.element(classCode, index: Int32(clamping: i), of: .null)
-            } else {
-                startSpec = AEObjectSpecifier.element(classCode, named: startVal.stringValue, of: .null)
-            }
-            let stopSpec: AEObjectSpecifier
-            if case .integer(let i) = stopVal {
-                stopSpec = AEObjectSpecifier.element(classCode, index: Int32(clamping: i), of: .null)
-            } else {
-                stopSpec = AEObjectSpecifier.element(classCode, named: stopVal.stringValue, of: .null)
-            }
+            // The ends of a range are in the container of the range, whatever that is (*Inside Macintosh: IAC*, Ch. 6,
+            // "Key Data for a Range").
+            let rangeContainer = PPCToolbox.AEDesc.raw(type: AEConstants.typeCurrentContainer, data: Data())
+            let startSpec = try elementSpecifier(classCode, selector: startVal, of: rangeContainer, at: loc)
+            let stopSpec = try elementSpecifier(classCode, selector: stopVal, of: rangeContainer, at: loc)
             return try resolver.makeRangeSpecifier(
                 className: className,
                 startBoundary: startSpec,

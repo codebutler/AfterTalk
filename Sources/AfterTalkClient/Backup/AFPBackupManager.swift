@@ -129,13 +129,24 @@ public actor AFPBackupManager {
             throw AFPBackupError.invalidConfiguration("Destination folder path cannot be empty.")
         }
 
-        // Passwords in memory are for the server and user they were given for.
+        // Passwords are for the server and user they were given for. Those of a saved server belong to that server.
         func account(_ job: AFPBackupJobConfig) -> [String] {
             let transport = job.transport
             return [transport.transportType, transport.host, String(transport.port), transport.interface ?? "", job.username]
         }
         if let old = jobs.first(where: { $0.id == job.id }), account(old) != account(job) {
             unsavedCredentials.removeValue(forKey: job.id)
+            if let credentialsStore {
+                // Also when the target is linked to a saved server now: it can have a password of its own from before.
+                var unlinked = old
+                unlinked.transport.savedServerKey = nil
+                do {
+                    try credentialsStore.removeAll(serverKey: unlinked.credentialKey)
+                } catch {
+                    throw AFPBackupError.invalidConfiguration(
+                        "The password of the earlier server could not be removed: \(error.localizedDescription)")
+                }
+            }
         }
         if let credentials { keep(credentials, for: job) }
 
@@ -363,17 +374,15 @@ public actor AFPBackupManager {
             ))
 
             let session = try await opener(job, resolvedCreds)
-            defer {
-                Task { await session.disconnect() }
+            return try await Self.loggingOut(of: session) {
+                try await AFPBackupEngine.runBackup(
+                    session: session,
+                    config: job,
+                    volumePassword: resolvedCreds.volumePassword,
+                    dryRun: dryRun,
+                    progress: reportProgress
+                )
             }
-
-            return try await AFPBackupEngine.runBackup(
-                session: session,
-                config: job,
-                volumePassword: resolvedCreds.volumePassword,
-                dryRun: dryRun,
-                progress: reportProgress
-            )
         }
 
         runningTasks[jobID] = RunningBackup(token: runToken, task: task)
@@ -387,9 +396,10 @@ public actor AFPBackupManager {
                 runningTasks.removeValue(forKey: jobID)
                 activeProgress.removeValue(forKey: jobID)
             }
-            if !dryRun {
-                let updated = await AFPBackupEngine.listSnapshots(in: job.destinationPath, jobID: job.id)
-                if jobs.contains(where: { $0.id == jobID }) {
+            // The destination may have been changed during the run.
+            if !dryRun, let destination = jobs.first(where: { $0.id == jobID })?.destinationPath {
+                let updated = await AFPBackupEngine.listSnapshots(in: destination, jobID: jobID)
+                if jobs.contains(where: { $0.id == jobID && $0.destinationPath == destination }) {
                     snapshotCache[jobID] = updated
                 }
             }
@@ -448,16 +458,32 @@ public actor AFPBackupManager {
         ))
         let resolvedCreds = resolveCredentials(for: config, override: credentials)
         let session = try await sessionOpener(config, resolvedCreds)
-        defer {
-            Task { await session.disconnect() }
+        return try await Self.loggingOut(of: session) { [config] in
+            try await AFPBackupEngine.runBackup(
+                session: session,
+                config: config,
+                volumePassword: resolvedCreds.volumePassword,
+                dryRun: dryRun,
+                progress: progress
+            )
         }
-        return try await AFPBackupEngine.runBackup(
-            session: session,
-            config: config,
-            volumePassword: resolvedCreds.volumePassword,
-            dryRun: dryRun,
-            progress: progress
-        )
+    }
+
+    /// Returns the result of `backUp` once the server knows that the session is over. A command that ended before
+    /// would leave the Mac with a session until it times out (2 minutes, *Inside AppleTalk, 2nd Ed.*, Ch. 11).
+    private static func loggingOut(
+        of session: AFPSession,
+        after backUp: @Sendable () async throws -> AFPBackupSnapshotManifest
+    ) async throws -> AFPBackupSnapshotManifest {
+        let result: Result<AFPBackupSnapshotManifest, any Error>
+        do {
+            result = .success(try await backUp())
+        } catch {
+            result = .failure(error)
+        }
+        // A cancelled task can't send requests, so another one does.
+        await Task { await session.disconnect() }.value
+        return try result.get()
     }
 
     /// Cancels an active backup run for `jobID`, if one is running.

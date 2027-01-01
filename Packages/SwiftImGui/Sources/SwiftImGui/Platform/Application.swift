@@ -65,6 +65,8 @@ public final class Application {
 
     /// Optional callback to veto or confirm application termination (e.g., when background services are running).
     @MainActor public static var onShouldTerminate: (() -> NSApplication.TerminateReply)?
+    /// What to finish before the program ends, once it may quit. It goes on drawing and handling events meanwhile.
+    @MainActor public static var onFinishQuitting: (@MainActor () async -> Void)?
 
     /// True whenever an active view animation (e.g., Network Map packet pulses, transceiver LEDs,
     /// or smooth camera pan) requires continuous animation frames; `false` at rest.
@@ -571,6 +573,7 @@ public final class Application {
 private class AppDelegate: NSObject, NSApplicationDelegate {
     var showsMainWindow: Bool
     var onWillTerminate: (() -> Void)?
+    private var isFinishing = false
 
     init(showsMainWindow: Bool = true, onWillTerminate: (() -> Void)? = nil) {
         self.showsMainWindow = showsMainWindow
@@ -596,7 +599,15 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
-            Application.onShouldTerminate?() ?? .terminateNow
+            if isFinishing { return .terminateLater }
+            let reply = Application.onShouldTerminate?() ?? .terminateNow
+            guard reply == .terminateNow, let finish = Application.onFinishQuitting else { return reply }
+            isFinishing = true
+            Task { @MainActor in
+                await finish()
+                NSApplication.shared.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
         }
     }
 
@@ -844,6 +855,13 @@ public final class Application {
     @MainActor public static var onOpenURLs: (([URL]) -> Void)?
     /// Optional callback that returns `false` to keep the application running, for example while it asks the user.
     @MainActor public static var onShouldQuit: (() -> Bool)?
+    /// What to finish before the program ends, once it may quit. It goes on drawing and handling events meanwhile.
+    @MainActor public static var onFinishQuitting: (@MainActor () async -> Void)?
+    @MainActor private static var isFinishing = false
+    /// The app's menus. There is no menu bar here, but Ctrl with the key of a menu item runs the item.
+    @MainActor public static var menus: [any MenuBarElement] = []
+    /// Whether the focused window takes all keys with Ctrl itself, because it controls another computer.
+    @MainActor public static var forwardsControlKeys: () -> Bool = { false }
     @MainActor public static private(set) var needsAnimationFrame: Bool = false
     private static let redrawLock = NSLock()
     nonisolated(unsafe) private static var pendingRedrawFlag: Bool = false
@@ -983,10 +1001,20 @@ public final class Application {
         shutdown()
     }
 
-    /// Signals the application to quit after the current frame, unless `onShouldQuit` refuses.
+    /// Signals the application to quit, unless `onShouldQuit` refuses. It ends after `onFinishQuitting`.
     @MainActor
     public static func quit() {
-        guard onShouldQuit?() ?? true else { return }
+        guard !isFinishing, onShouldQuit?() ?? true else { return }
+        guard let onFinishQuitting else { return endRunLoop() }
+        isFinishing = true
+        Task { @MainActor in
+            await onFinishQuitting()
+            endRunLoop()
+        }
+    }
+
+    @MainActor
+    private static func endRunLoop() {
         activeInstance?.running = false
         shared.running = false
     }

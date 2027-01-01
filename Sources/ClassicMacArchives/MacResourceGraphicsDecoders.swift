@@ -678,8 +678,9 @@ public struct MacCicnResource: Sendable, Equatable {
               let bmapBounds = MacRect.read(from: data, at: 70) else {
             return nil
         }
-        let maskRowBytes = Int(data.readUInt16(at: 54))
-        let bmapRowBytes = Int(data.readUInt16(at: 68))
+        // The upper bits of `rowBytes` are flags (*Inside Macintosh: Imaging With QuickDraw*, p. 4-46).
+        let maskRowBytes = Int(data.readUInt16(at: 54) & 0x1FFF)
+        let bmapRowBytes = Int(data.readUInt16(at: 68) & 0x1FFF)
 
         let width = pm.width > 0 ? pm.width : max(maskBounds.width, bmapBounds.width)
         let height = pm.height > 0 ? pm.height : max(maskBounds.height, bmapBounds.height)
@@ -687,6 +688,9 @@ public struct MacCicnResource: Sendable, Equatable {
 
         let maskHeight = maskBounds.height > 0 ? maskBounds.height : height
         let bmapHeight = bmapBounds.height > 0 ? bmapBounds.height : height
+
+        // Like the icon itself. `Int` has 32 bits in the browser, where larger products would overflow.
+        guard maskHeight <= 256, bmapHeight <= 256 else { return nil }
 
         let maskOffset = 82
         let maskSize = maskRowBytes * maskHeight

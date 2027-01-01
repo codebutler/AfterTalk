@@ -556,8 +556,8 @@ struct TimbuktuCommand: AsyncParsableCommand {
                     let data = try Data(contentsOf: URL(fileURLWithPath: file))
                     if MacPNGDecoder.looksLikePNG(data) {
                         content = MacClipboardContent(pngImage: data)
-                    } else if MacPICTDecoder.looksLikePICT(data) {
-                        content = MacClipboardContent(rawFlavors: [MacScrapFlavor(type: MacScrapFlavor.typePICT, data: data)])
+                    } else if let picture = MacPICTDecoder.pictureData(in: data) {
+                        content = MacClipboardContent(rawFlavors: [MacScrapFlavor(type: MacScrapFlavor.typePICT, data: picture)])
                     } else if let str = String(data: data, encoding: .utf8) {
                         content = MacClipboardContent(text: str)
                     } else {

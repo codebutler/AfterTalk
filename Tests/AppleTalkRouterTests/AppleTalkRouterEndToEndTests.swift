@@ -1341,6 +1341,7 @@ struct AppleTalkRouterEndToEndTests {
         #expect(exportForAurpB == [100], "AURP B must ONLY receive LocalLAN (100), NEVER AURP A (400) or P2P routes")
 
         // Verify Router B's live routing table learned ONLY LocalLAN (100-105) over AURP and NEVER AURP A or P2P!
+        #expect(await eventually(within: .seconds(60)) { await routerAurpB.snapshot().routes.contains { $0.networkRange.start == 100 } })
         let snapAurpB = await routerAurpB.snapshot()
         let aurpBRouteStarts = Set(snapAurpB.routes.map(\.networkRange.start))
         #expect(aurpBRouteStarts.contains(100), "Router B must learn Hub's LocalLAN (100) over AURP")

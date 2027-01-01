@@ -157,6 +157,43 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
     /// See ``AppleTalkSocketHost/isPrinterSocket(_:)``.
     public var printerSockets: any AppleTalkSocketSource { sharedHost?.printerSockets ?? self }
 
+    // MARK: - Names
+
+    /// The names that servers have registered on this network now.
+    var registeredNames: [NBPName] {
+        var all = lock.withLock { hosts.map(\.host) }
+        if let sharedHost { all.append(sharedHost) }
+        return all.flatMap(\.registeredNames).map { NBPName(object: $0.object, type: $0.type, zone: $0.zone) }
+    }
+
+    /// The addresses of this computer's nodes on this network.
+    var ownAddresses: [AppleTalkAddress] {
+        var all = lock.withLock { hosts.map(\.host) }
+        if let sharedHost { all.append(sharedHost) }
+        return all.compactMap(\.address)
+    }
+
+    /// The nodes that answer for `name`. Call it only while ``networksInReach()`` is not running, because both read
+    /// from one socket.
+    func nodes(named name: NBPName) async -> [AppleTalkAddress] {
+        guard let socket = lock.withLock({ ownSocket }) else { return [] }
+        let address = socket.boundAddress
+        // A router asks on all cables of the zone, and Macs list the servers of all of them together.
+        let router = await AppleTalkZoneDiscovery.probeRouter(
+            io: socket, replySocket: address.socket, timeout: .milliseconds(400)
+        )
+        let found = try? await AppleTalkZoneDiscovery.nbpLookup(
+            io: socket, localAddress: address, replySocket: address.socket, router: router,
+            object: name.object, type: name.type, zone: name.zone,
+            timeout: .milliseconds(900), retryInterval: .milliseconds(300)
+        )
+        // A name can hold characters that stand for others in a lookup (Ch. 7 p. 7-6).
+        return (found ?? []).filter {
+            AppleTalkNameCodec.equalsCaseInsensitive($0.object, name.object)
+                && AppleTalkNameCodec.equalsCaseInsensitive($0.type, name.type)
+        }.map { AppleTalkAddress(network: $0.network, node: $0.node, socket: 0) }
+    }
+
     // MARK: - Networks that lead to the same place
 
     /// For which names on this network lookups stay unanswered (``AppleTalkSocketHost/hidden``).

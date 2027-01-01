@@ -241,7 +241,7 @@ struct Put: AsyncParsableCommand {
                         volumeID: volumeID,
                         directoryID: parentID,
                         path: remoteFileName,
-                        finderInfo: entry.finderInfo,
+                        finderInfo: entry.finderInfo?.forNewItem,
                         creationDate: entry.creationDate,
                         modificationDate: entry.modificationDate
                     )
@@ -260,7 +260,7 @@ struct Put: AsyncParsableCommand {
                 volumeID: volumeID,
                 directoryID: record.parentID,
                 path: record.name,
-                finderInfo: dirMeta.finderInfo,
+                finderInfo: dirMeta.finderInfo?.forNewItem,
                 creationDate: dirMeta.creationDate,
                 modificationDate: dirMeta.modificationDate
             )

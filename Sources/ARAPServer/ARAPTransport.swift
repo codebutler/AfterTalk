@@ -181,6 +181,8 @@ public actor ARAPServer {
 
     private var serialLoopTask: Task<Void, Never>?
     private var serialActive = false
+    /// Why the serial port is not open, while it is tried again.
+    private var serialProblem: String?
 
     private var activeSessions: [String: DialInSessionHandle] = [:]
     /// Failed logins per caller, shared by all sessions: each one allows a single try.
@@ -317,7 +319,8 @@ public actor ARAPServer {
             pppSecondaryDNS: includePPP ? configuration.pppSecondaryDNS : nil,
             clients: sortedClients,
             totalSessionsServed: totalSessionsServed,
-            routerProblem: routerProblem
+            routerProblem: routerProblem,
+            serialProblem: serialProblem
         )
     }
 
@@ -436,6 +439,7 @@ public actor ARAPServer {
         isRunning = false
         startedAt = nil
         serialActive = false
+        serialProblem = nil
 
         serialLoopTask?.cancel()
         serialLoopTask = nil
@@ -632,18 +636,18 @@ public actor ARAPServer {
             baudRate: configuration.serialBaudRate,
             hardwareFlowControl: configuration.serialHardwareFlowControl
         )
-        serialActive = true
-
         serialLoopTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, await self.isRunning else { break }
                 let port = POSIXSerialPort(path: devicePath, configuration: serialCfg)
                 do {
                     let session = try await self.acceptStream(port, isTCP: false)
+                    await self.noteSerialPort(problem: nil)
                     await session.waitForCompletion()
                 } catch {
                     serverLogger.warning("Dial-In serial port '\(devicePath)' open/run failed: \(error.localizedDescription)")
                     await port.close()
+                    await self.noteSerialPort(problem: error.localizedDescription)
                     // Brief backoff before retrying serial port open.
                     try? await Task.sleep(for: .seconds(2))
                 }
@@ -651,6 +655,14 @@ public actor ARAPServer {
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
+    }
+
+    /// Remembers whether the serial port could be opened, and reports it if that changed.
+    private func noteSerialPort(problem: String?) {
+        guard isRunning, serialActive != (problem == nil) || serialProblem != problem else { return }
+        serialActive = problem == nil
+        serialProblem = problem
+        notifyUpdate()
     }
 
     // MARK: - SwiftNIO TCP Listener (WiModem232 / Emulator Serial-over-TCP)

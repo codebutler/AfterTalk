@@ -16,6 +16,13 @@ extension StandaloneMCPBackend {
 
     // MARK: - Unified Service Lifecycle (`service_*`)
 
+    /// The rules for settings that the client sends. A client of the daemon is on another computer.
+    private var secretSource: ServiceSecretSource {
+        get async {
+            configuration.isRemoteTunnel ? .remoteClient : .mcpClient(credentialStore: await daemonSupervisor.credentialStore)
+        }
+    }
+
     public func listServices(kind: String?) async -> Value {
         await daemonSupervisor.listServices(kind: kind).toMCPValue()
     }
@@ -30,7 +37,7 @@ extension StandaloneMCPBackend {
                 kind: kind,
                 config: daemonCfg,
                 serviceID: serviceID,
-                secrets: .mcpClient(credentialStore: daemonSupervisor.credentialStore)
+                secrets: await secretSource
             )
             if isShuttingDown {
                 if let sid = started["service_id"]?.stringValue {
@@ -77,7 +84,7 @@ extension StandaloneMCPBackend {
                 serviceID: serviceID,
                 action: action,
                 params: daemonParams,
-                secrets: .mcpClient(credentialStore: daemonSupervisor.credentialStore)
+                secrets: await secretSource
             ).toMCPValue()
         } catch {
             throw mapDaemonErrorToMCP(error)

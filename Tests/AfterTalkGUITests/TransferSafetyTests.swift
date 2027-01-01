@@ -546,7 +546,7 @@ struct TransferSafetyTests {
         let second = ANALabMachine(endpoint: ANAClientEndpoint(name: "Second", host: "192.0.2.2"))
         service.machines = [first, second]
         service.selectedMachineID = first.id
-        service.confirmPowerAction(.restart, for: first)
+        service.confirm(.power(.restart), for: first)
         service.selectedMachineID = second.id
         service.machines = [second]
         #expect(service.dialogMachine === first)

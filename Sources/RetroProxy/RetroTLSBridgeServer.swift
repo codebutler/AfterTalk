@@ -154,8 +154,7 @@ public actor RetroTLSBridgeServer {
                         clientChannel.pipeline.addHandler(
                             TLSBridgeClientAcceptHandler(
                                 rule: rule,
-                                bridge: bridgeRef,
-                                eventLoopGroup: elg
+                                bridge: bridgeRef
                             )
                         )
                     }
@@ -239,12 +238,10 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
 
     private let rule: TLSBridgeForwardRule
     private let bridge: RetroTLSBridgeServer
-    private let eventLoopGroup: any EventLoopGroup
 
-    init(rule: TLSBridgeForwardRule, bridge: RetroTLSBridgeServer, eventLoopGroup: any EventLoopGroup) {
+    init(rule: TLSBridgeForwardRule, bridge: RetroTLSBridgeServer) {
         self.rule = rule
         self.bridge = bridge
-        self.eventLoopGroup = eventLoopGroup
     }
 
     func channelActive(context: ChannelHandlerContext) {
@@ -252,7 +249,8 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
         let clientAddr = clientChannel.remoteAddress?.ipAddress ?? clientChannel.remoteAddress?.description ?? "unknown"
         let rule = self.rule
         let bridge = self.bridge
-        let elg = self.eventLoopGroup
+        // Both connections run on one event loop, so neither can end while the other is being set up.
+        let eventLoop = context.eventLoop
 
         // The bridge sends whatever it gets to a configured server, so it serves the local network only.
         let isLocal = clientChannel.remoteAddress.map(ProxyAddressRules.isLocalClient) ?? true
@@ -295,10 +293,20 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
             bridge: bridge
         )
 
+        // Belongs to the upstream channel before its handshake can end or fail. Added later, it would miss a server
+        // that greets or closes at once, and the client would wait for ever.
+        @Sendable func makeUpstreamToClient() -> ProxyByteRelayHandler {
+            ProxyByteRelayHandler(
+                peer: clientChannel,
+                onBytes: { sessionTracker.addBytes($0) },
+                onClose: { sessionTracker.markClosed() }
+            )
+        }
+
         if rule.startTLS == .none {
             // Implicit TLS (RFC 8314 §3 / RFC 8143): wrap the upstream channel in NIOSSL
             // immediately upon TCP connect.
-            let bootstrap = ClientBootstrap(group: elg)
+            let bootstrap = ClientBootstrap(group: eventLoop)
                 .connectTimeout(.seconds(20))
                 .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                 .channelInitializer { upstreamChannel in
@@ -309,6 +317,7 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
                         )
                         try upstreamChannel.pipeline.syncOperations.addHandlers([
                             sslHandler, TLSHandshakeObserver(tracker: sessionTracker, status: "TLS Connected"),
+                            makeUpstreamToClient(),
                         ])
                     }
                 }
@@ -347,9 +356,12 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
                 onUpgraded: { upstreamChannel, greeting in
                     // Added before the server can answer the handshake: this runs on the channel's event loop.
                     do {
-                        try upstreamChannel.pipeline.syncOperations.addHandler(TLSHandshakeObserver(
-                            tracker: sessionTracker, status: "\(rule.startTLS.shortLabel) Connected"
-                        ))
+                        try upstreamChannel.pipeline.syncOperations.addHandlers([
+                            TLSHandshakeObserver(
+                                tracker: sessionTracker, status: "\(rule.startTLS.shortLabel) Connected"
+                            ),
+                            makeUpstreamToClient(),
+                        ])
                     } catch {
                         sessionTracker.markFailed(error)
                         upstreamChannel.close(promise: nil)
@@ -377,7 +389,7 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
                 }
             )
 
-            let bootstrap = ClientBootstrap(group: elg)
+            let bootstrap = ClientBootstrap(group: eventLoop)
                 .connectTimeout(.seconds(20))
                 .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                 .channelInitializer { upstreamChannel in
@@ -417,44 +429,29 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
             onBytes: { tracker.addBytes($0) },
             onClose: { tracker.markClosed() }
         )
-        let upstreamToClient = ProxyByteRelayHandler(
-            peer: clientChannel,
-            onBytes: { tracker.addBytes($0) },
-            onClose: { tracker.markClosed() }
-        )
-
-        upstreamChannel.pipeline.addHandler(upstreamToClient).whenComplete { upResult in
-            guard case .success = upResult else {
+        clientChannel.pipeline.removeHandler(acceptHandler).flatMap {
+            clientChannel.eventLoop.makeCompletedFuture {
+                try clientChannel.pipeline.syncOperations.addHandlers([
+                    IdleStateHandler(allTimeout: idleTimeout),
+                    clientToUpstream,
+                ])
+            }
+        }.whenComplete { clientResult in
+            guard case .success = clientResult else {
                 upstreamChannel.close(promise: nil)
                 clientChannel.close(promise: nil)
                 tracker.markClosed()
                 return
             }
 
-            clientChannel.pipeline.removeHandler(acceptHandler).flatMap {
-                clientChannel.eventLoop.makeCompletedFuture {
-                    try clientChannel.pipeline.syncOperations.addHandlers([
-                        IdleStateHandler(allTimeout: idleTimeout),
-                        clientToUpstream,
-                    ])
-                }
-            }.whenComplete { clientResult in
-                guard case .success = clientResult else {
-                    upstreamChannel.close(promise: nil)
-                    clientChannel.close(promise: nil)
-                    tracker.markClosed()
-                    return
-                }
-
-                // Replay the saved plaintext banner (e.g. SMTP `220`, IMAP `* OK`, POP3 `+OK`)
-                // so the Classic Mac mail client begins its normal session inside TLS.
-                if let greeting = initialGreetingForClient, !greeting.isEmpty {
-                    var buf = clientChannel.allocator.buffer(capacity: greeting.count)
-                    buf.writeBytes(greeting)
-                    clientChannel.writeAndFlush(buf, promise: nil)
-                }
-                _ = clientChannel.setOption(ChannelOptions.autoRead, value: true)
+            // Replay the saved plaintext banner (e.g. SMTP `220`, IMAP `* OK`, POP3 `+OK`)
+            // so the Classic Mac mail client begins its normal session inside TLS.
+            if let greeting = initialGreetingForClient, !greeting.isEmpty {
+                var buf = clientChannel.allocator.buffer(capacity: greeting.count)
+                buf.writeBytes(greeting)
+                clientChannel.writeAndFlush(buf, promise: nil)
             }
+            _ = clientChannel.setOption(ChannelOptions.autoRead, value: true)
         }
     }
 }

@@ -87,12 +87,16 @@ void CImGui_DestroyTexture(ImTextureID texID) {
     }
 }
 
-uint8_t* CImGui_DecodePNG(const void* data, size_t len, int* outWidth, int* outHeight) {
+uint8_t* CImGui_DecodePNG(const void* data, size_t len, size_t maxPixels, int* outWidth, int* outHeight) {
     if (!data || len == 0 || !outWidth || !outHeight) return nullptr;
     png_image image;
     memset(&image, 0, sizeof(image));
     image.version = PNG_IMAGE_VERSION;
     if (!png_image_begin_read_from_memory(&image, data, len)) {
+        return nullptr;
+    }
+    if (image.width == 0 || image.height == 0 || image.width > maxPixels / image.height) {
+        png_image_free(&image);
         return nullptr;
     }
     image.format = PNG_FORMAT_RGBA;

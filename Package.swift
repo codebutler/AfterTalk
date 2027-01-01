@@ -657,6 +657,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "ARAPServerTests",
         dependencies: [
+            "TestSupport",
             "ARAPServer", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "MacIPGateway", "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -806,6 +807,7 @@ var packageTargets: [Target] = [
 ]
 
 var crashReportingDependencies: [Target.Dependency] = [
+    "Utilities",
     .product(name: "Logging", package: "swift-log"),
 ]
 

@@ -934,6 +934,18 @@ final class MacNativeWindowHost: NativeWindowHost {
             return false
         }
 
+        // A window that waits for its dialog takes no clicks and keys, and brings the dialog to the front.
+        switch event.type {
+        case .keyDown where event.modifierFlags.contains(.command):
+            break // For the menu bar, such as Quit.
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown:
+            if NativeWindowManager.shared.focusModal(blocking: handle.key) { return true }
+        case .scrollWheel:
+            if NativeWindowManager.shared.isBlockedByModal(windowKey: handle.key) { return true }
+        default:
+            break
+        }
+
         // Dismiss open menu/combo popups when clicking inside a different window.
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             if NativeWindowManager.shared.hasOpenMenuOrComboPopup,

@@ -164,7 +164,9 @@ extension ANACommand {
                         + "sid=0x\(String(share.sessionID, radix: 16)))"
                 )
 
-                do {
+                // Ctrl+C ends the picture, and the rest tells the Mac so and closes the session.
+                let shutdown = ShutdownSignal()
+                let sharing = Task {
                     if let staticImage {
                         _ = try await share.sendFrame(staticImage, forceKeyFrame: true)
                         let deadline: ContinuousClock.Instant? = boundedDuration.map { ContinuousClock.now + $0 }
@@ -192,11 +194,20 @@ extension ANACommand {
                         printLine("Capture backend: \(captureStream.backend)")
                         try await share.stream(from: captureStream, duration: boundedDuration)
                     }
-                } catch is CancellationError {
-                    // Clean shutdown on Ctrl-C / task cancellation.
                 }
+                let stopOnSignal = Task {
+                    await shutdown.wait()
+                    sharing.cancel()
+                }
+                let result = await withTaskCancellationHandler {
+                    await sharing.result
+                } onCancel: {
+                    sharing.cancel()
+                }
+                stopOnSignal.cancel()
 
                 await share.stop()
+                if case .failure(let error) = result, !(error is CancellationError) { throw error }
                 let finalStats = await share.stats
                 print(
                     "Stopped Share Screen to \(host): frames=\(finalStats.framesSent), "

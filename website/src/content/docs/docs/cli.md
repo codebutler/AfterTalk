@@ -178,7 +178,7 @@ Recursively peel nested Classic Mac archives (`.hqx` → `.bin` → `.sit` → `
 
 - **Arguments:** `<archive>` (local path, required), `[<remote-dir>]` (AFP destination directory; omit with `--dry-run` or `--output-dir`)
 - **Local modes:** `--dry-run`, `-o, --output-dir <dir>`
-- **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>`, `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`, `--clear-has-been-inited`
+- **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>`, `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`
 - **AFP connection & auth:** Same host, transport, authentication, and volume flags as [`aft afp connect`](#aft-afp-connect) (`-H/--host`, `-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `-u/--user`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`)
 
 ```bash
@@ -240,7 +240,7 @@ Discover classic AppleTalk printers, send files to vintage printers, host virtua
 | --- | --- | --- |
 | `aft print list` *(alias: `discover`)* | Discover AppleTalk printers via NBP and query live PAP status | `--zone <zone>`, `--timeout <sec>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|epson\|csw6500\|stylewriter\|lw300>` |
 | `aft print status <printer>` | Query PAP status string from a printer | `--type <kind>`, `--zone <zone>` |
-| `aft print send <file>` | Send `.txt`, image, or raw stream to a vintage printer, or `.ps` and `.pdf` to a LaserWriter | `-p, --printer <name\|addr>` (required), `--type <kind>`, `--color`, `--zone <zone>` |
+| `aft print send <file>` | Send `.txt`, an image, or a raw stream to a printer, or `.ps` and `.pdf` to a LaserWriter | `-p, --printer <name\|addr>` (required), `--type <kind>`, `--color`, `--zone <zone>` |
 | `aft print serve` | Host virtual AppleTalk printers and/or RFC 1179 LPR spooler | `--name <name>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|all>`, `--green-bar`, `--output-dir <dir>`, `--output-format <pdf\|png\|raw>`, `--cups-printer <queue>`, `--pdf` / `--no-pdf`, `--zone <zone>`, `--max-jobs <n>`, `--lpr`, `--lpr-only`, `--lpr-host <ip>`, `--lpr-port <515>` |
 | `aft print airprint` *(default: `start`)* | Bridge AppleTalk printers to AirPrint / IPP 2.0 & IPP Everywhere over HTTP & Bonjour (`_ipp._tcp`) | `--bind <0.0.0.0>`, `--port <8631>`, `-p, --printer <name\|object:Type\|net.node.socket>` (repeatable; skips auto-discovery unless `--all` is passed), `--all`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|epson\|csw6500\|lw300>` (repeatable), `--name <name>`, `--color` / `--no-color`, `--bonjour` / `--no-bonjour`, `--zone <*>`, `--timeout <3.0>` |
 | `aft print airprint list` | Discover AppleTalk printers and preview their AirPrint URIs and Bonjour TXT keys | `--zone <*>`, `--timeout <3.0>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|epson\|csw6500\|lw300>`, `--port <8631>` |

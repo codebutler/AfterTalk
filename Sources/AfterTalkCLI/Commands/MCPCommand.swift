@@ -58,7 +58,7 @@ struct MCPCommand: AsyncParsableCommand {
     var bind: String = "127.0.0.1"
 
     @Option(name: .long, help: "TCP port for --transport http (default: 8748)")
-    var port: Int = LocalMCPHTTPServer.defaultPort
+    var port: UInt16 = UInt16(LocalMCPHTTPServer.defaultPort)
 
     @Option(name: .long, help: "Environment variable name holding the Bearer token for --transport http (must be set and not empty). Without this option, a new token is generated and printed at each start")
     var authTokenEnv: String?
@@ -299,7 +299,7 @@ struct MCPCommand: AsyncParsableCommand {
         let token = configuredToken ?? LocalMCPHTTPServer.makeBearerToken()
         let httpServer = LocalMCPHTTPServer(
             bindHost: bind,
-            port: port,
+            port: Int(port),
             bearerToken: token,
             idleTimeout: .seconds(backend.configuration.sessionIdleTimeoutSeconds),
             makeServer: { transportDesc in

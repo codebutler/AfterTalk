@@ -40,6 +40,15 @@ public actor ANASession {
     private let requestTimeout: Duration
 
     private var readerTask: Task<Void, Never>?
+    /// Runs ``doUpkeep()`` from time to time.
+    private var upkeepTask: Task<Void, Never>?
+    private let upkeep: Upkeep
+    private var lastKeepalive = ContinuousClock.now
+    /// Started by ``checkLogin()``.
+    private var loginCheck: Task<Bool, Never>?
+    /// When the workstation last sent a part of its screen, or answered while the screen stayed as it was.
+    internal var lastSignOfLife = ContinuousClock.now
+    var unansweredProbes = 0
     internal var isClosed: Bool = false
 
     /// Pending RPC reply continuations keyed by echoed opcode (`handlerID == 0x0000`).
@@ -68,7 +77,8 @@ public actor ANASession {
     internal var activeShareScreenSession: ANAShareScreenSession?
     /// Classic `0x03 sub=2/3` per-batch received packet bitmap (`PROC_501.bin` `FUN_10002448`:
     /// bit `pktIdx` = `1 << pktIdx` for `pktIdx` in `0...min(31, lastPacketIndex)`).
-    internal var classicBatchFrameSeq: UInt32 = 0
+    /// `nil` until the first packet of a batch arrives.
+    internal var classicBatchFrameSeq: UInt32?
     internal var classicBatchReceivedMask: UInt32 = 0
     /// Whether the batch holds the `endOfFrame` packet that reaches the bottom of the screen.
     internal var classicBatchEndsPicture = false
@@ -107,7 +117,8 @@ public actor ANASession {
         authTier: ANAAuthTier,
         loginReply: ANALoginReply,
         sessionCipher: ANACrypto.AES128ECB?,
-        requestTimeout: Duration
+        requestTimeout: Duration,
+        upkeep: Upkeep = Upkeep()
     ) {
         self.endpoint = endpoint
         self.transport = transport
@@ -115,10 +126,12 @@ public actor ANASession {
         self.loginReply = loginReply
         self.sessionCipher = sessionCipher
         self.requestTimeout = requestTimeout
+        self.upkeep = upkeep
     }
 
     deinit {
         readerTask?.cancel()
+        upkeepTask?.cancel()
         screenStreamContinuation?.finish()
         audioStreamContinuation?.finish()
     }
@@ -144,6 +157,7 @@ public actor ANASession {
     /// Start the background datagram demultiplexing reader loop.
     internal func startReaderLoop() {
         guard readerTask == nil, !isClosed else { return }
+        startUpkeep()
         let xport = self.transport
         readerTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -159,6 +173,92 @@ public actor ANASession {
                 }
             }
         }
+    }
+
+    // MARK: - Keeping the Session Alive
+
+    /// How often a session does what keeps it alive.
+    internal struct Upkeep: Sendable {
+        var interval: Duration = .seconds(10)
+        /// The workstation forgets a session after 120 seconds without a packet
+        /// (`docs/reverse-engineering/01-ana-ard.md` §3.4, "Session Idle Timeout").
+        var keepaliveInterval: Duration = .seconds(50)
+        /// How long an observed screen may send nothing before the workstation is asked whether it is still there.
+        var screenSilence: Duration = .seconds(10)
+    }
+
+    private func startUpkeep() {
+        let interval = upkeep.interval
+        upkeepTask = Task { [weak self] in
+            while (try? await Task.sleep(for: interval)) != nil {
+                guard let self else { return }
+                await self.doUpkeep()
+            }
+        }
+    }
+
+    private func doUpkeep() async {
+        guard !isClosed, !isDisconnecting else { return }
+        if ContinuousClock.now - lastKeepalive >= upkeep.keepaliveInterval {
+            lastKeepalive = .now
+            try? await sendKeepalive()
+        }
+        // An unchanged screen sends nothing, and neither does a Mac that was switched off.
+        guard isObserving, ContinuousClock.now - lastSignOfLife >= upkeep.screenSilence else { return }
+        let askedAt = ContinuousClock.now
+        switch await probeLogin() {
+        case .loggedIn:
+            lastSignOfLife = .now
+            unansweredProbes = 0
+        case .loggedOut:
+            await endLostSession()
+        case .silent:
+            // Its screen may have gone on while the question was lost.
+            guard lastSignOfLife < askedAt else { return }
+            unansweredProbes += 1
+            if unansweredProbes >= 3 { await endLostSession() }
+        }
+    }
+
+    private enum LoginState { case loggedIn, loggedOut, silent }
+
+    /// Asks the workstation whether it still knows this session.
+    private func probeLogin() async -> LoginState {
+        do {
+            _ = try await getPrivileges()
+            return .loggedIn
+        } catch ANAClientError.timeout {
+            return .silent
+        } catch ANAClientError.remoteError(.unauthenticated, _) {
+            return .loggedOut
+        } catch {
+            return isClosed ? .loggedOut : .loggedIn
+        }
+    }
+
+    /// Whether the workstation still answers and knows this session. If not, the session is closed.
+    ///
+    /// A workstation forgets its sessions when it restarts. Ask after a command that got no answer, because one lost
+    /// answer alone proves nothing.
+    @discardableResult
+    public func checkLogin() async -> Bool {
+        if let loginCheck { return await loginCheck.value }
+        let check = Task {
+            let isLoggedIn = await probeLogin() == .loggedIn
+            if !isLoggedIn { await endLostSession() }
+            loginCheck = nil
+            return isLoggedIn
+        }
+        loginCheck = check
+        return await check.value
+    }
+
+    /// Closes a session that the workstation has already forgotten, without a logout.
+    private func endLostSession() async {
+        guard !isClosed else { return }
+        Self.logger.info("The workstation no longer knows this session")
+        handleTransportClosed(error: ANAClientError.sessionClosed)
+        await transport.close()
     }
 
     // MARK: - Status, Privileges, Inventory & Administration Opcodes
@@ -403,11 +503,19 @@ public actor ANASession {
     }
 
     internal func sendRPC(handlerID: UInt16, payload: Data) async throws -> Data {
-        try await sendExpecting(
-            ANADatagram(handlerID: handlerID, payload: payload),
-            isRPCReply: true,
-            key: handlerID
-        )
+        do {
+            let body = try await sendExpecting(
+                ANADatagram(handlerID: handlerID, payload: payload),
+                isRPCReply: true,
+                key: handlerID
+            )
+            // Every later command would fail the same way, so callers have to see that they must log in again.
+            if body.count == 2, statusFromBody(body) == ANAStatusCode.unauthenticated { await endLostSession() }
+            return body
+        } catch let error as ANAClientError {
+            if case .timeout = error, handlerID != ANAOpcodes.getPrivileges { Task { await checkLogin() } }
+            throw error
+        }
     }
 
     private func sendDirectRequest(_ datagram: ANADatagram, expectHandlerID: UInt16) async throws -> Data {
@@ -562,6 +670,7 @@ public actor ANASession {
             return
         }
         if datagram.handlerID == ANAOpcodes.screenControl {
+            if handleIncomingObserveControl(datagram.payload) { return }
             handleIncomingShareScreenControl(datagram.payload)
             return
         }
@@ -603,6 +712,8 @@ public actor ANASession {
         isClosed = true
         readerTask?.cancel()
         readerTask = nil
+        upkeepTask?.cancel()
+        upkeepTask = nil
 
         let rpcs = pendingRPCs
         pendingRPCs.removeAll()

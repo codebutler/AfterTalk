@@ -67,6 +67,58 @@ struct DialInCallTests {
         withExtendedLifetime(bridge) {}
     }
 
+    @Test("A caller can have control characters escaped, and gets the free address that it asks for")
+    func callersWishes() async throws {
+        let (server, client) = VirtualSerialEndpoint.makePair()
+        let bridge = MockPPPNetworkBridge()
+        let session = PPPSession(
+            stream: server,
+            configuration: PPPSessionConfiguration(
+                authPolicy: ARAPAuthPolicy(), authMode: .auto, modemMode: .directRawMNP4, restartTimerMilliseconds: 30_000
+            ), networkBridge: bridge
+        )
+        let peer = TestPPPClientPeer(endpoint: client)
+        try await peer.open()
+        try await session.start()
+
+        func proposal() async throws -> (PPPControlPacket, accm: UInt32?) {
+            while true {
+                guard let packet = PPPControlPacket.decode(try await next(PPPProtocol.lcp, from: peer)),
+                      packet.code == .configureRequest else { continue }
+                let options = try #require(PPPConfigOption.decodeList(packet.data))
+                return (packet, options.first { $0.type == LCPOptionCodec.accm(0).type }.flatMap { LCPOptionCodec.decodeUInt32($0.value) })
+            }
+        }
+        let first = try await proposal()
+        #expect(first.accm == 0)
+        let xonXoff: UInt32 = 0x000A_0000
+        try await peer.sendFrame(protocolID: PPPProtocol.lcp, information: PPPControlPacket(
+            code: .configureNak, identifier: first.0.identifier, data: PPPConfigOption.encodeList([LCPOptionCodec.accm(xonXoff)])
+        ).encode())
+        let second = try await proposal()
+        #expect(second.accm == xonXoff)
+        try await peer.sendFrame(protocolID: PPPProtocol.lcp, information: PPPControlPacket(
+            code: .configureAck, identifier: second.0.identifier, data: second.0.data
+        ).encode())
+        try await peer.sendFrame(protocolID: PPPProtocol.lcp, information: Self.configureRequest.encode())
+
+        let wanted = IPv4Address(192, 168, 200, 77)
+        _ = try await next(PPPProtocol.ipcp, from: peer)
+        // The line puts an XON into the frame.
+        var wire = PPPAsyncFramer().encodeFrame(protocolID: PPPProtocol.ipcp, information: PPPControlPacket(
+            code: .configureRequest, identifier: 9, data: PPPConfigOption.encodeList([IPCPOptionCodec.ipAddress(wanted)])
+        ).encode())
+        wire.insert(0x11, at: wire.startIndex + 6)
+        try await peer.sendRaw(wire)
+        while let answer = PPPControlPacket.decode(try await next(PPPProtocol.ipcp, from: peer)) {
+            guard answer.identifier == 9, answer.code != .configureRequest else { continue }
+            #expect(answer.code == .configureAck)
+            break
+        }
+        #expect(await bridge.activeLeaseCount() == 1)
+        await session.stop()
+    }
+
     @Test("A call that just breaks off is reported as ended, once")
     func endIsReported() async throws {
         let ended = Counter()

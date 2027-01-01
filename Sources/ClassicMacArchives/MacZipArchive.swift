@@ -861,15 +861,15 @@ public struct MacZipArchive: Equatable, Sendable {
         return out
     }
 
-    // MARK: - Pure-Arithmetic UTC MS-DOS Date/Time (WASI / ICU-Free)
+    // MARK: - MS-DOS Date/Time (WASI / ICU-Free)
 
-    /// Convert a `Date` to an MS-DOS `(time, date)` pair (APPNOTE §4.4.6, 2-second resolution, years 1980–2107).
-    static func dosTimeDate(from date: Date?) -> (time: UInt16, date: UInt16) {
+    /// Convert a `Date` to an MS-DOS `(time, date)` pair (APPNOTE §4.4.6, local time, 2-second resolution, years 1980–2107).
+    static func dosTimeDate(from date: Date?, in timeZone: TimeZone = .current) -> (time: UInt16, date: UInt16) {
         guard let date else {
             // 1980-01-01 00:00:00 (minimum valid MS-DOS date)
             return (0, (1 << 5) | 1)
         }
-        let secs = Int64(date.timeIntervalSince1970.rounded(.towardZero))
+        let secs = Int64(timeZone.clockReading(at: date).rounded(.towardZero))
         let days = secs >= 0 ? (secs / 86_400) : ((secs - 86_399) / 86_400)
         let sod = Int(secs - days * 86_400)
         let civil = civilFromDays(days)
@@ -886,8 +886,8 @@ public struct MacZipArchive: Equatable, Sendable {
         return (dosTime, dosDate)
     }
 
-    /// Convert an MS-DOS `(time, date)` pair into a UTC `Date` (APPNOTE §4.4.6).
-    private static func dateFromDOSTime(time: UInt16, date: UInt16) -> Date? {
+    /// Convert an MS-DOS `(time, date)` pair, which is local time, into a `Date` (APPNOTE §4.4.6).
+    static func dateFromDOSTime(time: UInt16, date: UInt16, in timeZone: TimeZone = .current) -> Date? {
         guard date != 0 else { return nil }
         let year = Int((date >> 9) & 0x7F) + 1980
         let month = Int((date >> 5) & 0x0F)
@@ -900,7 +900,7 @@ public struct MacZipArchive: Equatable, Sendable {
 
         let days = daysFromCivil(year: year, month: month, day: day)
         let unixSeconds = days * 86_400 + Int64(hour * 3600 + minute * 60 + second)
-        return Date(timeIntervalSince1970: TimeInterval(unixSeconds))
+        return timeZone.date(ofClockReading: TimeInterval(unixSeconds))
     }
 
     /// Howard Hinnant's civil-from-days algorithm (days since 1970-01-01 -> proleptic Gregorian UTC date).

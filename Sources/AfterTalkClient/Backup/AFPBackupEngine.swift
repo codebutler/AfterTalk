@@ -242,9 +242,8 @@ public enum AFPBackupEngine {
             : try await AFPBackupDiskIO.run { try reserveSnapshotID(from: now, destination: destPath) }
         let folders = AFPBackupSnapshotFolders(id: snapshotID, destination: destPath, contentSubdirectory: contentSubdir)
 
-        let scan: DirectoryScan
         do {
-            scan = try await DirectoryScanner.scan(
+            let scan = try await DirectoryScanner.scan(
                 session: session,
                 remotePath: normalizedSubpath,
                 localBasePath: folders.content.path,
@@ -258,56 +257,57 @@ public enum AFPBackupEngine {
                     ))
                 }
             )
+
+            // 4. Plan which files to copy, and which to hard-link because they have not changed.
+            let plan = try await AFPBackupDiskIO.run {
+                AFPBackupPlan(scan: scan, reusing: reusableSnapshots, content: folders.content)
+            }
+
+            // 5. Bring every file into the staging folder.
+            var run = await AFPBackupRun(
+                plan: plan, folders: folders, config: config, dryRun: dryRun,
+                session: session, volumeID: volumeID, report: progress
+            )
+            let directoriesCreated = dryRun ? 0 : try await run.createFolders()
+            await run.processFiles()
+
+            // 6. Finalize snapshot atomically & persist manifest.json.
+            let completedAt = Date()
+            let manifest = AFPBackupSnapshotManifest(
+                id: snapshotID,
+                jobID: config.id,
+                jobName: config.name,
+                serverName: effectiveServerName,
+                volumeName: resolvedVolumeName,
+                remoteSubpath: normalizedSubpath,
+                contentSubdirectory: contentSubdir,
+                snapshotPath: dryRun ? destPath : folders.final.path,
+                previousSnapshotID: reusableSnapshots.last?.id,
+                startedAt: now,
+                completedAt: completedAt,
+                durationSeconds: max(0, completedAt.timeIntervalSince(now)),
+                status: run.status,
+                filesCopied: run.filesCopied,
+                filesSkipped: run.filesSkipped,
+                directoriesCreated: directoriesCreated,
+                bytesTransferred: run.bytesTransferred,
+                totalLogicalBytes: run.totalLogicalBytes,
+                errors: run.errors,
+                entries: run.entries,
+                source: config.source
+            )
+            if !dryRun {
+                let maxKeep = config.maxSnapshotsToKeep
+                try await AFPBackupDiskIO.run { try finishSnapshotSync(manifest, in: folders, maxKeep: maxKeep) }
+            }
+            return manifest
         } catch {
+            // Half a copy is of no use, and every retry would add another one to a disk that may be full.
             if !dryRun {
                 try? await AFPBackupDiskIO.run { try FileManager.default.removeItem(at: folders.staging) }
             }
             throw error
         }
-
-        // 4. Plan which files to copy, and which to hard-link because they have not changed.
-        let plan = try await AFPBackupDiskIO.run {
-            AFPBackupPlan(scan: scan, reusing: reusableSnapshots, content: folders.content)
-        }
-
-        // 5. Bring every file into the staging folder.
-        var run = await AFPBackupRun(
-            plan: plan, folders: folders, config: config, dryRun: dryRun,
-            session: session, volumeID: volumeID, report: progress
-        )
-        let directoriesCreated = dryRun ? 0 : try await run.createFolders()
-        await run.processFiles()
-
-        // 6. Finalize snapshot atomically & persist manifest.json.
-        let completedAt = Date()
-        let manifest = AFPBackupSnapshotManifest(
-            id: snapshotID,
-            jobID: config.id,
-            jobName: config.name,
-            serverName: effectiveServerName,
-            volumeName: resolvedVolumeName,
-            remoteSubpath: normalizedSubpath,
-            contentSubdirectory: contentSubdir,
-            snapshotPath: dryRun ? destPath : folders.final.path,
-            previousSnapshotID: reusableSnapshots.last?.id,
-            startedAt: now,
-            completedAt: completedAt,
-            durationSeconds: max(0, completedAt.timeIntervalSince(now)),
-            status: run.status,
-            filesCopied: run.filesCopied,
-            filesSkipped: run.filesSkipped,
-            directoriesCreated: directoriesCreated,
-            bytesTransferred: run.bytesTransferred,
-            totalLogicalBytes: run.totalLogicalBytes,
-            errors: run.errors,
-            entries: run.entries,
-            source: config.source
-        )
-        if !dryRun {
-            let maxKeep = config.maxSnapshotsToKeep
-            try await AFPBackupDiskIO.run { try finishSnapshotSync(manifest, in: folders, maxKeep: maxKeep) }
-        }
-        return manifest
     }
 
     /// Writes the manifest and gives the snapshot its final name, or removes a cancelled one. Then points

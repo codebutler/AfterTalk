@@ -5,13 +5,13 @@
 // 2014 Titus Wormer and (c) 2019 GitHub, Inc.
 
 extension EmojiNames {
-    /// A code point and a name on each line.
+    /// A code point and its names on each line.
     static let table = """
 1f600 grinning
 1f603 smiley
 1f604 smile
 1f601 grin
-1f606 laughing
+1f606 laughing satisfied
 1f605 sweat_smile
 1f923 rofl
 1f602 joy
@@ -104,14 +104,14 @@ extension EmojiNames {
 1f62b tired_face
 1f971 yawning_face
 1f624 triumph
-1f621 rage
+1f621 rage pout
 1f620 angry
 1f92c cursing_face
 1f608 smiling_imp
 1f47f imp
 1f480 skull
 2620 skull_and_crossbones
-1f4a9 hankey
+1f4a9 hankey poop shit
 1f921 clown_face
 1f479 japanese_ogre
 1f47a japanese_goblin
@@ -157,7 +157,7 @@ extension EmojiNames {
 1f48b kiss
 1f4af 100
 1f4a2 anger
-1f4a5 boom
+1f4a5 boom collision
 1f4ab dizzy
 1f4a6 sweat_drops
 1f4a8 dash
@@ -170,7 +170,7 @@ extension EmojiNames {
 1f44b wave
 1f91a raised_back_of_hand
 1f590 raised_hand_with_fingers_splayed
-270b hand
+270b hand raised_hand
 1f596 vulcan_salute
 1faf1 rightwards_hand
 1faf2 leftwards_hand
@@ -190,14 +190,14 @@ extension EmojiNames {
 1f448 point_left
 1f449 point_right
 1f446 point_up_2
-1f595 middle_finger
+1f595 middle_finger fu
 1f447 point_down
 261d point_up
 1faf5 index_pointing_at_the_viewer
-1f44d thumbsup
-1f44e thumbsdown
-270a fist_raised
-1f44a fist_oncoming
+1f44d thumbsup +1
+1f44e thumbsdown -1
+270a fist_raised fist
+1f44a fist_oncoming facepunch punch
 1f91b fist_left
 1f91c fist_right
 1f44f clap
@@ -244,13 +244,13 @@ extension EmojiNames {
 1f64e pouting_face
 1f645 no_good
 1f646 ok_person
-1f481 tipping_hand_person
+1f481 tipping_hand_person information_desk_person
 1f64b raising_hand
 1f9cf deaf_person
 1f647 bow
 1f926 facepalm
 1f937 shrug
-1f46e police_officer
+1f46e police_officer cop
 1f575 detective
 1f482 guard
 1f977 ninja
@@ -285,8 +285,8 @@ extension EmojiNames {
 1f6b6 walking
 1f9cd standing_person
 1f9ce kneeling_person
-1f3c3 runner
-1f483 woman_dancing
+1f3c3 runner running
+1f483 woman_dancing dancer
 1f57a man_dancing
 1f574 business_suit_levitating
 1f46f dancers
@@ -379,7 +379,7 @@ extension EmojiNames {
 1f9a8 skunk
 1f998 kangaroo
 1f9a1 badger
-1f43e feet
+1f43e feet paw_prints
 1f983 turkey
 1f414 chicken
 1f413 rooster
@@ -411,7 +411,7 @@ extension EmojiNames {
 1f996 t-rex
 1f433 whale
 1f40b whale2
-1f42c dolphin
+1f42c dolphin flipper
 1f9ad seal
 1f41f fish
 1f420 tropical_fish
@@ -430,7 +430,7 @@ extension EmojiNames {
 1f98b butterfly
 1f41b bug
 1f41c ant
-1f41d bee
+1f41d bee honeybee
 1fab2 beetle
 1f41e lady_beetle
 1f997 cricket
@@ -473,7 +473,7 @@ extension EmojiNames {
 1f347 grapes
 1f348 melon
 1f349 watermelon
-1f34a tangerine
+1f34a tangerine orange mandarin
 1f34b lemon
 1f34c banana
 1f34d pineapple
@@ -595,7 +595,7 @@ extension EmojiNames {
 1f37d plate_with_cutlery
 1f374 fork_and_knife
 1f944 spoon
-1f52a hocho
+1f52a hocho knife
 1fad9 jar
 1f3fa amphora
 1f30d earth_africa
@@ -686,7 +686,7 @@ extension EmojiNames {
 1f694 oncoming_police_car
 1f695 taxi
 1f696 oncoming_taxi
-1f697 car
+1f697 car red_car
 1f698 oncoming_automobile
 1f699 blue_car
 1f6fb pickup_truck
@@ -716,7 +716,7 @@ extension EmojiNames {
 1f6a7 construction
 2693 anchor
 1f6df ring_buoy
-26f5 boat
+26f5 boat sailboat
 1f6f6 canoe
 1f6a4 speedboat
 1f6f3 passenger_ship
@@ -772,7 +772,7 @@ extension EmojiNames {
 1f311 new_moon
 1f312 waxing_crescent_moon
 1f313 first_quarter_moon
-1f314 moon
+1f314 moon waxing_gibbous_moon
 1f315 full_moon
 1f316 waning_gibbous_moon
 1f317 last_quarter_moon
@@ -907,7 +907,7 @@ extension EmojiNames {
 1f97c lab_coat
 1f9ba safety_vest
 1f454 necktie
-1f455 shirt
+1f455 shirt tshirt
 1f456 jeans
 1f9e3 scarf
 1f9e4 gloves
@@ -928,7 +928,7 @@ extension EmojiNames {
 1f6cd shopping
 1f392 school_satchel
 1fa74 thong_sandal
-1f45e mans_shoe
+1f45e mans_shoe shoe
 1f45f athletic_shoe
 1f97e hiking_boot
 1f97f flat_shoe
@@ -979,7 +979,7 @@ extension EmojiNames {
 1fa88 flute
 1f4f1 iphone
 1f4f2 calling
-260e phone
+260e phone telephone
 1f4de telephone_receiver
 1f4df pager
 1f4e0 fax
@@ -1011,11 +1011,11 @@ extension EmojiNames {
 1f56f candle
 1f4a1 bulb
 1f526 flashlight
-1f3ee izakaya_lantern
+1f3ee izakaya_lantern lantern
 1fa94 diya_lamp
 1f4d4 notebook_with_decorative_cover
 1f4d5 closed_book
-1f4d6 book
+1f4d6 book open_book
 1f4d7 green_book
 1f4d8 blue_book
 1f4d9 orange_book
@@ -1041,7 +1041,7 @@ extension EmojiNames {
 1f9fe receipt
 1f4b9 chart
 2709 envelope
-1f4e7 email
+1f4e7 email e-mail
 1f4e8 incoming_envelope
 1f4e9 envelope_with_arrow
 1f4e4 outbox_tray
@@ -1059,7 +1059,7 @@ extension EmojiNames {
 1f58a pen
 1f58c paintbrush
 1f58d crayon
-1f4dd memo
+1f4dd memo pencil
 1f4bc briefcase
 1f4c1 file_folder
 1f4c2 open_file_folder
@@ -1274,7 +1274,7 @@ extension EmojiNames {
 2753 question
 2754 grey_question
 2755 grey_exclamation
-2757 exclamation
+2757 exclamation heavy_exclamation_mark
 3030 wavy_dash
 1f4b1 currency_exchange
 1f4b2 heavy_dollar_sign
@@ -1396,4 +1396,16 @@ extension EmojiNames {
 1fa8f shovel
 1fadf splatter
 """
+
+    /// Where each group is among the lines of the table. Those after the last have no picture.
+    static let groupRanges: [(name: String, lines: Range<Int>)] = [
+        ("Smileys & Emotion", 0..<160),
+        ("People & Body", 160..<310),
+        ("Animals & Nature", 310..<463),
+        ("Food & Drink", 463..<591),
+        ("Travel & Places", 591..<809),
+        ("Activities", 809..<894),
+        ("Objects", 894..<1155),
+        ("Symbols", 1155..<1368),
+    ]
 }

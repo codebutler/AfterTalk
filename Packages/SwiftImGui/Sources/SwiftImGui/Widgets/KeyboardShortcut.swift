@@ -82,7 +82,13 @@ public struct KeyboardShortcut: UIComponent {
         }
 
         // Require exact match across all modifier keys.
-        if modifiers != UI.heldModifiers { return }
+        let held = UI.heldModifiers
+        #if os(Linux)
+        // Most keyboards have no Command key. Only for Command alone: a controlled Mac gets Ctrl with others.
+        if held != modifiers && !(modifiers == .command && held == .ctrl) { return }
+        #else
+        if held != modifiers { return }
+        #endif
 
         if ImGui.IsKeyPressed(key, false) {
             action()

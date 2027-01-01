@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Makes ../Glyphs.r, the emoji and letters of AfterTalk Chat that Geneva does not have, and for the rest of AfterTalk
-the names of the emoji.
+the names of the emoji and their pictures.
 
-Only needed to change them, as both files are in the repository. In an empty directory:
+Only needed to change them, as all three files are in the repository. In an empty directory:
 
     npm pack @iconify-json/fluent-emoji-flat@1.2.6 @iconify-json/fluent-emoji-high-contrast@1.2.6 \\
         gemoji@8.1.0 unicode-emoji-json@0.9.0      # and unpack each into a directory with its name
     apt-get download xfonts-base                   # and unpack 6x12.pcf.gz from it
     pip install pillow resvg_py
-    python3 make_glyphs.py <that directory> ../Glyphs.r ../../../Sources/AfterTalkChat/EmojiNameTable.swift
+    python3 make_glyphs.py <that directory> ../Glyphs.r ../../../Sources/AfterTalkChat/EmojiNameTable.swift \\
+        ../../../Sources/AfterTalkGUI/Resources/Fonts/Emoji.pictures
 
 Where they come from: the emoji are Microsoft's Fluent emoji (MIT), their names those of gemoji (MIT), and the
 letters X11's font 6x12 (public domain). See ../../NOTICES.txt.
@@ -20,6 +21,10 @@ The resources, all numbered from 128 (Glyphs.c reads them):
 - `EmoN`: their names, one Pascal string for each emoji, with a space between two names
 - `EmoG`: where each group of emoji begins, and the end of the last
 - `UTab`: for each character its code point (24 bits), the nearest one in MacRoman or 0, its font and its place there
+
+`Emoji.pictures` has for the desktop app each emoji with a picture, and the 26 letters that flags are made of, as a PNG
+of 32 by 32 dots. It begins with their number, and for each, in the order of the code points, its code point and the end
+of its PNG after this table. All numbers have 32 bits, the highest byte first.
 
 An emoji's place among all of them is 223 * font + place - 0x21. Those after the last group have no picture.
 """
@@ -34,7 +39,7 @@ import sys
 import unicodedata
 
 import resvg_py
-from PIL import Image
+from PIL import Image, ImageDraw
 
 SOURCE = pathlib.Path(sys.argv[1])
 FIRST, PAGE, DOTS = 0x21, 223, 12
@@ -136,6 +141,33 @@ def draw(icon):
     square.alpha_composite(image, ((side - image.width) // 2, (side - image.height) // 2))
     small = square.convert("RGB").resize((DOTS, DOTS), Image.BOX)
     return [[small.getpixel((x, y)) for x in range(DOTS)] for y in range(DOTS)]
+
+
+def png(image):
+    """64 colors, some of them clear in part, can't be told from all at this size, and take a third less room."""
+    file = io.BytesIO()
+    image.quantize(64, method=Image.Quantize.FASTOCTREE).save(file, "PNG", optimize=True)
+    return file.getvalue()
+
+
+def picture(icon):
+    width, height = icon.get("width", 32), icon.get("height", 32)
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+           f'viewBox="0 0 {width} {height}">{icon["body"]}</svg>')
+    return png(Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg, width=32, height=32)))).convert("RGBA").crop((0, 0, 32, 32)))
+
+
+def letter_tile(glyph):
+    """A letter of a flag: the set has no flags, and two of these say which one it is."""
+    _, _, rows = glyph
+    image = Image.new("RGBA", (32, 32))
+    ImageDraw.Draw(image).rounded_rectangle((1, 2, 30, 29), 5, "#0074ba")
+    left, top = (32 - 3 * len(rows[0])) // 2, (32 - 3 * len(rows)) // 2
+    for y, row in enumerate(rows):
+        for x, dot in enumerate(row):
+            if dot:
+                image.paste("white", (left + 3 * x, top + 3 * y, left + 3 * x + 3, top + 3 * y + 3))
+    return png(image)
 
 
 def emoji_names():
@@ -270,7 +302,16 @@ pathlib.Path(sys.argv[2]).write_text(
 print(f"{len(emoji)} emoji, {len(without)} without a picture, {len(letters)} letters, {len(table)} characters in all")
 print("groups", starts)
 
-lines = "\n".join(f"{code:x} {words[0]}" for code, words in emoji + without)
+lines = "\n".join(f"{code:x} {' '.join(words)}" for code, words in emoji + without)
+pictures = {code: picture(colored[code]) for code, _ in emoji}
+pictures |= {0x1F1E6 + i: letter_tile(drawn[ord("A") + i]) for i in range(26)}
+index, data = struct.pack(">I", len(pictures)), b""
+for code in sorted(pictures):
+    data += pictures[code]
+    index += struct.pack(">II", code, len(data))
+pathlib.Path(sys.argv[4]).write_bytes(index + data)
+parts = "\n".join(f'        ("{name}", {first}..<{last}),' for name, first, last in zip(GROUPS, starts, starts[1:]))
+
 pathlib.Path(sys.argv[3]).write_text(f'''// EmojiNameTable.swift
 // AfterTalkChat
 //
@@ -278,9 +319,14 @@ pathlib.Path(sys.argv[3]).write_text(f'''// EmojiNameTable.swift
 // 2014 Titus Wormer and (c) 2019 GitHub, Inc.
 
 extension EmojiNames {{
-    /// A code point and a name on each line.
+    /// A code point and its names on each line.
     static let table = """
 {lines}
 """
+
+    /// Where each group is among the lines of the table. Those after the last have no picture.
+    static let groupRanges: [(name: String, lines: Range<Int>)] = [
+{parts}
+    ]
 }}
 ''')

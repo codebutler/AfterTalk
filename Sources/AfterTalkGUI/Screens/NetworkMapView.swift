@@ -276,6 +276,14 @@ struct NetworkMapView: Screen {
             mapState.zoom = min(2.2, mapState.zoom * 1.18)
             mapState.hasManualCamera = true
         }
+        // On many keyboards, "+" is Shift with this key.
+        KeyboardShortcut(
+            ImGuiKey(ImGuiKey_Equal.rawValue), modifiers: .shift, suppressWhenControlFocused: true
+        ) { [self] in
+            mapState.cancelSmoothPan()
+            mapState.zoom = min(2.2, mapState.zoom * 1.18)
+            mapState.hasManualCamera = true
+        }
         KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadAdd.rawValue), suppressWhenControlFocused: true) { [self] in
             mapState.cancelSmoothPan()
             mapState.zoom = min(2.2, mapState.zoom * 1.18)
@@ -724,7 +732,7 @@ struct NetworkMapView: Screen {
                     MenuItem("Rescan Network") {
                         state.refreshNetworkMapDiscovery()
                     }
-                    MenuItem("Open Packet Monitor") {
+                    MenuItem("Open Packet Monitor", enabled: state.packetMonitorReaches(node)) {
                         state.showNetworkMapNodeInPacketMonitor(node)
                     }
                     MenuItem(gatewaySettingsMenuLabel(for: node)) {
@@ -741,7 +749,7 @@ struct NetworkMapView: Screen {
                             mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                             state.printToNetworkMapNode(node)
                         }
-                        if node.supportsPing {
+                        if node.supportsPing, state.appleTalkToolsReach(node) {
                             let pingLabel = node.hasActiveGameLobby ? "Ping Host (AEP)..." : "Ping (AEP Echo)..."
                             MenuItem(pingLabel) {
                                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
@@ -749,7 +757,7 @@ struct NetworkMapView: Screen {
                             }
                         }
                         let monitorLabel = node.hasActiveGameLobby ? "Filter in Packet Monitor" : "Show in Packet Monitor"
-                        MenuItem(monitorLabel) {
+                        MenuItem(monitorLabel, enabled: state.packetMonitorReaches(node)) {
                             state.showNetworkMapNodeInPacketMonitor(node)
                         }
                         if node.hasActiveGameLobby {
@@ -804,7 +812,7 @@ struct NetworkMapView: Screen {
                                 state.printToNetworkMapNode(node)
                             }
                         }
-                        if node.supportsPing {
+                        if node.supportsPing, state.appleTalkToolsReach(node) {
                             let pingLabel = node.hasActiveGameLobby ? "Ping Host (AEP)..." : "Ping (AEP Echo)..."
                             MenuItem(pingLabel) {
                                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
@@ -812,7 +820,7 @@ struct NetworkMapView: Screen {
                             }
                         }
                         let monitorLabel = node.hasActiveGameLobby ? "Filter in Packet Monitor" : "Show in Packet Monitor"
-                        MenuItem(monitorLabel) {
+                        MenuItem(monitorLabel, enabled: state.packetMonitorReaches(node)) {
                             state.showNetworkMapNodeInPacketMonitor(node)
                         }
                         if node.hasActiveGameLobby {
