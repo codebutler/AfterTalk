@@ -263,7 +263,7 @@ struct ServerNoticeBanner: Screen {
         if noticeState.isShutdownBannerVisible, let shutdown = noticeState.activeShutdown {
             let now = Date()
             let icon: PlatinumBannerIcon = shutdown.isServerCrash
-                ? .texture(SystemIconTextures.shared.stop32)
+                ? .texture(SystemIconTextures.shared.stop16)
                 : .caution
             PlatinumBanner(
                 id: "srvr_shutdown_\(session.id)",
