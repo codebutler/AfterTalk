@@ -26,7 +26,7 @@ public enum ComputerName {
     /// Sharing, elsewhere the host name without its domain.
     public static var system: String {
         #if os(macOS)
-        if let name = unsafe SCDynamicStoreCopyComputerName(nil, nil) as String?, !name.isEmpty {
+        if let name = SCDynamicStoreCopyComputerName(nil, nil) as String?, !name.isEmpty {
             return fitted(name)
         }
         #endif
