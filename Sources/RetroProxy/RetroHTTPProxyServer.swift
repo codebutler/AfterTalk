@@ -331,10 +331,11 @@ public actor RetroHTTPProxyServer {
     /// when rerouting to Wayback, upgrades known/default HTTPS authorities, follows
     /// internal scheme-upgrade redirects, transforms the response, and records telemetry.
     fileprivate func processRequest(
-        _ request: HTTPRequest,
+        _ received: HTTPRequest,
         clientAddress: String,
         eventLoopGroup: any EventLoopGroup
     ) async -> HTTPResponse {
+        let request = RetroFormCharset.restoreForm(in: received)
         let cfg = self.configuration
 
         // An earlier hop was this proxy (RFC 9110 §7.6.3).
@@ -774,7 +775,7 @@ public actor RetroHTTPProxyServer {
 
             switch kind {
             case .html:
-                let decoded = HTMLTextDecoder.decode(response.body, contentType: effectiveCT)
+                let (decoded, formCharset) = HTMLTextDecoder.decodeDocument(response.body, contentType: effectiveCT)
                 let rewritten: String
                 switch configuration.transformMode {
                 case .passthrough:
@@ -800,6 +801,7 @@ public actor RetroHTTPProxyServer {
                     rewritten = HTMLRewriter.simplifyHTMLForRetroBrowser(
                         decoded,
                         pageURL: originalEndpoint.absoluteURLString,
+                        formCharset: formCharset,
                         onDowngradedAuthority: onDowngradedAuthority
                     )
                     response.setHeader("Content-Type", value: "text/html; charset=iso-8859-1")
