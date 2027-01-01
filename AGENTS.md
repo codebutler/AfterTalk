@@ -22,6 +22,7 @@
    - **MUST** render and visually inspect real 2× Retina headless offscreen Metal screenshots (Light & Dark Platinum) of every affected screen, window, dialog, and interactive state.
 4. **OS / Daemon / Service / CLI / MCP tickets** (AirPrint, FUSE, FSKit, Backups, serial/TashTalk, CLI, MCP, etc.):
    - **MUST** run **real compiled binaries/daemons** end-to-end against real filesystems, real OS APIs, and real sockets — never solely mocked or in-process unit tests.
+   - For isolated live macOS testing (FSKit, `SMAppService`, `scripts/install-daemon.sh`, `AfterTalkHelper` XPC, signed `AfterTalk.app`) inside a dedicated macOS UTM VM via `utmctl`, SSH, and UTM's AppleScript `UTM Input Automation Suite` (`UTMi`), see [`docs/testing/MACOS_VM_TESTING.md`](docs/testing/MACOS_VM_TESTING.md).
 
 #### Strictly Offline Testing — NEVER Connect VMs or Test Harnesses to Internet Nodes
 - **NEVER** connect Classic Mac VMs, local test daemons, AURP/GlobalTalk tests, Network Map scenarios, or chat/app evaluations to live servers or nodes across the internet (no public GlobalTalk routers, no public Nostr relays, no public internet chat servers).
@@ -420,7 +421,7 @@ grep "ATP\|TReq\|TResp" /tmp/test.log | head -20  # ATP transaction flow
 
 ## FSKit Extension (macOS Finder Integration)
 
-The FSKit extension (`AfterTalkFS`) provides native Finder integration for AFP volumes.
+The FSKit extension (`AfterTalkFS`) provides native Finder integration for AFP volumes. For isolated live testing inside a dedicated macOS UTM VM (without disturbing the host's `/Applications/AfterTalk.app` or `/Library/LaunchDaemons/`), see [`docs/testing/MACOS_VM_TESTING.md`](docs/testing/MACOS_VM_TESTING.md).
 
 ### Architecture
 
