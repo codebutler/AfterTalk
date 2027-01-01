@@ -72,6 +72,8 @@ public struct ChatUser: Sendable, Equatable, Identifiable {
     public var place: String? { guest?.place }
     /// For people who take part from elsewhere.
     public internal(set) var guest: ChatGuest?
+    /// Whether they have not touched their computer for a while, on none of those that they use.
+    public internal(set) var isIdle = false
 }
 
 /// Someone who takes part in a shared room from elsewhere. They have no session: whoever runs the room says
@@ -156,6 +158,9 @@ public struct ChatSession: Sendable, Equatable, Identifiable {
     /// Whether the client has used its number. Only then is the user in the room: the number went to the
     /// address that the login came from, so a login with a false sender address never gets this far.
     var isConfirmed: Bool
+    /// Whether the person has not touched their computer for a while, and since when it is so or not so.
+    public internal(set) var isIdle = false
+    var idleChanged: ContinuousClock.Instant?
 }
 
 /// The people and the history of one room.
@@ -185,6 +190,8 @@ public struct ChatRoom: Sendable {
         /// The rest wait for their turn, so that they don't bury what people write.
         public var guestPresences = 20
         public var guestPresenceInterval: TimeInterval = 3
+        /// How long someone who came back can't be idle again. Everybody who shares the room hears of each change.
+        public var idleInterval: Duration = .seconds(60)
 
         public init() {}
     }
@@ -218,6 +225,7 @@ public struct ChatRoom: Sendable {
     /// who is here, so every one of them gets its line at some time. Holds the nickname, because the room can
     /// forget someone who left.
     private var waitingGuests: [(user: UInt32, nickname: String, presence: ChatPresence)] = []
+    private var idleGuests: Set<ChatGuest> = []
     private var nextLine: UInt32 = 1
     private var nextUser: UInt32 = 1
     /// Oldest first.
@@ -265,7 +273,17 @@ public struct ChatRoom: Sendable {
         // The author of the note too, which isn't among the lines.
         return usersByID.values.filter {
             $0.presence == .online || inHistory.contains($0.id) || $0.id == noteAuthor
-        }.sorted { ($0.nickname.lowercased(), $0.id) < ($1.nickname.lowercased(), $1.id) }
+        }.sorted { ($0.nickname.lowercased(), $0.id) < ($1.nickname.lowercased(), $1.id) }.map { user in
+            var user = user
+            user.isIdle = isIdle(user)
+            return user
+        }
+    }
+
+    private func isIdle(_ user: ChatUser) -> Bool {
+        guard user.presence == .online else { return false }
+        if let guest = user.guest { return idleGuests.contains(guest) }
+        return sessions(of: user.id).allSatisfy(\.isIdle)
     }
 
     public var sessions: [ChatSession] { sessionsByID.values.filter(\.isConfirmed) }
@@ -382,6 +400,14 @@ public struct ChatRoom: Sendable {
         return silent.map(\.id)
     }
 
+    /// Notes whether someone has not touched their computer for a while. Who writes something is not idle.
+    public mutating func setIdle(_ isIdle: Bool, in id: UInt32, now: ContinuousClock.Instant = .now) {
+        guard let session = sessionsByID[id], session.isIdle != isIdle else { return }
+        if isIdle, let changed = session.idleChanged, now - changed < limits.idleInterval { return }
+        sessionsByID[id]?.isIdle = isIdle
+        sessionsByID[id]?.idleChanged = now
+    }
+
     // MARK: - Talking
 
     /// Adds a message to the history. Control characters are taken out: they would let someone fake
@@ -393,6 +419,7 @@ public struct ChatRoom: Sendable {
         let line: String
         do { line = try Self.message(text) } catch { throw .text(error) }
         try spend(session.node, now: now)
+        setIdle(false, in: session.id, now: now)
         usersByID[session.user]?.lastActive = date
         add(isAction ? .action : .message, user: session.user, text: line, date: date)
     }
@@ -415,6 +442,7 @@ public struct ChatRoom: Sendable {
         let line: String
         do { line = try Self.message(text) } catch { throw .text(error) }
         try spend(session.node, now: now)
+        setIdle(false, in: session.id, now: now)
         usersByID[session.user]?.lastActive = date
         defer { nextLine += 1 }
         return (nextLine, line)
@@ -423,7 +451,8 @@ public struct ChatRoom: Sendable {
     // MARK: - People elsewhere
 
     /// Sets which guests are there now. The others in the room see who comes and goes.
-    public mutating func setGuests(_ guests: Set<ChatGuest>, date: Date) {
+    public mutating func setGuests(_ guests: Set<ChatGuest>, idle: Set<ChatGuest> = [], date: Date) {
+        idleGuests = idle
         let present = Set(usersByID.values.filter { $0.presence == .online }.compactMap(\.guest))
         // The people on this network need some of the room too.
         let limit = limits.users * 3 / 4

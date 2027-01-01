@@ -84,7 +84,8 @@ public enum HTTPDecompressor {
     /// has a 10-byte fixed header (`ID1=0x1F`, `ID2=0x8B`, `CM=0x08` DEFLATE, `FLG`,
     /// `MTIME`, `XFL`, `OS`), optional `FEXTRA`/`FNAME`/`FCOMMENT`/`FHCRC` fields
     /// (RFC 1952 §2.3.1), a DEFLATE payload, and an 8-byte `CRC32` + `ISIZE` trailer.
-    /// The combined `maxOutputBytes` safety limit is enforced across all members.
+    /// The combined `maxOutputBytes` safety limit is enforced across all members. Bytes after the
+    /// last member that do not begin another one, such as padding, are ignored, as browsers do.
     public static func gunzip(_ data: Data, maxOutputBytes: Int = defaultMaxOutputBytes) throws -> Data {
         let bytes = [UInt8](data)
         guard bytes.count >= 18 else { throw HTTPDecompressionError.invalidHeader }
@@ -93,6 +94,7 @@ public enum HTTPDecompressor {
         var combined: [UInt8] = []
 
         while offset < bytes.count {
+            if offset > 0, !bytes[offset...].starts(with: [0x1F, 0x8B]) { break }
             // Minimum valid gzip member: 10-byte header + 8-byte CRC32/ISIZE trailer.
             guard bytes.count - offset >= 18 else { throw HTTPDecompressionError.invalidHeader }
             // RFC 1952 §2.3.1: ID1 = 0x1F, ID2 = 0x8B, CM = 8 (DEFLATE).

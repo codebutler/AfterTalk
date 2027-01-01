@@ -149,6 +149,51 @@ def write_directly(sender: Mac, receiver: Mac, people: List[str], room: Server) 
     return ok
 
 
+def people_list(mac: Mac, name: str) -> bytes:
+    """What the list of people looks like, also on a screenshot."""
+    return subprocess.run(["convert", str(mac.screenshot(name)), "-crop", "130x150+355+44", "+repage", "-depth", "8", "rgb:-"],
+                          check=True, capture_output=True).stdout
+
+
+def notice_writers(macs: Dict[str, Mac], room: Server) -> bool:
+    """Grace writes: the list of the others says so until the message is there. The message names Alan, who sees
+    the name in bold."""
+    ok = True
+    others = {name: mac for name, mac in macs.items() if name != "Grace" and not isinstance(mac, SnowMac)}
+    time.sleep(10)  # Nobody is writing any more
+    before = {name: people_list(mac, "nobody-typing") for name, mac in others.items()}
+    macs["Grace"].type("Hello @Alan, how")
+    time.sleep(3)
+    for name, mac in others.items():
+        if people_list(mac, "typing") == before[name]:
+            log(f"PROBLEM {name}: the list does not say that Grace is writing")
+            ok = False
+    for name, mac in macs.items():
+        if isinstance(mac, SnowMac):
+            mac.screenshot("typing")
+    say(macs["Grace"], " are you?", room, "Grace: Hello @Alan, how are you?")
+    time.sleep(3)
+    for name, mac in others.items():
+        if people_list(mac, "mentioned") != before[name]:
+            log(f"PROBLEM {name}: the list still says that Grace is writing")
+            ok = False
+    return ok
+
+
+def leave_alone(macs: Dict[str, Mac], room: Server) -> bool:
+    """Nobody touches the other Macs for five minutes: Grace's list says so."""
+    time.sleep(10)
+    before = people_list(macs["Grace"], "nobody-idle")
+    for minute in range(6):
+        time.sleep(58)
+        say(macs["Grace"], f"Minute {minute}", room, f"Grace: Minute {minute}")
+    time.sleep(10)
+    if people_list(macs["Grace"], "idle") == before:
+        log("PROBLEM Grace: nobody is idle")
+        return False
+    return True
+
+
 def use_emoji(macs: Dict[str, Mac], room: Server) -> bool:
     """Emoji typed by name and chosen in the palette, and letters that Geneva lacks."""
     ok = True
@@ -314,6 +359,8 @@ def main() -> int:
             for name in joined:
                 macs[name].screenshot("talked")
             if "Alan" in joined and "Grace" in joined:
+                if not notice_writers({name: macs[name] for name in joined}, room):
+                    ok = False
                 if not write_directly(macs["Grace"], macs["Alan"], joined, room):
                     ok = False
                 # In the background, the program blinks in the menu bar.
@@ -402,6 +449,8 @@ def main() -> int:
                     macs[name].screenshot("link-clicked")
                     macs[name].key("Return")
             if not fill_up({name: macs[name] for name in joined}, room):
+                ok = False
+            if len(joined) > 1 and "Grace" in joined and not leave_alone({name: macs[name] for name in joined}, room):
                 ok = False
             for name in joined:
                 if isinstance(macs[name], SnowMac) or name in ("Alan", "Edsger"):  # These show something else

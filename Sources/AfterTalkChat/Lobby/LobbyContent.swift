@@ -40,9 +40,14 @@ public struct LobbyNode: Sendable, Hashable, Identifiable {
     public let people: [LobbyPerson]
     /// Whether the user hides what its people say.
     public let isBlocked: Bool
+    /// Those of ``people`` who have not touched their computers for a while.
+    public let idle: Set<LobbyPerson>
 
-    public init(id: Data, name: String, isSelf: Bool, people: [LobbyPerson], isBlocked: Bool = false) {
-        (self.id, self.name, self.isSelf, self.people, self.isBlocked) = (id, name, isSelf, people, isBlocked)
+    public init(
+        id: Data, name: String, isSelf: Bool, people: [LobbyPerson], idle: Set<LobbyPerson> = [], isBlocked: Bool = false
+    ) {
+        (self.id, self.name, self.isSelf, self.people) = (id, name, isSelf, people)
+        (self.idle, self.isBlocked) = (idle, isBlocked)
     }
 }
 
@@ -87,12 +92,14 @@ struct LobbyPeopleContent: Codable {
 
     let node: String
     let people: [LobbyPerson]
+    /// The places in ``people`` of those who have not touched their computers for a while.
+    var idle: [Int]?
 
     /// As many people as count and fit into a record.
     func encoded() throws -> Data {
         var people = Array(people.prefix(Self.maxPeople))
         while true {
-            let data = try JSONEncoder().encode(Self(node: node, people: people))
+            let data = try JSONEncoder().encode(Self(node: node, people: people, idle: idle?.filter { $0 < people.count }))
             if data.count <= LobbyRecord.maxBodyLength || people.isEmpty { return data }
             people.removeLast()
         }

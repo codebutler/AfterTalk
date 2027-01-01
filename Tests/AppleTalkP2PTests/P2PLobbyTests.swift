@@ -141,7 +141,7 @@ struct P2PLobbyTests {
         let request = try #require(await nodes[2].snapshot().incomingRequests.first)
         #expect(request.peerID == ids[0].peerID)
         #expect(request.displayName == "Anna")
-        #expect(request.note == "Ada asked in the Lobby.")
+        #expect(request.note == "Asked in the Lobby.")
         #expect(await nodes[1].snapshot().incomingRequests.isEmpty)
         #expect(await nodes[2].lobby.lines.isEmpty)
         #expect(await nodes[0].snapshot().trustedPeers.count == 1)
@@ -184,6 +184,26 @@ struct P2PLobbyTests {
         #expect(await nodes[0].lobbyMail.messages.map(\.isAction) == [false, true])
         #expect(await nodes[1].lobbyMail.messages.isEmpty)
         for node in nodes { #expect(await node.lobby.lines.isEmpty) }
+        for node in nodes { await node.stop() }
+    }
+
+    @Test("A linked peer sees who is writing to it, and nobody else does")
+    func typing() async throws {
+        let (nodes, ids) = try await strangers()
+        let (anna, ben) = (ids[0].lobbyKeys.author, ids[1].lobbyKeys.author)
+        #expect(await eventually { nodes[1].trustStore.trustedPeers.contains { $0.lobbyID == anna } })
+        #expect(await eventually { nodes[0].trustStore.trustedPeers.contains { $0.lobbyID == ben } })
+        await nodes[0].sendLobbyTyping(true, toNode: ben)
+        #expect(await eventually { await nodes[1].lobbyMail.typing == [anna] })
+        try await nodes[0].sendLobbyMessage("Done", toNodeNamed: "Ben")
+        #expect(await eventually { await nodes[1].lobbyMail.typing.isEmpty })
+        await nodes[0].sendLobbyTyping(true, toNode: ids[2].lobbyKeys.author)
+        await nodes[0].sendLobbyTyping(true, toNode: ben)
+        #expect(await eventually { await nodes[1].lobbyMail.typing == [anna] })
+        await nodes[1].lobbyMail.setBlocked(true, anna, name: "Anna")
+        await nodes[1].lobbyMail.setTyping(true, from: anna)
+        #expect(await nodes[1].lobbyMail.typing.isEmpty)
+        #expect(await nodes[2].lobbyMail.typing.isEmpty)
         for node in nodes { await node.stop() }
     }
 

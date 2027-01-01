@@ -35,9 +35,26 @@ struct ChatPersonRow: Equatable {
     /// Who gets a message for this row: the one who uses AfterTalk there. Nobody can write to people at Macs
     /// behind it, whose program has no messages to one person.
     var correspondent: ChatCorrespondent?
+    /// The nickname with which a message can call this person. `nil` for the user, and for computers
+    /// without anyone at them.
+    var nickname: String?
 
     /// One row for each name, for a room without a tree.
-    static func list(_ names: [String]) -> [ChatPersonRow] { names.map { ChatPersonRow(kind: .person, name: $0) } }
+    ///
+    /// - Parameter user: The nickname of the user.
+    static func list(_ people: [(name: String, isIdle: Bool)], user: String) -> [ChatPersonRow] {
+        people.map { person in
+            let name = EmojiPictures.readable(person.name)
+            return ChatPersonRow(
+                kind: .person, name: name + (person.isIdle ? idle : ""), detail: person.isIdle ? "\(name) \(idleDetail)" : "",
+                nickname: person.name == user ? nil : person.name
+            )
+        }
+    }
+
+    /// Not "away": that is who has left the Lobby.
+    private static let idle = " (idle)"
+    private static let idleDetail = "has not used the mouse or keyboard for \(Int(ChatRoomService.idleTime / 60)) minutes."
 
     /// The people in the Lobby under their AfterTalk computers, this one first. Who uses AfterTalk has the name of
     /// the computer, so its row stands for both: below it are only the people at Macs behind it. "Away" means that
@@ -58,16 +75,18 @@ struct ChatPersonRow: Equatable {
                 return [ChatPersonRow(kind: .computer, name: "\(name), blocked", detail: "You don't see what people on \(name) write.", computer: computer)]
             }
             let user = node.people.first { $0.computer == nil }
+            let isIdle = user.map(node.idle.contains) ?? false
             let correspondent = node.isSelf ? nil : user.map { ChatCorrespondent(node: node, person: $0) }
             let macs = node.people.filter { $0.computer != nil }
             let behind = macs.isEmpty ? "" : " \(PlatinumForm.plural(macs.count, "person", "people")) at Macs on its network."
             var rows: [ChatPersonRow]
             if node.isSelf {
-                rows = [ChatPersonRow(kind: .computer, name: "\(name), this computer", detail: "This is how others see you.\(behind)")]
+                rows = [ChatPersonRow(kind: .computer, name: "\(name), this computer\(isIdle ? idle : "")", detail: "This is how others see you.\(behind)")]
             } else if user != nil {
                 rows = [ChatPersonRow(
-                    kind: .computer, name: name, detail: "\(name) runs AfterTalk.\(behind)", computer: computer,
-                    correspondent: correspondent
+                    kind: .computer, name: name + (isIdle ? idle : ""),
+                    detail: "\(name) runs AfterTalk.\(behind)" + (isIdle ? " Its user \(idleDetail)" : ""), computer: computer,
+                    correspondent: correspondent, nickname: user?.name
                 )]
             } else {
                 computer?.isHere = false
@@ -80,14 +99,17 @@ struct ChatPersonRow: Equatable {
             if let user, !user.isUser(of: node.name) {
                 rows.append(ChatPersonRow(
                     kind: .member, name: shown(user.name), detail: "\(shown(user.name)) uses AfterTalk on \(name).",
-                    computer: computer, correspondent: correspondent
+                    computer: computer, correspondent: correspondent, nickname: node.isSelf ? nil : user.name
                 ))
             }
             return rows + macs.map { person in
                 let (who, mac) = (shown(person.name), shown(person.computer ?? ""))
+                let isIdle = node.idle.contains(person)
                 return ChatPersonRow(
-                    kind: .member, name: "\(who), \(mac)", detail: "\(who) uses a \(mac) behind \(node.isSelf ? "this computer" : name).",
-                    computer: computer
+                    kind: .member, name: "\(who)\(isIdle ? idle : ""), \(mac)",
+                    detail: "\(who) uses a \(mac) behind \(node.isSelf ? "this computer" : name)."
+                        + (isIdle ? " \(who) \(idleDetail)" : ""),
+                    computer: computer, nickname: person.name
                 )
             }
         } + away

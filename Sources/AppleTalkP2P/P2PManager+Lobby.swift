@@ -163,6 +163,19 @@ extension P2PManager {
         return node.name
     }
 
+    /// Tells a linked peer that the user is writing a message to its user, or not any more. Nobody else hears of
+    /// it: the message itself can go through other computers, this does not.
+    public func sendLobbyTyping(_ isTyping: Bool, toNode node: Data) async {
+        guard await lobby.isOn, let peer = trustStore.trustedPeers.first(where: { $0.lobbyID == node }),
+              let session = activeSessions[peer.peerID], session.lobbyLink != nil else { return }
+        try? await session.linkFanout.upstream.sendControl(P2PControlMessage.lobbyTyping(isTyping).encoded())
+    }
+
+    private func takeTyping(_ isTyping: Bool, from peerID: String) async {
+        guard let node = trustStore.trustedPeers.first(where: { $0.peerID == peerID })?.lobbyID else { return }
+        await lobbyMail.setTyping(isTyping, from: node)
+    }
+
     /// Whether a trusted peer has this Lobby ID. Only peers tell each other.
     private func isTrustedInLobby(_ node: Data) -> Bool {
         trustStore.trustedPeers.contains { $0.lobbyID == node }
@@ -243,6 +256,7 @@ extension P2PManager {
             switch message {
             case .lobby(let message): await lobby.receive(message, from: link)
             case .lobbyID(let keys, let signature): await self?.takeLobbyID(keys, signature, from: key)
+            case .lobbyTyping(let isTyping): await self?.takeTyping(isTyping, from: key)
             default: break
             }
         }

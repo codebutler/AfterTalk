@@ -605,6 +605,42 @@ struct TashTalkTests {
         #expect(await third.currentLinkState() == .disconnected)
     }
 
+
+    @Test("An adapter that stops taking data counts as unplugged, and all its links can be closed", .timeLimit(.minutes(1)))
+    func stuckAdapter() async throws {
+        let master = posix_openpt(O_RDWR | O_NOCTTY)
+        try #require(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0)
+        _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
+        let adapter = DispatchSource.makeReadSource(fileDescriptor: master, queue: DispatchQueue(label: "tests.tashtalk.stuck"))
+        adapter.setEventHandler {
+            var bytes = [UInt8](repeating: 0, count: 4096)
+            while read(master, &bytes, bytes.count) > 0 {}
+        }
+        adapter.setCancelHandler { close(master) }
+        adapter.resume()
+        defer { adapter.resume(); adapter.cancel() }
+        let path = String(cString: try #require(ptsname(master)))
+        let configuration = SerialPortConfiguration(writeStallLimit: .milliseconds(400))
+        // It is not looked for again before the test ends.
+        let policy = TashTalkHotplugPolicy(initialRetryDelay: .seconds(600), maxRetryDelay: .seconds(600))
+        let first = TashTalkLink(name: "first", configuration: configuration, hotplugPolicy: policy)
+        let second = TashTalkLink(name: "second", configuration: configuration, hotplugPolicy: policy)
+        try await first.open(device: path) { _ in }
+        try await second.open(device: path) { _ in }
+
+        adapter.suspend()
+        let frame = LLAPFrame.fromDDP(
+            destination: AppleTalkAddress(network: 0, node: 255, socket: 2), source: AppleTalkAddress(network: 0, node: 5, socket: 2),
+            nextHopNode: 255, protocolType: 2, payload: Data(count: 500)
+        )
+        // More than a pseudo-terminal holds. Once the adapter is given up, frames are lost at once.
+        for _ in 0..<400 { try await first.transmit(frame) }
+        #expect(await first.state == .reconnecting(attempt: 1))
+        await first.close()
+        await second.close()
+        #expect(await second.state == .disconnected)
+    }
+
     @Test("POSIXSerialPort keeps PTY open across empty non-blocking reads (VMIN=1, VTIME=0 regression)")
     func posixSerialPortSurvivesIdleReadsAcrossChunksOnPTY() async throws {
         // Open a real POSIX pseudo-terminal pair (matching QEMU -chardev pty,id=serial0).

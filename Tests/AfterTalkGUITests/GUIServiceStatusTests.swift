@@ -302,6 +302,12 @@ struct GUIServiceStatusTests {
             _ = try await setup.backend.standalone.startService(
                 kind: daemonKind, config: daemonSettings(for: kind, setup), serviceID: "it"
             )
+            if kind == .chat {
+                // Nobody sits at a daemon, so let someone come into its room.
+                _ = try await setup.backend.standalone.serviceAction(
+                    serviceID: "it", action: "send_message", params: ["text": .string("Hello")]
+                )
+            }
 
             let envelope: Set = ["service_id", "gui_service_id", "kind", "managed_by", "is_running"]
             let app = fields(try await setup.backend.serviceStatus(serviceID: kind.rawValue))

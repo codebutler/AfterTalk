@@ -42,10 +42,12 @@ enum RoomProtocol {
 enum RoomRequest: Equatable {
     case info
     case join(nonce: UInt32, nickname: String, machine: String)
-    case poll(session: UInt32, run: UInt32, after: UInt32, people: UInt32, wait: UInt8)
+    /// `typing` is the ``RoomTyping/mark`` that the Mac got last.
+    case poll(session: UInt32, run: UInt32, after: UInt32, people: UInt32, wait: UInt8, isIdle: Bool, typing: UInt32)
     case post(session: UInt32, number: UInt32, to: UInt32, isAction: Bool, text: String)
     case people(session: UInt32, from: Int)
     case leave(session: UInt32)
+    case typing(session: UInt32, to: UInt32, isTyping: Bool)
 
     /// Whether the user bytes are those of this protocol: operation (1), version (1), zero (2).
     /// GlobalTalk Chat has a constant there that starts with 0x47.
@@ -60,7 +62,8 @@ enum RoomRequest: Equatable {
         case 3:
             self = .poll(
                 session: try reader.long(), run: try reader.long(), after: try reader.long(),
-                people: try reader.long(), wait: try reader.byte()
+                people: try reader.long(), wait: try reader.byte(), isIdle: try reader.byte() & 1 != 0,
+                typing: try reader.long()
             )
         case 4:
             self = .post(
@@ -72,6 +75,7 @@ enum RoomRequest: Equatable {
             _ = try reader.long()  // The version of a list that is not complete. The Mac notices a change itself
             self = .people(session: session, from: Int(try reader.short()))
         case 6: self = .leave(session: try reader.long())
+        case 7: self = .typing(session: try reader.long(), to: try reader.long(), isTyping: try reader.byte() & 1 != 0)
         default: throw .request
         }
     }
@@ -111,6 +115,8 @@ struct RoomEvent: Equatable {
     var time: UInt32
     var kind: Kind
     var isMine: Bool
+    /// Whether the text calls the person at this Mac (``ChatMention``).
+    var mentionsMe = false
     var from: UInt32
     /// 0 for the whole room.
     var to: UInt32 = 0
@@ -122,7 +128,7 @@ struct RoomEvent: Equatable {
         data.appendUInt32BE(number)
         data.appendUInt32BE(time)
         data.append(kind.rawValue)
-        data.append(isMine ? 1 : 0)
+        data.append((isMine ? 1 : 0) | (mentionsMe ? 2 : 0))
         data.appendUInt32BE(from)
         data.appendUInt32BE(to)
         data.append(RoomAnswer.string(nickname))
@@ -140,6 +146,7 @@ struct RoomPerson: Equatable {
     var level: UInt8 = 0
     var isMe = false
     var takesDirectMessages = false
+    var isIdle = false
     var name: String
     /// The model of the Mac. Empty for a computer, and for someone at it.
     var machine = ""
@@ -148,10 +155,48 @@ struct RoomPerson: Equatable {
         var data = Data()
         data.appendUInt32BE(id)
         data.append(level)
-        data.append((isMe ? 1 : 0) | (takesDirectMessages ? 2 : 0))
+        data.append((isMe ? 1 : 0) | (takesDirectMessages ? 2 : 0) | (isIdle ? 4 : 0))
         data.append(RoomAnswer.string(name))
         data.append(RoomAnswer.string(machine))
         return data
+    }
+}
+
+/// Who is writing something now, as one Mac may know it, as sent: mark (4), count (1), and for each person their
+/// number (4) and whether they write to this Mac alone (1).
+struct RoomTyping: Equatable {
+    struct Writer: Equatable {
+        let person: UInt32
+        let isToMe: Bool
+    }
+
+    /// More of them make no difference to those who read it.
+    static let most = 8
+
+    let writers: [Writer]
+
+    init(_ writers: [Writer] = []) {
+        self.writers = Array(writers.sorted { $0.person < $1.person }.prefix(Self.most))
+    }
+
+    private var body: Data {
+        writers.reduce(into: Data()) { data, writer in
+            data.appendUInt32BE(writer.person)
+            data.append(writer.isToMe ? 1 : 0)
+        }
+    }
+
+    /// Another number for other people, and 0 for nobody (FNV-1a). A request for news has the last one, so that
+    /// the room need not remember what each Mac knows.
+    var mark: UInt32 {
+        writers.isEmpty ? 0 : max(1, body.reduce(0x811C_9DC5) { ($0 ^ UInt32($1)) &* 0x0100_0193 })
+    }
+
+    var encoded: Data {
+        var data = Data()
+        data.appendUInt32BE(mark)
+        data.append(UInt8(writers.count))
+        return data + body
     }
 }
 
@@ -202,14 +247,15 @@ enum RoomAnswer {
     }
 
     /// As many events as fit, the first ones first. The Mac gets the others with its next request.
-    static func news(run: UInt32, people: UInt32, events: [RoomEvent], limit: Int) -> Data {
-        let (body, count) = fill(events.lazy.map(\.encoded), limit: limit - 10, most: 255)
+    static func news(run: UInt32, people: UInt32, events: [RoomEvent], typing: RoomTyping = RoomTyping(), limit: Int) -> Data {
+        let typing = typing.encoded
+        let (body, count) = fill(events.lazy.map(\.encoded), limit: limit - 10 - typing.count, most: 255)
         var data = Data()
         data.appendUInt32BE(run)
         data.appendUInt32BE(people)
         data.append(count < events.count ? 1 : 0)
         data.append(UInt8(count))
-        return data + body
+        return data + body + typing
     }
 
     /// The people from the one with index `from`, as many as fit.

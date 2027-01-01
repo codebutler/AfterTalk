@@ -26,8 +26,14 @@ private struct Mac {
         return (data.readUInt32(at: 0), data.readUInt32(at: 4), data.readUInt32(at: 8), data.readUInt32(at: 12))
     }
 
-    func poll(_ session: UInt32, after: UInt32, people: UInt32 = 0, wait: UInt8 = 0) -> UInt16 {
-        ask(3, long(session), long(0), long(after), long(people), Data([wait]))
+    func poll(
+        _ session: UInt32, after: UInt32, people: UInt32 = 0, wait: UInt8 = 0, isIdle: Bool = false, typing: UInt32 = 0
+    ) -> UInt16 {
+        ask(3, long(session), long(0), long(after), long(people), Data([wait, isIdle ? 1 : 0]), long(typing))
+    }
+
+    func type(_ isTyping: Bool = true, _ session: UInt32, to: UInt32 = 0) async throws {
+        #expect(try await room.roomAnswer(ask(7, long(session), long(to), Data([isTyping ? 1 : 0]))).result == 0)
     }
 
     func post(_ text: String, _ number: UInt32, _ session: UInt32, to: UInt32 = 0) async throws -> (result: UInt8, event: UInt32?) {
@@ -82,7 +88,7 @@ struct RoomProtocolTests {
         let ada = Mac(room: room, node: 10)
         let a = try await ada.join("Ada")
         let people = try await room.roomAnswer(ada.poll(a.session, after: 0)).data.readUInt32(at: 4)
-        let data = long(a.session) + long(0) + long(1) + long(people) + Data([10])
+        let data = long(a.session) + long(0) + long(1) + long(people) + Data([10, 0]) + long(0)
         for _ in 1...3 {
             room.ask(data, node: 10, userBytes: 0x0301_0000, id: 900)
             #expect(await eventually { room.sleeps.pending.contains(.seconds(10)) })
@@ -128,7 +134,7 @@ struct RoomProtocolTests {
         let ada = Mac(room: room, node: 10)
         let a = try await ada.join("Ada")
         for number in 1...4 { _ = try await ada.post(String(repeating: "x", count: 500), UInt32(number), a.session) }
-        let news = try await room.roomAnswer(ada.ask(3, packets: 0b11, long(a.session), long(0), long(0), long(0), Data([0])))
+        let news = try await room.roomAnswer(ada.ask(3, packets: 0b11, long(a.session), long(0), long(0), long(0), Data([0, 0]), long(0)))
         #expect(news.data.count <= 2 * 578 && news.data[8] == 1)
     }
 
@@ -159,8 +165,8 @@ struct RoomProtocolTests {
                 nickname: "Ada", text: "Only you"
             ).encoded
         }
-        #expect(try await room.roomAnswer(ben.poll(b.session, after: number - 1)).data.dropFirst(10) == event(isMine: false))
-        #expect(try await room.roomAnswer(ada.poll(a.session, after: number - 1)).data.dropFirst(10) == event(isMine: true))
+        #expect(try await room.roomAnswer(ben.poll(b.session, after: number - 1)).data.dropFirst(10) == event(isMine: false) + RoomTyping().encoded)
+        #expect(try await room.roomAnswer(ada.poll(a.session, after: number - 1)).data.dropFirst(10) == event(isMine: true) + RoomTyping().encoded)
         #expect(try await room.roomAnswer(eve.poll(e.session, after: number - 1)).data[9] == 0)
         #expect(await room.server.snapshot().lines.allSatisfy { $0.text != "Only you" })
 

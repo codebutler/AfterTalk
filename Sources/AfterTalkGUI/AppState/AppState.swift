@@ -289,6 +289,11 @@ final class AppState {
         }
         chatRoomService.lobbyAccess = { [weak self] in self?.lobbyAccess ?? .closed("") }
         chatRoomService.isPeer = { [weak self] in self?.isLobbyPeer($0) ?? false }
+        chatRoomService.sendTyping = { [weak self] in await self?.sendLobbyTyping($0, to: $1) }
+        chatRoomService.isInFront = { [weak self] window in
+            guard PlatformBridge.isAppActive, case .chatRoom(let front) = self?._focusedWindow else { return false }
+            return front === window
+        }
         p2pService.onLobbyMail = { [weak self] in await self?.chatRoomService.follow($0) }
         p2pService.onConnectionFailure = { [weak self] title, message in
             self?.showError(title: title, message: message)

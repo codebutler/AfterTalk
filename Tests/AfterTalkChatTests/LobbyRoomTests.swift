@@ -120,6 +120,12 @@ struct LobbyRoomTests {
                 && nodes[1].people.map(\.name) == ["Bob"]
         })
 
+        await dana.room.setIdle(true)
+        #expect(await eventually { await eric.lobby.nodes.first?.idle.map(\.name) == ["Dana's Mac"] })
+        #expect(await eventually { await eric.room.snapshot?.users.filter(\.isIdle).map(\.nickname) == ["Dana's Mac/AfterTalk"] })
+        await dana.room.setIdle(false)
+        #expect(await eventually { await eric.room.snapshot?.users.allSatisfy { !$0.isIdle } == true })
+
         try await bob.send("Hello")
         #expect(await eventually { await zoe.messages == [Self.note, "Eric/Bob: Hello"] })
         try await zoe.send("/me waves")
@@ -131,7 +137,7 @@ struct LobbyRoomTests {
         #expect(await dana.lobby.lines.map(\.text) == ["Hello", "waves", "Hi Bob"])
 
         await zoe.leave()
-        #expect(await eventually { await bob.people == ["Bob", "Dana's Mac/Dana"] })
+        #expect(await eventually { await bob.people == ["Bob", "Dana's Mac/AfterTalk"] })
         await bob.leave()
         await eric.stop()
         await dana.stop()

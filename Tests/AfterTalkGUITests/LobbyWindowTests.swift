@@ -17,6 +17,7 @@ struct LobbyWindowTests {
         let room: LobbyRoom
         let chat = ChatRoomService()
         var closed: String?
+        var idleTime: TimeInterval = 0
         let mail: LobbyMail
 
         init(_ name: String) throws {
@@ -24,6 +25,7 @@ struct LobbyWindowTests {
             room = LobbyRoom(lobby, on: AppleTalkNetworks(find: { [] }, make: { _ in throw CancellationError() }))
             mail = LobbyMail(lobby)
             chat.computerName = { name }
+            chat.secondsSinceInput = { [unowned self] in idleTime }  // Nobody touches a test machine
             chat.lobbyAccess = { [unowned self] in closed.map(ChatRoomService.LobbyAccess.closed) ?? .open(room) }
         }
 
@@ -85,6 +87,9 @@ struct LobbyWindowTests {
         await b.room.start()
         b.closed = nil
         try await poll("Radia is back") { second.phase == .joined && first.people.count == 2 }
+
+        b.idleTime = ChatRoomService.idleTime
+        try await poll("Radia is idle") { first.people.map(\.name) == ["Workshop, this computer", "Studio (idle)"] }
 
         second.isOpen = false
         b.chat.removeClosedWindows()

@@ -43,7 +43,7 @@ static void DrawIcon(short icon, short left, short top, Boolean isSelected) {
     }
 }
 
-static void DrawPerson(const Person *person, const Rect *row, Boolean isSelected) {
+static void DrawPerson(const Person *person, const Rect *row, Boolean isTyping, Boolean isSelected) {
     RGBColor gray = {0x7777, 0x7777, 0x7777}, black = {0, 0, 0};
     FontInfo font;
     Str255 name;
@@ -57,6 +57,8 @@ static void DrawPerson(const Person *person, const Rect *row, Boolean isSelected
     MoveTo(left + kIconSize + 4, (row->top + row->bottom + font.ascent - font.descent) / 2);
     CopyString(name, person->name, 63);
     if (person->flags & kPersonIsMe) AppendString(name, "\p (you)", 255);
+    else if (isTyping) AppendString(name, "\p (typing)", 255);
+    else if (person->flags & kPersonIsIdle) AppendString(name, "\p (idle)", 255);
     if (person->machine[0] != 0) AppendString(name, "\p, ", 255);
     DrawFitting(name + 1, name[0], row->right - 2);
     if (gHasColor && !isSelected) RGBForeColor(&gray);
@@ -72,12 +74,14 @@ static void DrawPerson(const Person *person, const Rect *row, Boolean isSelected
 // The list definition procedure.
 static pascal void DrawCell(INTEGER message, Boolean isSelected, Rect *row, Cell cell, INTEGER offset, INTEGER length,
                             ListHandle list) {
+    Connection *connection = (Connection *)(*list)->refCon;
     Person person;
     (void)offset;
     (void)length;
     if (message != lDrawMsg && message != lHiliteMsg) return;
     EraseRect(row);
-    if (GetPerson((Connection *)(*list)->refCon, cell.v, &person)) DrawPerson(&person, row, isSelected);
+    if (!GetPerson(connection, cell.v, &person)) return;
+    DrawPerson(&person, row, person.id != 0 && IsTyping(connection, person.id, false), isSelected);
 }
 
 ListHandle NewPeopleList(WindowPtr window, const Rect *frame, Connection *connection) {
@@ -95,6 +99,12 @@ ListHandle NewPeopleList(WindowPtr window, const Rect *frame, Connection *connec
     (*list)->selFlags = lOnlyOne;
     (*list)->refCon = (long)connection;
     return list;
+}
+
+void UpdatePerson(ListHandle list, long person) {
+    Cell cell;
+    SetPt(&cell, 0, 0);
+    for (; cell.v < (*list)->dataBounds.bottom; cell.v++) if (PersonIn(list, cell.v) == person) LDraw(cell, list);
 }
 
 void UpdatePeopleList(ListHandle list) {
