@@ -251,7 +251,8 @@ extension FileSharingService {
                 let (dsiOk, slpOk) = await environment.startVirtualTCPServices(
                     core: core,
                     serverName: name,
-                    tcpPort: tcpPortValue
+                    tcpPort: tcpPortValue,
+                    usesSLP: enableSLP
                 )
                 try run.checkWanted()
                 if dsiOk {

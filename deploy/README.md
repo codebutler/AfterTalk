@@ -90,3 +90,5 @@ To package a self-contained Debian `.deb` appliance, build `aft` with the Swift 
 swift build -c release --product aft --static-swift-stdlib
 ./deploy/raspberry-pi/build-deb.sh .build/release/aft 1.0.0 arm64 dist/
 ```
+
+The package starts the daemon when it is installed, restarts it after an upgrade and stops it when it is removed.
