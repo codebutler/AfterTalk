@@ -330,7 +330,11 @@ struct SetupWizardDefaultsTests {
         let folder = "/tmp/appimage_extracted_14eb6d54"
         let gui = folder + "/usr/bin/AfterTalkGUI"
         let image = CLIPathResolver.runningAppImage(
-            executablePath: gui, environment: ["APPIMAGE": "/home/me/AfterTalk.AppImage", "APPDIR": folder, "HOME": "/home/me"]
+            executablePath: gui,
+            environment: [
+                "APPIMAGE": "/home/me/AfterTalk.AppImage", "APPDIR": folder,
+                "HOME": "/home/me", "XDG_CACHE_HOME": "/shared/cache",
+            ]
         )
         #expect(image == RunningAppImage(path: "/home/me/AfterTalk.AppImage", unpackFolder: "/home/me/.cache/aftertalk/appimage"))
         let launch = CLIPathResolver.resolvedMCPCommand(

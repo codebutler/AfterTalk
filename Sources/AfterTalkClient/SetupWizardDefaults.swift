@@ -455,10 +455,10 @@ public enum CLIPathResolver {
         guard URL(fileURLWithPath: mount).lastPathComponent.hasPrefix("appimage_extracted_") else {
             return RunningAppImage(path: image)
         }
-        // XDG Base Directory Specification: a relative path in the variable is ignored.
-        var cache = environment["XDG_CACHE_HOME"] ?? ""
-        if !cache.hasPrefix("/") { cache = (environment["HOME"] ?? NSHomeDirectory()) + "/.cache" }
-        return RunningAppImage(path: image, unpackFolder: cache + "/aftertalk/appimage")
+        // Programs are started from here, so this stays in the home folder: `XDG_CACHE_HOME` may name a place
+        // that is shared with others or that allows no programs.
+        let home = environment["HOME"] ?? NSHomeDirectory()
+        return RunningAppImage(path: image, unpackFolder: home + "/.cache/aftertalk/appimage")
     }
 
     /// Locate the bundled `aft` executable next to the running GUI binary or inside its `.app` bundle.
