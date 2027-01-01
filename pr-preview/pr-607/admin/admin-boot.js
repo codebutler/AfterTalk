@@ -27,6 +27,11 @@ function extractHashKey() {
   return params.get('key') || '';
 }
 
+/** Takes a key that was used out of the address. It works only once, so a reload must not try it again. */
+function removeHashKey() {
+  if (extractHashKey()) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+}
+
 async function resolveAssetBase() {
   try {
     const res = await fetch('../demo/assets/icons-manifest.json', { method: 'HEAD' });
@@ -127,6 +132,7 @@ async function startAdminApp() {
         lastConnectedAt: new Date().toISOString(),
         ...savedDetails,
       });
+      if (ack.pairingResult) removeHashKey();
       if (activeTransport !== transport) return;
       if (transport.isClosed) throw new Error('The remote host closed the connection.');
       isLive = true;

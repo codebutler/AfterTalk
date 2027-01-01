@@ -1017,6 +1017,28 @@ export class YoreFS {
   }
 
   /**
+   * Gives the copy `dst` of `src`, which has the same data, its Finder information and resource fork.
+   * Fails when it can't hold them.
+   */
+  async copyMacMetadata(src, dst, { isFolder = false } = {}) {
+    if (!await this.stat(src) || !await this.stat(dst)) return; // It could not be copied.
+    const metadataOf = async (path) => {
+      const { backend, subPath } = this.resolveMount(path);
+      return await backend.readMacMetadata?.(subPath) ?? {};
+    };
+    const { finderInfo, resourceFork } = await metadataOf(src);
+    const hasFinderInfo = Boolean(finderInfo?.some((byte) => byte !== 0));
+    if (isFolder) {
+      if (hasFinderInfo) await this.setXattr(dst, FINDER_INFO_XATTR, finderInfo);
+      return;
+    }
+    // The data is stored again with them, so not when there is nothing to keep or to replace.
+    if (hasFinderInfo || resourceFork?.byteLength > 0 || (await metadataOf(dst)).resourceFork?.byteLength > 0) {
+      await this._copyFile(src, dst);
+    }
+  }
+
+  /**
    * Moves/renames a file or directory. Uses native backend rename when possible
    * on the same mount; otherwise transparently performs cross-mount copy + remove.
    */
