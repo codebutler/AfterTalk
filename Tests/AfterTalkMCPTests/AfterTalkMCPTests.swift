@@ -23,7 +23,7 @@ import Glibc
 import Testing
 import TestSupport
 import MCP
-import AfterTalkMCP
+@testable import AfterTalkMCP
 import AFPProtocol
 import AFPServer
 import AppleTalkCore
@@ -621,6 +621,31 @@ struct AfterTalkMCPTests {
         #expect(!(MetadataPreserver.readResourceFork(at: unpackedAppPath)?.isEmpty ?? true))
 
         await backend.shutdown()
+    }
+
+    @Test("mac_unpack_archive clamps caller-supplied limits to the default safety caps")
+    func testUnpackArchiveLimitsAreClamped() {
+        let defaults = ClassicMacUnpackOptions.defaultOptions
+        let huge = StandaloneMCPBackend.clampedUnpackOptions(
+            maxDepth: Int.max, maxTotalBytes: Int64.max, maxFileCount: Int.max)
+        #expect(huge.maxDepth == 16)
+        #expect(huge.maxTotalBytes == defaults.maxTotalBytes)
+        #expect(huge.maxSingleFileBytes == defaults.maxSingleFileBytes)
+        #expect(huge.maxFileCount == defaults.maxFileCount)
+
+        let tiny = StandaloneMCPBackend.clampedUnpackOptions(
+            maxDepth: Int.min, maxTotalBytes: Int64.min, maxFileCount: Int.min)
+        #expect(tiny.maxDepth == 1)
+        #expect(tiny.maxTotalBytes == 1)
+        #expect(tiny.maxSingleFileBytes == 1)
+        #expect(tiny.maxFileCount == 1)
+
+        let tighter = StandaloneMCPBackend.clampedUnpackOptions(
+            maxDepth: 2, maxTotalBytes: 1024, maxFileCount: 10)
+        #expect(tighter.maxDepth == 2)
+        #expect(tighter.maxTotalBytes == 1024)
+        #expect(tighter.maxSingleFileBytes == 1024)
+        #expect(tighter.maxFileCount == 10)
     }
 
     // MARK: - 5. Packet Inspector Dissection & Credential Redaction

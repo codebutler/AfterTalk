@@ -513,6 +513,30 @@ extension StandaloneMCPBackend {
         ])
     }
 
+    /// Build `ClassicMacUnpackOptions` from caller-supplied limits, clamped to
+    /// `[1, ClassicMacUnpackOptions.defaultOptions]` so an MCP caller (including a read-only
+    /// `dry_run` caller) can tighten but never lift the archive-bomb safety limits.
+    static func clampedUnpackOptions(
+        maxDepth: Int,
+        maxTotalBytes: Int64,
+        maxFileCount: Int,
+        unpackDiskImages: Bool = true,
+        unpackZip: Bool = true,
+        strictDepth: Bool = false
+    ) -> ClassicMacUnpackOptions {
+        let defaults = ClassicMacUnpackOptions.defaultOptions
+        let totalBytes = max(1, min(defaults.maxTotalBytes, maxTotalBytes))
+        return ClassicMacUnpackOptions(
+            maxDepth: max(1, min(16, maxDepth)),
+            maxTotalBytes: totalBytes,
+            maxSingleFileBytes: min(totalBytes, defaults.maxSingleFileBytes),
+            maxFileCount: max(1, min(defaults.maxFileCount, maxFileCount)),
+            unpackDiskImages: unpackDiskImages,
+            unpackMacZip: unpackZip,
+            depthLimitPolicy: strictDepth ? .fail : .keepAsLeaf
+        )
+    }
+
     public func unpackArchive(
         source: FileTarget,
         destination: FileTarget? = nil,
@@ -527,14 +551,13 @@ extension StandaloneMCPBackend {
         createParents: Bool = true
     ) async throws -> Value {
         let classicSource = try await extractClassicMacFile(target: source)
-        let options = ClassicMacUnpackOptions(
-            maxDepth: max(1, min(16, maxDepth)),
-            maxTotalBytes: max(1, maxTotalBytes),
-            maxSingleFileBytes: min(max(1, maxTotalBytes), ClassicMacUnpackOptions.defaultOptions.maxSingleFileBytes),
-            maxFileCount: max(1, maxFileCount),
+        let options = Self.clampedUnpackOptions(
+            maxDepth: maxDepth,
+            maxTotalBytes: maxTotalBytes,
+            maxFileCount: maxFileCount,
             unpackDiskImages: unpackDiskImages,
-            unpackMacZip: unpackZip,
-            depthLimitPolicy: strictDepth ? .fail : .keepAsLeaf
+            unpackZip: unpackZip,
+            strictDepth: strictDepth
         )
 
         let rsrcOpt: Data? = classicSource.resourceFork.isEmpty ? nil : classicSource.resourceFork
