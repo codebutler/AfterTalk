@@ -308,12 +308,12 @@ extension ANAHostScreenCapture {
             defer { windowPicture?.end() }
             var size = (width: sourceWidth, height: sourceHeight)
             while true {
-                let failure = runFFmpegX11(
+                let (failure, endedForSize) = runFFmpegX11(
                     path: ffmpegPath, x11Display: x11Display, x: x, y: y, window: window, windowPicture: windowPicture,
                     size: size, configuration: configuration, controller: controller
                 )
                 // ffmpeg can only record one size. So it starts again for a window that has a new one.
-                if !controller.isStopped, let newSize = windowPicture?.size(), newSize != size {
+                if !controller.isStopped, let newSize = windowPicture?.size(), endedForSize || newSize != size {
                     size = newSize
                     continue
                 }
@@ -333,7 +333,10 @@ extension ANAHostScreenCapture {
         )
     }
 
-    /// Records with ffmpeg until it ends, the stream is stopped, or the window has another size.
+    /// Records with ffmpeg until it ends, the stream is stopped, or the window has another size or is closed.
+    ///
+    /// - Returns: What went wrong, and whether ffmpeg was ended because of the window. By now the window can have its
+    ///   old size again.
     private static func runFFmpegX11(
         path: String,
         x11Display: String,
@@ -344,7 +347,7 @@ extension ANAHostScreenCapture {
         size: (width: Int, height: Int),
         configuration: ANAHostCaptureConfiguration,
         controller: ANALinuxProcessStreamController
-    ) -> ANAHostCaptureError? {
+    ) -> (failure: ANAHostCaptureError?, endedForSize: Bool) {
         let outSize = ANAPixelConverter.computeCaptureSize(
             sourceWidth: size.width,
             sourceHeight: size.height,
@@ -384,7 +387,7 @@ extension ANAHostScreenCapture {
         do {
             try proc.run()
         } catch {
-            return .captureFailed("ffmpeg failed to launch: \(error.localizedDescription)")
+            return (.captureFailed("ffmpeg failed to launch: \(error.localizedDescription)"), false)
         }
         controller.attach(process: proc)
         // Read errors while ffmpeg runs: it blocks once 64 KB of them are waiting.
@@ -423,9 +426,13 @@ extension ANAHostScreenCapture {
         try? readHandle.close()
         if proc.isRunning { proc.terminate() }
         proc.waitUntilExit()
-        guard !controller.isStopped, proc.terminationStatus != 0 else { return nil }
+        // Only the check above sends this signal.
+        if proc.terminationReason == .uncaughtSignal, proc.terminationStatus == SIGKILL { return (nil, true) }
+        guard !controller.isStopped, proc.terminationStatus != 0 else { return (nil, false) }
         let message = errorTail.finish()
-        return .captureFailed("ffmpeg x11grab exited \(proc.terminationStatus)\(message.isEmpty ? "" : ": \(message)")")
+        return (.captureFailed(
+            "ffmpeg x11grab exited \(proc.terminationStatus)\(message.isEmpty ? "" : ": \(message)")"
+        ), false)
     }
 
     // MARK: - Linux One-Shot Capture
