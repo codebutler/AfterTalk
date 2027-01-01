@@ -126,7 +126,7 @@ final class ANAAudioController {
     func start(using ana: ANAService, useHelper: Bool) {
         guard let id = targetMachineID,
               let machine = ana.machines.first(where: { $0.id == id }) else {
-            statusLine = "No workstation selected."
+            statusLine = "No Mac selected."
             return
         }
 

@@ -43,11 +43,11 @@ public struct MountPlatformLabels: Sendable, Equatable {
         platform == .macOS
     }
 
-    /// Title of Settings tab #1 (`Finder` on macOS, `FUSE Mounts` on Linux, `Volumes` in a browser).
+    /// Title of Settings tab #1 (`Finder` on macOS, `Mounted Volumes` on Linux, `Volumes` in a browser).
     public var settingsTabTitle: String {
         switch platform {
         case .macOS: return "Finder"
-        case .linux: return "FUSE Mounts"
+        case .linux: return "Mounted Volumes"
         case .web: return "Volumes"
         }
     }
@@ -65,7 +65,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
     public var toolbarTooltipEmpty: String {
         switch platform {
         case .macOS: return "Finder & Mounted Volumes"
-        case .linux: return "FUSE Mounts & Mounted Volumes"
+        case .linux: return "Mounted Volumes"
         case .web: return "Mounted Volumes"
         }
     }
@@ -75,7 +75,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         let noun = count == 1 ? "Mounted Volume" : "Mounted Volumes"
         switch platform {
         case .macOS: return "Finder (\(count) \(noun))"
-        case .linux: return "FUSE Mounts (\(count) \(noun))"
+        case .linux: return "\(count) \(noun)"
         case .web: return "\(count) \(noun)"
         }
     }
@@ -84,7 +84,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
     public var toolbarSettingsItem: String {
         switch platform {
         case .macOS: return "Finder Settings..."
-        case .linux: return "FUSE Mount Settings..."
+        case .linux: return "Mounted Volumes Settings..."
         case .web: return "Volume Settings..."
         }
     }

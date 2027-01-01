@@ -236,7 +236,7 @@ extension SettingsScreen {
                 columns: 3,
                 size: ImVec2(innerWidth, tableH)
             ) { [self] in
-                TableSetupColumn("Remote Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.48)
+                TableSetupColumn("Remote Router", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.48)
                 TableSetupColumn("Local Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
                 TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
                 TableSetupScrollFreeze(cols: 0, rows: 1)
@@ -572,13 +572,13 @@ extension SettingsScreen {
             let startX = UI.cursorPos.x
             let modalW: Float = 416
             let lblX = PlatinumForm.labelColumnX(
-                labels: ["Remote Peer:", "Local Port:"],
+                labels: ["Remote Router:", "Local Port:"],
                 startX: startX,
                 gap: 10
             )
             let fldW = max(180, startX + modalW - lblX)
 
-            Text("Remote Peer:").alignTextToFramePadding()
+            Text("Remote Router:").alignTextToFramePadding()
             SameLine(offsetFromStartX: lblX)
             SetNextItemWidth(fldW)
             InputTextWithHint("##router_aurp_modal_peer", hint: "host or IP[:387]", text: router.$aurpModalPeer)

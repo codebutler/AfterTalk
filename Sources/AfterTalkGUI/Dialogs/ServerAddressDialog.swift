@@ -51,7 +51,7 @@ struct ServerAddressDialog: Screen {
                         "Device Path:",
                         "Address:",
                         "Multicast Group:",
-                        "AURP Peer:"
+                        "Remote Router:"
                     ],
                     startX: startX
                 )
@@ -136,7 +136,7 @@ struct ServerAddressDialog: Screen {
                     Caption("Zero-privilege LocalTalk over UDP multicast (Mini vMac, Snow, TashRouter).", wrapped: true)
 
                 case .aurp:
-                    Text("AURP Peer:").alignTextToFramePadding()
+                    Text("Remote Router:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
                     if UI.isWindowAppearing {
                         SetKeyboardFocusHere()

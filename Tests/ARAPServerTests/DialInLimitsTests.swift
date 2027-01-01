@@ -59,6 +59,10 @@ struct DialInLimitsTests {
         #expect(link.canQueue(1_000))
         _ = link.enqueueUserData(Data(count: 65_000))
         #expect(!link.canQueue(1_000))
+        // Control messages have some room of their own, but not without end.
+        #expect(link.canQueue(1_000, isControl: true))
+        _ = link.enqueueUserData(Data(count: 66_000))
+        #expect(!link.canQueue(1_000, isControl: true))
     }
 
     @Test("An N(R) outside the outstanding range acknowledges nothing")

@@ -45,7 +45,7 @@ An Apple II can start from AfterTalk over LocalTalk with a [TashTalk adapter](/A
 2. Put the files for ProDOS 8 or GS/OS in a folder named `A2FILES` inside it. This becomes the disk `A2BOOT`, which the Apple II starts from. Without that folder, AfterTalk uses the startup folder itself.
 3. For ProDOS 8, each user needs a file at `USERS/<name>/SETUP/ATINIT` on that disk, which names the program to start, such as `/A2BOOT/BASIC.SYSTEM`. For guests, the folder is called `<ANY USER>`, including the brackets.
 4. In AfterTalk, open **Settings → NetBoot → Apple IIgs / IIe** and select **Enable Apple IIgs / Apple IIe NetBoot (a2boot over AppleTalk ATP)**. Choose your **Boot Folder** and click **Rescan** to check that the files are found.
-5. Leave **Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)** and **Allow Guest** selected. Guests can read this disk but not change it, because other computers start from it too. To save files on it, enter a **Username** and a **Password** of up to 8 characters, and log in with them. Clear **Allow Guest** if everyone should need the password.
+5. Leave **Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)** and **Allow Guest** selected. Guests can read this disk but not change it, because other computers start from it too. To save files on it, enter a **User Name** and a **Password** of up to 8 characters, and log in with them. Clear **Allow Guest** if everyone should need the password.
 6. Click **Start**.
 
 On an Apple IIgs, open the Control Panel, choose **Slots**, and set **Slot 1** or **Slot 2**, **Slot 7** and **StartUp** to **AppleTalk**. Then restart it.

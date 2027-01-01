@@ -74,17 +74,17 @@ public enum DaemonServiceKind: String, CaseIterable, Codable, Hashable, Sendable
     /// Human-readable Platinum display title for this service kind.
     public var displayName: String {
         switch self {
-        case .afpServer: return "AppleShare File Sharing"
-        case .printServer: return "Print Server (PAP / LPR)"
+        case .afpServer: return "AppleShare"
+        case .printServer: return "Virtual Printers (PAP / LPR)"
         case .airPrintBridge: return "AirPrint Bridge"
         case .router: return "AppleTalk Router"
-        case .p2p: return "P2P Trusted Peers"
+        case .p2p: return "Peer Sharing"
         case .backup: return "Scheduled Backups"
         case .netboot: return "NetBoot Server"
         case .retroProxy: return "Retro Proxy & TLS Bridge"
         case .macip: return "MacIP Gateway"
-        case .arap: return "ARAP / PPP Dial-In"
-        case .timeServer: return "Network Time Server"
+        case .arap: return "Dial-In Server (ARAP / PPP)"
+        case .timeServer: return "Time Server"
         case .chat: return "Chat Room"
         case .packetMonitor: return "Packet Monitor"
         case .mcp: return "MCP Server"

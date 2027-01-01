@@ -1140,6 +1140,7 @@ public enum DaemonServiceConfigParser {
             shadowVolumeName: cfg["shadow_volume_name"]?.stringValue,
             afpUsername: cfg["afp_username"]?.stringValue,
             afpPassword: afpPassword,
+            allowedClientMACs: cfg["allowed_macs"]?.arrayValue?.compactMap(\.stringValue) ?? [],
             defaultShadowSizeBytes: shadowBytes,
             enableNetBoot1: enableNB1,
             netBoot1IPRange: nb1Range,

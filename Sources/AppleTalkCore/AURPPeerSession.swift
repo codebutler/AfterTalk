@@ -27,11 +27,11 @@ public struct AURPPeerSession: Sendable {
 
     /// What is kept from one peer. All of GlobalTalk fits several times.
     enum Limits {
-        static let routes = 8192
+        static let routes = 4096
         /// An extended network has at most 255 zones (*Inside AppleTalk, 2nd Ed.*, Ch. 8 p. 8-4).
         static let zonesPerNetwork = 255
         /// Names in all zone lists together. Every network keeps at least one.
-        static let zoneNames = 32_768
+        static let zoneNames = 8192
         /// Zone lists being collected at a time. If there are more, packets were lost, and all are asked for again.
         static let partialZoneLists = 256
         static let domainZones = 8192

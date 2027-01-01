@@ -21,8 +21,10 @@ static bool PictureFont_LoadGlyph(ImFontAtlas* atlas, ImFontConfig* src, ImFontB
 {
     const int size = CImGui_PictureSize;
     const float density = src->RasterizerDensity * baked->RasterizerDensity;
-    // A bit larger than the letters, in whole pixels of the screen, so that nothing blurs.
-    const int edge = ImClamp((int)(baked->Size * 1.12f * density + 0.5f), 1, 256);
+    // Each dot of the picture is a square of whole pixels, the same for all, so that it looks as on an old screen. The
+    // picture is as near as that allows to the size of the font.
+    const int scale = ImClamp((int)(baked->Size * density / size + 0.5f), 1, 16);
+    const int edge = scale * size;
     const bool visible = g_PictureKind((uint32_t)glyph_index) == CImGui_PictureKind_Picture;
     const float advance = visible ? (edge + density) / density : 0.0f;
     if (out_advance_x != NULL)
@@ -43,33 +45,11 @@ static bool PictureFont_LoadGlyph(ImFontAtlas* atlas, ImFontConfig* src, ImFontB
         return false;
     ImTextureRect* r = ImFontAtlasPackGetRect(atlas, pack_id);
 
-    // Each pixel is the average of the part of the picture that it covers. Clear pixels have no say in the color.
     ImVector<unsigned char>& pixels = atlas->Builder->TempBuffer;
     pixels.resize(edge * edge * 4);
-    const float step = (float)size / edge;
     for (int y = 0; y < edge; y++)
         for (int x = 0; x < edge; x++)
-        {
-            const float left = x * step, top = y * step, right = left + step, bottom = top + step;
-            float red = 0, green = 0, blue = 0, alpha = 0, area = 0;
-            for (int v = (int)top; v < size && v < bottom; v++)
-                for (int u = (int)left; u < size && u < right; u++)
-                {
-                    const float part = (ImMin(right, u + 1.0f) - ImMax(left, (float)u)) * (ImMin(bottom, v + 1.0f) - ImMax(top, (float)v));
-                    if (part <= 0.0f)
-                        continue;
-                    const unsigned char* p = picture + (v * size + u) * 4;
-                    const float weight = part * p[3];
-                    red += weight * p[0]; green += weight * p[1]; blue += weight * p[2];
-                    alpha += weight; area += part;
-                }
-            unsigned char* out = pixels.Data + (y * edge + x) * 4;
-            const float scale = alpha > 0.0f ? 1.0f / alpha : 0.0f;
-            out[0] = (unsigned char)(red * scale + 0.5f);
-            out[1] = (unsigned char)(green * scale + 0.5f);
-            out[2] = (unsigned char)(blue * scale + 0.5f);
-            out[3] = (unsigned char)(area > 0.0f ? alpha / area + 0.5f : 0.0f);
-        }
+            memcpy(pixels.Data + (y * edge + x) * 4, picture + (y / scale * size + x / scale) * 4, 4);
 
     // In the middle of the line.
     const float height = edge / density;

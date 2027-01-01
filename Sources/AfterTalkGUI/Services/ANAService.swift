@@ -82,7 +82,7 @@ final class ANALabMachine: Identifiable {
 
     var osAndModelSummary: String {
         guard let inv = inventory else {
-            return endpoint.transportKind == .udpIPv4 ? "NetCommander (UDP 3283)" : "Classic Mac (MLS 2.0)"
+            return endpoint.transportKind == .udpIPv4 ? "NetCommander (UDP 3283)" : "Vintage Mac (MLS 2.0)"
         }
         if !inv.osVersion.isEmpty && !inv.machineModel.isEmpty {
             return "\(inv.osVersion), \(inv.machineModel)"
@@ -114,6 +114,8 @@ final class ANALabMachine: Identifiable {
 final class ANARemoteScreenWindow: Identifiable {
     let id = UUID()
     let machineID: String
+    /// Where the Mac is reached.
+    let endpoint: ANAClientEndpoint
     var computerName: String
     var zone: String
     var addressString: String
@@ -171,6 +173,7 @@ final class ANARemoteScreenWindow: Identifiable {
 
     init(machine: ANALabMachine, controlMode: Bool) {
         self.machineID = machine.id
+        self.endpoint = machine.endpoint
         self.computerName = machine.endpoint.name
         self.zone = machine.endpoint.zone
         self.addressString = machine.endpoint.addressString
@@ -1783,7 +1786,7 @@ final class ANAService {
             return machine
         }
         selectedMachineID = machines.first?.id
-        statusFeedback = "4 Classic Macs discovered (MLS 2.0, DDP socket 39) across 2 AppleTalk zones."
+        statusFeedback = "4 vintage Macs discovered (MLS 2.0, DDP socket 39) across 2 AppleTalk zones."
     }
 
     private func renderSyntheticFramebuffer(for machine: ANALabMachine, width: Int, height: Int) -> ANAFramebuffer? {

@@ -31,7 +31,7 @@ extension BrowserSession {
         let folderID = directoryID(for: item)
         let writeToServer = !isReadOnly && toLocalDirectory == nil
 
-        startTransfer("Decoding Archive...", fileName: item.name, totalBytes: item.dataForkLength, refreshWhenCancelled: writeToServer) { [weak self] onStatus in
+        startTransfer("Unpacking Archive...", fileName: item.name, totalBytes: item.dataForkLength, refreshWhenCancelled: writeToServer) { [weak self] onStatus in
             let rawData = try await Self.readCompleteFork(
                 client: client, volumeID: volumeID, directoryID: folderID,
                 item: item, resourceFork: false, onBytes: { done in
@@ -92,7 +92,7 @@ extension BrowserSession {
         let folderID = directoryID(for: item)
         let writeToServer = !isReadOnly && toLocalDirectory == nil
 
-        startTransfer("Extracting StuffIt Archive...", fileName: item.name, totalBytes: item.dataForkLength, refreshWhenCancelled: writeToServer) { [weak self] onStatus in
+        startTransfer("Unpacking StuffIt Archive...", fileName: item.name, totalBytes: item.dataForkLength, refreshWhenCancelled: writeToServer) { [weak self] onStatus in
             let rawData = try await Self.readCompleteFork(
                 client: client, volumeID: volumeID, directoryID: folderID,
                 item: item, resourceFork: false, onBytes: { done in
