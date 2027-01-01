@@ -135,7 +135,7 @@ final class ChatRoomService {
         self.snapshot = snapshot
         guard let window = windows.first(where: \.isOwn), window.phase == .joined else { return }
         window.show(
-            snapshot.lines, people: Self.online(snapshot.users)
+            snapshot.lines, people: Self.online(snapshot.users.map { ($0.nickname, $0.presence) })
         )
     }
 
@@ -258,11 +258,11 @@ final class ChatRoomService {
             try run.checkWanted()
             window.chat = chat
             window.phase = .joined
-            window.show([], people: Self.online(people))
+            window.show([], people: Self.online(people.map { ($0.nickname, $0.presence) }))
             for try await line in lines {
                 let people = await chat.users
                 try run.checkWanted()
-                window.add(line, people: Self.online(people))
+                window.add(line, people: Self.online(people.map { ($0.nickname, $0.presence) }))
             }
         } ended: { error in
             window.end(error.map(Self.message) ?? "The room is closed.")
@@ -470,8 +470,8 @@ final class ChatRoomService {
         return !(window?.isLobby == true && AppleTalkNameCodec.equalsCaseInsensitive(name, LobbyRoom.name))
     }
 
-    private static func online(_ people: [ChatWireUser]) -> [ChatPersonRow] {
-        ChatPersonRow.list(people.filter { $0.presence == .online }.map { EmojiNames.spellOut($0.nickname) })
+    private static func online(_ people: [(name: String, presence: ChatPresence)]) -> [ChatPersonRow] {
+        ChatPersonRow.list(people.filter { $0.presence == .online }.map { EmojiNames.spellOut($0.name) })
     }
 
     static func message(_ error: any Error) -> String {

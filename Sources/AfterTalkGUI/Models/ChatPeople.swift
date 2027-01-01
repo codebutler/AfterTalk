@@ -29,7 +29,7 @@ struct ChatPersonRow: Equatable {
     /// a row of its own too: "Radia, Studio" would look like someone at a Mac called Studio.
     static func tree(_ nodes: [LobbyNode]) -> [ChatPersonRow] {
         let shown = EmojiNames.spellOut
-        (nodes.filter(\.isSelf) + nodes.filter { !$0.isSelf }).flatMap { node -> [ChatPersonRow] in
+        return (nodes.filter(\.isSelf) + nodes.filter { !$0.isSelf }).flatMap { node -> [ChatPersonRow] in
             let place = node.isSelf ? "this computer" : shown(node.name)
             let title = node.isSelf ? "This computer" : shown(node.name)
             return [ChatPersonRow(kind: .computer, name: title, detail: "\(title) runs AfterTalk. \(PlatinumForm.plural(node.people.count, "person", "people")) here.")]
