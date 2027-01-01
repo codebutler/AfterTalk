@@ -79,6 +79,7 @@ final class SystemIconTextures {
     private(set) var appleIIgs32: ImTextureID = ImTextureID_Invalid
     private(set) var mcp32: ImTextureID = ImTextureID_Invalid
     private(set) var time32: ImTextureID = ImTextureID_Invalid
+    private(set) var chat32: ImTextureID = ImTextureID_Invalid
     private(set) var macip32: ImTextureID = ImTextureID_Invalid
     private(set) var proxy32: ImTextureID = ImTextureID_Invalid
     private(set) var router32: ImTextureID = ImTextureID_Invalid
@@ -97,6 +98,7 @@ final class SystemIconTextures {
     private(set) var router32Disabled: ImTextureID = ImTextureID_Invalid
     private(set) var macip32Disabled: ImTextureID = ImTextureID_Invalid
     private(set) var time32Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var chat32Disabled: ImTextureID = ImTextureID_Invalid
     private(set) var volume32Disabled: ImTextureID = ImTextureID_Invalid
     private(set) var modem32Disabled: ImTextureID = ImTextureID_Invalid
     private(set) var mcp32Disabled: ImTextureID = ImTextureID_Invalid
@@ -127,6 +129,7 @@ final class SystemIconTextures {
     private(set) var peer16: ImTextureID = ImTextureID_Invalid
     private(set) var mcp16: ImTextureID = ImTextureID_Invalid
     private(set) var time16: ImTextureID = ImTextureID_Invalid
+    private(set) var chat16: ImTextureID = ImTextureID_Invalid
     private(set) var macip16: ImTextureID = ImTextureID_Invalid
     private(set) var proxy16: ImTextureID = ImTextureID_Invalid
     private(set) var router16: ImTextureID = ImTextureID_Invalid
@@ -176,6 +179,7 @@ final class SystemIconTextures {
     private(set) var router16Disabled: ImTextureID = ImTextureID_Invalid
     private(set) var macip16Disabled: ImTextureID = ImTextureID_Invalid
     private(set) var time16Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var chat16Disabled: ImTextureID = ImTextureID_Invalid
     private(set) var volume16Disabled: ImTextureID = ImTextureID_Invalid
     private(set) var modem16Disabled: ImTextureID = ImTextureID_Invalid
     private(set) var mcp16Disabled: ImTextureID = ImTextureID_Invalid
@@ -244,6 +248,7 @@ final class SystemIconTextures {
         appleIIgs32 = loadIcon("appleIIgs_32")
         mcp32 = loadIcon("mcp_32")
         time32 = loadIcon("time_32")
+        chat32 = loadIcon("chat_32")
         macip32 = loadIcon("macip_32")
         proxy32 = loadIcon("proxy_32")
         router32 = loadIcon("router_32")
@@ -262,6 +267,7 @@ final class SystemIconTextures {
         router32Disabled = loadCheckerboardDisabledIcon("router_32")
         macip32Disabled = loadCheckerboardDisabledIcon("macip_32")
         time32Disabled = loadCheckerboardDisabledIcon("time_32")
+        chat32Disabled = loadCheckerboardDisabledIcon("chat_32")
         volume32Disabled = loadCheckerboardDisabledIcon("volume_32")
         modem32Disabled = loadCheckerboardDisabledIcon("modem_32")
         mcp32Disabled = loadCheckerboardDisabledIcon("mcp_32")
@@ -298,6 +304,7 @@ final class SystemIconTextures {
         peer16 = loadIcon("peer_16")
         mcp16 = loadIcon("mcp_16")
         time16 = loadIcon("time_16")
+        chat16 = loadIcon("chat_16")
         macip16 = loadIcon("macip_16")
         proxy16 = loadIcon("proxy_16")
         router16 = loadIcon("router_16")
@@ -341,6 +348,7 @@ final class SystemIconTextures {
         router16Disabled = loadCheckerboardDisabledIcon("router_16")
         macip16Disabled = loadCheckerboardDisabledIcon("macip_16")
         time16Disabled = loadCheckerboardDisabledIcon("time_16")
+        chat16Disabled = loadCheckerboardDisabledIcon("chat_16")
         volume16Disabled = loadCheckerboardDisabledIcon("volume_16")
         modem16Disabled = loadCheckerboardDisabledIcon("modem_16")
         mcp16Disabled = loadCheckerboardDisabledIcon("mcp_16")
@@ -461,6 +469,7 @@ final class SystemIconTextures {
         case .router: return active ? router32 : router32Disabled
         case .macIP: return active ? macip32 : macip32Disabled
         case .time: return active ? time32 : time32Disabled
+        case .chat: return active ? chat32 : chat32Disabled
         case .netBoot: return active ? volume32 : volume32Disabled
         case .dialIn: return active ? modem32 : modem32Disabled
         case .mcp: return active ? mcp32 : mcp32Disabled
@@ -478,6 +487,7 @@ final class SystemIconTextures {
         case .router: return active ? router16 : router16Disabled
         case .macIP: return active ? macip16 : macip16Disabled
         case .time: return active ? time16 : time16Disabled
+        case .chat: return active ? chat16 : chat16Disabled
         case .netBoot: return active ? volume16 : volume16Disabled
         case .dialIn: return active ? modem16 : modem16Disabled
         case .mcp: return active ? mcp16 : mcp16Disabled

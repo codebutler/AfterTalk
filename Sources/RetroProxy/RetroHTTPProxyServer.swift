@@ -418,21 +418,29 @@ public actor RetroHTTPProxyServer {
         // Other requests may have side effects, so they are never sent twice.
         let isRepeatable = request.method == "GET" || request.method == "HEAD"
 
+        // Whether the last fetch left out cookies and passwords; a repeat of it must do the same.
+        var strippedCredentials = stripCredentials
+        @Sendable func fetch(
+            _ request: HTTPRequest, from endpoint: HTTPTargetEndpoint, stripCredentials: Bool
+        ) async throws -> HTTPResponse {
+            try await Self.fetchUpstream(
+                request: request,
+                endpoint: endpoint,
+                access: access,
+                via: via,
+                allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
+                stripCredentials: stripCredentials,
+                timeoutSeconds: cfg.connectTimeoutSeconds,
+                maxBodyBytes: cfg.maxBodyBytes,
+                eventLoopGroup: eventLoopGroup
+            )
+        }
+
         do {
             var currentEndpoint = initialEndpoint
             var upstreamResponse: HTTPResponse
             do {
-                upstreamResponse = try await Self.fetchUpstream(
-                    request: request,
-                    endpoint: currentEndpoint,
-                    access: access,
-                    via: via,
-                    allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
-                    stripCredentials: stripCredentials,
-                    timeoutSeconds: cfg.connectTimeoutSeconds,
-                    maxBodyBytes: cfg.maxBodyBytes,
-                    eventLoopGroup: eventLoopGroup
-                )
+                upstreamResponse = try await fetch(request, from: currentEndpoint, stripCredentials: stripCredentials)
                 if allowPlainHTTPFallback, (200..<300).contains(upstreamResponse.statusCode) {
                     // It works over HTTPS, so from now on it must.
                     rememberHTTPSAuthority(HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port))
@@ -442,20 +450,13 @@ public actor RetroHTTPProxyServer {
                 if allowPlainHTTPFallback, let failure = Self.httpsSetupFailure(error),
                    isRepeatable || failure == .connection {
                     currentEndpoint = originalEndpoint
-                    upstreamResponse = try await Self.fetchUpstream(
-                        request: request,
-                        endpoint: currentEndpoint,
-                        access: access,
-                        via: via,
-                        allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
-                        // The client asked for plain HTTP, and many old sites answer on port 443
-                        // with a certificate for another name. But a bad certificate may also
-                        // come from an attacker, and so may a closed or reset connection, so send
-                        // nothing that identifies the user.
-                        stripCredentials: stripCredentials || failure != .connection,
-                        timeoutSeconds: cfg.connectTimeoutSeconds,
-                        maxBodyBytes: cfg.maxBodyBytes,
-                        eventLoopGroup: eventLoopGroup
+                    // The client asked for plain HTTP, and many old sites answer on port 443
+                    // with a certificate for another name. But a bad certificate may also
+                    // come from an attacker, and so may a closed or reset connection, so send
+                    // nothing that identifies the user.
+                    strippedCredentials = stripCredentials || failure != .connection
+                    upstreamResponse = try await fetch(
+                        request, from: currentEndpoint, stripCredentials: strippedCredentials
                     )
                     if failure == .connection { rememberPlainHTTP(originalEndpoint.host.lowercased()) }
                 } else {
@@ -511,18 +512,12 @@ public actor RetroHTTPProxyServer {
                         }
                     }
                     currentEndpoint = resolvedRedirect
-                    upstreamResponse = try await Self.fetchUpstream(
-                        request: request,
-                        endpoint: currentEndpoint,
-                        access: access,
-                        via: via,
-                        allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
-                        // Cookies and passwords of a host known to use HTTPS never go out in the clear.
-                        stripCredentials: stripCredentials || (isReturnToHTTP &&
-                            authorityPrefersHTTPS(host: originalEndpoint.host, port: originalEndpoint.port)),
-                        timeoutSeconds: cfg.connectTimeoutSeconds,
-                        maxBodyBytes: cfg.maxBodyBytes,
-                        eventLoopGroup: eventLoopGroup
+                    // Cookies and passwords of a host known to use HTTPS never go out in the clear.
+                    let mustStrip = isReturnToHTTP &&
+                        authorityPrefersHTTPS(host: originalEndpoint.host, port: originalEndpoint.port)
+                    strippedCredentials = stripCredentials || mustStrip
+                    upstreamResponse = try await fetch(
+                        request, from: currentEndpoint, stripCredentials: strippedCredentials
                     )
                     hops += 1
                 } else {
@@ -541,6 +536,38 @@ public actor RetroHTTPProxyServer {
                let redirect = Self.resolveRedirectLocation(location, relativeTo: currentEndpoint),
                Self.isReturnToHTTP(redirect, original: originalEndpoint, current: currentEndpoint) {
                 rememberPlainHTTP(originalEndpoint.absoluteURLString)
+            }
+
+            // The browser resumes an interrupted page, but its offset counts bytes of the rewritten page, and a part
+            // cannot be rewritten by itself. Answer with the whole page, as a server without range support does
+            // (RFC 9110 §14.2). Downloads, which are not rewritten, still resume.
+            var isRewrittenPart = false
+            if isRepeatable, upstreamResponse.statusCode == 206 {
+                isRewrittenPart = Self.rewriting(
+                    of: upstreamResponse, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg
+                ) != nil
+                if !isRewrittenPart, !upstreamResponse.body.isEmpty,
+                   !Self.namesMediaType(upstreamResponse.headerValue(named: "Content-Type")) {
+                    // Without a type the first bytes tell what the file is, and this part may not have them.
+                    var startRequest = request
+                    startRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
+                    startRequest.headers.append((name: "Range", value: "bytes=0-1023"))
+                    // If the start can't be read, the browser gets the part it asked for.
+                    if let start = try? await fetch(
+                        startRequest, from: currentEndpoint, stripCredentials: strippedCredentials
+                    ), (200..<300).contains(start.statusCode) {
+                        isRewrittenPart = Self.rewriting(
+                            of: start, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg
+                        ) != nil
+                    }
+                }
+            }
+            if isRewrittenPart {
+                var wholePageRequest = request
+                wholePageRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
+                upstreamResponse = try await fetch(
+                    wholePageRequest, from: currentEndpoint, stripCredentials: strippedCredentials
+                )
             }
 
             let (transformed, discoveredHTTPSAuthorities) = try await Self.transformOffActor(
@@ -731,23 +758,17 @@ public actor RetroHTTPProxyServer {
         //    local/private IPs such as 10.0.2.2 and 127.0.0.1 on non-standard ports),
         //    and sniffs magic bytes when an origin omits Content-Type or uses a generic
         //    `application/octet-stream` type.
-        if !isHeadRequest, !response.body.isEmpty,
-           let effectiveCT = effectiveContentType(
-               declared: response.headerValue(named: "Content-Type"),
-               body: response.body,
-               pathAndQuery: originalEndpoint.pathAndQuery
+        //    A part of a file (206) stays as it is: only a whole document can be parsed.
+        if !isHeadRequest, response.statusCode != 206,
+           let (kind, effectiveCT, mediaType) = rewriting(
+               of: response, pathAndQuery: originalEndpoint.pathAndQuery, configuration: configuration
            ) {
-            let mediaType = effectiveCT
-                .split(separator: ";", maxSplits: 1)
-                .first?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased() ?? ""
-            let isHTML = mediaType == "text/html" || mediaType == "application/xhtml+xml"
-            if (isHTML || mediaType == "text/css") && response.body.count > maxTextDocumentBytes {
+            if kind != .image && response.body.count > maxTextDocumentBytes {
                 throw HTTPParseError.bodyTooLarge
             }
 
-            if isHTML {
+            switch kind {
+            case .html:
                 let decoded = HTMLTextDecoder.decode(response.body, contentType: effectiveCT)
                 let rewritten: String
                 switch configuration.transformMode {
@@ -779,7 +800,9 @@ public actor RetroHTTPProxyServer {
                     response.setHeader("Content-Type", value: "text/html; charset=iso-8859-1")
                 }
                 response.body = Data(rewritten.utf8)
-            } else if mediaType == "text/css" {
+                // Offsets into the original file mean nothing in the rewritten one.
+                response.setHeader("Accept-Ranges", value: "none")
+            case .css:
                 let decoded = HTMLTextDecoder.decode(response.body, contentType: effectiveCT)
                 let rewritten = HTMLRewriter.rewriteCSSForTLSDowngrade(
                     decoded,
@@ -789,9 +812,8 @@ public actor RetroHTTPProxyServer {
                 )
                 response.setHeader("Content-Type", value: "text/css; charset=utf-8")
                 response.body = Data(rewritten.utf8)
-            } else if configuration.transformMode == .retro &&
-                      configuration.transcodeModernImages &&
-                      RetroImageTranscoder.shouldTranscode(contentType: effectiveCT) {
+                response.setHeader("Accept-Ranges", value: "none")
+            case .image:
                 let transcoded = RetroImageTranscoder.transcodeIfNeeded(
                     data: response.body,
                     contentType: effectiveCT,
@@ -800,11 +822,49 @@ public actor RetroHTTPProxyServer {
                 if transcoded.wasTranscoded {
                     response.body = transcoded.data
                     response.setHeader("Content-Type", value: transcoded.contentType)
+                    response.setHeader("Accept-Ranges", value: "none")
                 }
             }
         }
 
         return response
+    }
+
+    /// The documents that the proxy changes on the way to the browser.
+    private enum Rewriting {
+        case html, css, image
+    }
+
+    /// How `response` is rewritten, with its content type and the media type in it, or `nil` if the proxy passes
+    /// its body on unchanged.
+    private static func rewriting(
+        of response: HTTPResponse, pathAndQuery: String, configuration: RetroHTTPProxyConfiguration
+    ) -> (kind: Rewriting, contentType: String, mediaType: String)? {
+        guard !response.body.isEmpty, let contentType = effectiveContentType(
+            declared: response.headerValue(named: "Content-Type"), body: response.body, pathAndQuery: pathAndQuery
+        ) else { return nil }
+        let mediaType = contentType
+            .split(separator: ";", maxSplits: 1)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        if mediaType == "text/html" || mediaType == "application/xhtml+xml" { return (.html, contentType, mediaType) }
+        if mediaType == "text/css" { return (.css, contentType, mediaType) }
+        if configuration.transformMode == .retro, configuration.transcodeModernImages,
+           RetroImageTranscoder.shouldTranscode(contentType: contentType) {
+            return (.image, contentType, mediaType)
+        }
+        return nil
+    }
+
+    /// Whether a `Content-Type` tells what a file is; `application/octet-stream` says only that it has bytes.
+    private static func namesMediaType(_ contentType: String?) -> Bool {
+        let mediaType = (contentType ?? "")
+            .split(separator: ";", maxSplits: 1)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        return !["", "application/octet-stream", "binary/octet-stream"].contains(mediaType)
     }
 
     /// Resolves the effective MIME `Content-Type` for transformation, honoring explicit
@@ -816,18 +876,7 @@ public actor RetroHTTPProxyServer {
         body: Data,
         pathAndQuery: String
     ) -> String? {
-        if let declared {
-            let mediaType = declared
-                .split(separator: ";", maxSplits: 1)
-                .first?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased() ?? ""
-            if !mediaType.isEmpty &&
-               mediaType != "application/octet-stream" &&
-               mediaType != "binary/octet-stream" {
-                return declared
-            }
-        }
+        if namesMediaType(declared) { return declared }
 
         if let sniffedImage = RetroImageTranscoder.sniffModernImageContentType(
             data: body,
@@ -1059,6 +1108,24 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
             srv.connectionLimiter.release()
             Task { await srv.decrementActiveConnections() }
         }
+        // Refuse a client from elsewhere now, without reading its request first.
+        let channel = context.channel
+        guard let remote = channel.remoteAddress, !ProxyAddressRules.isLocalClient(remote) else { return }
+        Task {
+            guard await !srv.configuration.allowPublicClients else { return }
+            channel.eventLoop.execute {
+                guard self.phase == .readingRequest else { return }
+                self.refuseForeignClient(channel: channel)
+            }
+        }
+    }
+
+    private func refuseForeignClient(summary: String = "Connection", version: String = "HTTP/1.0", channel: any Channel) {
+        refuse(
+            "The proxy serves only computers on its own network.",
+            logStatus: "403 Client not on a local network",
+            summary: summary, clientHTTPVersion: version, clientAddress: clientAddressString, channel: channel
+        )
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -1098,11 +1165,7 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
         let clientAddress = remote?.ipAddress ?? remote?.description ?? "unknown"
         let configuration = await server.configuration
         if !configuration.allowPublicClients, let remote, !ProxyAddressRules.isLocalClient(remote) {
-            refuse(
-                "The proxy serves only computers on its own network.",
-                logStatus: "403 Client not on a local network",
-                request: request, clientAddress: clientAddress, channel: channel
-            )
+            refuseForeignClient(summary: "\(request.method) \(request.target)", version: request.version, channel: channel)
         } else if request.method == "CONNECT" {
             await openTunnel(request, configuration: configuration, clientAddress: clientAddress, channel: channel)
         } else {
@@ -1111,15 +1174,15 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
         }
     }
 
-    private func refuse(_ message: String, logStatus: String, request: HTTPRequest, clientAddress: String, channel: any Channel) {
+    private func refuse(_ message: String, logStatus: String, summary: String, clientHTTPVersion: String, clientAddress: String, channel: any Channel) {
         server.logBuffer.append(
             kind: .httpProxy,
             clientAddress: clientAddress,
-            summary: "\(request.method) \(request.target)",
+            summary: summary,
             status: logStatus,
             isError: true
         )
-        respond(statusCode: 403, title: "Forbidden", message: message, clientHTTPVersion: request.version, channel: channel)
+        respond(statusCode: 403, title: "Forbidden", message: message, clientHTTPVersion: clientHTTPVersion, channel: channel)
     }
 
     private func respond(
@@ -1188,7 +1251,8 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
             refuse(
                 "The proxy does not open tunnels to port \(endpoint.port).",
                 logStatus: "403 Port not allowed",
-                request: request, clientAddress: clientAddress, channel: channel
+                summary: "\(request.method) \(request.target)", clientHTTPVersion: request.version,
+                clientAddress: clientAddress, channel: channel
             )
             return
         }
@@ -1233,7 +1297,8 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
             if cause is RetroProxyServerError {
                 refuse(
                     cause.localizedDescription, logStatus: "403 Destination not allowed",
-                    request: request, clientAddress: clientAddress, channel: channel
+                    summary: "\(request.method) \(request.target)", clientHTTPVersion: request.version,
+                clientAddress: clientAddress, channel: channel
                 )
                 return
             }

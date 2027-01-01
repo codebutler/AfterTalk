@@ -191,7 +191,50 @@ public enum SVGRasterizer {
         var viewBoxMinY: Double
         var viewBoxWidth: Double
         var viewBoxHeight: Double
+        var aspectRatio = AspectRatio()
         var shapes: [DrawableShape]
+
+        /// Maps the `viewBox` to the pixels of the image (SVG 1.1 §7.7 and §7.8).
+        var viewport: AffineMatrix {
+            var sx = Double(pixelWidth) / viewBoxWidth
+            var sy = Double(pixelHeight) / viewBoxHeight
+            if !aspectRatio.isStretched {
+                sx = aspectRatio.fillsViewport ? max(sx, sy) : min(sx, sy)
+                sy = sx
+            }
+            let spareWidth = Double(pixelWidth) - viewBoxWidth * sx
+            let spareHeight = Double(pixelHeight) - viewBoxHeight * sy
+            return AffineMatrix(
+                a: sx, b: 0, c: 0, d: sy,
+                e: spareWidth * aspectRatio.alignX - viewBoxMinX * sx,
+                f: spareHeight * aspectRatio.alignY - viewBoxMinY * sy
+            )
+        }
+    }
+
+    /// The `preserveAspectRatio` attribute (SVG 1.1 §7.8). Without it an image keeps its shape, fits the
+    /// viewport and is centered (`xMidYMid meet`).
+    struct AspectRatio: Sendable {
+        /// `none`: width and height are scaled separately.
+        var isStretched = false
+        /// `slice`: covers the whole viewport, and what sticks out is cut off.
+        var fillsViewport = false
+        /// Share of the spare room left of and above the image: 0, 0.5 or 1.
+        var alignX = 0.5
+        var alignY = 0.5
+
+        init(_ attribute: String = "") {
+            // `defer` only matters for images inside another image.
+            let words = attribute.split(whereSeparator: \.isWhitespace).filter { $0 != "defer" }
+            guard let align = words.first else { return }
+            isStretched = align == "none"
+            fillsViewport = words.dropFirst().first == "slice"
+            let shares: [Substring: Double] = ["Min": 0, "Mid": 0.5, "Max": 1]
+            if align.count == 8, align.hasPrefix("x"), align.dropFirst(4).hasPrefix("Y"),
+               let x = shares[align.dropFirst().prefix(3)], let y = shares[align.suffix(3)] {
+                (alignX, alignY) = (x, y)
+            }
+        }
     }
 
     // MARK: - XML DOM Parsing (SwiftSoup XML Parser, Zero Regexes)
@@ -279,6 +322,7 @@ public enum SVGRasterizer {
             viewBoxMinY: vbMinY,
             viewBoxWidth: max(1e-6, vbWidth),
             viewBoxHeight: max(1e-6, vbHeight),
+            aspectRatio: AspectRatio((try? svgRoot.attr("preserveAspectRatio")) ?? ""),
             shapes: shapes
         )
     }
@@ -1175,10 +1219,11 @@ public enum SVGRasterizer {
             // then map viewBox onto (pixelWidth, pixelHeight).
             ctx.translateBy(x: 0, y: CGFloat(scene.pixelHeight))
             ctx.scaleBy(x: 1, y: -1)
-            let sx = CGFloat(scene.pixelWidth) / CGFloat(scene.viewBoxWidth)
-            let sy = CGFloat(scene.pixelHeight) / CGFloat(scene.viewBoxHeight)
-            ctx.scaleBy(x: sx, y: sy)
-            ctx.translateBy(x: CGFloat(-scene.viewBoxMinX), y: CGFloat(-scene.viewBoxMinY))
+            let viewport = scene.viewport
+            ctx.concatenate(CGAffineTransform(
+                a: CGFloat(viewport.a), b: 0, c: 0, d: CGFloat(viewport.d),
+                tx: CGFloat(viewport.e), ty: CGFloat(viewport.f)
+            ))
 
             for shape in scene.shapes {
                 ctx.saveGState()
@@ -1290,13 +1335,7 @@ public enum SVGRasterizer {
             return buf
         }
 
-        let sx = Double(w) / scene.viewBoxWidth
-        let sy = Double(h) / scene.viewBoxHeight
-        let viewport = AffineMatrix(
-            a: sx, b: 0, c: 0, d: sy,
-            e: -scene.viewBoxMinX * sx,
-            f: -scene.viewBoxMinY * sy
-        )
+        let viewport = scene.viewport
 
         for shape in scene.shapes {
             let matrix = viewport.concatenating(shape.transform)

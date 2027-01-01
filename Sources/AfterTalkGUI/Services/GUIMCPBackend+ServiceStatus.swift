@@ -4,6 +4,7 @@
 // `service_status` for the services of the app. The daemon's encoders write it, so a service has the
 // same status whether the app or the daemon runs it.
 
+import AfterTalkChat
 import AFPServer
 import ARAPServer
 import AfterTalkClient
@@ -87,6 +88,9 @@ extension GUIMCPBackend {
                 sntp: await service.sntpServer?.snapshot(),
                 serviceID: guiID
             )
+        case "gui:chat":
+            guard let server = appState.chatRoomService.server else { return nil }
+            return DaemonServiceSnapshots.encodeChatSnapshot(await server.snapshot(), serviceID: guiID)
         case "gui:netboot":
             guard let coordinator = appState.netBootService.activeCoordinator else { return nil }
             return DaemonServiceSnapshots.encodeNetBootSnapshot(

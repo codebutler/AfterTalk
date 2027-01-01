@@ -258,6 +258,8 @@ extension AppState {
             return chooserPrinters.selected != nil
         case .remoteControl:
             return selectedRemoteControlHost != nil
+        case .chat:
+            return false
         }
     }
 
@@ -273,6 +275,8 @@ extension AppState {
         case .remoteControl:
             guard let host = selectedRemoteControlHost else { return }
             openGetInfoForChooserRemoteControlHost(host)
+        case .chat:
+            break
         }
     }
 

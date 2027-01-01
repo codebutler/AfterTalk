@@ -11,6 +11,7 @@
 
 import Foundation
 import AFPSession
+import AfterTalkChat
 import AppleTalkCore
 import AFPProtocol
 import PAPProtocol
@@ -22,6 +23,7 @@ final class NBPBrowseService {
     @State var isBrowsing: Bool = false
     @State var afpServers: [DiscoveredServer] = []
     @State var laserWriters: [DiscoveredServer] = []
+    @State var chatRooms: [DiscoveredServer] = []
     @State var deviceNodes: [AppleTalkDeviceNode] = []
     @State var allEntries: [DiscoveredServer] = []
     @State var interfaceStatuses: [InterfaceBrowseStatus] = []
@@ -127,6 +129,7 @@ final class NBPBrowseService {
         myZoneByInterface = [:]
         afpServers = []
         laserWriters = []
+        chatRooms = []
         deviceNodes = []
         allEntries = []
         interfaceStatuses = []
@@ -249,14 +252,6 @@ final class NBPBrowseService {
 
     // MARK: - Aggregation & Deduplication
 
-    /// Which of two entries for one address to list. What a peer offers is reached without the LAN bridge
-    /// that also shows it.
-    private static func isBetterRoute(_ new: DiscoveredServer, than old: DiscoveredServer) -> Bool {
-        if PeerAppleTalkNode.isPeerInterface(new.interface) { return true }
-        return new.interface.hasPrefix("vmenet") && !old.interface.hasPrefix("vmenet")
-            && !PeerAppleTalkNode.isPeerInterface(old.interface)
-    }
-
     func recomputePublished() {
         let allRaw = entriesByInterface.values.flatMap(\.values)
 
@@ -267,39 +262,13 @@ final class NBPBrowseService {
             return a.type.localizedCaseInsensitiveCompare(b.type) == .orderedAscending
         }
 
-        // 2. AFPServer rows: dedupe bridged duplicates (same name + net.node.socket on 2 links -> prefer vmenet*)
-        let rawAFP = allRaw.filter { $0.type == "AFPServer" }
-        var bridgedMap: [String: DiscoveredServer] = [:]
-        for srv in rawAFP {
-            let bridgeKey = "\(srv.object.lowercased())@\(srv.network).\(srv.node).\(srv.socket)"
-            if let existing = bridgedMap[bridgeKey] {
-                if Self.isBetterRoute(srv, than: existing) { bridgedMap[bridgeKey] = srv }
-            } else {
-                bridgedMap[bridgeKey] = srv
-            }
-        }
-        afpServers = bridgedMap.values.sorted { a, b in
-            let cmp = a.displayName.localizedCaseInsensitiveCompare(b.displayName)
-            if cmp != .orderedSame { return cmp == .orderedAscending }
-            return a.interface < b.interface
-        }
-
-        // 2b. The printers that AfterTalk has a driver for. The Network Map shows the others too.
-        let rawPrinters = allRaw.filter { PrinterDrivers.driver(forNBPType: $0.type) != nil }
-        var bridgedPrinters: [String: DiscoveredServer] = [:]
-        for printer in rawPrinters {
-            let bridgeKey = "\(printer.object.lowercased()):\(printer.type.lowercased())@\(printer.network).\(printer.node).\(printer.socket)"
-            if let existing = bridgedPrinters[bridgeKey] {
-                if Self.isBetterRoute(printer, than: existing) { bridgedPrinters[bridgeKey] = printer }
-            } else {
-                bridgedPrinters[bridgeKey] = printer
-            }
-        }
-        laserWriters = bridgedPrinters.values.sorted { a, b in
-            let cmp = a.displayName.localizedCaseInsensitiveCompare(b.displayName)
-            if cmp != .orderedSame { return cmp == .orderedAscending }
-            return (a.type, a.interface) < (b.type, b.interface)
-        }
+        // 2. Rows for the Chooser
+        afpServers = Self.withoutBridgedCopies(allRaw.filter { $0.type == "AFPServer" })
+        // The printers that AfterTalk has a driver for. The Network Map shows the others too.
+        laserWriters = Self.withoutBridgedCopies(allRaw.filter { PrinterDrivers.driver(forNBPType: $0.type) != nil })
+        chatRooms = Self.withoutBridgedCopies(
+            allRaw.filter { $0.type.caseInsensitiveCompare(GlobalTalkChat.nbpType) == .orderedSame }
+        )
 
         // 3. Node-grouped AppleTalk Devices (grouped by interface + network.node, bridged dedupe preferring vmenet*)
         var byNode: [String: [DiscoveredServer]] = [:]
@@ -364,5 +333,23 @@ final class NBPBrowseService {
         interfaceStatuses = updatedStatuses
 
         onUpdate?()
+    }
+
+    /// The entries by name, each once: a LAN bridge shows the same name and address on two links.
+    private static func withoutBridgedCopies(_ entries: [DiscoveredServer]) -> [DiscoveredServer] {
+        // What a peer or a virtual machine offers is reached without the bridge.
+        func rank(_ interface: String) -> Int {
+            PeerAppleTalkNode.isPeerInterface(interface) ? 2 : interface.hasPrefix("vmenet") ? 1 : 0
+        }
+        var byKey: [String: DiscoveredServer] = [:]
+        for entry in entries {
+            let key = "\(entry.object.lowercased()):\(entry.type.lowercased())@\(entry.network).\(entry.node).\(entry.socket)"
+            if let existing = byKey[key], rank(existing.interface) >= rank(entry.interface) { continue }
+            byKey[key] = entry
+        }
+        return byKey.values.sorted { a, b in
+            let order = a.displayName.localizedCaseInsensitiveCompare(b.displayName)
+            return order == .orderedSame ? (a.type, a.interface) < (b.type, b.interface) : order == .orderedAscending
+        }
     }
 }

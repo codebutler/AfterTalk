@@ -846,12 +846,14 @@ public enum ANAWireCodec {
 
     @inline(__always)
     public static func readBE16(_ data: Data, at offset: Int) -> UInt16 {
+        guard offset >= 0, data.count - offset >= 2 else { return 0 }
         let i = data.startIndex + offset
         return (UInt16(data[i]) << 8) | UInt16(data[i + 1])
     }
 
     @inline(__always)
     public static func readBE32(_ data: Data, at offset: Int) -> UInt32 {
+        guard offset >= 0, data.count - offset >= 4 else { return 0 }
         let i = data.startIndex + offset
         return (UInt32(data[i]) << 24)
             | (UInt32(data[i + 1]) << 16)

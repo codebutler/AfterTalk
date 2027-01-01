@@ -575,6 +575,18 @@
       }
     },
     {
+      "id": "chat",
+      "env": "AFTERTALK_CHAT_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "chat-room": "chat-room",
+        "chat-nickname": "chat-nickname",
+        "chat-activity": "activity-chat",
+        "settings-chat": "settings-chat",
+        "chooser-chat": "chooser-chat"
+      }
+    },
+    {
       "id": "time",
       "env": "AFTERTALK_TIME_CAPTURE",
       "mode": "per_theme",
@@ -651,7 +663,9 @@
       "appleshare-activity.png": "activity-appleshare",
       "appleshare.png": "settings-appleshare-proxy",
       "backup-activity.png": "activity-backups",
+      "chat-room.png": "chat-room",
       "choose-icon.png": "network-map-icon-picker",
+      "chooser-chat.png": "chooser-chat",
       "chooser.png": "toolbar-expanded-appleshare",
       "customize-toolbar.png": "customize-toolbar",
       "dial-in-activity.png": "activity-dialin",
@@ -706,6 +720,7 @@
       "server-address-tcp.png": "server-address-tcp",
       "settings-application.png": "settings-application-appearance",
       "settings-backups.png": "settings-backups",
+      "settings-chat.png": "settings-chat",
       "time.png": "settings-time-active",
       "tls-bridge-activity.png": "activity-proxy-tls",
       "tls-bridge.png": "settings-proxy-tls-bridge",
@@ -783,6 +798,14 @@
       "sources": [
         "Sources/AfterTalkGUI/Screens/MainWindowScreen.swift",
         "Sources/AfterTalkGUI/Screens/ToolbarScreen.swift",
+        "Sources/AfterTalkGUI/Screens/ChooserScreen.swift"
+      ]
+    },
+    "chooser-chat": {
+      "slug": "chooser-chat",
+      "category": "Main & Toolbar",
+      "title": "Main Window — Expanded (Chat)",
+      "sources": [
         "Sources/AfterTalkGUI/Screens/ChooserScreen.swift"
       ]
     },
@@ -1682,6 +1705,14 @@
         "Sources/AfterTalkGUI/Screens/Settings/SettingsBackupsTab.swift"
       ]
     },
+    "settings-chat": {
+      "slug": "settings-chat",
+      "category": "Settings",
+      "title": "Settings — Chat",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsChatTab.swift"
+      ]
+    },
     "settings-dialin-active": {
       "slug": "settings-dialin-active",
       "category": "Settings",
@@ -2397,6 +2428,30 @@
       "title": "Router Activity — Event Log",
       "sources": [
         "Sources/AfterTalkGUI/Screens/RouterActivityScreen.swift"
+      ]
+    },
+    "activity-chat": {
+      "slug": "activity-chat",
+      "category": "Service Activity Monitors",
+      "title": "Chat Activity",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ChatActivityScreen.swift"
+      ]
+    },
+    "chat-room": {
+      "slug": "chat-room",
+      "category": "Service Activity Monitors",
+      "title": "Chat Room",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ChatRoomScreen.swift"
+      ]
+    },
+    "chat-nickname": {
+      "slug": "chat-nickname",
+      "category": "Service Activity Monitors",
+      "title": "Chat Room (Nickname)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ChatRoomScreen.swift"
       ]
     },
     "activity-time": {

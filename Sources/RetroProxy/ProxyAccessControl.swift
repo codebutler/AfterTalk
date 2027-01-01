@@ -52,6 +52,7 @@ enum ProxyAddressRules {
         if bytes.count == 4 {
             return bytes[0] == 127 || bytes[0] == 0 || (bytes[0] == 169 && bytes[1] == 254) || bytes[0] >= 224
         }
+        guard bytes.count == 16 else { return false }
         let isUnspecifiedOrLoopback = bytes.dropLast().allSatisfy { $0 == 0 } && bytes[15] <= 1
         return isUnspecifiedOrLoopback || bytes[0] == 0xFF || (bytes[0] == 0xFE && bytes[1] & 0xC0 == 0x80)
     }
@@ -61,7 +62,7 @@ enum ProxyAddressRules {
         if bytes.count == 4 {
             return bytes[0] == 10 || (bytes[0] == 172 && bytes[1] & 0xF0 == 16) || (bytes[0] == 192 && bytes[1] == 168)
         }
-        return bytes[0] & 0xFE == 0xFC
+        return bytes.count == 16 && bytes[0] & 0xFE == 0xFC
     }
 
     /// The addresses, with their netmasks, of this computer's network interfaces.

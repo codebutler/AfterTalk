@@ -80,6 +80,8 @@ struct ChooserBodyView: Screen {
                 movePrinterSelection(delta: -1)
             case .remoteControl:
                 moveRemoteControlSelection(delta: -1)
+            case .chat:
+                moveChatRoomSelection(delta: -1)
             }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue), suppressWhenControlFocused: true) { [self] in
@@ -90,6 +92,8 @@ struct ChooserBodyView: Screen {
                 movePrinterSelection(delta: 1)
             case .remoteControl:
                 moveRemoteControlSelection(delta: 1)
+            case .chat:
+                moveChatRoomSelection(delta: 1)
             }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_Home.rawValue), suppressWhenControlFocused: true) { [self] in
@@ -194,7 +198,7 @@ struct ChooserBodyView: Screen {
                     state.selectChooserService(.printers)
                 }
 
-                // Row 1: Remote Control
+                // Row 1: Remote Control | Chat
                 SetCursorPos(ImVec2(startX, startY + tileH + rowGap))
                 renderServiceTile(
                     id: "tile_remote_control",
@@ -205,6 +209,18 @@ struct ChooserBodyView: Screen {
                     height: tileH
                 ) {
                     state.selectChooserService(.remoteControl)
+                }
+
+                SetCursorPos(ImVec2(startX + tileW + tileGap, startY + tileH + rowGap))
+                renderServiceTile(
+                    id: "tile_chat",
+                    lines: ["Chat"],
+                    icon: SystemIconTextures.shared.chat32,
+                    selected: state.selectedChooserService == .chat,
+                    width: tileW,
+                    height: tileH
+                ) {
+                    state.selectChooserService(.chat)
                 }
 
                 // Ensure scroll content height encompasses the bottom margin cleanly
@@ -313,6 +329,9 @@ struct ChooserBodyView: Screen {
         case .remoteControl:
             Text("Select a computer:")
             renderRemoteControlList(width: width, height: listHeight)
+        case .chat:
+            Text("Select a chat room:")
+            renderChatRoomList(width: width, height: listHeight)
         }
     }
 
@@ -599,6 +618,56 @@ struct ChooserBodyView: Screen {
         }
     }
 
+    // MARK: - Chat Room List
+
+    @UIBuilder private func renderChatRoomList(width: Float, height: Float) -> Void {
+        let rooms = state.chatRooms
+        let service = state.chatRoomService
+        let selection = Binding<Int32>(
+            get: { state.selectedChatRoomIndex },
+            set: { state.selectedChatRoomIndex = $0 }
+        )
+        let counts = Dictionary(grouping: rooms) { $0.displayName.lowercased() }
+
+        ListWell("##chooser_chat_rooms", size: ImVec2(width, height), padding: ImVec2(6, 4)) { [self] in
+            if rooms.isEmpty {
+                TextDisabled(state.discovery.nbp.isBrowsing ? "Looking for chat rooms..." : "No chat rooms have been found.")
+                if !service.isRunning {
+                    TextDisabled("You can open one in Settings > Chat.")
+                }
+            } else {
+                SelectableList(count: rooms.count, selection: selection) { i in
+                    let room = rooms[i]
+                    Image(textureID: SystemIconTextures.shared.chat16, size: ImVec2(16, 16))
+                    SameLine(spacing: 6)
+                    if service.isOwn(room) {
+                        Text("\(room.displayName) (this computer)")
+                    } else if (counts[room.displayName.lowercased()]?.count ?? 0) > 1, !room.interface.isEmpty {
+                        Text("\(room.displayName) (\(NetworkInterfaceDisplay.shortLabel(for: room.interface)))")
+                    } else {
+                        Text(room.displayName)
+                    }
+                }
+                .typeAheadLabels { i in rooms[i].displayName }
+                .onDoubleClick { i in
+                    if rooms.indices.contains(i) { state.openChatRoom(rooms[i]) }
+                }
+                .rowContextMenu { i in
+                    if rooms.indices.contains(i) {
+                        MenuItem("Join") {
+                            state.selectedChatRoomID = rooms[i].id
+                            state.openChatRoom(rooms[i])
+                        }
+                        if service.isOwn(rooms[i]) {
+                            MenuItem("Chat Activity...") { state.openChatActivityWindow() }
+                            MenuItem("Chat Settings...") { state.openChatSettingsWindow() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - Unified Remote Control Computer List (ANA/ARD + Program Linking)
 
     @UIBuilder private func renderRemoteControlList(width: Float, height: Float) -> Void {
@@ -865,6 +934,8 @@ struct ChooserBodyView: Screen {
         case .remoteControl:
             guard !isAnyANAModalOpen, let host = state.selectedRemoteControlHost else { return }
             handlePrimaryRemoteControlAction(for: host)
+        case .chat:
+            state.openSelectedChatRoom()
         }
     }
 
@@ -888,6 +959,14 @@ struct ChooserBodyView: Screen {
         } else {
             state.selectRemoteControlHost(delta > 0 ? hosts.first : hosts.last)
         }
+    }
+
+    private func moveChatRoomSelection(delta: Int) {
+        let count = state.chatRooms.count
+        guard count > 0 else { return }
+        let current = Int(state.selectedChatRoomIndex)
+        let next = current < 0 ? (delta > 0 ? 0 : count - 1) : max(0, min(count - 1, current + delta))
+        state.selectedChatRoomIndex = Int32(next)
     }
 
     private func movePrinterSelection(delta: Int) {
@@ -929,6 +1008,8 @@ struct ChooserBodyView: Screen {
             let hosts = state.remoteControlHosts
             guard let target = toStart ? hosts.first : hosts.last else { return }
             state.selectRemoteControlHost(target)
+        case .chat:
+            state.selectedChatRoomIndex = toStart ? 0 : Int32(state.chatRooms.count) - 1
         }
     }
 
@@ -987,6 +1068,16 @@ struct ChooserBodyView: Screen {
                             currentIndex: curIdx
                         ) {
                             state.selectRemoteControlHost(hosts[match])
+                        }
+                    case .chat:
+                        if let match = KeyboardNavState.shared.matchListTypeAhead(
+                            listID: 0xC005_0004,
+                            typed: typed,
+                            labels: state.chatRooms.map(\.displayName),
+                            isSelectable: { _ in true },
+                            currentIndex: Int(state.selectedChatRoomIndex)
+                        ) {
+                            state.selectedChatRoomIndex = Int32(match)
                         }
                     }
                 }()

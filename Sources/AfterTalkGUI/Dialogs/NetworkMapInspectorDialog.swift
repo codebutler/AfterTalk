@@ -782,7 +782,7 @@ struct NetworkMapInspectorDialog: Screen {
         var result: [NetworkMapServiceCapability] = []
         for svc in node.services.sorted(by: { $0.sortRank < $1.sortRank }) {
             switch svc {
-            case .afp, .pap, .ana, .timbuktu, .game, .ppc, .macIP, .time, .router, .p2p:
+            case .afp, .pap, .ana, .timbuktu, .game, .ppc, .macIP, .time, .chat, .router, .p2p:
                 if !result.contains(svc) {
                     result.append(svc)
                 }
