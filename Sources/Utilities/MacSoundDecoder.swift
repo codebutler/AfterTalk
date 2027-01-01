@@ -155,9 +155,13 @@ public struct DecodedMacSound: Sendable, Equatable {
         buckets.reserveCapacity(count)
 
         let ch = max(1, channels)
+        // `Int` has 32 bits in the browser.
+        func firstFrame(ofBucket bucket: Int) -> Int {
+            Int(Int64(bucket) * Int64(frameCount) / Int64(count))
+        }
         for b in 0..<count {
-            let startFrame = (b * frameCount) / count
-            let endFrame = max(startFrame + 1, ((b + 1) * frameCount) / count)
+            let startFrame = firstFrame(ofBucket: b)
+            let endFrame = max(startFrame + 1, firstFrame(ofBucket: b + 1))
             var lo: Float = 1.0
             var hi: Float = -1.0
             for f in startFrame..<min(endFrame, frameCount) {

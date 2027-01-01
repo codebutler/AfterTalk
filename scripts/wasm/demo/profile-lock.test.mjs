@@ -9,6 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   acquireResourceLock,
+  confirmErase,
   createMemoryLockManager,
   enterBrowserProfile,
   onProfilePageCache,
@@ -362,4 +363,25 @@ test('onProfilePageCache releases lock on bfcache pagehide and reloads on persis
   listeners.get('pageshow')?.({ persisted: true });
   // pagehide detached the listener on release, which is expected; verify direct onRestore
   assert.equal(reloaded, 0);
+});
+
+test('confirmErase erases only after Erase was clicked', async () => {
+  for (const isConfirmed of [true, false]) {
+    const actions = {};
+    let closed = 0;
+    const showNotice = (title, body) => {
+      assert.match(title, /Erase/);
+      assert.match(body, /link/);
+      return {
+        buttonLabel: (text) => assert.equal(text, 'Erase'),
+        onRequest: (action) => { actions.erase = action; },
+        onCancel: (action) => { actions.cancel = action; },
+        close: () => { closed += 1; },
+      };
+    };
+    const answer = confirmErase({ showNotice });
+    actions[isConfirmed ? 'erase' : 'cancel']();
+    assert.equal(await answer, isConfirmed);
+    assert.equal(closed, 1);
+  }
 });

@@ -888,17 +888,19 @@ struct NetworkMapInspectorDialog: Screen {
                         state.openLaserWriterUtilityForNetworkMapNode(node)
                     })
                 }
-                if node.supportsPing {
+                if node.supportsPing, state.appleTalkToolsReach(node) {
                     items.append(ActionItem(label: "Ping (AEP Echo)...") {
                         state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                         state.closeNetworkMapInspector()
                         state.pingNetworkMapNode(node)
                     })
                 }
-                items.append(ActionItem(label: "Show in Packet Monitor") {
-                    state.closeNetworkMapInspector()
-                    state.showNetworkMapNodeInPacketMonitor(node)
-                })
+                if state.packetMonitorReaches(node) {
+                    items.append(ActionItem(label: "Show in Packet Monitor") {
+                        state.closeNetworkMapInspector()
+                        state.showNetworkMapNodeInPacketMonitor(node)
+                    })
+                }
             } else {
                 if node.supportsAFP {
                     items.append(ActionItem(label: "Browse Files (AFP)", shortcut: "Cmd+O") {
@@ -952,7 +954,7 @@ struct NetworkMapInspectorDialog: Screen {
                     })
                     startedDiagGroup = true
                 }
-                if node.supportsPing {
+                if node.supportsPing, state.appleTalkToolsReach(node) {
                     let pingLabel = node.hasActiveGameLobby ? "Ping Host (AEP)..." : "Ping (AEP Echo)..."
                     items.append(ActionItem(label: pingLabel, startsGroup: startedClipGroup && !startedDiagGroup) {
                         state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
@@ -962,10 +964,12 @@ struct NetworkMapInspectorDialog: Screen {
                     startedDiagGroup = true
                 }
                 let monitorLabel = node.hasActiveGameLobby ? "Filter in Packet Monitor" : "Show in Packet Monitor"
-                items.append(ActionItem(label: monitorLabel, startsGroup: startedClipGroup && !startedDiagGroup) {
-                    state.closeNetworkMapInspector()
-                    state.showNetworkMapNodeInPacketMonitor(node)
-                })
+                if state.packetMonitorReaches(node) {
+                    items.append(ActionItem(label: monitorLabel, startsGroup: startedClipGroup && !startedDiagGroup) {
+                        state.closeNetworkMapInspector()
+                        state.showNetworkMapNodeInPacketMonitor(node)
+                    })
+                }
                 if node.hasActiveGameLobby {
                     items.append(ActionItem(label: "Invite Peer...", startsGroup: true) {
                         state.closeNetworkMapInspector()

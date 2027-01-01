@@ -33,4 +33,23 @@ struct NBPBrowseTests {
         browser.stop()
         await room.stop()
     }
+
+    @Test("Only the interface that something else needs is not searched")
+    func pause() async throws {
+        let hub = try LoopbackUDPL2Hub()
+        defer { hub.stop() }
+        let used = "udp://127.0.0.1:\(hub.port)", other = "udp://127.0.0.1:\(hub.port)/"
+        let browser = NBPBrowseService()
+        browser.pause([used])
+        browser.start(interfaces: [used, other], accessMode: .direct, helperWorking: false)
+        #expect(!browser.isSearching(used))
+        #expect(browser.isSearching(other))
+        browser.pause([])
+        #expect(browser.isSearching(used))
+        browser.pause([used])
+        #expect(!browser.isSearching(used))
+        #expect(browser.isSearching(other))
+        browser.stop()
+        #expect(!browser.isSearching(other))
+    }
 }

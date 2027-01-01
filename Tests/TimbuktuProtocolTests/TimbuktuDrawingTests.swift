@@ -145,4 +145,52 @@ struct TimbuktuDrawingTests {
         await stream.close()
         try await server.close().get()
     }
+
+    @Test("A selection swaps the background with the highlight color and leaves the text alone")
+    func highlight() throws {
+        let decoder = try dec()
+        func color(_ x: Int, _ y: Int) -> [UInt8] { Array(decoder.snapshot().rgba[((y * 16 + x) * 4)...].prefix(3)) }
+        try draw([0x4B] + lRegion(), decoder)
+        let (black, white) = (color(0, 0), color(12, 12))
+        try draw([0x37, 35, 0x38, 0x48] + same, decoder)
+        #expect(color(0, 0) == black)
+        #expect(color(12, 12) != white && color(12, 12) != black)
+        try draw([0x38, 0x48] + same, decoder)
+        #expect(color(0, 0) == black && color(12, 12) == white)
+        // Without the highlight bit it is a plain Invert.
+        try draw([0x48] + same, decoder)
+        #expect(color(0, 0) == white && color(12, 12) == black)
+    }
+
+    /// Fails to send, like a connection that is gone.
+    private actor FailingStream: TimbuktuStreamTransport {
+        struct Gone: Error {}
+        let base: any TimbuktuStreamTransport
+        private(set) var isClosed = false
+        init(_ base: any TimbuktuStreamTransport) { self.base = base }
+        func send(_ data: Data) async throws { throw Gone() }
+        func receive(maxBytes: Int) async throws -> Data? { try await base.receive(maxBytes: maxBytes) }
+        func close() async { isClosed = true; await base.close() }
+    }
+    private actor FailingHost: TimbuktuTransportProvider {
+        let host = TimbuktuMockHost()
+        private(set) var stream: FailingStream?
+        nonisolated var endpointDescription: String { "failing" }
+        func sendTransaction(_ p: Data, timeout: Duration) async throws -> Data {
+            try await host.sendTransaction(p, timeout: timeout)
+        }
+        func openStream(port: UInt16, timeout: Duration) async throws -> any TimbuktuStreamTransport {
+            let stream = FailingStream(try await host.openStream(port: port, timeout: timeout))
+            self.stream = stream
+            return stream
+        }
+    }
+
+    @Test("A connection that fails while the session opens is closed")
+    func failedOpeningClosesStream() async throws {
+        let host = FailingHost()
+        await #expect(throws: FailingStream.Gone.self) { try await TimbuktuClient.openScreenSession(provider: host) }
+        #expect(await host.stream?.isClosed == true)
+        await host.host.stop()
+    }
 }

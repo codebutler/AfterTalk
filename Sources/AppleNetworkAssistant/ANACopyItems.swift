@@ -444,10 +444,9 @@ public struct ANACopyItem: Sendable, Equatable {
 
     /// Convert a `Date` to HFS seconds: since 1904-01-01 00:00:00 in local time (*Inside Macintosh: Files*, Ch. 2).
     ///
-    /// - Parameter timeZone: The Mac's time zone, normally the same as this computer's. Dates read from a Mac archive
-    ///   already count local time as if it were UTC, so those need `.gmt`.
+    /// - Parameter timeZone: The Mac's time zone, normally the same as this computer's.
     public static func macTimestamp(from date: Date, timeZone: TimeZone = .current) -> UInt32 {
-        let secs = date.timeIntervalSince1970 + Double(timeZone.secondsFromGMT(for: date)) + ANACopyConstants.macEpochOffset
+        let secs = timeZone.clockReading(at: date) + ANACopyConstants.macEpochOffset
         guard secs > 0 else { return 0 }
         return UInt32(min(secs, Double(UInt32.max)))
     }

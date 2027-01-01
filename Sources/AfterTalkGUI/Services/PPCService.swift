@@ -110,6 +110,10 @@ final class PPCService {
     @State var customEventID: String = "getd"
     @State var customDirectText: String = ""
 
+    /// The Finder action that an alert asks about.
+    var actionToConfirm: PPCRemoteAction = .restart
+    @State var showConfirmModal: Bool = false
+
     @State var dictionaries: [AETEDictionary] = []
     @State var selectedSuiteIndex: Int32 = 0 // 0 = All Suites, 1..N = individual suite
     @State var dictionarySearchText: String = ""
@@ -126,6 +130,9 @@ final class PPCService {
     @State var statusMessage: String = "Click Scan Hosts to discover Macs with Program Linking enabled."
     @State var errorMessage: String = ""
     @State var eventLog: [PPCEventLogEntry] = []
+
+    /// The Mac that ``ports`` and ``dictionaries`` are from.
+    private var listedTarget: String?
 
     private var activeTask: Task<Void, Never>?
     private var chooserScanTask: Task<Void, Never>?
@@ -491,6 +498,30 @@ final class PPCService {
         }
     }
 
+    /// Clears the lists if they are from another Mac. The one chosen now may not answer, and an action must not go to
+    /// it with a program of the other.
+    private func forgetApplications(ofOtherThan target: String) {
+        guard listedTarget != target else { return }
+        listedTarget = target
+        ports = []
+        selectedPortIndex = -1
+        dictionaries = []
+        selectedSuiteIndex = 0
+        selectedDictionaryRowIndex = -1
+    }
+
+    /// Asks before an action of the Finder that can lose something on the Mac.
+    func confirmAction(_ action: PPCRemoteAction) {
+        actionToConfirm = action
+        showConfirmModal = true
+    }
+
+    /// Name or address of the Mac that actions go to.
+    var targetName: String {
+        activeTransportMode == .eppcTCP
+            ? eppcHost.trimmingCharacters(in: .whitespacesAndNewlines) : selectedHost?.name ?? ""
+    }
+
     func listPorts(useHelper: (String) -> Bool) {
         errorMessage = ""
         activeTask?.cancel()
@@ -510,6 +541,7 @@ final class PPCService {
         }
 
         let targetUseXPC = targetHost.map { useHelper($0.interface) } ?? false
+        forgetApplications(ofOtherThan: mode == .eppcTCP ? "\(eppcHostVal):\(eppcPortVal)" : targetHost?.id ?? "")
 
         statusMessage = mode == .eppcTCP
             ? "Listing applications on eppc://\(eppcHostVal):\(eppcPortVal)..."

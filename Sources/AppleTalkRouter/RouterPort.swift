@@ -96,6 +96,8 @@ public protocol RouterPort: Sendable {
     /// - Returns: false if it did.
     func repeatDDP(_ datagram: DDPDatagram, to station: AppleTalkAddress) async throws -> Bool
     func pushExteriorUpdate(_ events: [AURPEventTuple]) async
+    /// Returns when the networks behind a port that leads elsewhere are known, or its peer took too long to answer.
+    func waitForFirstRoutes() async
     func close() async
 }
 
@@ -106,4 +108,5 @@ public extension RouterPort {
         return true
     }
     func pushExteriorUpdate(_ events: [AURPEventTuple]) async {}
+    func waitForFirstRoutes() async {}
 }

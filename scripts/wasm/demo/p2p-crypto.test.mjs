@@ -8,8 +8,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  createDirectoryCard,
   defaultBrowserDisplayName,
   deriveNodeIdentity,
+  openDirectoryCard,
 } from './p2p-crypto.mjs';
 import { BrowserP2PBridge } from './p2p-bridge.mjs';
 import { L2EthernetSwitch } from './l2-switch.mjs';
@@ -75,4 +77,13 @@ test('distinct identities produce distinct deterministic handles and BrowserP2PB
   });
   assert.equal(bridge.displayName, defaultBrowserDisplayName(id.fingerprint));
   assert.equal(bridge.displayName, 'AfterTalk-BBE8');
+});
+
+test('a card with an impossible version is refused, and long texts are cut', async () => {
+  const identity = deriveNodeIdentity(new Uint8Array(32).fill(9));
+  const card = async (fields) => openDirectoryCard(await createDirectoryCard({ identity, displayName: 'x', powDifficulty: 0, ...fields }));
+  for (const version of [65536, 2 ** 31, 2 ** 40]) assert.equal(await card({ version }), null);
+  assert.equal((await card({ version: 65535 })).card.version, 65535);
+  const long = (await card({ displayName: 'n'.repeat(5000), zoneName: 'z'.repeat(5000), note: 'o'.repeat(5000) })).card;
+  assert.deepEqual([long.displayName.length, long.zoneName.length, long.note.length], [48, 32, 96]);
 });

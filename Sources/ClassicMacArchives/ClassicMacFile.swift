@@ -220,10 +220,10 @@ public struct ClassicMacFile: Equatable, Sendable {
     /// Extended Finder flags (`FXInfo.fdXFlags`, MacBinary III offset 107).
     public var extendedFlags: Int8
 
-    /// HFS creation timestamp (converted from seconds since 1904-01-01 00:00:00 UTC).
+    /// HFS creation timestamp (``ClassicMacDate``).
     public var creationDate: Date?
 
-    /// HFS modification timestamp (converted from seconds since 1904-01-01 00:00:00 UTC).
+    /// HFS modification timestamp (``ClassicMacDate``).
     public var modificationDate: Date?
 
     /// Uncompressed data fork payload.
@@ -335,6 +335,8 @@ public struct ClassicMacFile: Equatable, Sendable {
 /// Per *Inside Macintosh: Operating System Utilities* (Ch. 4, *Date, Time, and Measurement Utilities*)
 /// and *Inside Macintosh: Files* (Ch. 2, p. 2-58), Classic Mac OS timestamps count unsigned seconds
 /// since midnight on **January 1, 1904** (`0x00000000` indicates an unset/unknown timestamp).
+/// They count the Mac's own clock, which runs on local time. The Mac is taken to be in the same time
+/// zone as this computer, so a file dated 12:00 on the Mac is dated 12:00 here.
 public enum ClassicMacDate {
     /// Exact number of seconds between 1904-01-01 00:00:00 UTC and 1970-01-01 00:00:00 UTC.
     ///
@@ -343,18 +345,22 @@ public enum ClassicMacDate {
 
     /// Convert a Classic Mac 1904-epoch unsigned 32-bit timestamp into a `Date`.
     ///
+    /// - Parameter timeZone: The time zone of the clock that the timestamp counts.
+    ///
     /// Returns `nil` when `timestamp == 0`, which Classic Mac OS uses to denote an unset timestamp.
-    public static func date(fromMacTimestamp timestamp: UInt32) -> Date? {
+    public static func date(fromMacTimestamp timestamp: UInt32, in timeZone: TimeZone = .current) -> Date? {
         guard timestamp != 0 else { return nil }
-        return Date(timeIntervalSince1970: TimeInterval(timestamp) - epochOffset)
+        return timeZone.date(ofClockReading: TimeInterval(timestamp) - epochOffset)
     }
 
     /// Convert an optional `Date` into a Classic Mac 1904-epoch `UInt32` timestamp (clamped to `0...UInt32.max`).
     ///
-    /// Returns `0` for `nil` or dates earlier than 1904-01-01 00:00:00 UTC.
-    public static func macTimestamp(from date: Date?) -> UInt32 {
+    /// - Parameter timeZone: The time zone of the clock that the timestamp counts.
+    ///
+    /// Returns `0` for `nil` or dates earlier than 1904-01-01 00:00:00.
+    public static func macTimestamp(from date: Date?, in timeZone: TimeZone = .current) -> UInt32 {
         guard let date else { return 0 }
-        let seconds = date.timeIntervalSince1970 + epochOffset
+        let seconds = timeZone.clockReading(at: date) + epochOffset
         if seconds <= 0 { return 0 }
         if seconds >= Double(UInt32.max) { return UInt32.max }
         return UInt32(seconds.rounded(.towardZero))

@@ -37,6 +37,12 @@ struct AddAdminKeyDialog: Screen {
                 }
             }()
 
+            OnWindowFocused {
+                appState._focusedWindow = .dialog(id: AfterTalkWindowID.addAdminKey) {
+                    rm.updatePendingInvite()
+                    rm.showAddAdminKeyModal = false
+                }
+            }
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) {
                 rm.updatePendingInvite()
                 rm.showAddAdminKeyModal = false

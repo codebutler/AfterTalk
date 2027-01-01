@@ -1,4 +1,5 @@
 import CImGui
+import Foundation
 
 /// One entry in the app's menu bar.
 ///
@@ -73,10 +74,49 @@ public enum MenuBarShortcut: Equatable, Sendable, ExpressibleByStringLiteral {
     /// The text shown beside the item, such as "Cmd+K".
     public var label: String {
         switch self {
-        case .key(let key): "Cmd+\(key.uppercased())"
-        case .upArrow: "Cmd+Up"
-        case .delete: "Cmd+Delete"
+        case .key(let key): ShortcutText.shown("Cmd+\(key.uppercased())")
+        case .upArrow: ShortcutText.shown("Cmd+Up")
+        case .delete: ShortcutText.shown("Cmd+Delete")
         }
+    }
+}
+
+/// How the keys of a shortcut are called on this computer.
+public enum ShortcutText {
+    /// Whether Ctrl does what Command does on a Mac.
+    public static let usesControl: Bool = {
+        #if os(Linux)
+        // Pictures for the website show the Mac app.
+        ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_PLATFORM"] != "macos"
+        #else
+        false
+        #endif
+    }()
+
+    /// `text` with the Mac's "Cmd+" and "Delete" in the words of this computer's keyboard.
+    public static func shown(_ text: String, usesControl: Bool = ShortcutText.usesControl) -> String {
+        guard usesControl else { return text }
+        return text.replacingOccurrences(of: "Cmd+Delete", with: "Ctrl+Backspace")
+            .replacingOccurrences(of: "Cmd+", with: "Ctrl+")
+    }
+}
+
+extension MenuBarItem {
+    /// The command for `shortcut` that can be used now, as the system menu bar of a Mac finds it.
+    ///
+    /// Entries of a ``MenuBarDynamic`` have no shortcuts and are not built for this.
+    public static func enabled(for shortcut: MenuBarShortcut, in elements: [any MenuBarElement]) -> MenuBarItem? {
+        for element in elements {
+            switch element {
+            case let item as MenuBarItem where item.shortcut == shortcut && item.isEnabled():
+                return item
+            case let menu as MenuBarMenu:
+                if let item = enabled(for: shortcut, in: menu.children) { return item }
+            default:
+                continue
+            }
+        }
+        return nil
     }
 }
 

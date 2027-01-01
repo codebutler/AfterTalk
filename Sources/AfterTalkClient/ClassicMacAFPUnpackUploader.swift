@@ -57,7 +57,8 @@ public struct ClassicMacUnpackWriteSummary: Equatable, Sendable {
 /// dates via standard AFP 2.x/3.x commands (`FPCreateFile`, `FPOpenFork`, `FPWrite`, `FPFlushFork`,
 /// `FPCloseFork`, `FPSetFileDirParms`; *Inside AppleTalk, 2nd Ed.* Ch. 13). Directory `FinderInfo`
 /// and timestamps are restored **deepest-first after all children are written** so child creation
-/// never overwrites parent folder modification dates.
+/// never overwrites parent folder modification dates. Every item gets `FinderFlags.forNewItem`, so that
+/// the Mac's Finder reads its icons and finds a place for it.
 public enum ClassicMacAFPUnpackUploader {
     /// Maximum directory recursion depth enforced while uploading an unpacked tree.
     private static let maxDirectoryDepth = 64
@@ -74,8 +75,6 @@ public enum ClassicMacAFPUnpackUploader {
     ///     `directoryID` to avoid name collisions; if `nil`, the directory is enumerated automatically.
     ///   - wrapMultipleRoots: When `true` and `result.nodes.count > 1`, wraps all top-level nodes
     ///     inside a fresh folder named from ``ClassicMacUnpackResult/suggestedWrapperFolderName``.
-    ///   - clearHasBeenInitedOnAPPL: When `true`, clears `FinderFlags.hasBeenInited` on `'APPL'`
-    ///     files so Classic Mac Finder automatically re-registers their `BNDL` icons on next open.
     ///   - onProgress: Optional callback `(currentItemName, bytesWrittenSoFar, totalBytes)`.
     public static func upload(
         _ result: ClassicMacUnpackResult,
@@ -84,7 +83,6 @@ public enum ClassicMacAFPUnpackUploader {
         directoryID: UInt32,
         existingLowercasedNames: Set<String>? = nil,
         wrapMultipleRoots: Bool = true,
-        clearHasBeenInitedOnAPPL: Bool = false,
         onProgress: (@Sendable (String, Int64, Int64) -> Void)? = nil
     ) async throws -> ClassicMacUnpackWriteSummary {
         guard !result.nodes.isEmpty else {
@@ -145,7 +143,6 @@ public enum ClassicMacAFPUnpackUploader {
                 directoryID: targetDirID,
                 usedNames: &targetUsedNames,
                 depth: 0,
-                clearHasBeenInitedOnAPPL: clearHasBeenInitedOnAPPL,
                 totalBytes: totalBytes,
                 doneBytes: &doneBytes,
                 filesWritten: &filesWritten,
@@ -176,7 +173,6 @@ public enum ClassicMacAFPUnpackUploader {
         directoryID: UInt32,
         usedNames: inout Set<String>,
         depth: Int,
-        clearHasBeenInitedOnAPPL: Bool,
         totalBytes: Int64,
         doneBytes: inout Int64,
         filesWritten: inout Int,
@@ -201,7 +197,6 @@ public enum ClassicMacAFPUnpackUploader {
                 client: client,
                 volumeID: volumeID,
                 directoryID: directoryID,
-                clearHasBeenInitedOnAPPL: clearHasBeenInitedOnAPPL,
                 totalBytes: totalBytes,
                 doneBytes: &doneBytes,
                 onProgress: onProgress
@@ -230,7 +225,6 @@ public enum ClassicMacAFPUnpackUploader {
                     directoryID: newDirID,
                     usedNames: &childUsed,
                     depth: depth + 1,
-                    clearHasBeenInitedOnAPPL: clearHasBeenInitedOnAPPL,
                     totalBytes: totalBytes,
                     doneBytes: &doneBytes,
                     filesWritten: &filesWritten,
@@ -248,7 +242,7 @@ public enum ClassicMacAFPUnpackUploader {
                     volumeID: volumeID,
                     directoryID: directoryID,
                     path: remoteDirName,
-                    finderInfo: dir.finderInfo,
+                    finderInfo: dir.finderInfo?.forNewItem,
                     creationDate: dir.creationDate,
                     modificationDate: dir.modificationDate
                 )
@@ -264,7 +258,6 @@ public enum ClassicMacAFPUnpackUploader {
         client: AFPClient,
         volumeID: UInt16,
         directoryID: UInt32,
-        clearHasBeenInitedOnAPPL: Bool,
         totalBytes: Int64,
         doneBytes: inout Int64,
         onProgress: (@Sendable (String, Int64, Int64) -> Void)?
@@ -279,7 +272,7 @@ public enum ClassicMacAFPUnpackUploader {
         do {
             try await fillFile(
                 file, remoteName: remoteName, client: client, volumeID: volumeID, directoryID: directoryID,
-                clearHasBeenInitedOnAPPL: clearHasBeenInitedOnAPPL, totalBytes: totalBytes, doneBytes: &doneBytes,
+                totalBytes: totalBytes, doneBytes: &doneBytes,
                 onProgress: onProgress)
         } catch {
             // Half a file is worse than none. A cancelled task can't send requests, so another one does.
@@ -297,7 +290,6 @@ public enum ClassicMacAFPUnpackUploader {
         client: AFPClient,
         volumeID: UInt16,
         directoryID: UInt32,
-        clearHasBeenInitedOnAPPL: Bool,
         totalBytes: Int64,
         doneBytes: inout Int64,
         onProgress: (@Sendable (String, Int64, Int64) -> Void)?
@@ -341,16 +333,11 @@ public enum ClassicMacAFPUnpackUploader {
             }
         }
 
-        var fi = file.finderInfo
-        if clearHasBeenInitedOnAPPL && fi.fileType.stringValue == "APPL" {
-            fi.finderFlags.remove(.hasBeenInited)
-        }
-
         try await client.setFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
             path: remoteName,
-            finderInfo: fi,
+            finderInfo: file.finderInfo.forNewItem,
             creationDate: file.creationDate,
             modificationDate: file.modificationDate
         )

@@ -12,10 +12,10 @@ import ServiceManagement
 #elseif os(Linux)
 import Glibc
 import AFPFuse
-import AFPProtocol
 #endif
 import Foundation
 import Dispatch
+import AFPProtocol
 import AfterTalkClient
 import AppleTalkCore
 import Shared
@@ -52,6 +52,13 @@ final class FSKitMountService {
     #elseif os(Linux)
     private var activeFuseSessions: [String: (session: FuseMountSession, task: Task<Void, Never>)] = [:]
     #endif
+    /// How this program reaches the servers of its own mounts, by a number for each mount. macOS mounts run in
+    /// another program.
+    private var transportsByMount: [UUID: ServerSelection.Transport] = [:] {
+        didSet { onMountedTransportsChanged?() }
+    }
+    var mountedTransports: [ServerSelection.Transport] { Array(transportsByMount.values) }
+    var onMountedTransportsChanged: (() -> Void)?
 
     /// Whether the system can mount volumes of a server reached this way. On macOS the mount runs in another
     /// program, which has neither the links to peers nor the other direct links.
@@ -584,6 +591,7 @@ final class FSKitMountService {
         username: String,
         password: String,
         isGuest: Bool,
+        loggedInWith openClient: AFPClient? = nil,
         readOnly: Bool = false,
         keepPasswordInKeychain: Bool,
         revealInFinder: Bool = true
@@ -602,7 +610,6 @@ final class FSKitMountService {
             return
         }
         let request: AFPMountRequest
-        let temporaryLogin: AFPTemporaryMountLogin
         do {
             request = try AFPMountRequest(
                 network: selection.transport.network,
@@ -611,29 +618,32 @@ final class FSKitMountService {
                 username: isGuest ? nil : username,
                 readOnly: readOnly
             )
-            // Without "keep password" they are saved only for the mount.
-            temporaryLogin = try AFPTemporaryMountLogin(
-                serverKey: request.keychainKey,
-                username: isGuest ? nil : username,
-                password: password,
-                volumeName: volumeName,
-                volumePassword: volumePassword
-            )
         } catch {
             isMounting = false
             errorMessage = error.localizedDescription
             statusMessage = ""
             return
         }
-        func restoreKeychain() {
-            if keepPasswordInKeychain { temporaryLogin.keep() } else { temporaryLogin.restore() }
-        }
 
         Task { @MainActor [weak self] in
             guard let self else { return }
+            var request = request
             do {
+                // The user already allowed this server to get the password unencrypted.
+                if let openClient, await openClient.sentPasswordUnencrypted { request.allowCleartextPassword() }
+                // Without "keep password" they are saved only for the mount.
+                let temporaryLogin = try AFPTemporaryMountLogin(
+                    serverKey: request.keychainKey,
+                    username: isGuest ? nil : username,
+                    password: password,
+                    volumeName: volumeName,
+                    volumePassword: volumePassword,
+                    approval: request.approval
+                )
+                defer {
+                    if keepPasswordInKeychain { temporaryLogin.keep() } else { temporaryLogin.restore() }
+                }
                 let mountPoint = try await Self.performMount(url: request.url, volumeName: volumeName, readOnly: readOnly)
-                restoreKeychain()
                 self.statusMessage = readOnly
                     ? "Mounted \"\(volumeName)\" read-only in Finder."
                     : "Mounted \"\(volumeName)\" in Finder."
@@ -642,7 +652,6 @@ final class FSKitMountService {
                     PlatformBridge.openURL(mountPoint)
                 }
             } catch {
-                restoreKeychain()
                 self.errorMessage = PlatinumForm.friendlyError(error)
                 self.statusMessage = ""
             }
@@ -659,6 +668,8 @@ final class FSKitMountService {
         isMounting = true
         errorMessage = ""
         statusMessage = "Mounting \"\(volumeName)\" via FUSE..."
+        let mountID = UUID()
+        transportsByMount[mountID] = selection.transport
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -681,7 +692,11 @@ final class FSKitMountService {
                     if effectiveGuest {
                         try await client.loginGuest()
                     } else {
-                        try await client.login(username: username, password: password)
+                        // The user already allowed this server to get the password unencrypted.
+                        let allowCleartext = await openClient?.sentPasswordUnencrypted ?? false
+                        try await client.login(
+                            username: username, password: password, allowCleartext: allowCleartext
+                        )
                     }
                     volID = try await client.openVolume(name: volumeName, password: volumePassword)
                     mountPointURL = try Self.createLinuxMountPoint(volumeName: volumeName, baseDirectory: mountBaseDir)
@@ -732,6 +747,7 @@ final class FSKitMountService {
                         self?.errorMessage = PlatinumForm.friendlyError(mountError)
                     }
                     self?.activeFuseSessions.removeValue(forKey: mountPath)
+                    self?.transportsByMount[mountID] = nil
                     self?.refreshMountedVolumes()
                 }
                 self.activeFuseSessions[mountPath] = (session, runTask)
@@ -761,6 +777,7 @@ final class FSKitMountService {
                     }
                 }
             } catch {
+                self.transportsByMount[mountID] = nil
                 self.errorMessage = PlatinumForm.friendlyError(error)
                 self.statusMessage = ""
             }
@@ -827,17 +844,25 @@ final class FSKitMountService {
         PlatformBridge.openURL(entry.mountPoint)
     }
 
-    func stopAllManagedMounts() {
+    /// Unmounts the volumes that this program serves. The returned task ends when all servers are signed off.
+    @discardableResult
+    func stopAllManagedMounts() -> Task<Void, Never> {
         #if os(Linux)
-        let sessions = Array(activeFuseSessions.values.map(\.session))
+        let mounts = Array(activeFuseSessions.values)
         activeFuseSessions.removeAll()
-        if !sessions.isEmpty {
-            DispatchQueue.global(qos: .userInitiated).async {
-                for session in sessions {
-                    try? session.stop()
+        return Task {
+            await withTaskGroup(of: Void.self) { group in
+                for mount in mounts {
+                    group.addTask {
+                        // A volume that is in use stays mounted, and its task does not end.
+                        guard (try? await mount.session.stopAsync()) != nil else { return }
+                        await mount.task.value
+                    }
                 }
             }
         }
+        #else
+        return Task {}
         #endif
     }
 

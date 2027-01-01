@@ -25,6 +25,12 @@ public enum StuffItFormatVersion: Equatable, Sendable {
     case stuffIt5
 }
 
+/// Position of an icon in its Finder window (`FInfo.fdLocation`).
+public struct FinderLocation: Equatable, Sendable {
+    public var v: Int16 = 0
+    public var h: Int16 = 0
+}
+
 /// A parsed file or directory entry inside a StuffIt Classic or StuffIt 5 archive.
 ///
 /// Captures both the hierarchical path within the archive and all Classic Mac Finder metadata
@@ -43,6 +49,8 @@ public struct StuffItEntry: Equatable, Sendable {
     public let creator: Utilities.FourCharCode
     /// 16-bit Classic Mac Finder flags (`FInfo.fdFlags`).
     public let finderFlags: FinderFlags
+    /// Position of the icon in its window (`FInfo.fdLocation`), or zero for directories.
+    public let location: FinderLocation
     /// File/folder creation timestamp (from Mac 1904-epoch seconds).
     public let creationDate: Date?
     /// File/folder modification timestamp (from Mac 1904-epoch seconds).
@@ -345,6 +353,7 @@ public struct StuffItArchive: Sendable {
             fileType: entry.fileType,
             creator: entry.creator,
             finderFlags: entry.finderFlags,
+            location: (v: entry.location.v, h: entry.location.h),
             creationDate: entry.creationDate,
             modificationDate: entry.modificationDate,
             dataFork: dataFork,
@@ -428,6 +437,12 @@ public struct StuffItArchive: Sendable {
             let fileType = Utilities.FourCharCode(header.readUInt32(at: 66))
             let creator = Utilities.FourCharCode(header.readUInt32(at: 70))
             let finderFlags = FinderFlags(rawValue: header.readUInt16(at: 74))
+            // Offset 62 (0x3E): `fdLocation`. Older archives have only the name field here, so it counts only
+            // if the checksum at offset 34 (0x22) over the 32 bytes before it is right.
+            let hasExtendedInfo = header.readUInt16(at: 34) == ClassicMacCRC.ibm(header.subdata(in: 2..<34))
+            let location = hasExtendedInfo ? FinderLocation(
+                v: Int16(bitPattern: header.readUInt16(at: 62)), h: Int16(bitPattern: header.readUInt16(at: 64))
+            ) : FinderLocation()
             let creationDate = ClassicMacDate.date(fromMacTimestamp: header.readUInt32(at: 76))
             let modificationDate = ClassicMacDate.date(fromMacTimestamp: header.readUInt32(at: 80))
 
@@ -453,6 +468,7 @@ public struct StuffItArchive: Sendable {
                     fileType: Utilities.FourCharCode(0),
                     creator: Utilities.FourCharCode(0),
                     finderFlags: finderFlags,
+                    location: FinderLocation(),
                     creationDate: creationDate,
                     modificationDate: modificationDate,
                     dataMethod: 0,
@@ -492,6 +508,7 @@ public struct StuffItArchive: Sendable {
                 fileType: fileType,
                 creator: creator,
                 finderFlags: finderFlags,
+                location: location,
                 creationDate: creationDate,
                 modificationDate: modificationDate,
                 dataMethod: dMethod,
@@ -623,8 +640,12 @@ public struct StuffItArchive: Sendable {
             let flags = data.byte(at: cursor + 9) ?? 0
             let isDir = (flags & 0x40) != 0
             let isEncrypted = (flags & 0x20) != 0
-            let creationDate = ClassicMacDate.date(fromMacTimestamp: data.readUInt32(at: cursor + 10))
-            let modificationDate = ClassicMacDate.date(fromMacTimestamp: data.readUInt32(at: cursor + 14))
+            // Archives made on DOS and Unix (versions 2 and 3) hold UTC, the others local time
+            // (docs/reverse-engineering/08-archives-media.md, section 2.2).
+            let timeZone: TimeZone = version == 2 || version == 3 ? .gmt : .current
+            let creationDate = ClassicMacDate.date(fromMacTimestamp: data.readUInt32(at: cursor + 10), in: timeZone)
+            let modificationDate = ClassicMacDate.date(
+                fromMacTimestamp: data.readUInt32(at: cursor + 14), in: timeZone)
             let nextOffset = data.readLength(at: cursor + 22)
             let parentOffset = data.readLength(at: cursor + 26)
             let nameSize = Int(data.readUInt16(at: cursor + 30))
@@ -666,6 +687,7 @@ public struct StuffItArchive: Sendable {
             var fileType = Utilities.FourCharCode(0)
             var creator = Utilities.FourCharCode(0)
             var finderFlags = FinderFlags()
+            var location = FinderLocation()
             var rsrcUncompLen = 0
             var rsrcCompLen = 0
             var rsrcCRC: UInt16 = 0
@@ -725,6 +747,10 @@ public struct StuffItArchive: Sendable {
                     fileType = Utilities.FourCharCode(data.readUInt32(at: secStart + 4))
                     creator = Utilities.FourCharCode(data.readUInt32(at: secStart + 8))
                     finderFlags = FinderFlags(rawValue: data.readUInt16(at: secStart + 12))
+                    location = FinderLocation(
+                        v: Int16(bitPattern: data.readUInt16(at: secStart + 14)),
+                        h: Int16(bitPattern: data.readUInt16(at: secStart + 16))
+                    )
 
                     if hasRsrcFork {
                         let rsrcDesc = secStart + baseSecSize
@@ -748,6 +774,7 @@ public struct StuffItArchive: Sendable {
                     fileType: Utilities.FourCharCode(0),
                     creator: Utilities.FourCharCode(0),
                     finderFlags: finderFlags,
+                    location: FinderLocation(),
                     creationDate: creationDate,
                     modificationDate: modificationDate,
                     dataMethod: 0,
@@ -796,6 +823,7 @@ public struct StuffItArchive: Sendable {
                     fileType: fileType,
                     creator: creator,
                     finderFlags: finderFlags,
+                    location: location,
                     creationDate: creationDate,
                     modificationDate: modificationDate,
                     dataMethod: dataMethod,

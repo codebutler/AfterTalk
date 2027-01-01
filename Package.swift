@@ -17,8 +17,8 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/apple/swift-argument-parser", from: "1.2.0"),
     .package(url: "https://github.com/andybest/linenoise-swift", from: "0.0.3"),
     .package(url: "https://github.com/apple/swift-log", from: "1.5.0"),
-    .package(url: "https://github.com/apple/swift-nio", from: "2.65.0"),
-    .package(url: "https://github.com/apple/swift-nio-ssl", from: "2.29.0"),
+    .package(url: "https://github.com/apple/swift-nio", from: "2.106.1"),
+    .package(url: "https://github.com/apple/swift-nio-ssl", from: "2.39.1"),
     .package(url: "https://github.com/apple/swift-crypto", from: "4.0.0"),
     .package(url: "https://github.com/scinfu/SwiftSoup", from: "2.7.5"),
     .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.0.0"),
@@ -474,8 +474,8 @@ var packageTargets: [Target] = [
         ]
     ),
 
-    // CLI client
-    .executableTarget(
+    // CLI client: everything but the program's entry point
+    .target(
         name: "AfterTalkCLI",
         dependencies: [
             "AFPProtocol",
@@ -509,6 +509,11 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
         ]
     ),
+
+    // The `aft` program. Nothing but `main` may be here, and no test target may depend on it: an asynchronous
+    // `main` has the same inner symbol (`async_Main`) in every module, and macOS links all tests into one program.
+    // In an optimized build the test program then ran `aft` instead of the tests.
+    .executableTarget(name: "AftProgram", dependencies: ["AfterTalkCLI"]),
 
     // Helpers shared by the test targets below. Not a product, so nothing ships it.
     .target(
@@ -657,6 +662,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "ARAPServerTests",
         dependencies: [
+            "TestSupport",
             "ARAPServer", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "MacIPGateway", "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -765,7 +771,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
         ]
     ),
-    // Runs the built `aft` executable. The dependency on it makes sure that it is built first.
+    // Runs the built `aft` executable, which `swift test` and `swift build --build-tests` build too.
     .testTarget(
         name: "AfterTalkCLITests",
         dependencies: ["TestSupport", "AfterTalkCLI", "AfterTalkClient", "AFPProtocol", "ClassicMacArchives", "Utilities"]
@@ -1208,7 +1214,7 @@ let package = Package(
         // AFP CLI client
         .executable(
             name: "aft",
-            targets: ["AfterTalkCLI"]
+            targets: ["AftProgram"]
         ),
     ],
     dependencies: packageDependencies,

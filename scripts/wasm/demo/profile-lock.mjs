@@ -28,7 +28,7 @@ const DEFAULT_RECLAIM_KEY = 'aftertalk.demo.profile.reclaim';
  * - Default `/demo/`: single-tab lock `'aftertalk.demo.profile'`, persistent IDB
  * - `?profile=peer-a`: isolated lock `'aftertalk.demo.profile.peer-a'`, isolated IDB & storage
  * - `?ephemeral=1`: in-memory storage only (touches neither IDB nor localStorage)
- * - `?reset=1`: clears persisted data for the resolved profile before booting
+ * - `?reset=1`: asks whether to erase the saved data of the resolved profile before booting
  *
  * @param {string} [search]
  */
@@ -323,6 +323,7 @@ export function showProfileNotice(
           </div>
         </div>
         <div class="profile-lock-actions">
+          <button id="profile-lock-cancel-btn" type="button" class="plat-btn hidden">Cancel</button>
           <button id="profile-lock-action-btn" type="button" class="plat-btn plat-btn-default">Open Here</button>
         </div>
       </div>
@@ -333,6 +334,7 @@ export function showProfileNotice(
   const bodyEl = overlay.querySelector('#profile-lock-body');
   const statusEl = overlay.querySelector('#profile-lock-status');
   const actionBtn = overlay.querySelector('#profile-lock-action-btn');
+  const cancelBtn = overlay.querySelector('#profile-lock-cancel-btn');
 
   titleEl.textContent = initialTitle;
   bodyEl.textContent = initialBody;
@@ -349,6 +351,14 @@ export function showProfileNotice(
     element: overlay,
     onRequest(action) {
       actionBtn.onclick = action;
+    },
+    /** Makes this a question with a Cancel button, which is the default. */
+    onCancel(action) {
+      cancelBtn.onclick = action;
+      cancelBtn.classList.remove('hidden');
+      cancelBtn.classList.add('plat-btn-default');
+      actionBtn.classList.remove('plat-btn-default');
+      cancelBtn.focus();
     },
     title(text) {
       titleEl.textContent = text;
@@ -374,6 +384,28 @@ export function showProfileNotice(
       for (const el of covered) el.inert = false;
     },
   };
+}
+
+/**
+ * Asks whether to erase what the demo saved in this browser.
+ *
+ * @returns {Promise<boolean>}
+ */
+export function confirmErase({ showNotice = showProfileNotice } = {}) {
+  return new Promise((resolve) => {
+    const notice = showNotice(
+      'Erase everything the demo has saved?',
+      'The link you opened asks for this. Your shared files, settings, saved servers, trusted peers and '
+        + 'P2P identity in this browser will be lost. You can\u2019t undo this.',
+    );
+    const answer = (isConfirmed) => {
+      notice.close();
+      resolve(isConfirmed);
+    };
+    notice.buttonLabel('Erase');
+    notice.onRequest(() => answer(true));
+    notice.onCancel(() => answer(false));
+  });
 }
 
 function readSessionValue(storage, key) {

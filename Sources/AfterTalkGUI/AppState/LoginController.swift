@@ -103,7 +103,9 @@ final class LoginController {
             return
         }
         host?.loginWillBegin(for: selection)
+        // The form belongs to this server now. An attempt that is still running must not use it.
         stopProbeAndPasswordChange()
+        cancelConnecting()
         server = selection
         fillForm(from: host?.savedLogin(for: selection))
         SetWindowFocus.now(AfterTalkWindowID.login)
@@ -238,6 +240,7 @@ final class LoginController {
         let isGuest = mode == 0
         let username = username
         let password = password
+        let volumePassword = volumePassword
         let savePassword = savePassword
 
         connectGeneration &+= 1
@@ -272,14 +275,19 @@ final class LoginController {
                 try self.checkCurrent(generation)
                 try await self.finish(AuthenticatedLogin(
                     client: client, selection: selection, username: username, password: password,
-                    volumePassword: self.volumePassword, isGuest: isGuest, savePassword: savePassword
+                    volumePassword: volumePassword, isGuest: isGuest, savePassword: savePassword
                 ))
             } catch {
                 await createdClient?.disconnect()
-                if !(error is CancellationError), self.connectGeneration == generation {
-                    self.host?.showError(
-                        title: "The connection could not be made.", message: error.localizedDescription
-                    )
+                if self.connectGeneration == generation {
+                    // Not after the user refused to send the password unencrypted.
+                    if !(error is CancellationError) {
+                        self.host?.showError(
+                            title: "The connection could not be made.", message: error.localizedDescription
+                        )
+                    }
+                    // Without a login window there is nothing left to try again from.
+                    if self.server == nil { self.host?.loginDidCancel() }
                 }
             }
             if self.connectGeneration == generation {
@@ -296,7 +304,8 @@ final class LoginController {
     private func finish(_ login: AuthenticatedLogin) async throws {
         guard let host else { throw CancellationError() }
         try await host.loginDidSucceed(login)
-        close()
+        // The login window may be open for another server by now.
+        if !Task.isCancelled { close() }
     }
 
     /// Log in, asking first when the server takes passwords only unencrypted. The answer holds for
@@ -390,6 +399,7 @@ final class LoginController {
         form.errorMessage = ""
         let oldPassword = form.oldPassword
         let newPassword = form.newPassword
+        let volumePassword = volumePassword
         let savePassword = savePassword
         let requiredChangeClient = restrictedClient
 
@@ -397,6 +407,7 @@ final class LoginController {
             guard let self else { return }
             // Set while this task owns the connection and must close it on any error.
             var ownedClient: AFPClient?
+            var hasChanged = false
             do {
                 let client: AFPClient
                 if let requiredChangeClient {
@@ -420,6 +431,7 @@ final class LoginController {
                     username: username, oldPassword: oldPassword, newPassword: newPassword
                 )
                 try Task.checkCancellation()
+                hasChanged = true
                 self.password = newPassword
                 form.reset()
 
@@ -428,7 +440,7 @@ final class LoginController {
                     ownedClient = client
                     try await self.finish(AuthenticatedLogin(
                         client: client, selection: selection, username: username, password: newPassword,
-                        volumePassword: self.volumePassword, isGuest: false, savePassword: savePassword
+                        volumePassword: volumePassword, isGuest: false, savePassword: savePassword
                     ))
                 } else {
                     await client.disconnect()
@@ -437,8 +449,19 @@ final class LoginController {
                 }
             } catch {
                 await ownedClient?.disconnect()
-                form.isWorking = false
-                if !(error is CancellationError) {
+                guard !(error is CancellationError) else {
+                    form.isWorking = false
+                    return
+                }
+                if hasChanged {
+                    // The Change Password window is closed, and trying it again with the old password would fail.
+                    self.host?.showError(
+                        title: "The connection could not be made.",
+                        message: "Your password was changed. Use the new one to connect again. "
+                            + error.localizedDescription
+                    )
+                } else {
+                    form.isWorking = false
                     form.errorMessage = Self.changePasswordErrorMessage(error)
                 }
             }

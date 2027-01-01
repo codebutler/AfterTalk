@@ -311,6 +311,20 @@ struct ServiceTogglingTests {
             try await Task.sleep(for: .milliseconds(5))
         }
     }
+
+    @Test("Clear in the time server's activity keeps old lines away, and new ones show")
+    func clearedTimeActivity() {
+        let time = TimeServerService()
+        func row(_ id: String, _ when: Date) -> UnifiedTimeSyncRow {
+            UnifiedTimeSyncRow(id: id, protocolLabel: "SNTP", clientLabel: id, detailLabel: "", timestamp: when)
+        }
+        let old = row("old", Date(timeIntervalSinceNow: -5)), new = row("new", Date(timeIntervalSinceNow: 5))
+        time.showActivity(timeLord: nil, sntpRequests: 1, sntpSyncs: [old])
+        #expect(time.recentSyncs.map(\.id) == ["old"])
+        time.clearActivityLog()
+        time.showActivity(timeLord: nil, sntpRequests: 2, sntpSyncs: [new, old])
+        #expect(time.recentSyncs.map(\.id) == ["new"])
+    }
 }
 
 /// Ports of 127.0.0.1 that nothing uses.

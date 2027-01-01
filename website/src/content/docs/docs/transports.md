@@ -9,6 +9,8 @@ AfterTalk supports every common way vintage Macs connect to a local network — 
 
 Other computers see everything you share under one name: the file server, printers, NetBoot server, time server and dial-in server. It starts out as the name that your computer already has. To change it, open **Settings → Network → Networks** and edit **Computer Name**. A service that is on takes the new name the next time it starts.
 
+Every computer on your network needs a name of its own. If another one already uses yours, AfterTalk tells you in the settings of the services you share, because a Mac can’t tell the two apart.
+
 Printers add their type to the name, such as `Studio LaserWriter`, and the NetBoot server adds `NetBoot`. Your name for [AfterTalk Peers](/AfterTalk/docs/peers/) is separate, because strangers may see it.
 
 ## Ethernet (EtherTalk)

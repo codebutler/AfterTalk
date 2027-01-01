@@ -429,7 +429,7 @@ In AfterTalk, configure router ports in **Settings → Router** and monitor live
 | Rule | What is blocked |
 |------|-----------------|
 | `malformed_ddp`, `_nbp`, `_rtmp`, `_zip`, `_aep`, `_atp`, `_adsp`, `_ip` | Names over 32 characters, lengths that do not fit, and numbers that the protocol does not have |
-| `forged_sender` | A tunnel's datagram from network 0 or a cable here, a lookup whose answers would go to a cable here, IP from a loopback, multicast, or broadcast address |
+| `forged_sender` | A tunnel's datagram from an address of a cable here, a lookup whose answers would go to a cable here, IP from a loopback, multicast, or broadcast address |
 | `sent_to_itself` | Same sender and receiver (LAND, CVE-1999-0016) |
 | `remote_routing` | RTMP Data to socket 1 from another network |
 | `remote_zone_change` | ZIP Notify (also CVE-2009-1236) or GetNetInfo Reply to socket 6 from another network |
@@ -823,7 +823,7 @@ AFTERTALK_PASSWORD="<password>" aft afp unpack ~/Downloads/Marathon.img.sit.hqx 
   --host 192.168.1.100 --user <username> --volume "Macintosh HD"
 
 # Configurable guards: --max-depth (default 4), --max-size-mb (default 256), --max-files (default 4096),
-# --no-disk-images, --no-zip, --strict-depth, --no-wrap, --clear-has-been-inited
+# --no-disk-images, --no-zip, --strict-depth, --no-wrap
 ```
 
 AFP login greetings, live server broadcast messages, and server shutdown countdown warnings (`FPGetSrvrMsg` and ASP/DSI Attention) are emitted cleanly to `stderr` so `stdout` stays script-safe when piping or running `--command`.
@@ -1279,6 +1279,7 @@ AfterTalk/
 │   ├── AFPSession/            # High-level AFP session management
 │   ├── ARAPServer/            # ARAP 1.0/2.0 & PPP dial-in server (MNP4/HDLC framing, DES/PAP/CHAP auth, AT modem, RouterPort)
 │   ├── AfterTalkCLI/          # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy, ana, timbuktu, mac, mcp, update)
+│   ├── AftProgram/            # Entry point of `aft`; runs AfterTalkCLI
 │   ├── AfterTalkClient/       # Shared client services (browser tree, transfers, AFP probing, saved passwords)
 │   ├── AfterTalkEmbed/        # WebAssembly (WASI) station reactor module (AfterTalkEmbed.wasm)
 │   ├── AfterTalkEmbedKit/     # Pure-Swift embeddable station ABI, records & host-backed volume

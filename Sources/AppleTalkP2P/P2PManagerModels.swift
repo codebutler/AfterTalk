@@ -194,7 +194,7 @@ final class PeerOriginTable: @unchecked Sendable {
     /// How long a departed peer's networks stay attributed to it. An ASP session outlives the
     /// link by up to its two-minute tickle timeout (*Inside AppleTalk, 2nd Ed.*, Ch. 11), and
     /// must not turn into a local-LAN session in that time.
-    private static let departedRetention: Duration = .seconds(600)
+    private static let departedRetention = DepartedNetworks.retention
 
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]

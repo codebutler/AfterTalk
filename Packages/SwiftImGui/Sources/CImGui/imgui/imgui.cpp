@@ -7771,14 +7771,15 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     }
 
     // Background pill behind title text (masks stripes)
-    float text_x = layout_r.Min.x + (layout_r.GetWidth() - text_size.x) * style.WindowTitleAlign.x;
+    // A title wider than its space starts at its first letter, and the pill never covers the boxes beside it.
+    float text_x = ImMax(layout_r.Min.x, layout_r.Min.x + (layout_r.GetWidth() - text_size.x) * style.WindowTitleAlign.x);
     if (title_bar_is_highlight)
     {
         const float text_pad = IM_ROUND(4.0f * tb_scale);
         ImU32 bg_col = GetColorU32(ImGuiCol_TitleBgActive) | IM_COL32_A_MASK;
         window->DrawList->AddRectFilled(
-            ImVec2(text_x - text_pad, title_bar_rect.Min.y + 3.0f),
-            ImVec2(text_x + text_size.x + text_pad, title_bar_rect.Max.y - 3.0f),
+            ImVec2(ImMax(text_x - text_pad, layout_r.Min.x), title_bar_rect.Min.y + 3.0f),
+            ImVec2(ImMin(text_x + text_size.x + text_pad, clip_r.Max.x), title_bar_rect.Max.y - 3.0f),
             bg_col);
     }
 

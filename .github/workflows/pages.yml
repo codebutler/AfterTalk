@@ -63,6 +63,7 @@ jobs:
                   - 'Package.resolved'
               - '!**/*.md'
               - '!Sources/AfterTalkCLI/**'
+              - '!Sources/AftProgram/**'
               - '!Sources/AfterTalkFS/**'
               - '!Sources/AfterTalkHelper/**'
               - '!Sources/AfterTalkEmbed/**'
@@ -85,7 +86,7 @@ jobs:
       - name: Compute WASM binary cache key
         id: wasm-key
         env:
-          KEY: wasm-gui-bin-swift-6.4.4-${{ hashFiles('Sources/**', '!Sources/AfterTalkCLI/**', '!Sources/AfterTalkFS/**', '!Sources/AfterTalkHelper/**', '!Sources/AfterTalkEmbed/**', '!Sources/AfterTalkEmbedKit/**', '!Sources/AFPFuse/**', '!Sources/CCrashSignalHandler/**', '!Sources/**/*.md', 'Packages/**', 'Package.swift', 'Package.resolved', 'scripts/build-wasm-gui.sh', 'scripts/wasm/gui/**') }}
+          KEY: wasm-gui-bin-swift-6.4.4-${{ hashFiles('Sources/**', '!Sources/AfterTalkCLI/**', '!Sources/AftProgram/**', '!Sources/AfterTalkFS/**', '!Sources/AfterTalkHelper/**', '!Sources/AfterTalkEmbed/**', '!Sources/AfterTalkEmbedKit/**', '!Sources/AFPFuse/**', '!Sources/CCrashSignalHandler/**', '!Sources/**/*.md', 'Packages/**', 'Package.swift', 'Package.resolved', 'scripts/build-wasm-gui.sh', 'scripts/wasm/gui/**') }}
         run: |
           echo "key=${KEY}" >> "$GITHUB_OUTPUT"
           echo "WASM binary cache key: ${KEY}"

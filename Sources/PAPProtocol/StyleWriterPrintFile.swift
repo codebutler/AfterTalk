@@ -368,7 +368,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
             lines.append(line)
             line = []
         }
-        for character in text {
+        for character in PrintOutputBackend.withoutByteOrderMark(text) {
             switch character {
             case "\n", "\r", "\r\n":
                 try newLine()

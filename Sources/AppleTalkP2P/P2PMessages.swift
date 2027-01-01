@@ -161,7 +161,7 @@ public struct DirectoryCard: Codable, Equatable, Sendable {
                   label: P2PMessageLabel.directory, minPowDifficulty: minPowDifficulty
               ),
               let card = try? JSONDecoder().decode(Self.self, from: verified.payload),
-              card.version > 0, P2PClock.isAcceptable(card.timestamp, now: now) else {
+              P2PProtocol.isReadable(version: card.version), P2PClock.isAcceptable(card.timestamp, now: now) else {
             return nil
         }
         return (card, verified.senderKeys)
@@ -273,7 +273,7 @@ public struct InboxMessage: Codable, Equatable, Sendable {
                   label: P2PMessageLabel.inbox, recipientID: recipient.keys.publicKeys.id,
                   minPowDifficulty: message.requiresProofOfWork ? minPowDifficulty : 0
               ),
-              message.version > 0,
+              P2PProtocol.isReadable(version: message.version),
               P2PClock.isAcceptable(
                   message.timestamp,
                   maxAge: message.isStored ? retentionSeconds : P2PClock.toleranceSeconds, now: now
@@ -366,6 +366,7 @@ public struct PairwiseSignal: Codable, Equatable, Sendable {
                   label: P2PMessageLabel.signal, recipientID: recipient.keys.publicKeys.id, senderKeys: sender
               ),
               let signal = try? JSONDecoder().decode(Self.self, from: verified.payload),
+              P2PProtocol.isReadable(version: signal.version),
               P2PClock.isAcceptable(signal.timestamp, now: now) else { return nil }
         return (signal, Data(SHA256.hash(data: verified.signedBytes)))
     }

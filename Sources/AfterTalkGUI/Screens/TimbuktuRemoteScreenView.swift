@@ -143,6 +143,10 @@ struct TimbuktuRemoteScreenView: Screen {
                 ErrorText(window.connectionErrorText)
             }
 
+            RemoteRecordingLimitAlert(
+                windowKey: "tb_\(window.id.uuidString)", computerName: window.computerName, capture: window.capture
+            )
+
             // Per-window FlashNote modal
             let popupID = "Send FlashNote###tb_win_fn_\(window.id.uuidString)"
             OpenPopupTrigger(popupID, trigger: window.$showFlashNoteModal)

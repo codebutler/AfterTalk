@@ -54,7 +54,7 @@ struct ChooserBodyView: Screen {
     private var isAnyANAModalOpen: Bool {
         ana.showConnectIPModal || ana.showPasswordModal || ana.showSendMessageModal
             || ana.showLockModal || ana.showInventoryModal || ana.showLaunchAppModal
-            || ana.showPowerConfirmModal
+            || ana.showConfirmModal
     }
 
     @UIBuilder var body: Void {
@@ -358,7 +358,7 @@ struct ChooserBodyView: Screen {
                     TextDisabled("Looking for file servers...")
                 } else {
                     TextDisabled("No file servers have been found.")
-                    TextDisabled("Click Connect or press Cmd+K to connect directly.")
+                    TextDisabled("Click Connect or press \(ShortcutText.shown("Cmd+K")) to connect directly.")
                 }
             } else {
                 // Authentic Mac OS 9 Chooser LDEF 0: Charcoal system font for server rows,
@@ -366,6 +366,7 @@ struct ChooserBodyView: Screen {
                 SelectableList(count: rows.count, selection: selectionBinding) { [self] i in
                     renderServerRow(rows[i], collision: collision)
                 }
+                .rowID { rows[$0].stableID }
                 .rowSectionHeader { i in
                     if case .sectionHeader(let title) = rows[i] { return title }
                     return nil
@@ -583,6 +584,7 @@ struct ChooserBodyView: Screen {
                     }
                     Text(label)
                 }
+                .rowID { printers[$0].id }
                 .typeAheadLabels { i in printers[i].displayName }
                 .onDoubleClick { [self] i in
                     guard i >= 0, i < printers.count else { return }
@@ -652,6 +654,7 @@ struct ChooserBodyView: Screen {
                         Text(room.displayName)
                     }
                 }
+                .rowID { rooms[$0].id }
                 .typeAheadLabels { i in rooms[i].displayName }
                 .onDoubleClick { i in
                     if rooms.indices.contains(i) { state.openChatRoom(rooms[i]) }
@@ -902,21 +905,21 @@ struct ChooserBodyView: Screen {
         MenuItem("Quit Applications...") { [self] in
             ana.openQuitAppsModal(for: machine)
         }
-        MenuItem("Empty Trash") { [self] in
-            ana.emptyTrash(on: machine, useHelper: useHelper(for: machine))
+        MenuItem("Empty Trash...") { [self] in
+            ana.confirm(.emptyTrash, for: machine)
         }
-        MenuItem("Log Out User") { [self] in
-            ana.logoutUser(on: machine, useHelper: useHelper(for: machine))
+        MenuItem("Log Out User...") { [self] in
+            ana.confirm(.logoutUser, for: machine)
         }
         Separator()
         MenuItem("Sleep Computer...") { [self] in
-            ana.confirmPowerAction(.sleep, for: machine)
+            ana.confirm(.power(.sleep), for: machine)
         }
         MenuItem("Restart Computer...") { [self] in
-            ana.confirmPowerAction(.restart, for: machine)
+            ana.confirm(.power(.restart), for: machine)
         }
         MenuItem("Shut Down Computer...") { [self] in
-            ana.confirmPowerAction(.shutDown, for: machine)
+            ana.confirm(.power(.shutDown), for: machine)
         }
     }
 

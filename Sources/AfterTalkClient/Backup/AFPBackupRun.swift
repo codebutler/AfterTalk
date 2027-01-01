@@ -364,7 +364,7 @@ private extension AFPBackupFileRecord {
             remotePath: entry.relativePath,
             dataForkLength: entry.dataSize,
             resourceForkLength: entry.rsrcSize,
-            modificationTimestamp: entry.modificationDate.map { Int64($0.timeIntervalSince1970.rounded()) },
+            modificationTimestamp: entry.serverModificationDate.map { Int64($0.timeIntervalSince1970.rounded()) },
             creationTimestamp: entry.creationDate.map { Int64($0.timeIntervalSince1970.rounded()) },
             finderInfoHex: infoHex,
             fileType: printable(info?.fileType),

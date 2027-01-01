@@ -160,8 +160,7 @@ struct FileBrowserScreen: Screen {
         KeyboardShortcut(ImGuiKey(ImGuiKey_RightArrow.rawValue)) { [self] in navigateArrow(dx: 1, dy: 0) }
         KeyboardShortcut(ImGuiKey(ImGuiKey_LeftArrow.rawValue)) { [self] in navigateArrow(dx: -1, dy: 0) }
 
-        // Cmd+A/O/Up/R/D/Backspace/I/N are owned by the native macOS menu bar in main.swift
-        // so they never double-fire. Keep non-menu keyboard actions here.
+        // Keys with Command (Ctrl on Linux) belong to the menus in `AppMenuBar`. Only other keys are here.
         KeyboardShortcut(ImGuiKey(ImGuiKey_Home.rawValue), suppressWhenControlFocused: true) { [self] in
             navigateToEdge(toStart: true)
         }
@@ -235,7 +234,8 @@ struct FileBrowserScreen: Screen {
             if !session.iconCenters.isEmpty {
                 if curIdx < 0 {
                     session.selectedNodeIDs = [session.items[0].nodeID]
-                } else {
+                } else if session.iconCenters.count == itemCount {
+                    // The centers are from the last frame, and the folder may have been read again since.
                     let nextIdx = iconGridView.findNearest(from: curIdx, centers: session.iconCenters, dx: dx, dy: dy)
                     session.selectedNodeIDs = [session.items[nextIdx].nodeID]
                 }

@@ -7,7 +7,7 @@ When something on your network doesn’t work, these tools help you find out why
 
 ## Open AppleTalk Tools
 
-Click **Utilities** in the toolbar and choose **Network Inspector…** or **Packet Monitor…**. On a Mac, they’re also in the **Network** menu. Both open the same window. At the top, choose the network to look at. The Web Demo leaves out **LocalTalk over UDP**, which browsers can’t open.
+Click **Utilities** in the toolbar and choose **Network Inspector…** or **Packet Monitor…**. On a Mac, they’re also in the **Network** menu. Both open the same window. At the top, choose the network to look at: Ethernet, LocalTalk over UDP, a TashTalk adapter, an AURP tunnel, or your connected peers. Packet Monitor can’t watch peers. The Web Demo only offers Ethernet and AURP.
 
 ## Network Inspector
 

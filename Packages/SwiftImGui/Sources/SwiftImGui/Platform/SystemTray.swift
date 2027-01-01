@@ -449,6 +449,8 @@ public final class SystemTray {
         for id in ids {
             callbacksByID[id]?()
         }
+        // GTK has toggled the check mark of the clicked item itself, also when the service did not start.
+        lastSignature = ""
         // Immediately reflect any state change caused by the clicked item.
         refreshMenuIfNeeded()
     }
