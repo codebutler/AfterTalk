@@ -676,7 +676,7 @@ struct P2PCommand: AsyncParsableCommand {
                     let vol = LocalFilesystemVolume(
                         name: volName,
                         volumeID: volID,
-                        rootPath: URL(fileURLWithPath: dirPath),
+                        rootPath: try existingFolder(dirPath, option: "--share"),
                         readOnly: (vis == .publicOpen)
                     )
                     volumes.append(vol)

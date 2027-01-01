@@ -101,9 +101,7 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         _ = openInGUI
         let (effectiveSpec, savedRecord) = try resolveAFPTargetSpec(savedServer: savedServer, transport: transport)
-        if credentials?.usesOwnLogin != true, let savedRecord, !savedRecord.isGuest, !savedRecord.username.isEmpty {
-            try MCPStoredSecrets.require(for: "saved server '\(savedRecord.name)'")
-        }
+        try Self.requireStoredLogin(credentials, savedServer: savedRecord)
         let (netTransport, afpTransport) = try makeAFPTransport(effectiveSpec)
 
         let effectiveReadOnly = configuration.readOnly || (readOnly ?? false)
@@ -115,17 +113,7 @@ extension StandaloneMCPBackend {
 
         do {
             let explicitMethod = try uam.map { try Self.parseAFPLoginMethod($0) }
-            let savedUsername = savedRecord.flatMap { $0.isGuest || $0.username.isEmpty ? nil : $0.username }
-            let login: (username: String?, password: String?, isGuest: Bool)
-            if let credentials {
-                // A saved server that signs in as a guest has no user name to miss.
-                if savedRecord?.isGuest != true || credentials.mode?.lowercased() != "saved" {
-                    try credentials.requireUsername(savedUsername: savedUsername)
-                }
-                login = credentials.resolve(serverKey: savedRecord?.key, savedUsername: savedUsername)
-            } else {
-                login = (savedUsername, savedRecord?.password, savedUsername == nil)
-            }
+            let login = try Self.afpLogin(credentials, savedServer: savedRecord)
             if login.isGuest {
                 try await session.loginGuest()
             } else if let explicitMethod {
@@ -178,6 +166,7 @@ extension StandaloneMCPBackend {
                 id: sid,
                 session: session,
                 serverName: serverName,
+                transport: effectiveSpec,
                 hostDescription: effectiveSpec.host ?? savedRecord?.host ?? "",
                 transportType: effectiveSpec.type ?? savedRecord?.transportType ?? "tcp",
                 serverKey: savedRecord?.key,
@@ -378,6 +367,15 @@ extension StandaloneMCPBackend {
         try MCPLocalPathGuard.resolve(rawPath, allowedRoots: configuration.allowedLocalRoots)
     }
 
+    /// Like ``resolveLocalPath(_:)``, for a file that is read with its resource fork. On Linux that comes from
+    /// the `._` file beside it, which could be a link to somewhere else.
+    nonisolated func resolveLocalMacFile(_ rawPath: String) throws -> String {
+        let path = try resolveLocalPath(rawPath)
+        let url = URL(fileURLWithPath: path)
+        _ = try resolveLocalPath(url.deletingLastPathComponent().appendingPathComponent("._" + url.lastPathComponent).path)
+        return path
+    }
+
     private func requireSession(_ sessionID: String, ensuringVolume volume: String?) async throws -> ManagedAFPSession {
         guard var managed = sessions[sessionID] else {
             throw AfterTalkMCPError.sessionNotFound(sessionID)
@@ -412,7 +410,7 @@ extension StandaloneMCPBackend {
     }
 
     /// A saved server's password belongs to its own address, so the caller cannot also give a transport.
-    private func resolveAFPTargetSpec(savedServer: String?, transport: TransportSpec?) throws -> (TransportSpec, SavedServer?) {
+    func resolveAFPTargetSpec(savedServer: String?, transport: TransportSpec?) throws -> (TransportSpec, SavedServer?) {
         try Self.requireOneAFPTarget(savedServer: savedServer, transport: transport)
         let savedRecord: SavedServer?
         if let name = savedServer, !name.isEmpty {
@@ -432,6 +430,26 @@ extension StandaloneMCPBackend {
         } else {
             throw AfterTalkMCPError.invalidArgument("Provide either 'saved_server' or 'transport'.")
         }
+    }
+
+    /// Refuses a call that needs the login of a saved server but may not use stored passwords.
+    static func requireStoredLogin(_ credentials: CredentialRef?, savedServer: SavedServer?) throws {
+        if credentials?.usesOwnLogin != true, let savedServer, !savedServer.isGuest, !savedServer.username.isEmpty {
+            try MCPStoredSecrets.require(for: "saved server '\(savedServer.name)'")
+        }
+    }
+
+    /// The login for a server: that of `credentials`, else that of the saved server, else as a guest.
+    static func afpLogin(
+        _ credentials: CredentialRef?, savedServer: SavedServer?
+    ) throws -> (username: String?, password: String?, isGuest: Bool) {
+        let savedUsername = savedServer.flatMap { $0.isGuest || $0.username.isEmpty ? nil : $0.username }
+        guard let credentials else { return (savedUsername, savedServer?.password, savedUsername == nil) }
+        // A saved server that signs in as a guest has no user name to miss.
+        if savedServer?.isGuest != true || credentials.mode?.lowercased() != "saved" {
+            try credentials.requireUsername(savedUsername: savedUsername)
+        }
+        return credentials.resolve(serverKey: savedServer?.key, savedUsername: savedUsername)
     }
 
     static func requireOneAFPTarget(savedServer: String?, transport: TransportSpec?) throws {

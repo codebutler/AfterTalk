@@ -704,15 +704,11 @@ struct AFPCommand: AsyncParsableCommand {
                 let localPath = String(parts[0])
                 let volumeName = String(parts[1])
 
-                // Expand ~ in path
-                let expandedPath = NSString(string: localPath).expandingTildeInPath
-                let url = URL(fileURLWithPath: expandedPath)
-
-                // Verify path exists
-                var isDir: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
-                      isDir.boolValue else {
-                    throw ValidationError("The --volume folder does not exist or is not a folder: \(localPath)")
+                let url = try existingFolder(localPath, option: "--volume")
+                // A Mac opens a volume by its name (*Inside AppleTalk, 2nd Ed.*, Ch. 13, FPOpenVol), so it could
+                // never open the second of two.
+                guard !volumes.contains(where: { MacRomanFastRelString.equal($0.name, volumeName) }) else {
+                    throw ValidationError("Two volumes are named '\(volumeName)'. Give each --volume its own name.")
                 }
 
                 let vol = LocalFilesystemVolume(

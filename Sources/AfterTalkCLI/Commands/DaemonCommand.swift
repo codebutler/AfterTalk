@@ -555,6 +555,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 label: label,
                 ttlSeconds: ttl
             )
+            let wasEnabled = daemonCfg.remoteManagement.enabled
             daemonCfg = try await DaemonConfigStore.update(at: configURL) {
                 $0.remoteManagement.enabled = true
                 $0.remoteManagement.pendingInvites.append(pending)
@@ -570,6 +571,11 @@ struct DaemonCommand: AsyncParsableCommand {
                 print("Single-use AfterTalk Admin Pairing Key (expires in \(ttl)s, role: \(parsedRole.displayName)):")
                 print("  Key: \(created.adminKey)")
                 print("  URI: \(created.adminURI)")
+            }
+            if !wasEnabled {
+                writeStderr(
+                    "Remote Management was off and is now on. If the daemon is running, restart it before you use this key.\n"
+                )
             }
         }
     }

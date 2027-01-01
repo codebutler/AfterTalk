@@ -116,11 +116,13 @@ extension MCPToolRegistrar {
             ]),
             annotations: [.readOnly, .idempotent, .openWorld]
         )) { args, _ in
-            let proto = args["protocol"]?.stringValue ?? "timelord"
+            let transport = try decodeOpt(TransportSpec.self, args["transport"])
+            let target = args["target"]?.stringValue
             let val = try await standalone.queryTime(
-                protocolMode: proto,
-                target: args["target"]?.stringValue,
-                transport: try decodeOpt(TransportSpec.self, args["transport"]),
+                protocolMode: args["protocol"]?.stringValue
+                    ?? StandaloneMCPBackend.defaultTimeProtocol(target: target, transport: transport),
+                target: target,
+                transport: transport,
                 zone: args["zone"]?.stringValue,
                 port: args["port"]?.intValue.flatMap { UInt16(exactly: $0) },
                 ntpVersion: args["ntp_version"]?.intValue.flatMap { UInt8(exactly: $0) },

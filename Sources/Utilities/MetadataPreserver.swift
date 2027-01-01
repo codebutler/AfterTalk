@@ -88,14 +88,15 @@ public enum MetadataPreserver {
         return FinderInfo(data: Data(fi.prefix(32)))
     }
 
-    /// Set FinderInfo in the file's sidecar, keeping its resource fork and dates.
+    /// Set FinderInfo in the file's sidecar, keeping its resource fork, dates and extended attributes.
     ///
     /// - Returns: `false` when the sidecar could not be written, or holds something else.
     @discardableResult
     public static func setFinderInfo(_ info: FinderInfo, at path: String) -> Bool {
         do {
-            try updateSidecar(at: path) { existing in
-                AppleDouble.build(finderInfo: info.data, resourceFork: existing?.resourceFork, dates: existing?.dates)
+            try updateSidecar(at: path) { existing, file in
+                AppleDouble.replacingFinderInfo(info.data, in: file)
+                    ?? AppleDouble.build(finderInfo: info.data, resourceFork: existing?.resourceFork, dates: existing?.dates)
             }
             return true
         } catch {
@@ -103,19 +104,20 @@ public enum MetadataPreserver {
         }
     }
 
-    /// Replace the file's sidecar, handing its current contents to `build`. A sidecar that exists but can't be read
+    /// Replace the file's sidecar, handing its current contents to `build`, parsed and as they are. A sidecar that exists but can't be read
     /// is left alone: it may hold the only copy of a resource fork.
-    private static func updateSidecar(at path: String, build: (AppleDouble.ParsedData?) -> Data) throws {
+    private static func updateSidecar(at path: String, build: (AppleDouble.ParsedData?, Data) -> Data) throws {
         let sidecar = appleDoubleURL(for: path)
         var existing: AppleDouble.ParsedData?
+        var data = Data()
         if FileManager.default.fileExists(atPath: sidecar.path) {
-            let data = try Data(contentsOf: sidecar)
+            data = try Data(contentsOf: sidecar)
             existing = AppleDouble.parse(data)
             guard existing != nil || data.isEmpty else {
                 throw CocoaError(.fileReadCorruptFile, userInfo: [NSFilePathErrorKey: sidecar.path])
             }
         }
-        try build(existing).write(to: sidecar, options: .atomic)
+        try build(existing, data).write(to: sidecar, options: .atomic)
     }
 
     public static func readResourceFork(at path: String) -> Data? {
@@ -138,7 +140,7 @@ public enum MetadataPreserver {
 
     /// Store a resource fork in the file's sidecar. Without `finderInfo`, the sidecar keeps what it has.
     public static func writeResourceFork(_ resourceFork: Data, at path: String, finderInfo: FinderInfo?) throws {
-        try updateSidecar(at: path) { existing in
+        try updateSidecar(at: path) { existing, _ in
             AppleDouble.build(
                 finderInfo: finderInfo?.data ?? existing?.finderInfo,
                 resourceFork: resourceFork,

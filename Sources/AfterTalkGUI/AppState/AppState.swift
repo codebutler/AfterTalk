@@ -250,6 +250,7 @@ final class AppState {
         arapService.routerProvider = { [weak self] in self?.routerService.activeRouter }
         routerService.onRouterWillStop = { [weak self] in await self?.arapService.followRouter().value }
         arapService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
+        timbuktuService.usesHelper = { [weak self] in self?.shouldUseHelper(forInterface: $0) ?? false }
         timbuktuService.confirmReadablePassword = { [weak self] hostName in
             await self?.login.confirmCleartextPassword(serverName: hostName) ?? false
         }

@@ -385,10 +385,15 @@ extension StandaloneMCPBackend {
             transportLabel = "udp"
             targetLabel = "\(h):\(port)"
         } else {
-            let client = try await openClient(transport: transport, replySocket: ANAConstants.ddpSocket)
+            let givenAddress = try? AddressParser.parseAddress(host)
+            // A name can belong to a Mac in any zone, as in `ana_discover`.
+            let client = try await openClient(
+                transport: transport, replySocket: ANAConstants.ddpSocket,
+                setup: AppleTalkClientSetup(zones: givenAddress == nil ? .all : .own)
+            )
             do {
                 let endpoint: ANAClientEndpoint
-                if let parsed = try? AddressParser.parseAddress(host) {
+                if let parsed = givenAddress {
                     let sock = parsed.socket != 0 ? parsed.socket : ANAConstants.ddpSocket
                     endpoint = ANAClientEndpoint(
                         name: host,
@@ -408,7 +413,8 @@ extension StandaloneMCPBackend {
                         interface: client.interface,
                         timeout: timeoutDur
                     )
-                    guard let match = found.first(where: { $0.name.caseInsensitiveCompare(host) == .orderedSame }) else {
+                    let named = found.filter { $0.name.caseInsensitiveCompare(host) == .orderedSame }
+                    guard let match = AppleTalkZoneDiscovery.nearest(of: named, router: client.router, zone: \.zone) else {
                         throw AfterTalkMCPError.operationFailed("ANA workstation '\(host)' not found via NBP 'MLS 2.0'.")
                     }
                     endpoint = match

@@ -1,6 +1,7 @@
 // P2PConfigureTests.swift
 // The order in which `p2p_configure` applies the settings of one call.
 
+import Foundation
 import MCP
 import Testing
 @testable import AfterTalkMCP
@@ -35,6 +36,42 @@ struct P2PConfigureTests {
             cards += 1
         }
         #expect((cards > 0) == staysEnabled)
+    }
+
+    @Test("Peer actions take a peer ID or the start of a fingerprint, and refuse a peer they don't apply to")
+    func peerReferences() async throws {
+        let store = TrustStore(storageURL: nil)
+        let friend = try NodeIdentity().peerID, stranger = try NodeIdentity().peerID
+        _ = store.recordIncomingRequest(
+            peerID: friend, displayName: "Friend", zoneName: "", note: "", inviteToken: nil,
+            privacyPolicy: .directoryAndCodes
+        )
+        let node = P2PManager(
+            identity: try NodeIdentity(), trustStore: store, config: P2PNodeConfig(displayName: "N", powDifficulty: 0),
+            signaling: await InMemorySignalingHub().makeClient(), enableSTUN: false
+        )
+        func act(_ action: String, _ peer: String) async throws -> String? {
+            try await StandaloneMCPBackend.executeP2PPeerAction(
+                on: node, action: action, peerID: peer, greeting: nil, expiresHours: nil, permissions: nil,
+                shareOverrides: nil
+            ).objectValue?["peer_id"]?.stringValue
+        }
+        // These answered "ok".
+        await #expect(throws: (any Error).self) { try await act("approve", "Friend") }
+        await #expect(throws: (any Error).self) { try await act("approve", stranger) }
+        await #expect(throws: (any Error).self) { try await act("block", "p") }
+        #expect(store.trustedPeers.isEmpty && store.blockedPeers.isEmpty)
+
+        let fingerprint = NodeIdentity.fingerprint(forPeerID: friend)
+        #expect(try await act("approve", fingerprint) == friend)
+        #expect(store.trustedPeers.map(\.peerID) == [friend])
+        #expect(try await act("block", stranger) == stranger)
+        #expect(store.blockedPeers.map(\.peerID) == [stranger])
+        // The fingerprint is resolved, so what fails is that this peer's keys are not known.
+        let error = await #expect(throws: P2PIdentityError.self) {
+            try await act("request", NodeIdentity.fingerprint(forPeerID: stranger))
+        }
+        #expect(error?.localizedDescription.contains("not in the Directory") == true)
     }
 }
 

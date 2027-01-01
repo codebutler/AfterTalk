@@ -369,10 +369,12 @@ final class QuickLookController {
     }
 
     private nonisolated static func inspectArchive(
-        _ data: Data, filename: String, formatHint: ClassicMacArchiveFormat?
+        _ data: Data, resourceFork: Data? = nil, filename: String, formatHint: ClassicMacArchiveFormat?
     ) async -> (summary: QuickLookArchiveSummary, volume: HFSVolume?)? {
         await inBackground {
-            QuickLookClassifier.inspectArchiveSummary(data: data, filename: filename, formatHint: formatHint)
+            QuickLookClassifier.inspectArchiveSummary(
+                data: data, resourceFork: resourceFork, filename: filename, formatHint: formatHint
+            )
         }
     }
 
@@ -472,7 +474,14 @@ final class QuickLookController {
             return
         }
         if category == .diskImage {
-            let inspected = await Self.inspectArchive(data, filename: item.name, formatHint: .diskImage)
+            // The chunk map of a Disk Copy 6 (NDIF) image is there.
+            let resourceFork = item.resourceForkLength > 0
+                ? await reader.readResourceFork(item, 4 * 1024 * 1024)
+                : nil
+            guard !Task.isCancelled, gen == loadGeneration else { return }
+            let inspected = await Self.inspectArchive(
+                data, resourceFork: resourceFork, filename: item.name, formatHint: .diskImage
+            )
             guard !Task.isCancelled, gen == loadGeneration else { return }
             if let inspected {
                 content = .archive(QuickLookArchivePreview(
