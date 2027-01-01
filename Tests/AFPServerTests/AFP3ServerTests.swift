@@ -662,7 +662,7 @@ struct AFP3ServerTests {
         let extRsrcLen = readBE64(parmsResp.payload, at: utf8SlotOffset + 6)
         #expect(extRsrcLen == 0)
         let unixMode = readBE32(parmsResp.payload, at: utf8SlotOffset + 6 + 8 + 8)
-        #expect(unixMode == 0o100644)
+        #expect(unixMode & 0o177600 == 0o100600)  // the rest depends on the umask
         let utf8Start = 6 + utf8NameRelOffset
         let hint = readBE32(parmsResp.payload, at: utf8Start)
         #expect(hint == 0x0800_0103)
@@ -1456,7 +1456,7 @@ struct AFP3ServerTests {
         #expect(readBE64(fileResp.payload, at: 6 + 68) == 440)         // ExtRsrcForkLen (uncorrupted!)
         #expect(readBE32(fileResp.payload, at: 6 + 76) == 2)           // UnixPrivs UID
         #expect(readBE32(fileResp.payload, at: 6 + 80) == 0)           // UnixPrivs GID
-        #expect(readBE32(fileResp.payload, at: 6 + 84) == 0o100644)    // UnixPrivs POSIX mode
+        #expect(readBE32(fileResp.payload, at: 6 + 84) & 0o177600 == 0o100600) // UnixPrivs mode, the rest depends on the umask
         #expect(readBE32(fileResp.payload, at: 6 + 88) == 0x8707_0707) // UnixPrivs UA_Permissions
 
         // Verify FPOpenFork + FPGetForkParms also emit the 6-byte UTF8Name slot before subsequent fields

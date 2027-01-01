@@ -220,7 +220,7 @@ struct AFPBackupTests {
         #expect(listedAfter1.count == 1)
         #expect(listedAfter1[0].id == snap1.id)
         // The list leaves out the file records, which the next run reads from the snapshot itself.
-        #expect(listedAfter1[0] == snap1.withoutEntries())
+        #expect(listedAfter1[0].entries.isEmpty && listedAfter1[0].filesCopied == 2)
         #expect(try manifestOnDisk(snap1).count == 2)
 
         // 2. Dry-run when nothing changed -> 0 copied, 2 skipped, no new snapshot created

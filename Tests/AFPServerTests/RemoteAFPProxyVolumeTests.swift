@@ -792,15 +792,15 @@ struct RemoteAFPProxyVolumeTests {
                 host: "127.0.0.1", port: try #require(await server.boundTCPPort), remoteVolume: "Vol", displayName: "Proxy", isGuest: true),
             volumeID: 1
         )
-        // $B3 is a GS/OS application, here with auxiliary type $DB03 (low byte first).
+        // $06 is a binary file, here with auxiliary type $DB03 (low byte first).
         var params = SettableFileDirParams()
         params.bitmap = SettableFileDirParams.proDOSInfoBit
-        params.proDOSInfo = Data([0xB3, 0, 0x03, 0xDB, 0, 0])
+        params.proDOSInfo = Data([0x06, 0, 0x03, 0xDB, 0, 0])
         try await proxy.setFileDirParams(directoryID: 2, path: "Game", params: params)
         let game = try await proxy.getFileDirParams(directoryID: 2, path: "Game")
         // Inside AppleTalk p. 13-19: 'p', the type and the auxiliary type, high byte first.
-        #expect(Data(game.finderInfo.prefix(8)) == Data([0x70, 0xB3, 0xDB, 0x03]) + Data("pdos".utf8))
-        #expect(game.proDOSInfo == params.proDOSInfo)
+        #expect(Data(game.finderInfo.prefix(8)) == Data([0x70, 0x06, 0xDB, 0x03]) + Data("pdos".utf8))
+        #expect(AFPSessionHandler.proDOSInfo6(for: game) == params.proDOSInfo)
 
         await #expect(throws: AFPVolumeError.self) { try await proxy.setFileDirParams(directoryID: 2, path: "Folder", params: params) }
         params.proDOSInfo = Data([0x0F, 0, 0, 2, 0, 0])
