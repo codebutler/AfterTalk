@@ -353,7 +353,7 @@ public actor ChatServer {
     /// Forgets a network and the people on it.
     private func drop(_ id: Int) async {
         networks.removeValue(forKey: id)?.reader?.cancel()
-        for session in room.sessions where session.node?.link == id {
+        for session in room.sessions(onLink: id) {
             takePoll(session.id)
             sentLines[session.id] = nil
             room.logOut(session.id, date: clock())
@@ -514,7 +514,7 @@ public actor ChatServer {
             if let id = ChatRequest.session(in: data) {
                 guard let session = room.session(id, from: node) else { throw .session }
                 version = session.login.protocolVersion
-                room.keepAlive(id, now: now())
+                room.keepAlive(id, now: now(), date: clock())
             }
             switch try ChatRequest(data, version: version) {
             case .time:
@@ -550,6 +550,8 @@ public actor ChatServer {
         } catch {
             await reply(ChatReply.error(error), to: request)
         }
+        // The first request after a login lets its user in, whatever it asks for.
+        if let last = room.lines.last, last.id > reportedLine { await publish() }
     }
 
     private func logIn(_ login: ChatLogin, from node: ChatNode, _ request: Question) async {

@@ -67,7 +67,9 @@ private final class Fixture: Sendable {
     }
 
     func logIn(_ name: String, node: UInt8 = 10) async throws -> ChatLoginReply {
-        try ChatReply.readLogin(await ask(.login(ChatLogin(nickname: name)), node: node))
+        let login = try ChatReply.readLogin(await ask(.login(ChatLogin(nickname: name)), node: node))
+        _ = try await ask(.keepAlive(session: login.session), node: node)
+        return login
     }
 }
 
@@ -141,7 +143,13 @@ struct ChatServerTests {
         room.ask(login, id: 900)
         room.ask(login, id: 900)
         #expect(await eventually { await room.link.sent(type: 3).count == 2 })
+        // Nobody is seen before the client uses the session.
+        #expect(await room.server.snapshot().sessionCount == 0)
+        #expect(await room.server.snapshot().lines.isEmpty)
+        let session = try ChatReply.readLogin(await room.wait(for: 900)).session
+        _ = try await room.ask(.keepAlive(session: session))
         #expect(await room.server.snapshot().sessionCount == 1)
+        #expect(await room.server.snapshot().lines.map(\.summary) == ["Ada joined"])
         await room.server.stop()
     }
 

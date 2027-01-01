@@ -316,7 +316,10 @@ final class ChatRoomService {
         func come(_ nickname: String, _ node: UInt8?, machine: String, system: UInt32, minutesAgo: Double) -> UInt32 {
             let login = ChatLogin(nickname: nickname, system: system, machineName: machine)
             let node = node.map { ChatNode(network: 65280, node: $0) }
-            return (try? room.logIn(login, from: node, date: now - minutesAgo * 60))?.session.id ?? 0
+            let date = now - minutesAgo * 60
+            guard let session = try? room.logIn(login, from: node, date: date).session.id else { return 0 }
+            room.keepAlive(session, date: date)
+            return session
         }
         func say(_ text: String, _ session: UInt32, isAction: Bool = false, minutesAgo: Double) {
             _ = try? room.post(text, isAction: isAction, in: session, date: now - minutesAgo * 60)
