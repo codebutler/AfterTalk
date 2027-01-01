@@ -57,7 +57,9 @@ final class NetworkLinks {
             accessMode = mode
         }
         defaultInterface = defaults.string(forKey: Key.defaultInterface) ?? ""
-        offInterfaces = Set(defaults.stringArray(forKey: Key.offInterfaces) ?? [])
+        if let data = defaults.data(forKey: Key.offInterfaces) {
+            offInterfaces = (try? JSONDecoder().decode(Set<String>.self, from: data)) ?? []
+        }
         if let node = defaults.string(forKey: Key.localNode), !node.isEmpty { localNode = node }
         if defaults.object(forKey: Key.enableLToUDP) != nil {
             enableLToUDP = defaults.bool(forKey: Key.enableLToUDP)
@@ -68,7 +70,10 @@ final class NetworkLinks {
 
     func save() {
         defaults.set(Int(accessMode.rawValue), forKey: Key.accessMode)
-        defaults.set(offInterfaces.sorted(), forKey: Key.offInterfaces)
+        // Not as an array: in the browser version `UserDefaults` crashes when it is given one.
+        if let data = try? JSONEncoder().encode(offInterfaces.sorted()) {
+            defaults.set(data, forKey: Key.offInterfaces)
+        }
         if !defaultInterface.isEmpty { defaults.set(defaultInterface, forKey: Key.defaultInterface) }
         defaults.set(localNode, forKey: Key.localNode)
         defaults.set(enableLToUDP, forKey: Key.enableLToUDP)
