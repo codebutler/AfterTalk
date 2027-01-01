@@ -254,7 +254,16 @@ public enum AFPBackupEngine {
             jobID: config.id,
             address: config.source
         )
+        let heldBackups = config.lastUsedDestination == config.destinationPath
         let reusableSnapshots: [AFPBackupSnapshotManifest] = try await AFPBackupDiskIO.run {
+            // Creating the folder again would put a full copy on the system disk while the backup disk is not
+            // connected. A mount point is an empty folder then.
+            if heldBackups, (try? FileManager.default.contentsOfDirectory(atPath: destPath))?.isEmpty ?? true {
+                throw AFPBackupError.destinationUnavailable(
+                    "The folder '\(destPath)', which had the earlier backups, is missing or empty. "
+                        + "Connect its disk, or choose another folder."
+                )
+            }
             if !dryRun {
                 try FileManager.default.createDirectory(
                     atPath: destPath,

@@ -29,13 +29,22 @@ public actor AppleDoubleHelper {
     private struct CacheEntry {
         let data: Data?              // nil = file has no metadata (negative cache)
         let timestamp: Date
-        let modificationDate: Date   // For mtime-based invalidation
+        let modificationDate: Date   // For invalidation, with the two below
         let creationDate: Date       // For returning file info
         let resourceForkLength: Int64 // For calculating size without data
+        let finderInfo: Data?
         let nodeID: UInt32           // AFP node ID for generating file IDs
 
         func isExpired(ttl: TimeInterval) -> Bool {
             Date().timeIntervalSince(timestamp) >= ttl
+        }
+
+        /// Whether the server still says the same about the file. The date alone does not tell: a new type or label
+        /// that is set on the server's own disk leaves it as it was.
+        func isCurrent(_ info: AFPFileInfo) -> Bool {
+            modificationDate == (info.modificationDate ?? .distantPast)
+                && resourceForkLength == info.resourceForkLength
+                && finderInfo == info.finderInfo?.data
         }
 
         var appleDoubleSize: Int {
@@ -83,10 +92,10 @@ public actor AppleDoubleHelper {
         )
         let currentMtime = info.modificationDate ?? Date.distantPast
 
-        // Check if we have a cached entry with matching mtime (even if TTL expired)
-        if let cached = cache[cacheKey], currentMtime == cached.modificationDate {
+        // Use the cached entry if nothing changed (even if TTL expired)
+        if let cached = cache[cacheKey], cached.isCurrent(info) {
             // File unchanged - refresh TTL and return cached data
-            logger.debug("AppleDouble cache HIT (mtime valid): \(cacheKey)")
+            logger.debug("AppleDouble cache HIT (unchanged): \(cacheKey)")
             storeCacheEntry(
                 key: cacheKey,
                 entry: CacheEntry(
@@ -95,6 +104,7 @@ public actor AppleDoubleHelper {
                     modificationDate: cached.modificationDate,
                     creationDate: cached.creationDate,
                     resourceForkLength: cached.resourceForkLength,
+                    finderInfo: cached.finderInfo,
                     nodeID: cached.nodeID
                 )
             )
@@ -103,7 +113,7 @@ public actor AppleDoubleHelper {
 
         // Cache miss or file changed - full rebuild
         if cache[cacheKey] != nil {
-            logger.debug("AppleDouble cache STALE (mtime changed): \(cacheKey)")
+            logger.debug("AppleDouble cache STALE: \(cacheKey)")
         } else {
             logger.debug("AppleDouble cache MISS: \(cacheKey)")
         }
@@ -123,6 +133,7 @@ public actor AppleDoubleHelper {
                     modificationDate: currentMtime,
                     creationDate: info.creationDate ?? Date.distantPast,
                     resourceForkLength: info.resourceForkLength,
+                    finderInfo: info.finderInfo?.data,
                     nodeID: info.nodeID
                 )
             )
@@ -155,6 +166,7 @@ public actor AppleDoubleHelper {
                 modificationDate: currentMtime,
                 creationDate: info.creationDate ?? Date.distantPast,
                 resourceForkLength: info.resourceForkLength,
+                finderInfo: info.finderInfo?.data,
                 nodeID: info.nodeID
             )
         )
@@ -209,9 +221,9 @@ public actor AppleDoubleHelper {
         let currentMtime = info.modificationDate ?? Date.distantPast
         let currentCtime = info.creationDate ?? Date.distantPast
 
-        // Check if cached entry with matching mtime
-        if let cached = cache[cacheKey], currentMtime == cached.modificationDate {
-            logger.debug("AppleDouble info cache HIT (mtime valid): \(cacheKey)")
+        // Use the cached entry if nothing changed
+        if let cached = cache[cacheKey], cached.isCurrent(info) {
+            logger.debug("AppleDouble info cache HIT (unchanged): \(cacheKey)")
             // Refresh TTL
             storeCacheEntry(key: cacheKey, entry: CacheEntry(
                 data: cached.data,
@@ -219,6 +231,7 @@ public actor AppleDoubleHelper {
                 modificationDate: cached.modificationDate,
                 creationDate: cached.creationDate,
                 resourceForkLength: cached.resourceForkLength,
+                finderInfo: cached.finderInfo,
                 nodeID: cached.nodeID
             ))
             guard cached.data != nil else {
@@ -245,6 +258,7 @@ public actor AppleDoubleHelper {
                 modificationDate: currentMtime,
                 creationDate: currentCtime,
                 resourceForkLength: info.resourceForkLength,
+                finderInfo: info.finderInfo?.data,
                 nodeID: info.nodeID
             ))
             return nil
