@@ -16,13 +16,15 @@ public import Foundation
 /// tunnel is only as private as its source check. This mirrors the native `AURPUDPEndpoint`:
 /// - **IPv4 literal peer:** only datagrams from that address are accepted, from any port, since a
 ///   router without the right to use port 387 sends from another one.
-/// - **Host name peer:** the browser cannot resolve names itself, so the first sender of a valid
-///   `Open-Req` (or, because this side opens too, `Open-Rsp`) is taken as the peer; from then on
-///   only its address and port are accepted.
+/// - **Host name peer:** the browser cannot resolve names itself. Replies through the internet relay
+///   (Wisp) carry the host name that this link sent to, so they come from the peer. A name of the
+///   virtual network answers with an address instead: there the first sender of a valid `Open-Req`
+///   (or, because this side opens too, `Open-Rsp`) is taken as the peer, and from then on only its
+///   address and port are accepted.
 /// - **Wildcard (`listen`) peer:** only a valid `Open-Req` (AIR 3.0.1 `CODE:3` `0x4ed0`) introduces
 ///   a peer, which stays until ``release()``.
 ///
-/// A sender whose address is not an IPv4 literal is always dropped.
+/// Any other sender whose address is not an IPv4 literal is dropped.
 public struct AURPDatagramSourceFilter: Sendable {
     /// How the configured peer is matched.
     public enum Mode: Equatable, Sendable {
@@ -35,12 +37,15 @@ public struct AURPDatagramSourceFilter: Sendable {
     }
 
     public let mode: Mode
+    private let peerHost: String
     /// The sender that introduced itself, for ``Mode/hostName`` and ``Mode/passive`` links.
     public private(set) var learnedPeer: (host: String, port: UInt16)?
 
     /// Creates the filter for a link configured with `peerHost` (a dotted quad, a host name, or a
     /// wildcard per ``AURPConstants/isWildcardPeer(_:)``).
     public init(peerHost: String) {
+        let peerHost = AURPConstants.trimWhitespace(peerHost)
+        self.peerHost = peerHost.lowercased()
         if AURPConstants.isWildcardPeer(peerHost) {
             mode = .passive
         } else if let literal = AURPDomainIdentifier(ipv4String: peerHost) {
@@ -52,6 +57,12 @@ public struct AURPDatagramSourceFilter: Sendable {
 
     /// Whether a datagram from `sourceHost:sourcePort` belongs to this link. May learn the peer.
     public mutating func admits(sourceHost: String, sourcePort: UInt16, data: Data) -> Bool {
+        // The virtual network names a sender by host only in replies to what this link sent there
+        // (`WispUdpConntrack` in `vnet/wisp.mjs`); packets of others always carry an IPv4 address.
+        if mode == .hostName, sourceHost.lowercased() == peerHost {
+            learnedPeer = (sourceHost, sourcePort)
+            return true
+        }
         // Native AURP is IPv4 only (RFC 1504 IPv4 Domain Identifiers, Section 2.3); a sender
         // that is not a dotted quad can be neither the configured nor a learned peer.
         guard let source = AURPDomainIdentifier(ipv4String: sourceHost) else { return false }

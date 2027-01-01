@@ -56,6 +56,15 @@ struct AURPDatagramSourceFilterTests {
         #expect(!filter.admits(sourceHost: "198.51.100.9", sourcePort: 387, data: openReq))
     }
 
+    @Test("Replies that carry the peer's own host name are accepted, and nobody else can introduce themselves then")
+    func hostNameRepliesThroughRelay() {
+        let filter = Link("Router.example.net")
+        #expect(filter.admits(sourceHost: "router.example.net", sourcePort: 387, data: openRsp))
+        #expect(filter.admits(sourceHost: "router.example.net", sourcePort: 387, data: tickle))
+        #expect(!filter.admits(sourceHost: "198.51.100.9", sourcePort: 387, data: openReq))
+        #expect(!filter.admits(sourceHost: "other.example.net", sourcePort: 387, data: openReq))
+    }
+
     @Test("Senders that are not IPv4 literals are dropped for every kind of peer")
     func unparseableSourceDropped() {
         for host in ["router.example.net", "203.0.113.7", "listen"] {
