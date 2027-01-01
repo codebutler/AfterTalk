@@ -254,6 +254,13 @@ The ROM and disk images are the browser demo's, listed in `scripts/wasm/demo/mac
 
 Screenshots of each step go to `/var/cache/aft-live/shots`, and the workflow uploads them as the `classic-mac-screenshots-*` artifacts, one per machine. `--print-screenshots` also writes them to the log as base64, for places that can read job logs but not artifacts.
 
+`live_chat_probe.py` and `live_mcp_chat.py` test AfterTalk's own program for classic Macs (`classic/`), and need it built first:
+
+- `live_chat_probe.py` starts it on System 6.0.8, 7.5.5, 8.1 and Mac OS 9.0.4 in one chat room. Every Mac must see every message once. `--minutes`, `--loss` (percentage of packets) and `--unplug` (seconds) make it harder.
+- `live_mcp_chat.py` copies it to a Mac with `aft mcp`, opens it, looks at the screen, quits it and replaces it.
+
+System 6 runs in [Snow](https://github.com/twvd/snow), which emulates a Macintosh SE/30 with a DaynaPORT Ethernet adapter. Release 1.6.0 needs a small fix before the Mac's driver accepts that adapter; `classic-mac.yml` has the steps.
+
 `tashtalk_cable.py` also works on its own, for trying `aft` without an adapter:
 
 ```bash
