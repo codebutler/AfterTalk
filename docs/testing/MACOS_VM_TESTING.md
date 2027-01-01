@@ -197,7 +197,7 @@ ssh -o BatchMode=yes <vm-user>@<vm-host> '
 
 4. **Shared NAT `vmnet` drops non-IP EtherTalk (IEEE 802.3 SNAP) frames:**
    - Apple `Virtualization.framework`'s shared NAT `vmnet` does **not** forward non-IP IEEE 802.3 SNAP EtherTalk frames between guest and host.
-   - Inside a shared-NAT macOS UTM VM, use `en0` to verify local `AfterTalkHelper` BPF device opening/binding and self-frame paths. For full end-to-end EtherTalk traffic between peers, test over a **bridged LAN** interface or against the headless Classic Mac VM lab ([VM_LAB_SETUP.md](VM_LAB_SETUP.md)).
+   - Inside a shared-NAT macOS UTM VM, use `en0` to verify local `AfterTalkHelper` BPF device opening/binding and self-frame paths. For full end-to-end EtherTalk traffic between peers, use the isolated headless VM lab (`scripts/vm-lab/l2_hub.py` on `127.0.0.1`; see [VM_LAB_SETUP.md](VM_LAB_SETUP.md)) or a private host-only bridge with no uplink — never attach test VMs to a production or public network.
 
 ---
 
