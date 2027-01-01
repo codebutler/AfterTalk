@@ -252,6 +252,12 @@ final class NBPBrowseService {
 
     // MARK: - Aggregation & Deduplication
 
+    /// Whether an NBP type is that of a chat room. Names are compared without regard to case
+    /// (*Inside AppleTalk*, 2nd Ed., Chapter 7, p. 7-5).
+    static func isChatRoom(type: String) -> Bool {
+        type.caseInsensitiveCompare(GlobalTalkChat.nbpType) == .orderedSame
+    }
+
     func recomputePublished() {
         let allRaw = entriesByInterface.values.flatMap(\.values)
 
@@ -266,9 +272,7 @@ final class NBPBrowseService {
         afpServers = Self.withoutBridgedCopies(allRaw.filter { $0.type == "AFPServer" })
         // The printers that AfterTalk has a driver for. The Network Map shows the others too.
         laserWriters = Self.withoutBridgedCopies(allRaw.filter { PrinterDrivers.driver(forNBPType: $0.type) != nil })
-        chatRooms = Self.withoutBridgedCopies(
-            allRaw.filter { $0.type.caseInsensitiveCompare(GlobalTalkChat.nbpType) == .orderedSame }
-        )
+        chatRooms = Self.withoutBridgedCopies(allRaw.filter { Self.isChatRoom(type: $0.type) })
 
         // 3. Node-grouped AppleTalk Devices (grouped by interface + network.node, bridged dedupe preferring vmenet*)
         var byNode: [String: [DiscoveredServer]] = [:]

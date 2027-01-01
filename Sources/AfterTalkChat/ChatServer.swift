@@ -42,14 +42,11 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
 
 /// How to run a ``ChatServer``. Shared by the command line, the daemon and Claude's tools.
 public struct ChatServerConfiguration: Sendable, Equatable {
-    /// Below the dynamic sockets, for a transport that has only one server.
-    public static let defaultStandaloneSocket: UInt8 = 205
-
     public let roomName: String
     public let zone: String
     /// The name of the person at this computer. Without one, this computer only hosts the room.
     public let nickname: String?
-    /// The DDP socket. `nil` for ``defaultStandaloneSocket``, or a free one on a shared node.
+    /// The DDP socket. `nil` for a free one: Macs find the room by its name.
     public let socket: UInt8?
     public var limits = ChatRoom.Limits()
     /// How long a request for lines waits for a new one. The client gives up two seconds later.
@@ -88,21 +85,11 @@ public struct ChatServerConfiguration: Sendable, Equatable {
 
 /// What happens in a ``ChatServer``.
 public enum ChatServerEvent: Sendable, Equatable {
-    case started(address: AppleTalkAddress)
+    /// Macs on a network can join now.
+    case started(interface: String, address: AppleTalkAddress)
     /// Someone wrote something, came or went.
     case line(ChatLine)
     case stopped
-}
-
-/// Where a room is on one network.
-public struct ChatNetwork: Sendable, Equatable {
-    public let interface: String
-    public let address: AppleTalkAddress
-
-    public init(interface: String, address: AppleTalkAddress) {
-        self.interface = interface
-        self.address = address
-    }
 }
 
 /// The state of a ``ChatServer``.
@@ -111,8 +98,8 @@ public struct ChatServerSnapshot: Sendable, Equatable {
     public let roomName: String
     public let zone: String
     public let nickname: String?
-    /// Where Macs find the room, the network that was added first comes first.
-    public let networks: [ChatNetwork]
+    /// The networks that the room is on, or should be.
+    public let networks: [AppleTalkServedNetwork]
     public let startedAt: Date?
     public let users: [ChatUser]
     /// Where people are logged in, the first ones first.
@@ -123,12 +110,17 @@ public struct ChatServerSnapshot: Sendable, Equatable {
     public let messageCount: Int
     public let lines: [ChatLine]
 
-    public var boundAddress: AppleTalkAddress? { networks.first?.address }
+    /// Where Macs find the room, one place for each network.
+    public var places: [(interface: String, address: AppleTalkAddress)] {
+        networks.filter { $0.sameNetworkAs == nil }.compactMap { network in
+            network.address.map { (network.interface, $0) }
+        }
+    }
 
     /// The state of a room that was opened at `startedAt`, or is closed if that is `nil`.
     public init(
         configuration: ChatServerConfiguration, room: ChatRoom, nickname: String?,
-        networks: [ChatNetwork], startedAt: Date?, messageCount: Int
+        networks: [AppleTalkServedNetwork], startedAt: Date?, messageCount: Int
     ) {
         isRunning = startedAt != nil
         roomName = configuration.roomName
@@ -150,8 +142,7 @@ public struct ChatServerSnapshot: Sendable, Equatable {
 /// client's request for lines is only answered when there is a new one or ``ChatServerConfiguration/pollTimeout``
 /// is over, so new messages arrive at once.
 ///
-/// One room can be on several networks, see ``open()`` and ``addNetwork(io:interface:)``. People on all of
-/// them talk to each other. AppleTalk itself is not passed on between the networks.
+/// One room can be on all networks of this computer. People on all of them talk to each other. AppleTalk itself is not passed on between the networks.
 public actor ChatServer {
     /// One network on which Macs find the room.
     private struct Network {
@@ -162,10 +153,6 @@ public actor ChatServer {
         /// lost reply to a login must not open a second session either.
         var responder = ATPResponder(atLeastOnceHold: .seconds(30))
         var reader: Task<Void, Never>?
-        /// The Macs here also find the room through an earlier network, so this one does not show it.
-        var isHidden = false
-        /// Lookups since the earlier network was last seen from here.
-        var lookupsWithoutCopy = 0
     }
 
     /// A request and the network it came from.
@@ -183,8 +170,11 @@ public actor ChatServer {
     }
 
     public let configuration: ChatServerConfiguration
-    /// The network that ``start()`` opens.
+    /// The one network of a room that is not on `allNetworks`.
     private let ownLink: (link: AppleTalkServerLink, interface: String)?
+    private let allNetworks: AppleTalkNetworks?
+    /// Puts the room on each network, which its interface stands for.
+    private var service: AppleTalkNetworkService<String>?
     private let socketNumber: UInt8?
     private let clock: @Sendable () -> Date
     private let now: @Sendable () -> ContinuousClock.Instant
@@ -199,8 +189,6 @@ public actor ChatServer {
     private var nextNetwork = 0
     private var startedAt: Date?
     private var sweep: Task<Void, Never>?
-    private var sweeps = 0
-    private var isStarting = false
     /// Goes up with each start and stop, so that a start notices a stop that came meanwhile.
     private var generation = 0
 
@@ -213,41 +201,34 @@ public actor ChatServer {
     private var sentLines: [UInt32: UInt32] = [:]
     private var reportedLine: UInt32 = 0
 
-    /// A room without a network. Call ``open()`` and then ``addNetwork(io:interface:)``.
-    public init(configuration: ChatServerConfiguration, onEvent: (@Sendable (ChatServerEvent) async -> Void)? = nil) {
+    /// A room on all these networks, also on those that come later.
+    public init(
+        on networks: AppleTalkNetworks,
+        configuration: ChatServerConfiguration,
+        onEvent: (@Sendable (ChatServerEvent) async -> Void)? = nil
+    ) {
         self.init(
-            link: nil, socketNumber: configuration.socket ?? ChatServerConfiguration.defaultStandaloneSocket,
-            configuration: configuration, onEvent: onEvent
+            networks: networks, link: nil, socketNumber: configuration.socket, configuration: configuration,
+            onEvent: onEvent
         )
     }
 
     /// A room on a node that is running already.
     public init(
         node: any AppleTalkSocketSource,
-        configuration: ChatServerConfiguration,
-        onEvent: (@Sendable (ChatServerEvent) async -> Void)? = nil
-    ) {
-        self.init(link: .shared(node), socketNumber: configuration.socket, configuration: configuration, onEvent: onEvent)
-    }
-
-    /// A room on a transport that nothing else reads from.
-    public init(
-        io: any AppleTalkDatagramIO,
         interface: String,
-        localAddress: AppleTalkAddress? = nil,
-        ownsIO: Bool = true,
         configuration: ChatServerConfiguration,
         onEvent: (@Sendable (ChatServerEvent) async -> Void)? = nil
     ) {
         self.init(
-            link: AppleTalkServerLink(io: io, interface: interface, address: localAddress, ownsIO: ownsIO),
-            socketNumber: configuration.socket ?? ChatServerConfiguration.defaultStandaloneSocket,
-            interface: interface, configuration: configuration, onEvent: onEvent
+            link: .shared(node), socketNumber: configuration.socket, interface: interface,
+            configuration: configuration, onEvent: onEvent
         )
     }
 
     /// Lets tests control the time.
     init(
+        networks: AppleTalkNetworks? = nil,
         link: AppleTalkServerLink?,
         socketNumber: UInt8?,
         interface: String = "",
@@ -258,6 +239,7 @@ public actor ChatServer {
         timeZone: TimeZone = .current,
         onEvent: (@Sendable (ChatServerEvent) async -> Void)? = nil
     ) {
+        self.allNetworks = networks
         self.ownLink = link.map { ($0, interface) }
         self.socketNumber = socketNumber
         self.configuration = configuration
@@ -271,53 +253,46 @@ public actor ChatServer {
 
     // MARK: - Starting and stopping
 
-    /// Opens the room on the network it was made with. The history starts empty.
-    @discardableResult
-    public func start() async throws -> AppleTalkAddress {
-        if let address = listeningAddress { return address }
-        guard !isStarting, let ownLink else { throw CancellationError() }
-        isStarting = true
-        generation += 1
-        let start = generation
-        defer { if generation == start { isStarting = false } }
-        let (id, socket) = try await connect(ownLink.link, interface: ownLink.interface)
-        openRoom()
-        listen(id, on: socket, link: ownLink.link, interface: ownLink.interface)
-        let address = socket.boundAddress
-        await onEvent?(.started(address: address))
-        await reportLines()
-        return address
-    }
-
-    /// Opens the room without a network. The history starts empty.
-    public func open() async {
+    /// Opens the room. The history starts empty.
+    ///
+    /// On all networks it is no error if there is none yet. See `AppleTalkNetworkService.start()`.
+    public func start() async throws {
         guard startedAt == nil else { return }
         generation += 1
+        let start = generation
         openRoom()
         await reportLines()
+        guard generation == start else { throw CancellationError() }
+        do {
+            if let ownLink {
+                try await add(ownLink.link, interface: ownLink.interface)
+            } else if let allNetworks {
+                let service = AppleTalkNetworkService(on: allNetworks) { [weak self] network in
+                    guard let self else { throw CancellationError() }
+                    try await self.add(.shared(network), interface: network.interface)
+                    return network.interface
+                } stop: { [weak self] interface in
+                    await self?.removeNetwork(interface: interface)
+                }
+                self.service = service
+                try await service.start()
+            }
+        } catch {
+            if generation == start { await stop() }
+            throw error
+        }
     }
 
     /// Lets the Macs on one more network into the open room.
-    ///
-    /// The transport is closed with the room, or when this fails.
-    public func addNetwork(io: any AppleTalkDatagramIO, interface: String) async throws {
-        try await add(AppleTalkServerLink(io: io, interface: interface), interface: interface)
-    }
-
-    /// Lets the Macs that reach `node` into the open room. The node stays open.
-    public func addNetwork(node: any AppleTalkSocketSource, interface: String) async throws {
-        try await add(.shared(node), interface: interface)
-    }
-
     private func add(_ link: AppleTalkServerLink, interface: String) async throws {
-        guard startedAt != nil else { throw ChatServerError.notRunning }
+        guard startedAt != nil else { throw CancellationError() }
         let (id, socket) = try await connect(link, interface: interface)
         listen(id, on: socket, link: link, interface: interface)
-        if networks.count > 1 { await lookForRoom(from: id) }
+        await onEvent?(.started(interface: interface, address: socket.boundAddress))
     }
 
     /// Leaves a network. The people on it leave the room.
-    public func removeNetwork(interface: String) async {
+    private func removeNetwork(interface: String) async {
         for (id, entry) in opening where entry.interface == interface {
             opening[id] = nil
             await entry.link.close(nil)
@@ -378,15 +353,10 @@ public actor ChatServer {
     /// Forgets a network and the people on it.
     private func drop(_ id: Int) async {
         networks.removeValue(forKey: id)?.reader?.cancel()
-        for session in room.sessions where session.node?.link == id {
+        for session in room.sessions(onLink: id) {
             takePoll(session.id)
             sentLines[session.id] = nil
             room.logOut(session.id, date: clock())
-        }
-        // It may have been the one that the others hide behind.
-        for other in networks.keys.sorted() where networks[other]?.isHidden == true {
-            show(other)
-            await lookForRoom(from: other)
         }
         await publish()
     }
@@ -396,7 +366,6 @@ public actor ChatServer {
         room = ChatRoom(limits: configuration.limits)
         reportedLine = 0
         messageCount = 0
-        sweeps = 0
         if let nickname = configuration.nickname {
             ownSession = try? room.logIn(ChatLogin(nickname: nickname), from: nil, now: now(), date: clock()).session.id
         }
@@ -405,7 +374,6 @@ public actor ChatServer {
             while !Task.isCancelled {
                 do { try await sleep(.seconds(5)) } catch { return }
                 await self?.endSilentSessions()
-                await self?.lookForCopies()
             }
         }
     }
@@ -413,7 +381,8 @@ public actor ChatServer {
     /// Closes the room. The clients notice when it stops answering.
     public func stop() async {
         generation += 1
-        isStarting = false
+        let service = service
+        self.service = nil
         let wasOpen = startedAt != nil
         let open = networks.values, unfinished = opening.values
         networks = [:]
@@ -429,80 +398,22 @@ public actor ChatServer {
         for network in open { await network.link.close(network.socket) }
         for entry in unfinished { await entry.link.close(nil) }
         if open.isEmpty, unfinished.isEmpty, let ownLink { await ownLink.link.close(nil) }
+        await service?.stop()
         if wasOpen { await onEvent?(.stopped) }
     }
 
-    /// Where the room is, or `nil` while it is on no network.
-    public var listeningAddress: AppleTalkAddress? { places.first?.address }
-
-    /// The networks that show the room, the first one first.
-    private var places: [ChatNetwork] {
-        networks.sorted { $0.key < $1.key }.filter { !$0.value.isHidden }
-            .map { ChatNetwork(interface: $0.value.interface, address: $0.value.socket.boundAddress) }
-    }
-
-    /// The interfaces of all networks, also of those that do not show the room.
-    public var interfaces: Set<String> { Set(networks.values.map(\.interface)) }
-
-    public func snapshot() -> ChatServerSnapshot {
-        ChatServerSnapshot(
+    public func snapshot() async -> ChatServerSnapshot {
+        let found = await service?.places
+        let addresses = Dictionary(
+            networks.values.map { ($0.interface, $0.socket.boundAddress) }, uniquingKeysWith: { first, _ in first }
+        )
+        return ChatServerSnapshot(
             configuration: configuration, room: room,
             nickname: ownSession.flatMap { room.session($0, from: nil)?.login.nickname } ?? configuration.nickname,
-            networks: places, startedAt: startedAt, messageCount: messageCount
+            networks: found?.map { AppleTalkServedNetwork($0, address: $0.server.flatMap { addresses[$0] }) }
+                ?? addresses.map { AppleTalkServedNetwork(interface: $0, address: $1) },
+            startedAt: startedAt, messageCount: messageCount
         )
-    }
-
-    // MARK: - Networks that are connected
-
-    // Two interfaces can lead to the same network, such as Wi-Fi and Ethernet. The room would then be in a
-    // Mac's list twice. So each network looks for the room, and one that finds an earlier network's
-    // address takes its own name back.
-
-    private func lookForCopies() async {
-        sweeps += 1
-        guard networks.count > 1, sweeps % 3 == 0 else { return }
-        for id in networks.keys.sorted() {
-            if networks[id]?.isHidden == true {
-                networks[id]?.lookupsWithoutCopy += 1
-                if let network = networks[id], network.lookupsWithoutCopy > 3 { show(id) }
-            }
-            await lookForRoom(from: id)
-        }
-    }
-
-    private func show(_ id: Int) {
-        networks[id]?.isHidden = false
-        try? networks[id]?.socket.replaceNBPNames([name])
-    }
-
-    /// Asks one network for the room (*Inside AppleTalk*, Ch. 7 pp. 7-9 to 7-10).
-    private func lookForRoom(from id: Int) async {
-        guard let socket = networks[id]?.socket else { return }
-        let address = socket.boundAddress
-        // Zone `*`: with a router in between each network lists the room in a zone of its own.
-        let lookup = NBPBuilder.lookupPacket(
-            object: name.object, type: name.type, zone: "*", id: UInt8.random(in: 1...255), address: address
-        )
-        try? await socket.sendDDP(
-            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
-            sourceSocket: address.socket, protocolType: DDPConstants.protocolNBP, payload: lookup
-        )
-    }
-
-    private func foundRooms(_ tuples: [NBPTuple], from id: Int) {
-        guard let network = networks[id] else { return }
-        let own = network.socket.boundAddress
-        let earlier = networks.filter { $0.key < id && !$0.value.isHidden }.map(\.value.socket.boundAddress)
-        let isCopy = tuples.contains { tuple in
-            let address = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
-            return address != own && earlier.contains(address)
-                && AppleTalkNameCodec.equalsCaseInsensitive(tuple.object, name.object)
-        }
-        guard isCopy else { return }
-        networks[id]?.lookupsWithoutCopy = 0
-        guard !network.isHidden else { return }
-        networks[id]?.isHidden = true
-        try? network.socket.replaceNBPNames([])
     }
 
     /// Lets the person at this computer into the room, or gives them another nickname.
@@ -585,9 +496,6 @@ public actor ChatServer {
     // MARK: - Requests
 
     private func receive(_ datagram: AppleTalkDatagram, from network: Int) async {
-        if datagram.protocolType == DDPConstants.protocolNBP {
-            return foundRooms(NBPParser.parseLookupReply(datagram.payload), from: network)
-        }
         switch networks[network]?.responder.receive(datagram, now: now()) {
         case .request(let request):
             let question = Question(request: request, network: network)
@@ -606,7 +514,7 @@ public actor ChatServer {
             if let id = ChatRequest.session(in: data) {
                 guard let session = room.session(id, from: node) else { throw .session }
                 version = session.login.protocolVersion
-                room.keepAlive(id, now: now())
+                room.keepAlive(id, now: now(), date: clock())
             }
             switch try ChatRequest(data, version: version) {
             case .time:
@@ -624,7 +532,7 @@ public actor ChatServer {
             case .users(_, let filter):
                 await reply(ChatReply.users(users(filter), limit: request.replySize), to: request)
             case .userInfo(_, let user):
-                guard let info = userInfo(user) else { throw .parameters }
+                guard let info = userInfo(user, on: request.network) else { throw .parameters }
                 await reply(ChatReply.userInfo(info, limit: request.replySize), to: request)
             case .message(let session, let isAction, let text):
                 do {
@@ -642,6 +550,8 @@ public actor ChatServer {
         } catch {
             await reply(ChatReply.error(error), to: request)
         }
+        // The first request after a login lets its user in, whatever it asks for.
+        if let last = room.lines.last, last.id > reportedLine { await publish() }
     }
 
     private func logIn(_ login: ChatLogin, from node: ChatNode, _ request: Question) async {
@@ -765,12 +675,17 @@ public actor ChatServer {
         .map { ChatWireUser(id: $0.id, nickname: $0.nickname, presence: $0.presence) }
     }
 
-    private func userInfo(_ id: UInt32) -> ChatWireUserInfo? {
+    /// - Parameter network: Where the question came from. The person at this computer has another address on each.
+    private func userInfo(_ id: UInt32, on network: Int) -> ChatWireUserInfo? {
         guard let user = room.user(id) else { return nil }
+        let home = networks[network].map { network in
+            let address = network.socket.boundAddress
+            return ChatNode(network: address.network, node: address.node)
+        }
         return ChatWireUserInfo(
             nickname: user.nickname, presence: user.presence, lastActive: macTime(user.lastActive),
             sessions: room.sessions(of: id).map { session in
-                let address = session.node ?? listeningAddress.map { ChatNode(network: $0.network, node: $0.node) }
+                let address = session.node ?? home
                 return ChatWireUserInfo.Session(
                     network: address?.network ?? 0, node: UInt16(address?.node ?? 0), login: session.login
                 )

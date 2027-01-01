@@ -23,15 +23,14 @@ struct NBPBrowseTests {
         while browser.interfaceStatuses.first?.state != .browsing { try await Task.sleep(for: .milliseconds(20)) }
         try await Task.sleep(for: .milliseconds(1500))
 
-        let io = try PlatformBridge.makeAppleTalkIO(
-            interface: interface, useXPC: false, replySocket: 205, isServerNode: true
-        ).io
-        let room = ChatServer(io: io, interface: interface, configuration: try ChatServerConfiguration(roomName: "Lounge"))
+        let room = ChatServer(
+            on: try .only(AppleTalkDatagramOpener.resolveTransport(interface: interface)),
+            configuration: try ChatServerConfiguration(roomName: "Lounge")
+        )
         try await room.start()
         while browser.chatRooms.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(browser.chatRooms.map(\.object) == ["Lounge"])
         browser.stop()
         await room.stop()
-        await io.close()
     }
 }
