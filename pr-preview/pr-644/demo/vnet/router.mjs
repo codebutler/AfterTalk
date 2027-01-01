@@ -260,7 +260,7 @@ export class VirtualTCPIPRouter {
       poolEnd: options.dhcpEnd ?? '10.0.2.199',
       onLeaseChange: (lease) => {
         if (lease?.hostname) {
-          this.dns.setRecord(`${lease.hostname}.internal`, lease.ip);
+          this.dns.setGuestRecord(`${lease.hostname}.internal`, lease.ip);
         }
       },
     });
@@ -432,6 +432,7 @@ export class VirtualTCPIPRouter {
       presetId,
       wispVersion,
       dnsUpstream,
+      dnsOverTcp: checked.preset?.udp === false,
       client,
       udpConntrack,
       reapTimer,
@@ -1069,6 +1070,69 @@ export class VirtualTCPIPRouter {
     }
   }
 
+  /**
+   * Asks the name server on the internet through the relay. Over TCP if the relay carries no UDP, which
+   * either its preset says or an unanswered UDP query shows.
+   *
+   * @param {Uint8Array} query
+   * @param {(reply: Uint8Array|null) => void} done - Called once, with null if there is no answer
+   */
+  _lookUpUpstream(query, done) {
+    const wisp = this.wisp;
+    const overTcp = (next) => this._queryUpstream(wisp, 'tcp', query, next);
+    if (wisp.dnsOverTcp) {
+      overTcp(done);
+      return;
+    }
+    this._queryUpstream(wisp, 'udp', query, (reply) => {
+      // Without a connection, or when the uplink was turned off in the meantime, TCP can't help either.
+      if (reply || this.wisp !== wisp || !wisp.client.connected) {
+        done(reply);
+        return;
+      }
+      overTcp((tcpReply) => {
+        if (tcpReply) wisp.dnsOverTcp = true;
+        done(tcpReply);
+      });
+    });
+  }
+
+  /** One query over one stream. Gives up after three seconds. */
+  _queryUpstream(wisp, transport, query, done) {
+    const stream = wisp.client.open(transport, wisp.dnsUpstream, DNS_PORT);
+    let isDone = false;
+    const finish = (reply) => {
+      if (isDone) return;
+      isDone = true;
+      clearTimeout(timer);
+      stream.close();
+      done(reply);
+    };
+    const timer = setTimeout(() => finish(null), 3000);
+    stream.onClose = () => finish(null);
+    if (transport === 'udp') {
+      stream.onData = (data) => finish(data.slice());
+      stream.send(query);
+      return;
+    }
+    // Over TCP the length comes first, in two bytes, and a message can arrive in parts (RFC 7766, section 8).
+    let received = new Uint8Array(0);
+    stream.onData = (data) => {
+      const joined = new Uint8Array(received.byteLength + data.byteLength);
+      joined.set(received);
+      joined.set(data, received.byteLength);
+      received = joined;
+      if (received.byteLength < 2) return;
+      const length = (received[0] << 8) | received[1];
+      if (received.byteLength >= 2 + length) finish(received.slice(2, 2 + length));
+    };
+    const message = new Uint8Array(2 + query.byteLength);
+    message[0] = query.byteLength >> 8;
+    message[1] = query.byteLength & 0xff;
+    message.set(query, 2);
+    stream.send(message);
+  }
+
   _handleUdp(parsed, srcMac, isForGateway, isBcast, isMcast) {
     const ip = parsed.ipv4;
     const udp = parsed.udp;
@@ -1101,43 +1165,16 @@ export class VirtualTCPIPRouter {
         // Forward NXDOMAIN external lookups over Wisp UDP :53 when Wisp uplink is enabled
         if (rcode === 3 && this.wisp) {
           this.stats.dnsForwarded++;
-          const stream = this.wisp.client.open('udp', this.wisp.dnsUpstream, DNS_PORT);
           const guestIp = ip.src.slice();
           const guestPort = udp.sport;
           const guestMac = srcMac ? srcMac.slice() : null;
-          let answered = false;
-          const fallbackTimer = setTimeout(() => {
-            if (answered) return;
-            answered = true;
-            stream.close();
-            const fallbackPkt = encodeIpv4Packet({
-              ipv4: { proto: IPV4_PROTO_UDP, src: this.gatewayIp, dest: guestIp },
-              udp: { sport: DNS_PORT, dport: guestPort, data: replyPayload },
-            });
-            this._transmitIpv4(fallbackPkt, guestIp, guestMac);
-          }, 3000);
-          stream.onData = (upstreamReply) => {
-            if (answered) return;
-            answered = true;
-            clearTimeout(fallbackTimer);
-            stream.close();
+          this._lookUpUpstream(udp.data.slice(), (upstreamReply) => {
             const replyPkt = encodeIpv4Packet({
               ipv4: { proto: IPV4_PROTO_UDP, src: this.gatewayIp, dest: guestIp },
-              udp: { sport: DNS_PORT, dport: guestPort, data: upstreamReply },
+              udp: { sport: DNS_PORT, dport: guestPort, data: upstreamReply ?? replyPayload },
             });
             this._transmitIpv4(replyPkt, guestIp, guestMac);
-          };
-          stream.onClose = () => {
-            if (answered) return;
-            answered = true;
-            clearTimeout(fallbackTimer);
-            const fallbackPkt = encodeIpv4Packet({
-              ipv4: { proto: IPV4_PROTO_UDP, src: this.gatewayIp, dest: guestIp },
-              udp: { sport: DNS_PORT, dport: guestPort, data: replyPayload },
-            });
-            this._transmitIpv4(fallbackPkt, guestIp, guestMac);
-          };
-          stream.send(udp.data.slice());
+          });
           return;
         }
         const replyPkt = encodeIpv4Packet({

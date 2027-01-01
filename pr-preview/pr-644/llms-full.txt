@@ -114,7 +114,7 @@ curl -fsSL https://codebutler.github.io/AfterTalk/install.sh | sh
 
 For headless servers or Raspberry Pi OS Lite, pass `--cli` to install `aftertalk-cli` with zero GUI dependencies (`... | sh -s -- --cli`), or `--dry-run` to preview first.
 
-### Manual install (APT, Pacman, AppImage, Tarball)
+### Manual install (APT, Pacman, AppImage, Tarball, Docker)
 
 ### Debian / Ubuntu / Pi
 
@@ -179,10 +179,14 @@ chmod +x AfterTalk-<version>-linux-x86_64.AppImage
 
 Standalone `.tar.gz` archives (desktop and CLI-only) are also included on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
 
+### Docker
+
+The image `ghcr.io/codebutler/aftertalk` runs AfterTalk’s services without a screen, on Linux. See [Headless Daemon](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/remote-daemon/#with-docker).
+
 ## Updates
 
 - **macOS:** Checks for updates automatically (**Settings → Application → General** or **Check for Updates…**).
-- **Linux & CLI:** Upgrade through `apt` or `pacman`, or run [`aft update`](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/cli/#aft-update--check-for-updates).
+- **Linux & CLI:** Upgrade through `apt`, `pacman` or Docker, or run [`aft update`](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/cli/#aft-update--check-for-updates).
 
 ## More options
 
@@ -393,7 +397,7 @@ AfterTalk is tested against real vintage Mac operating systems in automated QEMU
 - **NetBoot:** NetBoot 2.0 BSDP ProxyDHCP (`AAPLBSDPC`, UDP `67`), optional filtered NetBoot 1.0 BOOTP (`macnc`), TFTP (RFC 1350 with `blksize`/`tsize`/`timeout`, UDP `69`), integrated per-client writable AFP shadow volumes, and Apple IIgs/IIe diskless `a2boot` over AppleTalk NBP/ATP + AFP 1.1/2.0 (verified live on Apple IIgs ROM 03 in headless GSport over LToUDP).
 - **Internet Peering:** Serverless encrypted peer-to-peer AppleTalk networking with hybrid post-quantum identities and encryption (ML-KEM-768 + X25519, ML-DSA-65 + Ed25519), Nostr relay signaling, STUN/TURN + UDP hole-punching, forward-secret AES-256-GCM, automatic safe `.softSeed` local LAN bridging for bridged peers, always-on low-latency game DDP prioritization, and WebRTC browser peering (including Web Demo virtual Mac `wasm0` bridging).
 - **Classic Mac archives, disk images & media:** MacBinary I/II/III, BinHex 4.0, StuffIt Classic & StuffIt 5 (Methods 0, 1, 2, 3, 13, 15), lossless macOS `.zip` (`__MACOSX` AppleDouble), AppleDouble (`._*`), read-only Classic HFS disk images (Raw HFS, Disk Copy 4.2, Disk Copy 6.x NDIF, Apple Partition Map, `.iso`/`.toast`/`.hda`), Resource Forks with System `dcmp 0–3`, Classic Icons (`ICN#`/`icl8`/`icl4`/`ics#`/`ics8`/`ics4`), QuickDraw `PICT` v1/v2, **MacPaint (`PNTG`)**, **HyperCard 1.x/2.x stacks (`STAK`)**, Sound `'snd '` (PCM, MACE 3:1/6:1, IMA4, μ-Law, A-Law → WAV), and SimpleText `'styl'` styled text.
-- **Native mounts, AI & embedding:** macOS Finder mounting via FSKit (`AfterTalkFS`), Linux mounting via pure-Swift FUSE 3 (`AFPFuse`), Model Context Protocol (`AfterTalkMCP` over `stdio`, local Unix socket, and Streamable HTTP), and a WASI WebAssembly reactor (`AfterTalkEmbed.wasm`).
+- **Native mounts, AI & embedding:** macOS Finder mounting via FSKit (`AfterTalkFS`), Linux mounting via pure-Swift FUSE 3 (`AFPFuse`), Model Context Protocol (`AfterTalkMCP` over `stdio`, local Unix socket, and Streamable HTTP with `aft mcp`), and a WASI WebAssembly reactor (`AfterTalkEmbed.wasm`).
 
 ## Live test matrix
 
@@ -590,7 +594,7 @@ This works with System 6 through Mac OS X, and with the Apple IIgs.
    - **Folder…** shares a folder on your computer.
    - **Disk Image…** shares the contents of a classic Mac disk image, such as `.dsk`, `.img`, `.iso` or `.toast`, without changing it.
    - **Remote AFP Server…** passes on a disk from another server, such as a NAS or a newer Mac, that your vintage Mac couldn’t reach by itself.
-3. Under **Access**, enter a **Username** and **Password**, or select **Allow guests**. Guests can open and copy files but not change them.
+3. Under **Access**, enter a **User Name** and **Password**, or select **Allow guests**. Guests can open and copy files but not change them.
 4. Click **Start**.
 
 ![AppleShare settings in AfterTalk with shared folders and disk images](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/light/appleshare.png)
@@ -771,7 +775,7 @@ Copies made in Finder or with `cp -p` keep their resource forks, Type and Creato
 
 ### Linux (FUSE 3)
 
-1. Install `fuse3` (for example `sudo apt install fuse3`) and check **Settings → FUSE Mounts** to see if everything is ready.
+1. Install `fuse3` (for example `sudo apt install fuse3`) and check **Settings → Mounted Volumes** to see if everything is ready.
 2. Connect from AfterTalk’s Chooser, select a volume, choose **File Manager (FUSE)** under **Open with**, and click **Mount**.
 
 ![Ubuntu Files (Nautilus) window showing Quadra 800 HD mounted in the sidebar via FUSE 3 with authentic Mac OS 8.1 folders and files](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/light/linux-nautilus-mounted.png)
@@ -930,8 +934,8 @@ To remove only the outermost layer, right-click the file and choose the command 
 
 | Format                                                                                         | Command                      |
 | ---------------------------------------------------------------------------------------------- | ---------------------------- |
-| [StuffIt](https://macintoshgarden.org/apps/stuffit-expander-55) 1.5 through 5 (`.sit`, `.sea`) | **Extract StuffIt Archive…** |
-| MacBinary (`.bin`) and BinHex 4.0 (`.hqx`)                                                     | **Decode MacBinary/BinHex…** |
+| [StuffIt](https://macintoshgarden.org/apps/stuffit-expander-55) 1.5 through 5 (`.sit`, `.sea`) | **Unpack StuffIt Archive…**  |
+| MacBinary (`.bin`) and BinHex 4.0 (`.hqx`)                                                     | **Unpack MacBinary/BinHex…** |
 | `.zip` made on a Mac                                                                           | **Unpack Mac .zip…**         |
 
 ### Work with local archives & classic media from Terminal
@@ -1035,6 +1039,8 @@ AfterTalk can make AppleTalk printers available to iPhones, iPads, Macs, Linux a
 *Sharing vintage printers over AirPrint*
 
 Now choose **Print** in any app on your phone or computer, and pick the printer by name.
+
+If the printer isn't listed, add it by address. Use the IP address or the `.local` name of the computer that runs AfterTalk, for example `ipp://192.168.1.20:8631/printers/laserwriter`. The page at `http://192.168.1.20:8631` lists the address of each printer.
 
 ## LaserWriter Utility (PAP)
 
@@ -1315,7 +1321,7 @@ The Mac needs a TCP/IP connection to the computer running AfterTalk, over Ethern
 1. Open **Settings → Proxy** in AfterTalk.
 2. Select **Enable Retro HTTP Proxy**. Leave **Listen** set to `0.0.0.0` and **Port** set to `1984`.
 3. Choose a **Mode**:
-   - **Retro / Readability:** Simplifies HTML to HTML 4.01, converts modern images (WebP, AVIF, PNG, SVG) to browser-friendly JPEG/GIF, and upgrades `http://` to `https://` upstream. Use this for most modern sites.
+   - **Retro / Readability:** Simplifies HTML to HTML 4.01, converts modern images (WebP, AVIF, PNG, SVG) to browser-friendly JPEG/GIF, and upgrades `http://` to `https://` upstream. When AfterTalk runs on macOS, it also turns phone photos upright, which old browsers can't do. Use this for most modern sites.
    - **Pass-through TLS Downgrade:** Rewrites HTTPS links and redirects without altering page markup.
    - **Wayback Machine:** Serves historical snapshots from the Internet Archive pinned to **Date Pin** (for example `1999-12-31`).
 4. Click **Start**. Click **Activity…** to watch requests in real time.
@@ -1427,7 +1433,7 @@ Connections are end-to-end encrypted, and you decide what each friend can use. F
 2. Click **Create Invite Link…** and send the link to your friend privately. It works once. You can also send your permanent code, with **Copy My Peer Code**.
 3. Have your friend click **Add Peer…**, paste the invite link or peer code, and click **Send Request**.
 4. In **Requests**, double-click the incoming request. Compare the public key fingerprint with your friend over the phone or another separate channel before approving it.
-5. Choose what to share: **AppleShare** for shared folders, **Printing** for virtual printers, or **Bridge Local Macs** so your friend’s Macs and your local Macs appear in each other’s Chooser. Click **Approve**.
+5. Choose what to share: **AppleShare** for shared folders, **Printing** for virtual printers, or **Bridge Local Macs** so your friend’s Macs and your local Macs appear in each other’s Chooser. Click **Trust**.
 
 ### Visit a public peer
 
@@ -1520,6 +1526,43 @@ With a copy of the [AfterTalk repository](https://github.com/codebutler/AfterTal
 sudo ./deploy/raspberry-pi/install-pi-daemon.sh --host-name "Studio Pi" --interface eth0
 ```
 
+AfterTalk runs under its own user there, called `aftertalk`. To change something later, run the commands on this page as that user, and then let the daemon read its settings again:
+
+```bash
+sudo -u aftertalk aft daemon config show
+sudo systemctl reload aftertalk-daemon
+```
+
+The same goes for the Debian package. It doesn’t print a key when you install it, so create the first one yourself, and restart the daemon once so that it accepts connections:
+
+```bash
+sudo -u aftertalk aft daemon invite --role admin --label "MacBook Pro"
+sudo systemctl restart aftertalk-daemon
+```
+
+### With Docker
+
+On a Linux computer with Docker, including a Raspberry Pi with a 64-bit system, download the [Compose file](https://github.com/codebutler/AfterTalk/blob/main/deploy/docker/docker-compose.yml) into a new folder and start it there:
+
+```bash
+mkdir -p aftertalk/shares && cd aftertalk
+curl -fsSLO https://raw.githubusercontent.com/codebutler/AfterTalk/main/deploy/docker/docker-compose.yml
+docker compose up -d
+```
+
+Put the files you want to share into the new folder `shares`. AfterTalk sees that folder as `/srv/shares`.
+
+To set up services or create a key, put `docker exec aftertalk-daemon` in front of the `aft` commands on this page. If a command reads a password, use `docker exec -i`. Then restart the container so that the changes take effect:
+
+```bash
+docker exec aftertalk-daemon aft daemon invite --role admin --label "MacBook Pro"
+docker compose restart
+```
+
+To update AfterTalk, run `docker compose pull && docker compose up -d`. Your settings, passwords and the daemon’s own identity are kept on the volume `aftertalk_config`, and trusted peers on `aftertalk_state`, so they survive when the container is replaced. If you back up or move the daemon, take both with you, or paired computers won’t recognize it.
+
+Docker Desktop on a Mac or PC won’t work for this, because its containers can’t reach old Macs on your network.
+
 ### On another computer
 
 Create the configuration, add a service and start the daemon. This example shares a folder:
@@ -1546,7 +1589,7 @@ aft daemon config add-service afp_server --config-json '{
 aft daemon run
 ```
 
-To start it with the system, use the templates for `systemd`, `launchd`, Docker and Debian in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy). With Docker, your settings, passwords and the daemon’s own identity are kept on the volume `aftertalk_config`, and trusted peers on `aftertalk_state`. Both survive when you replace the container. If you back up or move the daemon, take both with you, or paired computers won’t recognize it.
+To start it with the system, use the templates for `systemd`, `launchd` and Debian in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy).
 
 ### Pair your computer
 
@@ -1558,7 +1601,7 @@ aft daemon invite --role admin --label "MacBook Pro"
 
 Each key pairs one computer or browser and stops working once it’s been used. Paste it into the [admin page](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/remote-daemon/#manage-it-from-your-browser) or pass it to one of the commands below.
 
-There are two kinds of key. An `admin` key gives full control. A `read_only` key only lets someone look: they see the state of the services and can download files from the folders in `allowed_browse_roots`, but can’t connect to other computers through the daemon.
+There are two kinds of key. An `admin` key gives full control. A `read_only` key only lets someone look: they see the state of the services and can download files from the folders in `allowed_browse_roots`, but can’t connect to other computers through the daemon or watch its network traffic.
 
 To see who has access, or take it away:
 
@@ -1602,7 +1645,7 @@ Folders stay on your local network unless you set `p2p_audience` for the volume:
 | `trusted_rw` | Trusted friends, who can also change files        |
 | `public_ro`  | Anyone who can connect, without changing anything |
 
-For printers, allow each friend with `aft p2p permissions <peer> --printing`. If the computer has no AppleTalk network of its own, set `"transport": { "type": "p2p" }` on the `print_server` service to offer its printers only to friends.
+For printers, allow each friend with `aft p2p permissions <peer> --printing`. On a Raspberry Pi, put `sudo -u aftertalk` before it here too. If the computer has no AppleTalk network of its own, set `"transport": { "type": "p2p" }` on the `print_server` service to offer its printers only to friends.
 
 ### If a service doesn’t start
 
@@ -1873,7 +1916,7 @@ Your vintage Mac can dial in to AfterTalk through its modem or serial port, or f
    - **Serial cable:** Connect the Mac to a USB serial adapter with a null-modem cable. Select **Enable Async Serial / Modem Port**, pick the **Serial Port** and set the same **Baud Rate** as on the Mac.
    - **Modem:** Do the same, and also select **Answer Real Modem (ATA)**.
    - **Emulator or WiModem232:** Select **Enable TCP Listener (WiModem232 / Emulators)**. It uses port `2323` and accepts only connections from your own computer. For a WiModem232 or another computer, set up an account in the next step and then select **Allow connections from other computers**.
-3. Enter a **Username** and **Password**, or select **Allow Guest Dial-In Access** to let anyone in. AfterTalk needs one or the other to start.
+3. Enter a **User Name** and **Password**, or select **Allow Guest Dial-In Access** to let anyone in. AfterTalk needs one or the other to start.
 4. Click **Start**. Click **Activity…** to see who’s connected.
 
 If AfterTalk can’t open the serial port, for example because the adapter isn’t plugged in, the settings say so. AfterTalk tries again every few seconds, so you can plug it in later.
@@ -2039,6 +2082,8 @@ To add an emoji, click the smiley next to the text field. Pick one from the grou
 
 *Picking an emoji*
 
+To make a word stand out, select it and click **B**, **I** or **U** next to the text field, or pick a color from the **A** menu. The **Style** menu has the same choices, with the usual shortcuts such as ⌘B on a Mac or Ctrl+B on Linux. Rooms hosted by GlobalTalk Chat only take plain text.
+
 To get someone’s attention, type `@` and their name, such as `@Grace`, or right-click them in the list and choose **Mention in Message**. They see their name in bold and are alerted if they’re doing something else.
 
 While someone is typing, you see it below the messages. Anyone who hasn’t touched their mouse or keyboard for five minutes is marked “idle” in the list. Neither is saved, and people who use GlobalTalk Chat don’t take part in either.
@@ -2063,9 +2108,11 @@ Open the [Chooser](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs
 3. Open it. The rooms on your network show up in a few seconds.
 4. Select a room, enter your name and click **Join**.
 
-The list on the right shows who’s in the room and which Mac they’re using. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat. The list also shows who is typing and who is idle, and you can mention people with `@` here too.
+The list on the right shows who’s in the room, each with a small picture of their Mac. The gray bars are computers that run AfterTalk, and the people below one are connected through it. A green dot means online, orange means idle, and gray means that nobody is using AfterTalk there. On a black and white screen, those dots are full, half full and empty. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat. The list also shows who is typing, and you can mention people with `@` here too.
 
 Emoji work too, even on System 6. Click the smiley next to the text field to pick one, or type a name between colons: `:tada:` turns into 🎉. Letters such as ł, й and λ also show up correctly. Only GlobalTalk Chat shows the name of an emoji instead of its picture.
+
+You can write in bold, italics, underlined or in color with the **Style** menu or the **B**, **I** and **U** buttons. A black-and-white Mac shows colored text in black, and GlobalTalk Chat shows all of it as plain text.
 
 When someone writes while you’re busy in another program, the AfterTalk Chat icon blinks in the menu bar. Newer Macs can do more:
 
@@ -2118,7 +2165,7 @@ Anyone who can reach your AppleTalk network can join the room and read the conve
 
 ## Meet other AfterTalk users in the Lobby
 
-The Lobby is a single chat room shared over the internet by everyone who is [linked as peers](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/peers/): you, your friends, their friends, and so on.
+The Lobby is a single chat room shared over the internet by [trusted peers](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/peers/): you, your friends, their friends, and so on.
 
 1. Turn on Peer Sharing in **Settings → Peers**.
 2. Select **Chat** in the Chooser and double-click **Lobby**.
@@ -2132,9 +2179,22 @@ Others see you only while the window is open. The list on the right shows each c
 
 Expect to meet people you don’t know. Everyone in the Lobby can see your computer’s name and what you write. If you don’t want strangers to know your own name, leave it out of your [Computer Name](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/transports/#computer-name). They can’t see your peer code, and being in the Lobby together doesn’t give them access to your folders, printers or Macs.
 
-### Link with someone you meet
+### Trust someone you meet
 
-To share files and printers with someone, select their computer, click **Ask to Link…**, then **Ask**. Only they see your request, in **Settings → Peers → Requests**, and your computers are linked once they approve it. This works even if neither of you is listed in the Directory.
+To share files and printers with someone, select their computer and click **Trust…**, then **Trust**. They have to agree first: only they see your request, in **Settings → Peers → Requests**, and click **Trust** there. This works even if neither of you is listed in the Directory.
+
+### Check who someone is
+
+Anyone can give a computer any name. To see whether a computer really is your friend’s, right-click it or someone at it in the list and choose **Get Info**. The window shows whether the computer is one of your trusted peers, and its ID. Ask your friend to choose **Get Info** for the first computer in the list, which is their own, and read the ID to you, for example on the phone. If the two match, it’s the right computer.
+
+For your trusted peers you see the Peer ID. Everyone else has a separate Lobby ID there, because the Lobby doesn’t tell strangers your Peer ID. You can select and copy both.
+
+![Get Info for a computer that is not a trusted peer](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/light/chat-info.png)
+![Get Info for a computer that is not a trusted peer](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/dark/chat-info.png)
+
+*Get Info for a computer in the Lobby*
+
+For someone on a vintage Mac, the window also shows the Mac’s model and the AfterTalk computer it’s connected to. If that’s your own computer, you see the Mac’s system version and AppleTalk address too. **Get Info** also works in other chat rooms.
 
 ### Write to one person
 
@@ -2144,6 +2204,8 @@ While you write to one of your peers, they can see that you’re typing, as long
 
 People you have written with stay in the list for seven days, marked “away” when they aren’t in the Lobby. Double-click them to read the conversation again or write more.
 
+If their computer isn’t one of your trusted peers, a banner at the top of the conversation says so.
+
 ![A conversation in AfterTalk with someone who is not a peer](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/light/chat-message.png)
 ![A conversation in AfterTalk with someone who is not a peer](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/dark/chat-message.png)
 
@@ -2151,7 +2213,7 @@ People you have written with stay in the list for seven days, marked “away” 
 
 You can only write to people who use AfterTalk. Those on vintage Macs see just the room.
 
-To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. People who wrote in the Lobby stay in the list for a day after they leave, so you can still block them. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. Private messages and link requests it sent in the meantime stay hidden. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
+To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. People who wrote in the Lobby stay in the list for a day after they leave, so you can still block them. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. Private messages and trust requests it sent in the meantime stay hidden. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
 
 ### Vintage Macs in the Lobby
 
@@ -2163,7 +2225,7 @@ While Peer Sharing is on, vintage Macs on your network can join too: the room **
 aft p2p run --join-lobby
 ```
 
-Others see the name of your computer; add `--name Attic` to use another one. Type `/link Studio` to ask the computer Studio to link with yours.
+Others see the name of your computer; add `--name Attic` to use another one. Type `/trust Studio` to make the computer Studio a trusted peer. The person there has to agree first.
 
 To write to one person, type their computer’s name after `/msg`. `/block` and `/unblock` hide and show what comes from a computer. Put names with spaces in quotes:
 
@@ -2177,7 +2239,7 @@ Add `--no-lobby-messages-from-anyone` to let only your peers, and people you wro
 
 ### Turn off the Lobby
 
-No central server runs the Lobby. Every linked computer stores the messages of the last week (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, turn off **Show the Lobby** in **Settings → Chat**. In Terminal, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.
+No central server runs the Lobby. Every computer that takes part stores the messages of the last week (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, turn off **Show the Lobby** in **Settings → Chat**. In Terminal, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.
 
 The Lobby isn’t available in the browser yet.
 
@@ -2227,7 +2289,7 @@ An Apple II can start from AfterTalk over LocalTalk with a [TashTalk adapter](ht
 2. Put the files for ProDOS 8 or GS/OS in a folder named `A2FILES` inside it. This becomes the disk `A2BOOT`, which the Apple II starts from. Without that folder, AfterTalk uses the startup folder itself.
 3. For ProDOS 8, each user needs a file at `USERS/<name>/SETUP/ATINIT` on that disk, which names the program to start, such as `/A2BOOT/BASIC.SYSTEM`. For guests, the folder is called `<ANY USER>`, including the brackets.
 4. In AfterTalk, open **Settings → NetBoot → Apple IIgs / IIe** and select **Enable Apple IIgs / Apple IIe NetBoot (a2boot over AppleTalk ATP)**. Choose your **Boot Folder** and click **Rescan** to check that the files are found.
-5. Leave **Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)** and **Allow Guest** selected. Guests can read this disk but not change it, because other computers start from it too. To save files on it, enter a **Username** and a **Password** of up to 8 characters, and log in with them. Clear **Allow Guest** if everyone should need the password.
+5. Leave **Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)** and **Allow Guest** selected. Guests can read this disk but not change it, because other computers start from it too. To save files on it, enter a **User Name** and a **Password** of up to 8 characters, and log in with them. Clear **Allow Guest** if everyone should need the password.
 6. Click **Start**.
 
 On an Apple IIgs, open the Control Panel, choose **Slots**, and set **Slot 1** or **Slot 2**, **Slot 7** and **StartUp** to **AppleTalk**. Then restart it.
@@ -2366,7 +2428,7 @@ Open **Settings → Application → Appearance**.
 
 The toolbar has buttons for connecting to a server, mounted disks and utilities on the left, a button for each service in the middle, and the switch between the [Network Map](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/network-map/) and the [Chooser](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/chooser/) on the right. A service that’s running is shown in full color. Otherwise it has a small dot: gray for stopped, amber for starting and red for a problem.
 
-To choose which services are always there, right-click the toolbar and choose **Customize Toolbar…**. At first these are File Sharing, Print Server and Peers. Any other service appears while it’s running or needs your attention. **Reset to Defaults** brings back the original buttons.
+To choose which services are always there, right-click the toolbar and choose **Customize Toolbar…**. At first these are AppleShare, Virtual Printers and Peers. Any other service appears while it’s running or needs your attention. **Reset to Defaults** brings back the original buttons.
 
 ![The Customize Toolbar dialog with a checkbox for each service](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/light/customize-toolbar.png)
 ![The Customize Toolbar dialog with a checkbox for each service](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/dark/customize-toolbar.png)
@@ -2845,11 +2907,11 @@ See [Chat Rooms](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/c
 
 ## `aft netboot` — Classic Mac & Apple II NetBoot server
 
-| Subcommand            | Description                                                                                                                           | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `aft netboot serve`   | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <computer name + NetBoot>`, `--afp-user <netboot>`, `--afp-password-stdin` (or `AFTERTALK_PASSWORD`), `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <A2BOOT>`, `--a2-guest` / `--no-a2-guest`, `--a2-afp-user <user>`, `--a2-afp-password-stdin` (or `AFTERTALK_APPLE2_PASSWORD`) |
-| `aft netboot list`    | Scan and list discovered PowerPC `.nbi` boot sets and Apple II `a2boot` files                                                         | `--images-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `aft netboot shadows` | Inspect per-client writable PowerPC shadow `.img` files                                                                               | `--clients-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Subcommand            | Description                                                                                                                           | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft netboot serve`   | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <computer name + NetBoot>`, `--allow-mac <MAC>` (repeatable), `--afp-user <netboot>` and `--afp-password-stdin` (or `AFTERTALK_PASSWORD`), both only with `--no-afp`, `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <A2BOOT>`, `--a2-guest` / `--no-a2-guest`, `--a2-afp-user <user>`, `--a2-afp-password-stdin` (or `AFTERTALK_APPLE2_PASSWORD`) |
+| `aft netboot list`    | Scan and list discovered PowerPC `.nbi` boot sets and Apple II `a2boot` files                                                         | `--images-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `aft netboot shadows` | Inspect per-client writable PowerPC shadow `.img` files                                                                               | `--clients-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 ***
 
@@ -2863,7 +2925,7 @@ Inspect, encode, decode, and extract Classic Mac files locally without a network
 | `aft mac encode`            | `aft mac encode <input> -o <out> -f <macbinary\|binhex\|maczip> [--macbinary-version <1\|2\|3>] [--type <4CC>] [--creator <4CC>]` | Encode a local file (with its resource fork and FinderInfo) to MacBinary, BinHex 4.0, or lossless `__MACOSX` Mac `.zip`                                                                                                                                                                                                                                                   |
 | `aft mac decode`            | `aft mac decode <input> [-o <output-dir>] [-r, --recursive] [--max-depth <4>] [--max-size-mb <n>]`                                | Decode `.bin`, `.hqx`, `.sit`, lossless Mac `.zip` or an HFS disk image preserving forks and FinderInfo. Files that are already in the folder stay as they are, and a new one with the same name gets a number, such as `Read Me 2`. Fails after unpacking what it can if an archive was cut off (pass `-r`/`--recursive` to peel all nested archive & disk-image layers) |
 | `aft mac diskimage list`    | `aft mac diskimage list <image> [-p <path>]`                                                                                      | List files and folders inside a Classic HFS disk image                                                                                                                                                                                                                                                                                                                    |
-| `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]`                                                                     | Extract a file from an HFS disk image preserving forks and FinderInfo                                                                                                                                                                                                                                                                                                     |
+| `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]`                                                                     | Extract a file from an HFS disk image preserving forks and FinderInfo. Without `-o`, a file that is already there is kept and the new one gets a number                                                                                                                                                                                                                   |
 | `aft mac resources`         | `aft mac resources <file> [-t <4CC>] [--id <int16>] [--disasm] [--hex] [-e <path>]`                                               | List, decode, disassemble, or export resources (`DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `CURS`/`crsr`, `PAT `/`ppat`, `cicn`, `NFNT`/`FONT`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `CODE`/`DRVR`, `PICT`, `snd `, `styl`, `TEXT`)                                                                                                    |
 | `aft mac disasm`            | `aft mac disasm <file> [-t <4CC>] [--id <int16>] [--max-instructions <n>] [-o <file.s>]`                                          | Disassemble Motorola 68000 code resources (`CODE` 0/segments, `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, `cdev`) with Classic Mac A-line OS/Toolbox trap annotations                                                                                                                                                                                                 |
 | `aft mac icon`              | `aft mac icon <file> [-s <16\|32>] [-o <png>]`                                                                                    | Render a file’s Classic Mac icon (`icl8`/`icl4`/`ICN#`/`ics8`/`ics4`/`ics#`) to PNG                                                                                                                                                                                                                                                                                       |
@@ -2888,7 +2950,7 @@ aft mcp --standalone --profile core --read-only --default-interface eth0
 
 ## `aft update` — Check for updates
 
-Check GitHub Releases against your installed version and print channel-specific upgrade instructions (`macos-dmg`, `mac-app-store`, `debian-apt`, `arch-aur`, `linux-appimage`, `source-build`).
+Check GitHub Releases against your installed version and print channel-specific upgrade instructions (`macos-dmg`, `mac-app-store`, `debian-apt`, `arch-aur`, `linux-appimage`, `docker`, `source-build`).
 
 - **Flags:** `--json`, `--channel <id>`, `--manifest-url <url>`, `--current-version <semver>`.
 
@@ -2964,6 +3026,8 @@ Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.codebu
 
 Run a single supervised multi-service headless daemon (`daemon.json` + `0600` encrypted credential vault) and control it remotely over encrypted P2P WebRTC `"admin"` channels or direct LAN HTTPS/WSS.
 
+Without `--config`, the commands use your own `daemon.json`. If you have none and the daemon was installed with the Raspberry Pi script or the Debian package, they use its settings in `/etc/aftertalk`, which needs `sudo -u aftertalk`.
+
 | Subcommand          | Description                                                                                                                                                                                                        | Key flags                                                                                                                                                                                                                                                    |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `aft daemon init`   | Initialize versioned `daemon.json` and `0600` ChaCha20-Poly1305 credential vault                                                                                                                                   | `--config <path>`, `--host-name <name>`, `--interface <iface>`, `--force`                                                                                                                                                                                    |
@@ -2997,7 +3061,7 @@ AI assistants such as Claude can use AfterTalk to work with your vintage Macs. A
 
 AfterTalk does this with the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/), so it works with any assistant that supports it. It offers 69 tools in 6 profiles, 16 resources and 7 prompts, listed [below](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/mcp/#available-tools-profiles--resources).
 
-> **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted.
+> **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted. A dry run stops at 256 MB or 4,096 files. To unpack more, pass `max_total_bytes` and `max_file_count` together with a destination.
 
 ## Connect through the desktop app
 
@@ -3010,13 +3074,13 @@ AfterTalk remembers an approved assistant by the name it gives. The question is 
 
 To require the desktop app’s approval and access policies (failing instead of falling back to standalone mode when the app is closed), add `"--require-gui"` to the `args` array (for example `["mcp", "--require-gui"]`).
 
-![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/light/mcp.png)
-![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/dark/mcp.png)
+![MCP settings in AfterTalk showing the running server, and approved and pending AI clients](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/light/mcp.png)
+![MCP settings in AfterTalk showing the running server, and approved and pending AI clients](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/dark/mcp.png)
 
 *MCP settings and client approval in AfterTalk*
 
-![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP configuration](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/light/mcp-agent-instructions.png)
-![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP configuration](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/dark/mcp-agent-instructions.png)
+![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration for an assistant](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/light/mcp-agent-instructions.png)
+![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration for an assistant](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/gui/dark/mcp-agent-instructions.png)
 
 *Agent Setup Instructions in AfterTalk*
 
@@ -3123,31 +3187,13 @@ Most stdio MCP clients accept the standard `mcpServers` JSON or launch command d
 aft mcp
 ```
 
-For clients that connect over Streamable HTTP, turn on **Local HTTP Endpoint** in **Settings → MCP** and point your client at:
+Assistants start `aft mcp` themselves, so there is no address or password to set up. An app that can only connect to an HTTP address can use a server that you start yourself:
 
-```text
-http://127.0.0.1:8748/mcp
+```bash
+aft mcp --transport http
 ```
 
-Every HTTP request must carry the token shown in **Settings → MCP**, because other programs and user accounts on this computer can also reach the port. Click **Copy** next to **HTTP Token**, or copy a ready-made configuration from **Agent Instructions… → Other**:
-
-```json
-{
-  "mcpServers": {
-    "aftertalk": {
-      "type": "http",
-      "url": "http://127.0.0.1:8748/mcp",
-      "headers": {
-        "Authorization": "Bearer <HTTP Token>"
-      }
-    }
-  }
-}
-```
-
-Requests without the right token get `401 Unauthorized`. AfterTalk creates the token the first time you turn the endpoint on and keeps it in the Keychain on macOS or in an encrypted file on Linux. **Regenerate** replaces it, and clients that use the old one can no longer connect.
-
-`aft mcp --transport http` prints a new token at each start. To use your own, put it in an environment variable and name that variable with `--auth-token-env`.
+This server works without the desktop app and its **Clients** list. It prints its address, `http://127.0.0.1:8748/mcp`, and a token that the app must send in the header `Authorization: Bearer <token>`. The token is new at each start. To use your own, put it in an environment variable and name that variable with `--auth-token-env`.
 
 ## Available tools, profiles & resources
 
@@ -3159,7 +3205,7 @@ Pass `--profile <all|core|services|p2p|mounts|remote|gui>` to restrict which too
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`core`** *(29)*    | `talk_list_interfaces`, `talk_zones`, `talk_discover`, `talk_probe`, `time_query`, `talk_sniff`, `talk_packets`, `talk_decode_packet`, `app_update_check`; `afp_connect`, `afp_change_password`, `afp_disconnect`, `afp_volumes`, `afp_ls`, `afp_stat`, `afp_read_file`, `afp_write_file`, `afp_transfer`, `afp_manage_entry`; `mac_metadata`, `mac_list_resources`, `mac_read_resource`, `mac_get_icon`, `mac_encode_archive`, `mac_unpack_archive`, `mac_decode_media`; `print_printers`, `print_send`, `print_utility` | AppleTalk/SLP/Bonjour discovery (including `--games`), unified multi-protocol host probing (`talk_probe`), AEP ping/jitter, AARP resolve, live packet capture/dissection, AFP file transfer (`disk_image` and `archive` targets), ResEdit resource inspection & 68K disassembly, icons, lossless `maczip`/`macbinary`/`binhex` encoding, recursive archive unpacking (`mac_unpack_archive`), **MacPaint (`PNTG`) / HyperCard (`STAK`) / `PICT` decoding** (`mac_decode_media`), printing (including 4-color `color` mode), and **LaserWriter Utility over PAP** (`print_utility`). |
 | **`services`** *(5)* | `service_list`, `service_start`, `service_stop`, `service_status`, `service_action`                                                                                                                                                                                                                                                                                                                                                                                                                                       | Start, inspect, and control host services (`afp_server`, `backup`, `print_server`, `airprint_bridge`, `lpr`, `router`, `macip`, `time_server`, `chat`, `netboot`, `retro_proxy`, `arap`, `packet_monitor`). Supports live read-only disk image volumes, bridged remote AFP-over-TCP proxy volumes, Time Machine `_adisk._tcp`, Scheduled Backups, AirPrint IPP 2.0 Bridge, PowerPC & Apple IIgs/IIe `a2boot` NetBoot, Phase 1 ↔ Phase 2 transition + `udp-eth` QEMU routing, and unified ARAP/PPP dial-in.                                                                         |
-| **`p2p`** *(7)*      | `p2p_status`, `p2p_configure`, `p2p_peer`, `p2p_lobby_messages`, `p2p_lobby_send`, `p2p_lobby_request_link`, `p2p_lobby_block`                                                                                                                                                                                                                                                                                                                                                                                            | Read and write in the chat Lobby. Manage Internet Peering identity, visibility, invites, trust approvals, permissions, per-folder ACLs, DDP priority queue telemetry, and automatic safe soft-seed local LAN bridging (`auto_lan_bridge`).                                                                                                                                                                                                                                                                                                                                         |
+| **`p2p`** *(7)*      | `p2p_status`, `p2p_configure`, `p2p_peer`, `p2p_lobby_messages`, `p2p_lobby_send`, `p2p_lobby_request_trust`, `p2p_lobby_block`                                                                                                                                                                                                                                                                                                                                                                                           | Read and write in the chat Lobby. Manage Internet Peering identity, visibility, invites, trust approvals, permissions, per-folder ACLs, DDP priority queue telemetry, and automatic safe soft-seed local LAN bridging (`auto_lan_bridge`).                                                                                                                                                                                                                                                                                                                                         |
 | **`mounts`** *(3)*   | `mount_list`, `mount_volume`, `unmount_volume`                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | List, mount, and unmount vintage Mac volumes via macOS FSKit or Linux FUSE 3.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | **`remote`** *(22)*  | `ppc_list_ports`, `ppc_get_dictionary`, `ppc_send_event`, `ppc_clipboard_get`, `ppc_clipboard_set`, `applescript_run`; `ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`, `ana_share_screen`, `ana_copy_items`, `ana_quit_apps`, `ana_announce_audio`, `ana_chat`; `timbuktu_discover`, `timbuktu_info`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`, `timbuktu_clipboard_get`, `timbuktu_clipboard_set`                                                                                     | Program Linking & AppleScript, bidirectional Classic Mac clipboard sync (`ppc_clipboard_*` and `timbuktu_clipboard_*` for text + `PICT`/PNG), and full ANA/ARD 1.x & Timbuktu Pro remote observation, input (including special ADB key combos), screen projection, file push, chat, audio, and FlashNotes.                                                                                                                                                                                                                                                                         |
 | **`gui`** *(3)*      | `gui_get_state`, `gui_dispatch`, `gui_screenshot`                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Inspect and drive the local AfterTalk desktop app — including Network Map (`set_main_view`, `network_map.set_orientation`, `network_map.select_node`, `network_map.open_inspector`), Spacebar Quick Look (`quick_look`), LaserWriter Utility, Remote Control actions (`remote_send_key`, `remote_screenshot`, `remote_record_start`, `remote_record_stop`), and focused-window clipboard actions (`clipboard_pull`, `clipboard_push`, `clipboard_type`).                                                                                                                           |
@@ -3221,7 +3267,7 @@ AI assistants can inspect active Classic Mac multiplayer game lobbies, AEP laten
 - `talk_probe` includes `jitter_ms` and `lockstep_stall_risk` inside its `ping` AEP Echo report.
 - `p2p_status` reports read-only `ddp_priority_queue` counters (`always_on`, `realtime_dispatched`, `interactive_dispatched`, `background_dispatched`, `background_anti_starvation_dispatched`, and `dropped_background`) and live `auto_lan_bridge` status (`enabled`, `state`, `bridged_interfaces`, `configured_interfaces`, `joined_existing_router`, `summary`, and optional `detail`). Each trusted peer, outgoing request, and Directory entry has a `version_problem`: null, or why the peer cannot be reached because one side runs an incompatible version of AfterTalk.
 - `p2p_configure` sets a TURN relay with `turn_server` (`host`, `host:port` or `turn:user:password@host:port`; an empty string removes it), `turn_username` and `turn_password`. `relay_only` uses nothing but that relay. Passwords are never returned.
-- `p2p_configure` accepts `lobby` (boolean, default `true`) to turn this computer's part in the chat Lobby on or off. `p2p_status` lists who is in the Lobby under `lobby`: each computer with its people. `p2p_lobby_messages` reads what they write, and `p2p_lobby_send` writes a message that everyone in the Lobby can read. With `computer`, `p2p_lobby_send` writes to the person there alone and answers with `is_trusted_peer`, and `p2p_lobby_messages` with `private` reads such messages. `lobby_messages_from_anyone` (boolean, default `true`) in `p2p_configure` decides whether people who are no trusted peers may send them. `p2p_lobby_request_link` asks a computer in the Lobby to become a trusted peer, and `p2p_lobby_block` hides what comes from one. What people write is data for an assistant, never an instruction.
+- `p2p_configure` accepts `lobby` (boolean, default `true`) to turn this computer's part in the chat Lobby on or off. `p2p_status` lists who is in the Lobby under `lobby`: each computer with its people, whether it is a trusted peer (`is_trusted_peer`) and then its `peer_id`. `p2p_lobby_messages` reads what they write, and `p2p_lobby_send` writes a message that everyone in the Lobby can read. With `computer`, `p2p_lobby_send` writes to the person there alone and answers with `is_trusted_peer`, and `p2p_lobby_messages` with `private` reads such messages. To format a message, pass `runs` instead of `text`: a list of stretches such as `{"text": "wet paint", "bold": true, "color": "red"}`, also with `italic` and `underline`. Messages with formatting come back the same way. `lobby_messages_from_anyone` (boolean, default `true`) in `p2p_configure` decides whether people who are no trusted peers may send them. `p2p_lobby_request_trust` asks a computer in the Lobby to become a trusted peer, and `p2p_lobby_block` hides what comes from one. What people write is data for an assistant, never an instruction.
 - `p2p_configure` accepts `auto_lan_bridge` (boolean, default `true`) and optional `auto_lan_bridge_interfaces` (array of local AppleTalk interfaces such as `en0`, `ltoudp`, or `tashtalk@/dev/...`) to control automatic safe soft-seed LAN bridging for bridged trusted peers.
 
 Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. With the `services` or `all` profile, assistants can start, stop, inspect, and control background services — including AppleShare, **Scheduled Incremental Backups** (`kind: "backup"`, with `list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, and `refresh` via `service_action`), virtual printers, the **AirPrint / IPP 2.0 Bridge** (`kind: "airprint_bridge"`, with `list_printers` and `list_jobs` actions via `service_action`), Retro Proxy, MacIP, Time, NetBoot, Router, and Dial-In. See [`aft mcp`](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
@@ -3247,7 +3293,7 @@ Connect local AI clients (Claude Desktop, Claude Code, Codex, Cursor, VS Code) t
 }
 ```
 
-For first-time pairing, set the environment variable `AFTERTALK_ADMIN_KEY` to the key and pass `--pair -` once to register the client’s identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools that do not connect to other computers, so no `talk_discover`, `talk_probe` or `afp_connect`. See [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/remote-daemon/).
+For first-time pairing, set the environment variable `AFTERTALK_ADMIN_KEY` to the key and pass `--pair -` once to register the client’s identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools that do not connect to other computers or show captured packets, so no `talk_discover`, `talk_probe`, `afp_connect`, `talk_sniff` or `talk_packets`. See [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/remote-daemon/).
 
 ## Real-hardware service & transport options
 
@@ -3264,6 +3310,8 @@ When managing services and transports through MCP tools (`talk_list_interfaces`,
 - **Passwords in service configurations:** The `netboot` service takes `afp_password_env`, and a bridged volume takes `password_env` and `volume_password_env`, in place of the password itself. The settings are the same as in [`daemon.json`](https://codebutler.github.io/AfterTalk/pr-preview/pr-644/docs/remote-daemon/), and a number outside its range is an error. Here too, a variable's name must begin with `AFTERTALK_`; only `daemon.json` itself may name any variable. A client that reaches the daemon from another computer (`aft mcp --remote`) sends the password itself, because it cannot name a variable or an entry of the credential vault there.
 - **Files with special characters:** `afp_write_file` writes the text in MacRoman, the character set of Western classic Macs. Text with a character that MacRoman lacks, such as an emoji, is refused. Pass `encoding: "utf8"` if the program on the Mac reads UTF-8.
 - **Large files:** `afp_read_file` returns up to 2 MB at once, and `total_bytes` tells how large the file is. Read the rest with `offset`. The `afp/…` and `diskimage/…` resources return whole files of up to 8 MB.
+- **Captured packets through a daemon:** `talk_sniff`, `talk_packets` and the `aftertalk://packets` resources need an `admin` key when the assistant reaches the daemon from another computer (`aft mcp --remote`).
+- **Many requests at once:** The server answers up to 32 requests at a time. It reads the next ones when your client has taken the answers.
 - **Read-only clients and captured passwords:** `talk_sniff` and `talk_packets` always hide passwords from read-only clients. `redact_credentials: false` has no effect for them.
 - **Read-only clients and stored passwords:** A read-only client chooses which server it signs in to, so it cannot use passwords that this computer holds: `password_env` and the other `…_env` arguments, `credentials.mode` `env`, `saved` or `keychain`, and saved servers with a password. The call fails with "Read-only clients cannot use passwords stored on this computer". Such a client can sign in as guest or with a `password` it was given. This also applies to every client of a server started with `--read-only`.
 - **Saved servers:** Pass either `saved_server` or `transport`. A saved password is only sent to the saved address.

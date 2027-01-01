@@ -956,6 +956,9 @@ export class BrowserP2PBridge {
         if (i === 0 || timestamp < expired) this._inboxMarks.delete(peerID);
       });
     }
+    // Everybody can send answers without proof of work. Those of unknown peers change nothing, so they are
+    // only written down with the next message that matters.
+    if (msg.kind !== 'trust_request' && !this._pairwisePeers.has(msg.fromPeerID)) return true;
     try {
       this._storage?.setItem(this._inboxMarksKey, JSON.stringify(Array.from(this._inboxMarks.entries())));
     } catch {}
