@@ -158,7 +158,10 @@ extension P2PManager {
         }
 
         // Before the links, which join it.
-        if linksToPeers { await applyLobbySettings() }
+        if linksToPeers {
+            await watchLobby()
+            await applyLobbySettings()
+        }
         guard isRunning, lifecycleGeneration == gen else { return }
 
         // Ensure safe `.softSeed` local LAN bridge is active if any trusted peer has Bridge enabled
@@ -216,6 +219,8 @@ extension P2PManager {
         let room = lobbyRoom
         lobbyRoom = nil
         await room?.stop()
+        lobbyWatchTask?.cancel()
+        lobbyWatchTask = nil
         // Before the peers' networks are released: without them their file sessions count as local.
         await stopAppleTalkNode()
         let hbTask = heartbeatTask

@@ -339,7 +339,7 @@ aft p2p run --interface en0 --interface ltoudp   # bridge specific local AppleTa
 aft p2p run --no-auto-lan-bridge                 # opt out of automatic soft-seed local LAN bridging
 AFTERTALK_TURN_PASSWORD=... aft p2p run --turn-server turn.example.com:3478 --turn-username alice   # TURN relay; add --relay-only to never connect directly
 aft p2p run --trust aft1...                      # send a Trust Request on startup (repeatable)
-aft p2p run --lobby-name Ada                     # chat in the Lobby with everyone linked through peers
+aft p2p run --lobby-name Ada                     # chat in the Lobby with everyone linked through peers ("/link Anna" asks Anna to become one)
 aft p2p run --no-lobby                           # don't pass on what people say in the Lobby, or let Macs in
 
 # Encrypted passphrase-protected identity backup & restore
@@ -655,7 +655,7 @@ aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
 - The desktop app shows emoji as pictures wherever it shows text, and takes them in text fields. Chat windows have the same palette, with a search field, and turn a typed `:tada:` into the emoji. One picture stands for all skin colors, a flag shows as its two letters, and the 20 newest emoji show their name.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
 - Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
-- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**. With Peer Sharing on, the same list has the **Lobby**, one room shared with your peers and their peers; **Settings → Chat** turns it off.
+- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**. With Peer Sharing on, the same list has the **Lobby**, one room shared with your peers and their peers; **Settings → Chat** turns it off. **Ask to Link...** there asks someone else's computer to become a trusted peer.
 - As a background service: `aft daemon config add-service chat` with the settings `room`, `nickname`, `zone`, `socket` and, for one network only, `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`.
 
 ### AppleTalk Printing (`aft print`)

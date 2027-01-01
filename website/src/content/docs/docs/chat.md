@@ -119,6 +119,10 @@ Others see you only while the window is open. The list on the right shows each c
 
 Expect to meet people you don’t know. Everyone in the Lobby can see your name, your computer’s name and what you write. They can’t see your peer code, and being in the Lobby together doesn’t give them access to your folders, printers or Macs.
 
+### Link with someone you meet
+
+To share files and printers with someone, select their computer, click **Ask to Link…**, then **Ask**. Only they see your request, in **Settings → Peers → Requests**, and your computers are linked once they approve it. This works even if neither of you is listed in the Directory.
+
 ### Vintage Macs in the Lobby
 
 While Peer Sharing is on, vintage Macs on your network can join too: the room **Lobby** shows up in AfterTalk Chat and GlobalTalk Chat. AfterTalk Chat lists everyone under the computer they’re at. In GlobalTalk Chat, Ben at Anna’s computer appears as “Anna/Ben”. Only Macs on the same network as your computer see your Lobby, not those behind a router.
@@ -128,6 +132,8 @@ While Peer Sharing is on, vintage Macs on your network can join too: the room **
 ```bash
 aft p2p run --lobby-name Ada
 ```
+
+Type `/link Anna` to ask the computer Anna to link with yours.
 
 ### Turn off the Lobby
 
