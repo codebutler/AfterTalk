@@ -848,8 +848,8 @@ public actor AFPSession {
         in directoryID: UInt32? = nil,
         resourceFork: Data? = nil,
         finderInfo: FinderInfo? = nil,
-        type: FourCharCode? = nil,
-        creator: FourCharCode? = nil,
+        type: Utilities.FourCharCode? = nil,
+        creator: Utilities.FourCharCode? = nil,
         newFileInfo: FinderInfo? = nil,
         overwrite: Bool
     ) async throws -> (finderInfo: FinderInfo?, resourceForkLength: Int) {

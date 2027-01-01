@@ -334,8 +334,8 @@ extension StandaloneMCPBackend {
                 try await session.writeDataFork(
                     bytes,
                     to: leaf,
-                    type: fileType.flatMap { $0.isEmpty ? nil : FourCharCode($0) },
-                    creator: creator.flatMap { $0.isEmpty ? nil : FourCharCode($0) },
+                    type: fileType.flatMap { $0.isEmpty ? nil : Utilities.FourCharCode($0) },
+                    creator: creator.flatMap { $0.isEmpty ? nil : Utilities.FourCharCode($0) },
                     newFileInfo: newInfo,
                     overwrite: overwrite
                 )
