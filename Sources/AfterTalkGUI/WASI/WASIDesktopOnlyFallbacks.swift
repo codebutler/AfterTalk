@@ -136,10 +136,7 @@ final class MCPBridgeService {
             statusMessage = "WebMCP is off."
             return
         }
-        let toolCount = registeredToolCount > 0
-            ? registeredToolCount
-            : WASIMCPBridge.shared.toolDescriptors.count
-        statusMessage = "WebMCP active (\(toolCount) tools)"
+        statusMessage = "WebMCP active"
     }
 
     func recordActivity(
