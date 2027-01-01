@@ -86,8 +86,9 @@ struct QuickTimeEraPictureTests {
         #expect(JPEGFrame.orientation(of: photo(little)) == 8)
         #expect(JPEGFrame.orientation(of: Data([0]) + photo(big)) == 1)
         #expect(JPEGFrame.orientation(of: (Data([0]) + photo(big)).dropFirst()) == 6)
-        // Cut off, pointing outside of the file, or without an orientation
-        for end in 0..<photo(big).count - 2 { #expect(JPEGFrame.orientation(of: photo(big).prefix(end)) == 1) }
+        // Cut off before it is clear
+        for end in 2..<photo(big).count { #expect(JPEGFrame.orientation(of: photo(big).prefix(end)) == nil) }
+        // Pointing outside of the file, or without an orientation
         #expect(JPEGFrame.orientation(of: photo([0x4D, 0x4D, 0, 42, 0xFF, 0xFF, 0xFF, 0xFF])) == 1)
         #expect(JPEGFrame.orientation(of: Data([0xFF, 0xD8, 0xFF, 0xDA, 0, 2])) == 1)
     }
