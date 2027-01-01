@@ -17,6 +17,7 @@ import Utilities
 import NIOCore
 import NIOPosix
 import NIOSSL
+import Synchronization
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -514,6 +515,7 @@ public actor RetroHTTPProxyServer {
                     rememberHTTPSAuthority(HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port))
                 }
             } catch {
+                try Task.checkCancellation()
                 // Without a connection or a TLS session nothing was sent, so any request may be tried again. But a form
                 // that a page sends with `https://` must not go out in the clear, and no form of a site that was linked
                 // with `https://` because of a certificate that someone may have faked.
@@ -653,6 +655,7 @@ public actor RetroHTTPProxyServer {
                 )
             }
 
+            try Task.checkCancellation()
             let (transformed, discoveredHTTPSAuthorities) = try await Self.transformOffActor(
                 upstreamResponse,
                 originalEndpoint: originalEndpoint,
@@ -681,6 +684,17 @@ public actor RetroHTTPProxyServer {
             )
             return transformed
         } catch {
+            if Task.isCancelled {
+                // The browser closed the connection, so nobody reads an answer.
+                let message = "The browser closed the connection."
+                logBuffer.append(
+                    kind: .httpProxy,
+                    clientAddress: clientAddress,
+                    summary: "\(request.method) \(originalEndpoint.absoluteURLString)",
+                    status: "Canceled by the browser"
+                )
+                return .plainError(statusCode: 502, title: "Bad Gateway", message: message, clientHTTPVersion: request.version)
+            }
             // Map upstream timeouts to 504 Gateway Timeout (RFC 9110 §15.6.5) and transport,
             // TLS, or upstream decompression errors to 502 Bad Gateway (RFC 9110 §15.6.3).
             let statusCode: Int
@@ -1046,6 +1060,7 @@ public actor RetroHTTPProxyServer {
     /// Connects to `endpoint` via SwiftNIO `ClientBootstrap` (attaching `NIOSSLClientHandler`
     /// with RFC 6066 SNI when `endpoint.scheme == "https"`), sends an HTTP/1.1 origin-form
     /// request, and collects the complete ``HTTPResponse`` using ``IncrementalHTTPResponseParser``.
+    /// Cancelling the task closes the connection.
     private static func fetchUpstream(
         request: HTTPRequest,
         endpoint: HTTPTargetEndpoint,
@@ -1083,12 +1098,14 @@ public actor RetroHTTPProxyServer {
         // RFC 6066 §3 forbids IP address literals in the TLS SNI extension.
         let sniHost = RetroTLSBridgeServer.sniHostname(for: endpoint.host)
 
+        let attempts = CancellableConnect()
         let bootstrap = ClientBootstrap(group: eventLoop)
             .resolver(resolver)
             .connectTimeout(.seconds(Int64(max(1, timeoutSeconds))))
             .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
+                    try attempts.add(channel)
                     if let sslContext {
                         let sslHandler = try NIOSSLClientHandler(
                             context: sslContext,
@@ -1112,9 +1129,10 @@ public actor RetroHTTPProxyServer {
                 }
             }
 
+        try Task.checkCancellation()
         let channel: any Channel
         do {
-            channel = try await bootstrap.connect(host: endpoint.host, port: Int(endpoint.port)).get()
+            channel = try await attempts.wait(for: bootstrap.connect(host: endpoint.host, port: Int(endpoint.port)))
         } catch {
             responsePromise.fail(error)
             if let refusal = resolver.refusal { throw refusal.error(host: endpoint.host) }
@@ -1133,7 +1151,45 @@ public actor RetroHTTPProxyServer {
             channel.close(promise: nil)
         }
 
-        return try await responsePromise.futureResult.get()
+        return try await withTaskCancellationHandler {
+            try await responsePromise.futureResult.get()
+        } onCancel: {
+            responsePromise.fail(CancellationError())
+            channel.close(promise: nil)
+        }
+    }
+}
+
+/// Lets a cancelled task stop a connection that is still being set up. Waiting for NIO's future does
+/// not notice the cancellation, and a server that does not answer would hold the task until the
+/// connection times out.
+private final class CancellableConnect: Sendable {
+    private struct State {
+        var isCancelled = false
+        var channels: [any Channel] = []
+    }
+
+    private let state = Mutex(State())
+
+    /// Call this from the channel initializer. NIO tries several addresses of one name, each on its
+    /// own channel (RFC 8305), and a cancelled task starts no further one.
+    func add(_ channel: any Channel) throws {
+        try state.withLock {
+            guard !$0.isCancelled else { throw CancellationError() }
+            $0.channels.append(channel)
+        }
+    }
+
+    func wait(for connection: EventLoopFuture<any Channel>) async throws -> any Channel {
+        try await withTaskCancellationHandler {
+            try await connection.get()
+        } onCancel: {
+            let channels = state.withLock {
+                $0.isCancelled = true
+                return $0.channels
+            }
+            for channel in channels { channel.close(promise: nil) }
+        }
     }
 }
 
@@ -1172,6 +1228,7 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
     private var reader = HTTPRequestReader()
     private var phase = Phase.readingRequest
     private var clientAddressString = "unknown"
+    private var requestTask: Task<Void, Never>?
 
     init(server: RetroHTTPProxyServer) {
         self.server = server
@@ -1190,8 +1247,14 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
         // Bind decrement directly to `channel.closeFuture` so `activeConnections` ALWAYS
         // decrements exactly once even after this handler is removed during CONNECT handoff.
         context.channel.closeFuture.whenComplete { _ in
-            srv.connectionLimiter.release()
-            Task { await srv.decrementActiveConnections() }
+            // Nobody waits for the answer any more. The connection counts until the work for it has ended.
+            let work = self.requestTask
+            work?.cancel()
+            Task {
+                await work?.value
+                srv.connectionLimiter.release()
+                await srv.decrementActiveConnections()
+            }
         }
         // Refuse a client from elsewhere now, without reading its request first.
         let channel = context.channel
@@ -1227,7 +1290,7 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
             phase = .processing
             let channel = context.channel
             let remote = channel.remoteAddress
-            Task { await self.handle(request, channel: channel, remote: remote) }
+            requestTask = Task { await self.handle(request, channel: channel, remote: remote) }
         } catch {
             respond(statusCode: 400, title: "Bad Request", message: error.localizedDescription, channel: context.channel)
         }
@@ -1348,14 +1411,18 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
         let resolver = PermittedAddressResolver(access: access, eventLoop: channel.eventLoop)
         // The upstream channel reads nothing until its relay is in place. It shares the client's
         // event loop, so the hand-over below is a single step on that loop.
+        let attempts = CancellableConnect()
         let bootstrap = ClientBootstrap(group: channel.eventLoop)
             .resolver(resolver)
             .connectTimeout(.seconds(15))
             .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .channelOption(ChannelOptions.autoRead, value: false)
+            .channelInitializer { upstream in
+                upstream.eventLoop.makeCompletedFuture { try attempts.add(upstream) }
+            }
 
         do {
-            let upstream = try await bootstrap.connect(host: endpoint.host, port: Int(endpoint.port)).get()
+            let upstream = try await attempts.wait(for: bootstrap.connect(host: endpoint.host, port: Int(endpoint.port)))
             if let refusal = upstream.remoteAddress.flatMap(access.refusal(for:)) {
                 upstream.close(promise: nil)
                 throw refusal.error(host: endpoint.host)
@@ -1378,6 +1445,8 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
             )
             await server.recordRequest(bytes: 0)
         } catch {
+            // The browser has gone: there is nobody to answer, and nothing went wrong.
+            guard !Task.isCancelled else { return }
             let cause = resolver.refusal?.error(host: endpoint.host) ?? error
             if cause is RetroProxyServerError {
                 refuse(

@@ -266,6 +266,8 @@ public actor PPPSession {
     private var txPackets: UInt64 = 0
     private var rxBytes: UInt64 = 0
     private var txBytes: UInt64 = 0
+    private var lastPublishedAt: ContinuousClock.Instant?
+    private var hasUnpublishedTraffic = false
 
     // LCP state (RFC 1661 §4)
     private var lcpSelfAcked: Bool = false
@@ -529,6 +531,7 @@ public actor PPPSession {
         guard !isStopped, phase == .active, ipcpOpened, !packetData.isEmpty else { return }
         txPackets &+= 1
         txBytes &+= UInt64(packetData.count)
+        publishTraffic()
         pppLogger.debug("PPP TX IPv4 (\(packetData.count) B, txPackets=\(txPackets))")
         guard packetData.count > Int(peerMRU), let packet = IPv4Packet.parse(packetData, validateChecksum: false) else {
             await sendFrame(protocolID: PPPProtocol.ipv4, information: packetData)
@@ -1295,6 +1298,7 @@ public actor PPPSession {
         guard !data.isEmpty else { return }
         rxPackets &+= 1
         rxBytes &+= UInt64(data.count)
+        publishTraffic()
         pppLogger.debug("PPP RX IPv4 (\(data.count) B, rxPackets=\(rxPackets))")
         if let bridge = networkBridge {
             await bridge.forwardInboundIPv4(data, fromSessionID: id)
@@ -1305,6 +1309,7 @@ public actor PPPSession {
 
     private func handleTimerTick() async {
         guard !isStopped else { return }
+        if hasUnpublishedTraffic { publishTraffic() }
         let now = Date()
         let interval = TimeInterval(configuration.restartTimerMilliseconds) / 1000.0
 
@@ -1380,6 +1385,15 @@ public actor PPPSession {
     }
 
     private func publishSnapshot() {
+        lastPublishedAt = .now
+        hasUnpublishedTraffic = false
         onUpdate?(snapshot())
+    }
+
+    /// Publishes the counters at most once a second. What comes in between waits for the timer.
+    private func publishTraffic() {
+        hasUnpublishedTraffic = true
+        if let lastPublishedAt, ContinuousClock.now - lastPublishedAt < .seconds(1) { return }
+        publishSnapshot()
     }
 }
