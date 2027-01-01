@@ -9,20 +9,37 @@ concurrency:
   group: stylewriter-probe
   cancel-in-progress: true
 jobs:
-  probe:
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        step: [watch raw letter, watch raw gray, watch raw short "Color SW 1500", watch raw color "Color SW 1500", watch raw short "Color SW 2500", watch raw short "Color SW Pro"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: aft
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: aft-bin
-          key: aft-linux-swift-6.4.4-d73716dff6cf035396918d1be61180d835883327d5d6af10e3512ee301c85732
+          key: probe-aft-${{ hashFiles('Package.swift', 'Package.resolved', 'Packages/**', 'Sources/**') }}
+      - if: steps.aft.outputs.cache-hit != 'true'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src swift:6.4.4-noble swift build --product aft --static-swift-stdlib --disable-index-store
+          mkdir -p aft-bin
+          sudo cp -rL .build/debug/aft aft-bin/
+          sudo find .build/debug/ -maxdepth 1 -name '*.resources' -exec cp -r {} aft-bin/ \;
+  probe:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        step: [watch raw gray, watch raw short "Color SW 1500", watch raw color "Color SW 1500", watch raw short "Color SW 2500", watch raw short "Color SW Pro"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: aft
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: aft-bin
+          key: probe-aft-${{ hashFiles('Package.swift', 'Package.resolved', 'Packages/**', 'Sources/**') }}
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends basilisk2 hfsutils xvfb xdotool imagemagick socat tcpdump xfonts-base
