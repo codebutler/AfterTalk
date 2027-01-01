@@ -1,0 +1,203 @@
+// LobbyRecord.swift
+// AfterTalkChat
+//
+// What nodes pass on in the Lobby, the chat room that is shared between peers, and the messages in
+// which they do (docs/P2P_PROTOCOL.md section 11).
+
+#if os(WASI)
+public import FoundationEssentials
+#else
+public import Foundation
+#endif
+
+/// One run of an author's program: its records are numbered.
+///
+/// A program that starts again takes a new random number. So it never uses a record's number twice,
+/// not even if it lost its files, or if two computers have the same keys.
+public struct LobbyRun: Sendable, Hashable, Codable, Comparable {
+    /// The author's Lobby ID, a hash of the keys that it signs with. 32 bytes.
+    public let author: Data
+    public let number: UInt64
+
+    public init(author: Data, number: UInt64) {
+        self.author = author
+        self.number = number
+    }
+
+    public static func < (a: Self, b: Self) -> Bool {
+        a.author == b.author ? a.number < b.number : a.author.lexicographicallyPrecedes(b.author)
+    }
+}
+
+/// Where a record belongs in the conversation. The order is the same on every node.
+///
+/// The time of a new record is later than that of all records its author had seen, so an answer always
+/// comes after what it answers, also when clocks differ (a hybrid logical clock, Kulkarni et al. 2014).
+public struct LobbyStamp: Sendable, Hashable, Codable, Comparable {
+    /// Milliseconds since 1970.
+    public let time: Int64
+    public let run: LobbyRun
+    /// From 1.
+    public let number: UInt32
+
+    public static func < (a: Self, b: Self) -> Bool {
+        if a.time != b.time { return a.time < b.time }
+        return a.run == b.run ? a.number < b.number : a.run < b.run
+    }
+
+    /// Before everything.
+    static let zero = LobbyStamp(time: 0, run: LobbyRun(author: Data(), number: 0), number: 0)
+}
+
+/// Something that an author signed. Nodes pass on the bytes as they are, so that nobody on the way
+/// can change them.
+///
+///     content = kind (1B) || author (32B) || run (8B) || number (4B) || time (8B) || body
+///
+/// Integers are big-endian.
+public struct LobbyRecord: Sendable, Hashable, Codable {
+    public enum Kind: UInt8, Sendable {
+        /// Part of the conversation. All nodes keep it and pass it on.
+        case line = 1
+        /// Who is at the author's node now. Only the newest one of a run counts. Its number is 0.
+        case presence = 2
+    }
+
+    public let content: Data
+    public let signature: Data
+    public let kind: Kind
+    public let stamp: LobbyStamp
+
+    public static let headerLength = 53
+    /// What a body may hold, enough for a sealed message.
+    public static let maxBodyLength = 4096
+
+    public var body: Data { Data(content.dropFirst(Self.headerLength)) }
+
+    static func content(_ kind: Kind, _ stamp: LobbyStamp, body: Data) -> Data {
+        var content = Data([kind.rawValue]) + stamp.run.author
+        content.append(bigEndian: stamp.run.number)
+        content.append(bigEndian: stamp.number)
+        content.append(bigEndian: stamp.time)
+        return content + body
+    }
+
+    /// - Returns: `nil` for bytes that aren't a record. The signature isn't checked here.
+    public init?(content: Data, signature: Data) {
+        let bytes = [UInt8](content)
+        guard (Self.headerLength...Self.headerLength + Self.maxBodyLength).contains(bytes.count),
+              let kind = Kind(rawValue: bytes[0]) else { return nil }
+        func integer(_ range: Range<Int>) -> UInt64 { bytes[range].reduce(0) { $0 << 8 | UInt64($1) } }
+        let number = UInt32(integer(41..<45))
+        guard let time = Int64(exactly: integer(45..<53)), (number == 0) == (kind == .presence) else { return nil }
+        self.content = content
+        self.signature = signature
+        self.kind = kind
+        stamp = LobbyStamp(
+            time: time, run: LobbyRun(author: Data(bytes[1..<33]), number: integer(33..<41)), number: number
+        )
+    }
+
+    private enum CodingKeys: CodingKey { case content, signature }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        guard let record = try Self(
+            content: fields.decode(Data.self, forKey: .content), signature: fields.decode(Data.self, forKey: .signature)
+        ) else {
+            throw DecodingError.dataCorruptedError(forKey: .content, in: fields, debugDescription: "Not a Lobby record.")
+        }
+        self = record
+    }
+}
+
+/// Which lines a node has, sent to a peer so that it can send the others.
+public struct LobbyHoldings: Sendable, Equatable, Codable {
+    /// The node wants no line up to here: it is too old, or was dropped to make room.
+    public let floor: LobbyStamp
+    /// For each run (32B author, 8B number) the count of ranges (4B), and the first and last number of
+    /// each (4B + 4B). Big-endian.
+    let runs: Data
+
+    init(floor: LobbyStamp, stamps: some Sequence<LobbyStamp>) {
+        self.floor = floor
+        var bytes = Data()
+        for (run, stamps) in Dictionary(grouping: stamps, by: \.run).sorted(by: { $0.key < $1.key }) {
+            var ranges: [ClosedRange<UInt32>] = []
+            for number in stamps.map(\.number).sorted() {
+                if let last = ranges.last, number <= last.upperBound &+ 1, number >= last.lowerBound {
+                    ranges[ranges.count - 1] = last.lowerBound...max(last.upperBound, number)
+                } else {
+                    ranges.append(number...number)
+                }
+            }
+            bytes.append(run.author)
+            bytes.append(bigEndian: run.number)
+            bytes.append(bigEndian: UInt32(ranges.count))
+            for range in ranges {
+                bytes.append(bigEndian: range.lowerBound)
+                bytes.append(bigEndian: range.upperBound)
+            }
+        }
+        runs = bytes
+    }
+
+    /// The ranges by run, or `nil` if the bytes are damaged.
+    func ranges() -> [LobbyRun: [ClosedRange<UInt32>]]? {
+        var result: [LobbyRun: [ClosedRange<UInt32>]] = [:]
+        var rest = [UInt8](runs)[...]
+        func take(_ count: Int) -> UInt64? {
+            guard rest.count >= count else { return nil }
+            defer { rest = rest.dropFirst(count) }
+            return rest.prefix(count).reduce(0) { $0 << 8 | UInt64($1) }
+        }
+        while !rest.isEmpty {
+            guard rest.count >= 44 else { return nil }
+            let author = Data(rest.prefix(32))
+            rest = rest.dropFirst(32)
+            guard let number = take(8), let count = take(4), count <= rest.count / 8 else { return nil }
+            var ranges: [ClosedRange<UInt32>] = []
+            for _ in 0..<count {
+                guard let first = take(4), let last = take(4), first <= last else { return nil }
+                ranges.append(UInt32(first)...UInt32(last))
+            }
+            result[LobbyRun(author: author, number: number)] = ranges
+        }
+        return result
+    }
+}
+
+/// What two linked nodes say to each other about the Lobby. The link must keep the order and lose
+/// nothing while it is up.
+public enum LobbyMessage: Sendable, Equatable, Codable {
+    /// Opens the Lobby on a link. Both sides send one, and answer one that doesn't name theirs as
+    /// `answering`. Nothing else counts before. A new `session` starts from the beginning.
+    case hello(version: Int, session: UInt64, answering: UInt64?, time: Int64)
+    /// Sent at the start and now and then, in case something was missed.
+    case have(LobbyHoldings)
+    /// The keys come before the first record of their author on this link.
+    case records(keys: [Data], records: [LobbyRecord])
+    /// How many records arrived in this session. The other side only sends a limited amount ahead, so
+    /// that a slow node isn't buried, and one that sends too much can be slowed down.
+    case received(UInt64)
+    /// The Lobby was turned off here.
+    case leave
+}
+
+/// The keys of a node in the Lobby. They aren't those of its peer identity: people who are linked to
+/// neither can't tell that the two belong together.
+public protocol LobbyKeys: Sendable {
+    /// The Lobby ID, a hash of `publicKeys`.
+    var author: Data { get }
+    var publicKeys: Data { get }
+    func sign(_ content: Data) throws -> Data
+    /// - Returns: The Lobby ID that keys belong to, or `nil` if they are malformed.
+    func author(of publicKeys: Data) -> Data?
+    func isValid(_ signature: Data, for content: Data, publicKeys: Data) -> Bool
+}
+
+extension Data {
+    fileprivate mutating func append(bigEndian value: some FixedWidthInteger) {
+        for shift in stride(from: value.bitWidth - 8, through: 0, by: -8) { append(UInt8(truncatingIfNeeded: value >> shift)) }
+    }
+}

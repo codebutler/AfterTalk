@@ -1,0 +1,277 @@
+// LobbyMeshTests.swift
+// AfterTalkChatTests
+
+import Foundation
+import HybridCrypto
+import Testing
+@testable import AfterTalkChat
+
+private typealias Mesh = LobbyMesh<Int>
+
+/// Two linked nodes, and what they told each other.
+private struct TwoNodes {
+    var meshes: [Mesh]
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
+    var sent: [[LobbyMessage]] = [[], []]
+    var shown: [[String]] = [[], []]
+
+    init(limits: Mesh.Limits = .init(), keys: [any LobbyKeys] = [SimulatedKeys(1), SimulatedKeys(2)]) {
+        meshes = keys.enumerated().map {
+            Mesh(keys: $1, run: UInt64($0) + 1, limits: limits, now: Date(timeIntervalSince1970: 1_800_000_000))
+        }
+    }
+
+    mutating func link() {
+        for node in 0...1 { meshes[node].open(0, now: now) }
+        exchange()
+    }
+
+    /// Delivers everything until both are silent.
+    mutating func exchange() {
+        while true {
+            let messages = [0, 1].map { meshes[$0].messages(for: 0, now: now) }
+            if messages.allSatisfy(\.isEmpty) { return }
+            for node in 0...1 {
+                sent[node] += messages[node]
+                for message in messages[node] { deliver(message, to: 1 - node) }
+            }
+        }
+    }
+
+    mutating func deliver(_ message: LobbyMessage, to node: Int) {
+        note(meshes[node].receive(message, from: 0, now: now), at: node)
+    }
+
+    mutating func note(_ news: Mesh.News, at node: Int) {
+        shown[node] += news.lines.map { String(decoding: $0.body, as: UTF8.self) }
+    }
+
+    mutating func post(_ text: String, at node: Int) throws { try meshes[node].post(Data(text.utf8), now: now) }
+
+    mutating func wait(_ seconds: Double) {
+        now += seconds
+        for node in 0...1 { note(meshes[node].tick(now: now), at: node) }
+        exchange()
+    }
+
+    func texts(_ node: Int) -> [String] { meshes[node].records.map { String(decoding: $0.body, as: UTF8.self) } }
+}
+
+@Suite("Lobby between nodes")
+struct LobbyMeshTests {
+    @Test("Linked nodes get each other's lines, old and new, and who is there")
+    func linked() throws {
+        var nodes = TwoNodes()
+        try nodes.post("before", at: 0)
+        nodes.link()
+        try nodes.post("after", at: 1)
+        try nodes.meshes[0].setPresence(Data("Ada".utf8), now: nodes.now)
+        nodes.exchange()
+        #expect(nodes.texts(0) == ["before", "after"])
+        #expect(nodes.texts(1) == ["before", "after"])
+        #expect(nodes.meshes[1].presences.map(\.body) == [Data("Ada".utf8)])
+
+        // Someone who leaves says so, and someone who vanishes is forgotten.
+        try nodes.meshes[0].setPresence(nil, now: nodes.now)
+        nodes.exchange()
+        #expect(nodes.meshes[1].presences.map(\.body) == [Data()])
+        nodes.meshes[0].close(0)
+        nodes.wait(1_000)
+        #expect(nodes.meshes[1].presences.isEmpty)
+    }
+
+    @Test("Someone who stays is repeated before the others forget it")
+    func presenceIsRepeated() throws {
+        var nodes = TwoNodes()
+        nodes.link()
+        try nodes.meshes[0].setPresence(Data("Ada".utf8), now: nodes.now)
+        for _ in 0..<100 { nodes.wait(60) }
+        #expect(nodes.meshes[1].presences.count == 1)
+    }
+
+    @Test("After turning the Lobby off and on, the exchange starts again")
+    func leaveAndReturn() throws {
+        var nodes = TwoNodes()
+        nodes.link()
+        nodes.deliver(.leave, to: 1)
+        nodes.meshes[0].close(0)
+        try nodes.post("alone", at: 1)
+        nodes.exchange()
+        #expect(nodes.meshes[1].openLinks.isEmpty)
+        nodes.meshes[0].open(0, now: nodes.now)
+        nodes.exchange()
+        #expect(nodes.texts(0) == ["alone"])
+        #expect(nodes.meshes[1].openLinks == [0])
+    }
+
+    @Test("A node that doesn't acknowledge gets only so much ahead")
+    func window() throws {
+        var nodes = TwoNodes()
+        nodes.link()
+        nodes.meshes[0].close(0)
+        for number in 0..<1_500 { try nodes.post("\(number) " + String(repeating: "x", count: 600), at: 0) }
+        nodes.meshes[0].open(0, now: nodes.now)
+        nodes.meshes[1].open(0, now: nodes.now)
+        for _ in 0..<3 {
+            let messages = [0, 1].map { nodes.meshes[$0].messages(for: 0, now: nodes.now) }
+            for node in 0...1 {
+                for message in messages[node] where node == 0 || { if case .received = message { false } else { true } }() {
+                    nodes.deliver(message, to: 1 - node)
+                }
+            }
+        }
+        let limits = nodes.meshes[0].limits
+        #expect(nodes.meshes[1].records.count < limits.window / 600 + 2)
+        #expect(nodes.meshes[1].records.count > 100)
+    }
+
+    @Test("A peer that sends too fast has to wait, and nothing is lost")
+    func slowedDown() throws {
+        var limits = Mesh.Limits()
+        (limits.burst, limits.rate, limits.window) = (50, 10, 2_000)
+        var nodes = TwoNodes(limits: limits)
+        nodes.link()
+        for number in 0..<300 { try nodes.post("\(number)", at: 0) }
+        nodes.exchange()
+        #expect(nodes.texts(1).count < 80)
+        for _ in 0..<40 { nodes.wait(1) }
+        #expect(nodes.texts(1) == (0..<300).map(String.init))
+    }
+
+    @Test("A line from a clock that is ahead waits, and an answer to it too")
+    func waits() throws {
+        var limits = Mesh.Limits()
+        limits.clockTolerance = .seconds(30)
+        var nodes = TwoNodes(limits: limits)
+        nodes.link()
+        try nodes.meshes[0].post(Data("question".utf8), now: nodes.now + 50)
+        try nodes.post("answer", at: 0)
+        nodes.exchange()
+        #expect(nodes.shown[1].isEmpty)
+        for _ in 0..<30 { nodes.wait(1) }
+        #expect(nodes.shown[1] == ["question", "answer"])
+    }
+
+    @Test("A clock that is hours off is corrected by the peers")
+    func wrongClock() throws {
+        for hours in [-3.0, 3.0] {
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            var wrong = Mesh(keys: SimulatedKeys(0), run: 9, now: now + hours * 3_600)
+            // Two peers with the right time. What they say besides is not needed here.
+            for link in 1...2 {
+                wrong.open(link, now: now + hours * 3_600)
+                _ = wrong.receive(
+                    .hello(version: 1, session: 5, answering: nil, time: 1_800_000_000_000), from: link,
+                    now: now + hours * 3_600
+                )
+            }
+            #expect(wrong.clockProblem == .seconds(-hours * 3_600))
+            let record = try wrong.post(Data("Hi".utf8), now: now + hours * 3_600)
+            #expect(record.stamp.time == 1_800_000_000_000)
+        }
+    }
+
+    @Test("Lines stay after a restart and no number is used twice")
+    func saved() throws {
+        var nodes = TwoNodes()
+        nodes.link()
+        try nodes.post("one", at: 0)
+        try nodes.post("two", at: 1)
+        nodes.exchange()
+        let file = try JSONEncoder().encode(nodes.meshes[0].saved)
+        nodes.meshes[0] = Mesh(
+            keys: SimulatedKeys(1), run: 77, saved: try JSONDecoder().decode(Mesh.Saved.self, from: file), now: nodes.now
+        )
+        #expect(nodes.texts(0) == ["one", "two"])
+        try nodes.post("three", at: 0)
+        nodes.meshes[1].close(0)
+        nodes.link()
+        #expect(nodes.texts(1) == ["one", "two", "three"])
+    }
+
+    // MARK: With real keys
+
+    private static func identity(_ byte: UInt8) throws -> LobbyIdentity {
+        try LobbyIdentity(peerSeed: Data(repeating: byte, count: 32))
+    }
+
+    @Test("The Lobby ID differs from the peer ID")
+    func separateIdentity() throws {
+        let seed = Data(repeating: 7, count: 32)
+        let peer = try NodeKeys(seed: seed).publicKeys
+        let lobby = try LobbyIdentity(peerSeed: seed)
+        #expect(lobby.author != peer.id)
+        #expect(lobby.author == NodePublicKeys(bundle: lobby.publicKeys)?.id)
+        for key in [peer.signingKey, peer.encryptionKey] { #expect(lobby.publicKeys.range(of: key) == nil) }
+    }
+
+    @Test("Altered lines and lines in someone else's name are refused")
+    func forged() throws {
+        let (ada, eve) = (try Self.identity(1), try Self.identity(2))
+        var nodes = TwoNodes(keys: [ada, eve])
+        nodes.link()
+        try nodes.post("Hello", at: 0)
+        nodes.exchange()
+        #expect(nodes.texts(1) == ["Hello"])
+
+        let time = Int64(1_800_000_001_000)
+        func content(_ author: Data, _ text: String) -> Data {
+            LobbyRecord.content(
+                .line, LobbyStamp(time: time, run: LobbyRun(author: author, number: 5), number: 1), body: Data(text.utf8)
+            )
+        }
+        let (genuine, altered) = (content(ada.author, "I agree"), content(ada.author, "I refuse"))
+        let records = [
+            LobbyRecord(content: altered, signature: try ada.sign(genuine)),
+            LobbyRecord(content: genuine, signature: try eve.sign(genuine)),
+            LobbyRecord(content: genuine, signature: try ada.keys.sign(genuine, context: "aftertalk.signal.v2")),
+            LobbyRecord(content: genuine, signature: Data()),
+        ]
+        // The right keys, and hers as if they were Ada's.
+        nodes.deliver(.records(keys: [ada.publicKeys, eve.publicKeys], records: records.compactMap { $0 }), to: 1)
+        #expect(nodes.texts(1) == ["Hello"])
+        let good = try #require(LobbyRecord(content: genuine, signature: ada.sign(genuine)))
+        nodes.deliver(.records(keys: [], records: [good]), to: 1)
+        #expect(nodes.texts(1) == ["Hello", "I agree"])
+    }
+
+    @Test("A full history fits the limits of the link")
+    func sizes() throws {
+        let keys = [try Self.identity(1), try Self.identity(2)]
+        var nodes = TwoNodes(keys: keys)
+        for _ in 0..<40 { try nodes.post(String(repeating: "x", count: LobbyRecord.maxBodyLength), at: 0) }
+        nodes.link()
+        #expect(nodes.texts(1).count == 40)
+        // 256 KiB is the largest message of the channel, less its encryption (section 4.4).
+        for message in nodes.sent.joined() { #expect(try JSONEncoder().encode(message).count < 262_144 - 24) }
+        // The worst case: every line from a run of its own.
+        let stamps = (0..<4_000).map { LobbyStamp(time: 1, run: LobbyRun(author: keys[0].author, number: $0), number: 1) }
+        let have = LobbyMessage.have(LobbyHoldings(floor: stamps[0], stamps: stamps))
+        #expect(try JSONEncoder().encode(have).count < 300_000)
+    }
+
+    // MARK: Encoding
+
+    @Test("Records and holdings survive the way, and damaged ones are refused")
+    func encoding() throws {
+        let run = LobbyRun(author: Data(repeating: 9, count: 32), number: .max)
+        let stamp = LobbyStamp(time: 1_800_000_000_123, run: run, number: 7)
+        let content = LobbyRecord.content(.line, stamp, body: Data("Hi".utf8))
+        #expect(content.count == LobbyRecord.headerLength + 2)
+        let record = try #require(LobbyRecord(content: content, signature: Data([1])))
+        #expect(record.stamp == stamp)
+        #expect(record.body == Data("Hi".utf8))
+        #expect(try JSONDecoder().decode(LobbyRecord.self, from: JSONEncoder().encode(record)) == record)
+        #expect(LobbyRecord(content: content.prefix(52), signature: Data()) == nil)
+        #expect(LobbyRecord(content: Data([3]) + content.dropFirst(), signature: Data()) == nil)
+        // The time has 63 bits.
+        var late = content
+        late[45] = 0xFF
+        #expect(LobbyRecord(content: late, signature: Data()) == nil)
+
+        let numbers: [UInt32] = [1, 2, 3, 5, .max - 1, .max]
+        let holdings = LobbyHoldings(floor: stamp, stamps: numbers.map { LobbyStamp(time: 1, run: run, number: $0) })
+        #expect(holdings.ranges() == [run: [1...3, 5...5, (.max - 1)...(.max)]])
+        #expect(LobbyHoldings(floor: stamp, stamps: []).ranges() == [:])
+    }
+}
