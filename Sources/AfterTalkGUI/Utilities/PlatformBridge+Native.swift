@@ -255,7 +255,7 @@ extension PlatformBridge {
         startedAs argument: String, executable: String, environment: [String: String]
     ) -> String {
         if let image = CLIPathResolver.runningAppImage(executablePath: executable, environment: environment) {
-            return image
+            return image.path
         }
         if !argument.isEmpty, !argument.contains("/") || argument.hasPrefix("/") { return argument }
         return executable.isEmpty ? "AfterTalkGUI" : executable

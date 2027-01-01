@@ -400,6 +400,32 @@ public struct MCPLaunchCommand: Sendable, Equatable {
     }
 }
 
+/// The AppImage that a program runs from.
+public struct RunningAppImage: Sendable, Equatable {
+    /// The AppImage file itself.
+    public var path: String
+    /// Whether the runtime unpacked it into a temporary folder instead of mounting it, which is how it
+    /// runs on a computer without FUSE.
+    public var isExtracted: Bool
+
+    public init(path: String, isExtracted: Bool = false) {
+        self.path = path
+        self.isExtracted = isExtracted
+    }
+
+    /// Starts `aft mcp` from the AppImage: its `AppRun` passes what follows `--cli` on to `aft`.
+    ///
+    /// Without FUSE the runtime has to be told again to unpack. `NO_CLEANUP` makes it leave the folder
+    /// alone at the end, because the app runs from the same one.
+    var mcpCommand: MCPLaunchCommand {
+        let arguments = ["--cli"] + MCPAgentSetupInstructions.stdioArgs
+        guard isExtracted else { return MCPLaunchCommand(path: path, arguments: arguments) }
+        return MCPLaunchCommand(
+            path: "/usr/bin/env", arguments: ["APPIMAGE_EXTRACT_AND_RUN=1", "NO_CLEANUP=1", path] + arguments
+        )
+    }
+}
+
 /// Pure resolver for locating the `aft` CLI binary and `/usr/local/bin/aft` PATH symlink.
 public enum CLIPathResolver {
     /// Standard user-writable PATH symlink target on macOS and Linux.
@@ -413,17 +439,19 @@ public enum CLIPathResolver {
         platform == .linux ? "/usr/bin/aft" : installedAppCLIPath
     }
 
-    /// The AppImage file that the program at `executablePath` runs from, or `nil` when it runs from none.
+    /// The AppImage that the program at `executablePath` runs from, or `nil` when it runs from none.
     ///
     /// An AppImage is mounted under a new temporary path at each start, so a path inside it must never be
     /// saved. Its runtime passes its own file in `APPIMAGE`. That variable is inherited by other programs
     /// that an AppImage starts, so it only counts when this program lies in the same mount (`APPDIR`).
-    public static func runningAppImage(executablePath: String, environment: [String: String]) -> String? {
+    public static func runningAppImage(executablePath: String, environment: [String: String]) -> RunningAppImage? {
         guard let image = environment["APPIMAGE"], image.hasPrefix("/"),
               let mount = environment["APPDIR"], !mount.isEmpty,
               executablePath.hasPrefix(mount.hasSuffix("/") ? mount : mount + "/")
         else { return nil }
-        return image
+        // The runtime names the two kinds of folder `.mount_...` and `appimage_extracted_...`.
+        let isExtracted = URL(fileURLWithPath: mount).lastPathComponent.hasPrefix("appimage_extracted_")
+        return RunningAppImage(path: image, isExtracted: isExtracted)
     }
 
     /// Locate the bundled `aft` executable next to the running GUI binary or inside its `.app` bundle.
@@ -458,11 +486,11 @@ public enum CLIPathResolver {
     /// Resolve the best full command for `aft mcp` for MCP client configs (`claude_desktop_config.json`, Cursor, Claude Code).
     /// Prefers `/usr/local/bin/aft` (or `/usr/bin/aft` on Linux) when present, then the bundled binary inside
     /// `AfterTalk.app` or next to the running executable, falling back to the standard install path.
-    /// A running AppImage is started by its own file with `--cli`, which its `AppRun` passes on to `aft`.
+    /// A running AppImage is started by its own file (see `RunningAppImage.mcpCommand`).
     public static func resolvedMCPCommand(
         bundlePath: String,
         executablePath: String,
-        appImage: String? = nil,
+        appImage: RunningAppImage? = nil,
         platform: MountPlatformKind = .current,
         fileExists: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
     ) -> MCPLaunchCommand {
@@ -476,7 +504,7 @@ public enum CLIPathResolver {
             return MCPLaunchCommand(path: installedAppCLIPath)
         }
         if let appImage {
-            return MCPLaunchCommand(path: appImage, arguments: ["--cli"] + MCPAgentSetupInstructions.stdioArgs)
+            return appImage.mcpCommand
         }
         if let bundled = bundledCLIPath(
             bundlePath: bundlePath,

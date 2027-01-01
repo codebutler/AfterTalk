@@ -300,7 +300,7 @@ struct SetupWizardDefaultsTests {
         let gui = "/tmp/.mount_a/usr/bin/AfterTalkGUI"
         let environment = ["APPIMAGE": "/home/me/After Talk.AppImage", "APPDIR": "/tmp/.mount_a"]
         let image = CLIPathResolver.runningAppImage(executablePath: gui, environment: environment)
-        #expect(image == "/home/me/After Talk.AppImage")
+        #expect(image == RunningAppImage(path: "/home/me/After Talk.AppImage"))
         #expect(CLIPathResolver.runningAppImage(executablePath: "/usr/bin/AfterTalkGUI", environment: environment) == nil)
 
         func command(installed: String? = nil) -> MCPLaunchCommand {
@@ -323,6 +323,21 @@ struct SetupWizardDefaultsTests {
             case .toml: Issue.record("no TOML is shown")
             }
         }
+    }
+
+    @Test("Without FUSE the command tells the AppImage to unpack itself")
+    func extractedAppImageCommand() {
+        let folder = "/tmp/appimage_extracted_14eb6d54"
+        let gui = folder + "/usr/bin/AfterTalkGUI"
+        let image = CLIPathResolver.runningAppImage(
+            executablePath: gui, environment: ["APPIMAGE": "/home/me/AfterTalk.AppImage", "APPDIR": folder]
+        )
+        #expect(image == RunningAppImage(path: "/home/me/AfterTalk.AppImage", isExtracted: true))
+        let launch = CLIPathResolver.resolvedMCPCommand(
+            bundlePath: folder, executablePath: gui, appImage: image, platform: .linux, fileExists: { _ in false }
+        )
+        #expect(MCPAgentSetupInstructions.stdioCommand(command: launch.path, args: launch.arguments)
+            == "/usr/bin/env APPIMAGE_EXTRACT_AND_RUN=1 NO_CLEANUP=1 /home/me/AfterTalk.AppImage --cli mcp")
     }
 
     @Test func applicationsInstallPlanner() {
