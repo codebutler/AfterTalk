@@ -284,6 +284,8 @@ public final class NativeWindowManager {
 
     /// Deferred requests queued before a window exists on screen.
     private var pendingFocusKey: String?
+    /// The app chose a window to focus during this frame. A menu that closes now must not take that back.
+    private var hasFocusRequest = false
     private var pendingPositions: [String: ImVec2] = [:]
     private var pendingCollapseStates: [String: Bool] = [:]
     private var pendingSnapshots: [(url: URL, focusedOnly: Bool, completion: (() -> Void)?)] = []
@@ -347,6 +349,7 @@ public final class NativeWindowManager {
         openModals.removeAll()
         queuedOverlays.removeAll()
         pendingFocusKey = nil
+        hasFocusRequest = false
         pendingPositions.removeAll()
         pendingCollapseStates.removeAll()
         // Nothing is captured any more, but callers may be waiting for their completion.
@@ -451,6 +454,7 @@ public final class NativeWindowManager {
             host.focusWindow(target.handle)
             lastFocusedWindowKey = focusKey
         }
+        hasFocusRequest = false
 
         // Restore root context between frames so background/menu queries always see a valid context.
         if let rootContext {
@@ -576,12 +580,15 @@ public final class NativeWindowManager {
         }
 
         // If OS requested window close (e.g. WM close button / Cmd+W), reflect into open binding immediately.
+        // The app may ask the user first and leave the window open.
         if managed.handle.pendingOSClose {
             managed.handle.pendingOSClose = false
             if let open = spec.open {
                 open.value = false
-                managed.seenThisFrame = false
-                return
+                if !open.value {
+                    managed.seenThisFrame = false
+                    return
+                }
             }
         }
 
@@ -922,6 +929,8 @@ public final class NativeWindowManager {
         let popupKey = makePopupKey(parentKey: parentKey, rawId: rawId)
         if activePopups[popupKey] != nil {
             activePopups.removeValue(forKey: popupKey)
+        } else if dismissedPopupKeysOnMouseDown.remove(popupKey) != nil {
+            // The mouse-down that began this click has closed the menu already.
         } else {
             activePopups.removeAll()
             activePopups[popupKey] = ActivePopupState(
@@ -1080,7 +1089,7 @@ public final class NativeWindowManager {
     }
 
     private func restoreFocusToParent(_ parentKey: String) {
-        if windows[parentKey] != nil {
+        if !hasFocusRequest, windows[parentKey] != nil {
             pendingFocusKey = parentKey
         }
     }
@@ -1418,9 +1427,11 @@ public final class NativeWindowManager {
         if handle.pendingOSClose {
             handle.pendingOSClose = false
             open?.value = false
-            openModals.removeValue(forKey: overlayKey)
-            restoreFocusToParent(parentKey)
-            return
+            if open?.value != true {
+                openModals.removeValue(forKey: overlayKey)
+                restoreFocusToParent(parentKey)
+                return
+            }
         }
 
         let maxPasses = (isNew && isAutoResized) ? 2 : 1
@@ -1552,12 +1563,35 @@ public final class NativeWindowManager {
     /// Focuses a managed native window by ImGui name (e.g. `"###settings"` or `"Settings###settings"`).
     public func focusWindow(named name: String) {
         let key = NativeWindowIdentity.parse(name).key
+        hasFocusRequest = true
         if let managed = windows[key], let host {
+            pendingFocusKey = nil
             host.focusWindow(managed.handle)
             lastFocusedWindowKey = key
         } else {
             pendingFocusKey = key
         }
+    }
+
+    // MARK: - Modal Dialogs
+
+    /// The dialog inside the window `parentKey` that is on screen, if there is one.
+    private func visibleModal(of parentKey: String) -> ManagedWindow? {
+        openModals.lazy.filter { $0.value == parentKey }
+            .compactMap { self.overlays[$0.key] }
+            .first { $0.handle.isVisible }
+    }
+
+    /// Whether a dialog of the window `key` is open, so that the window takes no clicks and keys.
+    public func isBlockedByModal(windowKey key: String) -> Bool { visibleModal(of: key) != nil }
+
+    /// Brings the dialog that blocks the window `key` to the front.
+    /// - Returns: `false` if nothing blocks the window.
+    @discardableResult
+    public func focusModal(blocking key: String) -> Bool {
+        guard let modal = visibleModal(of: key) else { return false }
+        host?.focusWindow(modal.handle)
+        return true
     }
 
     /// Moves a managed native window to `(x, y)` (effective on macOS & X11; recorded for snapshots on all platforms).

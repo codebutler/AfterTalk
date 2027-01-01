@@ -4,6 +4,7 @@
 // What the macOS and Linux apps both do once the window system is up, and when they quit.
 
 import AFPServer
+import AppleTalkCore
 import Foundation
 import AppleTalkP2P
 
@@ -22,6 +23,9 @@ extension AppState {
             startStatusBar()
         }
         if !isCapturing {
+            #if os(Linux)
+            if !isInteractiveMockMode && !isWaylandDemo { followInterfaces() }
+            #endif
             p2pService.localInterfacesProvider = { [weak self] in
                 guard let self else { return [] }
                 var candidates = browseInterfaces
@@ -74,7 +78,10 @@ extension AppState {
         ScreenshotCapture.startIfRequested(appState: self)
     }
 
-    func prepareToQuit(stopStatusBar: () -> Void) {
+    /// Saves and stops everything, and returns when that is done or has taken too long.
+    func finishQuitting(stopStatusBar: () -> Void) async {
+        guard !isQuitting else { return }
+        isQuitting = true
         if !ScreenshotCapture.isAutomatedCaptureSession && !showWidgetGallery {
             persistMainWindowExpandedSize()
             netBootService.flushPendingApple2AFPPasswordIfNeeded()
@@ -83,6 +90,35 @@ extension AppState {
         stopTelemetryHeartbeat()
         updateService.stop()
         mcpService.stop(persistStop: false)
-        disconnectAll()
+        let finish = disconnectAll()
+        // A server that no longer answers must not keep the program open.
+        let (signals, signal) = AsyncStream.makeStream(of: Void.self)
+        Task {
+            await finish()
+            signal.yield()
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(8))
+            signal.yield()
+        }
+        for await _ in signals { return }
     }
+
+    #if os(Linux)
+    /// Notices Ethernet interfaces that come and go. macOS tells the app itself.
+    private func followInterfaces() {
+        Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                let found = await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .utility).async {
+                        continuation.resume(returning: PlatformFactory.activeEthernetInterfaces())
+                    }
+                }
+                guard let self, !self.isQuitting else { return }
+                self.links.useInterfaces(found)
+            }
+        }
+    }
+    #endif
 }

@@ -111,6 +111,9 @@ final class ServiceRunner {
     private var latest: Task<Void, Never>?
     /// Counts starts and stops, so that `then` of an earlier stop stays silent.
     private var changes: UInt64 = 0
+    /// The stops of all services that are not finished.
+    private static var unfinishedStops: [UInt64: Task<Void, Never>] = [:]
+    private static var stopCount: UInt64 = 0
 
     /// Whether the service was started and has neither been stopped nor ended.
     var isActive: Bool { current != nil }
@@ -161,11 +164,21 @@ final class ServiceRunner {
         current = nil
         run?.cancel()
         if run != nil { running?.cancel() }
-        latest = Task { @MainActor in
+        Self.stopCount &+= 1
+        let number = Self.stopCount
+        let stop = Task { @MainActor in
             await run?.stopParts()
             await running?.value
             if self.changes == change { then() }
+            Self.unfinishedStops[number] = nil
         }
+        latest = stop
+        Self.unfinishedStops[number] = stop
+    }
+
+    /// Returns when every service that was told to stop has closed its ports.
+    static func waitUntilAllStopped() async {
+        while let stop = unfinishedStops.values.first { await stop.value }
     }
 
     /// Returns when the service, if it is being stopped, has closed its ports. While it runs, this

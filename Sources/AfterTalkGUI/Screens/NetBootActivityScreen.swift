@@ -149,6 +149,9 @@ struct NetBootActivityScreen: Screen {
                 let controlsW = filterW + clearW + 8
 
                 let footerSummary: String = {
+                    if rows.isEmpty && !netBoot.recentActivity.isEmpty {
+                        return "No events match the filter."
+                    }
                     if rows.isEmpty {
                         return "No NetBoot client activity recorded yet. Hold 'N' on a PowerPC Mac or boot AppleTalk on an Apple IIgs/IIe."
                     }

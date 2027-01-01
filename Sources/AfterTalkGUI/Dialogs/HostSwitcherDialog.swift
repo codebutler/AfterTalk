@@ -178,6 +178,9 @@ struct AddRemoteHostDialog: Screen {
             maxSize: ImVec2(dialogWidth, 900),
             isModal: true
         ) { [self] in
+            OnWindowFocused {
+                appState._focusedWindow = .dialog(id: AfterTalkWindowID.addRemoteHost) { appState.remoteHost.showAddHost = false }
+            }
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
                 appState.remoteHost.showAddHost = false
             }
@@ -259,6 +262,9 @@ struct HostSwitcherDialog: Screen {
             maxSize: ImVec2(dialogWidth, 900)
         ) { [self] in
             if !isStandaloneBrowserAdmin {
+                OnWindowFocused {
+                    appState._focusedWindow = .dialog(id: AfterTalkWindowID.hostSwitcher) { appState.remoteHost.showSwitcher = false }
+                }
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) { [self] in
                     appState.remoteHost.showSwitcher = false
                 }
@@ -315,10 +321,10 @@ struct HostSwitcherDialog: Screen {
                 let canRemove = remoteIdx >= 0 && remoteIdx < appState.remoteHost.savedHosts.count
                 let canConnect = (selIdx == 0) || canRemove
 
-                KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+                KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
                     connectSelectedHost(selIdx: selIdx, remoteIdx: remoteIdx)
                 }
-                KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
+                KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
                     connectSelectedHost(selIdx: selIdx, remoteIdx: remoteIdx)
                 }
 

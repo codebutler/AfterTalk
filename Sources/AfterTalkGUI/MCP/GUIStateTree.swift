@@ -89,6 +89,7 @@ struct GUIStateTree {
         case .setupWizard: return "setup_wizard"
         case .about: return "about"
         case .updateDialog: return "update"
+        case .dialog(let id, _): return String(id.drop { $0 == "#" })
         case nil: return "none"
         }
     }

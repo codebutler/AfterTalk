@@ -359,6 +359,21 @@ extension AppState {
         openProgramLinkingWindow()
     }
 
+    /// Whether AppleTalk Tools can use the network that leads to `node`.
+    func appleTalkToolsReach(_ node: NetworkMapNode) -> Bool {
+        guard let interface = node.interfaceName, !interface.isEmpty, !isInteractiveMockMode else { return true }
+        guard case .etherTalk = AppleTalkToolTransportSpec(interface: interface, useXPC: false) else { return true }
+        return links.interfaces.contains(interface)
+    }
+
+    /// Whether the Packet Monitor sees the packets of `node`. It can't listen on the links to peers.
+    func packetMonitorReaches(_ node: NetworkMapNode) -> Bool {
+        #if !os(WASI)
+        if let interface = node.interfaceName, PeerAppleTalkNode.isPeerInterface(interface) { return false }
+        #endif
+        return appleTalkToolsReach(node)
+    }
+
     /// Opens AppleTalk Tools -> Ping pre-filled with the selected Network Map node's address.
     func pingNetworkMapNode(_ node: NetworkMapNode) {
         if let addr = node.appleTalkAddress, !addr.isEmpty {
@@ -366,9 +381,7 @@ extension AppState {
         } else {
             pingService.target = node.title
         }
-        if let iface = node.interfaceName, !iface.isEmpty, links.interfaces.contains(iface) {
-            resolverService.selectedInterface = iface
-        }
+        if let iface = node.interfaceName, !iface.isEmpty { resolverService.selectNetwork(of: iface) }
         openAppleTalkToolsWindow(tab: 4)
     }
 
@@ -383,9 +396,7 @@ extension AppState {
         } else {
             packetMonitor.searchText = node.title
         }
-        if let iface = node.interfaceName, !iface.isEmpty, links.interfaces.contains(iface) {
-            resolverService.selectedInterface = iface
-        }
+        if let iface = node.interfaceName, !iface.isEmpty { resolverService.selectNetwork(of: iface) }
         openPacketMonitorWindow()
     }
 
@@ -416,7 +427,9 @@ extension AppState {
     /// Pings a connected P2P peer (opens Ping pre-filled with a remote address when known, or Peers Activity).
     func pingP2PPeerFromNetworkMap(_ node: NetworkMapNode) {
         let snapshot = buildNetworkMapSnapshot()
-        if let childWithAddr = snapshot.nodes.first(where: { $0.parentID == node.id && $0.supportsPing }) {
+        if let childWithAddr = snapshot.nodes.first(where: {
+            $0.parentID == node.id && $0.supportsPing && appleTalkToolsReach($0)
+        }) {
             pingNetworkMapNode(childWithAddr)
         } else {
             openP2PActivityWindow()
@@ -504,7 +517,7 @@ extension AppState {
                 printToNetworkMapNode(node)
             } else if node.supportsRemoteControl {
                 openRemoteControlForNetworkMapNode(node)
-            } else if node.supportsPing {
+            } else if node.supportsPing, appleTalkToolsReach(node) {
                 pingNetworkMapNode(node)
             } else if node.p2pPeerID != nil {
                 openP2PActivityWindow()
@@ -519,6 +532,7 @@ extension AppState {
     /// Triggers a live refresh across AppleTalk NBP, Bonjour, SLP, and Remote Control discovery.
     func refreshNetworkMapDiscovery() {
         guard !isInteractiveMockMode else { return }
+        refreshInterfaces()
         startBonjourDiscovery()
         restartDiscovery()
         if !isDiscoveringRemoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
