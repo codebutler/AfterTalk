@@ -1,0 +1,66 @@
+# Temporary: an experiment on this branch only. Not for merging.
+name: Font probe
+permissions:
+  contents: read
+on:
+  push:
+    branches: [claude/project-thread-jiyugo]
+jobs:
+  program:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: |
+          docker run --rm -v "$PWD/classic:/src" -w /src ghcr.io/autc04/retro68@sha256:a7e05b23e227259da6f7eed99d54b39b4595fffe26a29ba91916350ca6d2dba3 bash -c '
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/m68k-apple-macos/cmake/retro68.toolchain.cmake &&
+            cmake --build build --target FontProbe_APPL'
+          ls -la classic/build/FontProbe.bin
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: {name: font-probe, path: classic/build/FontProbe.bin}
+  emulators:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: {path: sheepshaver, key: sheepshaver-1087827042c35d83b0098dd44c6bb04d92791519}
+      - id: snow
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with: {path: snowemu, key: snowemu-1.6.0-inquiry-37}
+      - if: steps.snow.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+          mkdir snow && curl -fsSL https://codeload.github.com/twvd/snow/tar.gz/refs/tags/v1.6.0 | tar xz -C snow --strip-components 1
+          sed -i 's/vec!\[0; 36\]/vec![0; 37]/; s/cmd\[4\]\.min(36)/cmd[4].min(37)/' snow/core/src/mac/scsi/ethernet.rs
+          test "$(grep -c 37 snow/core/src/mac/scsi/ethernet.rs)" -ge 2
+          cd snow && cargo build --release --bin snowemu && cp target/release/snowemu ..
+      - run: tar --zstd -cf emulators.tar.zst sheepshaver snowemu
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: {name: emulators, path: emulators.tar.zst, compression-level: 0}
+  mac:
+    needs: [program, emulators]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {machine: system-6.0.8, seconds: 130}
+          - {machine: system-7.5.5, seconds: 110}
+          - {machine: mac-os-8.1, seconds: 120}
+          - {machine: mac-os-9.0.4, seconds: 150}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: {merge-multiple: true}
+      - run: |
+          tar -xf emulators.tar.zst
+          mkdir -p classic/build && mv FontProbe.bin classic/build/
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends basilisk2 hfsutils xvfb xdotool imagemagick nftables \
+            libsdl2-2.0-0 xfonts-base libasound2t64 libgl1 libglx-mesa0 libegl1 libegl-mesa0 libgbm1 libxcursor1 libxi6 \
+            libxrandr2 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libvulkan1 mesa-vulkan-drivers
+          sudo cp sheepshaver/SheepShaver snowemu /usr/local/bin/
+          sudo sysctl vm.mmap_min_addr=0
+      - run: sudo python3 -u scripts/vm-lab/live_font_probe.py ${{ matrix.machine }} ${{ matrix.seconds }}

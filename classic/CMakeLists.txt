@@ -13,3 +13,6 @@ set_target_properties(ChatProbe PROPERTIES
     COMPILE_OPTIONS "-Os;-Wall;-Wextra;-Wno-multichar;-Wno-pointer-sign;--param=min-pagesize=0;-ffunction-sections"
     LINK_FLAGS "-Wl,-gc-sections -Wl,--mac-single"
 )
+
+add_application(FontProbe CREATOR ATfp font-probe/FontProbe.c font-probe/FontProbe.r font-probe/Fonts.r)
+set_target_properties(FontProbe PROPERTIES C_STANDARD 11 COMPILE_OPTIONS "${OPTIONS}" LINK_FLAGS "${LINKING}")
