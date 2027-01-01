@@ -534,6 +534,16 @@ public enum UI {
         return queuedCharacters
     }
 
+    /// Whether the user moved or pressed the mouse or typed something since the last frame.
+    public static var hasUserInput: Bool {
+        let io = ImGui.GetIO().pointee
+        return io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || io.MouseWheel != 0 || io.InputQueueCharacters.Size > 0
+            || ImGui.IsAnyMouseDown()
+    }
+
+    /// Whether the window or child shows its last line.
+    public static var isScrolledToEnd: Bool { ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 2 }
+
     private static var queuedCharacters: String {
         let queue = ImGui.GetIO().pointee.InputQueueCharacters
         guard queue.Size > 0, let data = queue.Data else { return "" }

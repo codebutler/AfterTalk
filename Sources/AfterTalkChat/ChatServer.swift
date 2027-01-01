@@ -101,6 +101,8 @@ public enum ChatServerEvent: Sendable, Equatable {
     case started(interface: String, address: AppleTalkAddress)
     /// Someone wrote something, came or went.
     case line(ChatLine)
+    /// Someone is idle now, or not any more.
+    case idle
     case stopped
 }
 
@@ -121,6 +123,8 @@ public struct ChatServerSnapshot: Sendable, Equatable {
     /// How many messages people wrote since the start.
     public let messageCount: Int
     public let lines: [ChatLine]
+    /// The nicknames of the others who are writing something to the room now.
+    public let typing: [String]
 
     /// Where Macs find the room, one place for each network.
     public var places: [(interface: String, address: AppleTalkAddress)] {
@@ -132,7 +136,7 @@ public struct ChatServerSnapshot: Sendable, Equatable {
     /// The state of a room that was opened at `startedAt`, or is closed if that is `nil`.
     public init(
         configuration: ChatServerConfiguration, room: ChatRoom, nickname: String?,
-        networks: [AppleTalkServedNetwork], startedAt: Date?, messageCount: Int
+        networks: [AppleTalkServedNetwork], startedAt: Date?, messageCount: Int, typing: [String] = []
     ) {
         isRunning = startedAt != nil
         roomName = configuration.roomName
@@ -145,6 +149,7 @@ public struct ChatServerSnapshot: Sendable, Equatable {
         sessionCount = room.sessions.count { $0.node != nil }
         self.messageCount = messageCount
         lines = room.lines
+        self.typing = typing
     }
 }
 
@@ -211,7 +216,12 @@ public actor ChatServer {
     private(set) var computerName: String
     /// For the Macs with AfterTalk Chat.
     var desk = RoomDesk()
-    private var ownSession: UInt32?
+    private(set) var ownSession: UInt32?
+    /// Who is writing something now, by session.
+    var typing: [UInt32: Typing] = [:]
+    /// When they last began, by session.
+    var typingStarts: [UInt32: ContinuousClock.Instant] = [:]
+    private var reportedIdle: Set<UInt32> = []
     private var messageCount = 0
     /// By session. One each: a client has one request for lines at a time.
     private var polls: [UInt32: Poll] = [:]
@@ -398,6 +408,7 @@ public actor ChatServer {
         room = configuration.makeRoom()
         desk = RoomDesk()
         reportedLine = 0
+        reportedIdle = []
         messageCount = 0
         if let nickname = configuration.nickname {
             ownSession = try? room.logIn(ChatLogin(nickname: nickname), from: nil, now: now(), date: clock()).session.id
@@ -428,6 +439,8 @@ public actor ChatServer {
         polls = [:]
         for poll in desk.polls.values { poll.timer.cancel() }
         desk.polls = [:]
+        for session in Array(typing.keys) { endTyping(session) }
+        typingStarts = [:]
         sentLines = [:]
         ownSession = nil
         for network in open { await network.link.close(network.socket) }
@@ -447,7 +460,7 @@ public actor ChatServer {
             nickname: ownSession.flatMap { room.session($0, from: nil)?.login.nickname } ?? configuration.nickname,
             networks: found?.map { AppleTalkServedNetwork($0, address: $0.server.flatMap { addresses[$0] }) }
                 ?? addresses.map { AppleTalkServedNetwork(interface: $0, address: $1) },
-            startedAt: startedAt, messageCount: messageCount
+            startedAt: startedAt, messageCount: messageCount, typing: typingNicknames
         )
     }
 
@@ -481,6 +494,13 @@ public actor ChatServer {
             sentLines[id] = nil
             if let poll = takePoll(id) { await reply(ChatReply.error(.session), to: poll.request) }
         }
+    }
+
+    /// Says whether the person at this computer has not touched it for a while.
+    public func setIdle(_ isIdle: Bool) async {
+        guard let ownSession, room.session(ownSession, from: nil)?.isIdle != isIdle else { return }
+        room.setIdle(isIdle, in: ownSession, now: now())
+        await publish()
     }
 
     /// Takes the person at this computer out of the room, which stays open.
@@ -524,15 +544,18 @@ public actor ChatServer {
         } catch {
             throw ChatServerError.notRunning
         }
+        endTyping(session)
     }
 
     // MARK: - People elsewhere
 
     /// Says which guests are in a shared room, and how others see this computer.
-    func setGuests(_ guests: Set<ChatGuest>, here computerName: String) async {
+    ///
+    /// - Parameter idle: Those of them who have not touched their computers for a while.
+    func setGuests(_ guests: Set<ChatGuest>, idle: Set<ChatGuest> = [], here computerName: String) async {
         guard startedAt != nil else { return }
         self.computerName = computerName
-        room.setGuests(guests, date: clock())
+        room.setGuests(guests, idle: idle, date: clock())
         await publish()
     }
 
@@ -703,6 +726,10 @@ public actor ChatServer {
             await sendLines(to: session, after: poll.after, poll.request)
         }
         await reportLines()
+        let idle = Set(room.users.filter { $0.isIdle && $0.guest == nil }.map(\.id))
+        guard idle != reportedIdle else { return }
+        reportedIdle = idle
+        await onEvent?(.idle)
     }
 
     private func reportLines() async {
@@ -721,7 +748,10 @@ public actor ChatServer {
             endPoll(session)
             sentLines[session] = nil
         }
-        desk.forgetOldVisits(now: now(), open: Set(room.sessions.map(\.id)))
+        let open = Set(room.sessions.map(\.id))
+        desk.forgetOldVisits(now: now(), open: open)
+        for session in Array(typing.keys) where !open.contains(session) { endTyping(session) }
+        typingStarts = typingStarts.filter { open.contains($0.key) }
         for id in networks.keys { networks[id]?.responder.removeExpired(now: now()) }
         await publish()
     }

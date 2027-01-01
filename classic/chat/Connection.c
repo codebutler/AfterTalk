@@ -1,8 +1,8 @@
 // Connection.c
 // One chat room, reached over AppleTalk with the protocol in docs/CLASSIC_CHAT_PROTOCOL.md.
 //
-// A connection has four requests, each with its own memory: one that waits for news, one that sends what the
-// person wrote, one for the list of people, and one to join and leave. They run in the background, and
+// A connection has five requests, each with its own memory: one that waits for news, one that sends what the
+// person wrote, one for the list of people, one that says that the person is writing, and one to join and leave. They run in the background, and
 // `RunConnections` looks at them from the event loop.
 //
 // References:
@@ -13,7 +13,7 @@
 
 enum {
     kVersion = 1,
-    kJoin = 2, kPoll = 3, kPost = 4, kPeople = 5, kLeave = 6,
+    kJoin = 2, kPoll = 3, kPost = 4, kPeople = 5, kLeave = 6, kTyping = 7,
 
     kOK = 0, kWrongVersion, kNoSession, kBadName, kTooFast, kFull, kNoText, kNoPerson, kBadRequest,
 
@@ -21,6 +21,8 @@ enum {
     kPackets = 4,               // For news and people. Answers use only as many as a request has room for
     kQueue = 4,                 // Messages that can wait to be sent
     kMaxPeople = 250,
+    kMaxWriters = 8,
+    kTypingTicks = 4 * kTicksPerSecond,  // Between two words that the person still writes. The room forgets it after twice that
     kStuckTicks = 90 * kTicksPerSecond,
     kDrainTicks = 5 * kTicksPerSecond,
 };
@@ -69,7 +71,13 @@ struct Connection {
     short peopleCount, peopleLoading, loadingTotal;
     Handle people, loading;     // `Person` records: shown, and not yet complete
 
-    Request poll, post, list, door;
+    long typingTo, toldTyping;
+    Boolean isTyping, wantsTyping;  // What the room was told last, and whether it is still to be told
+    unsigned long writersMark;      // Which others are writing, as the room told last
+    short writerCount;
+    struct { long person; Boolean isToMe; } writers[kMaxWriters];
+
+    Request poll, post, list, typing, door;
     long nextNumber;
     short queued;
     Outgoing queue[kQueue];
@@ -166,7 +174,7 @@ static OSErr Start(Connection *connection, Request *request, short operation, Bo
     // answer back quickly.
     error = ATPSend(&request->block, connection->address, (long)operation << 24 | (long)kVersion << 16,
                     (Ptr)request->request, request->end - request->request, request->buffers, request->packets,
-                    exactlyOnce, 3, operation == kLeave ? 1 : 7);
+                    exactlyOnce, 3, operation == kLeave || operation == kTyping ? 1 : 7);
     request->isRunning = error == noErr;
     request->started = Ticks();
     return error;
@@ -220,6 +228,7 @@ static void Dispose(Connection *connection) {
     if (connection->poll.reply != NULL) DisposePtr(connection->poll.reply);
     if (connection->post.reply != NULL) DisposePtr(connection->post.reply);
     if (connection->list.reply != NULL) DisposePtr(connection->list.reply);
+    if (connection->typing.reply != NULL) DisposePtr(connection->typing.reply);
     if (connection->door.reply != NULL) DisposePtr(connection->door.reply);
     if (connection->people != NULL) DisposeHandle(connection->people);
     if (connection->loading != NULL) DisposeHandle(connection->loading);
@@ -243,7 +252,7 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     connection->people = NewHandle(0);
     connection->loading = NewHandle(0);
     if (!Prepare(&connection->poll, kPackets) || !Prepare(&connection->list, kPackets)
-        || !Prepare(&connection->post, 1) || !Prepare(&connection->door, 1)
+        || !Prepare(&connection->typing, 1) || !Prepare(&connection->post, 1) || !Prepare(&connection->door, 1)
         || connection->people == NULL || connection->loading == NULL) {
         Dispose(connection);
         return NULL;
@@ -258,6 +267,7 @@ static void Leave(Connection *connection) {
     Kill(&connection->poll);
     Kill(&connection->post);
     Kill(&connection->list);
+    Kill(&connection->typing);
     Kill(&connection->door);
 }
 
@@ -281,7 +291,7 @@ static void RunLeaving(Connection *connection) {
     }
     // All of them, because each look also notes the end.
     if (!IsIdle(&connection->poll) | !IsIdle(&connection->post) | !IsIdle(&connection->list)
-        | !IsIdle(&connection->door)) return;
+        | !IsIdle(&connection->typing) | !IsIdle(&connection->door)) return;
     if (connection->state == kLeaving && connection->session != 0) {
         connection->state = kGone;
         Begin(&connection->door);
@@ -308,12 +318,71 @@ Boolean GetPerson(const Connection *connection, short index, Person *person) {
     return true;
 }
 
+// MARK: - Writing now
+
+Boolean IsTyping(const Connection *connection, long person, Boolean isDirect) {
+    short i;
+    for (i = 0; i < connection->writerCount; i++) {
+        if (connection->writers[i].person == person && (connection->writers[i].isToMe || !isDirect)) return true;
+    }
+    return false;
+}
+
+// Reads who is writing from an answer, or forgets all without one.
+static void ReadWriters(Connection *connection, Reader *answer) {
+    long old[kMaxWriters];
+    short oldCount = connection->writerCount, count, i;
+    unsigned long mark = 0;
+    if (answer != NULL) {
+        mark = Get(answer, 4);
+        count = Get(answer, 1);
+        if (!Has(answer, 5 * count)) return;
+    } else {
+        count = 0;
+    }
+    if (mark == connection->writersMark) return;
+    for (i = 0; i < oldCount; i++) old[i] = connection->writers[i].person;
+    connection->writersMark = mark;
+    connection->writerCount = count > kMaxWriters ? kMaxWriters : count;
+    for (i = 0; i < connection->writerCount; i++) {
+        connection->writers[i].person = Get(answer, 4);
+        connection->writers[i].isToMe = Get(answer, 1) & 1;
+    }
+    for (i = 0; i < oldCount; i++) ShowTyping(connection, old[i]);
+    for (i = 0; i < connection->writerCount; i++) ShowTyping(connection, connection->writers[i].person);
+}
+
+void SayTyping(Connection *connection, long to, Boolean isTyping) {
+    Boolean isKnown = connection->isTyping && connection->typingTo == to;
+    if (isTyping ? isKnown && Ticks() - connection->toldTyping < kTypingTicks : !isKnown) return;
+    connection->typingTo = to;
+    connection->isTyping = isTyping;
+    connection->toldTyping = Ticks();
+    connection->wantsTyping = true;
+}
+
+static void RunTyping(Connection *connection) {
+    Request *request = &connection->typing;
+    short result;
+    Reader answer;
+    // Whatever the room answers: it is only a courtesy, and the next one comes soon.
+    Ended(request, &result, &answer);
+    if (!connection->wantsTyping || request->isRunning) return;
+    connection->wantsTyping = false;
+    Begin(request);
+    Put(request, connection->session, 4);
+    Put(request, connection->typingTo, 4);
+    Put(request, connection->isTyping, 1);
+    Start(connection, request, kTyping, false);
+}
+
 // MARK: - Joining
 
 // Finds the room again, which can have moved to another address, and then joins.
 static void LookAgain(Connection *connection, short seconds) {
     if (!connection->hasToldTrouble) ShowNote(connection, 0, "\pThe room does not answer. Trying again.");
     connection->hasToldTrouble = true;
+    ReadWriters(connection, NULL);
     connection->state = kFinding;
     connection->nextTry = Ticks() + seconds * kTicksPerSecond;
 }
@@ -395,7 +464,9 @@ static void RunJoining(Connection *connection) {
     Kill(&connection->poll);
     Kill(&connection->list);
     Kill(&connection->post);
-    if (!IsIdle(&connection->poll) | !IsIdle(&connection->list) | !IsIdle(&connection->post)) return;
+    Kill(&connection->typing);
+    if (!IsIdle(&connection->poll) | !IsIdle(&connection->list) | !IsIdle(&connection->post)
+        | !IsIdle(&connection->typing)) return;
     connection->peopleLoading = 0;
     Begin(&connection->door);
     Put(&connection->door, connection->nonce, 4);
@@ -414,6 +485,7 @@ static void SessionEnded(Connection *connection) {
     if (connection->state != kJoined) return;
     connection->state = kJoining;
     connection->nextTry = 0;
+    ReadWriters(connection, NULL);
 }
 
 static void Failed(Connection *connection) {
@@ -449,6 +521,7 @@ static void ReadNews(Connection *connection, Reader *answer) {
         connection->lastEvent = event.number;
         ShowEvent(connection, &event);
     }
+    ReadWriters(connection, answer);
 }
 
 static void ReadPeople(Connection *connection, Reader *answer) {
@@ -555,6 +628,7 @@ static void RunJoined(Connection *connection) {
         else connection->peopleLoading = 0;
     }
     if (connection->state != kJoined) return;
+    RunTyping(connection);
 
     if (!connection->poll.isRunning && Ticks() >= connection->nextTry) {
         Request *request = &connection->poll;
@@ -564,6 +638,8 @@ static void RunJoined(Connection *connection) {
         Put(request, connection->lastEvent, 4);
         Put(request, connection->newestPeople, 4);
         Put(request, kPollSeconds, 1);
+        Put(request, IsUnattended(), 1);
+        Put(request, connection->writersMark, 4);
         if (Start(connection, request, kPoll, false) != noErr) {
             // AppleTalk was turned off, for example.
             connection->nextTry = Ticks() + kTicksPerSecond;
@@ -605,6 +681,8 @@ Boolean SendText(Connection *connection, long to, Boolean isAction, const unsign
     last->number = connection->nextNumber++;
     last->length = length > kMaxText ? kMaxText : length;
     BlockMove((Ptr)text, (Ptr)last->text, last->length);
+    // The message itself tells the room that the person has finished.
+    connection->isTyping = connection->wantsTyping = false;
     return true;
 }
 
