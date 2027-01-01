@@ -18,11 +18,11 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from live_mac import HFSDisk, Mac, Network, Server, log, print_screenshots, wait_until  # noqa: E402
+from live_mac import MENU_BAR_ROWS, HFSDisk, Mac, Network, Server, log, print_screenshots, wait_until  # noqa: E402
 from live_snow import SnowMac  # noqa: E402
 
 ROOT = Path("/var/cache/aft-live")
@@ -79,6 +79,20 @@ def say(mac: Mac, text: str, room: Server, expected: str) -> None:
     mac.type(text)
     mac.key("Return")
     room.wait_for(expected, 20, since)
+
+
+def find_link(mac: Mac) -> Optional[Tuple[int, int]]:
+    """A dot of a line under a link in the transcript, where the window opens: blue, and blue beside it."""
+    pixels = mac.pixels()
+    for y in range(45, 265):
+        row = (y - MENU_BAR_ROWS) * mac.width * 3
+        run = 0
+        for x in range(12, 320):
+            red, green, blue = pixels[row + x * 3:row + x * 3 + 3]
+            run = run + 1 if red < 60 and green < 60 and blue > 150 else 0
+            if run == 20:
+                return x, y - 3
+    return None
 
 
 def main() -> int:
@@ -151,6 +165,20 @@ def main() -> int:
                     time.sleep(1)
                     say(macs[name], "I am back", room, f"{name}: I am back")
                     macs[name].screenshot("back")
+                # A click on a web address. System 7.5.5 has no Internet Config, so there it stays plain text.
+                text = "Look at http://example.com/ (and not at http://)."
+                say(macs["Grace"], text, room, f"Grace: {text}")
+                time.sleep(3)
+                for name in ("Grace", *away):
+                    macs[name].screenshot("link")
+                place = find_link(macs["Alan"]) if "Alan" in joined else None
+                if place is not None:
+                    macs["Alan"].click(*place)
+                    time.sleep(20)
+                    macs["Alan"].screenshot("link-clicked")
+                elif "Alan" in joined:
+                    log("PROBLEM Alan: no link in the window")
+                    ok = False
             for name in joined:
                 if isinstance(macs[name], SnowMac) or name == "Alan":
                     continue

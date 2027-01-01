@@ -234,13 +234,13 @@ void CloseAllChatWindows(void) {
 
 // MARK: - Adding lines
 
-enum { kMaxRuns = 6 };  // A line break, the time, the name, a colon and the text need five
+enum { kMaxRuns = 16 };  // A line break, the time, the name, a colon and the text need five. The others are for links
 
 typedef struct {
     unsigned char text[kMaxText + 120];
     short length;
     short runs;
-    struct { short start; Style face; Boolean isGray; } run[kMaxRuns];
+    struct { short start; Style face; Boolean isGray; } run[kMaxRuns];  // Underlined: a link
 } ChatLine;
 
 static void AddRun(ChatLine *line, const unsigned char *text, short length, Style face, Boolean isGray) {
@@ -305,6 +305,7 @@ static void AddLine(Chat *chat, const ChatLine *line) {
         style->filler = 0;
         style->scrpSize = kFontSize;
         style->scrpColor.red = style->scrpColor.green = style->scrpColor.blue = shade;
+        if ((line->run[i].face & underline) != 0 && gHasColor) style->scrpColor.blue = 0xCCCC;
     }
     TESetSelect(32767, 32767, chat->transcript);
     TEStyleInsert((Ptr)line->text, line->length, styles, chat->transcript);
@@ -312,6 +313,17 @@ static void AddLine(Chat *chat, const ChatLine *line) {
     TESetSelect(start, end, chat->transcript);
     ScrollTo(chat, follows ? 32767 : position);
     SetPort(port);
+}
+
+// What somebody wrote, with the web addresses in it underlined.
+static void AddWords(ChatLine *line, const unsigned char *text, short length, Style face) {
+    short from = 0, start, end;
+    while (line->runs + 3 <= kMaxRuns && CanOpenLinks() && FindLink(text, length, from, &start, &end)) {
+        AddRun(line, text + from, start - from, face, false);
+        AddRun(line, text + start, end - start, face | underline, false);
+        from = end;
+    }
+    AddRun(line, text + from, length - from, face, false);
 }
 
 static void BeginLine(const Chat *chat, ChatLine *line) {
@@ -347,12 +359,12 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     case kEventMessage:
         AddString(&line, event->name, bold);
         AddString(&line, "\p: ", bold);
-        AddRun(&line, event->text, event->length, normal, false);
+        AddWords(&line, event->text, event->length, normal);
         break;
     case kEventAction:
         AddString(&line, event->name, italic);
         AddString(&line, "\p ", italic);
-        AddRun(&line, event->text, event->length, italic, false);
+        AddWords(&line, event->text, event->length, italic);
         break;
     case kEventCame: case kEventLeft: case kEventLost:
         CopyString(words, event->name, 31);
@@ -504,6 +516,28 @@ void ActivateChatWindow(WindowPtr window, Boolean active) {
     InvalRect(&box);
 }
 
+// Opens the web address at a place in the transcript, if there is one. Only the program underlines text there.
+static void OpenLinkAt(Chat *chat, short offset) {
+    unsigned char line[kMaxText + 120];
+    const unsigned char *text;
+    TextStyle style;
+    short height, ascent, first = offset, last = offset, start, end = 0, all = (*chat->transcript)->teLength;
+    if (offset >= all) return;
+    TEGetStyle(offset, &style, &height, &ascent, chat->transcript);
+    if ((style.tsFace & underline) == 0) return;
+    text = (const unsigned char *)*(*chat->transcript)->hText;
+    while (first > 0 && text[first - 1] != '\r') first--;
+    while (last < all && text[last] != '\r') last++;
+    if (last - first > (short)sizeof line) return;
+    BlockMove((Ptr)text + first, (Ptr)line, last - first);
+    while (FindLink(line, last - first, end, &start, &end)) {
+        if (offset - first >= start && offset - first < end) {
+            OpenLink(line + start, end - start);
+            return;
+        }
+    }
+}
+
 void ClickInChatWindow(WindowPtr window, const EventRecord *event) {
     Chat *chat = ChatOf(window);
     Point where = event->where;
@@ -528,6 +562,10 @@ void ClickInChatWindow(WindowPtr window, const EventRecord *event) {
     } else if (PtInRect(where, &layout.transcript)) {
         if (chat->writes) FocusText(chat, false);
         TEClick(where, extends, chat->transcript);
+        // A click that selected nothing
+        if (!extends && (*chat->transcript)->selStart == (*chat->transcript)->selEnd) {
+            OpenLinkAt(chat, TEGetOffset(where, chat->transcript));
+        }
     } else if (PtInRect(where, &layout.input)) {
         if (!chat->writes) FocusText(chat, true);
         TEClick(where, extends, chat->input);

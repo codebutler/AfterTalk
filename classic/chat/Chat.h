@@ -8,6 +8,7 @@
 // - Connection.c    one chat room, over AppleTalk
 // - RoomList.c      the window with the rooms on the network
 // - ChatWindow.c    the window with a conversation
+// - Links.c         web addresses in messages
 // - Support.c       text, settings and notifications
 
 #ifndef AFTERTALK_CHAT_H
@@ -59,6 +60,16 @@ void SaveSettings(void);
 // Blinks our icon in the menu bar until the program comes to the front.
 void Notify(void);
 void EndNotice(void);
+
+// MARK: - Links.c
+
+enum { kMaxLink = 240 };  // A Pascal string with `http://` before it
+
+// Whether a click can open a web address on this Mac.
+Boolean CanOpenLinks(void);
+// Finds the first web address at or after `from`.
+Boolean FindLink(const unsigned char *text, short length, short from, short *start, short *end);
+void OpenLink(const unsigned char *text, short length);
 
 // MARK: - Connection.c
 
