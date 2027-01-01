@@ -21,9 +21,8 @@ public struct TextLook: OptionSet, Sendable, Hashable {
         }
         if contains(.underline), !text.allSatisfy({ $0 == " " }) {
             let y = position.y + size - 1, width = width ?? font.pointee.CalcTextSizeA(size, .greatestFiniteMagnitude, 0, text).x
-            drawList.pointee.AddLine(
-                ImVec2(position.x, y), ImVec2(position.x + width, y), color, contains(.bold) ? 1.5 : 1
-            )
+            // Not `ImDrawList.AddLine`: its default argument, used in this module, crashes the browser build's compiler.
+            CImGui_DrawListAddLine(drawList, position.x, y, position.x + width, y, color, contains(.bold) ? 1.5 : 1)
         }
     }
 }
