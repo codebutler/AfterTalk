@@ -598,7 +598,7 @@ AfterTalk works in both directions over AFP 1.1 through 3.2 (AppleTalk and TCP/I
 Share local folders and classic Mac disk images as AppleShare volumes for System 6 through Mac OS X and Apple IIgs clients. AfterTalk also automatically advertises server-side catalog search (`FPCatSearch` / `FPCatSearchExt`) on AFP 2.1+ volumes so Classic Mac **Find File / Sherlock (⌘F)** and Mac OS X Finder searches run fast on the server.
 
 1. Open **Settings → AppleShare** (click **Stop** first if the server is already running).
-2. Set **Server Name** (for example `AfterTalk`) and choose the transport(s) under **Share on**. **TCP/IP Only** shares without AppleTalk. On macOS it needs neither the helper nor access to the Ethernet device, but only Macs that can reach AppleShare over TCP/IP find the server.
+2. Set **Server Name** (for example `AfterTalk`). The server appears on every network that AfterTalk uses, and on networks you connect later.
 3. Under **Shared Volumes**, click **Add…** to add a local **Folder…**, a read-only classic **Disk Image…** (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, or Disk Copy 6.x NDIF — or drag and drop a disk image onto the window), or a bridged **Remote AFP Server…** (picking a compatible TCP saved server or choosing **Add New Server…** for Mac OS X 10.6+, Netatalk, or NAS — with zero host OS mounting, Keychain password storage, and lossless dual-fork and FinderInfo preservation).
 4. Double-click any shared volume (or click **Edit…**) to customize its **Volume Name**, read-only flag, peer access rules, optional **Max Size (GB)** cap, or **Time Machine Target** (advertises `_adisk._tcp` via Bonjour for Mac OS X 10.5–10.7 Time Machine backups when TCP/IP and Bonjour are enabled on a read-write folder).
 5. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests**; guests can open and copy files, but change them only on volumes where you turn on **Guests can change files** in **Edit…**), then click **Start**. An account needs a password: sharing does not start while one is empty. Passwords are kept in the Keychain on macOS and in an encrypted file on Linux, and restored at launch.
@@ -628,12 +628,12 @@ Click **Activity…** in **Settings → AppleShare** (or choose **Activity…** 
 
 ```bash
 # Share a local folder and a classic disk image as live read-only AFP volumes
-aft afp serve --interface en0 --tcp --name AfterTalk \
+aft afp serve --tcp --name AfterTalk \
   --volume "$HOME/Shared Files:Shared Files" \
   --image "$HOME/Images/MacOS922.iso:Mac OS 9.2.2 Install"
 
 # Bridge an AFP-over-TCP-only server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs over AppleTalk
-AFTERTALK_PROXY_PASSWORD="secret" aft afp serve --interface en0 --name "Snow Leopard Bridge" \
+AFTERTALK_PROXY_PASSWORD="secret" aft afp serve --name "Snow Leopard Bridge" \
   --proxy-volume "afp://alex@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD"
 ```
 
@@ -940,7 +940,7 @@ AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appe
 ## Save a printout as a PDF
 
 1. In AfterTalk, open **Settings → Printing** and select the **Virtual Printers** tab. If the printers are running, click **Stop** before you change their settings.
-2. Enter a **Base Name** you’ll recognize, such as `AfterTalk`. Under **Share on**, choose the network connection the vintage Mac uses.
+2. Enter a **Base Name** you’ll recognize, such as `AfterTalk`. The printers appear on every network that AfterTalk uses.
 3. Select the printers to offer. Choose **LaserWriter (PostScript)** for Macs with the [LaserWriter 8](https://macintoshgarden.org/apps/laserwriter-driverssofts) driver, and the ImageWriter, DeskWriter or StyleWriter models that match the Mac’s other printer drivers.
 4. Set **Destination** to **Save as PDF**. Click **Choose…** next to **Output Folder**, pick a folder and click **Start**.
 
@@ -985,7 +985,7 @@ Incoming AirPrint jobs (`image/urf` Apple Raster, `image/pwg-raster`, `applicati
 To share AppleTalk printers over AirPrint from the desktop app:
 
 1. Open **Settings → Printing** and switch to the **AirPrint Bridge** tab.
-2. Select the AppleTalk interface under **AppleTalk Interface** and click **Discover** (or **Add…** to enter an AppleTalk printer manually).
+2. Click **Discover** to find the printers on every network (or **Add…** to enter an AppleTalk printer manually).
 3. Check **Share** next to each printer you want to publish over AirPrint, and check **Color** for color-capable printers (such as a Color ImageWriter II or DeskWriter 660C).
 4. Keep **Advertise over Bonjour (`_ipp._tcp`)** checked (default port `8631`) and click **Start**.
 
@@ -1019,16 +1019,14 @@ Open it from **Utilities → LaserWriter Utility…** (or **Print Server → Las
 
 ## Run a printer or AirPrint bridge from Terminal
 
-Replace `en0` with the network interface connected to your AppleTalk network.
-
 Save LaserWriter printouts as PDF files in `~/Downloads/Prints`:
 
 ```bash
-aft print serve --interface en0 --type laserwriter \
+aft print serve --type laserwriter \
   --output-format pdf --output-dir ~/Downloads/Prints
 ```
 
-Query, configure, download fonts, or open an interactive PostScript console on a LaserWriter over PAP with `aft print utility`:
+Query, configure, download fonts, or open an interactive PostScript console on a LaserWriter over PAP with `aft print utility`. Replace `en0` with the network interface that the printer is connected to:
 
 ```bash
 aft print utility info --interface en0 "LaserWriter 16/600 PS"
@@ -1037,14 +1035,14 @@ aft print utility startup-page --interface en0 "LaserWriter 16/600 PS" --disable
 aft print utility exec --interface en0 -p "LaserWriter 16/600 PS" "statusdict begin pagecount == end"
 ```
 
-Discover and share every AppleTalk printer on `en0` over AirPrint / IPP 2.0 (port `8631`):
+Discover and share every AppleTalk printer on your networks over AirPrint / IPP 2.0 (port `8631`):
 
 ```bash
 # Preview discoverable AppleTalk printers and their AirPrint URIs
-aft print airprint list --interface en0
+aft print airprint list
 
 # Start the AirPrint / IPP 2.0 bridge
-aft print airprint --interface en0
+aft print airprint
 ```
 
 See [`aft print`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-print--appletalk-pap-lpr--airprint) in the [CLI reference](https://codebutler.github.io/AfterTalk/docs/cli/) for all discovery, status, send, LaserWriter Utility, CUPS, LPR, and AirPrint options.
@@ -1807,8 +1805,8 @@ See [`aft talk dialin`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-tal
 ### Start the gateway
 
 1. Open **Settings → MacIP**.
-2. Set **Gateway Name**, choose the **Interface** connected to the Mac (Ethernet, TashTalk LocalTalk, or LocalTalk over UDP), keep **Subnet** at `192.168.199.0/24` (or another unused private range), and set a **DNS** server (such as `1.1.1.1`).
-3. Click **Start**. The gateway address is `192.168.199.1` by default — use that address for [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/docs/retro-proxy/) or TCP/IP AppleShare from the vintage Mac. Only AfterTalk’s own services are reachable there (their standard ports, and the ports set in Settings when the gateway starts), not other services on your computer. Under `aft daemon`, the ports of its own file sharing, printing, and Retro Proxy services count, and `"additional_host_ports": [8080]` in the `macip` or `arap` (dial-in) service adds others.
+2. Set **Gateway Name**, keep **Subnet** at `192.168.199.0/24` (or another unused private range), and set a **DNS** server (such as `1.1.1.1`).
+3. Click **Start**. The gateway runs on every network that AfterTalk uses: Ethernet, LocalTalk over UDP, and TashTalk. The gateway address is `192.168.199.1` by default — use that address for [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/docs/retro-proxy/) or TCP/IP AppleShare from the vintage Mac. Only AfterTalk’s own services are reachable there (their standard ports, and the ports set in Settings when the gateway starts), not other services on your computer. Under `aft daemon`, the ports of its own file sharing, printing, and Retro Proxy services count, and `"additional_host_ports": [8080]` in the `macip` or `arap` (dial-in) service adds others.
 
 ![MacIP settings in AfterTalk with the gateway running](https://codebutler.github.io/AfterTalk/gui/light/06-macip.png)
 ![MacIP settings in AfterTalk with the gateway running](https://codebutler.github.io/AfterTalk/gui/dark/06-macip.png)
@@ -1827,8 +1825,10 @@ Open any TCP/IP app to trigger lease assignment, and click **Leases…** in MacI
 *The TCP/IP control panel on Mac OS 9.2.2 with an address from AfterTalk*
 
 ```bash
-aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
+aft macip start --subnet 192.168.199.0/24 --dns 1.1.1.1
 ```
+
+Without `--interface`, it runs on every Ethernet network and on LocalTalk over UDP.
 
 See [`aft macip`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-macip--macip-gateway) in the [CLI reference](https://codebutler.github.io/AfterTalk/docs/cli/) for all subnet, lease pool, DNS, and MTU flags.
 
@@ -1852,8 +1852,8 @@ AfterTalk can set a vintage Mac’s clock over the network. Mac OS 8.5 through 9
 ## System 6 through Mac OS 8.1
 
 1. In **Settings → Time**, select **Enable TimeLord over AppleTalk**.
-2. Enter a **Server Name**, select the **Interface** connected to the Mac and choose **Local Time (System 6 / Classic)**. If the client applies its own time zone correction, use **GMT / UTC (Netatalk default)**.
-3. Click **Start**. On the Mac, use a TimeLord client such as [Tardis](https://macintoshgarden.org/apps/tardis-and-timelord) to find the server and set the clock.
+2. Enter a **Server Name** and choose **Local Time (System 6 / Classic)**. If the client applies its own time zone correction, use **GMT / UTC (Netatalk default)**.
+3. Click **Start**. The server answers on every network that AfterTalk uses, and on networks you connect later. On the Mac, use a TimeLord client such as [Tardis](https://macintoshgarden.org/apps/tardis-and-timelord) to find the server and set the clock.
 
 You can enable both services if your Macs span several generations.
 
@@ -2001,7 +2001,7 @@ AfterTalk implements the Apple II Workstation Card and Apple IIgs ROM 01/03 disk
 2. Place your ProDOS 8 or GS/OS startup files in an `A2FILES` subfolder (or choose a custom **Volume Folder**). Without either, the boot folder itself is shared read-only. The volume is named `A2BOOT`; if you change that, ProDOS 8 needs a letter followed by up to 14 letters, digits or periods.
 
    To start ProDOS 8, each user needs a startup settings file at `USERS/<name>/SETUP/ATINIT`, where the folder for guests is literally named `<ANY USER>`. The file names the program to start, such as `/A2BOOT/BASIC.SYSTEM`.
-3. Open **Settings → NetBoot → Apple IIgs / IIe**, select **Enable Apple IIgs / Apple IIe NetBoot (a2boot over AppleTalk ATP)**, pick your **Boot Folder** and AppleTalk **Interface**, and click **Rescan** to verify the Stage 0–2 boot files.
+3. Open **Settings → NetBoot → Apple IIgs / IIe**, select **Enable Apple IIgs / Apple IIe NetBoot (a2boot over AppleTalk ATP)**, pick your **Boot Folder**, and click **Rescan** to verify the Stage 0–2 boot files.
 4. Keep **Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)** checked. With **Allow Guest** checked and **Username** / **Password** left blank, the startup volume advertises strictly Guest (`No User Authent`) with no built-in fallback user. To require authenticated login instead, uncheck **Allow Guest** and enter a custom non-default **Username** and **Password** (up to 8 ASCII characters, stored in Keychain / encrypted vault). Click **Start**, and in the Apple IIgs Control Panel → **Slots** set **Slot 1** (or **Slot 2**) to **AppleTalk**, **Slot 7** to **AppleTalk**, and **StartUp** to **AppleTalk**.
 
 > **Live-verified on Apple IIgs ROM 03:** Diskless `a2boot` Stage 0–2 (`ProDOS16 Boot Blocks` + `ProDOS16 Image`) through *File Server Log On V1.5*, AFP 2.0 Guest login, `ATINIT` startup, `BASIC.SYSTEM` boot, `CAT` listing, and bidirectional ProDOS file reads/writes have been verified live end-to-end in headless GSport over LToUDP (`239.192.76.84:1954`).
@@ -2028,10 +2028,10 @@ To inspect discovered PowerPC `.nbi` bundles and Apple II `a2boot` files before 
 aft netboot list --images-dir ~/NetBoot
 ```
 
-To run standalone Apple IIgs / Apple IIe diskless NetBoot over TashTalk or LToUDP (without binding privileged UDP ports `67`/`69`):
+To start only Apple IIgs and Apple IIe computers, on every network or through a TashTalk adapter (this does not need the privileged UDP ports `67` and `69`):
 
 ```bash
-aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface ltoudp
+aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot
 aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface tashtalk:/dev/cu.usbserial-FT1234
 ```
 
@@ -2238,6 +2238,8 @@ Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share
 | `--aurp-local-port <port>`      | Local UDP port for AURP peering (default `387`).                                                                        |
 | `--transport <kind>`            | Explicitly pick a transport (`ethertalk`, `ltoudp`, `tashtalk`, `aurp`, or `tcp` / `udp` where supported).              |
 
+Without any of these flags, `aft afp serve`, `aft print serve`, `aft print airprint`, `aft netboot serve --apple2`, `aft time serve` and `aft macip start` run on **every network at once**: each Ethernet network and LocalTalk over UDP. They follow networks that come and go while they run. TashTalk adapters and AURP tunnels are used only when you name them.
+
 ***
 
 ## `aft talk` — AppleTalk diagnostics & dial-in
@@ -2339,14 +2341,14 @@ Run a headless AppleShare / AFP 1.1–3.2 server over EtherTalk, LToUDP, TashTal
   - `-v, --volume <local_path:VolumeName>` (repeatable) — share a local directory
   - `--image <path[:VolumeName]>` (repeatable) — serve a classic Mac disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2 / NDIF) as a live read-only AFP volume
   - `--proxy-volume <afp://[user@]host[:port]/VolumeName[?name=DisplayName&ro=1]>` (repeatable) — bridge a remote AFP-over-TCP server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs with zero host mounting
-- **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|tcp>`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <239.192.76.84>`, `--ltoudp-port <1954>`, `--serial-device`, `--local-node`, `--network <65280>`, `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>`, `--no-bonjour`, `--no-slp`
+- **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|aurp|tcp>`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <group[:port]>`, `--serial-device`, `--aurp` (each picks one network; without them the server is on every AppleTalk network), `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>`, `--no-bonjour`, `--no-slp`
 - **Time Machine & quotas:** `--time-machine` (advertise writable `--volume` shares as native Time Machine `_adisk._tcp` targets via Bonjour; enables TCP/DSI automatically and cannot be combined with `--read-only`), `--quota-mb <MB>` (optional per-volume maximum capacity reported in `FPGetVolParms` and enforced on writes)
 - **Access & policies:** `--read-only`, `--auth-user <user>` (password in `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--guest-write` (guests may otherwise only read), `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
 - **Real-hardware quirk guards:** `--legacy-volume-cap <none|2gb|4gb>`, `--uam-policy <uniform|all|strict-tcp|modern-tcp>` (`uniform`, the default, leaves Cleartext out on TCP/IP), `--appletalk-uams <list>`, `--tcp-uams <list>`, `--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`
 
 ```bash
 AFTERTALK_SERVER_PASSWORD="secret" AFTERTALK_PROXY_PASSWORD="secret2" aft afp serve \
-  --interface en0 --tcp --name "Archive Server" \
+  --tcp --name "Archive Server" \
   --auth-user alex --no-guest \
   --volume "$HOME/VintageApps:Vintage Apps" \
   --image "$HOME/Images/MacOS922.iso:Mac OS 9.2.2 Install" \
@@ -2435,7 +2437,7 @@ Discover classic AppleTalk printers, send files to vintage printers, host virtua
 
 ```bash
 # Host all classic virtual printers plus LPR, saving printouts as PDFs
-aft print serve --interface en0 --type all --lpr --green-bar \
+aft print serve --type all --lpr --green-bar \
   --output-format pdf --output-dir "$HOME/Prints"
 
 # Send a PDF to a physical LaserWriter on your AppleTalk network
@@ -2446,10 +2448,10 @@ aft print utility download-font --interface en0 -p "LaserWriter 16/600 PS" ./Fon
 aft print utility exec --interface en0 -p "LaserWriter 16/600 PS" "statusdict begin pagecount == end"
 
 # Bridge all discovered AppleTalk printers onto AirPrint / IPP 2.0 & IPP Everywhere (port 8631)
-aft print airprint --interface en0
+aft print airprint
 
 # Bridge a specific Color ImageWriter II without auto-discovery
-aft print airprint --interface en0 \
+aft print airprint \
   --printer "Color ImageWriter II:ImageWriter" --type imagewriter --color
 ```
 
@@ -2547,7 +2549,7 @@ Give LocalTalk or AppleTalk-only Macs IPv4 internet access using zero-root users
 - **`aft macip start`**: `-i/--interface <iface|ltoudp|tashtalk:///dev/...>`, `--subnet <192.168.199.0/24>`, `--gateway-ip <ip>`, `--pool-start <ip>`, `--pool-end <ip>`, `--dns <ip>`, `--secondary-dns <ip>`, `--name <AfterTalk MacIP>`, `--zone <*>`, `--socket <72>`, `--mtu <576>`, `--lease-duration <3600>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable, 1-65535; lets clients reach a service on a non-standard port of this computer).
 
 ```bash
-aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
+aft macip start --subnet 192.168.199.0/24 --dns 1.1.1.1
 ```
 
 ***
@@ -2600,7 +2602,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft time query` | Query an SNTP or TimeLord server                               | `--sntp <host>`, `--port <123>`, `--ntp-version <4>`, `-i/--interface <iface>`, `--server <name\|addr>`, `--zone <*>`, `--gmt`, `--timeout <3.0>`                                                                                                           |
 
 ```bash
-aft time serve --interface en0 --sntp-port 123
+aft time serve --sntp-port 123
 aft time query --sntp 127.0.0.1 --port 123
 ```
 
@@ -2691,7 +2693,7 @@ Wants=network-online.target
 Type=simple
 User=pi
 Environment="AFTERTALK_SERVER_PASSWORD=changeme"
-ExecStart=/usr/bin/aft afp serve --interface eth0 --tcp --name "Pi AppleShare" --auth-user pi --no-guest --volume /srv/mac-share:Shared
+ExecStart=/usr/bin/aft afp serve --tcp --name "Pi AppleShare" --auth-user pi --no-guest --volume /srv/mac-share:Shared
 Restart=on-failure
 RestartSec=5
 SupplementaryGroups=aftertalk
@@ -3031,6 +3033,7 @@ For first-time pairing, pass `--pair aftadmin1...` once to register the client�
 When managing services and transports through MCP tools (`talk_list_interfaces`, `service_start`, `service_action`, `service_status`):
 
 - **One status format:** `service_status` and `service_action` answer with the same fields for a service of the desktop app (`gui:file_sharing`, `gui:router`, …) as for one that `aft mcp` or the daemon runs. The app adds `gui_service_id`, `kind`, `managed_by`, and `is_running`; while one of its services is stopped, the rest of the status is left out.
+- **Services on every network (`afp_server`, `print_server`, `airprint_bridge`, `netboot` for the Apple II, `macip`, `time_server`):** Without `transport`, these services run on every Ethernet network and on LocalTalk over UDP, and follow networks that come and go. The `networks` list in `service_status` has an entry for each, with its `interface` and `address`. `problem` tells why the service does not run there, and `same_network_as` names another interface that serves the same network. Pass `transport` to use one network only.
 - **Zero-root UDP Ethernet (QEMU) router ports (`router`):** Pass string specs (`"udp-eth://127.0.0.1:15000:110-115:QEMU Lab"` or `"udp://127.0.0.1:15000:nonseed"`) or structured port objects (`{kind: "udp-eth", interface: "127.0.0.1:15000", seed_mode: "seed", network_range: "110-115", zones: ["QEMU Lab"]}`) in `service_start(kind: "router")` to bridge QEMU `-netdev dgram` Classic Mac VMs to P2P, EtherTalk, LToUDP, TashTalk, ARAP, and AURP without elevated privileges.
 - **TashTalk adapters & hotplug:** Omit `serial_device` (or pass `"auto"`) on `type: "tashtalk"` transports to use the only USB serial port, or choose one from `talk_list_interfaces`, and configure `tashtalk@auto:<net>:<zone>` plus optional `tashtalk_hotplug: false` on `router` services (whose `service_status` counters include `bogus_source_drops`).
 - **Passwords from the environment (`password_env` and the other `…_env` arguments):** The variable's name must begin with `AFTERTALK_`, so an assistant cannot send any other secret of this computer to a server. `credentials.mode: "env"` without `password_env` uses `AFTERTALK_PASSWORD`; nothing is taken from the environment unless a call asks for it. For AFP servers that accept passwords only unencrypted, pass `uam: "cleartext"` where the tool has it, or `allow_cleartext_password: true` in `credentials`. Timbuktu Pro 1.x–2.x hosts need the same argument, because their passwords can be read by others on the network.
