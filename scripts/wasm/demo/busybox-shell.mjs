@@ -27,6 +27,7 @@ import {
   createSab,
   createServicer,
   createYoreFSAdapter,
+  movedOn,
   raiseSignal,
 } from './sync-vfs-bridge.mjs';
 import { dirname, normalizePath } from './yorefs.mjs';
@@ -281,8 +282,13 @@ function fileStream(vfs, { path, position, append }) {
   return {
     ...EMPTY_STREAM,
     async read(size = Infinity) {
-      const bytes = await vfs.read(path, Number(Atomics.load(position, 0)), Math.min(size, READ_SIZE));
-      Atomics.add(position, 0, BigInt(bytes.length));
+      let from;
+      let bytes;
+      // When another program has read the same bytes meanwhile, they are its own.
+      do {
+        from = Atomics.load(position, 0);
+        bytes = await vfs.read(path, Number(from), Math.min(size, READ_SIZE));
+      } while (!movedOn(position, from, bytes.length));
       return bytes.length > 0 ? bytes : null;
     },
     write(bytes) {

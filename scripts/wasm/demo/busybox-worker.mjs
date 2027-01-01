@@ -27,7 +27,7 @@
 //   { bytes, position }    — the text of a here-document
 //   { terminal: true }     — `/dev/tty`
 
-import { SyncVfsClient, NET_ERR, AT_END, sharedPosition } from './sync-vfs-bridge.mjs';
+import { SyncVfsClient, NET_ERR, AT_END, movedOn, sharedPosition } from './sync-vfs-bridge.mjs';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -447,8 +447,13 @@ class SyncVfsFile {
     try {
       const maxChunk = Math.max(4096, (this.vfs.capacity || 1048576) - 4096);
       const want = Math.min(size, maxChunk);
-      const data = this.vfs.read(this.path, Number(this.pos), want);
-      this.pos += BigInt(data.length);
+      let from;
+      let data;
+      // When another program has read the same bytes meanwhile, they are its own.
+      do {
+        from = this.pos;
+        data = this.vfs.read(this.path, Number(from), want);
+      } while (!movedOn(this.position, from, data.length));
       return { ret: 0, data };
     } catch (e) {
       return { ret: errnoOf(e), data: new Uint8Array(0) };

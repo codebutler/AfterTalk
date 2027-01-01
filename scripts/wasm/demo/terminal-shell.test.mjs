@@ -1017,6 +1017,21 @@ test('programs in a group, loop or function use its redirections', async () => {
   assert.deepEqual(await Promise.all(cases.map(([line]) => outputOf(line))), cases.map(([, output]) => output));
 });
 
+test('programs that read a slow file together get each byte once', async () => {
+  const { shell, run } = await startShell();
+  try {
+    const { read } = shell._vfsAdapter;
+    shell._vfsAdapter.read = async (...args) => {
+      await new Promise((resolve) => { setTimeout(resolve, 5); });
+      return read(...args);
+    };
+    const { stdout } = await run('seq 1000001 1020000 > f; exec 3< f; cat <&3 > a | cat <&3 > b; cat a b | sort | cmp - f && echo same');
+    assert.equal(stdout, 'same\n');
+  } finally {
+    shell.dispose();
+  }
+});
+
 test('a pipeline ends when its last stage stops reading', async () => {
   const cases = [
     ['while :; do echo x; done | head -n 1', 'x\n'],

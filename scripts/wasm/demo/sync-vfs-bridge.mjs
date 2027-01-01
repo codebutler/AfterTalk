@@ -128,6 +128,11 @@ export function sharedPosition(position) {
   return shared;
 }
 
+/** Moves `position` on from `from` by `count` bytes. False when another program has moved it since `from` was read. */
+export function movedOn(position, from, count) {
+  return Atomics.compareExchange(position, 0, from, from + BigInt(count)) === from;
+}
+
 export function viewsOf(buffer, byteOffset = 0, byteLength = buffer.byteLength - byteOffset) {
   return {
     ctrl: new Int32Array(buffer, byteOffset, HEADER_SLOTS),
