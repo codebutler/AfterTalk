@@ -238,10 +238,12 @@ public enum DaemonServiceSnapshots {
             "port": .int(Int(snap.boundPort)),
             "advertised_host": .string(snap.advertisedHost),
             "bonjour_enabled": .bool(snap.bonjourEnabled),
+            "networks": encodeNetworks(snap.networks),
             "printers": .array(snap.printers.map { p in
                 .object(encodeAirPrintPrinter(p, of: snap).merging([
                     "zone": .string(p.zone),
                     "address": .string(p.address),
+                    "interface": .string(p.interface),
                     "uuid": .string(p.deterministicUUID),
                 ]) { $1 })
             }),

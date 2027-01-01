@@ -77,6 +77,32 @@ struct PrintCommand: AsyncParsableCommand {
         }
     }
 
+    /// Finds `target` on one of several networks. An address alone does not tell on which, so then
+    /// `interface` is empty.
+    static func resolvePrinter(
+        target: String, explicitType: ClassicPrinterType?, zone: String, clients: [AppleTalkClient]
+    ) async throws -> (name: String, address: AppleTalkAddress, printerType: ClassicPrinterType, interface: String) {
+        let isAddress = (try? AddressParser.parseAddress(target)) != nil
+        return try await withThrowingTaskGroup { group in
+            for client in clients {
+                group.addTask {
+                    let found = try await resolvePrinter(target: target, explicitType: explicitType, zone: zone, client: client)
+                    return (found.name, found.address, found.printerType, isAddress ? "" : client.interface)
+                }
+            }
+            var problem: any Error = ValidationError("No AppleTalk network can be used.")
+            while let result = await group.nextResult() {
+                switch result {
+                case .success(let found):
+                    group.cancelAll()
+                    return found
+                case .failure(let error): problem = error
+                }
+            }
+            throw problem
+        }
+    }
+
     /// Shared discovery runner for `aft print list` and `aft print discover`.
     static func runDiscovery(
         parent: PrintCommand,

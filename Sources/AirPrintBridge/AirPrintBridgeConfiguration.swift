@@ -37,6 +37,8 @@ public struct AirPrintBridgedPrinterConfig: Codable, Equatable, Hashable, Sendab
     public var zone: String
     /// Optional cached `net.node.socket` display/direct address from NBP discovery.
     public var address: String
+    /// The network on which the printer was found, looked at first. Any network can have it if this is empty.
+    public var interface: String
     /// Whether this printer supports color printing (`Color=T`, `SRGB24`, 4-color ribbon/CMYK).
     public var colorSupported: Bool
     /// Whether this printer is actively shared via AirPrint ("Share via AirPrint" toggle).
@@ -50,6 +52,7 @@ public struct AirPrintBridgedPrinterConfig: Codable, Equatable, Hashable, Sendab
         printerType: ClassicPrinterType = .laserWriter,
         zone: String = "*",
         address: String = "",
+        interface: String = "",
         colorSupported: Bool? = nil,
         enabled: Bool = true
     ) {
@@ -62,6 +65,7 @@ public struct AirPrintBridgedPrinterConfig: Codable, Equatable, Hashable, Sendab
         let cleanZone = Self.trimWhitespace(zone)
         self.zone = cleanZone.isEmpty ? "*" : cleanZone
         self.address = Self.trimWhitespace(address)
+        self.interface = interface
         self.colorSupported = colorSupported ?? Self.defaultColorSupport(for: printerType)
         self.enabled = enabled
         let requestedSlug = id.map { Self.makeSlug($0) } ?? ""

@@ -628,19 +628,12 @@ final class AppState {
         }
 
         // Virtual Classic AppleTalk Printers & AirPrint Bridge
-        let printIfaces = printSharingInterfaces
         if printSharingService.autoStart && !printSharingService.isRunning && !printSharingService.isStarting {
             printSharingService.start(on: serviceNetworks)
         }
         if printSharingService.autoStartAirPrint && printSharingService.enableAirPrintBridge
             && !printSharingService.isAirPrintRunning && !printSharingService.isAirPrintStarting {
-            let iface = (!printSharingService.airPrintInterface.isEmpty && printIfaces.contains(printSharingService.airPrintInterface))
-                ? printSharingService.airPrintInterface
-                : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
-            printSharingService.startAirPrintBridge(
-                availableInterfaces: printIfaces,
-                useXPC: shouldUseHelper(forInterface: iface)
-            )
+            printSharingService.startAirPrintBridge(on: serviceNetworks)
         }
 
         // Retro HTTP Proxy & TLS Bridge

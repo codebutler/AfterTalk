@@ -150,12 +150,7 @@ extension GUIMCPBackend {
                 appState.printSharingService.start(on: appState.serviceNetworks)
 
             case "gui:airprint_bridge":
-                let svc = appState.printSharingService
-                let iface = svc.airPrintInterface.isEmpty ? appState.links.defaultInterface : svc.airPrintInterface
-                svc.startAirPrintBridge(
-                    availableInterfaces: appState.printSharingInterfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                appState.printSharingService.startAirPrintBridge(on: appState.serviceNetworks)
 
             case "gui:time_server":
                 appState.timeServerService.start(on: appState.serviceNetworks)

@@ -631,4 +631,9 @@ public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendabl
     public var servers: [Server] {
         get async { await places.compactMap(\.server) }
     }
+
+    /// The servers that run now, only one for a network that is reached through several interfaces.
+    public var serversByNetwork: [Server] {
+        get async { await places.filter { $0.sameNetworkAs == nil }.compactMap(\.server) }
+    }
 }

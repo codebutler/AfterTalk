@@ -238,7 +238,7 @@ struct ServiceTogglingTests {
             )
         case .airPrint:
             let printing = PrintSharingService()
-            let interface = "ltoudp://239.192.76.84:\(try FreePort.udp())"
+            let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
             printing.airPrintBindHost = "127.0.0.1"
             printing.airPrintPort = "\(try FreePort.tcp())"
             printing.airPrintEnableBonjour = false
@@ -247,7 +247,7 @@ struct ServiceTogglingTests {
                 zone: "*", enabled: true
             )]
             return ToggledService(
-                start: { printing.startAirPrintBridge(availableInterfaces: [interface]) },
+                start: { printing.startAirPrintBridge(on: networks) },
                 stop: { printing.stopAirPrintBridge() },
                 isStarting: { printing.isAirPrintStarting }, isRunning: { printing.isAirPrintRunning },
                 status: { printing.airPrintStatusMessage }, error: { printing.airPrintErrorMessage }

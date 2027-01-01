@@ -434,6 +434,7 @@ extension PrintSharingService {
             advertisedHost: "",
             bonjourEnabled: airPrintEnableBonjour,
             printers: sharedAirPrintPrinters,
+            networks: [],
             recentJobs: []
         )
     }

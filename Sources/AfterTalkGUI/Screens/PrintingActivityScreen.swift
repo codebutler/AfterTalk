@@ -36,7 +36,6 @@ struct PrintingActivityScreen: Screen {
                maxSize: ImVec2(1400, 1000)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .printers }
 
-            let printInterfaces = appState.printSharingInterfaces
             let destKind = PrintDestinationKind(rawValue: printing.destinationKind) ?? .savePDF
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
@@ -90,13 +89,9 @@ struct PrintingActivityScreen: Screen {
                         headerSubtitle = "Start virtual printers or AirPrint Bridge here, or configure in Settings > Printing."
                     }
                     let canStart = printing.canStartVirtualPrinters
-                        || printing.canStartAirPrintBridge(availableInterfaces: printInterfaces)
+                        || printing.canStartAirPrintBridge
                     headerControl = .stopped(canStart: canStart) { [self] in
-                        printing.startEnabledPrintServices(
-                            on: appState.serviceNetworks,
-                            availableInterfaces: printInterfaces,
-                            useXPC: appState.shouldUseHelper(forInterface: printInterfaces.first ?? "")
-                        )
+                        printing.startEnabledPrintServices(on: appState.serviceNetworks)
                     }
                 }
 

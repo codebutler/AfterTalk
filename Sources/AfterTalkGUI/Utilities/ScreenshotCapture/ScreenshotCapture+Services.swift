@@ -65,7 +65,6 @@ extension ScreenshotCapture {
         printing.airPrintBindHost = "0.0.0.0"
         printing.airPrintPort = "8631"
         printing.airPrintEnableBonjour = true
-        printing.airPrintInterface = LToUDPConstants.interfaceString()
         printing.airPrintZone = "*"
         printing.airPrintPrinters = [
             AirPrintBridgedPrinterConfig(

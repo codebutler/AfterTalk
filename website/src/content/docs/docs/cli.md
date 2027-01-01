@@ -54,7 +54,7 @@ Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share
 | `--aurp-local-port <port>` | Local UDP port for AURP peering (default `387`). |
 | `--transport <kind>` | Explicitly pick a transport (`ethertalk`, `ltoudp`, `tashtalk`, `aurp`, or `tcp` / `udp` where supported). |
 
-Without any of these flags, `aft time serve` and `aft macip start` run on **every network at once**: each Ethernet network and LocalTalk over UDP. They follow networks that come and go while they run. TashTalk adapters and AURP tunnels are used only when you name them.
+Without any of these flags, `aft afp serve`, `aft print serve`, `aft print airprint`, `aft netboot serve --apple2`, `aft time serve` and `aft macip start` run on **every network at once**: each Ethernet network and LocalTalk over UDP. They follow networks that come and go while they run. TashTalk adapters and AURP tunnels are used only when you name them.
 
 ---
 
@@ -157,14 +157,14 @@ Run a headless AppleShare / AFP 1.1–3.2 server over EtherTalk, LToUDP, TashTal
   - `-v, --volume <local_path:VolumeName>` (repeatable) — share a local directory
   - `--image <path[:VolumeName]>` (repeatable) — serve a classic Mac disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2 / NDIF) as a live read-only AFP volume
   - `--proxy-volume <afp://[user@]host[:port]/VolumeName[?name=DisplayName&ro=1]>` (repeatable) — bridge a remote AFP-over-TCP server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs with zero host mounting
-- **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|tcp>`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <239.192.76.84>`, `--ltoudp-port <1954>`, `--serial-device`, `--local-node`, `--network <65280>`, `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>`, `--no-bonjour`, `--no-slp`
+- **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|aurp|tcp>`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <group[:port]>`, `--serial-device`, `--aurp` (each picks one network; without them the server is on every AppleTalk network), `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>`, `--no-bonjour`, `--no-slp`
 - **Time Machine & quotas:** `--time-machine` (advertise writable `--volume` shares as native Time Machine `_adisk._tcp` targets via Bonjour; enables TCP/DSI automatically and cannot be combined with `--read-only`), `--quota-mb <MB>` (optional per-volume maximum capacity reported in `FPGetVolParms` and enforced on writes)
 - **Access & policies:** `--read-only`, `--auth-user <user>` (password in `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--guest-write` (guests may otherwise only read), `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
 - **Real-hardware quirk guards:** `--legacy-volume-cap <none|2gb|4gb>`, `--uam-policy <uniform|all|strict-tcp|modern-tcp>` (`uniform`, the default, leaves Cleartext out on TCP/IP), `--appletalk-uams <list>`, `--tcp-uams <list>`, `--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`
 
 ```bash
 AFTERTALK_SERVER_PASSWORD="secret" AFTERTALK_PROXY_PASSWORD="secret2" aft afp serve \
-  --interface en0 --tcp --name "Archive Server" \
+  --tcp --name "Archive Server" \
   --auth-user alex --no-guest \
   --volume "$HOME/VintageApps:Vintage Apps" \
   --image "$HOME/Images/MacOS922.iso:Mac OS 9.2.2 Install" \
@@ -253,7 +253,7 @@ Discover classic AppleTalk printers, send files to vintage printers, host virtua
 
 ```bash
 # Host all classic virtual printers plus LPR, saving printouts as PDFs
-aft print serve --interface en0 --type all --lpr --green-bar \
+aft print serve --type all --lpr --green-bar \
   --output-format pdf --output-dir "$HOME/Prints"
 
 # Send a PDF to a physical LaserWriter on your AppleTalk network
@@ -264,10 +264,10 @@ aft print utility download-font --interface en0 -p "LaserWriter 16/600 PS" ./Fon
 aft print utility exec --interface en0 -p "LaserWriter 16/600 PS" "statusdict begin pagecount == end"
 
 # Bridge all discovered AppleTalk printers onto AirPrint / IPP 2.0 & IPP Everywhere (port 8631)
-aft print airprint --interface en0
+aft print airprint
 
 # Bridge a specific Color ImageWriter II without auto-discovery
-aft print airprint --interface en0 \
+aft print airprint \
   --printer "Color ImageWriter II:ImageWriter" --type imagewriter --color
 ```
 
@@ -509,7 +509,7 @@ Wants=network-online.target
 Type=simple
 User=pi
 Environment="AFTERTALK_SERVER_PASSWORD=changeme"
-ExecStart=/usr/bin/aft afp serve --interface eth0 --tcp --name "Pi AppleShare" --auth-user pi --no-guest --volume /srv/mac-share:Shared
+ExecStart=/usr/bin/aft afp serve --tcp --name "Pi AppleShare" --auth-user pi --no-guest --volume /srv/mac-share:Shared
 Restart=on-failure
 RestartSec=5
 SupplementaryGroups=aftertalk

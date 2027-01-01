@@ -46,19 +46,6 @@ extension AppState {
         }
     }
 
-    /// Interfaces available for Virtual LaserWriter (PAP) sharing:
-    /// active Ethernet interfaces, LocalTalk over UDP (LToUDP), TashTalk, and configured AURP peers.
-    var printSharingInterfaces: [String] {
-        links.interfaces.filter { !$0.isEmpty && $0 != "(none)" }
-            + (mountLabels.supportsLToUDP ? [LToUDPConstants.interfaceString()] : [])
-            + (links.tashTalkInterface.map { [$0] } ?? [])
-            + aurpInterfaces
-    }
-
-    var printSharingInterfaceItems: [NetworkInterfaceItem] {
-        NetworkInterfaceDisplay.items(for: printSharingInterfaces)
-    }
-
     /// Interfaces scanned by Chooser discovery for the current browse scope.
     var browseInterfaces: [String] {
         links.browsedEthernetInterfaces

@@ -103,7 +103,6 @@ final class PrintSharingService {
             .value("airPrintBindHost", \.airPrintBindHost),
             .value("airPrintPort", \.airPrintPort),
             .value("airPrintEnableBonjour", \.airPrintEnableBonjour),
-            .value("airPrintInterface", \.airPrintInterface),
             .value("airPrintZone", \.airPrintZone),
             .value("airPrintPrinters", get: { $0.airPrintPrinters }, set: {
                 $0.airPrintPrinters = AirPrintBridgeConfiguration.deduplicateSlugs($1)
@@ -150,7 +149,8 @@ final class PrintSharingService {
     @State var airPrintBindHost: String = AirPrintBridgeConfiguration.Defaults.bindHost
     @State var airPrintPort: String = "\(AirPrintBridgeConfiguration.Defaults.port)"
     @State var airPrintEnableBonjour: Bool = AirPrintBridgeConfiguration.Defaults.enableBonjour
-    @State var airPrintInterface: String = ""
+    /// Where the running bridge looks for its printers.
+    var airPrintNetworks: [AppleTalkServedNetwork] = []
     @State var airPrintZone: String = AirPrintBridgeConfiguration.Defaults.zone
     @State var airPrintPrinters: [AirPrintBridgedPrinterConfig] = []
     @State var selectedAirPrintPrinterIndex: Int32 = -1
@@ -248,12 +248,11 @@ final class PrintSharingService {
         (!enabledPrinterTypes.isEmpty || enableLPR) && currentOutputMode != nil
     }
 
-    func canStartAirPrintBridge(availableInterfaces: [String]) -> Bool {
+    var canStartAirPrintBridge: Bool {
         guard PlatformBridge.supportsAirPrintBridge else { return false }
         return enableAirPrintBridge
             && !sharedAirPrintPrinters.isEmpty
             && parsedAirPrintPort != nil
-            && !availableInterfaces.isEmpty
     }
 
     func persistConfig() {
@@ -277,11 +276,17 @@ final class PrintSharingService {
             guard let kind = ClassicPrinterType.from(nbpType: item.type) else { continue }
             let target = "\(item.object):\(item.type)"
             let addr = "\(item.network).\(item.node).\(item.socket)"
+            // Two networks can have printers with the same name.
+            let elsewhere = Set(discovered.lazy.filter { $0.object == item.object && $0.type == item.type }.map(\.interface))
+                .subtracting([item.interface])
             if let existingIdx = updated.firstIndex(where: {
-                $0.appleTalkTarget.caseInsensitiveCompare(target) == .orderedSame
+                guard !elsewhere.contains($0.interface) else { return false }
+                return $0.appleTalkTarget.caseInsensitiveCompare(target) == .orderedSame
                     || ($0.displayName.caseInsensitiveCompare(item.object) == .orderedSame && $0.printerType == kind)
             }) {
-                if updated[existingIdx].address != addr || updated[existingIdx].zone != item.zone {
+                let known = updated[existingIdx]
+                if known.address != addr || known.zone != item.zone || known.interface != item.interface {
+                    updated[existingIdx].interface = item.interface
                     updated[existingIdx].address = addr
                     updated[existingIdx].zone = item.zone
                     changed = true
@@ -293,6 +298,7 @@ final class PrintSharingService {
                     printerType: kind,
                     zone: item.zone,
                     address: addr,
+                    interface: item.interface,
                     enabled: false
                 ))
                 changed = true

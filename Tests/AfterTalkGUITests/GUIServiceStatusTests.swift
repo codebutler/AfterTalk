@@ -66,7 +66,6 @@ struct GUIServiceStatusTests {
     /// Starts the app's service with the settings that ``daemonSettings(for:_:)`` gives the daemon's.
     private func start(_ kind: Kind, _ setup: Setup) async throws {
         let app = setup.app
-        let interfaces = [setup.ethernet]
         switch kind {
         case .fileSharing:
             let service = app.fileSharingService
@@ -98,7 +97,7 @@ struct GUIServiceStatusTests {
             service.airPrintBindHost = "127.0.0.1"
             service.airPrintPort = "0"
             service.airPrintEnableBonjour = false
-            service.startAirPrintBridge(availableInterfaces: interfaces, allowEphemeralPort: true)
+            service.startAirPrintBridge(on: try setup.networks(), allowEphemeralPort: true)
             try await wait(for: service.isAirPrintRunning, or: service.airPrintErrorMessage)
         case .router:
             let service = app.routerService
@@ -158,7 +157,7 @@ struct GUIServiceStatusTests {
         switch kind {
         case .fileSharing:
             [
-                "enable_appletalk": .bool(false), "tcp_host": .string("127.0.0.1"), "tcp_port": .int(0),
+                "transport": setup.transport, "tcp_host": .string("127.0.0.1"), "tcp_port": .int(0),
                 "enable_bonjour": .bool(false), "enable_slp": .bool(false),
                 "allow_guest": .bool(true),
                 "volumes": .array([.object(["name": .string("Work"), "local_path": .string(setup.folder.path)])]),

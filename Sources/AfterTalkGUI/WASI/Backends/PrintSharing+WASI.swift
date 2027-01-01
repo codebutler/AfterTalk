@@ -387,24 +387,20 @@ extension PrintSharingService {
         } ?? [], printers: printers)
     }
 
-    func startEnabledPrintServices(on networks: AppleTalkNetworks, availableInterfaces: [String], useXPC: Bool = false) {
-        _ = (availableInterfaces, useXPC)
+    func startEnabledPrintServices(on networks: AppleTalkNetworks) {
+        _ = networks
         if canStartVirtualPrinters && !isRunning && !isStarting {
             start(on: networks)
         }
     }
 
-    func startAirPrintBridge(
-        availableInterfaces: [String],
-        useXPC: Bool = false,
-        allowEphemeralPort: Bool = false
-    ) {
-        _ = (availableInterfaces, useXPC, allowEphemeralPort)
+    func startAirPrintBridge(on networks: AppleTalkNetworks, allowEphemeralPort: Bool = false) {
+        _ = (networks, allowEphemeralPort)
         airPrintErrorMessage = "AirPrint Bridge requires the native macOS or Linux desktop app."
     }
 
-    func refreshAirPrintPrinters(availableInterfaces: [String], useXPC: Bool = false) {
-        _ = (availableInterfaces, useXPC)
+    func refreshAirPrintPrinters(on networks: AppleTalkNetworks) {
+        _ = networks
     }
 }
 

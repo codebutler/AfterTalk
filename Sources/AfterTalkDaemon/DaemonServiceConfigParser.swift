@@ -1119,8 +1119,8 @@ public enum DaemonServiceConfigParser {
         let port = UInt16(rawPort)
         let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? AirPrintBridgeConfiguration.Defaults.enableBonjour
         let zone = cfg["zone"]?.stringValue ?? AirPrintBridgeConfiguration.Defaults.zone
-        let transportSpec = try DaemonTransportSpec.decodeChecked(from: cfg["transport"])
-        let attachAppleTalk = cfg["attach_appletalk"]?.boolValue ?? (transportSpec != nil || cfg["interface"] != nil)
+        let transportSpec = try appleTalkTransport(cfg["transport"], interface: cfg["interface"]?.stringValue)
+        let attachAppleTalk = cfg["attach_appletalk"]?.boolValue ?? true
 
         var printers: [AirPrintBridgedPrinterConfig] = []
         if let arr = cfg["printers"]?.arrayValue {
@@ -1159,6 +1159,7 @@ public enum DaemonServiceConfigParser {
                         printerType: pType,
                         zone: obj["zone"]?.stringValue ?? zone,
                         address: address,
+                        interface: obj["interface"]?.stringValue ?? "",
                         colorSupported: obj["color"]?.boolValue ?? obj["color_supported"]?.boolValue,
                         enabled: obj["enabled"]?.boolValue ?? true
                     ))

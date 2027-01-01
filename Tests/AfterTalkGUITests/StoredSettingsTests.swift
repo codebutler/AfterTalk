@@ -110,7 +110,6 @@ struct StoredSettingsTests {
             {
               "airPrintBindHost": "0.0.0.0",
               "airPrintEnableBonjour": true,
-              "airPrintInterface": "",
               "airPrintPort": "6310",
               "airPrintPrinters": [
                 {
@@ -120,6 +119,7 @@ struct StoredSettingsTests {
                   "displayName": "Old Laser",
                   "enabled": true,
                   "id": "old-laser",
+                  "interface": "",
                   "printerType": "laserwriter",
                   "zone": "*"
                 }
