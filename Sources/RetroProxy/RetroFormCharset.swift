@@ -88,18 +88,54 @@ enum RetroFormCharset {
     /// hidden field.
     private static func restore(urlencoded form: [UInt8]) -> [UInt8]? {
         let prefix = Array("\(fieldName)=".utf8)
-        var fields = form.split(separator: UInt8(ascii: "&"), omittingEmptySubsequences: false)
-        guard let index = fields.firstIndex(where: { $0.starts(with: prefix) }),
-              let charset = charset(named: percentDecoded(fields[index].dropFirst(prefix.count))) else { return nil }
-        fields.remove(at: index)
-        return Array(fields.map { field in
+        // A large form can have millions of fields, so they are not collected first.
+        func nextField(from start: Int) -> ArraySlice<UInt8> {
+            form[start..<(form[start...].firstIndex(of: UInt8(ascii: "&")) ?? form.endIndex)]
+        }
+        var start = form.startIndex
+        var marker = nextField(from: start)
+        while !marker.starts(with: prefix) {
+            guard marker.endIndex < form.endIndex else { return nil }
+            start = marker.endIndex + 1
+            marker = nextField(from: start)
+        }
+        let name = percentDecoded(marker.dropFirst(prefix.count))
+        guard let charset = charset(named: name) else { return nil }
+
+        var result: [UInt8] = []
+        result.reserveCapacity(form.count)
+        func appendConverted(_ text: ArraySlice<UInt8>, as converted: [UInt8]? = nil) {
+            let bytes = percentDecoded(text)
+            let converted = converted ?? convert(bytes, to: charset)
+            if converted == bytes { result += text } else { result += percentEncoded(converted) }
+        }
+        var isFirst = true
+        start = form.startIndex
+        while start <= form.endIndex {
+            let field = nextField(from: start)
+            start = field.endIndex + 1
+            if field.startIndex == marker.startIndex { continue }
+            if !isFirst { result.append(UInt8(ascii: "&")) }
+            isFirst = false
             // Only the first "=" ends the name.
-            Array(field.split(separator: UInt8(ascii: "="), maxSplits: 1, omittingEmptySubsequences: false).map { part in
-                let bytes = percentDecoded(part)
-                let converted = convert(bytes, to: charset)
-                return converted == bytes ? Array(part) : percentEncoded(converted)
-            }.joined(separator: [UInt8(ascii: "=")]))
-        }.joined(separator: [UInt8(ascii: "&")]))
+            let nameEnd = field.firstIndex(of: UInt8(ascii: "=")) ?? field.endIndex
+            appendConverted(field[..<nameEnd])
+            guard nameEnd < field.endIndex else { continue }
+            result.append(UInt8(ascii: "="))
+            let value = field[(nameEnd + 1)...]
+            let isCharset = field[..<nameEnd].elementsEqual(charsetFieldName) && isLatin1Name(percentDecoded(value))
+            appendConverted(value, as: isCharset ? name : nil)
+        }
+        return result
+    }
+
+    /// The hidden field that a browser fills with the character set it sends the form in (WHATWG HTML
+    /// section 4.10.21.4, RFC 7578 section 4.6).
+    private static let charsetFieldName = Array("_charset_".utf8)
+
+    /// Whether a browser put `value` into that field, or did not know the field and left it empty.
+    private static func isLatin1Name(_ value: [UInt8]) -> Bool {
+        value.isEmpty || charset(named: value).map(isLatin1) == true
     }
 
     /// Converts a form in `multipart/form-data` (RFC 7578). Files stay as they are, except for their
@@ -107,17 +143,19 @@ enum RetroFormCharset {
     private static func restore(multipart body: Data, boundary: String) -> [UInt8]? {
         // Each part is preceded by a line with the boundary (RFC 2046 section 5.1.1). Only the first
         // can be at the very start, without a line break before it.
+        let maxParts = 10_000
         let lineBreak = Data("\r\n".utf8)
         let separator = lineBreak + Data("--\(boundary)".utf8)
         var parts: [Data] = []
         var rest = lineBreak + body
         while let found = rest.range(of: separator) {
             parts.append(rest[rest.startIndex..<found.lowerBound])
+            guard parts.count < maxParts else { return nil }
             rest = rest[found.upperBound...]
         }
         parts.append(rest)
-        // Before the first boundary and after the last there is no field.
-        guard parts.count > 2 else { return nil }
+        // Before the first boundary and after the last there is no field. No browser's form has this many.
+        guard (3...maxParts).contains(parts.count) else { return nil }
 
         /// A part's header, from its line break to the empty line, and its content.
         func split(_ part: Data) -> (header: [UInt8], content: Data)? {
@@ -129,9 +167,14 @@ enum RetroFormCharset {
             split(parts[index]).map { Data($0.header).range(of: Data(marker)) != nil } ?? false
         }), let field = split(parts[index]), let charset = charset(named: [UInt8](field.content)) else { return nil }
         parts.remove(at: index)
+        let charsetField = Data("name=\"".utf8 + charsetFieldName + "\"".utf8)
 
         for index in parts.indices.dropFirst().dropLast() {
             guard let (header, content) = split(parts[index]) else { continue }
+            if Data(header).range(of: charsetField) != nil, isLatin1Name([UInt8](content)) {
+                parts[index] = Data(header) + field.content
+                continue
+            }
             let isFile = String(decoding: header, as: UTF8.self).lowercased().contains("filename=")
             parts[index] = Data(convert(header, to: charset)) + (isFile ? content : Data(convert([UInt8](content), to: charset)))
         }
@@ -165,6 +208,10 @@ enum RetroFormCharset {
 
     /// Browsers send a character that Latin-1 does not have as a reference, such as `&#1044;` (WHATWG
     /// Encoding Standard section 4.3). Any other reference is what the user typed.
+    ///
+    /// When the user types exactly such a reference, the browser sends the same bytes as for the
+    /// character, so the site then gets the character. Taking all of them for typed text instead would
+    /// break every form in Russian or Japanese.
     private static func resolvingReferences(in text: String) -> String {
         let scalars = Array(text.unicodeScalars)
         var result = String.UnicodeScalarView()

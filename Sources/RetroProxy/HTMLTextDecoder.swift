@@ -145,7 +145,9 @@ public enum HTMLTextDecoder {
                 self = .eucJP
             case "iso-2022-jp", "csiso2022jp":
                 self = .iso2022JP
-            case "gb2312", "gbk", "x-gbk", "gb_2312-80", "gb_2312", "gb18030", "chinese", "csgb2312", "cp936":
+            case "gb2312", "gbk", "x-gbk", "gb_2312-80", "gb_2312", "chinese", "csgb2312", "cp936":
+                self = .multiByte(.gbk)
+            case "gb18030":
                 self = .multiByte(.gb18030)
             case "big5", "big5-hkscs", "x-x-big5", "cn-big5", "csbig5", "cp950":
                 self = .multiByte(.big5)
@@ -191,8 +193,13 @@ public enum HTMLTextDecoder {
                     bytes = MacRomanCodec.encode(String(scalar)).map { [UInt8]($0) }
                 case .multiByte(let charset):
                     bytes = charset.encode(scalar)
-                case .eucJP, .iso2022JP:
+                case .eucJP:
                     bytes = MultiByteCharset.shiftJIS.encode(scalar).flatMap(jisX0208(fromShiftJIS:))
+                case .iso2022JP:
+                    // It has no half-width katakana, so they become full-width ones (section 12.2.2).
+                    var character = scalar
+                    if (0xFF61...0xFF9F).contains(scalar.value) { character = fullWidthKatakana[Int(scalar.value) - 0xFF61] }
+                    bytes = MultiByteCharset.shiftJIS.encode(character).flatMap(jisX0208(fromShiftJIS:))
                 }
             }
             var encoded = bytes ?? Array("&#\(scalar.value);".utf8)
@@ -201,7 +208,6 @@ public enum HTMLTextDecoder {
                 // Half-width katakana are one byte after 0x8E (JIS X 0201).
                 encoded = isKanji ? encoded.map { $0 | 0x80 } : [0x8E] + encoded
             } else if case .iso2022JP = charset {
-                if encoded.count == 1, !scalar.isASCII { encoded = Array("&#\(scalar.value);".utf8) }
                 if isKanji != isInKanji { result += isKanji ? [0x1B, 0x24, 0x42] : [0x1B, 0x28, 0x42] }
                 isInKanji = isKanji
             }
@@ -230,7 +236,9 @@ public enum HTMLTextDecoder {
     // MARK: - East Asian character sets
 
     enum MultiByteCharset {
-        case shiftJIS, gb18030, big5, korean
+        /// GBK is GB18030 without the characters of four bytes. Browsers read both alike, but write only
+        /// what the site can read (WHATWG Encoding Standard section 10).
+        case shiftJIS, gbk, gb18030, big5, korean
 
         /// How many bytes the character that starts `bytes` has.
         func characterLength(_ bytes: ArraySlice<UInt8>) -> Int {
@@ -238,7 +246,7 @@ public enum HTMLTextDecoder {
             switch self {
             case .shiftJIS:
                 return (0x81...0x9F).contains(lead) || (0xE0...0xFC).contains(lead) ? 2 : 1
-            case .gb18030:
+            case .gbk, .gb18030:
                 guard (0x81...0xFE).contains(lead) else { return 1 }
                 return bytes.dropFirst().first.map { (0x30...0x39).contains($0) } == true ? 4 : 2
             case .big5, .korean:
@@ -261,7 +269,7 @@ public enum HTMLTextDecoder {
         private var encoding: String.Encoding {
             switch self {
             case .shiftJIS: String.Encoding(rawValue: 0x8000_0000 | 0x0420) // kCFStringEncodingDOSJapanese
-            case .gb18030: String.Encoding(rawValue: 0x8000_0000 | 0x0632) // kCFStringEncodingGB_18030_2000
+            case .gbk, .gb18030: String.Encoding(rawValue: 0x8000_0000 | 0x0632) // kCFStringEncodingGB_18030_2000
             case .big5: String.Encoding(rawValue: 0x8000_0000 | 0x0423) // kCFStringEncodingDOSChineseTrad
             case .korean: String.Encoding(rawValue: 0x8000_0000 | 0x0422) // kCFStringEncodingDOSKorean
             }
@@ -273,7 +281,9 @@ public enum HTMLTextDecoder {
 
         /// `nil` if the character set does not have `character`.
         func encode(_ character: Unicode.Scalar) -> [UInt8]? {
-            String(character).data(using: encoding).map { [UInt8]($0) }
+            if self == .gbk, character == "€" { return [0x80] }
+            guard let bytes = String(character).data(using: encoding) else { return nil }
+            return self == .gbk && bytes.count > 2 ? nil : [UInt8](bytes)
         }
         #endif
     }
@@ -391,6 +401,11 @@ public enum HTMLTextDecoder {
         let trail = row % 2 == 1 ? cell + (cell < 0x60 ? 0x1F : 0x20) : cell + 0x7E
         return [lead, trail]
     }
+
+    /// The full-width forms of U+FF61 to U+FF9F (WHATWG Encoding Standard, "index ISO-2022-JP katakana").
+    private static let fullWidthKatakana = Array(
+        "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン゛゜".unicodeScalars
+    )
 
     /// The row and cell, 0x21 to 0x7E each, of a Shift_JIS character, or the one byte of a half-width
     /// katakana. `nil` for Microsoft's additions beyond row 94, which the other arrangements do not have.

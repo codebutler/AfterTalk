@@ -58,6 +58,14 @@ struct RetroFormCharsetTests {
         ("aftertalk-charset=iso-2022-jp&q=%26%2326085%3BA%26%2326412%3B", "q=%1B%24BF%7C%1B%28BA%1B%24BK%5C%1B%28B"),
         ("aftertalk-charset=big5&q=%26%2320013%3B", "q=%A4%A4"),
         ("aftertalk-charset=gb2312&q=%26%2320013%3B", "q=%D6%D0"),
+        // GBK has no character of four bytes, and a euro sign of its own.
+        ("aftertalk-charset=gbk&q=%A0%80", "q=%26%23160%3B%80"),
+        ("aftertalk-charset=gb18030&q=%A0%80", "q=%810%842%A2%E3"),
+        ("aftertalk-charset=iso-2022-jp&q=%26%2365393%3B", "q=%1B%24B%25%22%1B%28B"),
+        // The field that tells the site what the form is written in
+        ("aftertalk-charset=utf-8&_charset_=windows-1252&q=%E9", "_charset_=utf-8&q=%C3%A9"),
+        ("_charset_=&aftertalk-charset=utf-8", "_charset_=utf-8"),
+        ("aftertalk-charset=utf-8&_charset_=other&&a=b=%E9&", "_charset_=other&&a=b%3D%C3%A9&"),
         ("aftertalk-charset=euc-kr&q=%26%2354620%3B", "q=%C7%D1"),
         ("q=caf%E9", "q=caf%E9"),
         ("aftertalk-charset=nonsense&q=caf%E9", "aftertalk-charset=nonsense&q=caf%E9"),
@@ -118,6 +126,7 @@ struct RetroFormCharsetTests {
         let marker = part("aftertalk-charset", Array("utf-8".utf8))
         #expect(send(marker + part("t", [0x52, 0xE9]) + rest + end) == part("t", [0x52, 0xC3, 0xA9]) + rest + end)
         #expect(send(rest + part("t", Array("&#10003;".utf8)) + marker + end) == rest + part("t", Array("✓".utf8)) + end)
+        #expect(send(part("_charset_", Array("ISO-8859-1".utf8)) + marker + end) == part("_charset_", Array("utf-8".utf8)) + end)
         #expect(send(part("t", [0xE9]) + rest + end) == part("t", [0xE9]) + rest + end)
         // Cut off anywhere, it must not crash.
         let whole = marker + part("t", [0xE9]) + rest + end
