@@ -149,14 +149,21 @@ static pascal OSErr SendMessage(const AppleEvent *event, AppleEvent *reply, long
     if (length > kMaxText) return Fail(reply, kFailed, "\pThe message is longer than 500 characters.");
     connection = WindowConnection(window);
     if (name[0] != 0) {
-        for (i = 0; to == 0; i++) {
-            if (!GetPerson(connection, i, &person)) return Fail(reply, kNoSuchThing, "\pThat person is not in the room.");
-            if (person.id != 0 && EqualString(person.name, name, false, true)) to = person.id;
+        // Nicknames are not unique. Only one who can get the message counts, and it must be clear who is meant.
+        Boolean isHere = false, isMe = false;
+        for (i = 0; GetPerson(connection, i, &person); i++) {
+            if (person.id == 0 || !EqualString(person.name, name, false, true)) continue;
+            isHere = true;
+            if ((person.flags & kPersonIsMe) != 0) {
+                isMe = true;
+            } else if ((person.flags & kPersonTakesDirect) != 0) {
+                if (to != 0) return Fail(reply, kFailed, "\pMore than one person has that name.");
+                to = person.id;
+            }
         }
-        if ((person.flags & kPersonIsMe) != 0) return Fail(reply, kFailed, "\pThat person is you.");
-        if ((person.flags & kPersonTakesDirect) == 0) {
-            return Fail(reply, kFailed, "\pThat person does not take direct messages.");
-        }
+        if (!isHere) return Fail(reply, kNoSuchThing, "\pThat person is not in the room.");
+        if (to == 0 && isMe) return Fail(reply, kFailed, "\pThat person is you.");
+        if (to == 0) return Fail(reply, kFailed, "\pThat person does not take direct messages.");
     }
     if (!SendText(connection, to, false, text, length)) {
         return Fail(reply, kFailed, "\pThe last messages are still on their way. Try again later.");
