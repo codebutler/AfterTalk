@@ -240,6 +240,18 @@ struct AirPrintJobRendererTests {
         #expect(Data(job).range(of: Data("\u{1B}E\u{1B}&l\(paper)A\u{1B}&l1H".utf8)) != nil)
     }
 
+    /// 26 is A4 and 3 Legal: the long edge of the page names the paper.
+    @Test("A landscape page keeps its paper on a Color StyleWriter 6500", arguments: [(877, 620, 26), (1050, 637, 3)])
+    func colorStyleWriter6500Landscape(_ width: Int, _ height: Int, _ paper: Int) throws {
+        let page = RasterPage(width: width, height: height, dpiX: 75, dpiY: 75)
+        let job = try AirPrintJobRenderer.render(
+            documentData: PWGRasterCodec.encode([page], colorSpace: .sRGB, bitsPerColor: 8),
+            declaredMimeType: "image/pwg-raster", title: "Landscape", targetPrinterType: .colorStyleWriter6500,
+            colorMode: false
+        ).wireData
+        #expect(job.range(of: Data("\u{1B}E\u{1B}&l\(paper)A".utf8)) != nil)
+    }
+
     @Test("Renders URF and PWG-Raster jobs into valid PostScript, ImageWriter II/LQ, and DeskWriter PCL3")
     func renderRasterToAllClassicPrinters() throws {
         var page = RasterPage(width: 64, height: 32, dpiX: 150, dpiY: 150)

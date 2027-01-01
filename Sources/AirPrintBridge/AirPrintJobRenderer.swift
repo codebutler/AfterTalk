@@ -326,7 +326,10 @@ public enum AirPrintJobRenderer {
         // A sheet loses the edges that the printer can't reach. At the bottom, rows beyond them would move on to the
         // next sheet.
         func paper(for page: RasterPage) -> PCLPaper? {
-            isPicture ? nil : PCLPaper(holding: Double(page.height) / Double(page.dpiY))
+            // A landscape page is on its side: its long edge names the paper.
+            isPicture ? nil : PCLPaper(
+                holding: max(Double(page.height) / Double(page.dpiY), Double(page.width) / Double(page.dpiX))
+            )
         }
         func height(of page: RasterPage) -> Int {
             if isPicture { return area.height }
