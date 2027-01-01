@@ -184,18 +184,29 @@ static Chat *OpenChat(Connection *connection, long person, ConstStringPtr title,
 
 void OpenRoomWindow(ConstStringPtr room, ATAddress address) {
     Connection *connection;
-    Chat *chat;
-    for (chat = gFirst; chat != NULL; chat = chat->next) {
-        if (chat->person == 0 && EqualString(RoomName(chat->connection), room, false, true)) {
-            SelectWindow(chat->window);
-            return;
-        }
+    WindowPtr window = FindRoomWindow(room);
+    if (window != NULL) {
+        SelectWindow(window);
+        return;
     }
     connection = OpenConnection(room, address);
     if (connection != NULL && OpenChat(connection, 0, room, true) != NULL) return;
     if (connection != NULL) LeaveRoom(connection);
     Tell("\pThere is not enough memory for another room.", "\p Close a window and try again.");
 }
+
+WindowPtr FindRoomWindow(ConstStringPtr room) {
+    Chat *chat;
+    for (chat = gFirst; chat != NULL; chat = chat->next) {
+        if (chat->person != 0) continue;
+        if (room[0] == 0 || EqualString(RoomName(chat->connection), room, false, true)) return chat->window;
+    }
+    return NULL;
+}
+
+Connection *WindowConnection(WindowPtr window) { return ChatOf(window)->connection; }
+
+TEHandle WindowTranscript(WindowPtr window) { return ChatOf(window)->transcript; }
 
 static void Destroy(Chat *chat) {
     Chat **link = &gFirst;

@@ -15,7 +15,7 @@ resource 'SIZE' (-1) {
     ignoreChildDiedEvents,
     is32BitCompatible,
     isHighLevelEventAware,
-    onlyLocalHLEvents,
+    localAndRemoteHLEvents,  // Scripts on other Macs, for people with Program Linking
     notStationeryAware,
     dontUseTextEditServices,
     notDisplayManagerAware,
@@ -164,4 +164,67 @@ data 'ics#' (128) {
         $"8001 4002 31FC 1200 1400 1800 1000 0000"
         $"0000 3FFC 7FFE FFFF FFFF FFFF FFFF FFFF"
         $"FFFF 7FFE 3FFC 1E00 1C00 1800 1000 0000"
+};
+
+// The words for the commands of Script.c (Interapplication Communication, p. 8-9). The flags are one number here:
+// optional $8000, a list $4000, and for the direct parameter changes something $1000.
+type 'aete' {
+    hex byte; hex byte;                            // Version
+    integer; integer;                              // English, Roman
+    integer = $$Countof(Suites);
+    array Suites {
+        pstring; pstring; align word; literal longint; integer; integer;
+        integer = $$Countof(Events);
+        array Events {
+            pstring; pstring; align word; literal longint; literal longint;
+            literal longint; pstring; align word; unsigned hex integer;   // Reply
+            literal longint; pstring; align word; unsigned hex integer;   // Direct parameter
+            integer;   // How many follow. `$$Countof` is wrong in Retro68 for an empty list
+            array OtherParams {
+                pstring; align word; literal longint; literal longint; pstring; align word; unsigned hex integer;
+            };
+        };
+        integer = 0; integer = 0; integer = 0;     // No classes, comparisons and enumerations
+    };
+};
+
+resource 'aete' (0) {
+    0x1, 0x0, 0, 0,
+    {
+        "AfterTalk Chat Suite", "Commands for chat rooms", 'ATch', 1, 1,
+        {
+            "list rooms", "List the chat rooms on the network", 'ATch', 'LRoo',
+            'TEXT', "the names of the rooms", 0x4000,
+            'null', "", 0x8000,
+            0, {};
+
+            "join room", "Join a chat room", 'ATch', 'Join',
+            'null', "", 0x8000,
+            'TEXT', "the name of the room", 0x1000,
+            1, { "nickname", 'Nick', 'TEXT', "your name in the room", 0x8000 };
+
+            "leave room", "Leave a chat room", 'ATch', 'Leav',
+            'null', "", 0x8000,
+            'TEXT', "the name of the room", 0x9000,
+            0, {};
+
+            "send message", "Send a message", 'ATch', 'Send',
+            'null', "", 0x8000,
+            'TEXT', "the message, up to 500 characters", 0x1000,
+            2, {
+                "in room", 'Room', 'TEXT', "the name of the room", 0x8000;
+                "to person", 'Pers', 'TEXT', "only to this person", 0x8000
+            };
+
+            "list people", "List the people in a room", 'ATch', 'LPeo',
+            'TEXT', "the names of the people", 0x4000,
+            'TEXT', "the name of the room", 0x8000,
+            0, {};
+
+            "read transcript", "Get the text of a room's window", 'ATch', 'Tran',
+            'TEXT', "what was said", 0x0000,
+            'TEXT', "the name of the room", 0x8000,
+            0, {}
+        }
+    }
 };

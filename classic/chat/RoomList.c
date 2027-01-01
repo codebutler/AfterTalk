@@ -43,6 +43,19 @@ static short SelectedRoom(void) {
     return LGetSelect(true, &cell, gList) && cell.v < gCount ? cell.v : -1;
 }
 
+Boolean GetRoom(short index, StringPtr name, ATAddress *address) {
+    if (index < 0 || index >= gCount) return false;
+    CopyString(name, gRooms[index].name, 32);
+    *address = gRooms[index].address;
+    return true;
+}
+
+void SetNickname(ConstStringPtr name) {
+    if (EqualString(name, gSettings.nickname, true, true)) return;
+    CopyString(gSettings.nickname, name, 31);
+    SaveSettings();
+}
+
 // MARK: - Looking for rooms
 
 static void UpdateJoin(void) {
@@ -232,10 +245,7 @@ static void Join(void) {
         SysBeep(5);
         return;
     }
-    if (!EqualString(name, gSettings.nickname, true, true)) {
-        CopyString(gSettings.nickname, name, 31);
-        SaveSettings();
-    }
+    SetNickname(name);
     OpenRoomWindow(gRooms[index].name, gRooms[index].address);
 }
 

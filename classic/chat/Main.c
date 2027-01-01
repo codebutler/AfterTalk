@@ -240,6 +240,7 @@ static Boolean StartUp(void) {
         AEInstallEventHandler('aevt', 'odoc', NewAEEventHandlerUPP(Ignore), 0, false);
         AEInstallEventHandler('aevt', 'pdoc', NewAEEventHandlerUPP(Ignore), 0, false);
         AEInstallEventHandler('aevt', 'quit', NewAEEventHandlerUPP(Quit), 0, false);
+        InstallScriptCommands();
     }
     bar = GetNewMBar(kAppleMenu);
     if (bar == NULL) return false;

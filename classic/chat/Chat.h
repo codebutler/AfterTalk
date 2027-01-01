@@ -9,6 +9,7 @@
 // - RoomList.c      the window with the rooms on the network
 // - ChatWindow.c    the window with a conversation
 // - Links.c         web addresses in messages
+// - Script.c        commands for AppleScript
 // - Support.c       text, settings and notifications
 
 #ifndef AFTERTALK_CHAT_H
@@ -71,6 +72,10 @@ Boolean CanOpenLinks(void);
 Boolean FindLink(const unsigned char *text, short length, short from, short *start, short *end);
 void OpenLink(const unsigned char *text, short length);
 
+// MARK: - Script.c
+
+void InstallScriptCommands(void);
+
 // MARK: - Connection.c
 
 typedef struct {
@@ -125,6 +130,10 @@ void ShowPeople(Connection *connection);
 void OpenRoomWindow(ConstStringPtr room, ATAddress address);
 Boolean IsChatWindow(WindowPtr window);
 void CloseChatWindow(WindowPtr window);
+// The window of a room, or any room's if the name is empty.
+WindowPtr FindRoomWindow(ConstStringPtr room);
+Connection *WindowConnection(WindowPtr window);
+TEHandle WindowTranscript(WindowPtr window);
 void CloseAllChatWindows(void);
 void DrawChatWindow(WindowPtr window);
 void ActivateChatWindow(WindowPtr window, Boolean active);
@@ -138,6 +147,9 @@ Boolean CanOpenDirect(WindowPtr window);
 void OpenDirectWindow(WindowPtr window);
 
 void ShowRoomList(void);
+// A room that was found on the network, by its place in the list.
+Boolean GetRoom(short index, StringPtr name, ATAddress *address);
+void SetNickname(ConstStringPtr name);
 void RunRoomList(void);
 // Ends the look-up, which uses our memory.
 void EndRoomList(void);
