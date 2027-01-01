@@ -183,6 +183,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 daemonIdentity: daemonIdentity,
                 config: daemonConfig,
                 configURL: configURL,
+                identityURL: idURL,
                 pid: pid
             )
 
@@ -194,6 +195,8 @@ struct DaemonCommand: AsyncParsableCommand {
                         channel: channel,
                         supervisor: supervisor,
                         config: cfg,
+                        configURL: configURL,
+                        identityURL: idURL,
                         role: role
                     )
                 }

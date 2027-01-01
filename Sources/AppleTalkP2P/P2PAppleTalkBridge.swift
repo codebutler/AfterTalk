@@ -622,6 +622,8 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var peers: [String: AttachedPeer] = [:]
     /// Which services each peer may use, shared with its router port.
     nonisolated let serviceGates = PeerServiceGates()
+    private let firewall = PacketFirewall()
+    private var firewallLog = PacketFirewallLog.shared
     /// Most unread datagrams kept. DDP is best effort, so the oldest is dropped when no
     /// service reads the queue.
     static let maxPendingDatagrams = 1024
@@ -640,6 +642,9 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         self.localAddress = AppleTalkAddress(network: virtualNetwork, node: localNode, socket: 0)
         self.localZone = localZone
     }
+
+    /// Keeps what a test blocks out of the log that every other test shares.
+    func setFirewallLog(_ log: PacketFirewallLog) { firewallLog = log }
 
     /// Updates the local AppleTalk zone name advertised by this standalone P2P node so
     /// locally hosted services (`AFPServerCore`, `PAPServer`, etc.) match named-zone NBP
@@ -1033,6 +1038,15 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
                 && serviceGates.gate(forPeer: peerID).accepts(parsed, policy: peer.policy)
                 || isAnswer(parsed, from: peer) else { return }
         let rewritten = peer.remapper.rewriteIngress(parsed)
+
+        // In the web demo this leads to the Macs in the page.
+        if let rule = firewall.violation(in: rewritten) {
+            // The router port of the same peer records what is for the networks behind it.
+            if rewritten.destination.network == 0 || rewritten.destination.network == localAddress.network {
+                firewallLog.record(rule, origin: P2PManager.routerPortID(peerID: peerID), datagram: rewritten)
+            }
+            return
+        }
 
         // Virtual router boundary for standalone P2P nodes (*Inside AppleTalk, 2nd Ed.*,
         // Ch. 8 pp. 8-19–8-20): when a bridged remote peer's `AppleTalkRouter` forwards an

@@ -31,7 +31,7 @@ extension ScreenshotCapture {
         appState.discovery.slp.clearResults()
         appState.discovery.errorMessage = ""
 
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
         appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 200, node: 42, socket: 250, interface: "eth0"),
@@ -126,7 +126,7 @@ extension ScreenshotCapture {
                 lastVolume: "System 7"
             ),
         ])
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
         let demoNBPEntries: [DiscoveredServer] = [
             DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "*", network: 65280, node: 142, socket: 254, interface: "vmenet0"),
             DiscoveredServer(object: "PowerMac G4", type: "Workstation", zone: "*", network: 65280, node: 142, socket: 4, interface: "vmenet0"),
@@ -481,7 +481,6 @@ extension ScreenshotCapture {
             let savedEnableTCP = appState.fileSharingService.enableTCP
             let savedEnableBonjour = appState.fileSharingService.enableBonjour
             let savedEnableSLP = appState.fileSharingService.enableSLP
-            appState.fileSharingService.serverName = "Eric's Mac"
             appState.fileSharingService.enableTCP = true
             appState.fileSharingService.enableBonjour = true
             appState.fileSharingService.enableSLP = true
@@ -602,7 +601,6 @@ extension ScreenshotCapture {
             appState.links.enableLToUDP = savedLToUDP
 
             // 14b. Settings — MacIP Gateway tab (populated with active Classic Mac leases)
-            let savedMacIPName = appState.macIPGatewayService.gatewayName
             let savedMacIPSubnet = appState.macIPGatewayService.subnetCIDR
             let savedMacIPDNS = appState.macIPGatewayService.dnsServer
             appState.macIPGatewayService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
@@ -612,12 +610,10 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("14b-macip-settings.png", in: outputDir, focusedOnly: true)
             appState.macIPGatewayService.clearDemo()
-            appState.macIPGatewayService.gatewayName = savedMacIPName
             appState.macIPGatewayService.subnetCIDR = savedMacIPSubnet
             appState.macIPGatewayService.dnsServer = savedMacIPDNS
 
             // 14c. Settings — Network Time Server tab (TimeLord ATP + SNTP/NTP)
-            let savedTimeName = appState.timeServerService.serverName
             let savedTimePort = appState.timeServerService.sntpPortText
             appState.timeServerService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
             appState.selectedSettingsTab = 5
@@ -626,7 +622,6 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("14c-time-settings.png", in: outputDir, focusedOnly: true)
             appState.timeServerService.clearDemo()
-            appState.timeServerService.serverName = savedTimeName
             appState.timeServerService.sntpPortText = savedTimePort
 
             // 14d. Settings — Retro Proxy & TLS Bridge tab + dedicated Retro Proxy Log window
@@ -759,6 +754,9 @@ extension ScreenshotCapture {
             appState.routerService.selectedTabIndex = 3
             await waitFrames(250)
             await snap("17f-router-log.png", in: outputDir, focusedOnly: true)
+            appState.routerService.selectedTabIndex = 4
+            await waitFrames(250)
+            await snap("17g-router-firewall.png", in: outputDir, focusedOnly: true)
             appState.routerService.clearDemo()
             appState.showRouterActivity = false
 

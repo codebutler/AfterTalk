@@ -28,7 +28,6 @@ extension ScreenshotCapture {
         // Starting (amber): Time
         // Error (red): Dial-In
         // Stopped (muted gray): MacIP, Printing
-        appState.fileSharingService.serverName = "Eric's Mac"
         appState.fileSharingService.enableTCP = true
         appState.fileSharingService.enableBonjour = true
         appState.fileSharingService.enableSLP = true
@@ -39,6 +38,7 @@ extension ScreenshotCapture {
         ]
         appState.fileSharingService.selectedVolumeIndex = 1
         appState.fileSharingService.isRunning = true
+        appState.fileSharingService.serverName = appState.computerName.name
         appState.fileSharingService.boundTCPAddress = "192.168.1.42:548"
         appState.fileSharingService.connectedSessions = [
             AFPServerSessionInfo(
@@ -104,7 +104,7 @@ extension ScreenshotCapture {
         await snap("02-finder.png", in: outputDir, focusedOnly: true)
 
         let savedIfaces = appState.links.interfaces
-        let savedScope = appState.links.browseScope
+        let savedOff = appState.links.offInterfaces
         appState.links.interfaces = ["en0", "en5", "vmenet0"]
         appState.discovery.nbp.seedDemo(
             entries: [
@@ -121,13 +121,13 @@ extension ScreenshotCapture {
 
         appState.selectedSettingsTab = 0
         appState.selectedNetworkSettingsTab = 0
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
         await waitFrames(250)
         await snap("03a-network-interfaces.png", in: outputDir, focusedOnly: true)
-        appState.links.browseScope = .interfaces(["en0", "vmenet0"])
+        appState.links.offInterfaces = ["en5"]
         await waitFrames(200)
         await snap("03a2-network-interfaces-manual.png", in: outputDir, focusedOnly: true)
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
 
         // Network error state: physical interfaces needing AfterTalk Helper
         let savedHelperStatus = appState.fskitService.helperStatus
@@ -170,7 +170,7 @@ extension ScreenshotCapture {
         await snap("03c-network-advanced.png", in: outputDir, focusedOnly: true)
         appState.selectedNetworkSettingsTab = 0
         appState.links.interfaces = savedIfaces
-        appState.links.browseScope = savedScope
+        appState.links.offInterfaces = savedOff
 
         // 04–13: Services section (alphabetical: AppleShare .. Time) + refactored modals
         let servicePanes: [(Int32, String)] = [
@@ -416,6 +416,9 @@ extension ScreenshotCapture {
         appState.routerService.selectedTabIndex = 3
         await waitFrames(250)
         await snap("23d-activity-router-log.png", in: outputDir, focusedOnly: true)
+        appState.routerService.selectedTabIndex = 4
+        await waitFrames(250)
+        await snap("23e-activity-router-firewall.png", in: outputDir, focusedOnly: true)
         appState.routerService.selectedTabIndex = 0
         appState.showRouterActivity = false
 

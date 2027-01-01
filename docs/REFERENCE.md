@@ -420,7 +420,20 @@ aft router start \
   --port udp://127.0.0.1:15001:200-205:ZoneB
 ```
 
-In AfterTalk, configure router ports in **Settings → Router** and monitor live port telemetry, RTMP routing tables, ZIP zones, and router events in **Router Activity**.
+In AfterTalk, configure router ports in **Settings → Router** and monitor live port telemetry, RTMP routing tables, ZIP zones, router events, and blocked packets in **Router Activity**.
+
+**Firewall (`PacketFirewall`)**: datagrams from AURP tunnels, peers, and ARAP callers, and those that another router on the cable passes on, are checked before they are forwarded. MacIP packets between two Macs and PPP packets between two callers go through the same IP checks. There is no option. Blocked datagrams are counted as `firewall` in the router's counters, and listed by reason and sender in the status of `aft router start`, in **Router Activity → Firewall**, and as `blocked` in the router status over MCP:
+
+| Rule | What is blocked |
+|------|-----------------|
+| `malformed_ddp`, `_nbp`, `_rtmp`, `_zip`, `_aep`, `_atp`, `_adsp`, `_ip` | Names over 32 characters, lengths that do not fit, and numbers that the protocol does not have |
+| `forged_sender` | A tunnel's datagram from network 0 or a cable here, a lookup whose answers would go to a cable here, IP from a loopback, multicast, or broadcast address |
+| `sent_to_itself` | Same sender and receiver (LAND, CVE-1999-0016) |
+| `remote_routing` | RTMP Data to socket 1 from another network |
+| `remote_zone_change` | ZIP Notify (also CVE-2009-1236) or GetNetInfo Reply to socket 6 from another network |
+| `broadcast_echo` | Echo requests to a whole network, lookups answered to one |
+| `ping_of_death` | IP fragments that end beyond 65,535 bytes (CVE-1999-0128) |
+| `syn_flood` | More than 100 new TCP connections to one Mac in a second |
 
 ### Apple Network Assistant (`aft ana`)
 
@@ -548,7 +561,7 @@ aft macip start --subnet 192.168.199.0/24 --dns 1.1.1.1
 
 # Or on one network only
 aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1
-aft macip start --interface ltoudp --name "AfterTalk MacIP"
+aft macip start --interface ltoudp --name "Studio"
 
 # Also let clients reach a Retro Proxy on a non-standard port (repeatable)
 aft macip start --interface ltoudp --host-port 8080
@@ -976,8 +989,9 @@ aft mac hypercard Home.stak --scripts
     - `ana_udp` (`TunneledANADatagramTransport` for ANA UDP 3283 + audio)
     - `packet_monitor` (`TunneledPacketMonitorStream` batched CBOR packet streaming)
 - **Single-Key Pairing (`aftadmin1…` / `aftertalk://admin/…`):** Encodes `daemonPeerID` + 256-bit `oneTimeSecret`. The daemon persists only `SHA256(oneTimeSecret)` + role (`admin` or `read_only`), verifies constant-time HMAC-SHA256 + hybrid signature, burns the invite immediately on use, and records the client's persistent `aft1…` ID in `authorized_admins`. The secret is never sent. Every connection starts with handshake version 3 ([`P2P_PROTOCOL.md`](P2P_PROTOCOL.md), Section 10): the daemon proves its keys first, and everything after that is encrypted independently of WebRTC or TLS; older clients and daemons are refused.
-- **Roles:** `read_only` sessions get no AFP, DDP, Timbuktu, Program Linking or ANA tunnels, and see and download files only below configured `allowed_browse_roots`. Their tunnelled MCP session has no tools that connect to other computers. Tools of a tunnelled MCP session follow the same folders for local files; a read-write session is limited only when at least one folder is configured. Revoking a key ends its open sessions. Turning Remote Management off (`remote_management.enabled`) ends all of them, and the `--listen` port then accepts none.
+- **Roles:** `read_only` sessions get no AFP, DDP, Timbuktu, Program Linking or ANA tunnels, and see and download files only below configured `allowed_browse_roots`. Their tunnelled MCP session has no tools that connect to other computers. Tools of a tunnelled MCP session follow the same folders for local files; without configured folders an `admin` session gets the home folder of the daemon's user. The daemon's own configuration, keys and passwords are never listed, read or changed this way, whatever the role. Revoking a key ends its open sessions. Turning Remote Management off (`remote_management.enabled`) ends all of them, and the `--listen` port then accepts none.
 - **AFP service options:** `guest_write` (default `false`, server-wide or per volume), `allow_cleartext_password` (default `false`, on a bridged AFP volume), `p2p_audience` (per volume: `local_only`, `trusted_ro`, `trusted_rw` or `public_ro`; default `local_only`), which peers may open it while the `p2p` service runs. Printers of `print_server` are open to peers with the Printing permission; `"transport": {"type": "p2p"}` offers them on the links to peers instead of a local AppleTalk network, for a computer without access to one. LPR (`enable_lpr`, off by default) is separate and takes jobs from the local TCP/IP network. A configured user without a password is an error.
+- **Services that cannot start:** With `auto_restart` (default `true`), the daemon tries again after 5 s, doubling the delay up to 5 minutes, unless the settings are wrong. A dial-in service with a `router_service_id` joins that router whenever it runs and follows it through restarts; an unknown ID is an error.
 - **Direct LAN HTTPS/WSS Connections (`--listen`):** Serves `/ws` (identical CBOR + binary tunnel frames), `/healthz`, and optional static Browser Admin GUI assets (`/admin/`) over TLS with persistent pure-Swift RFC 5280 self-signed X.509 v3 ECDSA P-384 certificates (`--tls-mode auto|custom|proxy`) and SHA-256 fingerprint pinning.
 
 ```bash
@@ -1002,7 +1016,7 @@ aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749 --identity-path ~/.
 
 In the desktop app, use **Switch Host → Add → Direct LAN Connection** with the daemon's `wss://` URL and a single-use Admin Key. Check the certificate fingerprint against the daemon before trusting it. The app saves the paired identity and certificate pin. Connecting to that saved host verifies access again. Desktop service controls still operate locally. Use the browser admin page or `aft daemon remote` to manage the daemon. The admin page lists the services of `daemon.json` and starts, stops and restarts them until the daemon restarts; settings are changed on the host.
 
-Reference `systemd`, `launchd`, Docker (`Dockerfile` / `docker-compose.yml`), and turnkey Raspberry Pi installer / `.deb` appliance scripts live in [`deploy/`](../deploy/). When deploying a macOS SwiftPM build, install its matching Sentry framework beside `aft` as described in the [launchd instructions](../deploy/README.md#macos-launchd).
+Reference `systemd`, `launchd`, Docker (`Dockerfile` / `docker-compose.yml`), and turnkey Raspberry Pi installer / `.deb` appliance scripts live in [`deploy/`](../deploy/). The Docker setup keeps the identity, settings and passwords on the volume `aftertalk_state`, so a new container is the same computer to its peers. When deploying a macOS SwiftPM build, install its matching Sentry framework beside `aft` as described in the [launchd instructions](../deploy/README.md#macos-launchd).
 
 ### Software Updates (`aft update`)
 

@@ -57,6 +57,35 @@ struct P2PNetworkOwnershipTests {
         return (service, far)
     }
 
+    @Test("Texts in cards and messages are cut to the lengths our own nodes keep to")
+    func receivedTextIsCut() throws {
+        // One character with a million combining marks counts as one, so bytes are limited as well.
+        let long = String(repeating: "x", count: 100_000), marks = "e" + String(repeating: "\u{301}", count: 100_000)
+        for text in [long, marks] {
+            let services = [String](repeating: text, count: 200)
+            let card = try JSONDecoder().decode(DirectoryCard.self, from: JSONSerialization.data(withJSONObject: [
+                "version": 1, "timestamp": 1, "displayName": text, "zoneName": text, "note": text,
+                "accessMode": text, "services": services,
+            ] as [String: Any]))
+            #expect(card.services.count == 32)
+            for field in [card.displayName, card.zoneName, card.note, card.accessMode] + card.services {
+                #expect(!field.isEmpty && field.utf8.count <= 96 * 40)
+            }
+            let message = try JSONDecoder().decode(InboxMessage.self, from: JSONSerialization.data(withJSONObject: [
+                "version": 1, "timestamp": 1, "kind": text, "displayName": text, "zoneName": text, "note": text,
+                "inviteToken": text,
+            ] as [String: Any]))
+            #expect(message.inviteToken == nil)
+            for field in [message.kind, message.displayName, message.zoneName, message.note] {
+                #expect(!field.isEmpty && field.utf8.count <= 140 * 40)
+            }
+        }
+        let family = String(repeating: "👨‍👩‍👧‍👦", count: 60)
+        let own = DirectoryCard(displayName: family, zoneName: "Zone", note: "", accessMode: "public", services: ["afp"])
+        #expect(own.displayName == String(family.prefix(48)))
+        #expect(try JSONDecoder().decode(DirectoryCard.self, from: JSONEncoder().encode(own)) == own)
+    }
+
     @Test("Only datagrams from networks the peer owns are accepted")
     func sourceFilter() async throws {
         let (service, far) = await makeService()
@@ -219,12 +248,12 @@ struct P2PNetworkOwnershipTests {
         let (service, far) = await makeService()
         let total = P2PAppleTalkService.maxPendingDatagrams + 50
         for i in 0..<total {
-            try await far.sendDDP(datagram(from: 50000, payload: Data([UInt8(i >> 8), UInt8(i & 0xFF)])))
+            try await far.sendDDP(datagram(from: 50000, payload: Data([2, UInt8(i >> 8), UInt8(i & 0xFF)])))
             if i % 100 == 0 { try await Task.sleep(for: .milliseconds(5)) }
         }
         try await Task.sleep(for: .milliseconds(300))
         let first = try #require(try await service.readDDP())
-        #expect(first.payload == Data([0, 50]))
+        #expect(first.payload == Data([2, 0, 50]))
         await service.close()
     }
 
@@ -472,6 +501,22 @@ struct P2PTrustStoreHardeningTests {
         request(store, "a")
         #expect(store.lastStorageError != nil)
         #expect(try Data(contentsOf: url.appendingPathExtension("unreadable")) == Data("{ damaged".utf8))
+    }
+
+    @Test("Programs that start together get the same new identity")
+    func newIdentityIsCreatedOnce() async throws {
+        let folder = try makeTempDir("identity-race")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for round in 0..<10 {
+            let url = folder.appendingPathComponent("new folder \(round)/identity.json")
+            let peerIDs = try await withThrowingTaskGroup(of: String.self) { group in
+                for _ in 0..<8 { group.addTask { try NodeIdentity.loadOrCreate(at: url).peerID } }
+                return try await group.reduce(into: Set<String>()) { $0.insert($1) }
+            }
+            #expect(peerIDs == [try NodeIdentity.loadOrCreate(at: url).peerID])
+            // Nothing else is left behind.
+            #expect(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path) == ["identity.json"])
+        }
     }
 
     @Test("A damaged identity file is not replaced, and a new one is private")

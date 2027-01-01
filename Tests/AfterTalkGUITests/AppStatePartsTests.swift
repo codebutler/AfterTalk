@@ -56,6 +56,36 @@ struct AppStatePartsTests {
         }
     }
 
+    // MARK: - Computer name
+
+    @Test("The computer's name follows the system until the user chooses one")
+    func computerName() throws {
+        try withDefaults { defaults in
+            let setting = ComputerNameSetting(systemName: "Studio", defaults: defaults)
+            #expect(setting.name == "Studio")
+            setting.choose("  Den ")
+            #expect(setting.name == "Den")
+            #expect(ComputerNameSetting(systemName: "Studio", defaults: defaults).name == "Den")
+            setting.choose(" ")
+            #expect(setting.name == "Studio")
+            #expect(ComputerNameSetting(systemName: "Renamed", defaults: defaults).name == "Renamed")
+        }
+    }
+
+    @Test("Every service starts with the computer's name")
+    func servicesUseComputerName() {
+        let app = AppState()
+        app.computerName.choose("Den", save: false)
+        #expect(app.resolvedNetworkMapHubName() == "Den")
+        #expect(app.fileSharingService.computerName() == "Den")
+        #expect(app.printSharingService.computerName() == "Den")
+        #expect(app.macIPGatewayService.computerName() == "Den")
+        #expect(app.timeServerService.computerName() == "Den")
+        #expect(app.netBootService.computerName() == "Den")
+        #expect(app.arapService.computerName() == "Den")
+        #expect(app.anaService.computerName() == "Den")
+    }
+
     // MARK: - Server address
 
     @Test("A TCP address uses port 548 when the port is empty")
@@ -182,7 +212,7 @@ struct AppStatePartsTests {
         try withDefaults { defaults in
             defaults.set(1, forKey: "AfterTalkGUI.NetworkAccessMode")
             defaults.set("eth1", forKey: "AfterTalkGUI.DefaultInterface")
-            defaults.set("eth0,eth1", forKey: "AfterTalkGUI.BrowseScope")
+            defaults.set(["eth0"], forKey: "AfterTalkGUI.OffInterfaces")
             defaults.set("7", forKey: "AfterTalkGUI.LocalNode")
             defaults.set(false, forKey: "AfterTalkGUI.EnableLToUDP")
             defaults.set(true, forKey: "AfterTalkGUI.EnableTashTalk")
@@ -190,41 +220,50 @@ struct AppStatePartsTests {
             let links = NetworkLinks(defaults: defaults)
             #expect(links.accessMode == .direct)
             #expect(links.defaultInterface == "eth1")
-            #expect(links.browseScope == .interfaces(["eth0", "eth1"]))
+            #expect(links.offInterfaces == ["eth0"])
             #expect(links.localNodeNumber == 7)
             #expect(!links.enableLToUDP)
             #expect(links.tashTalkInterface == TashTalkConstants.interfaceString(device: "/dev/ttyUSB0"))
         }
     }
 
-    @Test("Without saved settings, everything is browsed and LocalTalk over UDP is on")
+    @Test("Without saved settings, every network is on, also LocalTalk over UDP")
     func linksDefaults() throws {
         try withDefaults { defaults in
             let links = NetworkLinks(defaults: defaults)
             #expect(links.accessMode == .automatic)
-            #expect(links.browseScope == .automatic)
+            #expect(links.offInterfaces.isEmpty)
             #expect(links.enableLToUDP)
             #expect(links.tashTalkInterface == nil)
         }
     }
 
-    @Test("Turning an interface off is saved, and keeps chosen interfaces that are unplugged")
-    func browsedInterfaces() throws {
+    @Test("A network that is turned off stays off, and a new one is on")
+    func networksOff() throws {
         try withDefaults { defaults in
             let links = NetworkLinks(defaults: defaults)
-            var scopeChanges = 0
-            links.onChange = { if $0 { scopeChanges += 1 } }
+            var changes = 0
+            links.onChange = { _ in changes += 1 }
             links.interfaces = ["eth0", "eth1"]
-            links.setBrowsed("eth0", false)
+            links.setOn("eth0", false)
             #expect(links.browsedEthernetInterfaces == ["eth1"])
             #expect(links.defaultInterface == "eth1")
-            links.interfaces = ["eth0"]
-            links.setBrowsed("eth0", true)
-            #expect(links.browseScope == .interfaces(["eth0", "eth1"]))
-            #expect(NetworkLinks(defaults: defaults).browseScope == links.browseScope)
-            links.setBrowsesAutomatically(true)
-            #expect(links.browsedEthernetInterfaces == ["eth0"])
-            #expect(scopeChanges == 3)
+            links.interfaces = ["eth1"]
+            links.interfaces = ["eth0", "eth1", "eth2"]
+            #expect(links.browsedEthernetInterfaces == ["eth1", "eth2"])
+            links.setOn(LToUDPConstants.interfaceString(), false)
+            #expect(links.enabledNetworks == ["eth1", "eth2"])
+            #expect(NetworkLinks(defaults: defaults).offInterfaces == ["eth0"])
+            #expect(!NetworkLinks(defaults: defaults).enableLToUDP)
+            links.setOn("eth0", true)
+            links.setOn("eth0", true)
+            #expect(links.browsedEthernetInterfaces == ["eth0", "eth1", "eth2"])
+            #expect(changes == 3)
+
+            // The web demo's own network.
+            links.interfaces = ["wasm0"]
+            links.setOn("wasm0", false)
+            #expect(links.browsedEthernetInterfaces == ["wasm0"])
         }
     }
 

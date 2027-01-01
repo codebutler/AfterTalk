@@ -22,8 +22,7 @@ extension SettingsScreen {
 
         if sharing.isRunning {
             title = "AppleShare is on."
-            let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
+            let namePart = "\"\(sharing.serverName)\""
             let tcpPart = sharing.boundTCPAddress.isEmpty ? "" : ", afp://\(sharing.boundTCPAddress)"
             subtitle = "Sharing \(namePart) \(NetworkInterfaceDisplay.summary(of: sharing.networks))\(tcpPart), \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
             control = .running { [self] in sharing.stop() }
@@ -59,24 +58,13 @@ extension SettingsScreen {
     @UIBuilder func renderAppleShareBody(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Server Name:", "Volume Name:", "Username:"],
+            labels: ["Username:"],
             startX: 0,
             gap: 10
         )
-        let fieldWidth = max(120, boxInnerWidth - labelColX)
 
-        PlatinumGroupBox("Network Identity", width: width) { [self] in
+        PlatinumGroupBox("Network", width: width) { [self] in
             BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
-                let nameBinding = Binding<String>(
-                    get: { sharing.serverName },
-                    set: { sharing.serverName = $0; sharing.persistConfig() }
-                )
-                Text("Server Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(fieldWidth)
-                InputText("##fs_server_name", text: nameBinding)
-
-                Spacing()
                 let tcpBinding = Binding<Bool>(
                     get: { sharing.enableTCP },
                     set: { sharing.enableTCP = $0; sharing.persistConfig() }

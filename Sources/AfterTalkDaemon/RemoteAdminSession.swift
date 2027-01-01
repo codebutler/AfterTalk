@@ -11,6 +11,7 @@
 public import Foundation
 import HybridCrypto
 import Logging
+import Utilities
 public import AppleTalkP2P
 import NIOCore
 import NIOPosix
@@ -86,17 +87,17 @@ public struct PeerAdminChannelAdapter: AdminFrameTransport, Sendable {
 public enum RemoteHostPathBrowser {
 
     /// Whether the configuration names folders that every admin key may see.
-    static func hasConfiguredRoots(_ config: DaemonConfig) -> Bool {
+    public static func hasConfiguredRoots(_ config: DaemonConfig) -> Bool {
         config.remoteManagement.allowedBrowseRoots.contains {
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
-    /// Resolves effective allowed browse roots (configured roots, or home + `/` fallback).
+    /// Resolves effective allowed browse roots (configured roots, or else the home folder).
     public static func effectiveAllowedRoots(for config: DaemonConfig) -> [String] {
         let configured = config.remoteManagement.allowedBrowseRoots
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .map { URL(fileURLWithPath: DaemonConfigStore.expandPath($0)).standardizedFileURL.path }
-            .filter { !$0.isEmpty }
         if !configured.isEmpty {
             return Array(Set(configured)).sorted()
         }
@@ -110,25 +111,32 @@ public enum RemoteHostPathBrowser {
     private static let entryOverhead = 110
 
     /// Returns a ``RemoteHostDirectoryListing`` for `requestedPath` (or the first allowed root if `nil`).
-    public static func browse(path requestedPath: String?, config: DaemonConfig) throws -> RemoteHostDirectoryListing {
+    ///
+    /// The daemon's own files (``DaemonPrivateFiles``) are left out, and their folders cannot be listed.
+    public static func browse(
+        path requestedPath: String?, config: DaemonConfig, configURL: URL? = nil, identityURL: URL? = nil
+    ) throws -> RemoteHostDirectoryListing {
         let allowedRoots = effectiveAllowedRoots(for: config)
+        let privatePaths = DaemonPrivateFiles.paths(config: config, configURL: configURL, identityURL: identityURL)
+        func isPrivate(_ path: String) -> Bool { privatePaths.contains { DaemonPrivateFiles.isPath(path, in: $0) } }
         let rawTarget: String
         if let req = requestedPath?.trimmingCharacters(in: .whitespacesAndNewlines), !req.isEmpty {
             rawTarget = DaemonConfigStore.expandPath(req)
         } else {
-            rawTarget = allowedRoots.first ?? FileManager.default.homeDirectoryForCurrentUser.path
+            rawTarget = allowedRoots.first { !isPrivate(URL(fileURLWithPath: $0).resolvingExistingSymlinks.path) }
+                ?? allowedRoots.first ?? FileManager.default.homeDirectoryForCurrentUser.path
         }
 
-        let resolvedURL = URL(fileURLWithPath: rawTarget).resolvingSymlinksInPath().standardizedFileURL
+        let resolvedURL = URL(fileURLWithPath: rawTarget).resolvingExistingSymlinks
         let resolvedPath = resolvedURL.path
 
         // Enforce allowed browse roots strictly when configured.
-        let isAllowed = allowedRoots.contains { root in
-            let rootNorm = URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path
-            return resolvedPath == rootNorm || resolvedPath.hasPrefix(rootNorm.hasSuffix("/") ? rootNorm : rootNorm + "/")
-        }
-        if !isAllowed {
+        let resolvedRoots = allowedRoots.map { URL(fileURLWithPath: $0).resolvingExistingSymlinks.path }
+        guard resolvedRoots.contains(where: { DaemonPrivateFiles.isPath(resolvedPath, inAllowedFolder: $0) }) else {
             throw DaemonError.unauthorized("Path '\(resolvedPath)' is outside the daemon's allowed browse roots.")
+        }
+        guard !isPrivate(resolvedPath) else {
+            throw DaemonError.unauthorized("Path '\(resolvedPath)' belongs to the daemon's own configuration and keys.")
         }
 
         var isDir: ObjCBool = false
@@ -144,6 +152,8 @@ public enum RemoteHostPathBrowser {
         )
 
         let entries: [RemoteHostDirectoryEntry] = urls.compactMap { url in
+            let target = url.resolvingExistingSymlinks.path
+            guard !isPrivate(target) else { return nil }
             let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .isReadableKey, .isWritableKey])
             return RemoteHostDirectoryEntry(
                 name: url.lastPathComponent,
@@ -167,10 +177,8 @@ public enum RemoteHostPathBrowser {
         }
 
         let parentCandidate = resolvedURL.deletingLastPathComponent().path
-        let parentAllowed = parentCandidate != resolvedPath && allowedRoots.contains { root in
-            let rootNorm = URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path
-            return parentCandidate == rootNorm || parentCandidate.hasPrefix(rootNorm.hasSuffix("/") ? rootNorm : rootNorm + "/")
-        }
+        let parentAllowed = parentCandidate != resolvedPath
+            && resolvedRoots.contains { DaemonPrivateFiles.isPath(parentCandidate, inAllowedFolder: $0) }
 
         return RemoteHostDirectoryListing(
             path: resolvedPath,
@@ -190,6 +198,7 @@ public actor RemoteAdminDispatcher {
     private let supervisor: DaemonSupervisor
     private let daemonIdentity: NodeIdentity
     private let configURL: URL?
+    private let identityURL: URL?
     private let pid: Int32
     private var configSnapshot: DaemonConfig
     /// Revision of the file contents in ``configSnapshot``. Older results that arrive late are
@@ -202,11 +211,14 @@ public actor RemoteAdminDispatcher {
     private let revocationCheckInterval: Duration
     private let logger = Logger(label: "com.codebutler.aftertalk.daemon.admin")
 
+    /// - Parameter identityURL: Where `daemonIdentity` is stored, if not beside `configURL`. Clients may
+    ///   not transfer it.
     public init(
         supervisor: DaemonSupervisor,
         daemonIdentity: NodeIdentity,
         config: DaemonConfig,
         configURL: URL? = nil,
+        identityURL: URL? = nil,
         pid: Int32 = 0,
         revocationCheckInterval: Duration = .seconds(5)
     ) {
@@ -215,6 +227,7 @@ public actor RemoteAdminDispatcher {
         self.daemonIdentity = daemonIdentity
         self.configSnapshot = config
         self.configURL = configURL
+        self.identityURL = identityURL
         self.pid = pid
     }
 
@@ -453,15 +466,19 @@ public actor RemoteAdminDispatcher {
     }
 
     /// Checks that a client with `role` may read `rawPath` and returns the resolved location.
-    /// See ``ChunkedFileTransfer/validateDownloadPath(_:config:configURL:role:)``.
+    /// See ``ChunkedFileTransfer/validateDownloadPath(_:config:configURL:identityURL:role:)``.
     public func validateReadablePath(_ rawPath: String, role: AdminRole) throws -> URL {
-        try ChunkedFileTransfer.validateDownloadPath(rawPath, config: configSnapshot, configURL: configURL, role: role)
+        try ChunkedFileTransfer.validateDownloadPath(
+            rawPath, config: configSnapshot, configURL: configURL, identityURL: identityURL, role: role
+        )
     }
 
     /// Checks that an admin may write `rawPath` and returns the resolved location.
-    /// See ``ChunkedFileTransfer/validatePath(_:config:configURL:)``.
+    /// See ``ChunkedFileTransfer/validatePath(_:config:configURL:identityURL:)``.
     public func validateWritablePath(_ rawPath: String) throws -> URL {
-        try ChunkedFileTransfer.validatePath(rawPath, config: configSnapshot, configURL: configURL)
+        try ChunkedFileTransfer.validatePath(
+            rawPath, config: configSnapshot, configURL: configURL, identityURL: identityURL
+        )
     }
 
     /// Serves a single authenticated admin session loop over an ``AdminFrameTransport``.
@@ -563,7 +580,9 @@ public actor RemoteAdminDispatcher {
                         message: "Browsing folders requires the 'admin' role unless 'allowed_browse_roots' is set in the daemon configuration."
                     )
                 }
-                let listing = try RemoteHostPathBrowser.browse(path: path, config: configSnapshot)
+                let listing = try RemoteHostPathBrowser.browse(
+                    path: path, config: configSnapshot, configURL: configURL, identityURL: identityURL
+                )
                 return .hostDirectory(listing)
 
             case .listAuthorizedAdmins:
@@ -1140,12 +1159,13 @@ private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecke
     }
 }
 
-private final class NIOAdminFrameTransport: AdminFrameTransport, @unchecked Sendable {
+final class NIOAdminFrameTransport: AdminFrameTransport, @unchecked Sendable {
     var remoteAddress: String? { channel.remoteAddress?.adminClientAddress }
     private let channel: any Channel
     let incomingFrames: AsyncStream<Data>
     private let budget: AdminInboundBudget?
     private let ownedGroup: MultiThreadedEventLoopGroup?
+    private let closing = OneTimeTask()
 
     init(
         channel: any Channel,
@@ -1170,9 +1190,11 @@ private final class NIOAdminFrameTransport: AdminFrameTransport, @unchecked Send
     func sessionAuthenticated() { budget?.sessionAuthenticated() }
 
     func close() async {
-        try? await channel.close().get()
-        if let ownedGroup {
-            try? await ownedGroup.shutdownGracefully()
+        await closing.run { [channel, ownedGroup] in
+            try? await channel.close().get()
+            if let ownedGroup {
+                try? await ownedGroup.shutdownGracefully()
+            }
         }
     }
 }

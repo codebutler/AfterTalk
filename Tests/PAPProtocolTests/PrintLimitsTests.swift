@@ -4,6 +4,7 @@
 // Regression tests for hostile numbers, oversize jobs, unsupported formats and external tools.
 
 import Foundation
+import TestSupport
 import Testing
 import AppleTalkCore
 @testable import PAPProtocol
@@ -75,28 +76,30 @@ struct PrintLimitsTests {
         ClassicPrinterType.laserWriter, .imageWriterII,
     ])
     func sameTitleSameSecond(printer: ClassicPrinterType) async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AfterTalkPrintNames-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let now = Date()
-        for mode in [PrintOutputMode.saveRaw(directory: directory), .savePDF(directory: directory), .savePNG(directory: directory)] {
-            try? FileManager.default.removeItem(at: directory)
-            let urls = try await withThrowingTaskGroup(of: URL?.self) { group in
-                for job in 0..<20 {
-                    group.addTask {
-                        try await PrintOutputBackend.processAsync(
-                            data: Data((printer == .laserWriter ? "%!PS job \(job)" : "job \(job)\r").utf8),
-                            title: "Memo", receivedAt: now, mode: mode, printerType: printer
-                        ).outputURL
+        try await onOwnThreads {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AfterTalkPrintNames-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let now = Date()
+            for mode in [PrintOutputMode.saveRaw(directory: directory), .savePDF(directory: directory), .savePNG(directory: directory)] {
+                try? FileManager.default.removeItem(at: directory)
+                let urls = try await withThrowingTaskGroup(of: URL?.self) { group in
+                    for job in 0..<20 {
+                        group.addTask {
+                            try await PrintOutputBackend.processAsync(
+                                data: Data((printer == .laserWriter ? "%!PS job \(job)" : "job \(job)\r").utf8),
+                                title: "Memo", receivedAt: now, mode: mode, printerType: printer
+                            ).outputURL
+                        }
                     }
+                    return try await group.reduce(into: [URL?]()) { $0.append($1) }.compactMap { $0 }
                 }
-                return try await group.reduce(into: [URL?]()) { $0.append($1) }.compactMap { $0 }
+                #expect(Set(urls.map(\.path)).count == 20)
+                let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                #expect(files.count == 20, "\(mode)")
+                let contents = try files.map { try Data(contentsOf: $0) }
+                #expect(contents.allSatisfy { !$0.isEmpty })
+                if case .saveRaw = mode { #expect(Set(contents).count == 20) }
             }
-            #expect(Set(urls.map(\.path)).count == 20)
-            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            #expect(files.count == 20, "\(mode)")
-            let contents = try files.map { try Data(contentsOf: $0) }
-            #expect(contents.allSatisfy { !$0.isEmpty })
-            if case .saveRaw = mode { #expect(Set(contents).count == 20) }
         }
     }
 

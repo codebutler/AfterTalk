@@ -103,6 +103,10 @@ public actor AppleTalkRouter {
     private var noRouteDrops: UInt64 = 0
     private var checksumDrops: UInt64 = 0
     private var bogusSourceDrops: UInt64 = 0
+    /// What the firewall blocked, also counted in `totalDropped`.
+    private var firewallDrops: UInt64 = 0
+    private let firewall = PacketFirewall()
+    private let firewallLog: PacketFirewallLog
     /// Bounded per-router tracker of unicast `(source -> destination)` flows forwarded across
     /// distinct router ports (also mirrored into ``AppleTalkInterfaceTrafficRegistry/shared``
     /// for live Network Map cross-fabric `Node A -> Node B` packet pulses).
@@ -116,8 +120,11 @@ public actor AppleTalkRouter {
 
     /// Create a router from `AppleTalkRouterConfig` (spawns live EtherTalk/UDP Ethernet/LToUDP/TashTalk/AURP ports on `start()`),
     /// or inject custom `RouterPort` instances for deterministic in-memory multi-port testing.
-    public init(config: AppleTalkRouterConfig, ports: [any RouterPort]? = nil) {
+    public init(
+        config: AppleTalkRouterConfig, ports: [any RouterPort]? = nil, firewallLog: PacketFirewallLog = .shared
+    ) {
         self.config = config
+        self.firewallLog = firewallLog
         self.injectedPorts = ports
     }
 
@@ -623,7 +630,8 @@ public actor AppleTalkRouter {
                 hopLimitDrops: hopLimitDrops,
                 noRouteDrops: noRouteDrops,
                 checksumDrops: checksumDrops,
-                bogusSourceDrops: bogusSourceDrops
+                bogusSourceDrops: bogusSourceDrops,
+                firewallDrops: firewallDrops
             )
         )
     }
@@ -887,6 +895,7 @@ public actor AppleTalkRouter {
             routerLogger.debug("Dropped bogus DDP source \(ddp.source.network).\(ddp.source.node) on port '\(packet.portID)'")
             return
         }
+        if ingress.port.config.kind.isFirewalled, isBlocked(packet, ingress: ingress) { return }
         let dest = ddp.destination
 
         // 1. Non-extended port (or Phase 1 EtherTalk frame) + short DDP header -> deliver to local router socket
@@ -923,6 +932,12 @@ public actor AppleTalkRouter {
             recordDrop(on: packet.portID)
             return
         }
+
+        // Another router on the cable, such as one that connects to GlobalTalk, passes on traffic from
+        // networks that are as foreign as those behind a tunnel.
+        if !ingress.port.config.kind.isFirewalled,
+           let sourceRoute = routingTable.lookup(network: ddp.source.network), sourceRoute.distance > 0,
+           isBlocked(packet, ingress: ingress) { return }
 
         // 5. Directly connected destination (distance == 0)
         if route.distance == 0 {
@@ -1049,6 +1064,27 @@ public actor AppleTalkRouter {
             destinationRoute: route,
             target: target
         )
+    }
+
+    /// Checks a datagram from another network, and records it when it must not go on.
+    private func isBlocked(_ packet: IncomingRouterPacket, ingress: ActivePort) -> Bool {
+        let datagram = packet.datagram
+        // A tunnel's sender, or the address that gets the answers to its name lookup, cannot be on a cable
+        // here. Network 0 means "this cable" to a Mac (Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-21).
+        let isForged = ingress.port.config.kind.isExterior && (
+            datagram.source.network == 0
+                || isOnCableHere(datagram.source.network)
+                || Self.nbpRequestorNetwork(in: datagram).map(isOnCableHere) == true
+        )
+        guard let rule = isForged ? .forgedSender : firewall.violation(in: datagram) else { return false }
+        firewallDrops += 1
+        recordDrop(on: packet.portID)
+        firewallLog.record(rule, origin: packet.portID, datagram: datagram)
+        return true
+    }
+
+    private func isOnCableHere(_ network: UInt16) -> Bool {
+        routingTable.lookup(network: network).map(isDirectlyConnectedLocalRoute) ?? false
     }
 
     /// Returns `true` iff `entry` represents a directly connected local segment on a non-exterior

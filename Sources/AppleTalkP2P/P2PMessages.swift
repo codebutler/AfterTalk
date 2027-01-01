@@ -75,6 +75,31 @@ extension SignalingTransport {
     }
 }
 
+// MARK: - Text from strangers
+
+/// Limits for the texts in cards and Trust Inbox messages. They hold for what peers send as well:
+/// every node keeps hundreds of cards, so one without limits would take a lot of memory.
+private enum P2PTextLimit {
+    static let displayName = 48, zoneName = 32, cardNote = 96, inboxNote = 140, keyword = 32
+    /// Most service names in a card.
+    static let services = 32
+    /// An invite token is 32 hexadecimal digits or less today.
+    static let inviteToken = 256
+
+    /// The first `count` characters. One character can hold any number of combining marks, so the
+    /// bytes are limited too; an emoji of several parts takes up to about 35.
+    static func cut(_ text: String, to count: Int) -> String {
+        let characters = text.prefix(count)
+        let maximumBytes = count * 40
+        guard characters.utf8.count > maximumBytes else { return String(characters) }
+        var bytes = 0
+        return String(String.UnicodeScalarView(characters.unicodeScalars.prefix { scalar in
+            bytes += UTF8.width(scalar)
+            return bytes <= maximumBytes
+        }))
+    }
+}
+
 // MARK: - Directory
 
 /// Public presence card (`docs/P2P_PROTOCOL.md` §3.3). It never holds an IP address or SDP, and it
@@ -98,9 +123,9 @@ public struct DirectoryCard: Codable, Equatable, Sendable {
         version: Int = P2PProtocol.version, now: Date = Date()
     ) {
         self.version = version
-        self.displayName = String(displayName.prefix(48))
-        self.zoneName = String(zoneName.prefix(32))
-        self.note = String(note.prefix(96))
+        self.displayName = P2PTextLimit.cut(displayName, to: P2PTextLimit.displayName)
+        self.zoneName = P2PTextLimit.cut(zoneName, to: P2PTextLimit.zoneName)
+        self.note = P2PTextLimit.cut(note, to: P2PTextLimit.cardNote)
         self.accessMode = accessMode
         self.services = services
         timestamp = Int64(now.timeIntervalSince1970)
@@ -111,11 +136,12 @@ public struct DirectoryCard: Codable, Equatable, Sendable {
         version = try fields.decode(Int.self, forKey: .version)
         timestamp = try fields.decode(Int64.self, forKey: .timestamp)
         // Another version may have changed these.
-        displayName = (try? fields.decode(String.self, forKey: .displayName)) ?? ""
-        zoneName = (try? fields.decode(String.self, forKey: .zoneName)) ?? ""
-        note = (try? fields.decode(String.self, forKey: .note)) ?? ""
-        accessMode = (try? fields.decode(String.self, forKey: .accessMode)) ?? "approval"
-        services = (try? fields.decode([String].self, forKey: .services)) ?? []
+        displayName = P2PTextLimit.cut((try? fields.decode(String.self, forKey: .displayName)) ?? "", to: P2PTextLimit.displayName)
+        zoneName = P2PTextLimit.cut((try? fields.decode(String.self, forKey: .zoneName)) ?? "", to: P2PTextLimit.zoneName)
+        note = P2PTextLimit.cut((try? fields.decode(String.self, forKey: .note)) ?? "", to: P2PTextLimit.cardNote)
+        accessMode = P2PTextLimit.cut((try? fields.decode(String.self, forKey: .accessMode)) ?? "approval", to: P2PTextLimit.keyword)
+        services = ((try? fields.decode([String].self, forKey: .services)) ?? []).prefix(P2PTextLimit.services)
+            .map { P2PTextLimit.cut($0, to: P2PTextLimit.keyword) }
     }
 
     /// The content of the relay event that announces this card.
@@ -184,9 +210,9 @@ public struct InboxMessage: Codable, Equatable, Sendable {
     ) {
         self.version = version
         self.kind = kind
-        self.displayName = String(displayName.prefix(48))
-        self.zoneName = String(zoneName.prefix(32))
-        self.note = String(note.prefix(140))
+        self.displayName = P2PTextLimit.cut(displayName, to: P2PTextLimit.displayName)
+        self.zoneName = P2PTextLimit.cut(zoneName, to: P2PTextLimit.zoneName)
+        self.note = P2PTextLimit.cut(note, to: P2PTextLimit.inboxNote)
         self.inviteToken = inviteToken
         self.viaDirectory = viaDirectory
         timestamp = Int64(now.timeIntervalSince1970)
@@ -195,12 +221,13 @@ public struct InboxMessage: Codable, Equatable, Sendable {
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         version = try fields.decode(Int.self, forKey: .version)
-        kind = try fields.decode(String.self, forKey: .kind)
+        kind = P2PTextLimit.cut(try fields.decode(String.self, forKey: .kind), to: P2PTextLimit.keyword)
         timestamp = try fields.decode(Int64.self, forKey: .timestamp)
-        displayName = (try? fields.decode(String.self, forKey: .displayName)) ?? ""
-        zoneName = (try? fields.decode(String.self, forKey: .zoneName)) ?? ""
-        note = (try? fields.decode(String.self, forKey: .note)) ?? ""
-        inviteToken = try? fields.decode(String.self, forKey: .inviteToken)
+        displayName = P2PTextLimit.cut((try? fields.decode(String.self, forKey: .displayName)) ?? "", to: P2PTextLimit.displayName)
+        zoneName = P2PTextLimit.cut((try? fields.decode(String.self, forKey: .zoneName)) ?? "", to: P2PTextLimit.zoneName)
+        note = P2PTextLimit.cut((try? fields.decode(String.self, forKey: .note)) ?? "", to: P2PTextLimit.inboxNote)
+        inviteToken = (try? fields.decode(String.self, forKey: .inviteToken))
+            .flatMap { $0.utf8.count <= P2PTextLimit.inviteToken ? $0 : nil }
         viaDirectory = (try? fields.decode(Bool.self, forKey: .viaDirectory)) ?? false
     }
 
