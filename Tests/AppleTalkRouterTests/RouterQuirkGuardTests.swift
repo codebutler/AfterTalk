@@ -80,6 +80,32 @@ struct RouterQuirkGuardTests {
 
     // MARK: - Linux 6.9+ 0.0 Source Drop (tashrouter #8)
 
+    @Test("A port that is only attached if free never takes the networks of another port")
+    func attachOnlyIfFree() async throws {
+        func port(_ id: String, _ mode: RouterSeedMode, _ range: ClosedRange<UInt16>) -> QuirkMockRouterPort {
+            QuirkMockRouterPort(config: RouterPortConfig(
+                id: id, kind: .etherTalk, interface: id, seedMode: mode,
+                networkRange: AppleTalkNetworkRange(start: range.lowerBound, end: range.upperBound), zones: ["Lab"]
+            ))
+        }
+        let ports = [port("seed", .seed, 10...19), port("probing", .softSeed, 20...29)]
+        let router = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: ports.map(\.config), softSeedProbeTimeout: .seconds(60)), ports: ports
+        )
+        try await router.start()
+        for (range, other) in [(15...15, "seed"), (29...30, "probing")] as [(ClosedRange<UInt16>, String)] {
+            await #expect(throws: RouterConfigError.overlappingRanges("new", other)) {
+                try await router.attachPort(port("new", .seed, range), onlyIfFree: true)
+            }
+        }
+        try await router.attachPort(port("new", .seed, 30...30), onlyIfFree: true)
+        await #expect(throws: RouterConfigError.duplicatePortID("new")) {
+            try await router.attachPort(port("new", .seed, 31...31), onlyIfFree: true)
+        }
+        #expect(await Set(router.snapshot().ports.map(\.id)) == ["seed", "probing", "new"])
+        await router.stop()
+    }
+
     @Test("Router drops bogus 0.0 source datagrams cleanly and increments bogusSourceDrops")
     func routerDropsBogusZeroSource() async throws {
         let ethCfg = RouterPortConfig(

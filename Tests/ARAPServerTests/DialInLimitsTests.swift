@@ -430,6 +430,13 @@ struct DialInLimitsTests {
         await server.attachRouter(free)
         #expect(await server.snapshot().routerProblem == nil)
         #expect(await free.snapshot().ports.contains { $0.id == "arap:602" && $0.isSeeded })
+
+        // A second server with the same number does not push the first one out.
+        let second = ARAPServer(configuration: ARAPServerConfiguration(tcpPort: 0, network: 602), router: free)
+        try await second.start()
+        #expect(await second.snapshot().routerProblem != nil)
+        await second.stop()
+        #expect(await free.snapshot().ports.contains { $0.id == "arap:602" && $0.isSeeded })
         await server.stop()
         await free.stop()
         await other.stop()

@@ -312,10 +312,15 @@ public actor AppleTalkRouter {
 
     /// Dynamically attach and open a `RouterPort` while the router is running
     /// (used for `P2PRouterPort` as Trusted Peers come online without restarting local LAN ports).
-    public func attachPort(_ port: any RouterPort) async throws {
+    ///
+    /// - Parameter onlyIfFree: Throw, and change nothing, if a port with this ID exists or its network
+    ///   range is taken. Otherwise it replaces that port, and gets no route for a range that another
+    ///   cable has.
+    public func attachPort(_ port: any RouterPort, onlyIfFree: Bool = false) async throws {
         guard isRunning else {
             throw RouterConfigError.invalidPortSpec("Router is not running")
         }
+        if onlyIfFree { try checkIsFree(port) }
         let gen = lifecycleGeneration
         if activePorts[port.id] != nil {
             await detachPort(id: port.id)
@@ -352,6 +357,16 @@ public actor AppleTalkRouter {
               (portDetachGenerations[port.id] ?? 0) == portDetachGen else {
             await port.close()
             throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
+        }
+
+        if onlyIfFree {
+            // Checked again, because `open` suspends. Nothing suspends from here until the port has its route.
+            do {
+                try checkIsFree(port)
+            } catch {
+                await port.close()
+                throw error
+            }
         }
 
         // If another attachPort for the same ID completed while we were suspended, replace it cleanly.
@@ -399,6 +414,23 @@ public actor AppleTalkRouter {
         }
         await broadcastRTMPDataAllPorts()
         routerLogger.info("Hot-plugged router port '\(port.id)' (\(port.config.kind.rawValue))")
+    }
+
+    /// Throws if `port` exists already, or if its range overlaps a known route or the range that another
+    /// port will use when its probe finds no router (ranges of two networks must not overlap, Inside
+    /// AppleTalk, 2nd Ed., Ch. 5 p. 5-25).
+    private func checkIsFree(_ port: any RouterPort) throws {
+        guard activePorts[port.id] == nil else { throw RouterConfigError.duplicatePortID(port.id) }
+        guard let range = port.config.networkRange else { return }
+        let routed = routingTable.entries.first {
+            !$0.state.isBad && RoutingTable.rangesOverlap($0.networkRange, range)
+        }?.portID
+        let planned = activePorts.values.first { other in
+            let config = other.port.config
+            return !config.kind.isExterior && !other.isSeeded && config.seedMode != .nonSeed
+                && config.networkRange.map { RoutingTable.rangesOverlap($0, range) } == true
+        }?.port.id
+        if let other = routed ?? planned { throw RouterConfigError.overlappingRanges(port.id, other) }
     }
 
     /// Dynamically detach and close a port, withdrawing its routes/zones and notifying peers.

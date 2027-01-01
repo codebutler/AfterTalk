@@ -236,19 +236,16 @@ public actor ARAPServer {
         AppleTalkRouter(config: AppleTalkRouterConfig(ports: ports.map(\.config)), ports: ports)
     }
 
-    /// Adds the dial-in port to `router`. A router gives a port no route when another of its cables has
-    /// the same network number (network ranges of two cables must not overlap, Inside
-    /// AppleTalk, 2nd Ed., Ch. 5 p. 5-25), and replies to callers would go to that cable, so that is an error here.
+    /// Adds the dial-in port to `router`, unless that has its network number already: replies to callers
+    /// would then go to the other network.
     private func join(_ router: AppleTalkRouter) async throws {
-        try await router.attachPort(routerPort)
-        let ports = await router.snapshot().ports
-        guard let own = ports.first(where: { $0.id == routerPort.id }), !own.isSeeded else { return }
-        await router.detachPort(id: routerPort.id)
-        let network = configuration.network
-        let other = ports.first { port in
-            port.id != routerPort.id && port.networkRange.map { $0.start <= network && network <= $0.end } == true
+        do {
+            try await router.attachPort(routerPort, onlyIfFree: true)
+        } catch RouterConfigError.overlappingRanges(_, let other) {
+            throw ARAPServerError.networkInUse(configuration.network, port: other)
+        } catch RouterConfigError.duplicatePortID(let other) {
+            throw ARAPServerError.networkInUse(configuration.network, port: other)
         }
-        throw ARAPServerError.networkInUse(network, port: other?.id ?? "?")
     }
 
     /// Moves the dial-in port of a running server to another router, or to a router of its own when

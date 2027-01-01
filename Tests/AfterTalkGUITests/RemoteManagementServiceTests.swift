@@ -148,4 +148,20 @@ struct RemoteManagementServiceTests {
         #expect(service.selectedAdminIndex == 2)
         #expect(service.lanPort == "9")
     }
+
+    @Test("A switch that is clicked while the file is read keeps its new position")
+    func clickDuringRefresh() async throws {
+        let url = try makeConfigURL()
+        let service = RemoteManagementService(configURL: url)
+        let wanted = !service.allowMCPTunneling
+        let refresh = Task { await service.refresh() }
+        await Task.yield()
+        service.allowMCPTunneling = wanted
+        service.persistConfig()
+        await refresh.value
+        #expect(service.allowMCPTunneling == wanted)
+        await service.lastSave?.value
+        #expect(service.allowMCPTunneling == wanted)
+        #expect(try DaemonConfigStore.load(from: url).remoteManagement.allowMCPTunneling == wanted)
+    }
 }

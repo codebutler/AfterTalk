@@ -827,9 +827,15 @@ extension BrowserSession {
             }
         }
         // Last, because each new item changes the folder's modification date.
-        DiskImageSession.applyLocalDirectoryMetadata(
-            at: localURL, finderInfo: folder.finderInfo,
-            creationDate: folder.creationDate, modificationDate: folder.modificationDate
+        do {
+            try DiskImageSession.writeLocalMetadata(
+                resourceFork: Data(), finderInfo: folder.finderInfo?.data, to: localURL
+            )
+        } catch {
+            throw BrowserTransferError.metadataNotSaved(folder.name)
+        }
+        DiskImageSession.applyLocalDates(
+            creationDate: folder.creationDate, modificationDate: folder.modificationDate, to: localURL
         )
     }
 

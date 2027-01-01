@@ -371,7 +371,7 @@ public enum ARAPServerError: Error, LocalizedError, Equatable, Sendable {
     /// All TCP session slots are in use.
     case tooManySessions
     case invalidNetwork(UInt16)
-    /// Another port of the router that dial-in should join has this network number.
+    /// The router that dial-in should join has this network already, on `port`.
     case networkInUse(UInt16, port: String)
     case invalidPPPSubnet(String)
     case invalidPPPIPAddress(field: String, value: String)
@@ -388,7 +388,7 @@ public enum ARAPServerError: Error, LocalizedError, Equatable, Sendable {
         case .invalidNetwork(let net):
             return "Invalid ARAP AppleTalk network number \(net). Expected 1...65279."
         case .networkInUse(let net, let port):
-            return "Callers reach only each other: port \(port) of the router already uses AppleTalk network \(net). Choose another network number for Dial-In."
+            return "Callers reach only each other, because the router already has AppleTalk network \(net), on port \(port). Choose another network number for Dial-In."
         case .invalidPPPSubnet(let raw):
             return "Invalid PPP subnet CIDR '\(raw)'. Expected e.g. '192.168.200.0/24'."
         case .invalidPPPIPAddress(let field, let value):

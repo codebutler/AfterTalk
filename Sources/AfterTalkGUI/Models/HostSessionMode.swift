@@ -374,7 +374,9 @@ final class RemoteManagementService {
 
     /// Shows what the daemon, its admin page and `aft daemon` have changed in the file.
     func refresh() async {
-        guard pendingSaves == 0, let latest = try? await DaemonConfigStore.loadLatest(from: configURL) else { return }
+        guard pendingSaves == 0, let latest = try? await DaemonConfigStore.loadLatest(from: configURL),
+              // A change made while the file was read is newer than what was read.
+              pendingSaves == 0 else { return }
         showSaved(latest.config.remoteManagement, revision: latest.revision)
     }
 
