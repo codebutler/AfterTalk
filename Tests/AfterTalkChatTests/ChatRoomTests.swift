@@ -166,6 +166,24 @@ struct ChatRoomTests {
         #expect(room.lines(after: 5).map(\.text) == ["5"])
     }
 
+    @Test func guestsWhoComeAndGoDoNotBuryTheConversation() {
+        var limits = ChatRoom.Limits()
+        (limits.lines, limits.guestPresences, limits.guestPresenceInterval) = (40, 6, 3)
+        var room = ChatRoom(limits: limits, shared: ("Lobby", "Note"))
+        func guest(_ name: String) -> ChatGuest { ChatGuest(computer: .init(id: "x", name: "x"), name: name, nickname: "x/\(name)") }
+        for number in 1...30 { room.relay(ChatRelayedLine(author: .guest(guest("Ann")), text: "\(number)", isAction: false, date: date)) }
+        for round in 0..<50 { room.setGuests(Set((0..<20).map { guest("\(round) \($0)") }), date: date) }
+        #expect(room.lines.count(where: \.isPresence) == 6)
+        #expect(room.lines.count { !$0.isPresence } == 30)
+        // The list still has the last ones.
+        #expect(Set(room.users.filter { $0.presence == .online }.map(\.nickname)) == Set((0..<20).map { "x/49 \($0)" }))
+        // With time there are more lines, but they leave what was said.
+        for round in 1...100 { room.setGuests(round % 2 == 0 ? [] : [guest("Bo")], date: date + 3 * Double(round)) }
+        #expect(room.lines.count == 40)
+        #expect(room.lines.count { !$0.isPresence } == 30)
+        #expect(room.lines.map(\.id) == room.lines.map(\.id).sorted())
+    }
+
     @Test func textBecomesOnePrintableLine() {
         #expect(ChatRoom.clean("  a\rBen: b\u{1B}[2J\u{202E}c  ", limit: 100) == "a Ben: b [2Jc")
         #expect(ChatRoom.clean("abc def", limit: 4) == "abc")

@@ -45,6 +45,9 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
         self.isRelayed = isRelayed
     }
 
+    /// Whether someone came or went.
+    var isPresence: Bool { if case .presence = event { true } else { false } }
+
     /// The line as people read it, without its time.
     public var summary: String {
         switch event {
@@ -178,6 +181,10 @@ public struct ChatRoom: Sendable {
         /// How many messages and logins one Mac may send at once, and how long until it may send one more.
         public var burst = 5
         public var interval: Duration = .seconds(1)
+        /// How many lines about guests who come and go may be added at once, and how long until there may be one more.
+        /// Only the list of people shows the rest, so that they don't bury what people write.
+        public var guestPresences = 20
+        public var guestPresenceInterval: TimeInterval = 3
 
         public init() {}
     }
@@ -205,6 +212,8 @@ public struct ChatRoom: Sendable {
     private var usersByID: [UInt32: ChatUser] = [:]
     private var sessionsByID: [UInt32: ChatSession] = [:]
     private var allowances: [ChatNode: Allowance] = [:]
+    /// What is left of ``Limits/guestPresences``.
+    private var guestPresences: (tokens: Double, updated: Date)?
     private var nextLine: UInt32 = 1
     private var nextUser: UInt32 = 1
     /// Oldest first.
@@ -539,7 +548,22 @@ public struct ChatRoom: Sendable {
     private mutating func setPresence(_ presence: ChatPresence, of user: UInt32, date: Date) {
         guard let old = usersByID[user]?.presence, old != presence, old == .online || presence == .online else { return }
         usersByID[user]?.presence = presence
-        add(.presence(presence), user: user, date: date, isRelayed: usersByID[user]?.place != nil)
+        let isGuest = usersByID[user]?.place != nil
+        guard !isGuest || mayShowGuestPresence(at: date) else { return }
+        add(.presence(presence), user: user, date: date, isRelayed: isGuest)
+    }
+
+    /// Takes one from the allowance for lines about guests, if there is one.
+    private mutating func mayShowGuestPresence(at date: Date) -> Bool {
+        let most = Double(limits.guestPresences)
+        var (tokens, updated) = guestPresences ?? (most, date)
+        // The clock can go back.
+        tokens = min(most, tokens + max(0, date.timeIntervalSince(updated)) / limits.guestPresenceInterval)
+        updated = date
+        defer { guestPresences = (tokens, updated) }
+        guard tokens >= 1 else { return false }
+        tokens -= 1
+        return true
     }
 
     private mutating func add(
@@ -550,7 +574,11 @@ public struct ChatRoom: Sendable {
             isRelayed: isRelayed
         ))
         nextLine += 1
-        if lines.count > limits.lines { lines.removeFirst(lines.count - limits.lines) }
+        guard lines.count > limits.lines else { return }
+        // Who came and went makes room before what people wrote, unless there is little of it.
+        var oldest = 0
+        if lines.count(where: \.isPresence) > limits.lines / 4 { oldest = lines.firstIndex(where: \.isPresence) ?? 0 }
+        lines.remove(at: oldest)
     }
 
     /// Forgets the user who has been gone for longest if there are too many. Returns the sessions that ended,

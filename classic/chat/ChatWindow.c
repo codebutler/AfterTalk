@@ -21,6 +21,8 @@ enum {
     // 13,600 characters here: 500 emoji without a picture, as their names.
     kTranscriptLimit = 18000, kTranscriptKept = 13000,
     kLineLimit = 1800,
+    kRunLimit = 4000,            // Changes of font or style: letters and emoji in turn make one for each character
+    kGuestWindows = 4,           // Direct windows that other people's messages have opened
     kSpareMemory = 40 * 1024L,   // A new window must leave this much
 };
 
@@ -31,6 +33,7 @@ typedef struct Chat {
     long person;                 // 0 for the room
     TEHandle transcript, input;
     Boolean isUnread;            // A direct message came while the window was not in front
+    Boolean isFromOther;         // Another person's message opened it
     Boolean writes;              // Typing goes to the input. Otherwise text in the transcript is selected
     ControlHandle bar;
     ListHandle people;           // Only in a room's window
@@ -258,10 +261,20 @@ typedef struct {
     Boolean follows;
 } ChatLine;
 
+static short StyleRuns(TEHandle field) {
+    TEStyleHandle styles = TEGetStyleHandle(field);
+    return styles == NULL ? 0 : (*styles)->nRuns;
+}
+
+static Boolean IsFull(TEHandle field) {
+    return (*field)->teLength > kTranscriptLimit || (*field)->nLines > kLineLimit || StyleRuns(field) > kRunLimit;
+}
+
 // Takes the oldest lines away, so that the next one has room.
 static void CutOldLines(Chat *chat) {
+    Boolean hasManyRuns = StyleRuns(chat->transcript) > kRunLimit;
     TEPtr text = *chat->transcript;
-    short cut = 0, selected, end;
+    short cut = hasManyRuns ? text->teLength / 2 : 0, selected, end;
     if (text->nLines > kLineLimit) cut = text->lineStarts[text->nLines - kLineLimit * 3 / 4];
     if (text->teLength > kTranscriptLimit && cut < text->teLength - kTranscriptKept) cut = text->teLength - kTranscriptKept;
     if (cut == 0) return;
@@ -281,7 +294,7 @@ static void BeginLine(Chat *chat, ChatLine *line) {
     // Whoever reads further up stays there.
     line->position = Position(chat);
     line->follows = line->position >= LastPosition(chat);
-    if ((*chat->transcript)->teLength > kTranscriptLimit || (*chat->transcript)->nLines > kLineLimit) {
+    if (IsFull(chat->transcript)) {
         short before = (*chat->transcript)->nLines;
         CutOldLines(chat);
         line->position -= before - (*chat->transcript)->nLines;
@@ -328,7 +341,8 @@ static void AddTime(ChatLine *line, unsigned long time) {
 
 void ShowEvent(Connection *connection, const ChatEvent *event) {
     long person = event->to == 0 ? 0 : event->flags & kEventIsMine ? event->to : event->from;
-    Chat *chat = FindChat(connection, person);
+    Chat *chat = FindChat(connection, person), *other;
+    short windows = 0;
     ChatLine line;
     Str255 words;
     Boolean isTalk = event->kind == kEventMessage || event->kind == kEventAction;
@@ -336,8 +350,12 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     if (chat == NULL && person != 0 && isTalk) {
         // What the person wrote in a window that is closed by now.
         if (event->flags & kEventIsMine) return;
-        NameToRoman(event->name, words);
-        chat = OpenChat(connection, person, words, false);
+        for (other = gFirst; other != NULL; other = other->next) windows += other->isFromOther;
+        if (windows < kGuestWindows) {
+            NameToRoman(event->name, words);
+            chat = OpenChat(connection, person, words, false);
+            if (chat != NULL) chat->isFromOther = true;
+        }
     }
     if (chat == NULL) chat = FindChat(connection, 0);
     if (chat == NULL) return;
@@ -349,7 +367,7 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     switch (event->kind) {
     case kEventMessage:
         AddString(&line, event->name, bold);
-        // There was no memory for a window.
+        // There is no window for it: too many are open, or memory is short.
         if (person != chat->person) AddString(&line, "\p (only to you)", bold);
         AddString(&line, "\p: ", bold);
         AddWords(&line, event->text, event->length, normal);

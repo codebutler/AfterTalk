@@ -396,7 +396,9 @@ Boolean GetFieldTexts(TEHandle field, short start, short end, Handle *text, Hand
     length = TextToRoman((unsigned char *)**text, length, NULL, 0x7FFFFFFF, false);
     *roman = NewHandle(length);
     if (*roman != NULL) {
+        HLock(*roman);  // Reading the names of emoji from the resources moves memory
         TextToRoman((unsigned char *)**text, GetHandleSize(*text), (unsigned char *)**roman, length, false);
+        HUnlock(*roman);
         HUnlock(*text);
         return true;
     }
