@@ -392,10 +392,10 @@ public struct AFPProDOSInfo: Sendable, Equatable {
 
         let fdType: [UInt8]
         // A file that has the general form keeps it, or a server that stores both would keep the old auxiliary type when
-        // a zero replaces it.
+        // a zero replaces it. Only 'TEXT' always means zero.
         let hasGeneralForm = out.prefix(1) == Data([0x70]) && out.dropFirst(4).prefix(4) == Data([0x70, 0x64, 0x6F, 0x73])
         switch (fileType, auxType) {
-        case _ where keepingAuxType && (auxType != 0 || hasGeneralForm):
+        case _ where keepingAuxType && (auxType != 0 || hasGeneralForm && fileType != 0x04):
             fdType = [0x70, fileType, UInt8(auxType >> 8), UInt8(auxType & 0xFF)]
         case (0x04, 0x0000):
             // ProDOS text -> 'TEXT'

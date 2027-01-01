@@ -675,6 +675,19 @@ struct AFPBackupTests {
         #expect(try run(5, files: 0) == ["2025-10-03", "2025-10-04", "2025-10-05"])
         #expect(try run(6, files: 20) == ["2025-10-03", "2025-10-05", "2025-10-06"])
         #expect(try run(7, files: 400) == ["2025-10-06", "2025-10-07"])
+
+        // Of two older ones, the one with more files stays.
+        for (day, files) in [(7, 2_000), (8, 109)] {
+            _ = try makeManifest(
+                in: dest, id: "2025-10-0\(day)_000000", jobID: "mine", status: .completed, completedAt: start + Double(day),
+                files: files
+            )
+        }
+        let small = try makeManifest(
+            in: dest, id: "2025-10-09_000000", jobID: "mine", status: .completed, completedAt: start + 9, files: 10
+        )
+        AFPBackupEngine.pruneOldSnapshotsSync(AFPBackupEngine.listSnapshotsSync(in: dest.path), keep: 1, newest: small)
+        #expect(Set(AFPBackupEngine.listSnapshotsSync(in: dest.path).map { String($0.id.prefix(10)) }) == ["2025-10-07", "2025-10-09"])
     }
 
     @Test("An older snapshot stays when the newer ones have less than a tenth of its files", arguments: [(109, 2), (101, 2), (100, 1)])

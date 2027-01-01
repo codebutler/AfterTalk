@@ -204,7 +204,7 @@ final class PeerOriginTable: @unchecked Sendable {
     private var entries: [String: Entry] = [:]
     /// The latest ASP `OpenSess` requests that each peer's link delivered, oldest first, by the address and
     /// transaction they name here.
-    private var openings: [String: [(opening: AFPSessionOpening, at: ContinuousClock.Instant, isUsed: Bool)]] = [:]
+    private var openings: [String: [(opening: AFPSessionOpening, at: ContinuousClock.Instant)]] = [:]
     /// Enough for a peer that opens as many sessions as the server gives it at once.
     private static let maxOpenings = 128
     /// A server answers an `OpenSess`, or gives up checking who sent it, long before this.
@@ -222,9 +222,10 @@ final class PeerOriginTable: @unchecked Sendable {
         let now = ContinuousClock.now, key = peerID.lowercased()
         lock.withLock {
             var recent = openings[key, default: []]
-            recent.removeAll { now - $0.at > Self.openingLifetime }
-            // A repeat of a request that was used already gets the server's first answer again.
-            if !recent.contains(where: { $0.opening == opening }) { recent.append((opening, now, false)) }
+            // A request that the link repeats counts again: the server may have dropped the first session because its
+            // reply could not be sent.
+            recent.removeAll { $0.opening == opening || now - $0.at > Self.openingLifetime }
+            recent.append((opening, now))
             if recent.count > Self.maxOpenings { recent.removeFirst() }
             openings[key] = recent
         }
@@ -237,9 +238,9 @@ final class PeerOriginTable: @unchecked Sendable {
         let now = ContinuousClock.now
         return lock.withLock {
             guard let index = openings[peerID]?.firstIndex(where: {
-                $0.opening == opening && !$0.isUsed && now - $0.at <= Self.openingLifetime
+                $0.opening == opening && now - $0.at <= Self.openingLifetime
             }) else { return false }
-            openings[peerID]?[index].isUsed = true
+            openings[peerID]?.remove(at: index)
             return true
         }
     }

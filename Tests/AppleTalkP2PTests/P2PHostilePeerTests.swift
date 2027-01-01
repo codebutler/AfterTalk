@@ -305,9 +305,10 @@ struct P2PNetworkOwnershipTests {
         table.noteArrival(of: request(1), from: "bb")
         #expect(!take(2))
         #expect(take(1))
-        // The link repeats the request.
-        table.noteArrival(of: request(1), from: "bb")
         #expect(!take(1))
+        // The link repeats the request, because the server's reply got lost.
+        table.noteArrival(of: request(1), from: "bb")
+        #expect(take(1))
     }
 }
 

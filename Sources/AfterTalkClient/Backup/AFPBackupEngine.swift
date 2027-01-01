@@ -465,7 +465,10 @@ public enum AFPBackupEngine {
             manifest.filesCopied.saturatingAdd(manifest.filesSkipped)
         }
         let most = manifests.prefix(keep).map(fileCount).max() ?? 0
-        let lastFull = manifests.dropFirst(keep).first { fileCount($0) > 0 && (fileCount($0) - 1) / 10 >= most }
+        // `manifests` has the newest first, and `max` returns the first of equals.
+        let lastFull = manifests.dropFirst(keep)
+            .filter { fileCount($0) > 0 && (fileCount($0) - 1) / 10 >= most }
+            .max { fileCount($0) < fileCount($1) }
         for stale in manifests.dropFirst(keep) where stale.id != newest.id && stale.id != lastFull?.id {
             if stale.status == .completed && newest.status != .completed { continue }
             try? fm.removeItem(atPath: stale.snapshotPath)
