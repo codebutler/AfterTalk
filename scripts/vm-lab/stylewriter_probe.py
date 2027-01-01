@@ -617,12 +617,114 @@ def color():
     in_lab("color-" + name.replace(" ", ""), work)
 
 
+def pair():
+    """One Mac shares with a Color StyleWriter driver of the 9.0.4 disk, another prints to it, and then `aft`."""
+    name = sys.argv[2]
+    key = "color sw " + name.split()[-1][0].lower()
+
+    def work(lab):
+        host = lab.mac
+        spec = load_machine("mac-os-9.0.4")
+        image = lab.dir / "nine" / "disk.dsk"
+        image.parent.mkdir()
+        shutil.copyfile(fetch_asset(spec["assetBaseUrl"], spec["assets"]["disk"], lt.ROOT / "assets"), image)
+        local = image.parent / "driver"
+        with HFSDisk(image) as disk:
+            disk.save_macbinary(disk.find(":", name), local)
+        image.unlink()
+        client = copy.copy(lab)
+        client.mac = Mac("system-7.5.5", lab.network, lab.dir / "client", lt.ROOT / "assets", lab.shots / "client", 90)
+        client.mac.prepare()
+        for mac in (host, client.mac):
+            with HFSDisk(mac.disk) as disk:
+                disk.add_macbinary(":System Folder:Extensions:", local)
+                if mac is client.mac:
+                    for n, d in documents().items():
+                        doc = lab.dir / "document"
+                        doc.write_bytes(desktop_file(n, b"PICT", b"ttxt", d))
+                        disk.add_macbinary(":Desktop Folder:", doc)
+        td = None
+        try:
+            lab.boot()
+            tap = (host.dir / "tap").read_text().strip()
+            pcap = lab.dir / "wire.pcap"
+            td = subprocess.Popen(["tcpdump", "-i", tap, "-s0", "-U", "-w", str(pcap)], stderr=subprocess.DEVNULL)
+            lab.open_chooser()
+            host.type(key)
+            time.sleep(6)
+            host.click(400, 112)
+            time.sleep(1)
+            host.click(*SETUP)
+            time.sleep(4)
+            host.click(167, 92)
+            time.sleep(1)
+            host.screenshot("share-checked")
+            host.key("Return")
+            time.sleep(6)
+            host.click(*lab.at.chooser_close)
+            time.sleep(4)
+            host.screenshot("chooser-closed")
+            host.key("Return")
+            port = lab.network.add_host_port("li")
+            aft(lab, "print", "--interface", port, "list")
+            letter, picture = samples(lab.dir / "samples")
+            mac = client.mac
+            mac.boot()
+            for w in range(6):
+                time.sleep(10)
+                if mac.shows(*lab.at.ready_pixel, lt.STICKY_YELLOW):
+                    break
+                if w > 1:
+                    mac.key("Return")
+            time.sleep(4)
+            client.open_chooser()
+            mac.type(key)
+            time.sleep(8)
+            mac.click(420, 144)
+            time.sleep(4)
+            mac.screenshot("picked")
+            mac.click(*lab.at.chooser_close)
+            time.sleep(4)
+            mac.key("Return")
+            time.sleep(2)
+            for doc in list(documents()):
+                mac.click(400, 400)
+                mac.type(doc[:4])
+                time.sleep(1)
+                mac.key("alt+o")
+                time.sleep(6)
+                mac.key("alt+p")
+                time.sleep(5)
+                mac.key("Return")
+                time.sleep(20)
+                mac.screenshot(f"{doc}-printed")
+                mac.key("alt+q")
+                time.sleep(3)
+            host.screenshot("host")
+            for kind in ("StyleWriter1200", "ColorStyleWriter2400", "ColorStyleWriterPro"):
+                aft(lab, "print", "--interface", port, "send", letter, "-p", "Shared Printer:" + kind)
+            aft(lab, "print", "--interface", port, "list")
+            time.sleep(10)
+            host.screenshot("host-aft")
+        finally:
+            if td:
+                td.terminate()
+                td.wait()
+            client.mac.stop()
+        host.stop()
+        with HFSDisk(host.disk) as disk:
+            print(disk.listing(":System Folder:PrintMonitor Documents:"))
+        show(pcap.read_bytes())
+    in_lab("pair-" + name.replace(" ", ""), work)
+
+
 JOBS = {
-    "apple-greys": "eNrlVr9LAnEUf9/vaVqaWjRYNNwgFA0Njk1GCBoNolKzoKF0NBw3WEg0uNXg0BBBQ1NrQ39Bf0FDQaNLYxThclBd7/u8U/thiqhd9DlOPt/33t1734/48QsMYPQIBDh48TOGl1g88YjxYDxKDp7Mcue89IKFwPIsL7K+C08EGEayQGF6ns35kTG440tgIgJNGKfGuX/KcwLuejV8xLzVFSa44QUDYaUwhhlzcQY3OKl4foxy15g93q83crc0jJm3iDKz5+1upaWjq8FYiAA8RgBJIYCjQgDnJQFG7gjgeiE0emYhDAqoAAEddKZzXdIdulMf0V2/FCBFxJ4DQ1bE6qmgIprtFAngdMGOihz2VRGrp4aKlGynSBCnk4esiNWzhIqUbaWIcJxyT27UvQPVBuNAr8+gvIX/pAPVBuNAqIhmO0W6c6DKYBwIFSnZTpHuHKgyGAdCRcq2UgRdxjlZPxxJeIqik9Qe/D8kxtZympZTF7Wi1q93yqPLm/jKdEbZalvj96W0HSW3oRawUo7HMVTsy7G4LX48Fk/TmgOLrybDn8Znk4bReUe+VD6j5rJyQi1sY+k3FeMtO6YNfwFbGMZXPm6OKNPEvc7R5pczi5yn0kkZC2YSyegKihpOpKJrmFuvSs1/9+oV8TQtSsSLgt57iR9QfE9wRj5UZcRDgr8DDcts1Q==",
-    "apple-text": "eNrlU79PwkAUfncF5TdiGNA4dDCRIGFgdEINEQxDbRudiT1DY4WkNgYTw+Tmf2Di4OTq3+Do5ODgyOJoNM6a890BASWoIcTF79Lme7+u373rAwJAbkGAQgTfJVzCeKEF/sSfFR/VLepPK2+YCKRGaiIauw4XgKDHAumW9WQpjozAA12BLgrQB7/gV/Fk+BwCnWz4jHTvq5CgPAIc0QuhDyNd4xLuUamoD8nYHUazEARlaoPV2VEVQMEVxbPkwCcrZtZSWyAeWM5biRJznIZqeMcO23Ftj7lYHYCk37QP2CFWJrE2BRkrbLDdRt1SHbvOUDzuczqWzt9qS4P1/jq+OpLttFTB3sv+t+D/QQtVmIdNy3lNb1J7qsHVPdzSrDr7I3PisYEbU8tldDUnMkwj8e0wzUmbAilv6vkv8sks5z+fKGbUqi6zVM216+InHEZ04MTywEMgmb+48mhXoioVj6tjxOQsIKeGqauYMK/pxXVsal4zihWMbbeV/uS3byQ3pXEieVPQx4jkZ9LfEpxMy3wi+aLgHxsKndA=",
-    "geneva": "eNrl2E1oE0EUAOA3s/WnbX4wBsSiMIhikCpt0japgkRKtZEgMQmKRZBANiYaE1iiRtHiQUHoRRA8KApeFMGDQsGLIPQiCB4FjwHxJP6cBEFYZzfZZ/yJQl+fF9+S5e3M7M43CckLAwIgnAQnBPj0eUYfOuQnmbTf2x+NPpktyhUR46twhpRF2ekNPBpMgtAtRXCb2/dvDeqsnXci2ZXbt+37wfDgTVjdme2HWLvgzQprpO0DW4fXp9t0T+dCwACOHIZ+MFbuM2vmmQKAoQ+/bonARgiFZ8xqta5KVv2U2lNqmFa+UD0Jui8Godl0pWaqUVUvqYKqmg3du0OdrVtF+smZYTeE4ku9PQIpzxfl8uVJvmOeL8blO0HynfZ8Y1y+SyTfvOcb5/LdIPnuer4JLt9Dku+J54tz+RZJvpeeL8Hle03yvfF8k1y+DyTfF/x9HmEAap/og1CCsD4RROEok3CIKNyCwiiTcIQo3IXCGJNwL1F4EIVjTMKjROFxFI4zCS2i8CIKJ5iEV4nC6yiMMwnvEIUPUJhgEi4Qhc9QOMkkfEEUvsL/1Fw1pUUUvkMhV035TBNKgUKmmiJ9ROE6FDLVFLmJKNyOQqaaIhNE4RQKmWqKPEAUHkEhU02RRaKwjkKmmiLPE4VXUMhUU+Q1ovAWCplqirxHFD7GfRCmmiKfEoXPUchTU5z9ucvtjTxjJ4DUL5iD/y8yA+n2G9toNpbrmaq/a9OyRwQDuca5qnnYquiRKpXSTc1l2cLtGX/cwl3feY5I7c9Gf+KLkG3/fUWBXLlgmUWVsSo1PfQ3I/xdK3YX/EuIbf/iI/d3iMoVL9XR45uzQecyl88qPWAok52eAgnRTG46rfsOtYzv++KtRTfPuxcX3LzppG99bj7vts85uVjljhduvtnJvwF88wYV",
-    "monaco1": "eNrl2E1oE0EUAOA3k/jTNj8YAmJRGEQxiEqbtE2qIJFSaSRKTEJFESSYjanGLCwRo2jxoCD0IggeFAUviuBBQfAiCL0IghdB8CIExZP4cxIEYZ3dZJ/xJwp9fV58IcvLzNvdbxKSFwYEQPQ1OCEgoI9T+qFDfpJp+7390eeX+bJcEvN9FU5JVVSd2dC9gTQIPVIGd7h9/oawztp5J9JduX3dvh2ODlyF5Z27/RDRae+usELaAbB1eHN6TM90Xgjox8pN0Af+pbvNeumwCeADPwT1SAzWQCQ6ZdRqpqpY5nG1o9IwrGKpdgz0XAIiB7IzdUMNK7OiSqpmNPTsFnXStMr0g3OH7RBJLvT0GGQ8X5zLVyT5Dnm+BJfvKMl3wvONcPnOkXxznm+Uy3eF5Lvp+ca4fHdJvoeeL8nlmyf5nnm+FJfvJcn3xvONc/k+kHxf8Pd5iAGofcIPkRRhfSKMwmEm4SBRuB6FcSbhEFG4DYUJJuFOonAvCkeYhAeJwiMoHGUSWkThWRSOMQkvEoWXUZhkEt4gCu+gMMUkfEAUPkbhOJPwKVH4Av9Tc/WUFlH4DoVcPeUzTSgFCpl6igwQhStRyNRT5FqicDMKmXqKTBGFEyhk6ilyD1G4H4VMPUWWiUIThUw9RZ4mCi+gkKmnyEtE4TUUMvUUeYsovI/7IEw9RT4iCp+gkKmnyOdE4SsU8vQUZwfxfHur0bcVQOonzML/F7n+bPuNbTQbi3VN1de1rdojwqFC41TN2GfN6EqVyeih5qJsMveMP24yr+pcR2R25eM/8UXEtv++olChWrKMsspZM3Vd+puKYNeK3QX/EmLjv/jIgx2icsULdfT45qzWuSwU80oXDObykxMgIZ4rTGb13HTL933nvjXv5kX3xRk3bzrp24Cbz7njs04ulrn1ws3XOfk3anw+GQ==",
-    "short": "eNpjYGRgYJzCAAKMDDxA0gMIgYDpA5PD/7f/3zOzMAWlMLFqMP9hBCnJYMwAyfJt4HZgYASKpDCAhSH61fmBLAgbChyQ2P/n/l/OL8I9i4EDahsKYOSA2cogyPSfh+E/EMDkgGJAGZhCBi64Sh0GTgYWNt/8vMTkfAYGZgYWBl6giAaDLIOQiEdqTk6+QlpRfq6CY1pJalFIYk42A1DOmEEoyiczL1XBUCE/TSFRISe1BCirp1CeX5RCOQGywY5ByJxc7SA/t0ACh9kK6EsgZqhjGHkggMsHEi8lFSXUMlOBEykh4AD8fMEllTmp4UWZQJUKnp5AoQqqZAucAG+2kISaw+jpFWSE5nxGof//CfuILzgjsSg1RSGgKDMPqBSLCl4kH4M9jAEYtegR5bxQJyqAXUyuO3DkHBkgmyk4JEgBqEAqIMjVmYGJwSgg2NUHKBf2gBlR1jw4BGaHgDk1YHYFiPmUB8zuBovXgdiM7GD1jGC2CogNAG2fqcI=",
+    "ratio": "eNrl2E1oE0EUAOA3k/jTNmk0BsSiMIhiEJU2aZtUQSKl0pQoMQmKIkgwGxONWVgiRtHiQUHoRRA8KApeFMGDQsGLIPQiCB4FjwHxJP6cBEFYZzfZZ/yJQl+fF9+S5e3M7M43CckLAwIgMgNOCAjo87Q+dMhPMmW/tz/6/DJXksuivq/CGVIRFad38NFACoRuKYHb3L5/S0hn7bwTqa7cvm3fD0UGbsLKzmw/xJp5b1ZYLe0A2Dq8Pt2mezoXAvpx5DboA//yfWa9eNwE8IEfgrpllatwjihsgHBk2qjVTFW2zNNqT7lhWIVi7RTovjiEj2SqdUONKLOsiqpmNHTvDnXWtEr0kzPDbggnFnt7FNKeL8blK5B8xzxfnMt3kuQ74/lGuXyXSL45zzfG5btB8t31fONcvock3xPPl+DyLZB8Lz1fksv3muR74/kmuHwfSL4v+Ps8zADUPuGHcJKwPhFC4QiTcIgo3IzCGJNwmCjchcI4k3AvUXgAhaNMwqNE4QkUjjEJLaLwIgrHmYRXicLrKEwwCe8QhQ9QmGQSzhOFz1A4wSR8QRS+wv/UXDWlRRS+QyFXTflME0qBQqaaIgNE4VoUMtUUuZEo3I5Cppoik0ThJAqZaorcTxQeRiFTTZElotBEIVNNkeeJwisoZKop8hpReAuFTDVF3iMKH+M+CFNNkU+Jwuco5Kkpzk7d5faWnm8ngNQvmIX/L7L9mfYb22g2luqZqq9r07JHhAbzjXM145BV1SNVOq2bmkuymdsz/riZu67zHJGeycV+4ouwbf99RYP5StEySiprVet66G9GBLtW7C74lxBb/8VHHuwQlSterKPHN2e9zmW+kFN6wFA2NzUJEmLZ/FRG9x1s+b7vkLcW3LzgXlxw86aTvg24+ZzbPuvkYoU7Xrj5Jif/BhuLBjw=",
+    "clip720": "eNrl2E2IUlEUAOBzr/YzMzqSCdFQcIkiiYoZnRmdgjCGiTEsTKUogpB8pmU+eBhZ1NCiIJhNELQoCtoUQYuCgTZBMJsgCNoELYVoFVOtgiB43ff0nezHgjlz2nTEx/Hc+977rqJHLgiASAqcEBDQx2n90CE/yZS9YH/0+WWuJJdFfV+FM6UiKs7o4KOBFAhdKYFbbp+/OaSzdt6JVFdu37bvhyIDN2Fl524/xOo5766wStoBsHV4Y7qmRzovBPS7tVe6uhX6wL98n1kvHjcBfOCHoK5EYT2EI9NGrWaqsmWeVrvLDcMqFGunQI/FIXwkU60bakSZZVVUNaOhR7ers6ZVoh+cO+yCcGKxp0ch7fliXL4CyXfM88W5fCdJvjOeb5TLd4nkm/V8Y1y+GyTfXc83zuV7SPI98XwJLt88yffS8yW5fG9Ivreeb4LL94Hk+4K/z8MMQO0TfggnCesTIRSOMAmHiMJNKIwxCYeJwp0ojDMJ9xCFB1A4yiQ8ShSeQOEYk9AiCi+icJxJeJUovI7CBJPwDlH4AIVJJuEcUfgMhRNMwhdE4Wv8T83VU1pE4XsUcvWUzzShFChk6ikyQBSuQSFTT5EbiMJtKGTqKTJJFE6ikKmnyP1E4WEUMvUUWSIKTRQy9RR5nii8gkKmniKvEYW3UMjUU+Q9ovAx7oMw9RT5lCh8jkKenuLsz11ub+T5dgBI/YQZ+P8i259pv7GNZmOprqn6ujYte0RoMN84VzMOWVU9U6XTutRcki3cnvHHLdy1neuI9N5c7Ce+CNv231c0mK8ULaOksla1rqf+Zkawa8Xugn8JseVffOTBDlG54sU6enxz1ulc5gs5pScMZXNTkyAhls1PZfTYwZbv+754a97NC+6LC27edNJ3ATefdeszTi5WuPOFm2908m9l0gX+",
+    "applehead": "eNrl2E1oE0EUAOA3k/jTNj8YA2JRGEQxiEqbtE2qIJFSSSRKTIJiKUgwGxONWVgiRtHiQUHoRRA8KAq9KIIHBcFLQehFEAQPCh4D4qn4cxIEYZ2dZMf4E4W+Pi8+yPJ23uzuNwnJCwMMIJwCJxj45DEF6ox/4kn7vf3R4+W5El8R8XxlzpQKqzjVwMOBJDA5UgI13L5+a1Bm7bwTya7cvm3fC4YHbsLqztN+iLXz7lNhDbd9YMtwa3JMVjonc/AKuLq+X9Veyup26APvygNmvXjcBPCAF/xyJAIbIRROGbWaKcqWeVrsLTcMq1CsnQJZi0FoKlOtG2JYmGVRFDWjIas7xVnTKuEPzhP2QCi+1MsjkHZ9USpfAeU75vpiVL6TKN8Z1zdC5buE8s26vlEq3w2Ub871jVH5HqB8T1xfnMq3gPK9cH0JKt8blO+t6xun8n1A+b7o3+chAqD0MS+EEoj1saAWDhMJB5HCLVoYJRIOIYW7tTBGJNyHFB7SwhEi4TRSeEILR4mEFlJ4UQvHiIRXkcLrWhgnEt5BCu9rYYJI+BgpfKqF40TC50jha/2fmqqntJDCRS2k6imfcULOtJCop3AfUrhOC4l6Ct+EFO7QQqKewhNI4YQWEvUUfhApPKqFRD2Fl5BCUwuJego/jxRe0UKinsKvIYW3tJCop/C7SOEjvQ9C1FP4PFL4TAtpeoqzT3e5vaHn2QXA5Qtm4P+LbH+m/cY2mo3luqfo69q07BHBQL5xrmYcsapypkin5VBzWbZye8Yft3LXd+7D0vtz0Z/4LGTbf19RIF8pWkZJZK1qXU79zQx/14rVgn8Jtu1ffOT+DlEo8VIdPb45G2TO84WckBMGs7nJCeAQzeYnM7J2uOX5vj/eWlB5QZ1cUHnTSd/5VD6rxmecnK1S85nKNzv5N76/B4U=",
+    "applestate": "eNrl2E1oE0EUAOA3s/GnbZpoDKhFYRDFIFrapG1SBYmWaiNB0iQoFkEC2ZhoTGCJGkWLBwWhF0HwoCj0oggeFAQvgtCLICgeFHoMiCfx5yQIwjo7yY7xJwp9fV58S5a387P7TULywgADCE6BEwy88jwhDxn8E4/b7+2Phoen83xJyPjKnCFFVnR6ffd74sBkSx5Uc3P+Zr/Mmnkr4m25fdO+4w/2XIflraf9EKteuE+Fldz2gi3D7ZNtsqd1MQuvgKv53arvpezdCl1gLN1rVsxTOQBDHr1yLf3gUTNW7F4zCc4LQrAeAsEJs1yuioJVPSF2FWqmlc2Vjzt9EQhMJUsVUwyKakHkRNmsyd5+cbpq5fEn5wk7IRBd6PQQJFxfmMqXRfmOuL4Ile8YynfS9Q1R+S6gfDOub5jKdw3lm3V9I1S+eyjfI9cXpfLNoXzPXV+MyjeP8r1xfaNUvg8o3xf9+zxAAJQ+5oFADLE+5tfCQSJhH1K4SQvDRMIBpHCHFkaIhHuQwkktHCISHkYKj2rhMJHQQgrPa+EIkfAyUnhVC6NEwltI4V0tjBEJHyKFT7RwlEj4DCl8rf9TU9WUBlL4TgupaspnnJAzLSSqKdyLFK7WQqKawjcghdu0kKim8BhSOKaFRDWF70cKD2khUU3heaSwqoVENYWfRQovaSFRTeFXkMIbWkhUU/htpPCB3gchqin8MVL4VAtpaoqzc3exucVnbAfg8gXT8P9FqjvZfGNr9dpi3VN0tW1adgi/L1M7UzYPWiU5UiQSsqm+KJu7HeOPm7trW/dhiX3p8E98FrDtv6/IlynmLDMvUlapIof+ZkRv24rVgn8JtuVffOS9LaJQ4oU6Onxz1smcZ7JpIQf0pdLjY8AhnMqMJ2XfgYbxfce8MafyrLo4p/K6k771qnxGtU87OVumxjOVb3Tyb3wTCTs=",
+    "ten": "eNpjYGRgYL7GAAKMDDxA0gMIgYDpA5PD/7f/3zOzMAWlMLFqMP9hBCnJYMwAyfJt4HZgYASKpDCAhSH61fmBLAgbChyQ2P/n/l/OL8I9i4EDahsKYPaC2cogyPSfh+E/EMDkgGJAGSiHkYELrlKHgZOBhc03Py8xOR9oBAMLAy9QRINBlkFIxCM1JydfIa0oP1fBMa0ktSgkMSebAShnzCAU5ZOZl6pgqJCfppCokJNaApTVUyjPL0qhnADZYMcgZE6udg0GT5j7jGjlvhCK3BcPc58xrdyXRZH7SmHuM6GV+xoocl83zH2mtHEfKNe0QLIXsxUwnwAxQx3DyAMBXD6QkC2pKKGWmQqcSEUJDsDPF1xSmZMaXpQJVKng6QkUqqBKwYoT4C1YJaHmMHp6BRmhOZ9R6P9/wj7iC85ILEpNUQgoyswDKsWighfJx2APYwBGLXpEOS/UiQpgF5PrDhw5RwbIZgoOCVIAKpAKCHJ1ZmBiMAoIdvUByoU9YEbUVg8OgdkhYE4NmF0BYj7lAbO7weJ1IDYjO1g9I5itAmIDAKdFb5w=",
+    "thirty": "eNpjYGRg4FJgAAFGBh4g6QGEQMD0gcnh/9v/75lZmIJSmFg1mP8wgpRkMGaAZPk2cDswMAJFUhjAwhD96vxAFoQNBQ5I7P9z/y/nF+GexcABtQ0FcE6B2cogyPSfh+E/EMDkgGJAGSiHkYELrlKHgZOBhc03Py8xOZ+BgZmBhYEXKKLBIMsgJOKRmpOTr5BWlJ+r4JhWkloUkpiTzQCUM2YQivLJzEtVMFTIT1NIVMhJLQHK6imU5xelUE6AbLBjEDInV7sGgyfMfUa0cl8IRe6Lh7nPmFbuy6LIfaUw95nQyn0NFLmvG+Y+U1q5bxpF7lsIc58Zrdy3hiL3bYe5z5xW7jtEkfvOwtxnQSv33aDIfY9h7rOklfveUeS+n/Dy2YAGDgS6j5GFQciCAv8x8sNdaEgjF0pR6EJVuAuNaORCAwpdaA13oTGNXOhGoQsD4S40oZELYyh0YTrchaY0cSGo/dUCaagxWwFbXEDMUMcw8kAAlw8kYEsqSqhlpgInUqMUB+DnCy6pzEkNL8oEqlTw9AQKVVCliY4T4G2iS0LNYfT0CjJCcz6j0P//hH3EF5yRWJSaohBQlJkHVIpFBS+Sj8EexgCMWvSIcl6oExXALibXHThyjgyQzRQcEqQAVCAVEOTqzMDEYBQQ7OoDlAt7wIzo9zw4BGaHgDk1YHYFiPmUB8zuBovXgdiM7GD1jGC2CogNACNAlIE=",
 }
 
 
@@ -699,4 +801,4 @@ def watch():
     in_lab("watch-" + "-".join(sys.argv[2:]), work)
 
 
-{"disks": disks, "facts": facts, "share": share, "to-mac": to_mac, "from-mac": from_mac, "variant": variant, "watch": watch, "color": color}[sys.argv[1]]()
+{"disks": disks, "facts": facts, "share": share, "to-mac": to_mac, "from-mac": from_mac, "variant": variant, "watch": watch, "color": color, "pair": pair}[sys.argv[1]]()
