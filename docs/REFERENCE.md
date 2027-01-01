@@ -4,6 +4,7 @@
 [Test Matrix](test-matrix/) ·
 [Reverse Engineering Index](reverse-engineering/INDEX.md) ·
 [VM Lab Setup](testing/VM_LAB_SETUP.md) ·
+[Classic Mac apps](testing/CLASSIC_MAC_APPS.md) ·
 [Agent Rules](../AGENTS.md)
 
 Complete technical, CLI, packaging, protocol, and repository reference for connecting modern systems to vintage Macs running Classic Mac OS (System 7, 8, or 9) via AFP, AppleTalk, PAP, ANA/ARD, PPC Toolbox, MacIP, ARAP, NetBoot, TimeLord/SNTP, and Retro Proxy.
