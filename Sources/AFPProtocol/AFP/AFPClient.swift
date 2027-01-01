@@ -203,6 +203,8 @@ public actor AFPClient {
 
     /// Whether the last `login` allowed an unencrypted password; `reconnect` follows it.
     private var cleartextAllowed = false
+    /// Whether the last login sent the password with `Cleartxt Passwrd`, which the caller had to allow.
+    public private(set) var sentPasswordUnencrypted = false
 
     /// Reconnect to server with provided credentials (coalesced against concurrent reconnects)
     /// Caller must re-open volumes and forks after reconnection
@@ -520,6 +522,7 @@ public actor AFPClient {
     public func login(username: String, password: String, allowCleartext: Bool = false) async throws {
         let uams = serverInfo?.uamList ?? []
         cleartextAllowed = allowCleartext
+        sentPasswordUnencrypted = false
 
         do {
             if let uamName = getMatchingUAM("DHX2") {
@@ -845,6 +848,7 @@ public actor AFPClient {
         _ = try await transport.sendAFPCommand(cmd)
 
         isLoggedIn = true
+        sentPasswordUnencrypted = true
         logger.info("Logged in as '\(username)' (cleartext)")
     }
 

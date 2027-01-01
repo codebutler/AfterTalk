@@ -73,10 +73,38 @@ final class NetworkMapPendingVolumePicker {
 
 @MainActor
 struct NetworkMapPendingAFPDrop {
-    let targetNodeID: String
-    let serverName: String
     let externalURLs: [URL]
     let inAppPayload: ActiveDragPayload?
+    /// The Bonjour name of a server whose address has to be looked up before the login.
+    var awaitedBonjourName: String?
+    /// The server that the drop waits for, once the login to it has begun.
+    private(set) var selection: ServerSelection?
+
+    /// The drop when the login to `selection` begins. `nil` if that is not the server it is for.
+    func following(loginTo selection: ServerSelection) -> Self? {
+        if let own = self.selection {
+            return own.transport == selection.transport ? self : nil
+        }
+        if let awaitedBonjourName, awaitedBonjourName != selection.bonjourName { return nil }
+        var drop = self
+        drop.selection = selection
+        return drop
+    }
+}
+
+extension NetworkMapNode {
+    /// Whether `transport` leads to this node. `nil` if the node has no address of that kind.
+    func hasAddress(of transport: ServerSelection.Transport) -> Bool? {
+        if case .tcp(let host, _) = transport {
+            guard let tcpHost, !tcpHost.isEmpty else { return nil }
+            return tcpHost.caseInsensitiveCompare(host) == .orderedSame
+        }
+        guard let address = transport.address, let network = appleTalkNetwork, let node = appleTalkNode else { return nil }
+        guard address.network == network, address.node == node else { return false }
+        // Two networks can use the same numbers.
+        guard let interfaceName, !interfaceName.isEmpty else { return true }
+        return AppleTalkToolTransportSpec(interface: interfaceName, useXPC: false).networkTransport == transport.network
+    }
 }
 
 @MainActor
@@ -132,56 +160,16 @@ final class NetworkMapPendingArchiveDrop {
 extension AppState {
     /// Returns all currently open, writable `BrowserSession` windows targeting the same host as `node`.
     func matchingOpenAFPSessions(for node: NetworkMapNode) -> [BrowserSession] {
-        let targetName = node.title.lowercased()
-        let openWritable = browserSessions.filter { $0.isOpen && !$0.isReadOnly }
-        guard !openWritable.isEmpty else { return [] }
-
-        return openWritable.filter { session in
-            if session.serverName.lowercased() == targetName {
-                return true
-            }
-            if let ctx = clientContexts[ObjectIdentifier(session.client)] {
-                if ctx.selection.name.lowercased() == targetName {
-                    return true
-                }
-                switch ctx.selection.transport {
-                case .etherTalk(_, let addr), .ltoUDP(_, _, let addr), .tashTalk(_, let addr), .aurp(_, _, _, let addr):
-                    if let net = node.appleTalkNetwork, let nd = node.appleTalkNode,
-                       addr.network == net && addr.node == nd {
-                        return true
-                    }
-                case .tcp(let host, _):
-                    if let nodeHost = node.tcpHost, !nodeHost.isEmpty,
-                       host.lowercased() == nodeHost.lowercased() {
-                        return true
-                    }
-                }
-            }
-            return false
-        }
+        browserSessions.filter { $0.isOpen && !$0.isReadOnly && isBrowserSession($0, matchingNode: node) }
     }
 
     /// True if `session` belongs to the same host represented by `node`.
     func isBrowserSession(_ session: BrowserSession, matchingNode node: NetworkMapNode) -> Bool {
-        if session.serverName.lowercased() == node.title.lowercased() {
-            return true
-        }
-        if let ctx = clientContexts[ObjectIdentifier(session.client)] {
-            if ctx.selection.name.lowercased() == node.title.lowercased() {
-                return true
-            }
-            switch ctx.selection.transport {
-            case .etherTalk(_, let addr), .ltoUDP(_, _, let addr), .tashTalk(_, let addr), .aurp(_, _, _, let addr):
-                if let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
-                    return addr.network == net && addr.node == nd
-                }
-            case .tcp(let host, _):
-                if let nodeHost = node.tcpHost, !nodeHost.isEmpty {
-                    return host.lowercased() == nodeHost.lowercased()
-                }
-            }
-        }
-        return false
+        let selection = clientContexts[ObjectIdentifier(session.client)]?.selection
+        if let transport = selection?.transport, let isSame = node.hasAddress(of: transport) { return isSame }
+        // The names say who it is only when the addresses can't.
+        let title = node.title.lowercased()
+        return session.serverName.lowercased() == title || selection?.name.lowercased() == title
     }
 
     /// Builds the live `NetworkMapDropContext` for `node` used by `NetworkMapDropResolver`.
@@ -528,18 +516,22 @@ extension AppState {
         externalURLs: [URL],
         inAppPayload: ActiveDragPayload?
     ) {
+        // The login can begin later than now only for a server found with Bonjour.
+        let bonjour = node.afpTransportKind == "bonjour"
+            ? discovery.bonjourServers.first { $0.id == node.afpServerID } : nil
         networkMapState.pendingAFPDropAfterConnect = NetworkMapPendingAFPDrop(
-            targetNodeID: node.id,
-            serverName: node.title,
             externalURLs: externalURLs,
-            inAppPayload: inAppPayload
+            inAppPayload: inAppPayload,
+            awaitedBonjourName: bonjour?.serviceName
         )
         connectNetworkMapNodeAFP(node)
     }
 
     /// Completes any deferred Network Map drop waiting for a newly opened AFP volume session.
     func consumePendingNetworkMapAFPDropIfMatching(session: BrowserSession) {
-        guard let pending = networkMapState.pendingAFPDropAfterConnect else { return }
+        guard let pending = networkMapState.pendingAFPDropAfterConnect,
+              let selection = clientContexts[ObjectIdentifier(session.client)]?.selection,
+              selection.transport == pending.selection?.transport else { return }
         guard !session.isReadOnly else {
             networkMapState.pendingAFPDropAfterConnect = nil
             showError(
@@ -548,14 +540,12 @@ extension AppState {
             )
             return
         }
-        if session.serverName.lowercased() == pending.serverName.lowercased() {
-            networkMapState.pendingAFPDropAfterConnect = nil
-            deliverDrop(
-                externalURLs: pending.externalURLs,
-                inAppPayload: pending.inAppPayload,
-                into: session
-            )
-        }
+        networkMapState.pendingAFPDropAfterConnect = nil
+        deliverDrop(
+            externalURLs: pending.externalURLs,
+            inAppPayload: pending.inAppPayload,
+            into: session
+        )
     }
 
     /// Transfers external OS URLs or in-app dragged items into a specific writable AFP `BrowserSession`.

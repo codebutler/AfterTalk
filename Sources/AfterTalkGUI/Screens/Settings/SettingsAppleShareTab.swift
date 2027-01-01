@@ -136,6 +136,7 @@ extension SettingsScreen {
                 SetNextItemWidth(passW)
                 InputText("##fs_pass", text: sharing.$authPassword,
                           flags: Int32(ImGuiInputTextFlags_Password.rawValue))
+                    .onDeactivatedAfterEdit { sharing.persistConfig() }
             }
         }
 

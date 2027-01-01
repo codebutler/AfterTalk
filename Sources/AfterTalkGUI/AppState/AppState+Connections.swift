@@ -50,16 +50,18 @@ extension AppState: LoginHost {
 
     func loginWillBegin(for selection: ServerSelection) {
         // Files dropped on one Mac in the Network Map must not go to another.
-        if let pending = networkMapState.pendingAFPDropAfterConnect,
-           pending.serverName.lowercased() != selection.name.lowercased() {
-            networkMapState.pendingAFPDropAfterConnect = nil
+        if let pending = networkMapState.pendingAFPDropAfterConnect {
+            networkMapState.pendingAFPDropAfterConnect = pending.following(loginTo: selection)
         }
-        pauseDiscoveryIfLinkIsExclusive(for: selection)
+        pendingLogin = selection
+        updatePausedTunnels()
     }
 
     func loginDidCancel() {
         preferFinderDestinationOnNextConnect = false
         networkMapState.pendingAFPDropAfterConnect = nil
+        pendingLogin = nil
+        updatePausedTunnels()
         if isChooserBodyVisible {
             startBonjourDiscovery()
             if !discovery.nbp.isBrowsing {
@@ -136,6 +138,7 @@ extension AppState: LoginHost {
             isGuest: login.isGuest,
             savePassword: login.savePassword
         )
+        pendingLogin = nil
         startListeningForServerEvents(
             client: client,
             serverName: resolvedServerName,
@@ -347,6 +350,7 @@ extension AppState: LoginHost {
             clientNoticeStates.removeValue(forKey: clientID)
             managedClients.removeValue(forKey: clientID)
             clientContexts.removeValue(forKey: clientID)
+            updatePausedTunnels()
             if let clip = fileClipboard, ObjectIdentifier(clip.client) == clientID {
                 fileClipboard = nil
             }
@@ -383,6 +387,7 @@ extension AppState: LoginHost {
             username: vs.username,
             password: vs.password,
             isGuest: vs.isGuest,
+            loggedInWith: vs.client,
             readOnly: vs.openReadOnly,
             keepPasswordInKeychain: vs.savePassword,
             revealInFinder: true
@@ -423,6 +428,7 @@ extension AppState: LoginHost {
             username: ctx.username,
             password: ctx.password,
             isGuest: ctx.isGuest,
+            loggedInWith: session.client,
             readOnly: session.isReadOnly,
             keepPasswordInKeychain: ctx.savePassword,
             revealInFinder: true
@@ -432,7 +438,10 @@ extension AppState: LoginHost {
 
     /// Cleanly close all open AFP volumes, servers, and disconnect all clients on app quit
     /// without hopping back to `@MainActor` while waiting.
-    func disconnectAll() {
+    ///
+    /// The result waits until all of it is done: the services have closed their ports and said goodbye to
+    /// their clients, and the servers in use have been left.
+    func disconnectAll() -> @MainActor () async -> Void {
         #if os(macOS)
         networkMonitor?.stop()
         networkMonitor = nil
@@ -449,17 +458,28 @@ extension AppState: LoginHost {
         retroProxyService.stopAll(persistStop: false)
         routerService.stop(persistStop: false)
         p2pService.stop(persistStop: false)
-        fskitService.stopAllManagedMounts()
+        let mounts = fskitService.stopAllManagedMounts()
         helperMonitor.disconnect()
         networkInspector.stopAll()
         resolverService.cancel()
         pingService.stop()
         packetMonitor.stop()
-        disconnectServers()
+        let servers = Task(operation: closeServers())
+        return { [p2pService] in
+            await servers.value
+            await mounts.value
+            await ServiceRunner.waitUntilAllStopped()
+            await p2pService.waitUntilStopped()
+        }
     }
 
-    /// The part of ``disconnectAll()`` for the servers whose volumes are open here.
+    /// Leaves the servers whose volumes are open here, and waits for it a moment.
     func disconnectServers() {
+        PlatformBridge.drainShutdownCleanup(waitingUpTo: .seconds(6), closeServers())
+    }
+
+    /// Closes the windows of all servers. The result leaves the servers, after stopped copies have tidied up.
+    private func closeServers() -> @Sendable () async -> Void {
         login.cancelConnecting()
         openVolumeTask?.cancel()
         openVolumeTask = nil
@@ -501,11 +521,9 @@ extension AppState: LoginHost {
         fileClipboard = nil
         activeDrag = nil
 
-        guard !uniqueVolumes.isEmpty || !clientsToClose.isEmpty else { return }
-
         let volumesSnapshot = uniqueVolumes
         let clientsSnapshot = clientsToClose
-        PlatformBridge.drainShutdownCleanup(waitingUpTo: transfers.isEmpty ? .milliseconds(1500) : .seconds(6)) {
+        return {
             for transfer in transfers { _ = await transfer.result }
             for (client, volumeID) in volumesSnapshot {
                 try? await client.closeVolume(volumeID)

@@ -46,10 +46,13 @@ struct NetworkMapDropDialogs: Screen {
                 open: openBinding,
                 isModal: true
             ) { [self] in
+                OnWindowFocused {
+                    state._focusedWindow = .dialog(id: AfterTalkWindowID.networkMapPrintDrop) { state.cancelPendingNetworkMapPrint() }
+                }
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) {
                     state.cancelPendingNetworkMapPrint()
                 }
-                KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), allowInTextInput: true) {
+                KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), allowInTextInput: true, suppressWhenControlFocused: true) {
                     state.confirmPendingNetworkMapPrint()
                 }
 
@@ -118,6 +121,9 @@ struct NetworkMapDropDialogs: Screen {
                 open: openBinding,
                 isModal: true
             ) { [self] in
+                OnWindowFocused {
+                    state._focusedWindow = .dialog(id: AfterTalkWindowID.networkMapVolumePicker) { state.networkMapState.pendingVolumePicker = nil }
+                }
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) {
                     state.networkMapState.pendingVolumePicker = nil
                 }
@@ -189,6 +195,9 @@ struct NetworkMapDropDialogs: Screen {
                 open: openBinding,
                 isModal: true
             ) { [self] in
+                OnWindowFocused {
+                    state._focusedWindow = .dialog(id: AfterTalkWindowID.networkMapDiskImageDrop) { state.networkMapState.pendingDiskImageDrop = nil }
+                }
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) {
                     state.networkMapState.pendingDiskImageDrop = nil
                 }
@@ -251,6 +260,9 @@ struct NetworkMapDropDialogs: Screen {
                 open: openBinding,
                 isModal: true
             ) { [self] in
+                OnWindowFocused {
+                    state._focusedWindow = .dialog(id: AfterTalkWindowID.networkMapArchiveDrop) { state.networkMapState.pendingArchiveDrop = nil }
+                }
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) {
                     state.networkMapState.pendingArchiveDrop = nil
                 }

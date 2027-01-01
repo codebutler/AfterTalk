@@ -297,7 +297,9 @@ struct NetworkMapCollector {
     private mutating func nbpEntities(hubAddress: String?) -> [NetworkMapNBPEntityInput] {
         let afpIDs = Set(app.discovery.nbpServers.map(\.id))
         // AfterTalk's own services must not appear as another computer.
-        let served = app.printSharingService.networks + app.macIPGatewayService.networks
+        let served = app.fileSharingService.networks + app.printSharingService.networks
+            + app.netBootService.apple2Networks + app.timeServerService.timeLordNetworks
+            + app.macIPGatewayService.networks
             + (app.chatRoomService.snapshot?.networks ?? [])
         let ownNodes = Set(([hubAddress] + served.map(\.addressText))
             .compactMap { $0.flatMap(Self.nodeKey) })
@@ -339,6 +341,7 @@ struct NetworkMapCollector {
         for printer in app.chooserPrinters.printers { add(printer, isPrinter: true) }
         for entry in app.discovery.nbp.allEntries { add(entry) }
         for entity in app.networkInspector.inspection.entities {
+            if ownNodes.contains("\(entity.network).\(entity.node)"), isOwnService(entity.object) { continue }
             let interface = entity.interface.isEmpty ? app.networkInspector.lastScannedInterface : entity.interface
             guard seen.insert(Self.entityKey(
                 interface, entity.object, entity.type, entity.network, entity.node, entity.socket
@@ -389,6 +392,7 @@ struct NetworkMapCollector {
             names.append(NetBootServerDefaults.serverName(computer: app.computerName.name))
         }
         if app.fileSharingService.isRunning { names.append(app.fileSharingService.serverName) }
+        if app.timeServerService.isRunning { names.append(app.computerName.name) }
         if let room = app.chatRoomService.snapshot?.roomName { names.append(room) }
         return names.contains { $0.caseInsensitiveCompare(object) == .orderedSame }
     }

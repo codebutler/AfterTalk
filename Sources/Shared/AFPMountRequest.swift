@@ -34,7 +34,7 @@ public struct AFPMountRequest: Sendable, Equatable {
         }
     }
 
-    public let url: URL
+    public private(set) var url: URL
     /// The server key of the passwords in the Keychain.
     public let keychainKey: String
 
@@ -74,6 +74,20 @@ public struct AFPMountRequest: Sendable, Equatable {
         guard let url = components.url else { throw Failure.invalidAddress }
         self.url = url
     }
+
+    /// Lets the extension log in with `Cleartxt Passwrd` if the server has nothing better. Only for a server
+    /// where the user has allowed this.
+    public mutating func allowCleartextPassword() {
+        url.append(queryItems: [URLQueryItem(name: Self.cleartextOption, value: "1")])
+    }
+
+    /// Whether `url` has the option that ``allowCleartextPassword()`` adds.
+    public static func allowsCleartextPassword(_ url: URL) -> Bool {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+            .contains { $0.name == cleartextOption && $0.value == "1" } ?? false
+    }
+
+    private static let cleartextOption = "cleartext"
 }
 
 extension AFPMountRequest {

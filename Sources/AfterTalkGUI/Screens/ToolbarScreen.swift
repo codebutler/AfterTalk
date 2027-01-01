@@ -375,6 +375,9 @@ struct MainToolbarStrip: Screen {
             }
 
         case .time:
+            MenuItem("Time Activity...") {
+                appState.openTimeActivityWindow()
+            }
             Separator()
             MenuItem("Network Time Settings...") {
                 appState.openTimeSettingsWindow()

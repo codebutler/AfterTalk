@@ -339,6 +339,9 @@ final class FSKitMountService {
     private var guiMountCredentials: [String: (username: String, password: String)] = [:]
 
     init() {}
+    /// The page has the mounts, not the app.
+    var mountedTransports: [ServerSelection.Transport] { [] }
+    var onMountedTransportsChanged: (() -> Void)?
     /// The page mounts what it can reach itself.
     func canMount(_ transport: ServerSelection.Transport) -> Bool { extensionStatus.isWorking }
     var resolvedLinuxMountBaseDirectory: String { "/Volumes" }
@@ -371,6 +374,7 @@ final class FSKitMountService {
         username: String,
         password: String,
         isGuest: Bool,
+        loggedInWith _: AFPClient? = nil,
         readOnly: Bool = false,
         keepPasswordInKeychain: Bool,
         revealInFinder: Bool = true
@@ -483,7 +487,8 @@ final class FSKitMountService {
         WASIAssetRegistry.requestYoreFSReveal(mountPath: mountPath)
     }
 
-    func stopAllManagedMounts() {
+    @discardableResult
+    func stopAllManagedMounts() -> Task<Void, Never> {
         for entry in mountedVolumes {
             WASIAssetRegistry.requestYoreFSUnmount(mountPath: entry.mountPoint.path)
         }
@@ -492,6 +497,7 @@ final class FSKitMountService {
         mountAddresses.removeAll()
         mountNeedsHostCredentials.removeAll()
         guiMountCredentials.removeAll()
+        return Task {}
     }
 
     func applySyncedMounts(jsonData: Data) {

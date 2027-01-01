@@ -63,6 +63,8 @@ final class AppState {
     var servicesHeldForSetup = false
     /// Bypasses the active-services quit alert when restarting after moving into `/Applications`.
     var skipQuitConfirmationForRelaunch: Bool = false
+    /// The app is ending and shows no windows any more.
+    var isQuitting = false
     /// Set when the user chose Quit in the transfer alert, until the next `confirmQuit()`.
     var isQuitConfirmed: Bool = false
     let setupWizard = SetupWizardState()
@@ -179,6 +181,8 @@ final class AppState {
     let chooserPrinters = ChooserPrinters()
     @State var selectedRemoteControlHostID: String?
     var hasAutoStartedDiscovery: Bool = false
+    /// The server that the user is logging in to, until its volumes are shown or the login ends.
+    var pendingLogin: ServerSelection?
 
     // MARK: - Login State
 
@@ -320,6 +324,8 @@ final class AppState {
         }
 
         discovery.onUpdate = { [weak self] in self?.discoveryDidUpdate() }
+        links.onInterfacesChanged = { [weak self] in self?.interfacesDidChange() }
+        fskitService.onMountedTransportsChanged = { [weak self] in self?.updatePausedTunnels() }
 
         #if os(macOS)
         // Observe macOS network interface/link changes automatically via SCDynamicStore
@@ -328,13 +334,8 @@ final class AppState {
             let monitor = DarwinNetworkInterfaceMonitor { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    let previous = self.links.interfaces
                     NetworkInterfaceDisplay.invalidateCache()
                     self.refreshInterfaces()
-                    if self.links.interfaces != previous {
-                        self.restartDiscoveryIfVisible()
-                        self.refreshServiceNetworks()
-                    }
                 }
             }
             monitor.start()
@@ -628,7 +629,7 @@ final class AppState {
     }
 
     /// Starts and stops services on networks that were just turned on or off, or came or went.
-    private func refreshServiceNetworks() {
+    func refreshServiceNetworks() {
         let networks = serviceNetworks
         Task { await networks.refresh() }
     }

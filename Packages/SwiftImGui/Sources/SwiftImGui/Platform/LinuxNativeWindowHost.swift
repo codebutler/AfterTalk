@@ -201,6 +201,8 @@ final class LinuxNativeWindowHost: NativeWindowHost {
     /// Routes an SDL3 event to the owning window's `ImGuiContext` and updates focus/resize/close/popup state.
     /// Returns `true` if the application should quit.
     func processEvent(_ event: inout SDL_Event) -> Bool {
+        if isStoppedByModal(event) || runMenuItem(for: event) { return false }
+
         switch event.type {
         case SDL_EVENT_QUIT.rawValue:
             return true
@@ -224,6 +226,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
                    !NativeWindowManager.shared.isMenuOrComboPopup(windowKey: handle.key) {
                     NativeWindowManager.shared.dismissAllPopups(recordForToggleSuppression: true)
                 }
+                NativeWindowManager.shared.focusModal(blocking: handle.key)
             }
 
         case SDL_EVENT_WINDOW_FOCUS_LOST.rawValue:
@@ -381,6 +384,38 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         }
         ImGui.SetCurrentContext(prevCtx)
         return false
+    }
+
+    /// Whether this is a click, a key or the wheel for a window that waits for its dialog. Not every
+    /// compositor keeps them away, so they bring the dialog to the front and go no further.
+    private func isStoppedByModal(_ event: SDL_Event) -> Bool {
+        switch event.type {
+        case SDL_EVENT_MOUSE_BUTTON_DOWN.rawValue, SDL_EVENT_KEY_DOWN.rawValue:
+            guard let handle = handlesByWindowID[extractWindowID(from: event)] else { return false }
+            return NativeWindowManager.shared.focusModal(blocking: handle.key)
+        case SDL_EVENT_MOUSE_WHEEL.rawValue, SDL_EVENT_TEXT_INPUT.rawValue, SDL_EVENT_TEXT_EDITING.rawValue:
+            guard let handle = handlesByWindowID[extractWindowID(from: event)] else { return false }
+            return NativeWindowManager.shared.isBlockedByModal(windowKey: handle.key)
+        default:
+            return false
+        }
+    }
+
+    /// Runs the menu item whose key was pressed together with Ctrl, if it can be used now.
+    private func runMenuItem(for event: SDL_Event) -> Bool {
+        guard event.type == SDL_EVENT_KEY_DOWN.rawValue, !event.key.repeat,
+              !NativeWindowManager.shared.hasOpenMenuOrComboPopup,
+              let shortcut = MenuBarShortcut(keycode: event.key.key, modifiers: event.key.mod),
+              !Application.forwardsControlKeys() else { return false }
+        // Text fields have these keys already.
+        if UI.isWantTextInput, ["a", "c", "v", "x", "z"].contains(shortcut) { return false }
+        if shortcut == "q" {
+            Application.quit()
+            return true
+        }
+        guard let item = MenuBarItem.enabled(for: shortcut, in: Application.menus) else { return false }
+        item.action()
+        return true
     }
 
     private func extractWindowID(from event: SDL_Event) -> SDL_WindowID {
@@ -822,4 +857,22 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         _ = SDL_SetWindowMaximumSize(sdlWindow, constraints.maxWidth, constraints.maxHeight)
     }
 }
+
+extension MenuBarShortcut {
+    /// The shortcut for a key that is pressed with Ctrl and no other modifier.
+    /// - Parameters:
+    ///   - keycode: An `SDL_Keycode`, which for a key that types a character is that character.
+    ///   - modifiers: The `SDL_Keymod` bits: 0x003 Shift, 0x0C0 Ctrl, 0x300 Alt, 0xC00 Super. The others are
+    ///     Caps Lock and the like.
+    init?(keycode: UInt32, modifiers: UInt16) {
+        guard modifiers & 0x0C0 != 0, modifiers & (0x003 | 0x300 | 0xC00) == 0 else { return nil }
+        switch keycode {
+        case 0x4000_0052: self = .upArrow
+        case 0x08: self = .delete
+        case 0x21...0x7E: self = .key(String(UnicodeScalar(UInt8(keycode))))
+        default: return nil
+        }
+    }
+}
+
 #endif

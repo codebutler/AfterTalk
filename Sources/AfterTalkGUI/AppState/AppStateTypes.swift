@@ -89,7 +89,7 @@ enum ChooserServerRow {
 
 /// A server selected for connection
 struct ServerSelection {
-    enum Transport {
+    enum Transport: Equatable {
         case etherTalk(interface: String, address: AppleTalkAddress)
         case ltoUDP(group: String, port: UInt16, address: AppleTalkAddress)
         case tashTalk(device: String, address: AppleTalkAddress)
@@ -321,6 +321,8 @@ enum FocusedWindowKind {
     case setupWizard
     case about
     case updateDialog
+    /// Any other dialog, with what Close Window does to it.
+    case dialog(id: String, close: @MainActor () -> Void)
 }
 
 /// Stable ImGui window IDs so renaming visible titles never breaks focus routing
