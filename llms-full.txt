@@ -1906,11 +1906,11 @@ AfterTalk can open a chat room for the vintage Macs on your network. People join
 ## Open a room
 
 1. Open **Settings** and select **Chat**.
-2. Give the room a name, choose the interface that your Macs are connected to, and enter your nickname.
-3. Click **Start**. AfterTalk opens the room again the next time you start it, until you click **Stop**.
+2. Give the room a name and enter your nickname.
+3. Click **Start**. AfterTalk opens the room again the next time you start it, until you click **Stop**. Macs on every network that AfterTalk uses find the same room, also on networks you connect later.
 
-![Chat settings in AfterTalk with the room name, the interface and the nickname](https://codebutler.github.io/AfterTalk/gui/light/settings-chat.png)
-![Chat settings in AfterTalk with the room name, the interface and the nickname](https://codebutler.github.io/AfterTalk/gui/dark/settings-chat.png)
+![Chat settings in AfterTalk with the room name and the nickname](https://codebutler.github.io/AfterTalk/gui/light/settings-chat.png)
+![Chat settings in AfterTalk with the room name and the nickname](https://codebutler.github.io/AfterTalk/gui/dark/settings-chat.png)
 
 *Chat settings in AfterTalk*
 
@@ -1942,18 +1942,18 @@ People who join later see the last 500 lines of the conversation.
 
 ## Open a room from Terminal
 
-Use the interface that your Macs are connected to:
-
 ```bash
-aft chat serve --interface en0 --name "Lounge" --nickname Ada
+aft chat serve --name "Lounge" --nickname Ada
 ```
 
 Type a message and press Return to send it. A message such as `/me waves` tells what you do. The room closes when you press Control-C.
 
+The room is open on every Ethernet network and on LocalTalk over UDP. Add `--interface en0` to open it on one network only.
+
 Leave out `--nickname` if this computer should only host the room. To keep a room open in the background, add it to the [AfterTalk service](https://codebutler.github.io/AfterTalk/docs/remote-daemon/):
 
 ```bash
-aft daemon config add-service chat --config-json '{"room":"Lounge","transport":{"type":"ethertalk","interface":"en0"}}'
+aft daemon config add-service chat --config-json '{"room":"Lounge"}'
 ```
 
 ## Join from Terminal
@@ -2263,7 +2263,7 @@ Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share
 | `--aurp-local-port <port>`      | Local UDP port for AURP peering (default `387`).                                                                        |
 | `--transport <kind>`            | Explicitly pick a transport (`ethertalk`, `ltoudp`, `tashtalk`, `aurp`, or `tcp` / `udp` where supported).              |
 
-Without any of these flags, `aft afp serve`, `aft print serve`, `aft print airprint`, `aft netboot serve --apple2`, `aft time serve` and `aft macip start` run on **every network at once**: each Ethernet network and LocalTalk over UDP. They follow networks that come and go while they run. TashTalk adapters and AURP tunnels are used only when you name them.
+Without any of these flags, `aft afp serve`, `aft print serve`, `aft print airprint`, `aft netboot serve --apple2`, `aft time serve`, `aft macip start` and `aft chat serve` run on **every network at once**: each Ethernet network and LocalTalk over UDP. They follow networks that come and go while they run. TashTalk adapters and AURP tunnels are used only when you name them.
 
 ***
 
@@ -2635,12 +2635,12 @@ aft time query --sntp 127.0.0.1 --port 123
 
 ## `aft chat` — Chat rooms for classic Macs
 
-| Subcommand                       | Description                                                     | Key flags                                                                                                                                                   |
-| -------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft chat serve`                 | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `-n/--nickname <name>` (to write in it), `--zone <*>`, `-i/--interface <iface>`, `--transport <ethertalk\|ltoudp\|aurp>`, `--socket <205>` |
-| `aft chat rooms`                 | List the chat rooms on the network                              | `--zone <*>`, `-i/--interface <iface>`, `--transport`                                                                                                       |
-| `aft chat join <room>`           | Take part in a room, one message per line                       | `-n/--nickname <name>` (required), `--zone <*>`, `-i/--interface <iface>`, `--transport`                                                                    |
-| `aft chat send <room> <message>` | Send one message and leave                                      | the same as `join`                                                                                                                                          |
+| Subcommand                       | Description                                                     | Key flags                                                                                                                                                                        |
+| -------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft chat serve`                 | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `-n/--nickname <name>` (to write in it), `--zone <*>`, `-i/--interface <iface>` or `--transport <ethertalk\|ltoudp\|aurp>` (one network only), `--socket <205>` |
+| `aft chat rooms`                 | List the chat rooms on the network                              | `--zone <*>`, `-i/--interface <iface>`, `--transport`                                                                                                                            |
+| `aft chat join <room>`           | Take part in a room, one message per line                       | `-n/--nickname <name>` (required), `--zone <*>`, `-i/--interface <iface>`, `--transport`                                                                                         |
+| `aft chat send <room> <message>` | Send one message and leave                                      | the same as `join`                                                                                                                                                               |
 
 ```bash
 aft chat serve --interface en0 --name "Lounge" --nickname Ada
@@ -3058,7 +3058,7 @@ For first-time pairing, pass `--pair aftadmin1...` once to register the client�
 When managing services and transports through MCP tools (`talk_list_interfaces`, `service_start`, `service_action`, `service_status`):
 
 - **One status format:** `service_status` and `service_action` answer with the same fields for a service of the desktop app (`gui:file_sharing`, `gui:router`, …) as for one that `aft mcp` or the daemon runs. The app adds `gui_service_id`, `kind`, `managed_by`, and `is_running`; while one of its services is stopped, the rest of the status is left out.
-- **Services on every network (`afp_server`, `print_server`, `airprint_bridge`, `netboot` for the Apple II, `macip`, `time_server`):** Without `transport`, these services run on every Ethernet network and on LocalTalk over UDP, and follow networks that come and go. The `networks` list in `service_status` has an entry for each, with its `interface` and `address`. `problem` tells why the service does not run there, and `same_network_as` names another interface that serves the same network. Pass `transport` to use one network only.
+- **Services on every network (`afp_server`, `print_server`, `airprint_bridge`, `netboot` for the Apple II, `macip`, `time_server`, `chat`):** Without `transport`, these services run on every Ethernet network and on LocalTalk over UDP, and follow networks that come and go. The `networks` list in `service_status` has an entry for each, with its `interface` and `address`. `problem` tells why the service does not run there, and `same_network_as` names another interface that serves the same network. Pass `transport` to use one network only.
 - **Zero-root UDP Ethernet (QEMU) router ports (`router`):** Pass string specs (`"udp-eth://127.0.0.1:15000:110-115:QEMU Lab"` or `"udp://127.0.0.1:15000:nonseed"`) or structured port objects (`{kind: "udp-eth", interface: "127.0.0.1:15000", seed_mode: "seed", network_range: "110-115", zones: ["QEMU Lab"]}`) in `service_start(kind: "router")` to bridge QEMU `-netdev dgram` Classic Mac VMs to P2P, EtherTalk, LToUDP, TashTalk, ARAP, and AURP without elevated privileges.
 - **Blocked packets (`router`):** `service_status` lists what the [firewall](https://codebutler.github.io/AfterTalk/docs/routing/#protection-for-old-macs) blocked under `blocked`, with `origin`, `source`, `destination`, `rule`, `reason`, `count`, and `last_seen`.
 - **TashTalk adapters & hotplug:** Omit `serial_device` (or pass `"auto"`) on `type: "tashtalk"` transports to use the only USB serial port, or choose one from `talk_list_interfaces`, and configure `tashtalk@auto:<net>:<zone>` plus optional `tashtalk_hotplug: false` on `router` services (whose `service_status` counters include `bogus_source_drops`).
