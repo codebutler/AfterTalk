@@ -427,6 +427,10 @@ struct RetroProxyAccessControlTests {
                 let page = try await send("GET http://127.0.0.1:\(originPort)/ HTTP/1.0\r\n\r\n")
                 #expect(page.contains("other"))
             }
+            // Also after the proxy has learned that the site takes no HTTPS connections.
+            let second = try await send("POST http://127.0.0.1:\(originPort)/ HTTP/1.0\r\nContent-Length: 6\r\n\r\nsecret")
+            #expect(second.contains(" 502 "))
+            #expect(!log.text.contains("secret"))
         }
     }
 

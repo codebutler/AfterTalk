@@ -184,15 +184,17 @@ public actor TimbuktuScreenSession {
         timeout: Duration = .seconds(10),
         settleDuration: Duration = .milliseconds(450)
     ) async throws -> TimbuktuFrame {
-        let start = ContinuousClock.now
-        let deadline = start.advanced(by: timeout)
+        let deadline = ContinuousClock.now.advanced(by: timeout)
         // The first updates only set the screen's size and colors. A slow Mac needs a while to draw after them.
         var frame = try await waitForFrame(afterSequence: 0, timeout: timeout)
         while !frame.hasPicture {
             frame = try await waitForFrame(afterSequence: frame.sequenceNumber, timeout: max(.zero, deadline - .now))
         }
+        // A screen that never rests, such as one with a clock, is returned 3 seconds after it was first complete.
+        var settleEnd: ContinuousClock.Instant?
         while true {
-            let end = frame.isFullyDrawn ? min(deadline, start.advanced(by: .seconds(3))) : deadline
+            if frame.isFullyDrawn, settleEnd == nil { settleEnd = .now + .seconds(3) }
+            let end = min(deadline, settleEnd ?? deadline)
             let pause = frame.isFullyDrawn ? settleDuration : max(settleDuration, .seconds(2))
             let remaining = min(pause, end - .now)
             guard remaining > .zero else { return frame }

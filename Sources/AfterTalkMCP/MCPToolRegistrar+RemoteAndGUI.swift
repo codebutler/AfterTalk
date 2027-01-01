@@ -511,7 +511,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "timbuktu_input",
-            description: "Inject Timbuktu Pro Control-mode mouse (move, click, double_click) or keyboard (key, type) events into a remote Classic Mac (including special Classic Mac combos like cmd+shift+3, cmd+shift+4, cmd+opt+esc, cmd+power, cmd+tab, f1-f15, help, clear, del), optionally capturing an updated inline PNG screenshot.",
+            description: "Inject Timbuktu Pro Control-mode mouse (move, click, double_click) or keyboard (key, type) events into a remote Classic Mac (including special Classic Mac combos like cmd+shift+3, cmd+shift+4, cmd+opt+esc, cmd+power, cmd+tab, f1-f15, help, clear, del), optionally capturing an updated inline PNG screenshot. If the input was sent but no screenshot could be taken, the answer has 'screenshot_error'.",
             inputSchema: objSchema(
                 properties: [
                     "target": ["type": "string", "description": "AppleTalk address, NBP name, or IP/hostname."],

@@ -152,6 +152,8 @@ struct IPPTrackedJob: Sendable {
     var createdUpTime: Int32
     var processingUpTime: Int32?
     var completedUpTime: Int32?
+    /// When the job ended, to sort jobs that ended in the same second.
+    var endedAt: ContinuousClock.Instant?
     /// Pages printed, `nil` when that isn't known.
     var impressionsCompleted: Int32?
     var forwardedBytes: Int
@@ -167,6 +169,7 @@ struct IPPTrackedJob: Sendable {
         state = newState
         stateReason = newState.defaultReason
         completedUpTime = upTime
+        endedAt = .now
         documentData = Data()
         holdTimeoutTask?.cancel()
         holdTimeoutTask = nil
@@ -1193,7 +1196,10 @@ public actor AirPrintIPPServer {
         // RFC 8011 §4.2.6.2: completed jobs go from the newest to the oldest by the time of their completion, so that
         // a limit returns the latest.
         if which == "completed" {
-            matched.sort { ($0.completedUpTime ?? 0, $0.jobID) > ($1.completedUpTime ?? 0, $1.jobID) }
+            matched.sort { first, second in
+                guard let firstEnd = first.endedAt, let secondEnd = second.endedAt else { return first.jobID > second.jobID }
+                return firstEnd > secondEnd
+            }
         }
 
         if let limit, matched.count > limit {

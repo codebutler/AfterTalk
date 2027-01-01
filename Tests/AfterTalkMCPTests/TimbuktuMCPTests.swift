@@ -7,6 +7,7 @@
 
 #if !os(WASI)
 import Foundation
+import Synchronization
 import Testing
 import TestSupport
 import MCP
@@ -86,6 +87,46 @@ struct TimbuktuMCPTests {
         await roClient.disconnect()
         await roServer.stop()
         roEvents.cancel()
+    }
+
+    /// A Mac whose connection ends with the first input, as after a click on Shut Down.
+    private struct ShutDownHost: TimbuktuTransportProvider {
+        final class Stream: TimbuktuStreamTransport, @unchecked Sendable {
+            let base: any TimbuktuStreamTransport
+            let hasPicture = Mutex(false)
+            init(_ base: any TimbuktuStreamTransport) { self.base = base }
+            func send(_ data: Data) async throws {
+                try await base.send(data)
+                if hasPicture.withLock({ $0 }) { await base.close() }
+            }
+            func receive(maxBytes: Int) async throws -> Data? {
+                let data = try await base.receive(maxBytes: maxBytes)
+                hasPicture.withLock { $0 = true }
+                return data
+            }
+            func close() async { await base.close() }
+        }
+        let host: TimbuktuMockHost
+        var endpointDescription: String { "shut down" }
+        func sendTransaction(_ payload: Data, timeout: Duration) async throws -> Data {
+            try await host.sendTransaction(payload, timeout: timeout)
+        }
+        func openStream(port: UInt16, timeout: Duration) async throws -> any TimbuktuStreamTransport {
+            Stream(try await host.openStream(port: port, timeout: timeout))
+        }
+    }
+
+    @Test("Input that was sent is reported, even if no screenshot can be taken afterwards")
+    func inputWithoutScreenshot() async throws {
+        let host = TimbuktuMockHost()
+        let (answer, png) = try await StandaloneMCPBackend.executeTimbuktuInput(
+            provider: ShutDownHost(host: host), action: "move", x: 12, y: 8, text: nil, modifiers: nil,
+            captureScreenshot: true, settleMilliseconds: 20_000, credentials: .guest, timeout: .seconds(30)
+        )
+        #expect(answer.objectValue?["ok"]?.boolValue == true)
+        #expect(answer.objectValue?["screenshot_error"]?.stringValue != nil)
+        #expect(png == nil)
+        await host.stop()
     }
 
     @Test("StandaloneMCPBackend Timbuktu helpers encode info, capture PNG, and dispatch Control input")

@@ -38,8 +38,8 @@ private func rows(_ d: TimbuktuQDPDecoder) -> [String] {
 private func draw(_ p: [UInt8], _ d: TimbuktuQDPDecoder) throws { _ = try d.feed(Data(TimbuktuQDPEncoder.wrapChunk(payload: p))) }
 
 private final class SlowStream: TimbuktuStreamTransport, @unchecked Sendable {
-    let base: any TimbuktuStreamTransport; var left: Int
-    init(_ b: any TimbuktuStreamTransport, _ n: Int) { base = b; left = n }
+    let base: any TimbuktuStreamTransport; var left: Int; let pause: Duration
+    init(_ b: any TimbuktuStreamTransport, _ n: Int, pause p: Duration) { base = b; left = n; pause = p }
     func send(_ data: Data) async throws { try await base.send(data) }
     func receive(maxBytes: Int) async throws -> Data? {
         if left > 0 {
@@ -47,17 +47,17 @@ private final class SlowStream: TimbuktuStreamTransport, @unchecked Sendable {
             if left == 0 { left = -1 }
             return d
         }
-        if left == -1 { left = 0; try await Task.sleep(for: .milliseconds(700)) }
+        if left == -1 { left = 0; try await Task.sleep(for: pause) }
         return try await base.receive(maxBytes: maxBytes)
     }
     func close() async { await base.close() }
 }
 private struct SlowHost: TimbuktuTransportProvider {
-    let host: TimbuktuMockHost; let header: Int
+    let host: TimbuktuMockHost; let header: Int; var pause = Duration.milliseconds(700)
     var endpointDescription: String { "slow" }
     func sendTransaction(_ p: Data, timeout: Duration) async throws -> Data { try await host.sendTransaction(p, timeout: timeout) }
     func openStream(port: UInt16, timeout: Duration) async throws -> any TimbuktuStreamTransport {
-        SlowStream(try await host.openStream(port: port, timeout: timeout), header)
+        SlowStream(try await host.openStream(port: port, timeout: timeout), header, pause: pause)
     }
 }
 /// The screens are 16 by 16 pixels, and `#` is black.
@@ -118,6 +118,20 @@ struct TimbuktuDrawingTests {
         )
         #expect(frame.hasPicture)
         #expect(frame.rgba.contains { $0 != 0xFF })
+        await host.stop()
+    }
+
+    @Test("A Mac that needs more than 3 seconds to draw still gets time for its last updates")
+    func settlesAfterSlowPicture() async throws {
+        let host = TimbuktuMockHost()
+        let header = TimbuktuQDPEncoder.encodeStreamHeader(width: 64, height: 48, depth: 8).count + 5
+        let start = ContinuousClock.now
+        let frame = try await TimbuktuClient.captureScreenshot(
+            provider: SlowHost(host: host, header: header, pause: .milliseconds(3200)),
+            timeout: .seconds(60), settleDuration: .milliseconds(900)
+        )
+        #expect(frame.isFullyDrawn)
+        #expect(ContinuousClock.now - start >= .milliseconds(4100))
         await host.stop()
     }
 

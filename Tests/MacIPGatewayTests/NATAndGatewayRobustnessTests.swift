@@ -683,6 +683,23 @@ struct NATAndGatewayRobustnessTests {
         await gateway.stop()
     }
 
+    @Test("Parts that overlap to more than a whole packet are dropped")
+    func overlappingFragments() {
+        func part(at offset: Int, more: Bool = true) -> IPv4Packet {
+            IPv4Packet(
+                identification: 9, moreFragments: more, fragmentOffsetBytes: offset, protocolNumber: IPProtocol.udp.rawValue,
+                source: IPv4Address(10, 0, 0, 1), destination: IPv4Address(10, 0, 0, 2), payload: Data(count: 1480)
+            )
+        }
+        var reassembler = IPv4Reassembler(maxReassembledSize: 16_384)
+        for index in 0..<12 { #expect(reassembler.process(part(at: index * 8)) == nil) }
+        #expect(reassembler.process(part(at: 1480, more: false)) == nil)
+        // The same part again is not counted twice.
+        var repeated = IPv4Reassembler(maxReassembledSize: 16_384)
+        for _ in 0..<20 { #expect(repeated.process(part(at: 0)) == nil) }
+        #expect(repeated.process(part(at: 1480, more: false))?.payload.count == 2960)
+    }
+
     /// Records what the gateway hands to it.
     private actor RecordingUplink: MacIPUplink {
         private(set) var packets: [IPv4Packet] = []

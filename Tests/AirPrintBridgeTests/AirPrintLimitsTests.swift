@@ -468,6 +468,27 @@ struct AirPrintLimitsTests {
         await server.stop()
     }
 
+    @Test("Of two jobs that end in the same second, the later one is listed first")
+    func completionOrder() async throws {
+        let server = try makeServer()
+        _ = try await server.start()
+        func waitUntilCompleted(_ id: Int32) async throws {
+            while await !server.listTrackedJobs().contains(where: { $0.jobID == id && $0.state == .completed }) {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        let first = try await createJob(on: server)
+        _ = try await send(.printJob, to: server, extra: lastDocument, data: Data("x".utf8))
+        try await waitUntilCompleted(first + 1)
+        _ = try await send(.sendDocument, to: server, jobID: first, extra: lastDocument, data: Data("x".utf8))
+        try await waitUntilCompleted(first)
+        let jobs = try await send(
+            .getJobs, to: server, extra: [IPPAttribute(name: "which-jobs", value: .keyword("completed"))]
+        ).groups.filter { $0.tag == .jobAttributes }
+        #expect(jobs.compactMap { $0.intValue(for: "job-id") } == [first, first + 1])
+        await server.stop()
+    }
+
     #if canImport(CoreGraphics)
     /// The page is 200 by 100 points with a black square in its lower left corner.
     @Test("A page with /Rotate is turned clockwise", arguments: [

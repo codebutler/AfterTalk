@@ -782,6 +782,9 @@ public actor ANAShareScreenSession {
     /// picture. A workstation that says nothing at all for `acknowledgementTimeout` ends the session.
     private func waitForClassicBatchAck() async throws {
         let batch = arqWindow.lastSentSeq
+        // The answer can come while the batch is still being sent. Then nothing is owed, however long the screen
+        // stays unchanged from now on.
+        guard active, arqWindow.lastAckedSeq < batch else { return }
         if classicAnswerOwedSince == nil { classicAnswerOwedSince = .now }
         for attempt in 0..<8 {
             let nacksBefore = arqWindow.nackCount

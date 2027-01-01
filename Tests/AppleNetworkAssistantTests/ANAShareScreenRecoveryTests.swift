@@ -148,6 +148,20 @@ struct ANAShareScreenRecoveryTests {
         await session.disconnect()
     }
 
+    @Test("One lost answer after a long pause does not end the session")
+    func lostAnswerAfterPause() async throws {
+        let mac = Mac()
+        let session = await open(mac)
+        let share = try await share(with: mac, session, timeout: .seconds(3))
+        _ = try await share.sendFrame(picture(1))
+        try await Task.sleep(for: .milliseconds(3200))
+        await mac.set(lost: 3, silent: false)
+        _ = try await share.sendFrame(picture(2))
+        #expect(await share.active)
+        await share.stop()
+        await session.disconnect()
+    }
+
     @Test("A closed connection ends the session", .timeLimit(.minutes(1)))
     func closedConnection() async throws {
         let mac = Mac()

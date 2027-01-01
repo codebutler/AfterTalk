@@ -319,8 +319,13 @@ public actor RetroHTTPProxyServer {
         "\(endpoint.host.lowercased()):\(endpoint.port)"
     }
 
-    private func isPlainHTTP(_ endpoint: HTTPTargetEndpoint) -> Bool {
-        [Self.plainKey(of: endpoint), endpoint.absoluteURLString].contains { target in
+    /// Whether `endpoint` is known to need plain HTTP.
+    ///
+    /// - Parameter trustsFailedConnections: Whether a host counts that took no HTTPS connection. Someone who blocks the
+    ///   HTTPS port can cause that, while a redirect to HTTP came from the site itself.
+    private func isPlainHTTP(_ endpoint: HTTPTargetEndpoint, trustsFailedConnections: Bool = true) -> Bool {
+        let host = trustsFailedConnections ? [Self.plainKey(of: endpoint)] : []
+        return (host + [endpoint.absoluteURLString]).contains { target in
             guard let until = plainHTTPTargets[target] else { return false }
             if until > .now { return true }
             plainHTTPTargets[target] = nil
@@ -393,6 +398,9 @@ public actor RetroHTTPProxyServer {
             return resp
         }
 
+        // Other requests may have side effects, so they are never sent twice.
+        let isRepeatable = request.method == "GET" || request.method == "HEAD"
+
         // Select initial upstream scheme/destination based on active mode and authority cache.
         let initialEndpoint: HTTPTargetEndpoint
         var allowPlainHTTPFallback = false
@@ -419,7 +427,9 @@ public actor RetroHTTPProxyServer {
                   linkedHTTPSAuthorities.contains(
                       HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port)
                   ),
-                  !isPlainHTTP(originalEndpoint) {
+                  // A form that a page sends with `https://` is never sent in the clear, also not after a page of the
+                  // site was fetched that way.
+                  !isPlainHTTP(originalEndpoint, trustsFailedConnections: isRepeatable) {
             initialEndpoint = originalEndpoint.withScheme("https", port: tlsPort)
             allowPlainHTTPFallback = true
             isLinked = true
@@ -437,9 +447,6 @@ public actor RetroHTTPProxyServer {
         } else {
             initialEndpoint = originalEndpoint
         }
-
-        // Other requests may have side effects, so they are never sent twice.
-        let isRepeatable = request.method == "GET" || request.method == "HEAD"
 
         // Whether the last fetch left out cookies and passwords; a repeat of it must do the same.
         var strippedCredentials = stripCredentials
