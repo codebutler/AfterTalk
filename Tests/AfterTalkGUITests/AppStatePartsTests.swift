@@ -448,9 +448,15 @@ struct AppStatePartsTests {
             let stored = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
             #expect(stored["serverIPText"] as? String == "")
 
-            netBoot.serverIPText = "10.99.0.5"
-            netBoot.detectServerIP()
-            #expect(afterRelaunch(netBoot).serverIPText == "10.99.0.5")
+            for address in ["10.99.0.5", netBoot.detectedServerIP] {
+                netBoot.enterServerIP(address)
+                netBoot.detectServerIP()
+                _ = afterRelaunch(netBoot)
+                let data = try #require(defaults.data(forKey: "AfterTalkGUI.NetBootConfig.v1"))
+                let stored = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+                #expect(stored["serverIPText"] as? String == address)
+            }
+            #expect(afterRelaunch(netBoot).serverIPText == netBoot.detectedServerIP)
         }
     }
 }
