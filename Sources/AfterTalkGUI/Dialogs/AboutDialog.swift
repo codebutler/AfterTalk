@@ -4,6 +4,7 @@
 // Classic Mac OS 9 Platinum "About AfterTalk" window featuring the AfterTalk
 // Liquid Glass app icon (Light and Dark appearances).
 
+import AfterTalkClient
 import Foundation
 import SwiftImGui
 import CImGui
@@ -14,12 +15,9 @@ struct AboutDialog: Screen {
 
     private let windowWidth: Float = 344
 
-    private var appVersion: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        if let short, !short.isEmpty {
-            return short
-        }
-        return "1.0"
+    private var versionText: String {
+        let current = appState.updateService.currentVersion
+        return current.versionString.map { "Version \($0)" } ?? current.displayString
     }
 
     @UIBuilder var body: Void {
@@ -75,7 +73,7 @@ struct AboutDialog: Screen {
 
             // Centered Geneva version, concise tagline, author credit & repository link
             WithFont(AppFonts.geneva ?? AppFonts.charcoal) {
-                let versionText = "Version \(appVersion)"
+                let versionText = versionText
                 let verSize = UI.calcTextSize(versionText)
                 SetCursorPosX(startX + floor((availW - verSize.x) * 0.5))
                 Text(versionText)

@@ -68,6 +68,8 @@ final class ChatRoomService {
     var mailWatch: Task<Void, Never>?
     @State var messages: [LobbyMessageToOne] = []
     @State var blocks: [LobbyMail.Block] = []
+    /// When the notifications of the last minute were shown.
+    var notificationTimes: [NotificationKind: [ContinuousClock.Instant]] = [:]
     @State var showsBlocks: Bool = false
     @State var selectedBlock: Int32 = -1
 
@@ -117,7 +119,7 @@ final class ChatRoomService {
     /// Tells the user when someone calls them by name in a room whose window they are not in.
     private func alertMentions(in window: ChatWindow) {
         let lines = window.takeMentions()
-        guard let last = lines.last, !isInFront(window) else { return }
+        guard let last = lines.last, !isInFront(window), mayNotify(of: .mention) else { return }
         PlatformBridge.postBackgroundNotification(
             title: EmojiPictures.readable("\(last.nickname) in \(window.title)"), body: EmojiPictures.readable(last.text),
             alsoInFront: true
@@ -373,14 +375,16 @@ final class ChatRoomService {
                             try run.checkWanted()
                         }
                         await room.setIdle(isIdle)
-                        let (now, nodes) = (await room.snapshot, await room.lobby.nodes)
+                        let (now, nodes, writers) = (await room.snapshot, await room.lobby.nodes, await room.lobby.writers)
                         try run.checkWanted()
                         if let now {
                             window.chat = room
                             window.nickname = now.nickname ?? nickname
                             window.phase = .joined
                             window.computerName = nodes.first(where: \.isSelf)?.name
-                            window.show(LobbyRoom.shownLines(of: now), people: ChatPersonRow.tree(nodes, known: knownCorrespondents))
+                            window.show(LobbyRoom.shownLines(of: now), people: ChatPersonRow.tree(
+                                nodes, known: knownCorrespondents, writers: recent(writers)
+                            ))
                             alertMentions(in: window)
                         }
                     } else {

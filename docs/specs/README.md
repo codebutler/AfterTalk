@@ -1,12 +1,10 @@
 # Books and standards
 
-AfterTalk's code names the books below where it follows them. They belong to Apple, the IEEE and others, so they are not in this repository. If you want to check a reference, get the book from its source and put it in this folder under the name in the last column. Git ignores those files.
-
-The `.txt` files that [AGENTS.md](../../AGENTS.md) names are the plain text of the same books. You can make them with `pdftotext -layout`.
+AfterTalk's code names the books and standards below where it follows them. This page lists what each file in this folder is and where it came from. The `.txt` files are the plain text of the same books.
 
 ## AppleTalk
 
-| Title | Where to get it | File here |
+| Title | Source | File here |
 | --- | --- | --- |
 | *Inside AppleTalk*, Second Edition. Sidhu, Andrews and Oppenheimer, Addison-Wesley, 1990, ISBN 0-201-55021-0 | Libraries and used book shops | `appletalk/Inside_AppleTalk_Second_Edition_1990.pdf`, and one `.txt` file per chapter |
 | *AppleTalk Filing Protocol Version 2.1*. AppleShare 3.0 Developer's Kit, Apple, 1992 | Old Apple developer CDs | `appletalk/AppleTalk_Filing_Protocol_Version_2.1.pdf` |

@@ -457,6 +457,7 @@ public actor ANASession {
             )
             await chat.handleSessionDisconnected()
         }
+        if activeScreenSessionID != 0 || screenStopTask != nil { await waitForInputToArrive() }
         if activeScreenSessionID != 0 {
             let stopPayload = ANAWireCodec.encodeScreenControl(.stop(sessionID: activeScreenSessionID))
             try? await transport.send(ANADatagram(handlerID: ANAOpcodes.screenControl, payload: stopPayload))

@@ -105,6 +105,7 @@ static inline CFTimeInterval    GetMachAbsoluteTimeInSeconds()      { return (CF
 // Forward Declarations
 static void ImGui_ImplOSX_AddTrackingArea(NSView* _Nonnull view);
 static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view);
+static bool ImGui_ImplOSX_IsComposing(NSView* view);
 
 // Undocumented methods for creating cursors.
 @interface NSCursor()
@@ -129,21 +130,32 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view);
  */
 // SWIFTIMGUI_PATCH: Finder file-drop + live drag-hover callbacks & pre-handle native chrome event hook
 static void (*g_FileDropCallback)(const char* path, void* userWindow) = nullptr;
-static void (*g_FileDropWithPosCallback)(const char* pathsJoined, float x, float y, void* userWindow) = nullptr;
-static void (*g_FileDragHoverCallback)(bool active, float x, float y, const char* filenamesJoined, bool hasDirectory, void* userWindow) = nullptr;
+static void (*g_FileDropWithPosCallback)(const char* const* paths, int pathCount, float x, float y, void* userWindow) = nullptr;
+static void (*g_FileDragHoverCallback)(bool active, float x, float y, const char* const* filenames, int filenameCount, bool hasDirectory, void* userWindow) = nullptr;
 static bool (*g_PreHandleEventCallback)(void* nsEvent, void* nsView) = nullptr;
+
+// The names one by one: a file name may contain a line break, and "Icon\r" is a common one.
+// The pointers are valid as long as `strings` is.
+static ImVector<const char*> UTF8Pointers(NSArray<NSString*>* strings)
+{
+    ImVector<const char*> pointers;
+    for (NSString* string in strings)
+        if (const char* utf8 = string.UTF8String)
+            pointers.push_back(utf8);
+    return pointers;
+}
 
 extern "C" void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const char* path, void* userWindow))
 {
     g_FileDropCallback = callback;
 }
 
-extern "C" void ImGui_ImplOSX_Bridge_SetFileDropWithPositionCallback(void (*callback)(const char* pathsJoined, float x, float y, void* userWindow))
+extern "C" void ImGui_ImplOSX_Bridge_SetFileDropWithPositionCallback(void (*callback)(const char* const* paths, int pathCount, float x, float y, void* userWindow))
 {
     g_FileDropWithPosCallback = callback;
 }
 
-extern "C" void ImGui_ImplOSX_Bridge_SetFileDragHoverCallback(void (*callback)(bool active, float x, float y, const char* filenamesJoined, bool hasDirectory, void* userWindow))
+extern "C" void ImGui_ImplOSX_Bridge_SetFileDragHoverCallback(void (*callback)(bool active, float x, float y, const char* const* filenames, int filenameCount, bool hasDirectory, void* userWindow))
 {
     g_FileDragHoverCallback = callback;
 }
@@ -162,7 +174,9 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
     float _posX;
     float _posY;
     NSRect _imeRect;
-    NSString* _dragFilenamesJoined;
+    NSArray<NSString*>* _dragFilenames;
+    // SWIFTIMGUI_PATCH: Length of the text that an input method is composing, 0 if there is none.
+    NSUInteger _markedLength;
     BOOL _dragHasDirectory;
 }
 
@@ -198,7 +212,7 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
         if ([url getResourceValue:&isDirVal forKey:NSURLIsDirectoryKey error:nil] && isDirVal.boolValue)
             hasDir = YES;
     }
-    _dragFilenamesJoined = [names componentsJoinedByString:@"\n"];
+    _dragFilenames = names;
     _dragHasDirectory = hasDir;
 }
 
@@ -213,7 +227,8 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
     if (g_FileDragHoverCallback)
     {
         NSPoint loc = [self _imguiDragLocationFromSender:sender];
-        g_FileDragHoverCallback(true, (float)loc.x, (float)loc.y, _dragFilenamesJoined.UTF8String, _dragHasDirectory ? true : false, (__bridge void*)self.window);
+        ImVector<const char*> names = UTF8Pointers(_dragFilenames);
+        g_FileDragHoverCallback(true, (float)loc.x, (float)loc.y, names.Data, names.Size, _dragHasDirectory ? true : false, (__bridge void*)self.window);
     }
     return NSDragOperationCopy;
 }
@@ -225,7 +240,8 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
     if (g_FileDragHoverCallback)
     {
         NSPoint loc = [self _imguiDragLocationFromSender:sender];
-        g_FileDragHoverCallback(true, (float)loc.x, (float)loc.y, _dragFilenamesJoined.UTF8String, _dragHasDirectory ? true : false, (__bridge void*)self.window);
+        ImVector<const char*> names = UTF8Pointers(_dragFilenames);
+        g_FileDragHoverCallback(true, (float)loc.x, (float)loc.y, names.Data, names.Size, _dragHasDirectory ? true : false, (__bridge void*)self.window);
     }
     return NSDragOperationCopy;
 }
@@ -233,19 +249,19 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
 - (void)draggingExited:(id<NSDraggingInfo>)sender
 {
     (void)sender;
-    _dragFilenamesJoined = nil;
+    _dragFilenames = nil;
     _dragHasDirectory = NO;
     if (g_FileDragHoverCallback)
-        g_FileDragHoverCallback(false, 0.0f, 0.0f, nullptr, false, (__bridge void*)self.window);
+        g_FileDragHoverCallback(false, 0.0f, 0.0f, nullptr, 0, false, (__bridge void*)self.window);
 }
 
 - (void)draggingEnded:(id<NSDraggingInfo>)sender
 {
     (void)sender;
-    _dragFilenamesJoined = nil;
+    _dragFilenames = nil;
     _dragHasDirectory = NO;
     if (g_FileDragHoverCallback)
-        g_FileDragHoverCallback(false, 0.0f, 0.0f, nullptr, false, (__bridge void*)self.window);
+        g_FileDragHoverCallback(false, 0.0f, 0.0f, nullptr, 0, false, (__bridge void*)self.window);
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender
@@ -254,8 +270,8 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
         return NO;
     NSPoint loc = [self _imguiDragLocationFromSender:sender];
     if (g_FileDragHoverCallback)
-        g_FileDragHoverCallback(false, 0.0f, 0.0f, nullptr, false, (__bridge void*)self.window);
-    _dragFilenamesJoined = nil;
+        g_FileDragHoverCallback(false, 0.0f, 0.0f, nullptr, 0, false, (__bridge void*)self.window);
+    _dragFilenames = nil;
     _dragHasDirectory = NO;
 
     NSPasteboard* pb = [sender draggingPasteboard];
@@ -275,8 +291,8 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
         }
         if (paths.count > 0)
         {
-            NSString* joined = [paths componentsJoinedByString:@"\n"];
-            g_FileDropWithPosCallback(joined.UTF8String, (float)loc.x, (float)loc.y, (__bridge void*)self.window);
+            ImVector<const char*> pointers = UTF8Pointers(paths);
+            g_FileDropWithPosCallback(pointers.Data, pointers.Size, (float)loc.x, (float)loc.y, (__bridge void*)self.window);
         }
         return YES;
     }
@@ -354,6 +370,7 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
 
 - (void)insertText:(id)aString replacementRange:(NSRange)replacementRange
 {
+    _markedLength = 0;
     ImGuiContext* prevCtx = ImGui::GetCurrentContext();
     if (self.imguiContext)
         ImGui::SetCurrentContext(self.imguiContext);
@@ -398,12 +415,12 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
 
 - (BOOL)hasMarkedText
 {
-    return NO;
+    return _markedLength > 0;
 }
 
 - (NSRange)markedRange
 {
-    return NSMakeRange(NSNotFound, 0);
+    return _markedLength > 0 ? NSMakeRange(0, _markedLength) : NSMakeRange(NSNotFound, 0);
 }
 
 - (NSRange)selectedRange
@@ -413,10 +430,13 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
 
 - (void)setMarkedText:(nonnull id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange
 {
+    // `string` is an NSString or an NSAttributedString. An empty one ends the composition.
+    _markedLength = [string length];
 }
 
 - (void)unmarkText
 {
+    _markedLength = 0;
 }
 
 - (nonnull NSArray<NSAttributedStringKey>*)validAttributesForMarkedText
@@ -893,6 +913,13 @@ static ImGuiMouseSource GetMouseSource(NSEvent* event)
     }
 }
 
+// Whether the text input of the view's window is in the middle of a composition.
+static bool ImGui_ImplOSX_IsComposing(NSView* view)
+{
+    NSResponder* responder = view.window.firstResponder;
+    return [responder isKindOfClass:[KeyEventResponder class]] && [(KeyEventResponder*)responder hasMarkedText];
+}
+
 static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view)
 {
     // Only process events from the window containing ImGui view
@@ -1000,6 +1027,12 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view)
 
     if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp)
     {
+        // SWIFTIMGUI_PATCH: While an input method composes text, Return, Backspace and the arrows are for it.
+        // Dear ImGui would send the message or edit what is already in the field. Key releases always get
+        // through, so that no key stays down.
+        if (event.type == NSEventTypeKeyDown && ImGui_ImplOSX_IsComposing(view))
+            return true;
+
         if ([event isARepeat])
             return io.WantCaptureKeyboard;
 

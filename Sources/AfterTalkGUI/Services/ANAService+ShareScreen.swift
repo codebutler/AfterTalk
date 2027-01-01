@@ -483,6 +483,7 @@ extension ANAService {
                 self.shareScreen.activeTargetName = ""
                 self.shareScreen.statusSummary = ""
                 machine.statusText = machine.activeSession != nil ? "Connected" : "Available"
+                self.requestFailed(error, session: session, machine: machine)
             }
         }
     }

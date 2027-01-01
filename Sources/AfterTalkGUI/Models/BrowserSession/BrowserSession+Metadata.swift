@@ -56,115 +56,104 @@ extension BrowserSession {
         }
     }
 
-    /// - Parameters type, creator: `nil` keeps the code as it is.
-    func setTypeCreator(_ item: AFPFileInfo, type: String?, creator: String?, completion: (@MainActor (AFPFileInfo?) -> Void)? = nil) {
-        guard !refuseIfReadOnly() else { completion?(nil); return }
-        let targetDirID = directoryID(for: item)
-        Task { @MainActor in
-            do {
-                var fi = item.finderInfo ?? FinderInfo(isDirectory: item.isDirectory)
-                if let type { fi.fileType = Utilities.FourCharCode(type) }
-                if let creator { fi.creator = Utilities.FourCharCode(creator) }
-                try await client.setFileDirParams(
-                    volumeID: volumeID,
-                    directoryID: targetDirID,
-                    path: item.name,
-                    finderInfo: fi
-                )
-                try await loadDirectory()
-                let refreshed = try? await client.getFileDirParams(volumeID: volumeID, directoryID: targetDirID, path: item.name)
-                completion?(refreshed)
-            } catch {
-                operationError = error.localizedDescription
-                onError?(error.localizedDescription)
-                completion?(nil)
+    /// - Parameters:
+    ///   - item: Asked for when the change is carried out, because an earlier one can have renamed the item.
+    ///   - type, creator: `nil` keeps the code as it is.
+    func setTypeCreator(
+        _ item: @autoclosure @escaping @MainActor () -> AFPFileInfo, type: String?, creator: String?,
+        completion: (@MainActor (AFPFileInfo?) -> Void)? = nil
+    ) {
+        changeItem(item, completion: completion) { [self] item, folder in
+            try await changeFinderInfo(of: item, in: folder) { info in
+                if let type { info.fileType = Utilities.FourCharCode(type) }
+                if let creator { info.creator = Utilities.FourCharCode(creator) }
             }
         }
     }
 
-    func setLabelColor(_ item: AFPFileInfo, colorIndex: Int, completion: (@MainActor (AFPFileInfo?) -> Void)? = nil) {
-        guard !refuseIfReadOnly() else { completion?(nil); return }
-        let targetDirID = directoryID(for: item)
-        Task { @MainActor in
-            do {
-                var fi = item.finderInfo ?? FinderInfo(isDirectory: item.isDirectory)
-                fi.finderFlags.setLabelColor(colorIndex)
-                try await client.setFileDirParams(
-                    volumeID: volumeID,
-                    directoryID: targetDirID,
-                    path: item.name,
-                    finderInfo: fi
-                )
-                try await loadDirectory()
-                let refreshed = try? await client.getFileDirParams(volumeID: volumeID, directoryID: targetDirID, path: item.name)
-                completion?(refreshed)
-            } catch {
-                operationError = error.localizedDescription
-                onError?(error.localizedDescription)
-                completion?(nil)
-            }
+    func setLabelColor(
+        _ item: @autoclosure @escaping @MainActor () -> AFPFileInfo, colorIndex: Int,
+        completion: (@MainActor (AFPFileInfo?) -> Void)? = nil
+    ) {
+        changeItem(item, completion: completion) { [self] item, folder in
+            try await changeFinderInfo(of: item, in: folder) { $0.finderFlags.setLabelColor(colorIndex) }
         }
     }
 
-    func setLocked(_ item: AFPFileInfo, locked: Bool, completion: (@MainActor (AFPFileInfo?) -> Void)? = nil) {
-        guard !refuseIfReadOnly() else { completion?(nil); return }
-        guard !item.isDirectory else { completion?(nil); return }
-        let targetDirID = directoryID(for: item)
-        Task { @MainActor in
-            do {
-                let lockBits: AFPFileInfo.FileAttributes = [.writeInhibit, .renameInhibit, .deleteInhibit]
-                try await client.setAttributes(
-                    volumeID: volumeID,
-                    directoryID: targetDirID,
-                    path: item.name,
-                    isDirectory: false,
-                    attributes: lockBits,
-                    set: locked
-                )
-                try await loadDirectory()
-                let refreshed = try? await client.getFileDirParams(volumeID: volumeID, directoryID: targetDirID, path: item.name)
-                completion?(refreshed)
-            } catch {
-                operationError = error.localizedDescription
-                onError?(error.localizedDescription)
-                completion?(nil)
-            }
+    func setLocked(
+        _ item: @autoclosure @escaping @MainActor () -> AFPFileInfo, locked: Bool,
+        completion: (@MainActor (AFPFileInfo?) -> Void)? = nil
+    ) {
+        guard !item().isDirectory else { completion?(nil); return }
+        changeItem(item, completion: completion) { [self] item, folder in
+            let lockBits: AFPFileInfo.FileAttributes = [.writeInhibit, .renameInhibit, .deleteInhibit]
+            try await client.setAttributes(
+                volumeID: volumeID, directoryID: folder, path: item.name, isDirectory: false,
+                attributes: lockBits, set: locked
+            )
         }
     }
 
-    func setInvisible(_ item: AFPFileInfo, invisible: Bool, completion: (@MainActor (AFPFileInfo?) -> Void)? = nil) {
-        guard !refuseIfReadOnly() else { completion?(nil); return }
-        let targetDirID = directoryID(for: item)
-        Task { @MainActor in
-            do {
-                try await client.setAttributes(
-                    volumeID: volumeID,
-                    directoryID: targetDirID,
-                    path: item.name,
-                    isDirectory: item.isDirectory,
-                    attributes: .invisible,
-                    set: invisible
-                )
-                var fi = item.finderInfo ?? FinderInfo(isDirectory: item.isDirectory)
+    func setInvisible(
+        _ item: @autoclosure @escaping @MainActor () -> AFPFileInfo, invisible: Bool,
+        completion: (@MainActor (AFPFileInfo?) -> Void)? = nil
+    ) {
+        changeItem(item, completion: completion) { [self] item, folder in
+            try await client.setAttributes(
+                volumeID: volumeID, directoryID: folder, path: item.name, isDirectory: item.isDirectory,
+                attributes: .invisible, set: invisible
+            )
+            try? await changeFinderInfo(of: item, in: folder) { info in
                 if invisible {
-                    fi.finderFlags.insert(.isInvisible)
+                    info.finderFlags.insert(.isInvisible)
                 } else {
-                    fi.finderFlags.remove(.isInvisible)
+                    info.finderFlags.remove(.isInvisible)
                 }
-                try? await client.setFileDirParams(
-                    volumeID: volumeID,
-                    directoryID: targetDirID,
-                    path: item.name,
-                    finderInfo: fi
-                )
+            }
+        }
+    }
+
+    /// Changes one item, lists the folder again and gives `completion` what the server has now, or `nil`
+    /// after an error.
+    private func changeItem(
+        _ item: @escaping @MainActor () -> AFPFileInfo,
+        completion: (@MainActor (AFPFileInfo?) -> Void)?,
+        change: @escaping @MainActor (_ item: AFPFileInfo, _ folder: UInt32) async throws -> Void
+    ) {
+        guard !refuseIfReadOnly() else { completion?(nil); return }
+        let folder = directoryID(for: item())
+        afterEarlierItemChanges { [self] in
+            let item = item()
+            do {
+                try await change(item, folder)
                 try await loadDirectory()
-                let refreshed = try? await client.getFileDirParams(volumeID: volumeID, directoryID: targetDirID, path: item.name)
-                completion?(refreshed)
+                completion?(try? await client.getFileDirParams(volumeID: volumeID, directoryID: folder, path: item.name))
             } catch {
                 operationError = error.localizedDescription
                 onError?(error.localizedDescription)
                 completion?(nil)
             }
         }
+    }
+
+    /// Runs `change` once the changes before it are done, so that two quick ones in Get Info can't undo each
+    /// other, and the second one finds the item under its new name.
+    func afterEarlierItemChanges(_ change: @escaping @MainActor () async -> Void) {
+        let earlier = lastItemChange
+        lastItemChange = Task { @MainActor in
+            await earlier?.value
+            await change()
+        }
+    }
+
+    /// Changes a part of the Finder info. AFP sets all 32 bytes at once (*Inside AppleTalk, 2nd Ed.*, Ch. 13,
+    /// `FPSetFileDirParms`), so the rest is read from the server just before.
+    private func changeFinderInfo(
+        of item: AFPFileInfo, in folder: UInt32, _ change: (inout FinderInfo) -> Void
+    ) async throws {
+        let current = try await client.getFileDirParams(volumeID: volumeID, directoryID: folder, path: item.name)
+        var info = current.finderInfo ?? FinderInfo(isDirectory: item.isDirectory)
+        change(&info)
+        try await client.setFileDirParams(volumeID: volumeID, directoryID: folder, path: item.name, finderInfo: info)
     }
 }

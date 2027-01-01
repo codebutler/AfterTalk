@@ -77,9 +77,16 @@ final class RemoteHostInspectorController {
         target = nil
         standaloneNode = nil
         copiedUntil = nil
-        showDeepProbeModal = false
-        deepError = ""
+        forgetDeepProbeLogin()
         clearCustomIcon()
+    }
+
+    private func forgetDeepProbeLogin() {
+        showDeepProbeModal = false
+        deepUsername = ""
+        deepPassword = ""
+        deepANAPassword = ""
+        deepError = ""
     }
 
     /// Starts (or refreshes) progressive passive probing for `target`.
@@ -94,6 +101,8 @@ final class RemoteHostInspectorController {
         probeGeneration &+= 1
         let gen = probeGeneration
 
+        // What was typed for one Mac must not be sent to another.
+        if self.target?.id != target.id { forgetDeepProbeLogin() }
         self.target = target
         self.standaloneNode = standaloneNode
         self.deepError = ""

@@ -751,7 +751,7 @@ struct ANACommand: AsyncParsableCommand {
                 // Optionally inject 0x20 mouse click in control mode, then stop cleanly after duration.
                 let helperTask = Task {
                     if let (cx, cy) = clickPoint {
-                        try? await Task.sleep(for: .milliseconds(1500))
+                        try? await session.waitUntilControllable()
                         try? await session.sendMouseEvent(ANAMouseEvent(x: cx, y: cy, action: .move))
                         try? await Task.sleep(for: .milliseconds(100))
                         try? await session.sendMouseEvent(ANAMouseEvent(x: cx, y: cy, action: .buttonDown))

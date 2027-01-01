@@ -676,7 +676,7 @@ public enum AirPrintJobRenderer {
               (1...Int64(AppleURFCodec.maxPixelsPerPage)).contains(declaredWidth),
               (1...Int64(AppleURFCodec.maxPixelsPerPage)).contains(declaredHeight),
               declaredWidth * declaredHeight <= Int64(AppleURFCodec.maxPixelsPerPage),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+              let cgImage = uprightImage(from: source) else {
             return nil
         }
         let w = cgImage.width

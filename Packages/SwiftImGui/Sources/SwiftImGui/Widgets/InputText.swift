@@ -7,43 +7,30 @@ import Glibc
 import WASILibc
 #endif
 
-/// Allocates a temporary C buffer of at least 1 byte, copies `string` truncated on a
-/// valid UTF-8 boundary, invokes `body`, and securely zeroes the buffer before freeing.
-private func withUTF8InputBuffer<R>(
+/// Calls `body` with a C buffer that holds `string`, and clears the buffer before freeing it.
+///
+/// - Parameters:
+///   - bufferSize: How many bytes the user can fill, with the zero at the end. A longer `string` gets a
+///     larger buffer: the field writes its buffer back with the first change, so what doesn't fit would be lost.
+///   - body: Gets the buffer and its size.
+func withUTF8InputBuffer<R>(
     _ string: String,
     bufferSize: Int,
     _ body: (UnsafeMutablePointer<CChar>, Int) -> R
 ) -> R {
-    let safeSize = max(1, bufferSize)
-    let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: safeSize)
+    let bytes = Array(string.utf8)
+    let size = max(1, bufferSize, bytes.count + 1)
+    let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: size)
     defer {
-        CImGui_SecureZero(buffer, safeSize)
+        CImGui_SecureZero(buffer, size)
         buffer.deallocate()
     }
-
-    buffer.initialize(repeating: 0, count: safeSize)
-    let maxBytes = safeSize - 1
-    if maxBytes > 0 {
-        let utf8 = string.utf8
-        var copyCount = min(utf8.count, maxBytes)
-        // Walk back from any UTF-8 continuation byte (0b10xxxxxx) to avoid splitting a character
-        if copyCount < utf8.count {
-            let bytes = Array(utf8.prefix(copyCount + 1))
-            while copyCount > 0 && (bytes[copyCount] & 0xC0) == 0x80 {
-                copyCount -= 1
-            }
-        }
-        if copyCount > 0 {
-            let prefixBytes = Array(utf8.prefix(copyCount))
-            prefixBytes.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                memcpy(buffer, base, copyCount)
-            }
-        }
-        buffer[copyCount] = 0
+    buffer.initialize(repeating: 0, count: size)
+    bytes.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return }
+        memcpy(buffer, base, raw.count)
     }
-
-    return body(buffer, safeSize)
+    return body(buffer, size)
 }
 
 // MARK: - InputText
@@ -66,9 +53,9 @@ public struct InputText: UIComponent {
     /// - Parameters:
     ///   - label: The widget label (also used as ImGui ID).
     ///   - text: A binding to the string value.
-    ///   - bufferSize: Maximum buffer size in bytes (default 256).
+    ///   - bufferSize: Maximum buffer size in bytes (default 4096, enough for a path).
     ///   - flags: ImGui input text flags.
-    public init(_ label: String, text: Binding<String>, bufferSize: Int = 256, flags: ImGuiInputTextFlags = ImGuiInputTextFlags(0)) {
+    public init(_ label: String, text: Binding<String>, bufferSize: Int = 4096, flags: ImGuiInputTextFlags = ImGuiInputTextFlags(0)) {
         self.label = label
         self.text = text
         self.bufferSize = bufferSize
@@ -327,9 +314,9 @@ public struct InputTextWithHint: UIComponent {
     ///   - label: The widget label.
     ///   - hint: Placeholder text shown when the input is empty.
     ///   - text: A binding to the string value.
-    ///   - bufferSize: Maximum buffer size in bytes (default 256).
+    ///   - bufferSize: Maximum buffer size in bytes (default 4096, enough for a path).
     ///   - flags: ImGui input text flags.
-    public init(_ label: String, hint: String, text: Binding<String>, bufferSize: Int = 256, flags: ImGuiInputTextFlags = ImGuiInputTextFlags(0)) {
+    public init(_ label: String, hint: String, text: Binding<String>, bufferSize: Int = 4096, flags: ImGuiInputTextFlags = ImGuiInputTextFlags(0)) {
         self.label = label
         self.hint = hint
         self.text = text

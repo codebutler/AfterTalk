@@ -218,6 +218,11 @@ struct LobbyServiceTests {
         #expect(texts(here.merging(ahead, limits: limits(9), floor: .zero, author: { $0 })) == ["a", "b", "far ahead"])
         #expect(texts(here.merging(ahead, limits: limits(2), floor: .zero, author: { $0 })) == ["b", "far ahead"])
         #expect(here.merging(here, limits: limits(9), floor: .zero, author: { $0 }) == here)
+        // A file from before dropped lines were kept.
+        var older = here
+        older.droppedLines = nil
+        #expect(try JSONDecoder().decode(Mesh.Saved.self, from: JSONEncoder().encode(older)).lines == here.lines)
+        #expect(Mesh(keys: SimulatedKeys(1), run: 3, saved: older, now: now).records == here.lines)
         // "a" and "b" of the same program, which the first one still has.
         let full = try saved(1, ["a", "b", "c", "d"], at: now, lines: 2)
         #expect(texts(full.merging(here, limits: limits(9), floor: .zero, author: { $0 })) == ["c", "d"])

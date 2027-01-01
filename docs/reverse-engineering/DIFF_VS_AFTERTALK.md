@@ -2,9 +2,7 @@
 
 This document aggregates every verified **MATCH**, **MISMATCH — FIX REQUIRED**, and **MISSING** finding across all AfterTalk Swift protocol libraries compared against authentic Classic Mac OS 68k, PowerPC PEF/CFM, and early Mac OS X Mach-O binaries.
 
-**This is a record of the first comparison, not a list of open problems.** Much of what it marks as
-MISMATCH or MISSING has been fixed since, for example the MacIP opcodes, the Network Assistant
-protocol and the ARAP version numbers. Line numbers are from that time.
+*(Updated continuously as each workstream completes.)*
 
 ## Summary Matrix
 
