@@ -490,9 +490,11 @@ public final class TrustStore: @unchecked Sendable {
         lock.withLock { state.inviteTokens.contains { $0.token == token && !$0.isExpired(at: now) } }
     }
 
-    /// An answer uses an invite up, also if its sender is trusted already. Returns whether that changed something.
+    /// An answer uses up the invite of a request in the Lobby, also if its sender is trusted already. Other invites
+    /// stay for whom they make trusted: several people can get the same link. Returns whether something changed.
     private func useUpLocked(_ token: String?) -> Bool {
-        guard let token, let index = state.inviteTokens.firstIndex(where: { $0.token == token }) else { return false }
+        guard let token, let index = state.inviteTokens.firstIndex(where: { $0.token == token && $0.isOfLobby == true })
+        else { return false }
         state.inviteTokens.remove(at: index)
         return true
     }

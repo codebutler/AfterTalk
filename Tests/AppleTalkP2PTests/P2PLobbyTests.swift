@@ -193,6 +193,21 @@ struct P2PLobbyTests {
         for node in nodes { await node.stop() }
     }
 
+    @Test("An ordinary invite stays for someone new when a trusted peer opens it")
+    func ordinaryInvite() {
+        let store = TrustStore(storageURL: nil)
+        let token = store.createOneTimeInvite(expiresIn: 60).token
+        func open(_ peer: String) -> [String] {
+            _ = store.recordIncomingRequest(peerID: peer, displayName: peer, zoneName: "", note: "", inviteToken: token, privacyPolicy: .directoryAndCodes)
+            return store.activeInviteTokens.map(\.token)
+        }
+        _ = store.recordOutgoingRequest(peerID: "b0b", displayName: "Bob")
+        _ = store.markOutgoingAccepted(peerID: "b0b", displayName: "Bob", zoneName: "")
+        #expect(open("b0b") == [token])
+        #expect(open("ca401").isEmpty)
+        #expect(store.trustedPeer(for: "ca401") != nil)
+    }
+
     @Test("An approval that answers nothing makes nobody trusted")
     func unaskedApproval() async throws {
         let (nodes, ids) = try await strangers()
