@@ -61,7 +61,8 @@ extension BrowserSession {
             } catch {
                 // The user may have cancelled. The items before that, or before an error, are gone.
                 if !Task.isCancelled { changeFailed(error, inDialog: dialog) }
-                if isOpen { refresh() }
+                // In a task of its own, because this one may be cancelled.
+                if isOpen { await Task { try? await loadDirectory() }.value }
             }
             isOperationRunning = false
             deleteTask = nil
@@ -241,7 +242,7 @@ extension BrowserSession {
                     onProgress: onProgress
                 )
             }
-            await MainActor.run { [weak self] in
+            Task { @MainActor [weak self] in
                 self?.refresh()
             }
             if let first = unsaved.first {

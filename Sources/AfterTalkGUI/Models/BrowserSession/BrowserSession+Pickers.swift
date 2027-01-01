@@ -76,7 +76,7 @@ extension BrowserSession {
     func openArchive(_ item: AFPFileInfo, format: ClassicMacArchiveFormat, appState: AppState?) {
         switch format {
         case .diskImage:
-            if let appState { openDiskImageItem(item, appState: appState) }
+            if let appState { openDiskImages([item], appState: appState) }
         case .stuffIt:
             unpackHereOrIntoFolder(title: "Extract StuffIt Archive", prompt: "Extract Here") {
                 self.extractStuffItItem(item, toLocalDirectory: $0)

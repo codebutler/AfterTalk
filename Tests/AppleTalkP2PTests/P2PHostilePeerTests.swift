@@ -411,6 +411,29 @@ struct P2PHostileSignalingTests {
         let turn = TURNServerConfig(host: "turn.example", port: 3478, username: "u:1", password: "p@/ü?")
         #expect(WebRTCDataChannelTransport.turnURL(for: turn) == "turn:u%3A1:p%40%2F%C3%BC%3F@turn.example:3478")
     }
+
+    @Test("TURN addresses as people type them")
+    func turnAddresses() throws {
+        func parts(_ text: String) -> [String?]? {
+            TURNServerConfig.parseAddress(text).map { [$0.host, $0.port.map { "\($0)" }, $0.username, $0.password] }
+        }
+        #expect(parts(" turn.example ") == ["turn.example", nil, nil, nil])
+        #expect(parts("turn.example:5349") == ["turn.example", "5349", nil, nil])
+        #expect(parts("turn:u%3A1:p%40@turn.example:80?transport=udp") == ["turn.example", "80", "u:1", "p@"])
+        #expect(parts("[2001:db8::1]:3479") == ["[2001:db8::1]", "3479", nil, nil])
+        for bad in ["", "turn:", "host:0", "host:70000", "host:x", "2001:db8::1", "a b", "http://host", "[::1", "[::1]x"] {
+            #expect(parts(bad) == nil, "\(bad)")
+        }
+
+        var turn = TURNServerConfig(host: "old", port: 99, username: "u", password: "p", relayOnly: true)
+        try turn.update(server: "new.example")
+        #expect(turn == TURNServerConfig(host: "new.example", port: 3478, username: "u", password: "p", relayOnly: true))
+        #expect(throws: (any Error).self) { try turn.update(server: "a b") }
+        try turn.update(server: "")
+        #expect(!turn.isConfigured)
+        #expect(turn.forConnections != nil, "Relay Only never falls back to a direct connection")
+        #expect(TURNServerConfig().forConnections == nil)
+    }
 }
 
 @Suite("P2P Hostile Peer: Trust Store and Files")

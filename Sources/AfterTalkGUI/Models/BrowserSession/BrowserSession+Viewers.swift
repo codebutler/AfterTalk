@@ -132,21 +132,24 @@ extension BrowserSession {
         openQuickLook(for: target)
     }
 
-    /// Opens an item as a double click does: a folder in a window, a disk image in its own browser,
+    /// Opens items as a double click does: a folder in a window, a disk image in its own browser,
     /// and any other file in Quick Look.
-    func openItem(_ item: AFPFileInfo, appState: AppState?) {
-        if item.isDirectory {
-            if let appState { openFolderInNewWindow(item, appState: appState) }
-        } else if let appState,
-                  ClassicMacArchiveFormat.detect(
-                      filename: item.name,
-                      fileType: item.finderInfo?.fileType,
-                      creator: item.finderInfo?.creator
-                  ) == .diskImage {
-            openDiskImageItem(item, appState: appState)
-        } else {
-            openContentViewer(for: item)
+    func openItems(_ items: [AFPFileInfo], appState: AppState?) {
+        var images: [AFPFileInfo] = []
+        for item in items {
+            if item.isDirectory {
+                if let appState { openFolderInNewWindow(item, appState: appState) }
+            } else if appState != nil, ClassicMacArchiveFormat.detect(
+                filename: item.name,
+                fileType: item.finderInfo?.fileType,
+                creator: item.finderInfo?.creator
+            ) == .diskImage {
+                images.append(item)
+            } else {
+                openContentViewer(for: item)
+            }
         }
+        if let appState, !images.isEmpty { openDiskImages(images, appState: appState) }
     }
 
     func openContentViewer(for item: AFPFileInfo, fullFile: Bool = false) {

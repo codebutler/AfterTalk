@@ -34,7 +34,8 @@ final class GetInfoEntry {
 
     fileprivate static func editableFourCharCode(_ code: Utilities.FourCharCode?) -> String {
         guard let code, code.value != 0 else { return "" }
-        return code.stringValue
+        // Mac Roman, in which the code is saved. Control characters cannot be shown or typed.
+        return code.bytes.map { $0 < 0x20 || $0 == 0x7F ? "." : MacRomanCodec.decode([$0]) ?? "." }.joined()
     }
 
     init(item: AFPFileInfo, session: BrowserSession) {
@@ -303,7 +304,11 @@ struct GetInfoDialog: Screen {
         guard entry.editType != currentType || entry.editCreator != currentCreator,
               entry.savingTypeCreator != [entry.editType, entry.editCreator] else { return }
         entry.savingTypeCreator = [entry.editType, entry.editCreator]
-        entry.session.setTypeCreator(entry.item, type: entry.editType, creator: entry.editCreator) { refreshed in
+        entry.session.setTypeCreator(
+            entry.item,
+            type: entry.editType == currentType ? nil : entry.editType,
+            creator: entry.editCreator == currentCreator ? nil : entry.editCreator
+        ) { refreshed in
             entry.savingTypeCreator = nil
             if let refreshed {
                 entry.refreshFrom(item: refreshed)

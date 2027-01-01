@@ -55,7 +55,8 @@ final class P2PService {
                 $0.privacyPolicyIndex = Int32(RequestPrivacyPolicy.allCases.firstIndex(of: $1) ?? 0)
             }),
             .value("relaysText", \.relaysText),
-            .value("turnHost", \.turnHost),
+            // A pasted address can have a password, which belongs in the keychain.
+            .value("turnHost", get: { $0.turnHostWithoutLogin }, set: { $0.turnHost = $1 }),
             .value("turnPort", \.turnPort),
             .value("turnUsername", \.turnUsername),
             .value("turnRelayOnly", \.turnRelayOnly),
@@ -297,11 +298,18 @@ final class P2PService {
         applySettingsChanges()
     }
 
+    /// The typed address without the login in front of an "@".
+    var turnHostWithoutLogin: String {
+        turnHost.lastIndex(of: "@").map { String(turnHost[turnHost.index(after: $0)...]) } ?? turnHost
+    }
+
     /// What is wrong with the TURN relay's settings.
     var turnError: String {
-        if turnHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "" }
+        if turnHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return turnRelayOnly ? "Relay Only needs a TURN server." : ""
+        }
         if TURNServerConfig.parseAddress(turnHost) == nil {
-            return "\"\(turnHost)\" is not the address of a TURN server."
+            return "\"\(turnHostWithoutLogin)\" is not the address of a TURN server."
         }
         if !turnPort.isEmpty, UInt16(turnPort) ?? 0 == 0 {
             return "The port of the TURN server must be from 1 to 65535."

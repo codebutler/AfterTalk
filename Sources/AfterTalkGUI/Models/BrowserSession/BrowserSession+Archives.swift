@@ -57,7 +57,7 @@ extension BrowserSession {
                     file: decoded, remoteName: destName,
                     totalBytes: totalOut, doneBytes: &doneOut, onStatus: onStatus
                 )
-                await MainActor.run { [weak self] in self?.refresh() }
+                Task { @MainActor [weak self] in self?.refresh() }
             } else if let localDir = toLocalDirectory {
                 try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
                 let canonicalRoot = localDir.standardizedFileURL.resolvingSymlinksInPath().path
@@ -190,7 +190,7 @@ extension BrowserSession {
                         modificationDate: dirMeta.modificationDate
                     )
                 }
-                await MainActor.run { [weak self] in self?.refresh() }
+                Task { @MainActor [weak self] in self?.refresh() }
             } else if let localParent = toLocalDirectory {
                 try FileManager.default.createDirectory(at: localParent, withIntermediateDirectories: true)
                 let canonicalParent = localParent.standardizedFileURL.resolvingSymlinksInPath().path
@@ -496,7 +496,7 @@ extension BrowserSession {
                     doneBytes: &doneExtract,
                     onStatus: onStatus
                 )
-                await MainActor.run { [weak self] in self?.refresh() }
+                Task { @MainActor [weak self] in self?.refresh() }
             } else if let localParent = toLocalDirectory {
                 try Self.writeMacZipArchiveLocally(
                     archive,
@@ -698,36 +698,45 @@ extension BrowserSession {
         }
     }
 
-    /// Download and open a remote `.dsk`/`.img`/`.smi` disk image in a read-only Platinum Disk Image browser window.
-    func openDiskImageItem(_ item: AFPFileInfo, appState: AppState) {
-        guard !item.isDirectory, !isTransferring else { return }
+    /// Download remote `.dsk`/`.img`/`.smi` disk images and open each in a read-only Platinum Disk Image browser window.
+    func openDiskImages(_ items: [AFPFileInfo], appState: AppState) {
+        guard !isTransferring else { return }
         let maxBytes: Int64 = 128 * 1024 * 1024
-        guard item.dataForkLength > 0, item.dataForkLength <= maxBytes, item.resourceForkLength <= maxBytes else {
-            onError?("Disk image is empty or exceeds the 128 MB in-memory browsing limit.")
-            return
+        let images = items.filter {
+            $0.dataForkLength > 0 && $0.dataForkLength <= maxBytes && $0.resourceForkLength <= maxBytes
         }
+        if images.count < items.count {
+            onError?("Disk image is empty or exceeds the 128 MB in-memory browsing limit.")
+        }
+        guard !images.isEmpty else { return }
 
         let client = self.client
         let volumeID = self.volumeID
-        let dirID = directoryID(for: item)
+        let directoryIDs = images.map { directoryID(for: $0) }
         let srcLocation = serverName.isEmpty ? hfsPath : "\(serverName) — \(hfsPath)"
+        let total = images.reduce(Int64(0)) { $0 + $1.dataForkLength }
 
-        startTransfer("Opening Disk Image...", fileName: item.name, totalBytes: item.dataForkLength) { onStatus in
-            let onBytes: @Sendable (Int64) -> Void = { onStatus(item.name, $0, item.dataForkLength) }
-            let dataFork = try await Self.readCompleteFork(
-                client: client, volumeID: volumeID, directoryID: dirID,
-                item: item, resourceFork: false, maxBytes: maxBytes, onBytes: onBytes
-            )
-            // The chunk map of a Disk Copy 6 (NDIF) image is in the resource fork
-            // (docs/reverse-engineering/08-archives-media.md, section 3.2).
-            let resourceFork = try await Self.readCompleteFork(
-                client: client, volumeID: volumeID, directoryID: dirID,
-                item: item, resourceFork: true, maxBytes: maxBytes, onBytes: { _ in }
-            )
-            try Task.checkCancellation()
-            let volume = try HFSVolume.parse(dataFork: dataFork, resourceFork: resourceFork)
-            await MainActor.run {
-                appState.openDiskImage(volume: volume, sourceName: item.name, sourceLocation: srcLocation)
+        startTransfer("Opening Disk Image...", fileName: images[0].name, totalBytes: total) { onStatus in
+            var done: Int64 = 0
+            for (item, dirID) in zip(images, directoryIDs) {
+                let before = done
+                let dataFork = try await Self.readCompleteFork(
+                    client: client, volumeID: volumeID, directoryID: dirID,
+                    item: item, resourceFork: false, maxBytes: maxBytes,
+                    onBytes: { onStatus(item.name, before + $0, total) }
+                )
+                // The chunk map of a Disk Copy 6 (NDIF) image is in the resource fork
+                // (docs/reverse-engineering/08-archives-media.md, section 3.2).
+                let resourceFork = try await Self.readCompleteFork(
+                    client: client, volumeID: volumeID, directoryID: dirID,
+                    item: item, resourceFork: true, maxBytes: maxBytes, onBytes: { _ in }
+                )
+                try Task.checkCancellation()
+                let volume = try HFSVolume.parse(dataFork: dataFork, resourceFork: resourceFork)
+                Task { @MainActor in
+                    appState.openDiskImage(volume: volume, sourceName: item.name, sourceLocation: srcLocation)
+                }
+                done += item.dataForkLength
             }
         }
     }
@@ -805,7 +814,7 @@ extension BrowserSession {
                     hfsItem, into: rootDirID, used: &used, total: total, done: &done, depth: 0
                 )
             }
-            await MainActor.run { [weak self] in self?.refresh() }
+            Task { @MainActor [weak self] in self?.refresh() }
         }
     }
 
@@ -840,7 +849,7 @@ extension BrowserSession {
             try Task.checkCancellation()
 
             let asciiChain = unpacked.layerChainSummary(separator: " -> ")
-            await MainActor.run { [weak self] in
+            Task { @MainActor [weak self] in
                 self?.transferStatusLabel = "Uploading Unpacked Files..."
                 self?.transferDetailText = asciiChain.isEmpty ? "" : "Layers: \(asciiChain)"
                 self?.transferBytesTotal = unpacked.totalBytes
@@ -864,7 +873,7 @@ extension BrowserSession {
                 totalBytes: writeSummary.totalBytes,
                 warnings: unpacked.warnings
             )
-            await MainActor.run { [weak self] in
+            Task { @MainActor [weak self] in
                 self?.unpackSummary = notice
                 self?.refresh()
             }
@@ -916,7 +925,7 @@ extension BrowserSession {
             }
             try Task.checkCancellation()
 
-            await MainActor.run { [weak self] in
+            Task { @MainActor [weak self] in
                 self?.transferStatusLabel = "Unpacking Layers..."
             }
 
@@ -930,7 +939,7 @@ extension BrowserSession {
             let asciiChain = unpacked.layerChainSummary(separator: " -> ")
 
             if writeToServer {
-                await MainActor.run { [weak self] in
+                Task { @MainActor [weak self] in
                     self?.transferStatusLabel = "Uploading Unpacked Files..."
                     self?.transferDetailText = asciiChain.isEmpty ? "" : "Layers: \(asciiChain)"
                     self?.transferBytesDone = 0
@@ -958,12 +967,12 @@ extension BrowserSession {
                     totalBytes: writeSummary.totalBytes,
                     warnings: unpacked.warnings
                 )
-                await MainActor.run { [weak self] in
+                Task { @MainActor [weak self] in
                     self?.unpackSummary = notice
                     self?.refresh()
                 }
             } else if let localParent = toLocalDirectory {
-                await MainActor.run { [weak self] in
+                Task { @MainActor [weak self] in
                     self?.transferStatusLabel = "Writing Unpacked Files..."
                     self?.transferDetailText = asciiChain.isEmpty ? "" : "Layers: \(asciiChain)"
                     self?.transferBytesDone = 0
@@ -986,7 +995,7 @@ extension BrowserSession {
                     totalBytes: bytesWritten,
                     warnings: unpacked.warnings
                 )
-                await MainActor.run { [weak self] in
+                Task { @MainActor [weak self] in
                     self?.unpackSummary = notice
                 }
             }

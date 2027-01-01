@@ -14,6 +14,8 @@ extension BrowserSession {
     ///
     /// - Parameter refreshWhenCancelled: for work that changes the server, where a cancelled
     ///   transfer may already have written some items.
+    /// - Parameter operation: must not wait for the main actor: Quit waits on the main thread until
+    ///   a cancelled transfer has tidied up (``AppState/disconnectAll()``). Use a `Task` there.
     func startTransfer(
         _ label: String,
         fileName: String,

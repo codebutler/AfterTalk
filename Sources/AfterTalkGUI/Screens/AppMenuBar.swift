@@ -135,9 +135,7 @@ struct AppMenuBar {
                     }
                 }
                 guard let session = appState.focusedSession else { return }
-                for item in session.selectedItems {
-                    session.openItem(item, appState: appState)
-                }
+                session.openItems(session.selectedItems, appState: appState)
             }
             MenuBarItem("Open Enclosing Folder", shortcut: .upArrow, isEnabled: canOpenParent) {
                 appState.focusedSession?.openEnclosingFolder(appState: appState)

@@ -453,6 +453,11 @@ extension AppState: LoginHost {
         resolverService.cancel()
         pingService.stop()
         packetMonitor.stop()
+        disconnectServers()
+    }
+
+    /// The part of ``disconnectAll()`` for the servers whose volumes are open here.
+    func disconnectServers() {
         login.cancelConnecting()
         openVolumeTask?.cancel()
         openVolumeTask = nil

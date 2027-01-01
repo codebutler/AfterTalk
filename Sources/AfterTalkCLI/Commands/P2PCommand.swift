@@ -587,7 +587,7 @@ struct P2PCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Optional custom Nostr relay URLs (repeatable)")
         var relay: [String] = []
 
-        @Option(name: .long, help: "TURN relay for connections that cannot be direct (host, host:port or turn:user:password@host:port; the password can also come from AFTERTALK_TURN_PASSWORD)")
+        @Option(name: .long, help: "TURN relay for connections that cannot be direct (host or host:port; its password comes from AFTERTALK_TURN_PASSWORD)")
         var turnServer: String?
 
         @Option(name: .long, help: "User name for the TURN relay")
@@ -644,6 +644,10 @@ struct P2PCommand: AsyncParsableCommand {
             guard let vis = PeerVisibility(rawValue: visibility.lowercased()) else {
                 let choices = PeerVisibility.allCases.map(\.rawValue).joined(separator: ", ")
                 throw ValidationError("Invalid --visibility '\(visibility)'. Use one of: \(choices).")
+            }
+            // Other users of this computer can read the arguments of a program.
+            if let turnServer, TURNServerConfig.parseAddress(turnServer)?.password != nil {
+                throw ValidationError("Put the TURN password in AFTERTALK_TURN_PASSWORD instead of --turn-server.")
             }
             var turn = TURNServerConfig()
             do {

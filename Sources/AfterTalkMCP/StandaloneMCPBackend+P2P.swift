@@ -161,11 +161,7 @@ extension StandaloneMCPBackend {
             }
             enabled = nil
         }
-        if let enabled { p2pDesiredEnabled = enabled }
-        if enabled == false && p2pStarted {
-            p2pStarted = false
-            await mgr.stop()
-        }
+        // First, so that a request with a wrong address changes nothing.
         var newTURNServer = await mgr.currentConfig().turnServer
         try newTURNServer.update(
             server: params["turn_server"]?.stringValue,
@@ -174,6 +170,11 @@ extension StandaloneMCPBackend {
             relayOnly: params["relay_only"]?.boolValue
         )
         let turnServer = newTURNServer
+        if let enabled { p2pDesiredEnabled = enabled }
+        if enabled == false && p2pStarted {
+            p2pStarted = false
+            await mgr.stop()
+        }
         // Before the start, so that it uses the new settings.
         let visibility = params["visibility"]?.stringValue.flatMap { PeerVisibility(rawValue: $0.lowercased()) }
         await mgr.updateConfig(announce: visibility != nil) { cfg in

@@ -512,7 +512,7 @@ struct FileBrowserScreen: Screen {
     }
 
     private func openItem(_ item: AFPFileInfo) {
-        session.openItem(item, appState: appState)
+        session.openItems([item], appState: appState)
     }
 
     // MARK: - Status Bar (CDEF 21 Window Header)

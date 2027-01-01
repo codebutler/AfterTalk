@@ -56,14 +56,15 @@ extension BrowserSession {
         }
     }
 
-    func setTypeCreator(_ item: AFPFileInfo, type: String, creator: String, completion: (@MainActor (AFPFileInfo?) -> Void)? = nil) {
+    /// - Parameters type, creator: `nil` keeps the code as it is.
+    func setTypeCreator(_ item: AFPFileInfo, type: String?, creator: String?, completion: (@MainActor (AFPFileInfo?) -> Void)? = nil) {
         guard !refuseIfReadOnly() else { completion?(nil); return }
         let targetDirID = directoryID(for: item)
         Task { @MainActor in
             do {
                 var fi = item.finderInfo ?? FinderInfo(isDirectory: item.isDirectory)
-                fi.fileType = Utilities.FourCharCode(type)
-                fi.creator = Utilities.FourCharCode(creator)
+                if let type { fi.fileType = Utilities.FourCharCode(type) }
+                if let creator { fi.creator = Utilities.FourCharCode(creator) }
                 try await client.setFileDirParams(
                     volumeID: volumeID,
                     directoryID: targetDirID,

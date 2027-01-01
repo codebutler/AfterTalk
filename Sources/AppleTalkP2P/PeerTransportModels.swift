@@ -49,6 +49,12 @@ public struct TURNServerConfig: Codable, Equatable, Sendable {
         !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// What a connection to a peer uses. Relay Only without a server stays in force: then there is no
+    /// connection, because a direct one would show the peer this computer's internet address.
+    public var forConnections: TURNServerConfig? {
+        isConfigured || relayOnly ? self : nil
+    }
+
     /// The parts of a server address as people type or paste it.
     public struct Address: Equatable, Sendable {
         public var host: String
