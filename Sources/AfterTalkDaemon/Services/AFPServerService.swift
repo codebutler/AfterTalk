@@ -13,7 +13,7 @@ final class AFPServerService: WarningService {
     static let otherNames = ["file_sharing"]
 
     let id: String
-    private let server: AFPServerCore
+    let server: AFPServerCore
     /// Runs until the server stops.
     private let task: Task<Void, Never>
     /// The settings that the server started with.

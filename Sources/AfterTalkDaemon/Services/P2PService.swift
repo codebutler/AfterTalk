@@ -43,10 +43,9 @@ actor DaemonPeers {
     /// The running file servers by service ID. Peers have one address and one socket for files, so they
     /// see only ``offered``.
     private var servers: [String: AFPServerCore] = [:]
-    /// Their IDs in the order of their start. A restart keeps the place, so that peers don't get another
-    /// server when one of them only moves to another network.
+    /// Their IDs in the order of their start. An ID stays here until ``forget(_:)``, so that peers don't get
+    /// another server when one of them only restarts.
     private var places: [String] = []
-    private var restarting: Set<String> = []
 
     /// The one that was added last.
     var offered: AFPServerCore? { places.last { servers[$0] != nil }.flatMap { servers[$0] } }
@@ -60,26 +59,19 @@ actor DaemonPeers {
     /// Lets peers open the volumes of `server` that are meant for them, while the peers' service runs.
     func offer(_ server: AFPServerCore, of serviceID: String) async {
         servers[serviceID] = server
-        restarting.remove(serviceID)
         if !places.contains(serviceID) { places.append(serviceID) }
         await attachServer()
     }
 
     func withdraw(_ server: AFPServerCore, of serviceID: String) async {
-        if servers[serviceID] === server {
-            servers[serviceID] = nil
-            if !restarting.contains(serviceID) { places.removeAll { $0 == serviceID } }
-        }
+        if servers[serviceID] === server { servers[serviceID] = nil }
         await attachServer()
     }
 
-    /// Call it before the restart of a service, and again with `false` if that failed.
-    func setRestarting(_ serviceID: String, _ isRestarting: Bool) {
-        if isRestarting {
-            restarting.insert(serviceID)
-        } else if restarting.remove(serviceID) != nil, servers[serviceID] == nil {
-            places.removeAll { $0 == serviceID }
-        }
+    /// Ends the place of a service that was stopped for good: its next start counts as a new one.
+    func forget(_ serviceID: String) {
+        // It may have been started again already.
+        if servers[serviceID] == nil { places.removeAll { $0 == serviceID } }
     }
 
     private func attachServer() async {

@@ -14,8 +14,8 @@ import Utilities
 
 @Suite("Daemon reload and remote settings", .timeLimit(.minutes(2)))
 struct ServiceReloadTests {
-    private static func share(_ folder: URL, name: String) -> DaemonServiceConfig {
-        DaemonServiceConfig(id: "files", kind: .afpServer, config: [
+    private static func share(_ folder: URL, name: String, id: String = "files") -> DaemonServiceConfig {
+        DaemonServiceConfig(id: id, kind: .afpServer, config: [
             "volumes": .array([.object(["local_path": .string(folder.path), "name": .string(name)])]),
             "enable_appletalk": .bool(false), "tcp_host": .string("127.0.0.1"), "tcp_port": .int(0),
             "enable_bonjour": .bool(false), "enable_slp": .bool(false),
@@ -106,16 +106,51 @@ struct ServiceReloadTests {
         let (first, last, restarted) = (try await server(), try await server(), try await server())
         await peers.offer(first, of: "first")
         await peers.offer(last, of: "last")
-        await peers.setRestarting("first", true)
         await peers.withdraw(first, of: "first")
         await peers.offer(restarted, of: "first")
         #expect(await peers.offered === last)
         // Stopped and started again, it is the last one.
         await peers.withdraw(restarted, of: "first")
+        await peers.forget("first")
         await peers.offer(first, of: "first")
         #expect(await peers.offered === first)
         await peers.withdraw(first, of: "first")
         #expect(await peers.offered === last)
+    }
+
+    @Test("New settings and restarts leave peers their file server, a new start gives them another")
+    func reloadedFileServers() async throws {
+        let folder = try makeTempDir("peer-reload")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let supervisor = DaemonSupervisor(config: DaemonConfig(hostName: "Test"))
+        func offered() async -> String {
+            guard let server = await supervisor.peers.offered else { return "none" }
+            for id in ["first", "last"] {
+                if let service = await supervisor.runningService(id) as? AFPServerService, service.server === server { return id }
+            }
+            return "unknown"
+        }
+        var config = DaemonConfig(hostName: "Test")
+        config.services = [Self.share(folder, name: "A", id: "first"), Self.share(folder, name: "B", id: "last")]
+        #expect(await supervisor.reloadConfig(config).failed == [:])
+        #expect(await offered() == "last")
+
+        config.services[0] = Self.share(folder, name: "C", id: "first")
+        #expect(await supervisor.reloadConfig(config).startedIDs == ["first"])
+        #expect(await offered() == "last")
+
+        // Some of these are refused, because another restart has already taken the service.
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<4 { group.addTask { _ = try? await supervisor.restartService(serviceID: "first") } }
+        }
+        #expect(await offered() == "last")
+
+        config.services[0].enabled = false
+        _ = await supervisor.reloadConfig(config)
+        config.services[0].enabled = true
+        #expect(await supervisor.reloadConfig(config).startedIDs == ["first"])
+        #expect(await offered() == "first")
+        await supervisor.shutdown()
     }
 
     // MARK: - Settings from another computer

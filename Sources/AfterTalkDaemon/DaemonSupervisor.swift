@@ -143,7 +143,7 @@ public actor DaemonSupervisor {
     /// Waiting to start a service that failed (``DaemonServiceConfig/autoRestart``).
     private var retries: [String: Task<Void, Never>] = [:]
 
-    private let peers: DaemonPeers
+    let peers: DaemonPeers
 
     /// - Parameter p2pManager: The connection to trusted peers. Without it, a P2P service uses the
     ///   identity of this computer.
@@ -298,14 +298,18 @@ public actor DaemonSupervisor {
                     continue
                 }
                 // Config changed — stop and restart below.
-                _ = try? await stopService(serviceID: id, graceSeconds: nil, message: nil)
+                _ = try? await endService(serviceID: id)
                 stoppedIDs.append(id)
             } else if oldConfigByID[id] != nil {
                 // Previously config-managed, now removed or disabled.
-                _ = try? await stopService(serviceID: id, graceSeconds: nil, message: nil)
+                _ = try? await endService(serviceID: id)
                 stoppedIDs.append(id)
             }
             // A service that was started by hand and is not in daemon.json goes on.
+        }
+
+        for (id, old) in oldConfigByID where newEnabledByID[id]?.kind != old.kind {
+            await peers.forget(id)
         }
 
         // The stops above are part of this reload, so these services start again below.
@@ -662,6 +666,17 @@ public actor DaemonSupervisor {
         graceSeconds: Int? = nil,
         message: String? = nil
     ) async throws -> DaemonValue {
+        let answer = try await endService(serviceID: serviceID, graceSeconds: graceSeconds, message: message)
+        await peers.forget(serviceID)
+        return answer
+    }
+
+    /// Stops a service, also when it starts again right after. Peers then keep the file server they see.
+    private func endService(
+        serviceID: String,
+        graceSeconds: Int? = nil,
+        message: String? = nil
+    ) async throws -> DaemonValue {
         if let grace = graceSeconds, grace > 0, let service = services[serviceID]?.service as? any WarningService {
             // It stays in the list during the countdown, for `cancel_shutdown` and so that nobody
             // takes its ID or wonders why its port is in use.
@@ -706,20 +721,11 @@ public actor DaemonSupervisor {
         let kind = entry.kind.rawValue
         let rawConfig = entry.config
         let nextRestartCount = entry.restartCount + 1
-        await peers.setRestarting(serviceID, true)
-        do {
-            _ = try await stopService(serviceID: serviceID)
-        } catch {
-            // Someone else stopped it meanwhile.
-            await peers.setRestarting(serviceID, false)
-            throw error
-        }
+        _ = try await endService(serviceID: serviceID)
         let status: DaemonValue
         do {
             status = try await startService(kind: kind, config: rawConfig, serviceID: serviceID, secrets: entry.secrets)
-            await peers.setRestarting(serviceID, false)
         } catch {
-            await peers.setRestarting(serviceID, false)
             // It is stopped now. Without this entry it would be gone from the list.
             failedServices[serviceID] = (kind: entry.kind, error: error.localizedDescription)
             stoppedServiceIDs.remove(serviceID)
