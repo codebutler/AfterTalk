@@ -298,6 +298,10 @@ The pictures use points, from the top left of the printable area. For US Letter 
 
 **What `Printer Share` 1.1.1 does with it** (System 7.5.5, tried with files from `aft print send`): without a resource fork, `0x0C` fails with error -39 (`eofErr`). With one, the file becomes `Spool File 1` (type `pjob`, creator `prmt`) in `PrintMonitor Documents`, where `Printer Share` adds `STR -8192` (33 bytes) and `alis -8192`. PrintMonitor shows the title from `STR -8189` and the icon from `ics# 131`, or a printer icon without it.
 
+**How the drivers check it.** When the sharing Mac prints the job, its driver compares the job's `PREC 124`, creator and print record with its own. With the values of a `StyleWriter II`, `Color SW 1500`, `2500` and `Pro` all refuse: "Someone tried to print document … using out-of-date printer software" (`$0201`). With their own values from the table above they start to print. AfterTalk asks for the sharing Mac's `PREC 124` with opcode `0x10` and makes the file to match.
+
+**How far it was tried** (emulated Macs, January 2027). On the serial port was a pretend printer that answers as a `StyleWriter II`. `StyleWriter II` 1.2 printed a letter of three pages to it completely; the raster, turned back into a picture, shows the whole text. `Color SW 1500` and `2500` reach "Capturing Page #1" and `Pro` "Identifying printer", and then stop because the pretend printer doesn't know their commands.
+
 ---
 
 ## 5. LaserWriter 8.5.1, `PrintingLib` 8.5.1 & `Desktop Printer Utility` 1.0
