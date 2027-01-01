@@ -323,7 +323,11 @@ public struct ImageWriterDecoder: Sendable {
             baseLeftX + (Double(leftMarginCols) / pitch.charactersPerInch) * Double(dpi)
         }
 
+        /// Whether the last line feed ejected a full page and nothing has been printed since.
+        var pageEndedByItself = false
+
         func commitPageAndAdvance() throws {
+            pageEndedByItself = false
             if budget.reservePage(width: pageWidth, height: pageHeight) {
                 try onPage(currentPage)
             }
@@ -340,6 +344,10 @@ public struct ImageWriterDecoder: Sendable {
                 cursorY += deltaY
                 if cursorY >= Double(pageHeight) - baseTopY && currentPage.hasInk {
                     try commitPageAndAdvance()
+                    pageEndedByItself = true
+                } else if cursorY >= Double(pageHeight) {
+                    // A page of blank lines is not printed, but the text after it starts at the top again.
+                    cursorY = baseTopY
                 }
             }
         }
@@ -443,7 +451,14 @@ public struct ImageWriterDecoder: Sendable {
                 case 0x0A: // LF - advance paper by current line spacing
                     try performLineFeed()
                 case 0x0C: // FF - eject current page
-                    try commitPageAndAdvance()
+                    if pageEndedByItself && !currentPage.hasInk {
+                        // The text filled its page exactly, and this ends the same page.
+                        pageEndedByItself = false
+                        cursorX = effectiveLeftMarginX()
+                        cursorY = baseTopY
+                    } else {
+                        try commitPageAndAdvance()
+                    }
                     extractedChars.append(0x0A)
                 case 0x08: // BS - backspace one character cell
                     let charAdvance = (Double(dpi) / pitch.charactersPerInch) * (doubleWidth ? 2.0 : 1.0)

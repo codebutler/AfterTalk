@@ -84,6 +84,7 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
 
     // Additional Services (Extras — unchecked by default)
     public var enableTimeServer: Bool
+    public var enableChatRoom: Bool
     public var enableMacIPGateway: Bool
     public var enableARAPServer: Bool
     public var enableNetBootServer: Bool
@@ -130,6 +131,7 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         mcpEnableLocalHTTP: Bool = false,
         mcpHTTPPort: String = "8748",
         enableTimeServer: Bool = false,
+        enableChatRoom: Bool = false,
         enableMacIPGateway: Bool = false,
         enableARAPServer: Bool = false,
         enableNetBootServer: Bool = false
@@ -175,6 +177,7 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         self.mcpEnableLocalHTTP = mcpEnableLocalHTTP
         self.mcpHTTPPort = mcpHTTPPort
         self.enableTimeServer = enableTimeServer
+        self.enableChatRoom = enableChatRoom
         self.enableMacIPGateway = enableMacIPGateway
         self.enableARAPServer = enableARAPServer
         self.enableNetBootServer = enableNetBootServer
@@ -320,6 +323,7 @@ public enum SetupWizardDefaults {
             mcpEnableLocalHTTP: false,
             mcpHTTPPort: "8748",
             enableTimeServer: false,
+            enableChatRoom: false,
             enableMacIPGateway: false,
             enableARAPServer: false,
             enableNetBootServer: false

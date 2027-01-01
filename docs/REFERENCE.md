@@ -599,13 +599,13 @@ In AfterTalk, configure TimeLord and SNTP in **Settings → Time Server**.
 
 ### Chat Rooms (`aft chat`)
 
-Open a chat room that Macs with System 7 to Mac OS 9 join with the free program [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases) 1.2 by Karl Baron. The room appears in its **Join** dialog, in the zone of the interface. You can take part from the command line too, also in rooms that a Mac hosts:
+Open a chat room that Macs with System 7 to Mac OS 9 join with the free program [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases) 1.2 by Karl Baron. Without `--interface` or `--transport`, the room is open on every Ethernet network and on LocalTalk over UDP, also on those you connect later, and people on all of them talk in the same room. It appears in the **Join** dialog, in the zone of each network. You can take part from the command line too, also in rooms that a Mac hosts:
 
 ```bash
 # Open a room, and write in it as Ada (one message per line, /me waves for an action)
-aft chat serve --interface en0 --name "Lounge" --nickname Ada
+aft chat serve --name "Lounge" --nickname Ada
 
-# Only host the room
+# Only host the room, on one network
 aft chat serve --interface ltoudp --name "Lounge"
 
 # Find rooms, take part in one, or send a single message
@@ -617,7 +617,8 @@ aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
 - A room name has at most 26 characters and a nickname at most 30, all of the Mac's character set (MacRoman). A message has at most 500.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
 - Everyone who can reach your AppleTalk network can join and read along: GlobalTalk Chat has no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
-- As a background service: `aft daemon config add-service chat` with the settings `room`, `nickname`, `zone`, `socket` and `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`.
+- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**.
+- As a background service: `aft daemon config add-service chat` with the settings `room`, `nickname`, `zone`, `socket` and, for one network only, `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`.
 
 ### AppleTalk Printing (`aft print`)
 

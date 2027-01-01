@@ -3,6 +3,7 @@
 //
 // Turns the state of AfterTalk's running services into the input the Network Map is built from.
 
+import AfterTalkChat
 import ARAPServer
 import AfterTalkClient
 import AppleNetworkAssistant
@@ -139,6 +140,10 @@ struct NetworkMapCollector {
         if app.timeServerService.isRunning {
             names.append("Time")
             capabilities.append(.time)
+        }
+        if app.chatRoomService.isRunning {
+            names.append("Chat")
+            capabilities.append(.chat)
         }
         if app.routerService.isRunning || router.isRunning {
             names.append("Router")
@@ -291,7 +296,9 @@ struct NetworkMapCollector {
     private mutating func nbpEntities(hubAddress: String?) -> [NetworkMapNBPEntityInput] {
         let afpIDs = Set(app.discovery.nbpServers.map(\.id))
         // AfterTalk's own services must not appear as another computer.
-        let ownNodes = Set(([hubAddress] + (app.printSharingService.networks + app.macIPGatewayService.networks).map(\.addressText))
+        let served = app.printSharingService.networks + app.macIPGatewayService.networks
+            + (app.chatRoomService.snapshot?.networks ?? [])
+        let ownNodes = Set(([hubAddress] + served.map(\.addressText))
             .compactMap { $0.flatMap(Self.nodeKey) })
         let papProduct = app.laserWriterUtility.diagnostics?.product
         var entities: [NetworkMapNBPEntityInput] = []
@@ -375,6 +382,7 @@ struct NetworkMapCollector {
         var names = ["AfterTalk", "AfterTalk LaserWriter"]
         if app.printSharingService.isRunning { names.append(app.printSharingService.printerName) }
         if app.fileSharingService.isRunning { names.append(app.fileSharingService.serverName) }
+        if let room = app.chatRoomService.snapshot?.roomName { names.append(room) }
         return names.contains { $0.caseInsensitiveCompare(object) == .orderedSame }
     }
 
@@ -680,7 +688,7 @@ struct NetworkMapCollector {
                 service = .pap
                 hosted.printerID = hosted.printerID ?? entity.id
             } else {
-                service = ["timelord": .time, "ppctoolbox": .ppc, "ipgateway": .macIP][type]
+                service = ["timelord": .time, "ppctoolbox": .ppc, "ipgateway": .macIP, GlobalTalkChat.nbpType.lowercased(): .chat][type]
             }
             if let service, !hosted.services.contains(service) { hosted.services.append(service) }
             return true

@@ -419,7 +419,7 @@ public enum DaemonServiceSnapshots {
             "room": .string(s.roomName),
             "zone": .string(s.zone),
             "nickname": s.nickname.map { .string($0) } ?? .null,
-            "bound_address": s.boundAddress.map { .string("\($0.network).\($0.node).\($0.socket)") } ?? .null,
+            "networks": encodeNetworks(s.networks),
             "message_count": .int(s.messageCount),
             "last_message_id": .int(Int(s.lines.last?.id ?? 0)),
             "users": .array(s.users.map { user in

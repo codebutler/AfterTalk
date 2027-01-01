@@ -226,8 +226,11 @@ struct ChatClientTests {
             try await node.start()
             return node
         }
-        let server = ChatServer(node: try await node(1), configuration: try ChatServerConfiguration(roomName: "Test"))
-        let address = try await server.start()
+        let server = ChatServer(
+            node: try await node(1), interface: "test", configuration: try ChatServerConfiguration(roomName: "Test")
+        )
+        try await server.start()
+        let address = try #require(await server.snapshot().places.first).address
         var visits: [(client: ChatClient, lines: AsyncThrowingStream<ChatLine, any Error>, node: AppleTalkNode)] = []
         for (number, name) in [(UInt8(2), "Ada"), (3, "Ben"), (4, "Cem")] {
             let node = try await node(number)
@@ -251,6 +254,100 @@ struct ChatClientTests {
         for visit in visits { visit.node.close() }
     }
 
+    private func visit(
+        _ ether: VirtualEthernet, node number: UInt8, as name: String, room: AppleTalkAddress
+    ) async throws -> (client: ChatClient, lines: AsyncThrowingStream<ChatLine, any Error>, node: AppleTalkNode) {
+        let node = ether.node(number)
+        try await node.start()
+        let socket = try await node.openSocket(nil)
+        let client = ChatClient(io: socket, socket: socket.number, room: room)
+        return (client, try await client.join(as: name), node)
+    }
+
+    /// The interfaces of this computer, each plugged into an Ethernet of the test.
+    private final class Interfaces: Sendable {
+        let ethers: Mutex<[String: VirtualEthernet]>
+        init(_ ethers: [String: VirtualEthernet]) { self.ethers = Mutex(ethers) }
+
+        func networks() -> AppleTalkNetworks {
+            AppleTalkNetworks(find: { self.ethers.withLock { $0.keys.sorted() } }, make: { interface in
+                guard let ether = self.ethers.withLock({ $0[interface] }) else { throw CancellationError() }
+                let mac = [0x02, 0, 0, 0, 0] + [interface.utf8.first!]
+                return AppleTalkNetwork(
+                    interface: interface, io: LocalAppleTalkService(device: ether.attach(mac: mac), mac: mac)
+                )
+            })
+        }
+    }
+
+    /// The networks are not connected.
+    @Test func oneRoomOnTwoNetworks() async throws {
+        let ethers = [VirtualEthernet(), VirtualEthernet()]
+        let interfaces = Interfaces(["a": ethers[0], "b": ethers[1]])
+        let server = ChatServer(on: interfaces.networks(), configuration: try ChatServerConfiguration(roomName: "Test"))
+        try await server.start()
+        let places = await server.snapshot().places
+        #expect(places.map(\.interface) == ["a", "b"])
+        let ada = try await visit(ethers[0], node: 2, as: "Ada", room: places[0].address)
+        let ben = try await visit(ethers[1], node: 2, as: "Ben", room: places[1].address)
+        try await ada.client.send("Hello")
+        for try await line in ben.lines where line.event == .message {
+            #expect(line.nickname == "Ada" && line.text == "Hello")
+            break
+        }
+        #expect(await server.snapshot().sessionCount == 2)
+
+        interfaces.ethers.withLock { $0["b"] = nil }
+        #expect(await eventually(within: .seconds(20)) {
+            await server.snapshot().sessions.map(\.login.nickname) == ["Ada"]
+        })
+        #expect(await server.snapshot().networks.map(\.interface) == ["a"])
+        await ada.client.leave()
+        await server.stop()
+        #expect(await !server.snapshot().isRunning)
+        for node in [ada.node, ben.node] { node.close() }
+    }
+
+    @Test func aRoomWaitsForANetwork() async throws {
+        let interfaces = Interfaces([:])
+        let server = ChatServer(
+            on: interfaces.networks(), configuration: try ChatServerConfiguration(roomName: "Test", nickname: "Ada")
+        )
+        try await server.start()
+        #expect(await server.snapshot().isRunning)
+        #expect(await server.snapshot().places.isEmpty)
+        try await server.post("Anyone?")
+        interfaces.ethers.withLock { $0["a"] = VirtualEthernet() }
+        #expect(await eventually(within: .seconds(20)) { await server.snapshot().places.map(\.interface) == ["a"] })
+        #expect(await server.snapshot().messageCount == 1)
+        await server.stop()
+    }
+
+    @Test func theHostComesAndGoes() async throws {
+        let server = ChatServer(
+            link: AppleTalkServerLink(io: FakeLink(address: AppleTalkAddress(network: 1, node: 5, socket: 0)), interface: "test"),
+            socketNumber: nil,
+            configuration: try ChatServerConfiguration(roomName: "Test")
+        )
+        await #expect(throws: ChatServerError.notRunning) { try await server.enter(as: "Ada") }
+        try await server.start()
+        await #expect(throws: ChatServerError.noNickname) { try await server.post("Hello") }
+        try await server.enter(as: "Ada")
+        try await server.enter(as: "ADA") // The same person
+        try await server.post("Hello")
+        #expect(await server.snapshot().nickname == "ADA")
+        try await server.enter(as: "Grace")
+        #expect(await server.snapshot().sessions.map(\.login.nickname) == ["Grace"])
+        await server.leave()
+        await #expect(throws: ChatServerError.noNickname) { try await server.post("Hello") }
+        await #expect(throws: ChatServerError.emptyMessage) { try await server.post(" ", visitingAs: "Alan") }
+        try await server.post("Hi", visitingAs: "Alan")
+        let snapshot = await server.snapshot()
+        #expect(snapshot.nickname == nil && snapshot.isRunning)
+        #expect(snapshot.lines.map(\.summary) == ["Ada joined", "ADA: Hello", "Grace joined", "ADA left", "Grace left", "Alan joined", "Alan: Hi", "Alan left"])
+        await server.stop()
+    }
+
     @Test func aVisitGoesOnAfterTheRoomStartsAgain() async throws {
         let ether = VirtualEthernet()
         let nodes = (host: ether.node(1), guest: ether.node(2))
@@ -258,14 +355,16 @@ struct ChatClientTests {
         try await nodes.guest.start()
         var configuration = try ChatServerConfiguration(roomName: "Test", nickname: "Host", socket: 205)
         configuration.pollTimeout = .seconds(1)
-        let server = ChatServer(node: nodes.host, configuration: configuration)
+        let server = ChatServer(node: nodes.host, interface: "test", configuration: configuration)
+        try await server.start()
+        let room = try #require(await server.snapshot().places.first).address
         let socket = try await nodes.guest.openSocket(nil)
-        let client = ChatClient(io: socket, socket: socket.number, room: try await server.start())
+        let client = ChatClient(io: socket, socket: socket.number, room: room)
         var lines = try await client.join(as: "Ada").makeAsyncIterator()
         while let line = try await lines.next(), line.nickname != "Ada" {}
         try await Task.sleep(for: .milliseconds(200)) // It asks for the next line now
         await server.stop()
-        _ = try await server.start()
+        try await server.start()
         #expect(await eventually(within: .seconds(20)) { await server.snapshot().sessionCount == 1 })
         try await server.post("Welcome back")
         while let line = try await lines.next(), line.text != "Welcome back" {}
@@ -284,9 +383,11 @@ struct ChatClientTests {
         configuration.pollTimeout = .seconds(1)
         // The sweep after five seconds ends every session.
         configuration.limits.sessionTimeout = .zero
-        let server = ChatServer(node: nodes.host, configuration: configuration)
+        let server = ChatServer(node: nodes.host, interface: "test", configuration: configuration)
+        try await server.start()
+        let room = try #require(await server.snapshot().places.first).address
         let socket = try await nodes.guest.openSocket(nil)
-        let client = ChatClient(io: socket, socket: socket.number, room: try await server.start())
+        let client = ChatClient(io: socket, socket: socket.number, room: room)
         var lines = try await client.join(as: "Ada").makeAsyncIterator()
         try await server.post("Once")
         #expect(await eventually(within: .seconds(20)) { await server.snapshot().lines.count { $0.nickname == "Ada" } >= 3 })

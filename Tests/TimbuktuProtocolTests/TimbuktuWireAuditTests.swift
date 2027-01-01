@@ -73,6 +73,37 @@ struct TimbuktuWireAuditTests {
         #expect(encoded.count == 4 + Int(Int16.max) * 8)
     }
 
+    @Test("A polygon sent in several chunks is drawn like one sent whole")
+    func stagedPolygon() throws {
+        // The corners of a square, each relative to the one before
+        let start = TimbuktuQDPEncoder.encodeAbsoluteDeltaPoint(v: -54, h: -54)
+            + TimbuktuQDPEncoder.encodeAbsoluteDeltaPoint(v: 0, h: 30)
+        let rest = TimbuktuQDPEncoder.encodeAbsoluteDeltaPoint(v: 30, h: 0)
+            + TimbuktuQDPEncoder.encodeAbsoluteDeltaPoint(v: 0, h: -30)
+        let box = TimbuktuQDPEncoder.encodeDeltaRect(dt: 10, dl: 10, dh: 30, dw: 30)
+        let size: UInt8 = 10 + 4 * 4
+        let blank = try makeInitializedDecoder().snapshot().toPNG()
+
+        for opcode: UInt8 in [0x5E, 0x5F] { // frame and paint
+            let whole = try makeInitializedDecoder()
+            _ = try whole.feed(Data(TimbuktuQDPEncoder.wrapChunk(payload: [opcode, size] + box + start + rest)))
+            #expect(whole.snapshot().toPNG() != blank)
+
+            let staged = try makeInitializedDecoder()
+            _ = try staged.feed(wrapOpcodeChunk(0x75, payload: [size] + box + start))
+            _ = try staged.feed(wrapOpcodeChunk(0x76, payload: rest))
+            _ = try staged.feed(Data(TimbuktuQDPEncoder.wrapChunk(payload: [opcode, 0xFF, 0xFF, 0xFF])))
+            #expect(staged.snapshot().toPNG() == whole.snapshot().toPNG())
+        }
+    }
+
+    @Test("Numbers are only read from data that holds them")
+    func shortNumbers() {
+        #expect(TimbuktuWire.readU16BE(Data(), at: 0) == 0)
+        #expect(TimbuktuWire.readU32BE(Data([1, 2, 3]), at: 0) == 0)
+        #expect(TimbuktuWire.readU32BE(Data([0, 1, 2, 3, 4]).dropFirst(), at: 0) == 0x0102_0304)
+    }
+
     @Test("Oversized session, staged-bitmap, and SaveBits dimensions stay bounded")
     func oversizedDimensionsStayBounded() throws {
         // The initial size comes from the host's session setup reply.

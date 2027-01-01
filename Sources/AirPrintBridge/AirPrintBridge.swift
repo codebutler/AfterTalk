@@ -476,20 +476,42 @@ public actor AirPrintBridge {
             return .idle
         }
 
-        let lower = textStatus.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lower = printerCondition(in: textStatus)
         if lower.contains("paper out") || lower.contains("out of paper") {
             return AirPrintLivePrinterStatus(state: 5, reasons: ["media-empty-error"], message: textStatus)
         }
         if lower.contains("cover open") {
             return AirPrintLivePrinterStatus(state: 5, reasons: ["cover-open-error"], message: textStatus)
         }
-        if lower.contains("jam") {
+        if lower.split(whereSeparator: { !$0.isLetter }).contains(where: { ["jam", "jams", "jammed"].contains($0) }) {
             return AirPrintLivePrinterStatus(state: 5, reasons: ["media-jam-error"], message: textStatus)
         }
         if lower.contains("busy") || lower.contains("printing") || lower.contains("waiting") {
             return AirPrintLivePrinterStatus(state: 4, reasons: ["none"], message: textStatus)
         }
         return AirPrintLivePrinterStatus(state: 3, reasons: ["none"], message: textStatus.isEmpty ? "Ready" : textStatus)
+    }
+
+    /// The part of a status text that tells the state of the printer, in lowercase.
+    ///
+    /// A PostScript printer lists fields, such as `%%[ job: Report; document: Jam; status: busy; source: AppleTalk ]%%`
+    /// (LaserWriter 8 reads `status: ` and `status: PrinterError: `, docs/reverse-engineering/05-printers.md). The
+    /// names of the job, its owner and its document are free text and say nothing about the printer.
+    private static func printerCondition(in statusText: String) -> String {
+        let fields = statusText.lowercased()
+            .split(separator: ";")
+            .map { field -> (key: String, text: String) in
+                let text = field.trimmingCharacters(in: CharacterSet(charactersIn: "%[] ").union(.whitespacesAndNewlines))
+                guard let colon = text.firstIndex(of: ":") else { return ("", text) }
+                return (text[..<colon].trimmingCharacters(in: .whitespaces), text)
+            }
+        // The printer's own fields follow the names, which may themselves hold a semicolon.
+        let status = fields.last { $0.key == "status" }
+        let error = fields.last { $0.key == "printererror" }
+        if status != nil || error != nil {
+            return [status?.text, error?.text].compactMap { $0 }.joined(separator: "; ")
+        }
+        return fields.filter { !["job", "document", "user"].contains($0.key) }.map(\.text).joined(separator: "; ")
     }
 
     // MARK: - NBP Discovery Helper

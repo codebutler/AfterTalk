@@ -42,14 +42,11 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
 
 /// How to run a ``ChatServer``. Shared by the command line, the daemon and Claude's tools.
 public struct ChatServerConfiguration: Sendable, Equatable {
-    /// Below the dynamic sockets, for a transport that has only one server.
-    public static let defaultStandaloneSocket: UInt8 = 205
-
     public let roomName: String
     public let zone: String
     /// The name of the person at this computer. Without one, this computer only hosts the room.
     public let nickname: String?
-    /// The DDP socket. `nil` for ``defaultStandaloneSocket``, or a free one on a shared node.
+    /// The DDP socket. `nil` for a free one: Macs find the room by its name.
     public let socket: UInt8?
     public var limits = ChatRoom.Limits()
     /// How long a request for lines waits for a new one. The client gives up two seconds later.
@@ -88,7 +85,8 @@ public struct ChatServerConfiguration: Sendable, Equatable {
 
 /// What happens in a ``ChatServer``.
 public enum ChatServerEvent: Sendable, Equatable {
-    case started(address: AppleTalkAddress)
+    /// Macs on a network can join now.
+    case started(interface: String, address: AppleTalkAddress)
     /// Someone wrote something, came or went.
     case line(ChatLine)
     case stopped
@@ -100,14 +98,42 @@ public struct ChatServerSnapshot: Sendable, Equatable {
     public let roomName: String
     public let zone: String
     public let nickname: String?
-    public let boundAddress: AppleTalkAddress?
+    /// The networks that the room is on, or should be.
+    public let networks: [AppleTalkServedNetwork]
     public let startedAt: Date?
     public let users: [ChatUser]
+    /// Where people are logged in, the first ones first.
+    public let sessions: [ChatSession]
     /// How many Macs are logged in.
     public let sessionCount: Int
     /// How many messages people wrote since the start.
     public let messageCount: Int
     public let lines: [ChatLine]
+
+    /// Where Macs find the room, one place for each network.
+    public var places: [(interface: String, address: AppleTalkAddress)] {
+        networks.filter { $0.sameNetworkAs == nil }.compactMap { network in
+            network.address.map { (network.interface, $0) }
+        }
+    }
+
+    /// The state of a room that was opened at `startedAt`, or is closed if that is `nil`.
+    public init(
+        configuration: ChatServerConfiguration, room: ChatRoom, nickname: String?,
+        networks: [AppleTalkServedNetwork], startedAt: Date?, messageCount: Int
+    ) {
+        isRunning = startedAt != nil
+        roomName = configuration.roomName
+        zone = configuration.zone
+        self.nickname = nickname
+        self.networks = networks
+        self.startedAt = startedAt
+        users = isRunning ? room.users : []
+        sessions = isRunning ? room.sessions.sorted { ($0.user, $0.id) < ($1.user, $1.id) } : []
+        sessionCount = room.sessions.count { $0.node != nil }
+        self.messageCount = messageCount
+        lines = room.lines
+    }
 }
 
 /// A chat room for GlobalTalk Chat.
@@ -115,16 +141,40 @@ public struct ChatServerSnapshot: Sendable, Equatable {
 /// It registers `<room>:GlobalTalk Chat ATP 2@<zone>` and answers the requests of that program. A
 /// client's request for lines is only answered when there is a new one or ``ChatServerConfiguration/pollTimeout``
 /// is over, so new messages arrive at once.
+///
+/// One room can be on all networks of this computer. People on all of them talk to each other. AppleTalk itself is not passed on between the networks.
 public actor ChatServer {
+    /// One network on which Macs find the room.
+    private struct Network {
+        let interface: String
+        let link: AppleTalkServerLink
+        let socket: any AppleTalkServerSocket
+        /// Repeats get the first reply again, whose packets fit the ones that the client already has. A
+        /// lost reply to a login must not open a second session either.
+        var responder = ATPResponder(atLeastOnceHold: .seconds(30))
+        var reader: Task<Void, Never>?
+    }
+
+    /// A request and the network it came from.
+    private struct Question {
+        let request: ATPRequest
+        let network: Int
+        var replySize: Int { request.replySize }
+    }
+
     /// A request for lines that waits for a new one.
     private struct Poll {
-        let request: ATPRequest
+        let request: Question
         let after: UInt32
         let timer: Task<Void, Never>
     }
 
     public let configuration: ChatServerConfiguration
-    private let link: AppleTalkServerLink
+    /// The one network of a room that is not on `allNetworks`.
+    private let ownLink: (link: AppleTalkServerLink, interface: String)?
+    private let allNetworks: AppleTalkNetworks?
+    /// Puts the room on each network, which its interface stands for.
+    private var service: AppleTalkNetworkService<String>?
     private let socketNumber: UInt8?
     private let clock: @Sendable () -> Date
     private let now: @Sendable () -> ContinuousClock.Instant
@@ -132,13 +182,13 @@ public actor ChatServer {
     private let timeZone: TimeZone
     private let onEvent: (@Sendable (ChatServerEvent) async -> Void)?
 
-    private var socket: (any AppleTalkServerSocket)?
+    /// By number. A number is not used again, so a session never moves to another network.
+    private var networks: [Int: Network] = [:]
+    /// Networks that are still being opened.
+    private var opening: [Int: (link: AppleTalkServerLink, interface: String)] = [:]
+    private var nextNetwork = 0
     private var startedAt: Date?
-    private var tasks: [Task<Void, Never>] = []
-    /// Repeats get the first reply again, whose packets fit the ones that the client already has. A lost
-    /// reply to a login must not open a second session either.
-    private var responder = ATPResponder(atLeastOnceHold: .seconds(30))
-    private var isStarting = false
+    private var sweep: Task<Void, Never>?
     /// Goes up with each start and stop, so that a start notices a stop that came meanwhile.
     private var generation = 0
 
@@ -151,35 +201,37 @@ public actor ChatServer {
     private var sentLines: [UInt32: UInt32] = [:]
     private var reportedLine: UInt32 = 0
 
-    /// A room on a node that is running already.
+    /// A room on all these networks, also on those that come later.
     public init(
-        node: any AppleTalkSocketSource,
-        configuration: ChatServerConfiguration,
-        onEvent: (@Sendable (ChatServerEvent) async -> Void)? = nil
-    ) {
-        self.init(link: .shared(node), socketNumber: configuration.socket, configuration: configuration, onEvent: onEvent)
-    }
-
-    /// A room on a transport that nothing else reads from.
-    public init(
-        io: any AppleTalkDatagramIO,
-        interface: String,
-        localAddress: AppleTalkAddress? = nil,
-        ownsIO: Bool = true,
+        on networks: AppleTalkNetworks,
         configuration: ChatServerConfiguration,
         onEvent: (@Sendable (ChatServerEvent) async -> Void)? = nil
     ) {
         self.init(
-            link: AppleTalkServerLink(io: io, interface: interface, address: localAddress, ownsIO: ownsIO),
-            socketNumber: configuration.socket ?? ChatServerConfiguration.defaultStandaloneSocket,
+            networks: networks, link: nil, socketNumber: configuration.socket, configuration: configuration,
+            onEvent: onEvent
+        )
+    }
+
+    /// A room on a node that is running already.
+    public init(
+        node: any AppleTalkSocketSource,
+        interface: String,
+        configuration: ChatServerConfiguration,
+        onEvent: (@Sendable (ChatServerEvent) async -> Void)? = nil
+    ) {
+        self.init(
+            link: .shared(node), socketNumber: configuration.socket, interface: interface,
             configuration: configuration, onEvent: onEvent
         )
     }
 
     /// Lets tests control the time.
     init(
-        link: AppleTalkServerLink,
+        networks: AppleTalkNetworks? = nil,
+        link: AppleTalkServerLink?,
         socketNumber: UInt8?,
+        interface: String = "",
         configuration: ChatServerConfiguration,
         clock: @escaping @Sendable () -> Date = { Date() },
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
@@ -187,7 +239,8 @@ public actor ChatServer {
         timeZone: TimeZone = .current,
         onEvent: (@Sendable (ChatServerEvent) async -> Void)? = nil
     ) {
-        self.link = link
+        self.allNetworks = networks
+        self.ownLink = link.map { ($0, interface) }
         self.socketNumber = socketNumber
         self.configuration = configuration
         self.clock = clock
@@ -201,28 +254,114 @@ public actor ChatServer {
     // MARK: - Starting and stopping
 
     /// Opens the room. The history starts empty.
-    @discardableResult
-    public func start() async throws -> AppleTalkAddress {
-        if let socket { return socket.boundAddress }
-        guard !isStarting else { throw CancellationError() }
-        isStarting = true
+    ///
+    /// On all networks it is no error if there is none yet. See `AppleTalkNetworkService.start()`.
+    public func start() async throws {
+        guard startedAt == nil else { return }
         generation += 1
         let start = generation
-        defer { if generation == start { isStarting = false } }
+        openRoom()
+        await reportLines()
+        guard generation == start else { throw CancellationError() }
+        do {
+            if let ownLink {
+                try await add(ownLink.link, interface: ownLink.interface)
+            } else if let allNetworks {
+                let service = AppleTalkNetworkService(on: allNetworks) { [weak self] network in
+                    guard let self else { throw CancellationError() }
+                    try await self.add(.shared(network), interface: network.interface)
+                    return network.interface
+                } stop: { [weak self] interface in
+                    await self?.removeNetwork(interface: interface)
+                }
+                self.service = service
+                try await service.start()
+            }
+        } catch {
+            if generation == start { await stop() }
+            throw error
+        }
+    }
 
+    /// Lets the Macs on one more network into the open room.
+    private func add(_ link: AppleTalkServerLink, interface: String) async throws {
+        guard startedAt != nil else { throw CancellationError() }
+        let (id, socket) = try await connect(link, interface: interface)
+        listen(id, on: socket, link: link, interface: interface)
+        await onEvent?(.started(interface: interface, address: socket.boundAddress))
+    }
+
+    /// Leaves a network. The people on it leave the room.
+    private func removeNetwork(interface: String) async {
+        for (id, entry) in opening where entry.interface == interface {
+            opening[id] = nil
+            await entry.link.close(nil)
+        }
+        for (id, network) in networks where network.interface == interface {
+            await drop(id)
+            await network.link.close(network.socket)
+        }
+    }
+
+    /// Binds a socket and registers the room's name (*Inside AppleTalk*, Ch. 7 p. 7-10).
+    private func connect(
+        _ link: AppleTalkServerLink, interface: String
+    ) async throws -> (id: Int, socket: any AppleTalkServerSocket) {
+        let id = nextNetwork
+        nextNetwork += 1
+        opening[id] = (link, interface)
+        defer { opening[id] = nil }
         let socket = try await link.open(socket: socketNumber)
-        guard generation == start else {
+        guard opening[id] != nil else {
             // `stop()` came meanwhile and has closed what this server owns.
             await socket.close()
             throw CancellationError()
         }
         do {
-            try socket.registerNBPName(object: configuration.roomName, type: GlobalTalkChat.nbpType, zone: configuration.zone)
+            try socket.registerNBPName(object: name.object, type: name.type, zone: name.zone)
         } catch {
             await link.close(socket)
             throw error
         }
-        self.socket = socket
+        return (id, socket)
+    }
+
+    private var name: NBPName {
+        NBPName(object: configuration.roomName, type: GlobalTalkChat.nbpType, zone: configuration.zone)
+    }
+
+    private func listen(_ id: Int, on socket: any AppleTalkServerSocket, link: AppleTalkServerLink, interface: String) {
+        networks[id] = Network(interface: interface, link: link, socket: socket)
+        networks[id]?.reader = Task { [weak self] in
+            // Ends when the socket closes.
+            while !Task.isCancelled, let datagram = try? await socket.readDDP() {
+                await self?.receive(datagram, from: id)
+            }
+            // The network is gone, unless this server left it.
+            if !Task.isCancelled { await self?.lost(id) }
+        }
+        let address = socket.boundAddress
+        chatLogger.info("Chat room open on \(address.network).\(address.node).\(address.socket)")
+    }
+
+    private func lost(_ id: Int) async {
+        guard let network = networks[id] else { return }
+        await drop(id)
+        await network.link.close(network.socket)
+    }
+
+    /// Forgets a network and the people on it.
+    private func drop(_ id: Int) async {
+        networks.removeValue(forKey: id)?.reader?.cancel()
+        for session in room.sessions where session.node?.link == id {
+            takePoll(session.id)
+            sentLines[session.id] = nil
+            room.logOut(session.id, date: clock())
+        }
+        await publish()
+    }
+
+    private func openRoom() {
         startedAt = clock()
         room = ChatRoom(limits: configuration.limits)
         reportedLine = 0
@@ -230,87 +369,146 @@ public actor ChatServer {
         if let nickname = configuration.nickname {
             ownSession = try? room.logIn(ChatLogin(nickname: nickname), from: nil, now: now(), date: clock()).session.id
         }
-        tasks = [
-            Task { [weak self] in
-                // Ends when the socket closes.
-                while !Task.isCancelled, let datagram = try? await socket.readDDP() {
-                    await self?.receive(datagram)
-                }
-            },
-            Task { [weak self, sleep] in
-                while !Task.isCancelled {
-                    do { try await sleep(.seconds(5)) } catch { return }
-                    await self?.endSilentSessions()
-                }
-            },
-        ]
-        let address = socket.boundAddress
-        chatLogger.info("Chat room open on \(address.network).\(address.node).\(address.socket)")
-        await onEvent?(.started(address: address))
-        await reportLines()
-        return address
+        sweep?.cancel()
+        sweep = Task { [weak self, sleep] in
+            while !Task.isCancelled {
+                do { try await sleep(.seconds(5)) } catch { return }
+                await self?.endSilentSessions()
+            }
+        }
     }
 
     /// Closes the room. The clients notice when it stops answering.
     public func stop() async {
         generation += 1
-        isStarting = false
-        let open = socket
-        socket = nil
+        let service = service
+        self.service = nil
+        let wasOpen = startedAt != nil
+        let open = networks.values, unfinished = opening.values
+        networks = [:]
+        opening = [:]
         startedAt = nil
-        for task in tasks { task.cancel() }
-        tasks = []
+        sweep?.cancel()
+        sweep = nil
+        for network in open { network.reader?.cancel() }
         for poll in polls.values { poll.timer.cancel() }
         polls = [:]
         sentLines = [:]
         ownSession = nil
-        responder.removeAll()
-        await link.close(open)
-        if open != nil { await onEvent?(.stopped) }
+        for network in open { await network.link.close(network.socket) }
+        for entry in unfinished { await entry.link.close(nil) }
+        if open.isEmpty, unfinished.isEmpty, let ownLink { await ownLink.link.close(nil) }
+        await service?.stop()
+        if wasOpen { await onEvent?(.stopped) }
     }
 
-    /// Where the room is, or `nil` while it is closed.
-    public var listeningAddress: AppleTalkAddress? { socket?.boundAddress }
-
-    public func snapshot() -> ChatServerSnapshot {
-        ChatServerSnapshot(
-            isRunning: socket != nil, roomName: configuration.roomName, zone: configuration.zone,
-            nickname: configuration.nickname, boundAddress: socket?.boundAddress, startedAt: startedAt,
-            users: socket == nil ? [] : room.users, sessionCount: room.sessions.count { $0.node != nil },
-            messageCount: messageCount, lines: room.lines
+    public func snapshot() async -> ChatServerSnapshot {
+        let found = await service?.places
+        let addresses = Dictionary(
+            networks.values.map { ($0.interface, $0.socket.boundAddress) }, uniquingKeysWith: { first, _ in first }
         )
+        return ChatServerSnapshot(
+            configuration: configuration, room: room,
+            nickname: ownSession.flatMap { room.session($0, from: nil)?.login.nickname } ?? configuration.nickname,
+            networks: found?.map { AppleTalkServedNetwork($0, address: $0.server.flatMap { addresses[$0] }) }
+                ?? addresses.map { AppleTalkServedNetwork(interface: $0, address: $1) },
+            startedAt: startedAt, messageCount: messageCount
+        )
+    }
+
+    /// Lets the person at this computer into the room, or gives them another nickname.
+    ///
+    /// - Throws: ``ChatServerError/invalidNickname`` or ``ChatServerError/notRunning``.
+    public func enter(as nickname: String) async throws {
+        let nickname = try ChatServerConfiguration.checked(nickname: nickname)
+        guard startedAt != nil else { throw ChatServerError.notRunning }
+        let old = ownSession
+        let (session, ended) = try logInHost(as: nickname)
+        ownSession = session
+        // Afterwards, so that nobody sees someone leave who keeps the nickname.
+        if let old { room.logOut(old, date: clock()) }
+        await dismiss(ended)
+        await publish()
+    }
+
+    private func logInHost(as nickname: String) throws(ChatServerError) -> (session: UInt32, ended: [UInt32]) {
+        do {
+            let (session, ended) = try room.logIn(ChatLogin(nickname: nickname), from: nil, now: now(), date: clock())
+            return (session.id, ended)
+        } catch {
+            throw .invalidNickname
+        }
+    }
+
+    /// Tells the Macs whose sessions the room ended, if they wait for an answer.
+    private func dismiss(_ sessions: [UInt32]) async {
+        for id in sessions {
+            sentLines[id] = nil
+            if let poll = takePoll(id) { await reply(ChatReply.error(.session), to: poll.request) }
+        }
+    }
+
+    /// Takes the person at this computer out of the room, which stays open.
+    public func leave() async {
+        guard let session = ownSession else { return }
+        ownSession = nil
+        room.logOut(session, date: clock())
+        await publish()
     }
 
     /// Writes something as the person at this computer. A text that starts with `/me ` tells what they do.
     public func post(_ text: String) async throws {
-        guard socket != nil else { throw ChatServerError.notRunning }
+        guard startedAt != nil else { throw ChatServerError.notRunning }
         guard let ownSession else { throw ChatServerError.noNickname }
+        try write(text, in: ownSession)
+        await publish()
+    }
+
+    /// Writes something as the person at this computer, who comes in only for this message if they are not
+    /// in the room.
+    public func post(_ text: String, visitingAs nickname: String) async throws {
+        guard ownSession == nil else { return try await post(text) }
+        let nickname = try ChatServerConfiguration.checked(nickname: nickname)
+        guard startedAt != nil else { throw ChatServerError.notRunning }
+        guard !ChatRoom.clean(ChatText.parse(text).text, limit: GlobalTalkChat.maxTextLength).isEmpty else {
+            throw ChatServerError.emptyMessage
+        }
+        // In one step, so that a window that enters the room meanwhile can't get in between.
+        let (session, ended) = try logInHost(as: nickname)
+        let result = Result { try write(text, in: session) }
+        room.logOut(session, date: clock())
+        await dismiss(ended)
+        await publish()
+        try result.get()
+    }
+
+    private func write(_ text: String, in session: UInt32) throws {
         let (text, isAction) = ChatText.parse(text)
         do {
-            try room.post(text, isAction: isAction, in: ownSession, now: now(), date: clock())
+            try room.post(text, isAction: isAction, in: session, now: now(), date: clock())
         } catch .empty {
             throw ChatServerError.emptyMessage
         } catch {
             throw ChatServerError.notRunning
         }
-        await publish()
     }
 
     // MARK: - Requests
 
-    private func receive(_ datagram: AppleTalkDatagram) async {
-        switch responder.receive(datagram, now: now()) {
+    private func receive(_ datagram: AppleTalkDatagram, from network: Int) async {
+        switch networks[network]?.responder.receive(datagram, now: now()) {
         case .request(let request):
-            guard request.packet.userBytes == GlobalTalkChat.userBytes else { return responder.abandon(request) }
-            await answer(request)
-        case .repeated(let request, let packets): await send(packets, to: request)
+            let question = Question(request: request, network: network)
+            guard request.packet.userBytes == GlobalTalkChat.userBytes else { return abandon(question) }
+            await answer(question)
+        case .repeated(let request, let packets): await send(packets, to: Question(request: request, network: network))
         case nil: break
         }
     }
 
-    private func answer(_ request: ATPRequest) async {
-        let data = request.packet.payload
-        let node = ChatNode(network: request.requester.network, node: request.requester.node)
+    private func answer(_ request: Question) async {
+        let data = request.request.packet.payload, requester = request.request.requester
+        let node = ChatNode(network: requester.network, node: requester.node, link: request.network)
         var version = GlobalTalkChat.currentVersion
         do throws(ChatErrorCode) {
             if let id = ChatRequest.session(in: data) {
@@ -334,7 +532,7 @@ public actor ChatServer {
             case .users(_, let filter):
                 await reply(ChatReply.users(users(filter), limit: request.replySize), to: request)
             case .userInfo(_, let user):
-                guard let info = userInfo(user) else { throw .parameters }
+                guard let info = userInfo(user, on: request.network) else { throw .parameters }
                 await reply(ChatReply.userInfo(info, limit: request.replySize), to: request)
             case .message(let session, let isAction, let text):
                 do {
@@ -354,7 +552,7 @@ public actor ChatServer {
         }
     }
 
-    private func logIn(_ login: ChatLogin, from node: ChatNode, _ request: ATPRequest) async {
+    private func logIn(_ login: ChatLogin, from node: ChatNode, _ request: Question) async {
         let sessionTimeout = UInt16(clamping: configuration.limits.sessionTimeout.components.seconds)
         let pollTimeout = UInt16(clamping: configuration.pollTimeout.components.seconds)
         guard login.protocolVersion <= GlobalTalkChat.currentVersion else {
@@ -364,10 +562,7 @@ public actor ChatServer {
         guard login.protocolVersion >= 1 else { return await reply(ChatReply.error(.parameters), to: request) }
         do throws(ChatRoom.Problem) {
             let (session, ended) = try room.logIn(login, from: node, now: now(), date: clock())
-            for id in ended {
-                sentLines[id] = nil
-                if let poll = takePoll(id) { await reply(ChatReply.error(.session), to: poll.request) }
-            }
+            await dismiss(ended)
             await reply(ChatReply.login(
                 ChatLoginReply(
                     session: session.id, user: session.user, sessionTimeout: sessionTimeout, pollTimeout: pollTimeout
@@ -379,7 +574,7 @@ public actor ChatServer {
             switch error {
             case .nickname: await reply(ChatReply.error(.nickname), to: request)
             // No answer: the client asks again after a few seconds, and by then it may.
-            case .tooFast: responder.abandon(request)
+            case .tooFast: abandon(request)
             case .full, .session, .empty: await reply(ChatReply.error(.parameters), to: request)
             }
         }
@@ -387,13 +582,13 @@ public actor ChatServer {
 
     // MARK: - Lines
 
-    private func lines(for session: UInt32, after: UInt32, waits: Bool, _ request: ATPRequest) async {
+    private func lines(for session: UInt32, after: UInt32, waits: Bool, _ request: Question) async {
         // The client has given up on its last request.
         endPoll(session)
         if room.lines(after: after).isEmpty, waits {
             let timer = Task { [weak self, sleep, configuration] in
                 do { try await sleep(configuration.pollTimeout) } catch { return }
-                await self?.pollTimedOut(session, request.id)
+                await self?.pollTimedOut(session, request.request.id)
             }
             polls[session] = Poll(request: request, after: after, timer: timer)
         } else {
@@ -401,7 +596,7 @@ public actor ChatServer {
         }
     }
 
-    private func sendLines(to session: UInt32, after: UInt32, _ request: ATPRequest) async {
+    private func sendLines(to session: UInt32, after: UInt32, _ request: Question) async {
         let lines = room.lines(after: after).map { line in
             let event: ChatWireLine.Event = switch line.event {
             case .message: .message
@@ -418,11 +613,12 @@ public actor ChatServer {
     }
 
     private func pollTimedOut(_ session: UInt32, _ request: ATPRequest.ID) async {
-        guard let poll = polls[session], poll.request.id == request else { return }
+        guard let poll = polls[session], poll.request.request.id == request else { return }
         polls[session] = nil
         await sendLines(to: session, after: poll.after, poll.request)
     }
 
+    @discardableResult
     private func takePoll(_ session: UInt32) -> Poll? {
         guard let poll = polls.removeValue(forKey: session) else { return nil }
         poll.timer.cancel()
@@ -431,7 +627,7 @@ public actor ChatServer {
 
     /// Forgets a waiting request without an answer.
     private func endPoll(_ session: UInt32) {
-        if let poll = takePoll(session) { responder.abandon(poll.request) }
+        if let poll = takePoll(session) { abandon(poll.request) }
     }
 
     /// Sends new lines to everyone who waits for them, and tells the owner of this server.
@@ -459,7 +655,7 @@ public actor ChatServer {
             endPoll(session)
             sentLines[session] = nil
         }
-        responder.removeExpired(now: now())
+        for id in networks.keys { networks[id]?.responder.removeExpired(now: now()) }
         await publish()
     }
 
@@ -477,12 +673,17 @@ public actor ChatServer {
         .map { ChatWireUser(id: $0.id, nickname: $0.nickname, presence: $0.presence) }
     }
 
-    private func userInfo(_ id: UInt32) -> ChatWireUserInfo? {
+    /// - Parameter network: Where the question came from. The person at this computer has another address on each.
+    private func userInfo(_ id: UInt32, on network: Int) -> ChatWireUserInfo? {
         guard let user = room.user(id) else { return nil }
+        let home = networks[network].map { network in
+            let address = network.socket.boundAddress
+            return ChatNode(network: address.network, node: address.node)
+        }
         return ChatWireUserInfo(
             nickname: user.nickname, presence: user.presence, lastActive: macTime(user.lastActive),
             sessions: room.sessions(of: id).map { session in
-                let address = session.node ?? socket.map { ChatNode(network: $0.boundAddress.network, node: $0.boundAddress.node) }
+                let address = session.node ?? home
                 return ChatWireUserInfo.Session(
                     network: address?.network ?? 0, node: UInt16(address?.node ?? 0), login: session.login
                 )
@@ -494,12 +695,18 @@ public actor ChatServer {
 
     private func macTime(_ date: Date) -> UInt32 { TimeLordEpoch.macSeconds(from: date, mode: .local, timeZone: timeZone) }
 
-    private func reply(_ data: Data, to request: ATPRequest) async {
-        await send(responder.reply(to: request, userBytes: 0, payload: data, now: now()), to: request)
+    private func abandon(_ request: Question) { networks[request.network]?.responder.abandon(request.request) }
+
+    private func reply(_ data: Data, to request: Question) async {
+        guard let packets = networks[request.network]?.responder.reply(
+            to: request.request, userBytes: 0, payload: data, now: now()
+        ) else { return }
+        await send(packets, to: request)
     }
 
-    private func send(_ packets: [Data], to request: ATPRequest) async {
-        guard let socket else { return }
+    private func send(_ packets: [Data], to request: Question) async {
+        guard let socket = networks[request.network]?.socket else { return }
+        let request = request.request
         try? await socket.sendReply(
             packets, to: request.requester, from: socket.boundAddress.socket, protocolType: DDPConstants.protocolATP,
             replyingTo: request.linkSource

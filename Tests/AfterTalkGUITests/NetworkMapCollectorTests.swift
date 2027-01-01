@@ -39,6 +39,18 @@ struct NetworkMapCollectorTests {
         #expect(collect().nbpEntities.map(\.node) == [8])
     }
 
+    @Test("The chat icon opens the room that put it there")
+    func chatRoom() throws {
+        let type = "GlobalTalk Chat ATP 2"
+        let rooms = [
+            entity("Lounge", type, network: 100, node: 7, interface: "lt0"), entity("Lounge", type, network: 100, node: 7),
+        ]
+        app.discovery.nbp.allEntries = rooms
+        let nodes = NetworkMapSnapshot.build(from: collect()).nodes.filter { $0.services.contains(.chat) }
+        #expect(!nodes.isEmpty)
+        for node in nodes { #expect(app.chatRoom(for: node)?.interface == node.interfaceName) }
+    }
+
     @Test("A server found by several browsers is listed once, as an AFP server")
     func duplicates() {
         let quadra = entity("Quadra", "AFPServer", network: 100, node: 42)

@@ -71,6 +71,17 @@ struct ChatRoomTests {
         #expect(throws: ChatRoom.Problem.nickname) { try join(&room, " \u{7} ", mac) }
     }
 
+    @Test func theHostTakesTheNicknameBack() throws {
+        var room = ChatRoom()
+        let other = try join(&room, "Ada", mac)
+        _ = try join(&room, "Grace", mac)
+        let (host, ended) = try room.logIn(ChatLogin(nickname: "ada"), from: nil, date: Date())
+        #expect(ended == [other.id])
+        #expect(room.session(other.id, from: mac) == nil)
+        #expect(room.sessions(of: host.user).map(\.id) == [host.id])
+        #expect(room.lines.map(\.summary) == ["Ada joined", "Grace joined", "Ada left", "ada joined"])
+    }
+
     @Test func aMacMaySendFiveMessagesAtOnce() throws {
         var room = ChatRoom()
         let ada = try join(&room, "Ada", mac)
