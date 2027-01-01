@@ -183,7 +183,7 @@ struct NostrRelayPoolTests {
             onSubscribe(id)
             // Twice: the second must not lead to another subscription.
             for _ in 0..<2 {
-                let end = ByteBuffer(string: "[\"CLOSED\",\"\(id)\",\"error: too many subscriptions\"]")
+                let end = ByteBuffer(string: "\n [\n                     \"CLOSED\", \"\(id)\",\"error: too many subscriptions\"]")
                 context.write(wrapOutboundOut(WebSocketFrame(fin: true, opcode: .text, data: end)), promise: nil)
             }
             context.flush()

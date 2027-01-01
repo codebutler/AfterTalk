@@ -82,6 +82,12 @@ struct RoomProtocolTests {
         #expect(snapshot.lines.last { $0.text == "It's me" }?.nickname == "Ada L.")
         #expect(snapshot.users.filter { $0.presence == .online }.map(\.nickname) == ["Ada L."])
         #expect(try await ada.post("Old", 3, first.session).result == RoomProtocol.Result.session.rawValue)
+
+        // A name that the room does not allow: the session with the old one stays.
+        let refused = try await room.roomAnswer(ada.ask(2, long(7), RoomAnswer.string(""), RoomAnswer.string("")))
+        #expect(refused.result == RoomProtocol.Result.nickname.rawValue)
+        #expect(try await ada.join("Ada L.").session == second.session)
+        #expect(try await ada.post("Still me", 4, second.session).result == 0)
     }
 
     @Test func stylesStayWithTheirWords() async throws {

@@ -93,10 +93,11 @@ struct P2PLinkRecoveryTests {
         await router.stop()
     }
 
-    @Test("A TURN server can have an IPv6 address", arguments: ["[2001:db8::7]:3478", "turn:me:secret@[2001:db8::7]:3478", "[fe80::1%25eth0]"])
+    @Test("A TURN server can have an IPv6 address", arguments: ["[2001:db8::7]:3478", "turn:me:secret@[2001:db8::7]:3478", "[fe80::1%25eth0]", "[fe80::1%eth0]"])
     func ipv6TURNServer(server: String) async throws {
         var turn = TURNServerConfig()
         try turn.update(server: server)
+        #expect(!WebRTCDataChannelTransport.turnURL(for: turn).contains("%2525"))
         let transport = WebRTCDataChannelTransport(
             localPeerID: "aa", remotePeerID: "bb", sessionNonce: "n", turnConfig: turn, enableSTUN: false
         )

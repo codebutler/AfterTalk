@@ -84,7 +84,7 @@ function parseNostrOKFrame(text) {
  * @returns {{ subId: string, reason: string } | null}
  */
 export function parseNostrClosedFrame(text) {
-  if (!text.slice(0, 20).includes('CLOSED')) return null;
+  if (!text.includes('"CLOSED"')) return null; // Most frames are events, which are parsed elsewhere
   try {
     const frame = JSON.parse(text);
     if (!Array.isArray(frame) || frame[0] !== 'CLOSED' || typeof frame[1] !== 'string') return null;

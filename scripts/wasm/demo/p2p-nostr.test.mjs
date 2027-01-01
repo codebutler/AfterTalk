@@ -300,7 +300,7 @@ test('a subscription that a relay ends is opened again, with growing pauses', as
       if (opened.length === 4) finish();
       // Twice: the second must not lead to another subscription.
       for (let i = 0; i < 2; i++) {
-        queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['CLOSED', subId, 'error: too many']) }));
+        queueMicrotask(() => this.onmessage?.({ data: `\n ${JSON.stringify(['CLOSED', subId, 'error: too many'], null, 10)}` }));
       }
     }
     close() {}

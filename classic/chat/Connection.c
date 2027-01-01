@@ -58,6 +58,7 @@ struct Connection {
     Boolean isOver;             // The room does not want us. No more tries
     Boolean hasToldTrouble;
     Boolean isRenamed;          // Since the request to join that is on its way
+    Str63 joinedAs;             // The last nickname that the room allowed
     long nextTry, nextSend;
     short failures;
 
@@ -450,6 +451,7 @@ static void Joined(Connection *connection, Reader *answer) {
     connection->hasToldTrouble = false;
     connection->failures = 0;
     connection->nextTry = 0;    // It was the pause before another request to join
+    CopyString(connection->joinedAs, connection->nickname, 63);
     connection->peopleLoading = 0;
     connection->wantsPeople = true;
     connection->knowsPeople = false;
@@ -471,7 +473,16 @@ static void RunJoining(Connection *connection) {
         case kOK: Joined(connection, &answer); return;
         case kTooFast: connection->nextTry = Ticks() + 2 * kTicksPerSecond; return;
         case kWrongVersion: ShowNote(connection, 0, "\pThis room needs another version of AfterTalk Chat."); break;
-        case kBadName: ShowNote(connection, 0, "\pThe room does not allow this name. Someone else may be using it."); break;
+        case kBadName:
+            if (connection->joinedAs[0] != 0 && !EqualString(connection->joinedAs, connection->nickname, true, true)) {
+                // Back to the old one, whose session the room has kept.
+                ShowNote(connection, 0, "\pThe room does not allow this name, so you keep the old one.");
+                CopyString(connection->nickname, connection->joinedAs, 63);
+                connection->joinedAs[0] = 0;
+                connection->nextTry = 0;
+                return;
+            }
+            ShowNote(connection, 0, "\pThe room does not allow this name. Someone else may be using it."); break;
         case kFull: ShowNote(connection, 0, "\pThe room is full."); break;
         default: LookAgain(connection, 5); return;
         }

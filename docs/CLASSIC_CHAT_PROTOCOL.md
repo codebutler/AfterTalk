@@ -64,7 +64,7 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   the same one, the same Mac gets its session back, if it is still open. Otherwise it gets a new one, and the
   room still knows the Mac's last `number` for ten minutes, so a message can also be repeated in the new session.
   With the same one and another nickname, the room ends the open session and the Mac gets a new one. So a person
-  changes their name by joining again.
+  changes their name by joining again. If the room does not allow the new name, the open session stays.
 - A Mac that is new to the room, or to this `run`, polls `after` the event `start`. That gives it the last 30
   events that it may see.
 - After a lost session the Mac joins again and polls `after` its last event. If `run` is the same, it goes

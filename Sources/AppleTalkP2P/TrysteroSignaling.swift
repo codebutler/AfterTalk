@@ -317,7 +317,7 @@ public enum NostrEventBuilder {
 
     /// The end of a subscription by the relay: `["CLOSED", <subscription id>, <reason>]` (NIP-01).
     static func parseClosedFrame(_ text: String) -> (subID: String, reason: String)? {
-        guard text.hasPrefix("["), text.prefix(20).contains("CLOSED"),
+        guard text.contains("\"CLOSED\""),  // Most frames are events, which are parsed elsewhere
               let frame = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any], frame.count >= 2,
               frame[0] as? String == "CLOSED", let subID = frame[1] as? String else { return nil }
         return (subID, frame.count > 2 ? frame[2] as? String ?? "" : "")

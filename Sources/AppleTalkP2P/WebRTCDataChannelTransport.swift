@@ -492,7 +492,8 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         if host.hasPrefix("["), host.hasSuffix("]") {
             // Its pattern for URLs ends the host at the first colon, also between brackets (`parse_url` in
             // libdatachannel's configuration.cpp), but it decodes the host.
-            host = encoded(String(host.dropFirst().dropLast()))
+            // In a URL the `%` before the name of an interface is written `%25` (RFC 6874).
+            host = encoded(host.dropFirst().dropLast().replacingOccurrences(of: "%25", with: "%"))
         }
         guard !turn.username.isEmpty else { return "turn:\(host):\(turn.port)" }
         return "turn:\(encoded(turn.username)):\(encoded(turn.password))@\(host):\(turn.port)"
