@@ -10,6 +10,7 @@ let cimguiCoreSources: [String] = [
     "imgui/imgui_draw.cpp",
     "imgui/imgui_tables.cpp",
     "imgui/imgui_widgets.cpp",
+    "picture_font.cpp",
     "platinum_quickdraw.cpp",
     "platinum_cdef.cpp",
     "platinum_wdef.cpp",

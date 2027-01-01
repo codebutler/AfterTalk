@@ -292,6 +292,16 @@ struct RoomProtocolTests {
         #expect(long.encoded.last(where: { $0 != 0 }) == 0xC9)
     }
 
+    @Test func emojiAreFoundByName() {
+        #expect(EmojiNames.emoji(named: "tada") == "🎉")
+        #expect(EmojiNames.emoji(named: "+1") == "👍")
+        #expect(EmojiNames.emoji(named: "30") == nil)
+        #expect(EmojiNames.search("pizza").map(\.scalar) == ["🍕"])
+        #expect(EmojiNames.search("heart eyes").first?.scalar == "😍")
+        #expect(EmojiNames.search(" ").isEmpty)
+        #expect(EmojiNames.groups.map(\.emoji.count).reduce(0, +) == 1_368)
+    }
+
     @Test(arguments: [("Éva 🎉", "éva 🎉"), ("Eva", "Eva\u{200D}"), ("Eva", "E\u{FE0F}va"), ("Eva 🎉", "Eva :tada:"), ("Eva 1", "Eva 1\u{FE0F}")])
     func namesThatLookTheSameAreOnePerson(first: String, second: String) throws {
         var room = ChatRoom()

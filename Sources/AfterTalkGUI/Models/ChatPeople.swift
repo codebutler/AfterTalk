@@ -28,7 +28,7 @@ struct ChatPersonRow: Equatable {
     /// The people in the Lobby under their AfterTalk computers, this one first. A computer with one person has
     /// a row of its own too: "Radia, Studio" would look like someone at a Mac called Studio.
     static func tree(_ nodes: [LobbyNode]) -> [ChatPersonRow] {
-        let shown = EmojiNames.spellOut
+        let shown = EmojiPictures.readable
         return (nodes.filter(\.isSelf) + nodes.filter { !$0.isSelf }).flatMap { node -> [ChatPersonRow] in
             let place = node.isSelf ? "this computer" : shown(node.name)
             let title = node.isSelf ? "This computer" : shown(node.name)

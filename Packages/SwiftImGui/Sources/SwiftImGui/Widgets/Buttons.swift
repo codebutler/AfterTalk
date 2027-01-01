@@ -369,6 +369,16 @@ public struct PlatinumBevelButton: UIComponent {
     private static var standardPopupWasOpen: Set<String> = []
     @MainActor
     private static var standardSuppressReopen: Set<String> = []
+    /// The size of each open menu in the frame before, when all windows share one surface.
+    private static var standardPopupSize: [String: ImVec2] = [:]
+
+    /// Top-left corner of a menu that stays on the surface of size `limit`: below the button, or above it if there is
+    /// only room for it there.
+    nonisolated static func menuOrigin(anchor: ImVec2, pivot: Float, buttonHeight: Float, size: ImVec2, limit: ImVec2) -> ImVec2 {
+        let above = anchor.y - buttonHeight - size.y
+        let y = anchor.y + size.y <= limit.y ? anchor.y : above >= 0 ? above : max(limit.y - size.y, 0)
+        return ImVec2(max(min(anchor.x - size.x * pivot, limit.x - size.x), 0), y)
+    }
 
     /// Standard height (in logical points) for compact Control-Strip-style labeled bevel buttons.
     public static let compactHeight: Float = 28
@@ -466,6 +476,7 @@ public struct PlatinumBevelButton: UIComponent {
     private let action: (() -> Void)?
     private let menuContent: (() -> Void)?
     private let menuAlignment: MenuAlignment
+    private let menuPadding: ImVec2?
     private let openTrigger: Binding<Bool>?
 
     /// Which edge of the button its menu lines up with.
@@ -541,9 +552,12 @@ public struct PlatinumBevelButton: UIComponent {
         self.action = action
         self.menuContent = nil
         self.menuAlignment = .leading
+        self.menuPadding = nil
         self.openTrigger = nil
     }
 
+    /// - Parameter menuPadding: Space between the border of the menu and what is in it, if that isn't a menu's rows,
+    ///   which reach the border.
     public init(
         _ id: String,
         label: String? = nil,
@@ -559,6 +573,7 @@ public struct PlatinumBevelButton: UIComponent {
         statusDot: StatusDot.State? = nil,
         tooltip: String? = nil,
         menuAlignment: MenuAlignment = .leading,
+        menuPadding: ImVec2? = nil,
         openTrigger: Binding<Bool>? = nil,
         @UIBuilder menu: @escaping () -> Void
     ) {
@@ -579,6 +594,7 @@ public struct PlatinumBevelButton: UIComponent {
         self.action = nil
         self.menuContent = menu
         self.menuAlignment = menuAlignment
+        self.menuPadding = menuPadding
         self.openTrigger = openTrigger
     }
 
@@ -723,12 +739,23 @@ public struct PlatinumBevelButton: UIComponent {
             if isNativeMultiWindow {
                 if popupOpen {
                     NativeWindowManager.shared.updatePopupAnchorIfNeeded(id: popupId, anchor: anchor)
-                    NativeWindowManager.shared.enqueueMenuPopup(id: popupId, anchor: anchor, content: menuContent)
+                    NativeWindowManager.shared.enqueueMenuPopup(
+                        id: popupId, anchor: anchor, padding: menuPadding, content: menuContent
+                    )
                 }
             } else {
-                ImGui.SetNextWindowPos(anchor, 0, ImVec2(menuPivot, 0))
+                if let size = Self.standardPopupSize[popupId] {
+                    ImGui.SetNextWindowPos(Self.menuOrigin(
+                        anchor: anchor, pivot: menuPivot, buttonHeight: buttonSize.y, size: size,
+                        limit: ImGui.GetIO().pointee.DisplaySize
+                    ), 0, ImVec2(0, 0))
+                } else {
+                    ImGui.SetNextWindowPos(anchor, 0, ImVec2(menuPivot, 0))
+                }
+                if let menuPadding { CImGui_SetNextPopupPadding(menuPadding) }
                 if ImGui.BeginPopup(popupId, 0) {
                     menuContent()
+                    Self.standardPopupSize[popupId] = ImGui.GetWindowSize()
                     ImGui.EndPopup()
                 }
             }
