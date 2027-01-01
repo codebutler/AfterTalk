@@ -132,6 +132,7 @@ struct DaemonCommand: AsyncParsableCommand {
         func run() async throws {
             root.globalOptions.configureLogging()
             let configURL = resolveConfigURL(config)
+            try DaemonConfigStore.requireAccess(to: configURL)
 
             var daemonConfig: DaemonConfig
             if FileManager.default.fileExists(atPath: configURL.path) {
@@ -447,13 +448,16 @@ struct DaemonCommand: AsyncParsableCommand {
         func run() async throws {
             root.globalOptions.configureLogging()
             let configURL = resolveConfigURL(config)
-            let loadedConfig = try? DaemonConfigStore.load(from: configURL)
             let statusURL: URL
             if let statusFile, !statusFile.isEmpty {
                 statusURL = URL(fileURLWithPath: DaemonConfigStore.expandPath(statusFile))
             } else {
+                // The configuration can name another status file.
+                try DaemonConfigStore.requireAccess(to: configURL)
+                let loadedConfig = try? DaemonConfigStore.load(from: configURL)
                 statusURL = DaemonConfigStore.statusFileURL(for: loadedConfig, configURL: configURL)
             }
+            try DaemonConfigStore.requireAccess(to: statusURL)
 
             guard let status = DaemonConfigStore.readStatus(from: statusURL) else {
                 if json {

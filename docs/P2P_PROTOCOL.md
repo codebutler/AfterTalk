@@ -102,7 +102,7 @@ Verified identically in `Tests/AppleTalkP2PTests/` and `scripts/wasm/demo/p2p-cr
 
 ### 2.3 Passphrase-Protected Identity Backup (`.aftkey`)
 
-Exported via `NodeIdentity.exportEncryptedBackup(passphrase:)` (GUI default filename `AfterTalk-Identity.aftkey`; CLI `aft p2p export --out <file> --passphrase <pw>` / `aft p2p import <file> --passphrase <pw>`):
+Exported via `NodeIdentity.exportEncryptedBackup(passphrase:)` (GUI default filename `AfterTalk-Identity.aftkey`; CLI `aft p2p export --out <file> --passphrase-stdin` / `aft p2p import <file> --passphrase-stdin`):
 
 ```json
 {

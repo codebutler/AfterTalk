@@ -8,7 +8,7 @@
 // - Bridges every WASI filesystem syscall synchronously to `YoreFS` (`yorefs.mjs`),
 //   giving real POSIX tools transparent access to both the persisted local WASI VFS
 //   (`/`, `/home/aftertalk`, `/tmp`) and live mounted Classic Mac AFP shares (`/Volumes/...`).
-// - Dispatches `yore.spawn` / `spawn_pipeline` / `spawn_redirect` / `spawn_capture`
+// - Dispatches `yore.spawn` / `spawn_pipeline` / `spawn_redirect`
 //   and `fork_run` / `fork_capture` / `fork_pipeline` to:
 //     * `aft`        -> live `aft-cli.mjs` (EtherTalk Phase 2, AFP, ANA, PPC, YoreFS mounts)
 //     * `mount`      -> `yorefs.listMounts()`
@@ -767,7 +767,7 @@ export class BusyBoxShell {
     worker.onMessage((m) => {
       if (this._disposed) return;
       if (m.t === 'go') {
-        void servicer.service();
+        void servicer.service(m.longBlock);
       } else if (m.t === 'out') {
         if (!this._booted) return; // Suppress BusyBox's internal startup banner
         this._emitStdout(m.b);
@@ -1021,17 +1021,13 @@ export class BusyBoxShell {
     this._fgAborters.add(ac);
 
     const argv = ctx.argv[0] === 'busybox' ? ctx.argv : ['busybox', ...ctx.argv];
-    const env = isFullscreen
-      ? { HOME: this.home, USER: 'aftertalk', PATH: '/bin', PWD: ctx.cwd, TERM: 'xterm', ...ctx.env }
-      : {
-          HOME: this.home,
-          USER: 'aftertalk',
-          PATH: '/bin',
-          PWD: ctx.cwd,
-          COLUMNS: String(this._winCols),
-          LINES: String(this._winRows),
-          ...ctx.env,
-        };
+    // The shell's exported variables. A program starts in the folder that `PWD` names.
+    const env = { ...ctx.env, PWD: ctx.cwd };
+    if (isFullscreen) env.TERM = 'xterm';
+    else {
+      env.COLUMNS ??= String(this._winCols);
+      env.LINES ??= String(this._winRows);
+    }
 
     return new Promise((resolve) => {
       let settled = false;
@@ -1055,7 +1051,7 @@ export class BusyBoxShell {
       ac.signal.addEventListener('abort', onAbort);
 
       worker.onMessage((m) => {
-        if (m.t === 'go') void servicer.service();
+        if (m.t === 'go') void servicer.service(m.longBlock);
         else if (m.t === 'out') ctx.stdout.write(m.b);
         else if (m.t === 'err') ctx.stderr.write(m.b);
         else if (m.t === 'copied') copies.set(m.dst, m);
@@ -1109,13 +1105,13 @@ export class BusyBoxShell {
       : (fn) => fn({ read: stdinRead });
     const eofRead = () => Promise.resolve(null);
 
-    const spawn = async (argv, cwd) => {
+    const spawn = async (argv, cwd, env) => {
       const pwd = cwd || this.cwd;
       if (cwd) this._updateCwd(cwd);
       return withStdin((q) =>
         this._runCommand({
           argv,
-          env: {},
+          env,
           cwd: pwd,
           stdin: { read: () => q.read() },
           stdout: { write: (b) => emit(b) },
@@ -1130,7 +1126,7 @@ export class BusyBoxShell {
       );
     };
 
-    const spawnPipeline = async (stages, cwd) => {
+    const spawnPipeline = async (stages, cwd, env) => {
       const pwd = cwd || this.cwd;
       if (cwd) this._updateCwd(cwd);
       return withStdin(async (q) => {
@@ -1144,7 +1140,7 @@ export class BusyBoxShell {
             : { write: (b) => pipes[i].push(b) };
           return this._runCommand({
             argv,
-            env: {},
+            env,
             cwd: pwd,
             stdin: { read: stageStdin },
             stdout: stageStdout,
@@ -1169,75 +1165,74 @@ export class BusyBoxShell {
       });
     };
 
-    const spawnRedirect = async (argv, redirs, cwd) => {
+    const spawnRedirect = async (argv, redirs, cwd, env) => {
       const pwd = cwd || this.cwd;
       if (cwd) this._updateCwd(cwd);
       return withStdin(async (q) => {
-        let ttyStdout = false;
-        let ttyStderr = false;
-        let ttyStdin = false;
-        let stageStdinRead = () => q.read();
-        let stdoutCollect = null;
-        let stderrCollect = null;
+        const source = (read, isTty = false) => ({ read, isTty });
+        const bytesSource = (bytes) => {
+          let off = 0;
+          return source(() => {
+            if (off >= bytes.length) return Promise.resolve(null);
+            const chunk = bytes.subarray(off, off + 16384);
+            off += chunk.length;
+            return Promise.resolve(chunk);
+          });
+        };
+        const closed = { ...source(eofRead), write: () => {} };
+        /** What each descriptor stands for. Redirections apply in order (POSIX 2.7): `>f 2>&1` is not `2>&1 >f`. */
+        const fds = new Map([
+          [0, source(() => q.read(), interactive)],
+          [1, { write: (b) => emit(b), isTty: tty }],
+          [2, { write: (b) => this._emitStderr(b), isTty: true }],
+        ]);
+        const files = [];
 
-        for (const r of redirs) {
-          const { fd, op } = r;
-          if (fd === 0 && op === 3) {
-            // Heredoc body
-            ttyStdin = false;
-            const body = enc.encode(r.path);
-            let hOff = 0;
-            stageStdinRead = () => {
-              if (hOff >= body.length) return Promise.resolve(null);
-              const chunk = body.subarray(hOff, hOff + 16384);
-              hOff += chunk.length;
-              return Promise.resolve(chunk);
-            };
+        for (const { fd, op, path } of redirs) {
+          if (op === 3) {
+            fds.set(fd, bytesSource(enc.encode(path))); // The text of a here-document.
             continue;
           }
-          const targetPath = resolveAgainstCwd(pwd, r.path);
+          if (op === 4) {
+            const copied = path === '-' ? closed : fds.get(Number(path));
+            if (!copied) {
+              this._emitStderr(enc.encode(`sh: ${path}: bad file descriptor\n`));
+              return 1;
+            }
+            fds.set(fd, copied);
+            continue;
+          }
+          const targetPath = resolveAgainstCwd(pwd, path);
           if (targetPath === '/dev/tty') {
-            if (fd === 0 && op === 2) {
-              stageStdinRead = this._controllingTerminal.read;
-              ttyStdin = true;
-            }
-            if (fd === 1 && op !== 2) ttyStdout = true;
-            if (fd === 2 && op !== 2) ttyStderr = true;
-            continue;
-          }
-          if (fd === 0 && op === 2) {
-            ttyStdin = false;
+            fds.set(fd, op === 2
+              ? source(this._controllingTerminal.read, true)
+              : { write: (b) => (fd === 2 ? this._emitStderr(b) : this._emitStdout(b)), isTty: true });
+          } else if (op === 2) {
             if (targetPath === '/dev/null') {
-              stageStdinRead = eofRead;
-            } else {
-              try {
-                await this.saveFiles();
-                const buf = await this.yorefs.readFile(targetPath);
-                let off = 0;
-                stageStdinRead = () => {
-                  if (off >= buf.length) return Promise.resolve(null);
-                  const chunk = buf.subarray(off, off + 16384);
-                  off += chunk.length;
-                  return Promise.resolve(chunk);
-                };
-              } catch {
-                this._emitStderr(enc.encode(`sh: can't open ${r.path}: no such file\n`));
-                return 1;
-              }
+              fds.set(fd, source(eofRead));
+              continue;
             }
-          } else if (fd === 1 && (op === 0 || op === 1)) {
-            ttyStdout = false;
-            stdoutCollect = { chunks: [], path: targetPath, append: op === 1 };
-          } else if (fd === 2 && (op === 0 || op === 1)) {
-            ttyStderr = false;
-            stderrCollect = { chunks: [], path: targetPath, append: op === 1 };
+            try {
+              await this.saveFiles();
+              fds.set(fd, bytesSource(await this.yorefs.readFile(targetPath)));
+            } catch {
+              this._emitStderr(enc.encode(`sh: can't open ${path}: no such file\n`));
+              return 1;
+            }
+          } else {
+            const file = { chunks: [], path: targetPath, append: op === 1 };
+            files.push(file);
+            fds.set(fd, {
+              write: (b) => file.chunks.push(b instanceof Uint8Array ? b.slice() : enc.encode(String(b))),
+              isTty: false,
+            });
           }
         }
 
         // The shell opens redirections before it runs the command (POSIX 2.9.1), so a folder that isn't there
         // stops it here. Writing the file at the end would make the folder.
         for (const { fd, op, path } of redirs) {
-          if (fd === 0 || (op !== 0 && op !== 1)) continue;
+          if (op !== 0 && op !== 1) continue;
           const parent = dirname(resolveAgainstCwd(pwd, path));
           const folder = parent === '/dev' ? { type: 'dir' } : await this.yorefs.stat(parent).catch(() => null);
           if (folder?.type !== 'dir') {
@@ -1246,28 +1241,20 @@ export class BusyBoxShell {
           }
         }
 
-        const stdout = ttyStdout
-          ? { write: (b) => this._emitStdout(b) }
-          : stdoutCollect
-            ? { write: (b) => stdoutCollect.chunks.push(b instanceof Uint8Array ? b.slice() : enc.encode(String(b))) }
-            : { write: (b) => emit(b) };
-        const stderr = ttyStderr
-          ? { write: (b) => this._emitStderr(b) }
-          : stderrCollect
-            ? { write: (b) => stderrCollect.chunks.push(b instanceof Uint8Array ? b.slice() : enc.encode(String(b))) }
-            : { write: (b) => this._emitStderr(b) };
-
+        const stdin = fds.get(0);
+        const stdout = fds.get(1);
+        const stderr = fds.get(2);
         let exitCode = 0;
         try {
           exitCode = await this._runCommand({
             argv,
-            env: {},
+            env,
             cwd: pwd,
-            stdin: { read: stageStdinRead },
-            stdout,
-            stderr,
-            tty: ttyStdout ? true : stdoutCollect ? false : tty,
-            stdinIsTty: ttyStdin || (interactive && !redirs.some((r) => r.fd === 0)),
+            stdin: { read: stdin.read ?? eofRead },
+            stdout: { write: stdout.write ?? (() => {}) },
+            stderr: { write: stderr.write ?? (() => {}) },
+            tty: Boolean(stdout.isTty),
+            stdinIsTty: Boolean(stdin.isTty),
             terminal: this._controllingTerminal,
           });
         } catch (err) {
@@ -1275,8 +1262,8 @@ export class BusyBoxShell {
           exitCode = 1;
         }
 
-        for (const col of [stdoutCollect, stderrCollect]) {
-          if (!col || col.path === '/dev/null') continue;
+        for (const col of files) {
+          if (col.path === '/dev/null') continue;
           const combined = concatBytes(col.chunks);
           try {
             await this.saveFiles();
@@ -1289,29 +1276,6 @@ export class BusyBoxShell {
         }
         return exitCode;
       });
-    };
-
-    const spawnCapture = async (argv, cwd) => {
-      const pwd = cwd || this.cwd;
-      if (cwd) this._updateCwd(cwd);
-      const chunks = [];
-      try {
-        const code = await this._runCommand({
-          argv,
-          env: {},
-          cwd: pwd,
-          stdin: { read: eofRead },
-          stdout: { write: (b) => chunks.push(b instanceof Uint8Array ? b.slice() : enc.encode(String(b))) },
-          stderr: { write: (b) => this._emitStderr(b) },
-          tty: false,
-          stdinIsTty: false,
-          terminal: this._controllingTerminal,
-        });
-        if (code === 127 && chunks.length === 0) return null;
-        return concatBytes(chunks);
-      } catch {
-        return null;
-      }
     };
 
     const runForkChild = (block, { childEmit, childStdinRead, terminalFg = false, childTty = true, childStdinReadable }) =>
@@ -1348,7 +1312,7 @@ export class BusyBoxShell {
           ac.signal.addEventListener('abort', onAbort);
 
           w.onMessage((m) => {
-            if (m.t === 'go') void childServicer.service();
+            if (m.t === 'go') void childServicer.service(m.longBlock);
             else if (m.t === 'out') childEmit(m.b);
             else if (m.t === 'err') this._emitStderr(m.b);
             else if (m.t === 'exit') done(m.code ?? 0);
@@ -1451,7 +1415,6 @@ export class BusyBoxShell {
       spawn,
       spawnPipeline,
       spawnRedirect,
-      spawnCapture,
       forkRun,
       forkCapture,
       forkPipeline,

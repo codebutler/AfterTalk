@@ -293,7 +293,6 @@ jobs:
         run: |
           args=(
             --version "$VERSION"
-            --build-number "$GITHUB_RUN_NUMBER"
             --arch universal
             --team-id "$APPLE_TEAM_ID"
             --derived-data-dir .build-release-macos/DerivedData
@@ -696,14 +695,14 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
           REPO: ${{ github.repository }}
-          BUILD_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
+          build_number="$(./scripts/build-number.sh "$VERSION")"
           args=(
             --tag "$TAG"
             --version "$VERSION"
             --repo "$REPO"
-            --build-number "$BUILD_NUMBER"
+            --build-number "$build_number"
             --assets-dir release-assets
             --output-manifest release-assets/latest.json
             --output-appcast release-assets/appcast.xml

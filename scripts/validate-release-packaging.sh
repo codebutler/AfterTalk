@@ -99,6 +99,18 @@ else
   exit 1
 fi
 
+echo "==> 3b. Verifying build numbers..."
+previous=0
+for version in 1.0.9 1.1.0-beta.1 v1.1.0-rc.2 1.1.0 1.1.1 1.2.0 2.0.0; do
+  number="$("${ROOT_DIR}/scripts/build-number.sh" "$version")"
+  if (( number <= previous )); then
+    echo "FAIL: build number ${number} of ${version} is not above ${previous}" >&2
+    exit 1
+  fi
+  previous="$number"
+done
+echo "  OK: a newer version has a higher build number."
+
 echo "==> 4. Verifying macOS packaging dry-run, entitlements expansion & fail-fast profile guard..."
 "${ROOT_DIR}/scripts/package-macos.sh" \
   --dry-run \

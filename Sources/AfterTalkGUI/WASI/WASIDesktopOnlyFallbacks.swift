@@ -289,6 +289,7 @@ private struct YoreFSMountRequestPayload: Encodable {
     let volume: String
     let username: String
     let password: String
+    let volumePassword: String
     let isGuest: Bool
     let readOnly: Bool
     let reveal: Bool
@@ -337,7 +338,7 @@ final class FSKitMountService {
     private var activeReqID: UInt32? = nil
     private var mountAddresses: [String: String] = [:]
     private var mountNeedsHostCredentials: Set<String> = []
-    private var guiMountCredentials: [String: (username: String, password: String)] = [:]
+    private var guiMountCredentials: [String: (username: String, password: String, volumePassword: String)] = [:]
 
     init() {}
     /// The page has the mounts, not the app.
@@ -380,7 +381,8 @@ final class FSKitMountService {
         keepPasswordInKeychain: Bool,
         revealInFinder: Bool = true
     ) {
-        _ = (volumePassword, keepPasswordInKeychain)
+        _ = keepPasswordInKeychain
+        let volumePassword = volumePassword ?? ""
         let targetSpec: String = {
             switch selection.transport {
             case .etherTalk(_, let addr),
@@ -402,8 +404,11 @@ final class FSKitMountService {
         statusMessage = "Mounting \"\(volumeName)\" into /Volumes/..."
 
         let credKey = "\(selection.name.lowercased())|\(volumeName.lowercased())"
-        if !isGuest && !username.isEmpty {
-            guiMountCredentials[credKey] = (username: username, password: password)
+        let hasLogin = !isGuest && !username.isEmpty
+        if hasLogin || !volumePassword.isEmpty {
+            guiMountCredentials[credKey] = (
+                username: hasLogin ? username : "", password: hasLogin ? password : "", volumePassword: volumePassword
+            )
         } else {
             guiMountCredentials.removeValue(forKey: credKey)
         }
@@ -414,6 +419,7 @@ final class FSKitMountService {
             volume: volumeName,
             username: username,
             password: password,
+            volumePassword: volumePassword,
             isGuest: isGuest,
             readOnly: readOnly,
             reveal: revealInFinder
@@ -479,6 +485,7 @@ final class FSKitMountService {
                 volume: entry.name,
                 username: cachedCreds?.username ?? "",
                 password: cachedCreds?.password ?? "",
+                volumePassword: cachedCreds?.volumePassword ?? "",
                 isReadOnly: entry.isReadOnly,
                 appState: appState
             )

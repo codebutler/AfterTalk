@@ -106,6 +106,7 @@ extension WASIMCPBridge {
                 "server": ["type": "string", "description": "NBP server name (e.g. 'Quadra 650', 'Quadra 650:AFPServer@*', 'AfterTalk') or AppleTalk net.node[.socket]."],
                 "saved_server": ["type": "string", "description": "Alias for 'server'."],
                 "volume": ["type": "string", "description": "Optional volume name to open immediately (e.g. 'Macintosh HD')."],
+                "volume_password": ["type": "string", "description": "Password of that volume, if it has one."],
                 "read_only": ["type": "boolean", "description": "Open session in read-only mode."],
                 "open_in_gui": ["type": "boolean", "description": "Also open a live Platinum Finder window inside AfterTalk for this volume."],
                 "credentials": [
@@ -132,6 +133,7 @@ extension WASIMCPBridge {
                     "session_id": ["type": "string"],
                     "action": ["type": "string", "enum": ["list", "open", "close", "stats"]],
                     "volume": ["type": "string"],
+                    "volume_password": ["type": "string", "description": "For 'open': the volume's password, if it has one."],
                 ],
                 required: ["session_id", "action"]
             ),

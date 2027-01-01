@@ -200,13 +200,17 @@ function createMockAFPMCP(initialVolumes = {}) {
       const data = args.encoding === 'base64'
         ? new Uint8Array(Buffer.from(args.content || '', 'base64'))
         : enc.encode(args.content || '');
+      // As in the app: what the call does not name stays as it was, and an empty resource fork removes the old one.
+      const old = store.get(p);
+      const bytes = (text, kept) => (text === undefined ? kept || null : new Uint8Array(Buffer.from(text, 'base64')));
+      const resourceFork = bytes(args.resource_fork, old?.resourceFork);
       store.set(p, {
         type: 'file',
         data,
         fileType: 'TEXT',
         creator: 'ttxt',
-        finderInfo: args.finder_info ? new Uint8Array(Buffer.from(args.finder_info, 'base64')) : null,
-        resourceFork: args.resource_fork ? new Uint8Array(Buffer.from(args.resource_fork, 'base64')) : null,
+        finderInfo: bytes(args.finder_info, old?.finderInfo),
+        resourceFork: resourceFork?.length ? resourceFork : null,
         mtime: 1700000100,
       });
       return wrapOK({ session_id: args.session_id, path: p, bytes_written: data.byteLength });
@@ -409,18 +413,22 @@ test('YoreFS stores registered mount credentials separately from listMounts() an
     volume: 'Private Share',
     username: 'alice',
     password: 'hunter2-secret-password',
+    volumePassword: 'sesame',
     isGuest: false,
   });
+  assert.equal(mock.calls.find((call) => call.name === 'afp_connect').args.volume_password, 'sesame');
 
   // Public mount records must never serialize passwords
   const serialized = JSON.stringify(yorefs.listMounts());
   assert.equal(serialized.includes('hunter2-secret-password'), false);
+  assert.equal(serialized.includes('sesame'), false);
   assert.equal(rec.meta.hasRegisteredCredentials, true);
 
   // Internal credential lookup returns exact credentials for opening in AfterTalk Finder
   assert.deepEqual(yorefs.getMountCredentials('/Volumes/Private Share'), {
     username: 'alice',
     password: 'hunter2-secret-password',
+    volumePassword: 'sesame',
     isGuest: false,
   });
 
@@ -428,6 +436,7 @@ test('YoreFS stores registered mount credentials separately from listMounts() an
   assert.deepEqual(yorefs.getMountCredentials('/Volumes/Private Share'), {
     username: '',
     password: '',
+    volumePassword: '',
     isGuest: true,
   });
 });

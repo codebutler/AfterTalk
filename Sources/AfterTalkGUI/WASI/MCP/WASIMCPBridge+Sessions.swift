@@ -181,7 +181,7 @@ extension WASIMCPBridge {
 
     /// Makes `volumeName` the session's current volume, which every file operation of `AFPSession` acts
     /// on. A volume that was opened earlier is opened again when another one became current since.
-    func ensureVolumeOpen(_ volumeName: String, sessionID: String) async throws {
+    func ensureVolumeOpen(_ volumeName: String, password: String? = nil, sessionID: String) async throws {
         guard let managed = afpSessions[sessionID] else {
             throw WASIMCPError.sessionNotFound(sessionID)
         }
@@ -189,14 +189,17 @@ extension WASIMCPBridge {
         if current?.caseInsensitiveCompare(volumeName) != .orderedSame {
             // Under the name it was opened with, so that `afp_volumes` closes the same volume.
             let knownName = managed.openedVolumes.first { $0.caseInsensitiveCompare(volumeName) == .orderedSame }
-            try await managed.session.openVolume(knownName ?? volumeName)
+            try await managed.session.openVolume(
+                knownName ?? volumeName, password: password ?? managed.volumePasswords[volumeName.lowercased()]
+            )
             guard var fresh = afpSessions[sessionID] else {
                 throw WASIMCPError.sessionNotFound(sessionID)
             }
             if !fresh.openedVolumes.contains(where: { $0.caseInsensitiveCompare(volumeName) == .orderedSame }) {
                 fresh.openedVolumes.append(volumeName)
-                afpSessions[sessionID] = fresh
             }
+            if let password { fresh.volumePasswords[volumeName.lowercased()] = password }
+            afpSessions[sessionID] = fresh
         }
     }
 

@@ -12,6 +12,7 @@ import { WISP_PRESETS, resolveWispBootConfig } from './vnet/wisp.mjs';
 import { BrowserP2PBridge, DEFAULT_ICE_SERVERS } from './p2p-bridge.mjs';
 import { defaultBrowserDisplayName, deriveNodeIdentity } from './p2p-crypto.mjs';
 import { startAfterTalkHost } from './aftertalk-host.mjs';
+import { describeSkippedFiles, readDroppedFiles } from './file-drop.js';
 import { PrintPDFManager } from './print-pdf-manager.mjs';
 import { WebSerialBridge } from './webserial-bridge.mjs';
 import { DemoPersistenceStore } from './persistence.mjs';
@@ -34,6 +35,13 @@ import { resolveAssetBase, createMachineLauncher } from './machines/launcher.mjs
 const MAX_RECENT_FRAMES = 200;
 const EJECT_FAILED =
   'A program in the Terminal has changes for it that could not be saved. Stop the program, or make room on the volume, and try again.';
+
+/** Shows a message with an OK button. */
+function showMessage(title, body) {
+  const notice = showProfileNotice(title, body);
+  notice.buttonLabel('OK');
+  notice.onRequest(() => notice.close());
+}
 
 export async function bootDesktop(bootOptions = {}) {
   const stageEl = document.getElementById('desktop-stage');
@@ -443,6 +451,7 @@ export async function bootDesktop(bootOptions = {}) {
       volume,
       user: creds.isGuest ? '' : creds.username,
       password: creds.isGuest ? '' : creds.password,
+      volumePassword: creds.volumePassword || '',
       mountPoint: mountPath,
     });
     wm.focus('aftertalk');
@@ -490,6 +499,7 @@ export async function bootDesktop(bootOptions = {}) {
           volume: req.volume,
           username: req.username || '',
           password: req.password || '',
+          volumePassword: req.volumePassword || '',
           isGuest: req.isGuest !== false,
           readOnly: Boolean(req.readOnly),
         });
@@ -670,12 +680,7 @@ export async function bootDesktop(bootOptions = {}) {
       try {
         await yorefs?.unmount(mountRecord.path);
       } catch {
-        const notice = showProfileNotice(
-          `“${mountRecord.volume}” could not be ejected`,
-          EJECT_FAILED,
-        );
-        notice.buttonLabel?.('OK');
-        notice.onRequest(() => notice.close());
+        showMessage(`“${mountRecord.volume}” could not be ejected`, EJECT_FAILED);
       }
     },
   });
@@ -786,9 +791,10 @@ export async function bootDesktop(bootOptions = {}) {
     // Over an emulator, the Terminal or the taskbar there is no AfterTalk window to find.
     const point = e.target?.closest?.('[data-dom-surface], .mac-window') ? null : { x: e.clientX, y: e.clientY };
     wm.focus('aftertalk');
-    for (const file of files) {
-      const buf = new Uint8Array(await file.arrayBuffer());
-      aftertalkHost.dropFile(file.name, buf, point);
+    const skipped = await readDroppedFiles([...files], (name, bytes) => aftertalkHost.dropFile(name, bytes, point));
+    if (skipped.length > 0) {
+      const { title, body } = describeSkippedFiles(skipped);
+      showMessage(title, body);
     }
   });
 

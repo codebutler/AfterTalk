@@ -97,7 +97,7 @@ When connected to an AFP server, login greetings, live server broadcast messages
 ## Requirements
 
 - **Swift 6.4+**
-- **macOS 14+** for the CLI tool and AfterTalk desktop app
+- **macOS 15+** for the CLI tool and AfterTalk desktop app
 - **macOS 26 (Tahoe)** for the FSKit extension app
 - **Linux** - Building from source requires Swift 6.4+; prebuilt release packages statically link the Swift runtime (`--static-swift-stdlib`) with a **Debian 12 Bookworm (`glibc 2.36`) compatibility floor** so they run with zero Swift installation on Raspberry Pi OS Bookworm (Debian 12, glibc 2.36) and Trixie (Debian 13, glibc 2.41), Debian 12+, Ubuntu 24.04+, and Arch Linux / Omarchy (`x86_64` & `aarch64`). Raw EtherTalk needs root or, with the packages, membership in the `aftertalk` group (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges). The AfterTalk desktop app uses SDL3, OpenGL 3.3 Core (or automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), `libpng`, and `fuse3`.
 

@@ -17,6 +17,8 @@ public enum DaemonError: Error, LocalizedError, Sendable, Equatable {
     case unsupportedSchemaVersion(found: Int, supported: Int)
     case configAlreadyExists(String)
     case configNotFound(String)
+    /// This user may not open the configuration.
+    case accessDenied(String)
     case serviceNotFound(String)
     case unknownServiceKind(String)
     case invalidArgument(String)
@@ -32,6 +34,9 @@ public enum DaemonError: Error, LocalizedError, Sendable, Equatable {
             return "Configuration file already exists at '\(path)'. Pass --force to overwrite."
         case .configNotFound(let path):
             return "Daemon configuration file not found at '\(path)'. Run 'aft daemon init' to create one."
+        case .accessDenied(let path):
+            return "You don't have permission to open '\(path)'. Run the command as the user that the daemon runs as, "
+                + "for example with 'sudo -u aftertalk aft daemon ...', or choose another file with --config."
         case .serviceNotFound(let id):
             return "Managed service '\(id)' not found."
         case .unknownServiceKind(let kind):
