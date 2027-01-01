@@ -1308,7 +1308,7 @@ Or configure per browser:
 
 Pages that depend on modern client-side JavaScript may still render blank.
 
-In **Retro (Simplify)** mode, pages in Cyrillic, Japanese, and other older character sets are converted so that the browser shows the right letters if it has the fonts, and pages built from frames keep their frames.
+In **Retro (Simplify)** mode, pages in Cyrillic, Japanese, and other older character sets are converted so that the browser shows the right letters if it has the fonts, and pages built from frames keep their frames. What you type into a form reaches the site in the character set it expects.
 
 ### What the proxy refuses
 
@@ -2770,6 +2770,8 @@ AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.
 2. Configure your assistant using one of the setups below — or click **Agent Instructions…** in **Settings → MCP** to copy pre-filled snippets with your exact `aft` executable path.
 3. Restart or reload your assistant. The first time it connects, select it in AfterTalk’s **Clients** list and click **Approve**.
 4. Click **Activity…** to audit every tool call, or select a client and click **Revoke** to withdraw access and end its open sessions.
+
+AfterTalk remembers an approved assistant by the name it gives. The question is there so that no assistant starts using your Macs without you noticing. It does not protect against other programs running under your user account.
 
 To require the desktop app’s approval and access policies (failing instead of falling back to standalone mode when the app is closed), add `"--require-gui"` to the `args` array (for example `["mcp", "--require-gui"]`).
 
