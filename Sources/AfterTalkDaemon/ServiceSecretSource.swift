@@ -23,6 +23,8 @@ public struct ServiceSecretSource: Sendable {
     private let environment: EnvironmentLookup
     /// Vault keys that other services use. A user of this service must not change their passwords.
     var keysOfOthers: Set<String> = []
+    /// The same at the moment of a change: a reload can add a service that uses the key.
+    var currentKeysOfOthers: (@Sendable () async -> Set<String>)?
 
     public init(credentialStore: EncryptedFileCredentialStore?, environment: @escaping EnvironmentLookup) {
         self.credentialStore = credentialStore
@@ -61,6 +63,9 @@ public struct ServiceSecretSource: Sendable {
 
     func save(_ password: String, forKey key: String) async throws {
         guard let credentialStore else { throw DaemonError.operationFailed("There is no credential vault.") }
+        guard await currentKeysOfOthers?().contains(key) != true else {
+            throw DaemonError.operationFailed("Another service uses the password '\(key)' too.")
+        }
         try await ChunkedFileTransfer.runBlocking { try credentialStore.setSecret(password, forKey: key) }
     }
 

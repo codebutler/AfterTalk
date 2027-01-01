@@ -98,6 +98,9 @@ struct ServiceStartTests {
         // "é" in Mac Roman.
         try await config.userStore?.updatePassword(username: "pat", newPasswordBytes: [0x8E, 0x31])
         #expect(try vault.getSecret(forKey: "admin") == "\u{E9}1")
+        var secrets = ServiceSecretSource.owner(credentialStore: vault)
+        secrets.currentKeysOfOthers = { ["admin"] }
+        await #expect(throws: DaemonError.self) { try await secrets.save("new", forKey: "admin") }
 
         #expect(try !parse(["auth_pass": "literal"]).supportsPasswordChange)
         #expect(throws: DaemonError.self) { try parse(["auth_pass": "literal", "allow_change_password": true]) }
