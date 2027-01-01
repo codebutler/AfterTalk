@@ -3,6 +3,8 @@
 //
 // Files and settings a service refuses to start with.
 
+import AFPServer
+import AfterTalkClient
 import Foundation
 import Shared
 import Testing
@@ -55,5 +57,32 @@ struct ServiceStartTests {
             _ = try BackupService.makeSessionOpener(useXPC: true, receiveInterface: nil)
         }
         #endif
+    }
+
+    @Test("Users can change a file sharing password only where the vault keeps it")
+    func changedFileSharingPassword() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("vault-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vault = EncryptedFileCredentialStore(vaultURL: folder.appendingPathComponent("credentials.enc"))
+        for key in ["admin", "shared"] { try vault.setSecret("old", forKey: key) }
+        func parse(_ settings: [String: DaemonValue]) throws -> AFPServerConfig {
+            try DaemonServiceConfigParser.parseAFPServer(
+                settings.merging(["auth_user": "pat"]) { first, _ in first },
+                requireVolumes: false, secrets: .owner(credentialStore: vault)
+            ).config
+        }
+
+        let config = try parse(["auth_pass_secret": "admin", "users": [["username": "kim", "password": "literal"]]])
+        #expect(config.users.filter(\.canChangePassword).map(\.username) == ["pat"])
+        // "é" in Mac Roman.
+        try await config.userStore?.updatePassword(username: "pat", newPasswordBytes: [0x8E, 0x31])
+        #expect(try vault.getSecret(forKey: "admin") == "\u{E9}1")
+
+        #expect(try !parse(["auth_pass": "literal"]).supportsPasswordChange)
+        #expect(throws: DaemonError.self) { try parse(["auth_pass": "literal", "allow_change_password": true]) }
+        #expect(try !parse(["auth_pass_secret": "admin", "allow_change_password": false]).supportsPasswordChange)
+        // One entry for two accounts: a change would give both the new password.
+        let shared = try parse(["auth_pass_secret": "shared", "users": [["username": "kim", "password_secret": "shared"]]])
+        #expect(!shared.supportsPasswordChange)
     }
 }

@@ -34,6 +34,18 @@ public struct ServiceSecretSource: Sendable {
         }
     }
 
+    /// The vault key under which a new value of `field` is found at the next start. `nil` when the
+    /// password is in the configuration itself or only in an environment variable.
+    func vaultKey(of field: String, in config: [String: DaemonValue]) -> String? {
+        guard credentialStore != nil, config[field]?.stringValue?.isEmpty != false,
+              let key = config["\(field)_secret"]?.stringValue, !key.isEmpty else { return nil }
+        return key
+    }
+
+    func save(_ password: String, forKey key: String) throws {
+        try credentialStore?.setSecret(password, forKey: key)
+    }
+
     /// Returns the password `field` of `config`, or `nil` when the configuration names none.
     ///
     /// Fails when a vault key or environment variable was named and none of them has a value. A

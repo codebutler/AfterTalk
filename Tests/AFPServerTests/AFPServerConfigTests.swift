@@ -79,37 +79,41 @@ struct AFPServerConfigTests {
         #expect(set.count == 1)
     }
 
-    @Test("AFPServerConfig.makeMutableCredentials enables supportsChangePassword for CLI/MCP --auth-user")
-    func testMakeMutableCredentials() async throws {
-        // Empty / nil username yields read-only guest-only config (no password change)
-        let empty = AFPServerConfig.makeMutableCredentials(username: nil, password: "ignored")
-        #expect(empty.users.isEmpty)
-        #expect(empty.userStore == nil)
-        let blank = AFPServerConfig.makeMutableCredentials(username: "   ", password: "ignored")
-        #expect(blank.users.isEmpty)
-        #expect(blank.userStore == nil)
+    @Test("A new password is saved first, and can't be changed where it can't be saved")
+    func savedPasswords() async throws {
+        actor Saved {
+            var passwords: [String] = []
+            var fails = false
+            func add(_ password: [UInt8]) throws {
+                if fails { throw CancellationError() }
+                passwords.append(String(decoding: password, as: UTF8.self))
+            }
+            func fail() { fails = true }
+        }
+        let users = AFPServerConfig.makeUsers(username: " testuser ", password: "aft12345")
+        #expect(!AFPServerConfig.build(users: users).supportsPasswordChange)
+        let fixed = AFPServerConfig.makeUsers(username: "testuser", password: "aft12345", canChangePassword: false)
+        #expect(!AFPServerConfig.build(users: fixed, savePassword: { _, _ in }).supportsPasswordChange)
 
-        // Supplied --auth-user wires InMemoryAFPUserStore so FPGetSrvrInfo advertises supportsChangePassword
-        let creds = AFPServerConfig.makeMutableCredentials(username: " testuser ", password: "aft12345")
-        #expect(creds.users.count == 1)
-        #expect(creds.users[0].username == "testuser")
-        #expect(creds.users[0].password == "aft12345")
-        let store = try #require(creds.userStore)
+        let saved = Saved()
+        let config = AFPServerConfig.build(users: users, savePassword: { _, password in try await saved.add(password) })
+        #expect(config.supportsPasswordChange)
+        let store = try #require(config.userStore)
+        func current() async -> String? {
+            let user = await store.findUser(macRomanName: Array("TESTUSER".utf8))
+            return user?.password
+        }
 
-        let config = AFPServerConfig(
-            serverName: "AfterTalk",
-            enableAppleTalk: false,
-            enableTCP: true,
-            supportedUAMs: AFPServerUAM.allNames,
-            allowGuest: true,
-            users: creds.users,
-            userStore: store
-        )
-        #expect(config.supportsPasswordChange == true)
-
-        // Live password mutation persists in the backing InMemoryAFPUserStore
-        try await store.updatePassword(username: "testuser", newPasswordBytes: Array("newpass1".utf8))
-        let updated = try #require(await store.findUser(macRomanName: Array("TESTUSER".utf8)))
-        #expect(updated.password == "newpass1")
+        try await store.updatePassword(username: "testuser", newPasswordBytes: Array("new\0\0\0\0\0".utf8))
+        #expect(await saved.passwords == ["new"])
+        #expect(await current()?.hasPrefix("new") == true)
+        await #expect(throws: AFPVolumeError.self) {
+            try await store.updatePassword(username: "testuser", newPasswordBytes: [UInt8](repeating: 0, count: 8))
+        }
+        await saved.fail()
+        await #expect(throws: CancellationError.self) {
+            try await store.updatePassword(username: "testuser", newPasswordBytes: Array("other".utf8))
+        }
+        #expect(await current()?.hasPrefix("new") == true)
     }
 }
