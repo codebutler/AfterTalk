@@ -207,7 +207,7 @@ extension StandaloneMCPBackend {
                 "creator": fi.map { .string($0.creator.stringValue) } ?? .null,
             ]
             if isDir, includeRecursiveSize {
-                let size = try await Self.localTreeSize(at: expanded)
+                let size = try await Self.localTreeSize(at: expanded, without: configuration.privateLocalPaths)
                 dict["recursive_total_bytes"] = .int(Int(clamping: size.bytes))
                 if size.isPartial { dict["recursive_total_is_partial"] = .bool(true) }
             }
@@ -1023,8 +1023,8 @@ extension StandaloneMCPBackend {
     }
 
     /// The bytes of all files below a folder of this computer, without following symbolic links.
-    /// The size is partial when something in the folder can't be read.
-    private static func localTreeSize(at path: String) async throws -> (bytes: Int64, isPartial: Bool) {
+    /// The size is partial when something in the folder can't be read, or is one of `privatePaths`.
+    private static func localTreeSize(at path: String, without privatePaths: [String]) async throws -> (bytes: Int64, isPartial: Bool) {
         // On macOS this size includes the resource fork. Elsewhere that is in a file of its own.
         #if canImport(Darwin)
         let sizeKey = URLResourceKey.totalFileSizeKey
@@ -1045,6 +1045,11 @@ extension StandaloneMCPBackend {
         var total: Int64 = 0
         while let file = files.nextObject() as? URL {
             try Task.checkCancellation()
+            guard !privatePaths.contains(where: { HostPath.isPath(file.path, in: $0) }) else {
+                isPartial = true
+                files.skipDescendants()
+                continue
+            }
             guard let values = try? file.resourceValues(forKeys: Set(keys)) else {
                 isPartial = true
                 continue

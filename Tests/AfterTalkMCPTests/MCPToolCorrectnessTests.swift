@@ -531,6 +531,14 @@ struct MCPLocalFileTests {
         let stat = try await backend.statFile(target: .local(path: folder.path), includeRecursiveSize: true).objectValue
         #expect(stat?["recursive_total_bytes"] == .int(100_000))
         #expect(stat?["data_fork_bytes"] == .int(0))
+        #expect(stat?["recursive_total_is_partial"] == nil)
+
+        var configuration = MCPConfiguration()
+        configuration.privateLocalPaths = [inner.resolvingExistingSymlinks.path]
+        let limited = try await StandaloneMCPBackend(configuration: configuration)
+            .statFile(target: .local(path: folder.path), includeRecursiveSize: true).objectValue
+        #expect(limited?["recursive_total_bytes"] == .int(70_000))
+        #expect(limited?["recursive_total_is_partial"] == .bool(true))
     }
 }
 
