@@ -1230,7 +1230,7 @@ private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecke
             let start = buffer.index(buffer.startIndex, offsetBy: 4)
             let end = buffer.index(start, offsetBy: len)
             let payload = Data(buffer[start..<end])
-            buffer.removeFirst(4 + len)
+            buffer.discardFirst(4 + len)
             guard budget?.admit(payload.count) ?? true else {
                 continuation.finish()
                 context.close(promise: nil)

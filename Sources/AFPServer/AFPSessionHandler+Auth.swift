@@ -46,7 +46,7 @@ extension AFPSessionHandler {
         guard !shared.isGoingDown else { return r(.serverGoingDown) }
         // Only a UAM this server advertised (FPGetSrvrInfo) for this session's origin and transport
         // (Netatalk #3280 per-transport UAM policy; verified P2P peers remain permitted Guest login).
-        let origin = resolvedSessionOrigin
+        let origin = loginOrigin
         let transportKind = session.transportKind
         guard let uam = AFPServerUAM(name: uamName),
               config.advertisedUAMs(for: origin, transport: transportKind).contains(where: { AFPServerUAM(name: $0) == uam }) else {
@@ -160,7 +160,7 @@ extension AFPSessionHandler {
         guard !shared.isGoingDown else { return r(.serverGoingDown) }
 
         // Enforce per-origin & per-transport UAM policy (Netatalk #3280; honors verified P2P peer Guest bypass).
-        let origin = resolvedSessionOrigin
+        let origin = loginOrigin
         let transportKind = session.transportKind
         guard let uam = AFPServerUAM(name: uamName),
               config.advertisedUAMs(for: origin, transport: transportKind).contains(where: { AFPServerUAM(name: $0) == uam }) else {
@@ -563,7 +563,7 @@ extension AFPSessionHandler {
     /// this session's transport (TCP/DSI vs AppleTalk/ASP) and origin (local LAN vs P2P).
     func handleGetServerInfo() async -> AFPServerResponse {
         let isTCP = session.transportKind == .tcp || (session.workstationAddress == nil && session.supportsAFP3)
-        if let cached = shared.serverInfo(on: isTCP ? .tcp : session.transportKind, isP2P: resolvedSessionOrigin.isVerifiedP2PPeer) {
+        if let cached = shared.serverInfo(on: isTCP ? .tcp : session.transportKind, isP2P: loginOrigin.isVerifiedP2PPeer) {
             return .success(cached)
         }
         // Fallback for standalone AFPSessionHandler instances constructed in unit tests without AFPServerCore.
@@ -581,7 +581,7 @@ extension AFPSessionHandler {
             versionsData.append(UInt8(b.count))
             versionsData.append(b)
         }
-        let uams = config.advertisedUAMs(for: resolvedSessionOrigin, transport: session.transportKind)
+        let uams = config.advertisedUAMs(for: loginOrigin, transport: session.transportKind)
         var uamsData = Data([UInt8(uams.count)])
         for u in uams {
             let b = MacRomanCodec.encodeWithReplacement(u).prefix(31)
@@ -656,7 +656,7 @@ extension AFPSessionHandler {
             return r(.badUAM)
         }
         let advertised = config.advertisedUAMs(
-            for: resolvedSessionOrigin,
+            for: loginOrigin,
             transport: session.transportKind
         ).compactMap(AFPServerUAM.init(name:))
         let uamAllowed: Bool = {

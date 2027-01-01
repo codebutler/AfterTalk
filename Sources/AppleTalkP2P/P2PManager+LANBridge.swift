@@ -337,7 +337,8 @@ extension P2PManager {
             },
             onOwnedRangesChanged: { ranges in
                 table.setPortRanges(ranges, for: peerKey)
-            }
+            },
+            onDatagramArrived: { table.noteArrival(of: $0, from: peerKey) }
         )
     }
 
@@ -413,6 +414,19 @@ extension P2PManager {
         return { address in
             table.resolve(address)
         }
+    }
+
+    /// Makes a file server tell peers from local clients, and a peer's session from one of a local computer that
+    /// uses the peer's network number (`docs/P2P_PROTOCOL.md` §7.3 Invariant 4).
+    public nonisolated func addPeerChecks(to config: inout AFPServerConfig) {
+        let table = peerOriginTable
+        config.sessionOriginResolver = { table.resolve($0) }
+        config.peerLinkVerifier = { table.hasDelivered($0) }
+    }
+
+    /// Whether the link of the peer that owns the address has just delivered this `OpenSess`.
+    public nonisolated func hasDelivered(_ opening: AFPSessionOpening) -> Bool {
+        peerOriginTable.hasDelivered(opening)
     }
 
     /// The connected peer that `address` belongs to, or `nil`.

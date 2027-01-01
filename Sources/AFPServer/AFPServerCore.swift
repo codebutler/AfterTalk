@@ -1691,6 +1691,9 @@ public actor AFPServerCore {
         // P2P peer networks even when LAN allowGuest == false, while continuing to omit
         // Guest for local LAN requesters. Built for each request: this computer's addresses can change.
         let originResolver = config.sessionOriginResolver
+        if let originResolver {
+            await listener.setPeerChecks(origin: originResolver, arrivedOverLink: config.peerLinkVerifier)
+        }
         await listener.setServerInfoProvider { requester in
             build(originResolver?(requester).isVerifiedP2PPeer ?? false)
         }

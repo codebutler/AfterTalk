@@ -486,6 +486,27 @@ import Testing
         }
     }
 
+    /// Every edge crosses every row, and one byte draws the whole polygon again.
+    @Test(arguments: [Int16(0), 20_000])
+    func polygonsWithManyEdgesUseUpTheBudget(left: Int16) throws {
+        var d = pictV1(width: 10, height: 100)
+        d.append(0x71) // PaintPoly
+        d.appendUInt16BE(UInt16(10 + 4 * 2_000))
+        appendRect(&d, top: 0, left: left, bottom: 100, right: left + 100)
+        for index in 0..<2_000 {
+            d.appendUInt16BE(index % 2 == 0 ? 0 : 100)
+            d.appendUInt16BE(UInt16(Int(left) + index % 100))
+        }
+        d.append(Data(repeating: 0x79, count: 2_000)) // PaintSamePoly
+        d.append(0x31)
+        appendRect(&d, top: 99, left: 0, bottom: 100, right: 10)
+        d.append(0xFF)
+        // The rectangle at the end is not reached, or only after as much work as the polygons really are.
+        let image = try #require(MacPICTDecoder.decode(d, pixelWorkLimit: 1_000_000))
+        if left > 0 { #expect(pixel(in: image, x: 5, y: 99) == (255, 255, 255, 255)) }
+        #expect(image.opcodeCount < 1_000)
+    }
+
     @Test func workBeyondThePixelBudgetStopsDecoding() throws {
         var d = pictV1(width: 10, height: 10)
         d.append(0x31) // PaintRect: drawn before the budget runs out

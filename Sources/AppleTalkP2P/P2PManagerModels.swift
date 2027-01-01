@@ -202,6 +202,41 @@ final class PeerOriginTable: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
+    /// The latest ASP `OpenSess` requests that each peer's link delivered, oldest first, by the address and
+    /// transaction they name here.
+    private var openings: [String: [(opening: AFPSessionOpening, at: ContinuousClock.Instant)]] = [:]
+    /// Enough for a peer that opens as many sessions as the server gives it at once.
+    private static let maxOpenings = 128
+    /// A server answers an `OpenSess`, or gives up checking who sent it, long before this.
+    private static let openingLifetime: Duration = .seconds(60)
+
+    /// A datagram came in over the peer's link, already with the network numbers used here. An `OpenSess` is
+    /// remembered, so that the file server can tell it from one that only carries the peer's network number.
+    func noteArrival(of datagram: DDPDatagram, from peerID: String) {
+        guard datagram.protocolType == DDPConstants.protocolATP, let header = ATPHeader(data: datagram.payload),
+              header.control & ATPPacketBuilder.controlMask == ATPPacketBuilder.requestControl,
+              header.userBytes >> 24 == 4 /* OpenSess, Inside AppleTalk, 2nd Ed., Ch. 11 Fig. 11-10 */ else { return }
+        let opening = AFPSessionOpening(
+            source: datagram.source, transactionID: header.transactionID, userBytes: header.userBytes
+        )
+        let now = ContinuousClock.now, key = peerID.lowercased()
+        lock.withLock {
+            var recent = openings[key, default: []]
+            recent.removeAll { $0.opening == opening || now - $0.at > Self.openingLifetime }
+            if recent.count >= Self.maxOpenings { recent.removeFirst() }
+            recent.append((opening, now))
+            openings[key] = recent
+        }
+    }
+
+    /// Whether the link of the peer that owns the address delivered this `OpenSess`.
+    func hasDelivered(_ opening: AFPSessionOpening) -> Bool {
+        guard let peerID = resolve(opening.source).peerID?.lowercased() else { return false }
+        let now = ContinuousClock.now
+        return lock.withLock {
+            openings[peerID]?.contains { $0.opening == opening && now - $0.at <= Self.openingLifetime } ?? false
+        }
+    }
 
     func setOrigin(_ origin: AFPSessionOrigin, for peerID: String) {
         updateLive(peerID) { $0.origin = origin }
@@ -241,6 +276,7 @@ final class PeerOriginTable: @unchecked Sendable {
             entry.departedAt.map { now - $0 < Self.departedRetention } ?? true
         }
         entries[peerID.lowercased()]?.departedAt = now
+        openings[peerID.lowercased()] = nil
     }
 
     /// The peer to which a datagram for `address` goes now. Unlike in ``resolve(_:)``, a peer that left has

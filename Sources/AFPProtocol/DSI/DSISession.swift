@@ -75,6 +75,13 @@ public actor DSISession: AFPTransport {
     private var tickleTask: Task<Void, Never>?
     private var recvTask: Task<Void, Never>?
     private var attentionHandlers: [@Sendable (UInt16) -> Void] = []
+    /// How many answers to the server's own requests wait until it reads them.
+    private var waitingAnswers = 0
+    /// A server that sends requests without reading the answers must not fill the memory with them. One that works
+    /// has one or two open. The answers beyond this are left out.
+    private static let maxWaitingAnswers = 8
+    /// The longest that ``disconnect()`` waits for the server to take the last packet.
+    private static let closeSessionSeconds: UInt64 = 2
 
     /// Register a callback invoked with the 16-bit `AFPUserBytes` attention code whenever
     /// the server sends a `DSIAttention` request (DSI command `8`, `Flags = 0x00`).
@@ -213,14 +220,21 @@ public actor DSISession: AFPTransport {
         // Fail pending requests immediately so callers do not stall during teardown
         failAllPendingRequests(with: DSIError.connectionClosed)
 
-        // Send close session packet (fire and forget)
+        // Send the close session packet. It waits behind everything that is not sent yet, and a server that has
+        // stopped reading would keep it there for ever, so closing the connection ends the wait.
+        let transport = frameTransport
         if wasConnected {
-            let packet = DSIPacketBuilder.closeSessionPacket()
-            try? await frameTransport.send(packet)
+            let limit = Task {
+                do { try await Task.sleep(nanoseconds: Self.closeSessionSeconds * 1_000_000_000) } catch { return }
+                await transport.disconnect()
+            }
+            try? await transport.send(DSIPacketBuilder.closeSessionPacket())
+            limit.cancel()
+            await limit.value
         }
 
         // Close the connection
-        await frameTransport.disconnect()
+        await transport.disconnect()
 
         // Reset request ID for fresh connection
         requestID = 0
@@ -284,6 +298,21 @@ public actor DSISession: AFPTransport {
 
         // Fire and forget - don't wait for response
         try await frameTransport.send(packet)
+    }
+
+    /// Answers a request of the server, unless too many answers wait already.
+    private func answer(_ what: String, _ send: @escaping @Sendable () async throws -> Void) {
+        guard waitingAnswers < Self.maxWaitingAnswers else { return }
+        waitingAnswers += 1
+        Task {
+            do {
+                try await send()
+                logger.trace("Answered the server's \(what)")
+            } catch {
+                logger.warning("Failed to answer the server's \(what): \(error)")
+            }
+            waitingAnswers -= 1
+        }
     }
 
     // MARK: - Request Serialization
@@ -488,14 +517,7 @@ public actor DSISession: AFPTransport {
         case .tickle:
             // Only respond to server tickle REQUESTS (flags == 0x00), never replies
             guard header.isRequest else { return }
-            Task {
-                do {
-                    try await sendTickle()
-                    logger.debug("Responded to server tickle")
-                } catch {
-                    logger.warning("Failed to respond to server tickle: \(error)")
-                }
-            }
+            answer("tickle") { [weak self] in try await self?.sendTickle() }
 
         case .attention:
             // Only server-initiated DSIAttention REQUESTS (flags == 0x00) are valid notifications;
@@ -509,15 +531,7 @@ public actor DSISession: AFPTransport {
             }
             let replyPacket = DSIPacketBuilder.attentionReplyPacket(requestID: header.requestID)
             let transport = self.frameTransport
-            let reqID = header.requestID
-            Task {
-                do {
-                    try await transport.send(replyPacket)
-                    logger.trace("Sent 16-byte DSIAttention reply for server reqID=\(reqID)")
-                } catch {
-                    logger.warning("Failed to send DSIAttention reply for reqID=\(reqID): \(error)")
-                }
-            }
+            answer("attention \(header.requestID)") { try await transport.send(replyPacket) }
             handleAttention(payload: payload)
 
         case .closeSession:
@@ -529,14 +543,12 @@ public actor DSISession: AFPTransport {
                 logger.trace("Ignoring DSICloseSession reply id=\(header.requestID)")
                 return
             }
+            guard isConnected else { return }
             logger.info("Server closed DSI session (reqID=\(header.requestID))")
             let closeReply = DSIPacketBuilder.closeSessionReplyPacket(requestID: header.requestID)
             let transport = self.frameTransport
-            let gen = generation
-            Task {
-                try? await transport.send(closeReply)
-                await handleConnectionError(DSIError.sessionClosed, generation: gen)
-            }
+            answer("close") { try await transport.send(closeReply) }
+            handleConnectionError(DSIError.sessionClosed, generation: generation)
 
         default:
             // Only match pending requests for DSI replies (flags == 0x01)
@@ -588,7 +600,7 @@ public actor DSISession: AFPTransport {
         }
     }
 
-    private func handleConnectionError(_ error: any Error, generation: UInt64) async {
+    private func handleConnectionError(_ error: any Error, generation: UInt64) {
         guard generation == connectionGeneration else { return }
         logger.error("DSI handleConnectionError: \(error) (pending requests: \(pendingRequests.count))")
         isConnected = false

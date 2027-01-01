@@ -135,4 +135,26 @@ import Testing
         data.appendUInt32BE(0x11223344)
         #expect(data == Data([0xAB, 0xCD, 0x11, 0x22, 0x33, 0x44]))
     }
+
+    @Test("A receive buffer does not keep what was taken from it")
+    func discardFirst() {
+        var buffer = Data()
+        var next: UInt8 = 0, expected: UInt8 = 0
+        for round in 0..<1_000 {
+            for _ in 0..<100 {
+                buffer.append(next)
+                next &+= 1
+            }
+            let count = round % 3 == 2 ? buffer.count - 10 : 60
+            for byte in buffer.prefix(count) {
+                #expect(byte == expected)
+                expected &+= 1
+            }
+            buffer.discardFirst(count)
+            // `startIndex` is the number of bytes that are still held although they were removed.
+            #expect(buffer.startIndex <= buffer.count)
+        }
+        buffer.discardFirst(buffer.count)
+        #expect(buffer.isEmpty && buffer.startIndex == 0)
+    }
 }

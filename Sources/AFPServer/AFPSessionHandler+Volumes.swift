@@ -21,6 +21,14 @@ extension AFPSessionHandler {
     /// P2P peer ACLs, local user ACLs, and guest rules).
     func effectiveAccess(for entry: AFPServerSharedState.LiveVolumeEntry) -> AFPShareAccessLevel {
         let origin = resolvedSessionOrigin
+        let level = access(to: entry, from: origin)
+        // A computer that uses a peer's address may do what it could do with its own, and nothing that the peer may not.
+        return session.isOriginVerified ? level : level.lesser(access(to: entry, from: .localLAN))
+    }
+
+    private func access(
+        to entry: AFPServerSharedState.LiveVolumeEntry, from origin: AFPSessionOrigin
+    ) -> AFPShareAccessLevel {
         if let dynamic = config.dynamicAccessResolver?(entry.volumeID, origin, username, isGuest) {
             return (dynamic == .readWrite && entry.isReadOnly) ? .readOnly : dynamic
         }
@@ -89,7 +97,7 @@ extension AFPSessionHandler {
                 return .error(AFPResultCode.accessDenied.rawValue)
             }
             if isGuest && !access.guestAllowed {
-                if case .localLAN = resolvedSessionOrigin {
+                if case .localLAN = loginOrigin {
                     return .error(AFPResultCode.accessDenied.rawValue)
                 }
             }

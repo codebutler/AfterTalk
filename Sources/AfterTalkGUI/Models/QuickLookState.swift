@@ -692,7 +692,7 @@ final class QuickLookController {
         lastFollowedNodeID = nil
         imageFitToWindow = true
 
-        if let decoded = Self.decodeAndUploadPICT(data, hasFileHeader: nil) {
+        if let decoded = MacPICTDecoder.decode(data).flatMap(Self.uploadPICT) {
             content = .image(QuickLookImagePreview(
                 textureID: decoded.texID,
                 width: decoded.width,
@@ -897,11 +897,8 @@ final class QuickLookController {
         return texID != ImTextureID_Invalid ? texID : nil
     }
 
-    static func decodeAndUploadPICT(
-        _ data: Data,
-        hasFileHeader: Bool?
-    ) -> (texID: ImTextureID, width: Int, height: Int, rgba: [UInt8], pict: DecodedPICT, formatLabel: String)? {
-        guard let pict = MacPICTDecoder.decode(data, hasFileHeader: hasFileHeader) else { return nil }
+    static func uploadPICT(_ pict: DecodedPICT)
+        -> (texID: ImTextureID, width: Int, height: Int, rgba: [UInt8], pict: DecodedPICT, formatLabel: String)? {
         var finalRGBA = pict.rgba
         var finalW = pict.width
         var finalH = pict.height
@@ -928,7 +925,9 @@ final class QuickLookController {
         _ data: Data,
         hasFileHeader: Bool?
     ) async -> (texID: ImTextureID, width: Int, height: Int, rgba: [UInt8], pict: DecodedPICT, formatLabel: String)? {
-        guard let pict = MacPICTDecoder.decode(data, hasFileHeader: hasFileHeader) else { return nil }
+        // A picture from someone else can be made to take seconds, so not on the main actor.
+        let decoding = Task.detached(priority: .userInitiated) { MacPICTDecoder.decode(data, hasFileHeader: hasFileHeader) }
+        guard let pict = await decoding.value else { return nil }
         var finalRGBA = pict.rgba
         var finalW = pict.width
         var finalH = pict.height

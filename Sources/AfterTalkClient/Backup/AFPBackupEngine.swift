@@ -154,8 +154,14 @@ public enum AFPBackupEngine {
         let serverName: String
         let volumeName: String
         let remoteSubpath: String
+        /// Two servers can have the same name. So the snapshot must be from the same job, whose server can have got
+        /// another address, or from the same address.
+        let jobID: String
+        let address: AFPBackupSource?
 
-        init(serverName: String, volumeName: String, remoteSubpath: String) {
+        init(serverName: String, volumeName: String, remoteSubpath: String, jobID: String, address: AFPBackupSource?) {
+            self.jobID = jobID
+            self.address = address
             self.serverName = serverName
             self.volumeName = volumeName
             self.remoteSubpath = remoteSubpath
@@ -163,13 +169,16 @@ public enum AFPBackupEngine {
 
         init(of manifest: AFPBackupSnapshotManifest) {
             self.init(
-                serverName: manifest.serverName, volumeName: manifest.volumeName, remoteSubpath: manifest.remoteSubpath)
+                serverName: manifest.serverName, volumeName: manifest.volumeName, remoteSubpath: manifest.remoteSubpath,
+                jobID: manifest.jobID, address: manifest.source
+            )
         }
 
         func matches(_ manifest: AFPBackupSnapshotManifest) -> Bool {
             manifest.serverName == serverName
                 && manifest.volumeName == volumeName
                 && manifest.remoteSubpath == remoteSubpath
+                && (manifest.jobID == jobID || manifest.source != nil && manifest.source == address)
         }
     }
 
@@ -241,7 +250,9 @@ public enum AFPBackupEngine {
         let source = SnapshotSource(
             serverName: effectiveServerName,
             volumeName: resolvedVolumeName,
-            remoteSubpath: normalizedSubpath
+            remoteSubpath: normalizedSubpath,
+            jobID: config.id,
+            address: config.source
         )
         let reusableSnapshots: [AFPBackupSnapshotManifest] = try await AFPBackupDiskIO.run {
             if !dryRun {
@@ -438,7 +449,8 @@ public enum AFPBackupEngine {
     // MARK: - Retention Pruning
 
     /// Removes this job's snapshots beyond the newest `keep`. Other jobs' snapshots stay, and a
-    /// run with errors never removes a snapshot without errors. `snapshots` are those of the destination, newest first.
+    /// run with errors never removes a snapshot without errors. Nor do runs that found nearly nothing remove the last
+    /// snapshot with the files: the disk may have been erased, or another computer may have answered. `snapshots` are those of the destination, newest first.
     static func pruneOldSnapshotsSync(
         _ snapshots: [AFPBackupSnapshotManifest],
         keep: Int,
@@ -449,7 +461,12 @@ public enum AFPBackupEngine {
         let manifests = snapshots
             .filter { $0.jobID == newest.jobID && $0.status.isUsableAsBaseline }
 
-        for stale in manifests.dropFirst(keep) where stale.id != newest.id {
+        func fileCount(_ manifest: AFPBackupSnapshotManifest) -> Int {
+            manifest.filesCopied.saturatingAdd(manifest.filesSkipped)
+        }
+        let most = manifests.prefix(keep).map(fileCount).max() ?? 0
+        let lastFull = manifests.dropFirst(keep).first { fileCount($0) / 10 > most || most == 0 && fileCount($0) > 0 }
+        for stale in manifests.dropFirst(keep) where stale.id != newest.id && stale.id != lastFull?.id {
             if stale.status == .completed && newest.status != .completed { continue }
             try? fm.removeItem(atPath: stale.snapshotPath)
         }

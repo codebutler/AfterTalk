@@ -737,7 +737,7 @@ public final class FuseMountSession: @unchecked Sendable {
 
     /// A comma ends an option of fusermount, and a backslash takes the next character's meaning away.
     static func sanitizeMountOption(_ value: String) -> String {
-        value.replacingScalars { $0 == "," || $0 == " " || $0 == "\\" ? "_" : $0 }
+        value.replacingScalars { $0 == "," || $0 == " " || $0 == "\\" || $0.value < 0x20 ? "_" : $0 }
     }
 
     /// Receives a single file descriptor over a Unix domain socket via `SCM_RIGHTS`.

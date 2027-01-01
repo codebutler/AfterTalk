@@ -27,6 +27,7 @@ public import PPCToolbox
 public import AppleNetworkAssistant
 import AfterTalkClient
 import Shared
+import Utilities
 import NIOCore
 import NIOPosix
 
@@ -417,7 +418,7 @@ public actor TunneledTimbuktuStreamTransport: TimbuktuStreamTransport {
         if !buffer.isEmpty {
             let n = min(maxBytes, buffer.count)
             let out = Data(buffer.prefix(n))
-            buffer.removeFirst(n)
+            buffer.discardFirst(n)
             return out
         }
         if ended { return nil }

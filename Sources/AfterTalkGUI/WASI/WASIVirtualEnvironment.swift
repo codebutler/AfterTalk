@@ -926,7 +926,7 @@ final class WASIVirtualEnvironment {
             afpConfig.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in
                 metaRegistry.lookup(volumeID: vid)
             }
-            afpConfig.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
+            mgr.addPeerChecks(to: &afpConfig)
         }
         afpConfig.loginMessage = sharing.loginMessage
         if !Self.isVirtualLANMode, sharing.loginMessage.isEmpty {

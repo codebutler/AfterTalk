@@ -623,7 +623,7 @@ struct AFPBackupTests {
 
     private func makeManifest(
         in destination: URL, id: String, jobID: String, status: AFPBackupSnapshotStatus, completedAt: Date,
-        server: String = "Quadra"
+        server: String = "Quadra", files: Int = 1, source: AFPBackupSource? = nil
     ) throws -> AFPBackupSnapshotManifest {
         let folder = destination.appendingPathComponent(id, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -631,8 +631,8 @@ struct AFPBackupTests {
             id: id, jobID: jobID, jobName: jobID, serverName: server, volumeName: "HD", remoteSubpath: "/",
             contentSubdirectory: "HD", snapshotPath: folder.path, previousSnapshotID: nil,
             startedAt: completedAt, completedAt: completedAt, durationSeconds: 0, status: status,
-            filesCopied: 1, filesSkipped: 0, directoriesCreated: 0, bytesTransferred: 0, totalLogicalBytes: 0,
-            errors: [], entries: []
+            filesCopied: files, filesSkipped: 0, directoriesCreated: 0, bytesTransferred: 0, totalLogicalBytes: 0,
+            errors: [], entries: [], source: source
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -655,6 +655,86 @@ struct AFPBackupTests {
         let clean = try makeManifest(in: dest, id: "2025-10-04_000000", jobID: "mine", status: .completed, completedAt: start + 3)
         AFPBackupEngine.pruneOldSnapshotsSync(AFPBackupEngine.listSnapshotsSync(in: dest.path), keep: 1, newest: clean)
         #expect(Set(AFPBackupEngine.listSnapshotsSync(in: dest.path).map(\.id)) == ["2025-10-01_000000", clean.id])
+    }
+
+    @Test("Runs that found nearly nothing do not remove the last full snapshot")
+    func pruningKeepsLastFullSnapshot() throws {
+        let dest = try makeTempDir("prune-full")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let start = Date(timeIntervalSince1970: 1_760_000_000)
+        func run(_ day: Int, files: Int) throws -> Set<String> {
+            let id = "2025-10-0\(day)_000000"
+            let newest = try makeManifest(
+                in: dest, id: id, jobID: "mine", status: .completed, completedAt: start + Double(day), files: files
+            )
+            AFPBackupEngine.pruneOldSnapshotsSync(AFPBackupEngine.listSnapshotsSync(in: dest.path), keep: 2, newest: newest)
+            return Set(AFPBackupEngine.listSnapshotsSync(in: dest.path).map { String($0.id.prefix(10)) })
+        }
+        for day in 1...3 { _ = try run(day, files: 500) }
+        #expect(try run(4, files: 0) == ["2025-10-03", "2025-10-04"])
+        #expect(try run(5, files: 0) == ["2025-10-03", "2025-10-04", "2025-10-05"])
+        #expect(try run(6, files: 20) == ["2025-10-03", "2025-10-05", "2025-10-06"])
+        #expect(try run(7, files: 400) == ["2025-10-06", "2025-10-07"])
+    }
+
+    @Test("Files are reused only from the same job or the same address")
+    func snapshotSource() throws {
+        let dest = try makeTempDir("source")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        func address(_ host: String) -> AFPBackupSource {
+            AFPBackupSource(transport: "tcp", host: host, port: 548, volume: "HD", folder: "/")
+        }
+        let manifest = try makeManifest(
+            in: dest, id: "2025-10-01_000000", jobID: "mine", status: .completed, completedAt: .now, source: address("10.0.0.1")
+        )
+        func reuses(job: String, host: String) -> Bool {
+            AFPBackupEngine.SnapshotSource(
+                serverName: "Quadra", volumeName: "HD", remoteSubpath: "/", jobID: job, address: address(host)
+            ).matches(manifest)
+        }
+        #expect(reuses(job: "mine", host: "10.0.0.2"))
+        #expect(reuses(job: "new", host: "10.0.0.1"))
+        #expect(!reuses(job: "new", host: "10.0.0.2"))
+    }
+
+    @Test("Only real files inside the earlier snapshot are taken from it")
+    func earlierCopies() throws {
+        let dest = try makeTempDir("copies")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let fm = FileManager.default
+        var manifest = try makeManifest(in: dest, id: "2025-10-01_000000", jobID: "mine", status: .completed, completedAt: .now)
+        let content = URL(fileURLWithPath: manifest.snapshotPath).appendingPathComponent("HD")
+        try fm.createDirectory(at: content.appendingPathComponent("Folder"), withIntermediateDirectories: true)
+        let secrets = dest.appendingPathComponent("Secrets")
+        try fm.createDirectory(at: secrets, withIntermediateDirectories: true)
+        for file in [content.appendingPathComponent("Folder/Letter"), secrets.appendingPathComponent("Key")] {
+            try Data("x".utf8).write(to: file)
+        }
+        try fm.createSymbolicLink(at: content.appendingPathComponent("Link"), withDestinationURL: secrets)
+        try fm.createSymbolicLink(at: content.appendingPathComponent("Key"), withDestinationURL: secrets.appendingPathComponent("Key"))
+        func exists(_ path: String) -> Bool {
+            let record = AFPBackupFileRecord(
+                relativePath: path, remotePath: path, dataForkLength: 1, resourceForkLength: 0,
+                modificationTimestamp: nil, creationTimestamp: nil, finderInfoHex: nil, fileType: nil, fileCreator: nil,
+                action: .copied, bytesTransferred: 1
+            )
+            var known: [String: Bool] = [:]
+            return AFPBackupPlan.PreviousCopy(record, in: manifest)?.exists(knownFolders: &known) ?? false
+        }
+        #expect(exists("Folder/Letter"))
+        for path in ["Folder", "Gone", "Key", "Link/Key", "../../Secrets/Key", "Folder/../Folder/Letter", secrets.path + "/Key", ""] {
+            #expect(!exists(path), "\(path)")
+        }
+        manifest.contentSubdirectory = "../Secrets"
+        #expect(!exists("Key"))
+    }
+
+    @Test("A path is below a folder only at a slash")
+    func pathsBelowFolders() {
+        #expect(AFPBackupRun.isBelow(["A/B"], "A/B/C/D"))
+        #expect(AFPBackupRun.isBelow(["A/B"], "A/B/C"))
+        #expect(!AFPBackupRun.isBelow(["A/B"], "A/B"))
+        #expect(!AFPBackupRun.isBelow(["A/B"], "A/Bc/D"))
     }
 
     @Test("What the user keeps under the name \"latest\" stays", arguments: ["folder", "file", "link", "ours", "nothing"])

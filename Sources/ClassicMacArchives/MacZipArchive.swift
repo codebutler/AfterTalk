@@ -555,9 +555,19 @@ public struct MacZipArchive: Equatable, Sendable {
         // Assemble final entries, merging any paired `__MACOSX/.../._<name>` AppleDouble metadata.
         var entries: [MacZipEntry] = []
         entries.reserveCapacity(regularItems.count)
+        var usedSidecars: Set<[String]> = []
 
         for item in regularItems {
             let sidecar = sidecarMap[item.pathComponents]
+            // Entries with the same path share a sidecar, and each becomes a file with its own copy of the fork.
+            if let fork = sidecar?.resourceFork, !item.isDirectory, !usedSidecars.insert(item.pathComponents).inserted {
+                guard fork.count <= maxTotalBytes - totalUncompressed else {
+                    throw ClassicMacArchiveError.corruptedStructure(
+                        "ZIP total uncompressed size exceeds \(maxTotalBytes)-byte safety limit"
+                    )
+                }
+                totalUncompressed += fork.count
+            }
             let finderInfo: FinderInfo?
             if let rawFI = sidecar?.finderInfo, rawFI.count >= 32 {
                 // macOS `ditto` appends an `ATTR` extended-attributes trailer after byte 32 inside

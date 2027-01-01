@@ -703,7 +703,7 @@ private final class TimbuktuTCPStream: TimbuktuStreamTransport, @unchecked Senda
             guard !leftover.isEmpty else { return nil }
             let n = min(maxBytes, leftover.count)
             let chunk = Data(leftover.prefix(n))
-            leftover.removeFirst(n)
+            leftover.discardFirst(n)
             return chunk
         }
         if let cached { return cached }
@@ -797,7 +797,7 @@ public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, @unchecked S
                 if !buffer.isEmpty {
                     let n = min(limit, buffer.count)
                     let chunk = Data(buffer.prefix(n))
-                    buffer.removeFirst(n)
+                    buffer.discardFirst(n)
                     return .some(chunk)
                 }
                 if closed {
@@ -818,7 +818,7 @@ public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, @unchecked S
                         if !buffer.isEmpty {
                             let n = min(limit, buffer.count)
                             let chunk = Data(buffer.prefix(n))
-                            buffer.removeFirst(n)
+                            buffer.discardFirst(n)
                             return .value(chunk)
                         }
                         if closed {

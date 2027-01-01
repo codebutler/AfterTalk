@@ -1,6 +1,7 @@
 import Foundation
 import TestSupport
 import Testing
+import Utilities
 @testable import ClassicMacArchives
 
 private func bigEndian(_ value: Int, _ count: Int) -> [UInt8] {
@@ -12,19 +13,31 @@ private func littleEndian(_ value: Int, _ count: Int) -> [UInt8] {
 }
 
 /// A ZIP file with one stored file.
-private func storedZip(path: String, contents: Data = Data("hi".utf8)) -> Data {
+private func storedZip(path: String, contents: Data = Data("hi".utf8)) -> Data { storedZip([(path, contents)]) }
+
+private func storedZip(_ files: [(path: String, contents: Data)]) -> Data {
+    var all = Data(), directory = Data()
+    for file in files {
+        let (local, central) = storedZipEntry(path: file.path, contents: file.contents, offset: all.count)
+        all += local
+        directory += central
+    }
+    return all + directory + Data(
+        littleEndian(0x0605_4B50, 4) + littleEndian(0, 4) + littleEndian(files.count, 2) + littleEndian(files.count, 2)
+            + littleEndian(directory.count, 4) + littleEndian(all.count, 4) + littleEndian(0, 2)
+    )
+}
+
+private func storedZipEntry(path: String, contents: Data, offset: Int) -> (local: Data, central: Data) {
     let name = Array(path.utf8)
     let common = littleEndian(20, 2) + littleEndian(0x800, 2) + littleEndian(0, 2) + littleEndian(0, 4)
         + littleEndian(Int(ClassicMacCRC.crc32(contents)), 4) + littleEndian(contents.count, 4)
         + littleEndian(contents.count, 4) + littleEndian(name.count, 2) + littleEndian(0, 2)
     let local = Data(littleEndian(0x0403_4B50, 4) + common + name) + contents
     let central = Data(
-        littleEndian(0x0201_4B50, 4) + littleEndian(20, 2) + common + [UInt8](repeating: 0, count: 14) + name
+        littleEndian(0x0201_4B50, 4) + littleEndian(20, 2) + common + [UInt8](repeating: 0, count: 10) + littleEndian(offset, 4) + name
     )
-    return local + central + Data(
-        littleEndian(0x0605_4B50, 4) + littleEndian(0, 4) + littleEndian(1, 2) + littleEndian(1, 2)
-            + littleEndian(central.count, 4) + littleEndian(local.count, 4) + littleEndian(0, 2)
-    )
+    return (local, central)
 }
 
 /// A StuffIt 5 archive with uncompressed files of 200 bytes.
@@ -87,6 +100,21 @@ struct ArchiveLimitsTests {
         archive = storedZip(path: "a/a/f")
         for _ in 0..<3 { archive = storedZip(path: "a/a/inner.zip", contents: archive) }
         #expect(try await unpackOnSmallStack(archive).get() > 8)
+    }
+
+    @Test("A resource fork counts for every file that gets it")
+    func sharedSidecar() throws {
+        let sidecar = AppleDouble.build(finderInfo: Data(count: 32), resourceFork: Data(count: 100_000))
+        let files = [("__MACOSX/._a", sidecar)] + (0..<5).map { _ in ("a", Data()) }
+        #expect(try MacZipArchive.parse(storedZip(files), maxTotalBytes: 600_000).entries.count == 5)
+        #expect(throws: ClassicMacArchiveError.self) { try MacZipArchive.parse(storedZip(files), maxTotalBytes: 400_000) }
+    }
+
+    @Test("No StuffIt 5 name is longer than 255 bytes")
+    func stuffIt5NameLength() throws {
+        var archive = stuffIt5(["name"])
+        archive[100 + 30] = 1 // The high byte of the name's length
+        #expect(throws: ClassicMacArchiveError.self) { try ClassicMacUnpacker.unpack(dataFork: archive, filename: "x.sit") }
     }
 
     @Test("A StuffIt 5 archive that was cut off is reported")

@@ -38,6 +38,33 @@ struct AFPBackupPlan: Sendable {
     struct PreviousCopy: Sendable {
         let record: AFPBackupFileRecord
         let url: URL
+
+        /// Others may be able to write to the disk with the backups, and the path comes from the manifest there. Only a
+        /// file that is really inside its snapshot may be taken into the next one.
+        init?(_ record: AFPBackupFileRecord, in snapshot: AFPBackupSnapshotManifest) {
+            let names = [snapshot.contentSubdirectory] + record.relativePath.splitScalars(separator: "/", omittingEmptySubsequences: false)
+            guard !names.contains(where: { ["", ".", ".."].contains($0) || $0.utf8.contains { $0 == 0 || $0 == 0x2F } })
+            else { return nil }
+            self.record = record
+            url = URL(fileURLWithPath: snapshot.snapshotPath, isDirectory: true)
+                .appendingPathComponent(names.joined(separator: "/"), isDirectory: false)
+            snapshotPath = snapshot.snapshotPath
+        }
+
+        private let snapshotPath: String
+
+        /// Whether the file exists, and neither it nor a folder on the way to it is a link. Looks at the local disk.
+        func exists(knownFolders: inout [String: Bool]) -> Bool {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+            guard attributes?[.type] as? FileAttributeType == .typeRegular else { return false }
+            let folder = url.deletingLastPathComponent()
+            if let known = knownFolders[folder.path] { return known }
+            let root = URL(fileURLWithPath: snapshotPath, isDirectory: true).resolvingSymlinksInPath().path
+            let below = folder.path.dropFirst(snapshotPath.count)
+            let isInside = folder.resolvingSymlinksInPath().path == root + below
+            knownFolders[folder.path] = isInside
+            return isInside
+        }
     }
 
     /// A file on the server and its place in the new snapshot.
@@ -70,17 +97,14 @@ struct AFPBackupPlan: Sendable {
     init(scan: DirectoryScan, reusing snapshots: [AFPBackupSnapshotManifest], content: URL) {
         var previousCopies: [String: PreviousCopy] = [:]
         for snapshot in snapshots {
-            let root = URL(fileURLWithPath: snapshot.snapshotPath, isDirectory: true)
-                .appendingPathComponent(snapshot.contentSubdirectory, isDirectory: true)
             for record in snapshot.entries where record.action == .copied || record.action == .linked {
-                previousCopies[record.remotePath] = PreviousCopy(
-                    record: record, url: root.appendingPathComponent(record.relativePath, isDirectory: false)
-                )
+                if let copy = PreviousCopy(record, in: snapshot) { previousCopies[record.remotePath] = copy }
             }
         }
 
         var localPaths = AFPBackupEngine.LocalPathPlan(directories: scan.directoryComponents)
         directoryPaths = localPaths.directoryPaths
+        var knownFolders: [String: Bool] = [:]
         items = scan.files.map { entry in
             let relativePath = localPaths.addFile(entry.fileName, in: entry.dirPath)
             let record = AFPBackupFileRecord(entry, relativePath: relativePath)
@@ -90,7 +114,7 @@ struct AFPBackupPlan: Sendable {
                     resourceForkLength: record.resourceForkLength,
                     modificationTimestamp: record.modificationTimestamp,
                     finderInfoHex: record.finderInfoHex
-                ) && FileManager.default.fileExists(atPath: previous.url.path) ? previous.url : nil
+                ) && previous.exists(knownFolders: &knownFolders) ? previous.url : nil
             }
             return Item(
                 entry: entry, record: record,
@@ -290,6 +314,11 @@ struct AFPBackupRun {
         guard let previous = plan.previousCopies[remotePath] else { return false }
         if !dryRun {
             do {
+                let exists = try await AFPBackupDiskIO.run {
+                    var known: [String: Bool] = [:]
+                    return previous.exists(knownFolders: &known)
+                }
+                guard exists else { return false }
                 try await link(previous.url, to: folders.content.appendingPathComponent(relativePath, isDirectory: false))
             } catch {
                 return false
@@ -311,16 +340,30 @@ struct AFPBackupRun {
             unseen += plan.items.map { ($0.entry.relativePath, $0.relativePath) }
         }
         let planned = Set(plan.items.map(\.entry.relativePath))
-        let skippedPrefixes = plan.skippedDirectories.map { $0 + "/" }
-        if !skippedPrefixes.isEmpty {
+        let skipped = Set(plan.skippedDirectories)
+        if !skipped.isEmpty {
             for (remotePath, previous) in plan.previousCopies.sorted(by: { $0.key < $1.key })
-            where !planned.contains(remotePath) && skippedPrefixes.contains(where: remotePath.hasPrefix) {
+            where !planned.contains(remotePath) && Self.isBelow(skipped, remotePath) {
                 unseen.append((remotePath, previous.record.relativePath))
             }
         }
         for file in unseen where !recorded.contains(file.remotePath) {
+            if Task.isCancelled {
+                wasCancelled = true
+                return
+            }
             _ = await keepEarlierCopy(of: file.remotePath, at: file.relativePath)
         }
+    }
+
+    /// Whether a path leads through one of `folders`. Looks up each folder on the way, because there can be very many.
+    static func isBelow(_ folders: Set<String>, _ path: String) -> Bool {
+        var rest = path.utf8[...]
+        while let slash = rest.lastIndex(of: UInt8(ascii: "/")) {
+            rest = rest[..<slash]
+            if folders.contains(String(Substring(rest))) { return true }
+        }
+        return false
     }
 
     private func link(_ source: URL, to target: URL) async throws {
