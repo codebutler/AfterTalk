@@ -434,14 +434,16 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
             if let parsedAddr = try? AddressParser.parseAddress(machine) {
                 destAddr = parsedAddr
             } else {
-                let hosts = try await PPCClient.discoverHosts(
+                guard let matched = try await AppleTalkZoneDiscovery.findHost(
+                    named: machine,
+                    types: [PPCConstants.nbpType],
                     io: io,
                     localAddress: localAddr,
                     replySocket: localAddr.socket,
-                    zone: key.zone,
+                    router: nil,
+                    targetZone: key.zone,
                     timeout: .seconds(3)
-                )
-                guard let matched = hosts.first(where: { $0.name.lowercased() == machine.lowercased() }) else {
+                ) else {
                     throw AppleScriptError.transportError(
                         message: "Could not find PPCToolBox host '\(machine)' in zone '\(key.zone)'."
                     )
