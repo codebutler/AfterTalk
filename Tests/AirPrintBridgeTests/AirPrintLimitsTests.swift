@@ -621,6 +621,23 @@ struct AirPrintLimitsTests {
         }
     }
 
+    @Test("SC 880 keeps marks inside its advertised Letter margins")
+    func sc880Sheet() async throws {
+        try await onOwnThreads {
+            var sheet = RasterPage(width: 612, height: 792, dpiX: 72, dpiY: 72)
+            for y in 12..<17 { for x in 12..<17 { sheet.setPixel(x: x, y: y, color: .pureBlack) } }
+            let job = try AirPrintJobRenderer.render(
+                documentData: PWGRasterCodec.encode([sheet], colorSpace: .sRGB, bitsPerColor: 8),
+                declaredMimeType: "image/pwg-raster", title: "Sheet", targetPrinterType: .epsonShared, colorMode: false
+            )
+            let file = try #require(StyleWriterPrintFile(dataFork: job.wireData))
+            #expect(file.model == .epsonShared)
+            let picture = try #require(MacPICTDecoder.decode(file.pages[0]))
+            #expect(picture.width == 594 && picture.height == 743)
+            #expect(picture.rgba[(5 * picture.width + 5) * 4] < 128)
+        }
+    }
+
     @Test("A LaserWriter 300 gets its own page, and a sheet keeps its margins")
     func laserWriter300Sheet() async throws {
         try await onOwnThreads {

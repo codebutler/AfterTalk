@@ -21,7 +21,7 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
     public init() {}
 
     public func supports(nbpType: String) -> Bool {
-        ClassicPrinterType.from(nbpType: nbpType).flatMap { StyleWriterPrintFile.Model($0) } != nil
+        ClassicPrinterType.from(nbpType: nbpType)?.transport == .adspGrayShare
     }
 
     /// Makes both forks of a print file, as ``StyleWriterPrintFile/job(title:)`` puts them together.
@@ -54,7 +54,7 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
         #else
         // One pixel per point, or as many as the page has for a larger image.
         let image = PrintOutputBackend.loadRasterImage(
-            from: data, maxWidth: StyleWriterPrintFile.pageWidth * model.imageDPI(color: color) / 72
+            from: data, maxWidth: model.pageWidth * model.imageDPI(color: color) / 72
         )
         #endif
         if let image {

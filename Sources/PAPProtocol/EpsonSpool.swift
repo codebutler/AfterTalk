@@ -101,7 +101,7 @@ struct EpsonSpool {
 
     /// SC 880 Letter geometry from PREC 44 (§4.7). TPrint field order follows
     /// Inside Macintosh: Imaging With QuickDraw, ch. 9, The Print Record.
-    private static func printRecord() -> Data {
+    static func printRecord() -> Data {
         var record = Data(count: 120)
         func words(_ values: [Int], at start: Int) {
             for (index, value) in values.enumerated() {

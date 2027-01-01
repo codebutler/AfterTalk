@@ -14,7 +14,7 @@ struct EpsonSharedPrinterDriver: PrinterDriver {
     /// Use the same intermediate PICT pages as Printer Share. The SC 880 wrapper needs
     /// the resolved share name, which is available only at submission time (§4.7).
     func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data {
-        try await StyleWriterPrinterDriver().makeJob(from: file, for: .styleWriter, color: color)
+        try await StyleWriterPrinterDriver().makeJob(from: file, for: .epsonShared, color: color)
     }
 
     /// Command 0 requests the host's 54-byte information record after a four-byte result (§4.7).
