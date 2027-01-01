@@ -103,7 +103,7 @@ extension AppState {
 
     /// Whether `saved` is the server in `selection`. An AppleTalk server must have the saved name as well:
     /// node numbers are given out again, and another Mac must not get its password. At another address it is
-    /// the same server when it is the only one that was found with that name.
+    /// the same server when it is the only one that was found with that name in the saved zone.
     func matchesSavedServer(_ saved: SavedServer, selection: ServerSelection) -> Bool {
         let isSameLink: Bool
         switch selection.transport {

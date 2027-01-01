@@ -388,12 +388,19 @@ struct AppStatePartsTests {
         #expect(try savedUser(found[1]) == "Lab")
         #expect(savedRows().isEmpty)
 
-        // Without a saved zone it could be either, so its row stays and no password is filled in.
+        // Without a saved zone it could be either, also when only one zone is listed, so its row stays and no
+        // password is filled in.
         app.savedServerStore.seedDemo([quadra(zone: nil)])
         #expect(try savedUser(found[0]) == nil)
         #expect(savedRows() == ["nobody"])
         app.discovery.nbp.afpServers = [found[0]]
-        #expect(try savedUser(found[0]) == "nobody")
+        #expect(try savedUser(found[0]) == nil)
+        #expect(savedRows() == ["nobody"])
+
+        // On a network without zones, names are unique.
+        let alone = server(zone: "*", node: 8)
+        app.discovery.nbp.afpServers = [alone]
+        #expect(try savedUser(alone) == "nobody")
         #expect(savedRows().isEmpty)
     }
 
