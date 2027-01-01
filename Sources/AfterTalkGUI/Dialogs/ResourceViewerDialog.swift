@@ -64,6 +64,9 @@ struct ResourceViewerBody: UIComponent {
             Spacing()
             Caption("Reading resource fork...")
             ProgressBar(fraction: -1.0, size: ImVec2(-1, 0))
+        } else if !state.errorText.isEmpty {
+            Spacing()
+            ErrorText(state.errorText)
         } else if state.rawForkData.isEmpty {
             Spacing()
             Caption("This file has no resource fork.")

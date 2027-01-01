@@ -255,7 +255,7 @@ extension BrowserSession {
                     onUnpackFinished: onUnpackFinished
                 )
             }
-            await MainActor.run { [weak self] in
+            Task { @MainActor [weak self] in
                 self?.refresh()
             }
         }

@@ -16,39 +16,40 @@ extension BrowserSession {
     /// Read up to `length` bytes of a file's data or resource fork in chunks
     func readFork(_ item: AFPFileInfo, resourceFork: Bool, maxLength: Int) async -> Data? {
         guard !item.isDirectory else { return nil }
+        return try? await forkData(of: item, resourceFork: resourceFork, maxLength: maxLength)
+    }
+
+    /// The first `maxLength` bytes of a fork.
+    private func forkData(of item: AFPFileInfo, resourceFork: Bool, maxLength: Int) async throws -> Data {
         let forkLen = resourceFork ? item.resourceForkLength : item.dataForkLength
         let dirID = directoryID(for: item)
+        let forkRef = try await Self.openFork(
+            client: client, volumeID: volumeID,
+            directoryID: dirID,
+            path: item.name,
+            resourceFork: resourceFork,
+            accessMode: .readOnly
+        )
         do {
-            let forkRef = try await Self.openFork(
-                client: client, volumeID: volumeID,
-                directoryID: dirID,
-                path: item.name,
-                resourceFork: resourceFork,
-                accessMode: .readOnly
-            )
-            do {
-                let capped = min(Int64(max(0, maxLength)), max(0, forkLen))
-                let totalToRead = Int32(min(capped, Int64(Int32.max)))
-                var result = Data()
-                result.reserveCapacity(Int(totalToRead))
-                var offset: Int32 = 0
-                let chunkSize: Int32 = 65536
-                while offset < totalToRead {
-                    try Task.checkCancellation()
-                    let toRead = min(chunkSize, totalToRead - offset)
-                    let chunk = try await client.read(forkRefNum: forkRef, offset: offset, length: toRead)
-                    if chunk.isEmpty { break }
-                    result.append(chunk)
-                    offset += Int32(chunk.count)
-                }
-                try? await client.closeFork(forkRef)
-                return result
-            } catch {
-                try? await client.closeFork(forkRef)
-                throw error
+            let capped = min(Int64(max(0, maxLength)), max(0, forkLen))
+            let totalToRead = Int32(min(capped, Int64(Int32.max)))
+            var result = Data()
+            result.reserveCapacity(Int(totalToRead))
+            var offset: Int32 = 0
+            let chunkSize: Int32 = 65536
+            while offset < totalToRead {
+                try Task.checkCancellation()
+                let toRead = min(chunkSize, totalToRead - offset)
+                let chunk = try await client.read(forkRefNum: forkRef, offset: offset, length: toRead)
+                if chunk.isEmpty { break }
+                result.append(chunk)
+                offset += Int32(chunk.count)
             }
+            try? await client.closeFork(forkRef)
+            return result
         } catch {
-            return nil
+            try? await client.closeFork(forkRef)
+            throw error
         }
     }
 
@@ -131,6 +132,26 @@ extension BrowserSession {
         openQuickLook(for: target)
     }
 
+    /// Opens items as a double click does: a folder in a window, a disk image in its own browser,
+    /// and any other file in Quick Look.
+    func openItems(_ items: [AFPFileInfo], appState: AppState?) {
+        var images: [AFPFileInfo] = []
+        for item in items {
+            if item.isDirectory {
+                if let appState { openFolderInNewWindow(item, appState: appState) }
+            } else if appState != nil, ClassicMacArchiveFormat.detect(
+                filename: item.name,
+                fileType: item.finderInfo?.fileType,
+                creator: item.finderInfo?.creator
+            ) == .diskImage {
+                images.append(item)
+            } else {
+                openContentViewer(for: item)
+            }
+        }
+        if let appState, !images.isEmpty { openDiskImages(images, appState: appState) }
+    }
+
     func openContentViewer(for item: AFPFileInfo, fullFile: Bool = false) {
         openQuickLook(for: item, fullFile: fullFile)
     }
@@ -165,9 +186,16 @@ extension BrowserSession {
 
         resourceTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let data = await self.readFork(item, resourceFork: true, maxLength: 4 * 1024 * 1024) ?? Data()
-            guard !Task.isCancelled else { return }
-            self.resourceViewer.load(data: data, fileName: item.name)
+            do {
+                let data = item.resourceForkLength > 0
+                    ? try await self.forkData(of: item, resourceFork: true, maxLength: ResourceFork.maxForkSize)
+                    : Data()
+                guard !Task.isCancelled else { return }
+                self.resourceViewer.load(data: data, fileName: item.name)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.resourceViewer.showError("The resource fork could not be read. \(error.localizedDescription)")
+            }
         }
     }
 

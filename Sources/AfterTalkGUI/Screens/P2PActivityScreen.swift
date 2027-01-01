@@ -339,7 +339,7 @@ struct P2PActivityScreen: Screen {
 
             Spacing()
 
-            let turnTrimmed = p2p.turnHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            let turnTrimmed = p2p.turnHostWithoutLogin.trimmingCharacters(in: .whitespacesAndNewlines)
             let turnSummary: String = {
                 if turnTrimmed.isEmpty {
                     return "TURN Relay: None (direct ICE / STUN)"

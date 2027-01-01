@@ -110,7 +110,7 @@ extension ScreenshotCapture {
 
         let editor = appState.scriptEditorService
         editor.activeDictionaries = [PPCBuiltinDictionaries.finder]
-        editor.selectedTargetIndex = 1 // Power Mac G4
+        editor.target = .appleTalkHost(ppc.hosts[0]) // Power Mac G4
         editor.scriptText = """
         -- Classic Mac OS Program Linking Automation
         (* Queries Finder via live GetAETE ('ascr'/'gdte') terminology *)

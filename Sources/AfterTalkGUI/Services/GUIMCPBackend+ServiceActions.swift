@@ -321,6 +321,8 @@ extension GUIMCPBackend {
         pm.filterASP = shows(.asp, .atp)
         pm.filterPAP = shows(.pap)
         pm.filterAEP = shows(.aep)
+        pm.filterADSP = shows(.adsp)
+        pm.filterDDP = shows(.ddp)
     }
 
     // MARK: - Retro Proxy

@@ -128,6 +128,9 @@ void CImGui_ClaimNavKey(ImGuiKey key);
 void CImGui_TriggerTabFromItem(ImGuiID fromItemID, bool forward);
 void CImGui_FocusControlInCurrentScope(ImGuiID targetID);
 bool CImGui_IsCancelKeyPressed(void);
+/// Whether a menu or pop-up menu of the current window is open, or was until Escape or
+/// Command-period closed it in this frame. Such a key press belongs to the menu, not to the window.
+bool CImGui_IsMenuOpenAboveCurrentWindow(void);
 void CImGui_PushItemFlagNoTabStop(void);
 void CImGui_PopItemFlagNoTabStop(void);
 void CImGui_InjectKeyPress(ImGuiKey key, bool shift, bool superMod);

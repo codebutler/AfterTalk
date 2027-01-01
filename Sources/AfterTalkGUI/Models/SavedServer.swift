@@ -19,6 +19,8 @@ struct SavedServer: Codable, Identifiable, Equatable {
     let port: UInt16              // TCP port
     let interface: String?        // EtherTalk interface name
     let bonjourName: String?      // Bonjour service instance name (for TCP/IP servers)
+    /// UDP port of this computer for an AURP tunnel, if it isn't the usual one.
+    var aurpLocalPort: UInt16?
 
     var isGuest: Bool
     var username: String
@@ -37,6 +39,7 @@ struct SavedServer: Codable, Identifiable, Equatable {
         port: UInt16,
         interface: String?,
         bonjourName: String? = nil,
+        aurpLocalPort: UInt16? = nil,
         isGuest: Bool,
         username: String,
         lastVolume: String,
@@ -52,6 +55,7 @@ struct SavedServer: Codable, Identifiable, Equatable {
         self.port = port
         self.interface = interface
         self.bonjourName = bonjourName
+        self.aurpLocalPort = aurpLocalPort
         self.isGuest = isGuest
         self.username = username
         self.lastVolume = lastVolume

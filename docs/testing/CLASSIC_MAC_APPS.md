@@ -24,6 +24,11 @@ Things that cost us time:
 - Retro68's free headers have no `.MPP` and `.ATP` calls, no Control Strip and no `NewGestaltValue`. Write these
   from Apple's documentation. Apple's own headers may not be passed on.
 - The Control Strip redraws a module only when its width changes.
+- Fonts in the program's own resources (`FOND` and `NFNT`) work from System 6 on without installing anything, also in
+  TextEdit. In an `NFNT` with 4 or 8 bits for each dot, `rowWords` still counts as if it had one. With the real length
+  the Mac crashes.
+- Fonts with colors show wrong colors on 7.5.5 and 8.1 with thousands of colors. AfterTalk Chat has black and white
+  fonts only, and a draw hook (`TECustomHook`) that copies color pictures where TextEdit would draw these characters.
 
 ## 2. Get a Mac
 
@@ -121,6 +126,7 @@ sudo python3 scripts/vm-lab/live_chat_app.py --aft aft-bin/aft
 They need no assistant, so they can run for every change. Lessons for new ones:
 
 - Wait for something you can see or read in a log, never for a fixed time if you can avoid it.
+- In Snow the Windows key (`super` in xdotool) is Command, and the left Alt key is Option.
 - Basilisk II handles the mouse button before the keys that came with it. Hold Control for half a second before a
   Control-click.
 - Snow only takes keys while its window has the focus.

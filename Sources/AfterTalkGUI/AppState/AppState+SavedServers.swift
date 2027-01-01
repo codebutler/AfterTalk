@@ -42,6 +42,7 @@ extension AppState {
         let host: String
         let port: UInt16
         let iface: String?
+        var aurpLocalPort: UInt16?
 
         switch selection.transport {
         case .tcp(let h, let p):
@@ -64,8 +65,9 @@ extension AppState {
             host = "\(addr.network).\(addr.node).\(addr.socket)"
             port = 0
             iface = device
-        case .aurp(let peerHost, let peerPort, _, let addr):
+        case .aurp(let peerHost, let peerPort, let localPort, let addr):
             transportType = "aurp"
+            aurpLocalPort = localPort == AURPConstants.defaultPort ? nil : localPort
             host = "\(addr.network).\(addr.node).\(addr.socket)"
             port = peerPort
             iface = peerHost
@@ -80,6 +82,7 @@ extension AppState {
             port: port,
             interface: iface,
             bonjourName: selection.bonjourName ?? existingSaved?.bonjourName,
+            aurpLocalPort: aurpLocalPort,
             isGuest: isGuest,
             username: username,
             lastVolume: volumeName,
@@ -207,7 +210,7 @@ extension AppState {
                 transport: .aurp(
                     peerHost: peerHost,
                     peerPort: peerPort,
-                    localPort: AURPConstants.defaultPort,
+                    localPort: saved.aurpLocalPort ?? AURPConstants.defaultPort,
                     address: addr
                 )
             )

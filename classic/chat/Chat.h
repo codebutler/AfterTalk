@@ -10,6 +10,8 @@
 // - ChatWindow.c    the window with a conversation
 // - PeopleList.c    how the people in it are drawn
 // - Drag.c          text dragged in and out
+// - Glyphs.c        text in UTF-8, and the fonts for it
+// - Palette.c       emoji to choose from
 // - Links.c         web addresses in messages
 // - Script.c        commands for AppleScript
 // - Speech.c        messages read aloud
@@ -24,7 +26,7 @@
 
 enum {
     kTicksPerSecond = 60,
-    kMaxText = 500,           // Bytes in a message (docs/CLASSIC_CHAT_PROTOCOL.md)
+    kMaxText = 500,           // Bytes in a message that we send (docs/CLASSIC_CHAT_PROTOCOL.md)
     kGeneva = 3,              // Font numbers (Inside Macintosh, Volume I, p. 219)
     kScrollBarWidth = 15,
 };
@@ -35,7 +37,7 @@ enum {
     kAboutItem = 1,
     kRoomsItem = 1, kCloseItem = 3, kQuitItem = 5,
     kUndoItem = 1, kCutItem = 3, kCopyItem, kPasteItem, kClearItem, kSelectAllItem,
-    kDirectItem = 1, kPresenceItem = 3, kSoundItem, kSpeakItem,
+    kDirectItem = 1, kEmojiItem, kPresenceItem = 4, kSoundItem, kSpeakItem,
     kAboutAlert = 128, kMessageAlert,
     kNoticeIcon = 128, kComputerIcon, kPersonIcon,
     kPeopleList = 128,        // `LDEF`
@@ -44,7 +46,7 @@ enum {
 // MARK: - Support.c
 
 typedef struct {
-    Str31 nickname;
+    Str31 nickname;         // In MacRoman, as it is typed
     Boolean showsPresence;  // Who came and left
     Boolean playsSound;
     Boolean speaks;         // Reads messages aloud
@@ -71,6 +73,76 @@ void SaveSettings(void);
 void Notify(void);
 void EndNotice(void);
 
+// MARK: - Glyphs.c
+
+// Messages and names from a room are in UTF-8, which is called text here. What the person types, other programs and
+// the system have is MacRoman.
+
+enum {
+    kGlyphSize = 9,                   // The size of our fonts
+    kEmojiDots = 12, kEmojiAscent = 10,
+    kMaxRuns = 24,
+    kEmojiGroups = 8,
+    kTextFlavor = 'utf8',             // On the clipboard and in a drag, for conversations. Others take `TEXT`
+};
+
+// Returns the length. With `isSpoken`, emoji are words without colons. What doesn't fit is left out, and without `to`
+// it only counts.
+long TextToRoman(const unsigned char *text, long length, unsigned char *to, long limit, Boolean isSpoken);
+void NameToRoman(ConstStringPtr name, Str255 to);
+// Names of emoji such as `:tada:` become emoji. Returns -1 if it doesn't fit.
+long RomanToText(const unsigned char *roman, long length, unsigned char *to, long limit);
+
+// Glyphs on their way into a field: characters of Geneva and of our fonts, with their fonts.
+typedef struct {
+    TEHandle field;
+    Style face;
+    Boolean isGray;
+    short length, runs;
+    unsigned char glyph[240];
+    struct { short start, font; Style face; Boolean isGray; } run[kMaxRuns];  // Underlined: a link
+} GlyphLine;
+
+void BeginGlyphs(GlyphLine *line, TEHandle field);
+void AddText(GlyphLine *line, const unsigned char *text, short length, Style face, Boolean isGray);
+// Puts it at the selection. The port must have the font of the field.
+void EndGlyphs(GlyphLine *line);
+
+// The fields are styled ones, with Geneva and our fonts in them.
+// Shows the emoji in color, where that is possible.
+void ShowColorEmoji(TEHandle field);
+// Returns the length, or -1 if it doesn't fit.
+long FieldToText(TEHandle field, short start, short end, unsigned char *to, long limit);
+// Makes two handles. Returns false if there is no memory for both.
+Boolean GetFieldTexts(TEHandle field, short start, short end, Handle *text, Handle *roman);
+// How many bytes of text can still take the place of the selection.
+short SpareBytes(TEHandle field, short limit);
+short KeyBytes(unsigned char key);
+// Names such as `:tada:` become emoji. Returns the new length, or -1 if there is not enough room.
+long ReadNames(const unsigned char *text, short length, unsigned char *to, long limit);
+void InsertText(TEHandle field, const unsigned char *text, short length);
+// Types a letter, an arrow or Delete. The last colon of a name such as `:tada:` makes it an emoji.
+void TypeGlyph(TEHandle field, unsigned char key);
+
+// Draws from the pen on, in Geneva, with an ellipsis if there is no room for all of it.
+void DrawFitting(const unsigned char *text, short length, short right);
+
+// The emoji in the order of the palette: the groups follow each other, and the last is followed by the end.
+short FirstEmoji(short group);
+void DrawEmoji(short index, short left, short top);
+short GetEmoji(short index, unsigned char *text);  // At most 4 bytes
+void GetEmojiName(short index, Str63 name);
+
+// MARK: - Palette.c
+
+// Opens it above `corner` (of the screen), for the conversation in `window`. Once more closes it.
+void TogglePalette(WindowPtr window, Point corner);
+void ClosePalette(void);
+Boolean IsPalette(WindowPtr window);
+void DrawPalette(void);
+void ClickInPalette(const EventRecord *event);
+void IdlePalette(void);
+
 // MARK: - Links.c
 
 enum { kMaxLink = 240 };  // A Pascal string with `http://` before it
@@ -96,7 +168,8 @@ typedef struct {
     long id;              // 0 for a computer
     unsigned char level;  // How far it is indented below the computers it is behind
     unsigned char flags;
-    Str31 name, machine;  // The Mac that the person uses, for those who use one
+    Str63 name;
+    Str31 machine;        // The Mac that the person uses, for those who use one
 } Person;
 
 enum { kPersonIsMe = 1, kPersonTakesDirect = 2 };
@@ -110,7 +183,7 @@ typedef struct {
     unsigned long number, time;  // Seconds since 1904, as on the Mac's own clock
     unsigned char kind, flags;
     long from, to;               // `to` is 0 for the whole room
-    Str31 name;
+    Str63 name;
     const unsigned char *text;   // Not a Pascal string, and only there during the call
     short length;
 } ChatEvent;
@@ -165,8 +238,8 @@ void UpdatePeopleList(ListHandle list);
 // MARK: - ChatWindow.c, called by Drag.c
 
 void GetInputFrame(WindowPtr window, Rect *frame);
-// Returns false if the text is too long.
-Boolean DropInChatWindow(WindowPtr window, Handle text, Point where);
+// Returns false if the words are too long. They are in UTF-8 or in MacRoman.
+Boolean DropInChatWindow(WindowPtr window, Handle words, Boolean isText, Point where);
 
 // MARK: - ChatWindow.c, called by Connection.c
 
@@ -194,6 +267,8 @@ void EditChatWindow(WindowPtr window, short item);
 void ResizeChatWindow(WindowPtr window, Point start);
 void ZoomChatWindow(WindowPtr window, Point start, short part);
 void IdleChatWindow(WindowPtr window);
+void InsertEmoji(WindowPtr window, short index);
+void ToggleChatPalette(WindowPtr window);
 Boolean CanOpenDirect(WindowPtr window);
 void OpenDirectWindow(WindowPtr window);
 

@@ -44,10 +44,7 @@ struct TimbuktuRemoteScreenView: Screen {
 
             // Toggle Control -> Observe (Cmd+Shift+O), 1× PNG screenshot (Cmd+Shift+S), GIF record (Cmd+Shift+R)
             KeyboardShortcut(ImGuiKey(ImGuiKey_O.rawValue), modifiers: [.command, .shift]) { [self] in
-                if window.isControlMode {
-                    window.isControlMode = false
-                    window.statusText = "Observing"
-                }
+                window.setControlMode(false)
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_S.rawValue), modifiers: [.command, .shift]) { [self] in
                 _ = window.capture.saveScreenshot(computerName: window.computerName)
@@ -70,9 +67,7 @@ struct TimbuktuRemoteScreenView: Screen {
                 disabledControlTooltip: "Control Mode unavailable (Observe-only session)",
                 canSendKeys: window.isControlMode,
                 onSelectMode: { [self] control in
-                    guard !control || window.canControl else { return }
-                    window.isControlMode = control
-                    window.statusText = control ? "Controlling" : "Observing"
+                    window.setControlMode(control)
                 },
                 onSendKeyCombo: { [self] combo in
                     tb.sendSpecialKeyCombo(combo, to: window)

@@ -297,7 +297,7 @@ final class QuickLookController {
                     : nil
                 guard !Task.isCancelled, gen == self.loadGeneration else { return }
                 let rsrc = item.resourceForkLength > 0
-                    ? await reader.readResourceFork(item, 4 * 1024 * 1024)
+                    ? await reader.readResourceFork(item, ResourceFork.maxForkSize)
                     : nil
                 guard !Task.isCancelled, gen == self.loadGeneration else { return }
                 let customContent = await customProvider.decode(item: item, dataFork: data, resourceFork: rsrc)
@@ -402,7 +402,7 @@ final class QuickLookController {
         if category == .sound {
             var soundEntries: [QuickLookSoundEntry] = []
             if item.resourceForkLength > 0,
-               let rsrcData = await reader.readResourceFork(item, 4 * 1024 * 1024),
+               let rsrcData = await reader.readResourceFork(item, ResourceFork.maxForkSize),
                !Task.isCancelled, gen == loadGeneration {
                 soundEntries = await Self.inBackground { Self.soundEntries(inResourceFork: rsrcData) }
             }
@@ -476,7 +476,7 @@ final class QuickLookController {
         if category == .diskImage {
             // The chunk map of a Disk Copy 6 (NDIF) image is there.
             let resourceFork = item.resourceForkLength > 0
-                ? await reader.readResourceFork(item, 4 * 1024 * 1024)
+                ? await reader.readResourceFork(item, ResourceFork.maxForkSize)
                 : nil
             guard !Task.isCancelled, gen == loadGeneration else { return }
             let inspected = await Self.inspectArchive(
@@ -623,7 +623,7 @@ final class QuickLookController {
 
         // 8. Check if an untyped empty-data-fork file carries a playable 'snd ' resource
         if data.isEmpty && item.resourceForkLength > 0,
-           let rsrcData = await reader.readResourceFork(item, 4 * 1024 * 1024),
+           let rsrcData = await reader.readResourceFork(item, ResourceFork.maxForkSize),
            !Task.isCancelled, gen == loadGeneration {
             let sndEntries = await Self.inBackground { Self.soundEntries(inResourceFork: rsrcData) }
             guard !Task.isCancelled, gen == loadGeneration else { return }

@@ -337,6 +337,7 @@ aft p2p run --visibility discoverable --name "Eric's Mac" --zone "Eric's Lab"
 aft p2p run --visibility public --name "Eric's Mac" --share "Public=~/Public"
 aft p2p run --interface en0 --interface ltoudp   # bridge specific local AppleTalk interfaces (soft-seed)
 aft p2p run --no-auto-lan-bridge                 # opt out of automatic soft-seed local LAN bridging
+AFTERTALK_TURN_PASSWORD=... aft p2p run --turn-server turn.example.com:3478 --turn-username alice   # TURN relay; add --relay-only to never connect directly
 aft p2p run --trust aft1...                      # send a Trust Request on startup (repeatable)
 aft p2p run --lobby-name Ada                     # chat in the Lobby with everyone linked through peers
 aft p2p run --no-lobby                           # don't pass on what people say in the Lobby, or let Macs in
@@ -647,7 +648,8 @@ aft chat join "Lounge" --nickname Ben --interface en0
 aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
 ```
 
-- A room name has at most 26 characters and a nickname at most 30, all of the Mac's character set (MacRoman). A message has at most 500.
+- A room name has at most 26 characters and a nickname at most 30, all of the Mac's character set (MacRoman). A message has at most 500, of any language.
+- AfterTalk Chat on a classic Mac shows emoji and the letters of most European languages, and picks emoji from a palette or by name (`:tada:`). Macs with GlobalTalk Chat and the chat windows of the desktop app get the names.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
 - Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
 - In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**.

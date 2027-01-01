@@ -4448,6 +4448,7 @@ ImGuiContext::ImGuiContext(ImFontAtlas* shared_font_atlas)
     NavInputSource = ImGuiInputSource_Keyboard;
     NavLastValidSelectionUserData = ImGuiSelectionUserData_Invalid;
     NavCursorHideFrames = 0;
+    CancelClosedPopupFrame = 0;
 
     NavAnyRequest = false;
     NavInitRequest = false;
@@ -14967,6 +14968,7 @@ static void ImGui::NavUpdateCancelRequest()
     {
         // Close open popup/menu
         ClosePopupToLevel(g.OpenPopupStack.Size - 1, true);
+        g.CancelClosedPopupFrame = g.FrameCount; // AfterTalk: the dialog with the menu must not close too
     }
     else
     {

@@ -39,22 +39,14 @@ extension AppState {
             scriptEditorService.activeDictionaries = ppcService.dictionaries
             scriptEditorService.refreshFormattedResult()
         }
-        let choices = scriptEditorService.targetChoices(from: ppcService)
         if ppcService.activeTransportMode == .eppcTCP {
             let trimmed = ppcService.eppcHost.trimmingCharacters(in: .whitespacesAndNewlines)
             let portVal = UInt16(ppcService.eppcPort) ?? PPCConstants.defaultEPPCPort
-            if let idx = choices.firstIndex(where: {
-                if case .eppcHost(let h, let p) = $0.kind { return h == trimmed && p == portVal }
-                return false
-            }) {
-                scriptEditorService.selectedTargetIndex = Int32(idx)
+            if !trimmed.isEmpty {
+                scriptEditorService.target = .eppcHost(host: trimmed, port: portVal)
             }
-        } else if let selected = ppcService.selectedHost,
-                  let idx = choices.firstIndex(where: {
-                      if case .appleTalkHost(let h) = $0.kind { return h.id == selected.id }
-                      return false
-                  }) {
-            scriptEditorService.selectedTargetIndex = Int32(idx)
+        } else if let selected = ppcService.selectedHost {
+            scriptEditorService.target = .appleTalkHost(selected)
         }
         showScriptEditor = true
         SetWindowFocus.now(AfterTalkWindowID.scriptEditor)

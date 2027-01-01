@@ -140,6 +140,16 @@ final class ANARemoteScreenWindow: Identifiable {
     /// Text to type as soon as the first picture is there.
     var textToTypeWhenReady: String?
 
+    /// The pictures from the Mac. The Mac fixes at their start whether it takes clicks and keys.
+    enum PictureStream: Equatable {
+        /// The demo's picture, which does not come from a Mac.
+        case demo
+        case starting(control: Bool)
+        case running(control: Bool)
+        case ended
+    }
+    var pictures: PictureStream = .demo
+
     /// Per-window modal state (Send Message, Lock Curtain, Inventory, Copy Items, Quit Apps).
     @State var showSendMessageModal: Bool = false
     @State var messageBodyDraft: String = ""
@@ -171,6 +181,17 @@ final class ANARemoteScreenWindow: Identifiable {
             self.curtainMessageDraft = machine.curtainMessage
         }
         self.statusText = controlMode ? "Controlling" : "Observing"
+    }
+
+    /// Shows in the status text what the window does now.
+    func updateStatusText() {
+        if pictures == .ended {
+            statusText = "Disconnected"
+        } else if isScreenLocked {
+            statusText = "Screen Locked"
+        } else {
+            statusText = isControlMode ? "Controlling" : "Observing"
+        }
     }
 
     deinit {
@@ -274,6 +295,8 @@ final class ANAService {
     /// Kept as the object, because a scan can miss the computer while its login dialog is open.
     var pendingAuthMachine: ANALabMachine?
     var pendingAuthAction: PendingAuthAction?
+    /// Counts the login dialogs, so that a failed login can tell whether the dialog is still its own.
+    private var loginPromptCount = 0
 
     @State var showConnectIPModal: Bool = false
     @State var connectIPProtocol: Int32 = 0 // 0 = ANA/ARD (UDP 3283), 1 = Program Linking (eppc:// TCP 3031)
@@ -603,9 +626,10 @@ final class ANAService {
             pendingTyping = (machine.id, text)
             return
         }
-        if isDemoMode {
+        if isDemoMode || window.pictures == .running(control: true) {
             type(text, to: window)
         } else {
+            window.clipboardStatusText = "Waiting for Control mode..."
             window.textToTypeWhenReady = text
         }
     }
@@ -616,10 +640,7 @@ final class ANAService {
         if let open, !isDemoMode, machine.activeSession == nil {
             disconnectRemoteWindow(open)
         } else if let existing = open {
-            existing.isControlMode = controlMode
-            existing.statusText = existing.isScreenLocked
-                ? "Screen Locked"
-                : (controlMode ? "Controlling" : "Observing")
+            setControlMode(controlMode, of: existing)
             SetWindowFocus.now(existing.windowID)
             return
         }
@@ -640,6 +661,25 @@ final class ANAService {
         } else {
             promptPassword(for: machine, action: .observe(controlMode: controlMode))
         }
+    }
+
+    /// Switches a window between Observe and Control.
+    ///
+    /// The Mac learns the mode only when it starts to send pictures (byte `+16` of `0x23 sub=1`,
+    /// `ANAScreenShareControl.controlMode`) and ignores clicks and keys if that was Observe. So
+    /// Control starts the pictures again, unless they were started for it. Observe just stops
+    /// sending clicks and keys.
+    func setControlMode(_ controlMode: Bool, of window: ANARemoteScreenWindow) {
+        window.isControlMode = controlMode
+        switch window.pictures {
+        case .demo, .starting(control: true), .running(control: true):
+            break
+        case .starting(control: false), .running(control: false):
+            if controlMode { startPictures(in: window) }
+        case .ended:
+            startPictures(in: window)
+        }
+        window.updateStatusText()
     }
 
     func handleClosedRemoteWindows(_ closed: [ANARemoteScreenWindow]) {
@@ -673,7 +713,8 @@ final class ANAService {
             stopShareScreen()
         }
         for win in remoteWindows where win.machineID == machine.id {
-            win.statusText = "Disconnected"
+            win.pictures = .ended
+            win.updateStatusText()
         }
         releaseSession(of: machine)
         machine.statusText = status
@@ -827,7 +868,7 @@ final class ANAService {
                     for win in self.remoteWindows where win.machineID == machine.id {
                         win.isScreenLocked = locked
                         win.curtainMessage = message
-                        win.statusText = locked ? "Screen Locked" : (win.isControlMode ? "Controlling" : "Observing")
+                        win.updateStatusText()
                     }
                     self.statusFeedback = locked
                         ? "Locked screen on \(machine.endpoint.name)."
@@ -1352,6 +1393,7 @@ final class ANAService {
         pendingTyping = nil
         pendingAuthMachine = machine
         pendingAuthAction = action
+        loginPromptCount += 1
         usernameDraft = machine.sessionUsername
         passwordDraft = machine.sessionPassword.isEmpty ? ANAConstants.defaultClassicPassword : machine.sessionPassword
         passwordPromptError = ""
@@ -1367,6 +1409,7 @@ final class ANAService {
         let user = usernameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let pwd = passwordDraft
         let useHelper = useHelperForInterface(machine.endpoint.interface)
+        let promptCount = loginPromptCount
         passwordPromptError = ""
         showPasswordModal = false
 
@@ -1471,6 +1514,13 @@ final class ANAService {
                     self.audioController.open(for: machine)
                 }
             } catch {
+                // The user may have asked for a login to another Mac meanwhile. That dialog stays as
+                // it is, so that its password does not go to this Mac.
+                guard self.loginPromptCount == promptCount else {
+                    self.errorMessage = "Could not connect to \(machine.endpoint.name). "
+                        + PlatinumForm.friendlyError(error)
+                    return
+                }
                 self.passwordPromptError = PlatinumForm.friendlyError(error)
                 self.showPasswordModal = true
             }
@@ -1478,7 +1528,7 @@ final class ANAService {
     }
 
     private func startLiveRemoteScreen(for machine: ANALabMachine, controlMode: Bool) {
-        guard let session = machine.activeSession else { return }
+        guard machine.activeSession != nil else { return }
         let win = ANARemoteScreenWindow(machine: machine, controlMode: controlMode)
         if controlMode, let pendingTyping, pendingTyping.machineID == machine.id {
             win.textToTypeWhenReady = pendingTyping.text
@@ -1486,15 +1536,32 @@ final class ANAService {
         pendingTyping = nil
         remoteWindows.append(win)
         SetWindowFocus.now(win.windowID)
+        startPictures(in: win)
+    }
 
-        machine.observeTask?.cancel()
+    /// Asks the Mac to send its screen to `window`, in the window's mode. Pictures that it already
+    /// sends are stopped first.
+    private func startPictures(in win: ANARemoteScreenWindow) {
+        guard let machine = machines.first(where: { $0.id == win.machineID }),
+              let session = machine.activeSession else { return }
+        let controlMode = win.isControlMode
+        win.pictures = .starting(control: controlMode)
+
+        let earlier = machine.observeTask
+        earlier?.cancel()
         machine.observeTask = Task { @MainActor [weak self, weak machine, weak win] in
             do {
+                if let earlier {
+                    await earlier.value
+                    try await session.stopObserving()
+                    try Task.checkCancellation()
+                }
                 let stream = try await session.startObserving(
                     controlMode: controlMode ? .controlShared : .observe
                 )
                 for await frame in stream {
                     guard !Task.isCancelled, let machine, let win, win.isOpen else { break }
+                    win.pictures = .running(control: controlMode)
                     win.uploadFramebuffer(frame.framebuffer)
                     win.frameCount += 1
                     machine.isScreenLocked = frame.framebuffer.isScreenLocked
@@ -1507,8 +1574,18 @@ final class ANAService {
                         self?.type(text, to: win)
                     }
                 }
+                // The Mac stopped sending, or the connection to it ended.
+                guard !Task.isCancelled, let machine, let win, win.isOpen else { return }
+                win.pictures = .ended
+                win.updateStatusText()
+                machine.statusText = "Connected"
+                if await !session.connected {
+                    self?.dropSession(session, of: machine)
+                }
             } catch {
                 guard !Task.isCancelled, let machine else { return }
+                win?.pictures = .ended
+                win?.updateStatusText()
                 self?.requestFailed(error, session: session, machine: machine)
             }
         }

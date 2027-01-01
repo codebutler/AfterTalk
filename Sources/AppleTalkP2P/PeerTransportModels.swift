@@ -48,6 +48,80 @@ public struct TURNServerConfig: Codable, Equatable, Sendable {
     public var isConfigured: Bool {
         !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    /// What a connection to a peer uses. Relay Only without a server stays in force: then there is no
+    /// connection, because a direct one would show the peer this computer's internet address.
+    public var forConnections: TURNServerConfig? {
+        isConfigured || relayOnly ? self : nil
+    }
+
+    /// The parts of a server address as people type or paste it.
+    public struct Address: Equatable, Sendable {
+        public var host: String
+        public var port: UInt16?
+        public var username: String?
+        public var password: String?
+    }
+
+    /// Takes apart `host`, `host:port`, `[IPv6]:port` or a whole `turn:user:password@host:port` URL,
+    /// whose user name and password are percent-encoded (RFC 7065, Section 3.1, which leaves the
+    /// login out, and the form that libdatachannel reads).
+    /// - Returns: `nil` if the text is none of these.
+    public static func parseAddress(_ text: String) -> Address? {
+        var rest = Substring(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        if rest.lowercased().hasPrefix("turn:") { rest = rest.dropFirst(5) }
+        // The transport of the URL (`?transport=udp`). Only UDP is used.
+        if let query = rest.firstIndex(of: "?") { rest = rest[..<query] }
+
+        var address = Address(host: "")
+        if let at = rest.lastIndex(of: "@") {
+            let login = rest[..<at].split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            address.username = login.first.flatMap { String($0).removingPercentEncoding }
+            address.password = login.count > 1 ? String(login[1]).removingPercentEncoding : nil
+            rest = rest[rest.index(after: at)...]
+        }
+
+        let portText: Substring?
+        if rest.hasPrefix("["), let end = rest.firstIndex(of: "]") {
+            address.host = String(rest[...end])
+            let after = rest[rest.index(after: end)...]
+            guard after.isEmpty || after.hasPrefix(":") else { return nil }
+            portText = after.dropFirst()
+        } else {
+            let parts = rest.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count <= 2 else { return nil }
+            address.host = parts.first.map(String.init) ?? ""
+            portText = parts.count == 2 ? parts[1] : nil
+            guard address.host.allSatisfy({ !$0.isWhitespace && !"/[]".contains($0) }) else { return nil }
+        }
+        if let portText, !portText.isEmpty {
+            guard let port = UInt16(portText), port > 0 else { return nil }
+            address.port = port
+        }
+        return address.host.isEmpty ? nil : address
+    }
+
+    /// Changes only what is given. An empty `server` removes the relay.
+    public mutating func update(
+        server: String? = nil, username: String? = nil, password: String? = nil, relayOnly: Bool? = nil
+    ) throws {
+        if let server {
+            if server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                host = ""
+            } else {
+                guard let address = Self.parseAddress(server) else {
+                    throw PeerTransportError.turnFailed("\"\(server)\" is not a server address, such as turn.example.com:3478.")
+                }
+                host = address.host
+                port = address.port ?? 3478
+                if let name = address.username { self.username = name }
+                if let secret = address.password { self.password = secret }
+            }
+        }
+        if let username { self.username = username }
+        if let password { self.password = password }
+        if let relayOnly { self.relayOnly = relayOnly }
+    }
 }
 
 // MARK: - PeerChannelLink Protocol

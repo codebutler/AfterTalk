@@ -12,24 +12,18 @@ struct NewFolderDialog: Screen {
     @UIBuilder var body: Void {
         OpenPopupTrigger("New Folder", trigger: session.$showNewFolderDialog) { [self] in
             session.newFolderName = "untitled folder"
-            session.operationError = ""
-            session.shouldCloseActiveModal = false
+            session.beginDialog()
         }
         PopupModal("New Folder",
                    size: ImVec2(300, 0),
-                   sizeCondition: .always) { [self] in
-            if session.shouldCloseActiveModal {
-                let _ = { session.shouldCloseActiveModal = false }()
+                   sizeCondition: .always,
+                   onDismiss: { [self] in session.beginDialog() }) { [self] in
+            if session.isDialogFinished.value {
+                let _ = { session.isDialogFinished.value = false }()
                 CloseCurrentPopup()
             }
 
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInPopup: true, allowInTextInput: true) { [self] in
-                session.operationError = ""
-                CloseCurrentPopup.now()
-            }
-
-            let canSubmit = !session.isOperationRunning
-                && !session.newFolderName.trimmingCharacters(in: .whitespaces).isEmpty
+            let canSubmit = !session.isOperationRunning && !session.newFolderName.isEmpty
 
             Text("Name for new folder:")
             if UI.isWindowAppearing {
@@ -48,7 +42,7 @@ struct NewFolderDialog: Screen {
 
             DialogButtonBar(trailing: [
                 DialogButton("Cancel", minWidth: 82) { [self] in
-                    session.operationError = ""
+                    session.beginDialog()
                     CloseCurrentPopup.now()
                 },
                 DialogButton(

@@ -14,6 +14,8 @@ extension BrowserSession {
     ///
     /// - Parameter refreshWhenCancelled: for work that changes the server, where a cancelled
     ///   transfer may already have written some items.
+    /// - Parameter operation: must not wait for the main actor: Quit waits on the main thread until
+    ///   a cancelled transfer has tidied up (``AppState/disconnectAll()``). Use a `Task` there.
     func startTransfer(
         _ label: String,
         fileName: String,
@@ -45,11 +47,17 @@ extension BrowserSession {
             }
         }
 
+        let work = Task.detached(priority: .userInitiated) { try await operation(onStatus) }
+        transferWork = work
         transferTask = Task.detached(priority: .userInitiated) { [weak self] in
             var failure: String?
             var cancelled = false
             do {
-                try await operation(onStatus)
+                try await withTaskCancellationHandler {
+                    try await work.value
+                } onCancel: {
+                    work.cancel()
+                }
             } catch is CancellationError {
                 cancelled = true
             } catch {
@@ -68,6 +76,7 @@ extension BrowserSession {
         isTransferring = false
         transferDetailText = ""
         transferTask = nil
+        transferWork = nil
         transferSource = nil
     }
 }

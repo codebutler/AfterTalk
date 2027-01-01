@@ -587,6 +587,15 @@ struct P2PCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Optional custom Nostr relay URLs (repeatable)")
         var relay: [String] = []
 
+        @Option(name: .long, help: "TURN relay for connections that cannot be direct (host or host:port; its password comes from AFTERTALK_TURN_PASSWORD)")
+        var turnServer: String?
+
+        @Option(name: .long, help: "User name for the TURN relay")
+        var turnUsername: String?
+
+        @Flag(name: .long, help: "Connect to peers only through the TURN relay")
+        var relayOnly: Bool = false
+
         @Option(name: .long, help: "Optional local directory to share over AppleTalk AFP P2P (path or Name=path, repeatable)")
         var share: [String] = []
 
@@ -636,6 +645,24 @@ struct P2PCommand: AsyncParsableCommand {
                 let choices = PeerVisibility.allCases.map(\.rawValue).joined(separator: ", ")
                 throw ValidationError("Invalid --visibility '\(visibility)'. Use one of: \(choices).")
             }
+            // Other users of this computer can read the arguments of a program.
+            if let turnServer, TURNServerConfig.parseAddress(turnServer)?.password != nil {
+                throw ValidationError("Put the TURN password in AFTERTALK_TURN_PASSWORD instead of --turn-server.")
+            }
+            var turn = TURNServerConfig()
+            do {
+                try turn.update(
+                    server: turnServer,
+                    username: turnUsername,
+                    password: ProcessInfo.processInfo.environment["AFTERTALK_TURN_PASSWORD"],
+                    relayOnly: relayOnly
+                )
+            } catch {
+                throw ValidationError("--turn-server must be an address such as turn.example.com:3478.")
+            }
+            guard turn.isConfigured || !relayOnly else {
+                throw ValidationError("--relay-only needs a --turn-server.")
+            }
             let identity: NodeIdentity
             let store: TrustStore
             if let hex = seedHex {
@@ -654,6 +681,7 @@ struct P2PCommand: AsyncParsableCommand {
                 note: note,
                 visibility: vis,
                 relays: relay.isEmpty ? TrysteroTopics.defaultRelays : relay,
+                turnServer: turn,
                 powDifficulty: pow,
                 autoLANBridge: P2PAutoLANBridgeConfig(
                     enabled: autoLanBridge,

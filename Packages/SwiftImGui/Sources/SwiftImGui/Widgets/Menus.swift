@@ -54,25 +54,22 @@ public struct MenuItem: UIComponent {
     }
 
     public func render() {
+        let clicked: Bool
         if let selected {
-            selected.withUnsafeMutablePointer { selectedPtr in
-                let clicked: Bool
+            clicked = selected.withUnsafeMutablePointer { selectedPtr in
                 if let shortcut {
-                    clicked = shortcut.withCString { shortcutCStr in
+                    shortcut.withCString { shortcutCStr in
                         ImGui.MenuItem(label, shortcutCStr, selectedPtr, enabled)
                     }
                 } else {
-                    clicked = ImGui.MenuItem(label, nil, selectedPtr, enabled)
-                }
-                if clicked {
-                    action?()
+                    ImGui.MenuItem(label, nil, selectedPtr, enabled)
                 }
             }
         } else {
-            if ImGui.MenuItem(label, shortcut, false, enabled) {
-                action?()
-            }
+            clicked = ImGui.MenuItem(label, shortcut, false, enabled)
         }
+        // After the binding has its new value, which the action may read.
+        if clicked { action?() }
     }
 
     /// Sets the keyboard shortcut display text.

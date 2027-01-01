@@ -21,6 +21,8 @@ final class ResourceViewerState {
     @State var fileName: String = ""
     @State var rawForkData: Data = Data()
     @State var isLoading: Bool = false
+    /// Why the fork could not be read.
+    @State var errorText: String = ""
 
     // MARK: - Selection & Navigation
 
@@ -85,14 +87,21 @@ final class ResourceViewerState {
         selectedDITLItemIndex = -1
         disasmFilterText = ""
         lastSelectedKey = ""
+        errorText = ""
         isLoading = true
         isOpen = true
+    }
+
+    func showError(_ message: String) {
+        errorText = message
+        isLoading = false
     }
 
     func load(data: Data, fileName: String) {
         destroyTextures()
         soundPlayer.stop()
         rawForkData = data
+        errorText = ""
         self.fileName = fileName
         forkHexDump = MacResourceDecoder.formatHexDump(data, limit: 8192)
         selectedTypeIndex = 0

@@ -43,28 +43,10 @@ static void DrawIcon(short icon, short left, short top, Boolean isSelected) {
     }
 }
 
-// Draws as much as there is room for, with an ellipsis if that is not all.
-static void DrawShort(ConstStringPtr text, short right) {
-    Str63 fitting;
-    Point pen;
-    short room;
-    GetPen(&pen);
-    room = right - pen.h;
-    CopyString(fitting, text, 62);
-    if (StringWidth(fitting) > room) {
-        while (fitting[0] > 0) {
-            fitting[fitting[0]] = 0xC9;  // An ellipsis
-            if (StringWidth(fitting) <= room) break;
-            fitting[0]--;
-        }
-    }
-    DrawString(fitting);
-}
-
 static void DrawPerson(const Person *person, const Rect *row, Boolean isSelected) {
     RGBColor gray = {0x7777, 0x7777, 0x7777}, black = {0, 0, 0};
     FontInfo font;
-    Str63 name;
+    Str255 name;
     short left = row->left + 3 + (person->level > 4 ? 4 : person->level) * kStep;
     short icon = person->id == 0 ? kComputerIcon : kPersonIcon;
     short top = row->top + (row->bottom - row->top - kIconSize) / 2;
@@ -73,12 +55,12 @@ static void DrawPerson(const Person *person, const Rect *row, Boolean isSelected
     if (!gHasIcons) DrawIcon(icon, left, top, false);
     GetFontInfo(&font);
     MoveTo(left + kIconSize + 4, (row->top + row->bottom + font.ascent - font.descent) / 2);
-    CopyString(name, person->name, 31);
-    if (person->flags & kPersonIsMe) AppendString(name, "\p (you)", 62);
-    if (person->machine[0] != 0) AppendString(name, "\p, ", 62);
-    DrawShort(name, row->right - 2);
+    CopyString(name, person->name, 63);
+    if (person->flags & kPersonIsMe) AppendString(name, "\p (you)", 255);
+    if (person->machine[0] != 0) AppendString(name, "\p, ", 255);
+    DrawFitting(name + 1, name[0], row->right - 2);
     if (gHasColor && !isSelected) RGBForeColor(&gray);
-    DrawShort(person->machine, row->right - 2);
+    DrawFitting(person->machine + 1, person->machine[0], row->right - 2);
     if (gHasColor) RGBForeColor(&black);
     if (isSelected) {
         LMSetHiliteMode(LMGetHiliteMode() & ~kHiliteModeBit);
