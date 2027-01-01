@@ -34,6 +34,8 @@ When any trusted peer has **Bridge Local Macs** enabled, AfterTalk automatically
 - **Plays nicely with your own router:** If you already configured and started **Settings → Router**, AfterTalk attaches bridged peers directly to your running router without disturbing your ports or stopping your router when peers disconnect.
 - **Easy opt-out & clean fallback:** Uncheck **Automatically bridge local AppleTalk LAN for bridged peers** in **Settings → Peers** (or pass `--no-auto-lan-bridge` to `aft p2p run`) to opt out. If a local interface cannot be opened (for example, missing BPF permissions), AfterTalk keeps direct P2P file sharing and printing online and notes the fallback status.
 
+Packets from peers are also checked for broken formats and known attacks before they reach your Macs. See [Protection for old Macs](/AfterTalk/docs/routing/#protection-for-old-macs).
+
 ### Peering Classic Macs in the Web Demo
 
 The interactive browser [Web Demo](/AfterTalk/demo/) runs the exact same AppleTalk Router, `NetworkNumberRemapper`, and low-latency P2P transport inside WebAssembly — bridging its virtual EtherTalk switch (`wasm0`) directly across WebRTC and same-browser tabs:
