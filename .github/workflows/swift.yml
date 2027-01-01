@@ -45,6 +45,7 @@ jobs:
       pull-requests: read
     outputs:
       swift_core: ${{ steps.filter.outputs.swift_core }}
+      swift_core_files: ${{ steps.filter.outputs.swift_core_files }}
       macos_xcode: ${{ steps.filter.outputs.macos_xcode }}
       wayland_gui: ${{ steps.filter.outputs.wayland_gui }}
       wasm: ${{ steps.filter.outputs.wasm }}
@@ -61,6 +62,7 @@ jobs:
           # grouped positive glob array (`added|copied|deleted|modified|renamed|unmerged`) plus
           # negated patterns requires each changed file to match a code path AND pass exclusions.
           predicate-quantifier: 'every'
+          list-files: json
           filters: |
             swift_core:
               - added|copied|deleted|modified|renamed|unmerged:
@@ -144,6 +146,10 @@ jobs:
       - name: Run VM lab unit tests
         run: python3 scripts/vm-lab/test_vm_lab.py
 
+  # A pull request compiles everything here, tests too, but runs only the tests of the Mac-only code it
+  # changes: Linux runs all tests for it, and main runs them all here after the merge. The Macs are what
+  # pull requests wait for (GitHub runs 5 at once), and the tests are a third of this job's time.
+  # `main-health.yml` opens an issue when main fails.
   build-macos:
     name: Build & Test (macOS)
     needs: changes
@@ -188,12 +194,31 @@ jobs:
           path: .build
           key: ${{ steps.spm-cache.outputs.cache-primary-key }}
 
+      - name: Choose the tests for this pull request
+        id: choose
+        if: github.event_name == 'pull_request'
+        env:
+          CHANGED_FILES: ${{ needs.changes.outputs.swift_core_files }}
+        run: |
+          targets="$(python3 .github/scripts/mac_tests_for_changes.py)"
+          echo "Tests of changed Mac-only code: ${targets:-none}"
+          echo "targets=${targets}" >> "$GITHUB_OUTPUT"
+
+      - name: Run the tests of changed Mac-only code
+        if: steps.choose.outputs.targets != ''
+        env:
+          TARGETS: ${{ steps.choose.outputs.targets }}
+        # Unquoted on purpose: each name is an argument of its own.
+        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (macOS)" -- python3 .github/scripts/run-tests-by-target.py --only $TARGETS -- swift test --skip-build
+
       # One process per test target. In a single one, tests that compute for seconds held all
       # three of Swift's shared threads, and network tests missed their deadlines at random.
       - name: Run tests
+        if: github.event_name != 'pull_request'
         run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (macOS)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --skip-build
 
       - name: Run strict cooperative-pool network tests
+        if: github.event_name != 'pull_request'
         env:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
         run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (macOS)" -- python3 .github/scripts/run-tests-by-target.py --only AfterTalkMCPTests AppleNetworkAssistantTests MacIPGatewayTests PAPProtocolTests AppleTalkP2PTests -- swift test --skip-build
