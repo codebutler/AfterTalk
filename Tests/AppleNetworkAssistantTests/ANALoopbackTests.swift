@@ -419,7 +419,9 @@ struct ANALoopbackTests {
     @Test("The second reply to a retransmitted request does not complete the next request")
     func duplicateReplyIsDropped() async throws {
         let transport = ScriptedTransport()
-        let session = await makeSession(transport, timeout: .seconds(1))
+        // The session waits half this time before it asks again, and then as long for the duplicate.
+        // One second was too short: GitHub's Macs can stand still for several.
+        let session = await makeSession(transport, timeout: .seconds(20))
         async let first = session.emptyTrash()
         while await transport.count(of: ANAOpcodes.emptyTrash) < 2 { try await Task.sleep(for: .milliseconds(5)) }
         await transport.reply(to: ANAOpcodes.emptyTrash, status: 0)

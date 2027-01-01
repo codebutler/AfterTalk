@@ -7,6 +7,7 @@
 #if !os(WASI)
 
 public import AFPServer
+public import AfterTalkChat
 public import AfterTalkClient
 public import AirPrintBridge
 public import AppleTalkCore
@@ -389,6 +390,46 @@ public enum DaemonServiceSnapshots {
             obj["sntp"] = .object(sntpDict)
         }
         return .object(obj)
+    }
+
+    // MARK: - Chat
+
+    /// Names and texts come from anyone on the network.
+    public static func encodeChatSnapshot(_ s: ChatServerSnapshot, serviceID: String) -> DaemonValue {
+        .object([
+            "service_id": .string(serviceID),
+            "kind": .string("chat"),
+            "is_running": .bool(s.isRunning),
+            "room": .string(s.roomName),
+            "zone": .string(s.zone),
+            "nickname": s.nickname.map { .string($0) } ?? .null,
+            "bound_address": s.boundAddress.map { .string("\($0.network).\($0.node).\($0.socket)") } ?? .null,
+            "message_count": .int(s.messageCount),
+            "last_message_id": .int(Int(s.lines.last?.id ?? 0)),
+            "users": .array(s.users.map { user in
+                .object([
+                    "nickname": .string(user.nickname),
+                    "is_online": .bool(user.presence == .online),
+                    "last_active": .string(user.lastActive.ISO8601Format()),
+                ])
+            }),
+        ])
+    }
+
+    public static func encodeChatLine(_ line: ChatLine) -> DaemonValue {
+        let kind = switch line.event {
+        case .message: "message"
+        case .action: "action"
+        case .presence(.online): "joined"
+        case .presence: "left"
+        }
+        return .object([
+            "id": .int(Int(line.id)),
+            "date": .string(line.date.ISO8601Format()),
+            "kind": .string(kind),
+            "nickname": .string(line.nickname),
+            "text": .string(line.text),
+        ])
     }
 
     public static func encodeNetBootImage(_ img: NetBootImageSet) -> DaemonValue {

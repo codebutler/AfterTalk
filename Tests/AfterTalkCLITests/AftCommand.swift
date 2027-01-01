@@ -60,11 +60,12 @@ struct AftComputer: Sendable {
         return try await running.result(timeout: timeout)
     }
 
-    /// Starts a command that keeps running, such as a server.
+    /// Starts a command that keeps running, such as a server. With `nil` as its `input` it waits for
+    /// input that never comes, as in a terminal where nobody types.
     func start(
         _ arguments: [String],
         environment: [String: String] = [:],
-        input: String = ""
+        input: String? = ""
     ) throws -> RunningCommand {
         // A finished test must not leave traces of the developer's own settings in the result, and
         // must not send anything to the internet.
@@ -87,11 +88,12 @@ struct AftComputer: Sendable {
     func whileRunning<T>(
         _ arguments: [String],
         environment: [String: String] = [:],
+        input: String? = "",
         exitCode: Int32? = 0,
         isReady: () async throws -> Bool,
         body: () async throws -> T
     ) async throws -> T {
-        let server = try start(arguments, environment: environment)
+        let server = try start(arguments, environment: environment, input: input)
         do {
             let deadline = ContinuousClock.now + .seconds(45)
             while try await !isReady() {
@@ -159,12 +161,14 @@ final class RunningCommand: Sendable {
     private let files: URL
     private let exit = ExitCode()
     private let processID: pid_t
+    /// Stays open as long as this command, when it has no input.
+    private let terminal = Pipe()
 
-    fileprivate init(_ arguments: [String], environment: [String: String], directory: URL, input: String) throws {
+    fileprivate init(_ arguments: [String], environment: [String: String], directory: URL, input: String?) throws {
         self.arguments = arguments
         files = try makeTempDir("aft-cli-output")
         let names = ["in", "out", "err"].map(files.appendingPathComponent)
-        try Data(input.utf8).write(to: names[0])
+        try Data((input ?? "").utf8).write(to: names[0])
         try Data().write(to: names[1])
         try Data().write(to: names[2])
 
@@ -173,7 +177,11 @@ final class RunningCommand: Sendable {
         process.arguments = arguments
         process.environment = environment
         process.currentDirectoryURL = directory
-        process.standardInput = try FileHandle(forReadingFrom: names[0])
+        if input == nil {
+            process.standardInput = terminal
+        } else {
+            process.standardInput = try FileHandle(forReadingFrom: names[0])
+        }
         process.standardOutput = try FileHandle(forWritingTo: names[1])
         process.standardError = try FileHandle(forWritingTo: names[2])
         process.terminationHandler = { [exit] in exit.set($0.terminationStatus) }

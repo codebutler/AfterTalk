@@ -110,6 +110,9 @@ jobs:
           - name: desktop 2
             id: desktop-2
             run: live_tests.py --shard 2/2 --print-screenshots
+          - name: chat
+            id: chat
+            run: live_tests.py chat-7.5.5 --print-screenshots
           - name: start from the network
             id: netboot
             run: live_netboot_test.py --print-screenshots

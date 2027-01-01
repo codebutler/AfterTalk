@@ -24,6 +24,7 @@ let managedServiceTypes: [any ManagedService.Type] = [
     MacIPService.self,
     ARAPService.self,
     TimeServerService.self,
+    ChatService.self,
     PacketMonitorService.self,
 ]
 

@@ -600,6 +600,56 @@ let serviceContractAnswers: [String: String] = [
         service_id = "it"
         stopped = true
         """#,
+    "chat": #"""
+        # start
+        bound_address = *
+        is_running = true
+        kind = "chat"
+        last_message_id = 1
+        message_count = 0
+        nickname = "Host"
+        room = "Lounge"
+        service_id = "it"
+        users[0].is_online = true
+        users[0].last_active = *
+        users[0].nickname = "Host"
+        zone = "*"
+        # send_message
+        sent = true
+        service_id = "it"
+        # send_message
+        error: The message is empty.
+        # send_message
+        error: 'text' is required for send_message.
+        # list_messages
+        messages[0].date = *
+        messages[0].id = 2
+        messages[0].kind = "action"
+        messages[0].nickname = "Host"
+        messages[0].text = "waves"
+        service_id = "it"
+        # list_messages
+        error: Invalid limit 0; expected a whole number from 1 to 500.
+        # dance
+        error: Unsupported action 'dance' for service kind 'chat'.
+        # status
+        bound_address = *
+        is_running = true
+        kind = "chat"
+        last_message_id = 2
+        message_count = 1
+        nickname = "Host"
+        room = "Lounge"
+        service_id = "it"
+        users[0].is_online = true
+        users[0].last_active = *
+        users[0].nickname = "Host"
+        zone = "*"
+        # stop
+        kind = "chat"
+        service_id = "it"
+        stopped = true
+        """#,
     "macip": #"""
         # start
         active_tcp = 0
