@@ -14,7 +14,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -50,7 +50,9 @@ def main() -> int:
     program = work / "program.bin"
     program.write_bytes(named(args.program.read_bytes(), NAME))
     set_clock(14, 25)
+    os.environ["AFTERTALK_NO_TELEMETRY"] = "1"
     macs: Dict[str, Mac] = {}
+    booted: List[Mac] = []
     with Network("aftp") as network:
         # The computer's name is above the people.
         command = ["unshare", "--uts", "sh", "-c", 'hostname Studio && exec "$@"', "aft", str(args.aft.resolve()),
@@ -63,6 +65,7 @@ def main() -> int:
                 macs[name].prepare()
                 install(macs[name], program)
                 macs[name].boot()
+                booted.append(macs[name])
             grace, alan = macs["Grace"], macs["Alan"]
             join(grace, "Grace", room)
             say(grace, "Hello! :wave: Is anyone else on the LAN tonight?", room, "Grace: Hello!")
@@ -84,9 +87,12 @@ def main() -> int:
                 mac.move(mac.width - 2, mac.height // 2)  # The pointer is not in the way there
                 time.sleep(1)
                 mac.screenshot("conversation")
+        except Exception:
+            for mac in booted:
+                mac.screenshot("failure")
+            raise
         finally:
             for mac in macs.values():
-                mac.screenshot("end")
                 mac.stop()
             room.stop()
             print(room.text()[-3000:])
