@@ -8,6 +8,22 @@ import { toMacKeyCode } from './basilisk-keymap.mjs';
 const MAC_COMMAND = 0x37;
 const MAC_MODIFIERS = new Set([MAC_COMMAND, 0x38, 0x39, 0x3a, 0x3b, 0x3e]);
 
+/** Page controls that use keys themselves. */
+const KEY_CONTROLS = 'input, textarea, select, button, a[href], summary, [contenteditable]:not([contenteditable="false"])';
+
+/**
+ * Whether the keys belong to a control of the page, such as the address field of the network panel or
+ * a button. The Mac's window stays the active one while such a control is used.
+ *
+ * @param {Element} canvas - The Mac's screen
+ * @param {Element|null} [focused]
+ */
+export function isPageControlFocused(canvas, focused = document.activeElement) {
+  if (!focused?.closest?.(KEY_CONTROLS)) return false;
+  // The buttons in the title bar of the Mac's own window leave the keys to the Mac.
+  return !canvas.closest?.('.mac-window')?.contains(focused);
+}
+
 /**
  * Keeps track of the keys that the Mac believes are down, because their key-up can be lost: it goes
  * to another window, or the browser never sends it. Browsers on a Mac send none for a letter that is

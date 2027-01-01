@@ -46,6 +46,8 @@ final class WASIMCPBridge {
         let session: AFPSession
         let readOnly: Bool
         var openedVolumes: [String]
+        /// By volume name in lower case, for opening a volume again after another one.
+        var volumePasswords: [String: String] = [:]
     }
 
     struct ManagedANASession {

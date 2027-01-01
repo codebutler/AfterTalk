@@ -68,7 +68,7 @@ func mapDaemonErrorToMCP(_ error: any Error) -> any Error {
         return AfterTalkMCPError.invalidArgument(msg)
     case .operationFailed(let msg), .unauthorized(let msg):
         return AfterTalkMCPError.operationFailed(msg)
-    case .unsupportedSchemaVersion, .configAlreadyExists, .configNotFound:
+    case .unsupportedSchemaVersion, .configAlreadyExists, .configNotFound, .accessDenied:
         return AfterTalkMCPError.operationFailed(daemonErr.localizedDescription)
     }
 }

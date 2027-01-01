@@ -12,7 +12,7 @@ import {
 } from './basilisk-protocol.mjs';
 import { ETHER_RING_BYTES, createEtherRingWriter } from './basilisk-ether-ring.mjs';
 import { toMacKeyCode } from './basilisk-keymap.mjs';
-import { createGuestKeys } from './guest-keys.mjs';
+import { createGuestKeys, isPageControlFocused } from './guest-keys.mjs';
 
 const CLIPBOARD_BUFFER_SIZE = 10240;
 
@@ -362,7 +362,7 @@ export async function startBasiliskMachine({
   const releaseHeldKeys = () => keys.releaseAll();
 
   const onKeyDown = (e) => {
-    if (paused || !isFocused()) return;
+    if (paused || !isFocused() || isPageControlFocused(canvas)) return;
     if (keys.keydown(e)) e.preventDefault();
   };
 

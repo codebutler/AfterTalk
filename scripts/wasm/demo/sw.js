@@ -31,8 +31,9 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Keep heavy immutable emulator/disk assets cacheable while ensuring HTML/JS refresh cleanly.
-  const isImmutableAsset = /\.(wasm|rom|dsk|img|ttf|png)$/i.test(url.pathname);
+  // Disks and pictures can come from the cache. Scripts and programs keep their names in every
+  // version and only work together, so the browser has to ask for those each time.
+  const isImmutableAsset = /\.(rom|dsk|img|ttf|png)$/i.test(url.pathname);
   const fetchPromise = isImmutableAsset
     ? fetch(req)
     : fetch(req, { cache: 'no-cache' });
