@@ -28,6 +28,9 @@ public actor LocalMCPHTTPServer {
     private struct SessionEntry {
         let server: Server
         let transport: StatefulHTTPServerTransport
+        /// The bearer credential that opened the session; later requests must send the same one,
+        /// so a client cannot reach another client's session (and its bound identity) by its ID.
+        let credential: String
         var lastUsed = Date()
         var inFlight = 0
     }
@@ -228,7 +231,9 @@ public actor LocalMCPHTTPServer {
         }
 
         if let id = request.value(forHeader: HTTPHeaderName.sessionID) {
-            guard var entry = sessions[id] else {
+            guard var entry = sessions[id],
+                  constantTimeEqual(entry.credential.utf8, (Self.bearerCredential(authorization) ?? "").utf8)
+            else {
                 return .error(statusCode: 404, .invalidRequest("Session not found"))
             }
             entry.lastUsed = Date()
@@ -284,7 +289,12 @@ public actor LocalMCPHTTPServer {
             return .error(statusCode: 503, .internalError("Server is shutting down."))
         }
         if let id = response.headers[HTTPHeaderName.sessionID], case .stream = response.body {
-            sessions[id] = SessionEntry(server: server, transport: transport, inFlight: 1)
+            sessions[id] = SessionEntry(
+                server: server,
+                transport: transport,
+                credential: Self.bearerCredential(authorization) ?? "",
+                inFlight: 1
+            )
             return tracked(response) { await self.finishInFlight(id) }
         }
         await server.stop()

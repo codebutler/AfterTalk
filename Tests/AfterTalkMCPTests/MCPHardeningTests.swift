@@ -860,7 +860,14 @@ struct MCPHardeningTests {
         try await Task.sleep(for: .milliseconds(500))
         #expect(await store.snapshot().pendingApprovals.isEmpty)
         for pending in await store.snapshot().pendingApprovals { await store.deny(requestID: pending.id) }
-        #expect(try await session.value.statusCode == 200)
+        let opened = try await session.value
+        #expect(opened.statusCode == 200)
+
+        // The session answers only to the credential that opened it.
+        let sessionID = try #require(opened.value(forHTTPHeaderField: "Mcp-Session-Id"))
+        #expect(try await post(port, Self.ping, session: sessionID, authorization: "Bearer \(tokenViewer)").statusCode == 404)
+        #expect(try await post(port, Self.ping, session: sessionID).statusCode == 404)
+        #expect(try await post(port, Self.ping, session: sessionID, authorization: "Bearer \(tokenA)").statusCode == 200)
 
         // Another approved client claiming A's name stays itself.
         _ = try await statelessCall(id: 3, claiming: "A", bearer: tokenViewer)
