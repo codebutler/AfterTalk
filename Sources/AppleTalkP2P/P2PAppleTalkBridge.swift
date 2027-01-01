@@ -42,6 +42,13 @@ public enum P2PControlMessage: Codable, Equatable, Sendable {
     case goodbye
     /// The exchange between two nodes that have the Lobby turned on (section 11).
     case lobby(LobbyMessage)
+
+    /// The JSON for the channel. `/` stays as it is: a backslash before each one in Base64 can make a message too long.
+    func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        return try encoder.encode(self)
+    }
 }
 
 // MARK: - P2P Wire-Level Policy Filter
@@ -449,8 +456,7 @@ public actor P2PRouterPort: RouterPort {
     // MARK: - Internal Control & DDP Handling
 
     private func sendControl(_ message: P2PControlMessage) async throws {
-        let data = try JSONEncoder().encode(message)
-        try await link.sendControl(data)
+        try await link.sendControl(message.encoded())
     }
 
     private func syncLocalRoutesToPeer() async {

@@ -1068,6 +1068,26 @@ struct P2PLinkAndGuestTests {
         await bob.close()
     }
 
+    @Test("A message that is too long is refused, and the channel goes on", .timeLimit(.minutes(1)))
+    func longMessage() async throws {
+        let (alice, bob) = try await transportPair()
+        let answer = try await bob.acceptOfferAndCreateAnswerSDP(alice.createOfferSDP(gatherTimeoutMs: 1200), gatherTimeoutMs: 1200)
+        try await alice.applyAnswerSDP(answer)
+        #expect(await poll {
+            let a = await alice.connectionState().isConnected, b = await bob.connectionState().isConnected
+            return a && b
+        })
+        let longest = Data(repeating: 1, count: WebRTCDataChannelTransport.maxMessageBytes - SecureRecord.overhead)
+        await #expect(throws: PeerTransportError.self) { try await alice.sendControl(longest + [1]) }
+        try await alice.sendControl(longest)
+        try await alice.sendControl(Data([2]))
+        var messages = bob.incomingControl.makeAsyncIterator()
+        #expect(await messages.next() == longest)
+        #expect(await messages.next() == Data([2]))
+        await alice.close()
+        await bob.close()
+    }
+
     @Test("Channels stay closed without keys, and end when the two sides have different ones", .timeLimit(.minutes(1)))
     func channelKeys() async throws {
         let alice = try identity(103).peerID, bob = try identity(104).peerID

@@ -365,6 +365,9 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     /// Largest DDP datagram: a 13-byte long header and 586 bytes of data (*Inside AppleTalk,
     /// 2nd Ed.*, Ch. 4, "DDP packet format").
     static let maxDatagramBytes = 599
+
+    /// The longest message on any channel, with the encryption (`docs/P2P_PROTOCOL.md` §4.1).
+    static let maxMessageBytes = 262_144
     /// Standard DataChannel label for ordered reliable P2P control messages.
     public static let ctrlChannelLabel = "ctrl"
     /// Standard DataChannel label for ordered reliable remote daemon admin & tunnels.
@@ -529,7 +532,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
                     cfg.enableIceTcp = false
                     cfg.enableIceUdpMux = false
                     cfg.disableAutoNegotiation = true
-                    cfg.maxMessageSize = 262_144
+                    cfg.maxMessageSize = Int32(Self.maxMessageBytes)
 
                     let handle = rtcCreatePeerConnection(&cfg)
                     guard handle >= 0 else { return handle }
@@ -1063,7 +1066,12 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         return security
     }
 
+    /// - Throws: ``PeerTransportError/invalidPacket`` for a message that is too long. It must not be sealed first: the
+    ///   other side closes the connection when a record is missing (`docs/P2P_PROTOCOL.md` §4.4).
     private func sendBinary(_ message: Data, on dc: Int32, sealer: ChannelSealer? = nil) async throws {
+        guard message.count + (sealer == nil ? 0 : SecureRecord.overhead) <= Self.maxMessageBytes else {
+            throw PeerTransportError.invalidPacket
+        }
         let err: Int32 = try await runOnRTCQueue {
             let payload = try sealer?.seal(message) ?? message
             let count = payload.count
