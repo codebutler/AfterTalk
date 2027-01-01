@@ -30,7 +30,7 @@ import Utilities
 /// Verified in `pef_0_Host.TCPIPOTTransport.ppc.pef @ 0x1000eb7c, 0x1000f4e4`
 /// (`docs/reverse-engineering/11-timbuktu.md` §2): Timbuktu TCP service streams carry zero
 /// transport-level framing headers.
-final class WASITimbuktuTCPStream: TimbuktuStreamTransport, @unchecked Sendable {
+final class WASITimbuktuTCPStream: TimbuktuStreamTransport, @unchecked Sendable { // The browser module has one thread.
     private let connection: WASIVNetTCPConnection
     private var leftover = Data()
     private var closed = false
@@ -87,7 +87,7 @@ final class WASITimbuktuTCPStream: TimbuktuStreamTransport, @unchecked Sendable 
 ///   (default) or `1419` with zero extra framing header and automatic retransmission.
 /// - Control / Observe / Send service streams connect over raw TCP to the dynamic port returned
 ///   in the `0x0023 / 0x07` or `0x0020 / 0x00` reply.
-final class WASITimbuktuTCPTransportProvider: TimbuktuTransportProvider, @unchecked Sendable {
+final class WASITimbuktuTCPTransportProvider: TimbuktuTransportProvider, @unchecked Sendable { // The browser module has one thread.
     let host: String
     let udpPort: UInt16
 
@@ -179,7 +179,7 @@ final class WASITimbuktuTCPTransportProvider: TimbuktuTransportProvider, @unchec
 ///   falling back to an ephemeral port if unavailable.
 /// - Reports `10.0.2.1:<boundPort>` as `localNetAddress` so `0x23 sub=1` `observerAddress`
 ///   routes `0x03` framebuffer datagrams cleanly back to `VirtualTCPIPRouter`.
-final class WASIANAUDPTransport: ANADatagramTransport, @unchecked Sendable {
+final class WASIANAUDPTransport: ANADatagramTransport, @unchecked Sendable { // The browser module has one thread.
     let transportKind: ANATransportKind = .udpIPv4
     let maxPayloadSize: Int = ANAConstants.maxUDPPayloadSize
     let localNetAddress: ANANetAddress
@@ -265,7 +265,7 @@ final class WASIANAUDPTransport: ANADatagramTransport, @unchecked Sendable {
 /// Mac OS 9.2.2 `'PPCT'` v0 handshake, COBS-ZPE 20-byte-trailer framing, PBKDF2-DES auth,
 /// chained 16-byte-inner HMAC-SHA1 verification, `'LPRT'`/`'LRSP'` listing, and AppleEvent
 /// send/reply directly over `VirtualTCPIPRouter` (`10.0.2.0/24` guests or Wisp TCP).
-final class WASIEPPCByteStream: EPPCByteStream, @unchecked Sendable {
+final class WASIEPPCByteStream: EPPCByteStream, @unchecked Sendable { // The browser module has one thread.
     private let connection: WASIVNetTCPConnection
 
     private init(connection: WASIVNetTCPConnection) {
@@ -503,7 +503,7 @@ actor WASILPRServer {
 /// WASI virtual-network ``AURPWireLink`` backed by ``WASIVNetUDPSocket`` (UDP port `387`,
 /// RFC 1504 §2.5), enabling `AURPTunnelService` and `AURPRouterPort` to peer with `10.0.2.0/24`
 /// guests or public AURP routers (GlobalTalk / Apple Internet Router / jrouter) over Wisp UDP.
-final class WASIAURPUDPWireLink: AURPWireLink, @unchecked Sendable {
+final class WASIAURPUDPWireLink: AURPWireLink, @unchecked Sendable { // The browser module has one thread.
     let peerHost: String
     let peerPort: UInt16
     let localPort: UInt16

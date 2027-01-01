@@ -11,16 +11,17 @@ import AfterTalkMCP
 import Shared
 import AppleTalkP2P
 import AfterTalkClient
+import Utilities
 
 /// Answers the MCP calls that depend on the running app. All others go to ``standalone``.
-final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
+final class GUIMCPBackend: AfterTalkMCPBackend {
     typealias Value = MCP.Value
     let standalone: StandaloneMCPBackend
     var eventBus: MCPEventBus { standalone.eventBus }
 
-    weak var appState: AppState?
-    private let aliasLock = NSLock()
-    private var guiServiceAliases: [String: String] = [:]
+    weak let appState: AppState?
+    /// The app's own service ID for each ID that a caller chose.
+    private let guiServiceAliases = Locked<[String: String]>([:])
 
     init(appState: AppState, configuration: MCPConfiguration) {
         self.appState = appState
@@ -32,20 +33,20 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
 
     func resolveGUIServiceID(_ serviceID: String) -> String? {
         if serviceID.hasPrefix("gui:") { return serviceID }
-        return aliasLock.withLock { guiServiceAliases[serviceID] }
+        return guiServiceAliases.withLock { $0[serviceID] }
     }
 
     func registerAlias(_ customID: String?, for canonicalGUIID: String) -> String {
         guard let customID, !customID.isEmpty, customID != canonicalGUIID else {
             return canonicalGUIID
         }
-        aliasLock.withLock { guiServiceAliases[customID] = canonicalGUIID }
+        guiServiceAliases.withLock { $0[customID] = canonicalGUIID }
         return customID
     }
 
     func clearAliases(for canonicalGUIID: String) {
-        aliasLock.withLock {
-            guiServiceAliases = guiServiceAliases.filter { $0.value != canonicalGUIID }
+        guiServiceAliases.withLock { aliases in
+            aliases = aliases.filter { $0.value != canonicalGUIID }
         }
     }
 

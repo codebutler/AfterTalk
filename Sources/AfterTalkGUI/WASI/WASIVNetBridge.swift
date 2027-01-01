@@ -169,7 +169,7 @@ enum WASIVNetError: Error, LocalizedError, Sendable {
 }
 
 /// One bidirectional virtual TCP stream backed by `VirtualTCPIPRouter` (`10.0.2.1`).
-final class WASIVNetTCPConnection: @unchecked Sendable {
+final class WASIVNetTCPConnection: @unchecked Sendable { // The browser module has one thread.
     let id: Int32
     let remoteHost: String
     let remotePort: UInt16
@@ -315,7 +315,7 @@ final class WASIVNetTCPConnection: @unchecked Sendable {
 }
 
 /// Virtual TCP listener bound on `10.0.2.1:<port>` inside `VirtualTCPIPRouter`.
-final class WASIVNetTCPListener: @unchecked Sendable {
+final class WASIVNetTCPListener: @unchecked Sendable { // The browser module has one thread.
     let id: Int32
     let port: UInt16
     let incoming: AsyncStream<WASIVNetTCPConnection>
@@ -365,7 +365,7 @@ struct WASIVNetUDPDatagram: Sendable {
 }
 
 /// Virtual UDP socket bound on `10.0.2.1:<port>` with optional IPv4 multicast memberships.
-final class WASIVNetUDPSocket: @unchecked Sendable {
+final class WASIVNetUDPSocket: @unchecked Sendable { // The browser module has one thread.
     let id: Int32
     let port: UInt16
     let incoming: AsyncStream<WASIVNetUDPDatagram>
@@ -506,7 +506,7 @@ enum WASIVNetHTTPFetcher {
 
 /// Dispatches JS-to-WASI virtual network callbacks (`aftertalk_vnet_on_*` and
 /// `aftertalk_p2p_on_state_json`) to their registered Swift objects.
-final class WASIVNetRegistry: @unchecked Sendable {
+final class WASIVNetRegistry: @unchecked Sendable { // The browser module has one thread.
     static let shared = WASIVNetRegistry()
 
     private var listeners: [Int32: WASIVNetTCPListener] = [:]

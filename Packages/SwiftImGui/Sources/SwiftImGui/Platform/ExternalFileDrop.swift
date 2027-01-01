@@ -8,6 +8,7 @@ import CImGui
 import Foundation
 
 /// Live state of an external OS file drag hovering over an application window.
+/// Safe to share: `ImVec2` is two numbers, but comes from C++ and is not marked `Sendable`.
 public struct ExternalFileDragState: Equatable, @unchecked Sendable {
     public var isActive: Bool
     /// Native window key (e.g. `"###aftertalk_main"`) in multi-window mode, or `nil` in single-window / WASI mode.
@@ -46,6 +47,7 @@ public struct ExternalFileDragState: Equatable, @unchecked Sendable {
 }
 
 /// Completed OS-level external file drop event carrying all dropped URLs and exact drop coordinates.
+/// Safe to share: `ImVec2` is two numbers, but comes from C++ and is not marked `Sendable`.
 public struct ExternalFileDropEvent: @unchecked Sendable {
     public let urls: [URL]
     /// Native window key where the drop occurred in multi-window mode, or `nil` in single-window / WASI mode.
