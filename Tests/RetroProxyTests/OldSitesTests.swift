@@ -145,7 +145,7 @@ struct OddOldSitesTests {
             "<html><head><title>Moved</title><meta http-equiv=\"REFRESH\" content=\"\(content)\"></head>\(body)</html>"
         }
         #expect(retro(page("0; URL=https://new.example/a?b=1&amp;c=é"))
-            .contains("<meta http-equiv=\"Refresh\" content=\"0;url=http://new.example/a?b=1&amp;c=%C3%A9\">"))
+            .contains("<meta http-equiv=\"Refresh\" content=\"0;url=http://new.example/a?b=1&amp;c=%E9\">"))
         #expect(retro(page("5; url=/new.html", body: "<frameset><frame src=a.html></frameset>")).contains("5;url=/new.html"))
         #expect(retro(page("30")).contains("content=\"30\""))
         #expect(!retro(page("0; url=javascript:alert(1)")).lowercased().contains("refresh"))

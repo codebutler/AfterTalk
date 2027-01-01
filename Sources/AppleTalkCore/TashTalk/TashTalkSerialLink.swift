@@ -222,7 +222,7 @@ public actor TashTalkSerialLink {
             try await stream.write(wire)
         } catch {
             guard canReconnect else { throw error }
-            linkLogger.warning("TashTalk '\(name)' could not send: \(error.localizedDescription)")
+            linkLogger.warning("TashTalk '\(name)' could not send: \(error)")
             await handleDisconnect(of: stream)
         }
     }
