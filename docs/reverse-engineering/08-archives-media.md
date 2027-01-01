@@ -12,7 +12,7 @@
 
 ## 1. Analyzed Classic Mac OS Binaries & Provenance
 
-All binaries were extracted read-only from authentic Apple and Aladdin Systems Classic Mac OS distribution media under `/Volumes/mediaz/Retro Mac/` and analyzed in Ghidra 11.3.2 (`aftertalk-ghidra:11.3.2`, `--network=none`).
+All binaries were extracted read-only from authentic Apple and Aladdin Systems Classic Mac OS distribution media in our collection of original disks and analyzed in Ghidra 11.3.2 (`aftertalk-ghidra:11.3.2`, `--network=none`).
 
 | Software & Version (`vers` ID 1) | Binary / Fragment / Resource | Arch / Format | Size (Bytes) | SHA-256 | Key Functions / Symbols Analyzed |
 |---|---|---|---:|---|---|
