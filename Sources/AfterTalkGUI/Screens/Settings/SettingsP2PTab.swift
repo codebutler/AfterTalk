@@ -399,14 +399,14 @@ extension SettingsScreen {
         let totalBtnsW = acceptW + rejectW + 8
         SetCursorPosX(max(actionOriginX, actionOriginX + innerWidth - totalBtnsW))
         BeginDisabled(selectedIncoming == nil) { [self] in
-            Button("Accept##p2p_req_accept", size: ImVec2(acceptW, 0)) { [self] in
+            Button("Trust##p2p_req_accept", size: ImVec2(acceptW, 0)) { [self] in
                 if let req = selectedIncoming {
                     p2p.approveRequest(req)
                     p2p.selectedRequestID = nil
                 }
             }
             SameLine(spacing: 8)
-            Button("Reject##p2p_req_reject", size: ImVec2(rejectW, 0)) { [self] in
+            Button("Decline##p2p_req_reject", size: ImVec2(rejectW, 0)) { [self] in
                 if let req = selectedIncoming {
                     p2p.ignoreRequest(req)
                     p2p.selectedRequestID = nil
@@ -637,7 +637,7 @@ extension SettingsScreen {
                 SameLine(spacing: 8)
                 Group {
                     Text(req.displayName)
-                    let dirCopy = req.direction == .incoming ? "Incoming Trust Request" : "Outgoing Trust Request"
+                    let dirCopy = req.direction == .incoming ? "Wants to be a trusted peer" : "Has to agree to be a trusted peer"
                     Caption("\(dirCopy), Zone: \(req.zoneName.isEmpty ? "—" : req.zoneName)")
                 }
 
@@ -708,7 +708,7 @@ extension SettingsScreen {
                                 p2p.showRequestDetailModal = false
                                 CloseCurrentPopup.now()
                             },
-                            DialogButton("Ignore", minWidth: 72) { [self] in
+                            DialogButton("Decline", minWidth: 72) { [self] in
                                 p2p.ignoreRequest(req)
                                 p2p.showRequestDetailModal = false
                                 CloseCurrentPopup.now()
@@ -719,7 +719,7 @@ extension SettingsScreen {
                                 p2p.showRequestDetailModal = false
                                 CloseCurrentPopup.now()
                             },
-                            DialogButton("Approve", minWidth: 88, isDefault: true) { [self] in
+                            DialogButton("Trust", minWidth: 88, isDefault: true) { [self] in
                                 p2p.approveRequest(req)
                                 p2p.showRequestDetailModal = false
                                 CloseCurrentPopup.now()
@@ -731,7 +731,7 @@ extension SettingsScreen {
                     Spacing()
                     Caption(req.isWaitingToBeSent
                         ? "Not sent yet. It is sent once the peer's keys and a relay are found."
-                        : "Waiting for \(req.displayName) to approve your request.")
+                        : "Waiting for \(req.displayName) to agree.")
                     DialogButtonBar(
                         leading: [
                             DialogButton("Cancel Request", minWidth: 118) {

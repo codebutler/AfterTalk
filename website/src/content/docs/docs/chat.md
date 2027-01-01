@@ -113,7 +113,7 @@ Anyone who can reach your AppleTalk network can join the room and read the conve
 
 ## Meet other AfterTalk users in the Lobby
 
-The Lobby is a single chat room shared over the internet by everyone who is [linked as peers](/AfterTalk/docs/peers/): you, your friends, their friends, and so on.
+The Lobby is a single chat room shared over the internet by [trusted peers](/AfterTalk/docs/peers/): you, your friends, their friends, and so on.
 
 1. Turn on Peer Sharing in **Settings → Peers**.
 2. Select **Chat** in the Chooser and double-click **Lobby**.
@@ -127,9 +127,22 @@ Others see you only while the window is open. The list on the right shows each c
 
 Expect to meet people you don’t know. Everyone in the Lobby can see your computer’s name and what you write. If you don’t want strangers to know your own name, leave it out of your [Computer Name](/AfterTalk/docs/transports/#computer-name). They can’t see your peer code, and being in the Lobby together doesn’t give them access to your folders, printers or Macs.
 
-### Link with someone you meet
+### Trust someone you meet
 
-To share files and printers with someone, right-click their computer, choose **Ask to Link…**, then click **Ask**. Only they see your request, in **Settings → Peers → Requests**, and your computers are linked once they approve it. This works even if neither of you is listed in the Directory.
+To share files and printers with someone, right-click their computer, choose **Trust…**, then click **Trust**. They have to agree first: only they see your request, in **Settings → Peers → Requests**, and click **Trust** there. This works even if neither of you is listed in the Directory.
+
+### Check who someone is
+
+Anyone can give a computer any name. To see whether a computer really is your friend’s, right-click it or someone at it in the list and choose **Get Info**. The window shows whether the computer is one of your trusted peers, and its ID. Ask your friend to choose **Get Info** for the first computer in the list, which is their own, and read the ID to you, for example on the phone. If the two match, it’s the right computer.
+
+For your trusted peers you see the Peer ID. Everyone else has a separate Lobby ID there, because the Lobby doesn’t tell strangers your Peer ID. You can select and copy both.
+
+![Get Info for a computer that is not a trusted peer](/AfterTalk/gui/light/chat-info.png)
+![Get Info for a computer that is not a trusted peer](/AfterTalk/gui/dark/chat-info.png)
+
+*Get Info for a computer in the Lobby*
+
+For someone on a vintage Mac, the window also shows the Mac’s model and the AfterTalk computer it’s connected to. If that’s your own computer, you see the Mac’s system version and AppleTalk address too. **Get Info** also works in other chat rooms.
 
 ### Write to one person
 
@@ -139,6 +152,8 @@ While you write to one of your peers, they can see that you’re typing, as long
 
 People you have written with stay in the list for seven days, marked “away” when they aren’t in the Lobby. Double-click them to read the conversation again or write more.
 
+If their computer isn’t one of your trusted peers, a banner at the top of the conversation says so.
+
 ![A conversation in AfterTalk with someone who is not a peer](/AfterTalk/gui/light/chat-message.png)
 ![A conversation in AfterTalk with someone who is not a peer](/AfterTalk/gui/dark/chat-message.png)
 
@@ -146,7 +161,7 @@ People you have written with stay in the list for seven days, marked “away” 
 
 You can only write to people who use AfterTalk. Those on vintage Macs see just the room.
 
-To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. People who wrote in the Lobby stay in the list for a day after they leave, so you can still block them. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. Private messages and link requests it sent in the meantime stay hidden. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
+To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. People who wrote in the Lobby stay in the list for a day after they leave, so you can still block them. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. Private messages and trust requests it sent in the meantime stay hidden. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
 
 ### Vintage Macs in the Lobby
 
@@ -158,7 +173,7 @@ While Peer Sharing is on, vintage Macs on your network can join too: the room **
 aft p2p run --join-lobby
 ```
 
-Others see the name of your computer; add `--name Attic` to use another one. Type `/link Studio` to ask the computer Studio to link with yours.
+Others see the name of your computer; add `--name Attic` to use another one. Type `/trust Studio` to make the computer Studio a trusted peer. The person there has to agree first.
 
 To write to one person, type their computer’s name after `/msg`. `/block` and `/unblock` hide and show what comes from a computer. Put names with spaces in quotes:
 
@@ -172,6 +187,6 @@ Add `--no-lobby-messages-from-anyone` to let only your peers, and people you wro
 
 ### Turn off the Lobby
 
-No central server runs the Lobby. Every linked computer stores the messages of the last week (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, turn off **Show the Lobby** in **Settings → Chat**. In Terminal, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.
+No central server runs the Lobby. Every computer that takes part stores the messages of the last week (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, turn off **Show the Lobby** in **Settings → Chat**. In Terminal, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.
 
 The Lobby isn’t available in the browser yet.

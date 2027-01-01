@@ -1755,11 +1755,7 @@ public actor AFPServerCore {
     public func removeListener(_ id: UUID) async {
         guard let listener = addedListeners.removeValue(forKey: id) else { return }
         await listener.stopAcceptingSessions()
-        await withTaskGroup(of: Void.self) { group in
-            for running in sessionHandlers.values where running.listener === listener {
-                group.addTask { await running.handler.drain(replyTimeout: .seconds(1)) }
-            }
-        }
+        await endSessions(replyTimeout: .seconds(1)) { $0.listener === listener }
         await listener.stopListening()
     }
 
@@ -1920,17 +1916,7 @@ public actor AFPServerCore {
         await dsiTransport?.stopAcceptingSessions()
         #endif
 
-        let running = sessionHandlers.sorted(by: { $0.key < $1.key })
-        await withTaskGroup(of: Void.self) { group in
-            for (_, session) in running {
-                group.addTask { await session.handler.drain(replyTimeout: replyTimeout) }
-            }
-        }
-        // Each drained session is over for the host now, even if a command
-        // the volume never answered is still pending inside it.
-        for (id, session) in running {
-            sessionEnded(id, reason: await session.handler.session.closeReason())
-        }
+        await endSessions(replyTimeout: replyTimeout) { _ in true }
         // Sessions that opened while the stop began.
         for listener in aspListeners {
             await listener.closeAllSessions(reason: .serverStopped)
@@ -1999,7 +1985,22 @@ public actor AFPServerCore {
         graceWaiter = nil
     }
 
-    /// Reported once per session (a stop reports a drained session itself;
+    /// Ends the chosen sessions, each after the reply it still owes (``AFPSessionHandler/drain(replyTimeout:)``,
+    /// *Inside AppleTalk, 2nd Ed.*, Ch. 11 p. 11-36). When this returns they are gone from ``sessions()``, even if a
+    /// command that the volume never answered is still pending inside one: its own run loop ends later.
+    private func endSessions(replyTimeout: Duration, where isChosen: (Running) -> Bool) async {
+        let ending = sessionHandlers.filter { isChosen($0.value) }.sorted { $0.key < $1.key }
+        await withTaskGroup(of: Void.self) { group in
+            for (_, session) in ending {
+                group.addTask { await session.handler.drain(replyTimeout: replyTimeout) }
+            }
+        }
+        for (id, session) in ending {
+            sessionEnded(id, reason: await session.handler.session.closeReason())
+        }
+    }
+
+    /// Reported once per session (``endSessions(replyTimeout:where:)`` reports a drained session itself;
     /// its run loop ending later reports nothing).
     private func sessionEnded(_ id: UInt32, reason: AFPServerSessionEndReason) {
         guard sessionHandlers.removeValue(forKey: id) != nil else { return }

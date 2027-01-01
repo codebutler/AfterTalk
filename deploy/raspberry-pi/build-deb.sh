@@ -60,7 +60,7 @@ Section: net
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: AfterTalk Maintainers <aftertalk@codebutler.com>
-Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1
+Depends: libc6 (>= 2.36), libcurl4, libstdc++6, libgcc-s1
 Recommends: ghostscript, cups-client
 Conflicts: aftertalk-cli, aftertalk
 Replaces: aftertalk-cli, aftertalk

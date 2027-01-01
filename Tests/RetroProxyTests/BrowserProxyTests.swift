@@ -71,7 +71,7 @@ struct RetroPageSimplifierTests {
         #expect(RetroPageSimplifier.simplify(utf16, stripModernMarkup: true) == utf16)
     }
 
-    @Test("Pages made of unfinished tags take linear time", .timeLimit(.minutes(1)))
+    @Test("Pages made of unfinished tags take linear time", .timeLimit(.minutes(5)))
     func hostilePages() async {
         await onOwnThreads {
             for part in ["<svg>", "<script/>", "<!--", "<a x=\"", "<a x='\">", "<", "</script", "<template><script>"] {

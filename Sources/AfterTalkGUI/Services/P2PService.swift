@@ -933,7 +933,7 @@ final class P2PService {
                 connectionStates: snapshot.connectionStates, activeAliases: snapshot.activeAliases,
                 activeGuestPeerIDs: snapshot.activeGuestPeerIDs
             )
-            setTransientFeedback("Approved \(req.displayName).")
+            setTransientFeedback("\(req.displayName) is a trusted peer now.")
             return
         }
         guard let mgr = manager else { return }
@@ -942,7 +942,7 @@ final class P2PService {
             do {
                 _ = try await mgr.approveRequest(peerID: req.peerID, permissions: perms)
                 self.requestDraftPermissions.removeValue(forKey: req.peerID)
-                self.setTransientFeedback("Approved \(req.displayName).")
+                self.setTransientFeedback("\(req.displayName) is a trusted peer now.")
             } catch {
                 self.setTransientFeedback("Could not approve \(req.displayName): \(PlatinumForm.friendlyError(error))")
             }
@@ -1212,7 +1212,7 @@ final class P2PService {
             appendLog(category: "Trust", target: req.displayName, message: "Incoming trust request (\(req.fingerprint))\(noteSuffix)")
             PlatformBridge.postNotification(
                 title: "AfterTalk Peer Request",
-                body: "\(req.displayName) (\(req.fingerprint)) wants to connect\(noteSuffix)"
+                body: "\(req.displayName) (\(req.fingerprint)) wants to be a trusted peer\(noteSuffix)"
             )
         case .trustAutoApproved(let peer):
             appendLog(category: "Trust", target: peer.displayName, message: "Auto-approved via one-time invite link (\(peer.fingerprint)).")
@@ -1223,8 +1223,8 @@ final class P2PService {
         case .trustAccepted(let peer):
             appendLog(category: "Trust", target: peer.displayName, message: "Trust request approved (\(peer.fingerprint)).")
             PlatformBridge.postNotification(
-                title: "AfterTalk Request Approved",
-                body: "\(peer.displayName) approved your request! You can now browse their shares."
+                title: "AfterTalk Trusted Peer",
+                body: "\(peer.displayName) agreed and is a trusted peer now. You can browse their shares."
             )
         case .peerConnected(let peerID, let displayName, let relayed):
             let path = relayed ? "relayed (TURN)" : "direct (ICE)"

@@ -145,12 +145,13 @@ extension P2PManager {
     /// Whether a trusted peer has this Lobby ID.
     public func isLobbyPeer(_ node: Data) -> Bool { trustStore.trustedPeers.contains { $0.lobbyID == node } }
 
-    /// The one computer with this Lobby ID (in hexadecimal) or name.
+    /// The one computer with this Lobby ID (in hexadecimal, also in groups as the app shows it) or name.
     private static func only<Computer>(
         _ name: String, in computers: [Computer], id: (Computer) -> Data, name nameOf: (Computer) -> String,
         peers: Set<Data> = []
     ) throws -> Computer? {
-        if let found = computers.first(where: { id($0).p2pHexString == name.lowercased() }) { return found }
+        let digits = name.lowercased().filter { !$0.isWhitespace }
+        if let found = computers.first(where: { id($0).p2pHexString == digits }) { return found }
         let matches = computers.filter { nameOf($0).caseInsensitiveCompare(name) == .orderedSame }
         var ids: [Data] = []
         for match in matches where !ids.contains(id(match)) { ids.append(id(match)) }

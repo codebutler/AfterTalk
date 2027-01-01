@@ -50,49 +50,35 @@ struct ChatRoomScreen: Screen {
                 messageRow(width: avail.x)
             }
 
-            linkQuestion
+            LinkQuestion(id: window.windowID, computer: window.linkTarget, trigger: window.$asksLink) { [self] in
+                service.askToLink($0, from: window)
+            }
         }
     }
 
-    /// Who the other one is, and what the user can do about it. A peer needs none of that.
+    /// Says that the user should not trust the other computer, also for someone at a vintage Mac behind it.
     @UIBuilder private func personBanner(_ person: ChatCorrespondent) -> Void {
         let id = person.address.node
+        let name = EmojiPictures.readable(person.node)
         if service.isBlocked(id) {
+            let actions = [PlatinumBannerAction("Unblock") { [self] in service.setBlocked(false, id, name: person.node) }]
             PlatinumBanner(
-                id: "chat_blocked", icon: .caution, headline: "You blocked \(person.node).",
-                detail: "You don't see what people there write.",
-                actions: [PlatinumBannerAction("Unblock") { [self] in service.setBlocked(false, id, name: person.node) }]
+                id: "chat_blocked", icon: .caution,
+                headline: PlatinumBanner.line(name, actions: actions) { "\($0) is blocked." }, actions: actions
             )
             Spacing()
         } else if !service.isPeer(id) {
+            let actions = [
+                PlatinumBannerAction("Trust...") { [self] in window.askAboutLink(to: .init(id: id, name: person.node)) },
+                PlatinumBannerAction("Block", tooltip: "Hides everything that comes from \(name). Its user is not told.") { [self] in
+                    service.setBlocked(true, id, name: person.node)
+                },
+            ]
             PlatinumBanner(
-                id: "chat_stranger", icon: .texture(SystemIconTextures.shared.peer16),
-                headline: "\(person.node) is not one of your peers.",
-                detail: "Only the two of you can read this.",
-                actions: [
-                    PlatinumBannerAction("Ask to Link...") { [self] in window.askAboutLink(to: .init(id: id, name: person.node)) },
-                    PlatinumBannerAction(
-                        "Block", tooltip: "Hides everything that comes from \(person.node). Its user is not told."
-                    ) { [self] in service.setBlocked(true, id, name: person.node) },
-                ]
+                id: "chat_stranger", icon: .caution,
+                headline: PlatinumBanner.line(name, actions: actions) { "\($0) is not a trusted peer." }, actions: actions
             )
             Spacing()
-        }
-    }
-
-    @UIBuilder private var linkQuestion: Void {
-        AlertModal(name: "Ask to Link\(window.windowID)", trigger: window.$asksLink) { [self] in
-            let computer = window.linkTarget
-            return Alert(
-                icon: .picture(SystemIconTextures.shared.peers32),
-                message: "Ask \"\(EmojiPictures.readable(computer?.name ?? ""))\" to link with this computer?",
-                detail: "Only its user sees this request, with the name and the peer code of this computer. "
-                    + "If the user approves, the two computers are trusted peers, and share files and printers as set in Peers.",
-                action: Alert.Action(title: "Ask", isEnabled: computer != nil) { [self] in
-                    if let computer { service.askToLink(computer, from: window) }
-                },
-                dismiss: {}
-            )
         }
     }
 
@@ -133,13 +119,18 @@ struct ChatRoomScreen: Screen {
                 MenuItem("Message...", enabled: person != nil) { [self] in
                     if let person { service.openConversation(with: person) }
                 }
-                MenuItem("Ask to Link...", enabled: !isBlocked && !service.isPeer(computer.id)) { [self] in
+                MenuItem("Trust...", enabled: !isBlocked && !service.isPeer(computer.id)) { [self] in
                     window.askAboutLink(to: computer)
                 }
                 Separator()
                 MenuItem("\(isBlocked ? "Unblock" : "Block") \(EmojiPictures.readable(computer.name))") { [self] in
                     service.setBlocked(!isBlocked, computer.id, name: computer.name)
                 }
+            }
+            if window.people.indices.contains(i) {
+                let row = window.people[i]
+                if row.nickname != nil || row.computer != nil { Separator() }
+                MenuItem("Get Info") { [self] in service.showInfo(about: row, in: window) }
             }
         }
     }
