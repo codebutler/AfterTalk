@@ -116,7 +116,8 @@ void GetMachineName(Str31 name) {
         "\pMacintosh", "\pMacintosh XL", "\pMacintosh 512K enhanced", "\pMacintosh Plus", "\pMacintosh SE",
         "\pMacintosh II", "\pMacintosh IIx", "\pMacintosh IIcx", "\pMacintosh SE/30", "\pMacintosh Portable",
         "\pMacintosh IIci", "\p", "\pMacintosh IIfx", "\p", "\p", "\p", "\pMacintosh Classic",
-        "\pMacintosh IIsi", "\pMacintosh LC",
+        "\pMacintosh IIsi", "\pMacintosh LC", "\pMacintosh Quadra 900", "\pPowerBook 170", "\pMacintosh Quadra 700",
+        "\pMacintosh Classic II", "\pPowerBook 100", "\pPowerBook 140", "\pMacintosh Quadra 950", "\pMacintosh LC III",
     };
     Str255 text;
     long model;
@@ -124,8 +125,8 @@ void GetMachineName(Str31 name) {
     if (Gestalt(gestaltMachineType, &model) != noErr || model < 1) return;
     text[0] = 0;
     GetIndString(text, kMachineNames, model);
-    // System 6 may not have the list.
-    if (text[0] == 0 && model <= (long)(sizeof known / sizeof *known)) CopyString(text, known[model - 1], 31);
+    // Not every system has all of them in the list.
+    if ((text[0] == 0 || EqualString(text, known[0], false, true)) && model <= (long)(sizeof known / sizeof *known)) CopyString(text, known[model - 1], 31);
     CopyString(name, text, 31);
 }
 

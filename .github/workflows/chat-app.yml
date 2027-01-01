@@ -1,4 +1,4 @@
-# Temporary: runs only on this branch. Try 25.
+# Temporary: runs only on this branch. Try 26.
 name: Chat app
 permissions:
   contents: read

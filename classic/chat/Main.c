@@ -11,7 +11,7 @@
 enum {
     kSleep = 6,                  // Ticks between two turns of the event loop
     kExtraStack = 8 * 1024,      // A small Mac gives a program only 8 KB
-    kWaitNextEventTrap = 0xA860, kUnknownTrap = 0xA89F,
+    kWaitNextEventTrap = 0xA860, kUnknownTrap = 0xA89F, kIconDispatchTrap = 0xABC9,
 };
 
 static Boolean gHasWaitNextEvent, gHasAppleEvents;
@@ -243,7 +243,8 @@ static Boolean StartUp(void) {
         return false;
     }
     gHasColor = system.hasColorQD;
-    gHasIcons = Gestalt('icon', &answer) == noErr && (answer & 1) != 0;
+    // System 7.5.5 has them without an answer to Gestalt's 'icon'.
+    gHasIcons = system.systemVersion >= 0x0700 && HasTrap(kIconDispatchTrap);
     gIsPlatinum = gHasColor && Gestalt('appr', &answer) == noErr && (answer & 1) != 0;  // Appearance Manager
     gHasWaitNextEvent = HasTrap(kWaitNextEventTrap);
     gHasAppleEvents = Gestalt('evnt', &answer) == noErr && (answer & 1) != 0;
