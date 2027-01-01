@@ -90,6 +90,15 @@ public actor P2PManager {
     var autoBridgeProbeNotifyTask: Task<Void, Never>?
     let localInterfacesProvider: @Sendable () async -> [String]
 
+    /// Work that waits in between and must not run twice at once.
+    enum Turn: Hashable {
+        case activation(peerID: String)
+        case routerPort(peerID: String)
+        case browserUpdate
+    }
+    /// The work that is going on, with those waiting to do the same.
+    private var turns: [Turn: [CheckedContinuation<Void, Never>]] = [:]
+
     #if os(WASI)
     // MARK: Browser
 
@@ -163,8 +172,6 @@ public actor P2PManager {
     /// Digests of signals already handled, per peer, with the time each may be forgotten.
     var handledSignals: [String: [Data: ContinuousClock.Instant]] = [:]
     var pendingWebRTCTransports: [String: PendingWebRTC] = [:]
-    /// Peers whose session is being set up, with those waiting to set up the next one.
-    var activatingPeers: [String: [CheckedContinuation<Void, Never>]] = [:]
     var inMemoryEstablishingPeers: Set<String> = []
     /// Per-peer monotonic generation bumped on every disconnect/revoke/stop so an in-flight
     /// `activateSession` or `attachPeerRouterPort` cannot resurrect a port after disconnect returns.
@@ -277,6 +284,22 @@ public actor P2PManager {
         guard activeGameLobbySockets != sockets else { return }
         activeGameLobbySockets = sockets
         await propagateGameLobbySockets()
+    }
+
+    /// Runs `work` once all earlier work with the same `turn` is done. It must not ask for that turn again.
+    func taking(_ turn: Turn, _ work: () async -> Void) async {
+        if turns[turn] == nil {
+            turns[turn] = []
+        } else {
+            // The one before hands over directly, so the turn stays taken in between.
+            await withCheckedContinuation { turns[turn]?.append($0) }
+        }
+        await work()
+        if turns[turn]?.isEmpty == false {
+            turns[turn]?.removeFirst().resume()
+        } else {
+            turns[turn] = nil
+        }
     }
 
     func propagateGameLobbySockets() async {
