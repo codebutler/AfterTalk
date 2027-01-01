@@ -549,11 +549,11 @@ struct AFPServerREFixesTests {
         #expect(rootInfo.nodeID == 2)
     }
 
-    @Test("AFPLoginThrottle isolates distinct TCP client IPs and successful login resets per-session loginFailures")
+    @Test("LoginThrottle isolates distinct TCP client IPs and successful login resets per-session loginFailures")
     func loginThrottlePerIPIsolationAndResetOnLogin() async throws {
         // 1. Throttle isolates distinct TCP client keys
-        let throttle = AFPLoginThrottle()
-        for _ in 0..<AFPLoginThrottle.maxFailuresPerClient {
+        let throttle = LoginThrottle()
+        for _ in 0..<LoginThrottle.maxFailuresPerClient {
             throttle.failed("tcp:10.0.0.1")
         }
         #expect(throttle.isLockedOut("tcp:10.0.0.1") == true)

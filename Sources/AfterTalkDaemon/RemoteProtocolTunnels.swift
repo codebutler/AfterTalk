@@ -704,64 +704,6 @@ public actor TunneledPacketMonitorStream {
 
 // MARK: - Daemon-Side Protocol Tunnel Handler
 
-/// AFP commands that a `read_only` admin session may send through a tunnel.
-///
-/// This is a list of what is allowed, so a command that is added later or unknown stays
-/// blocked. Command codes are from *Inside AppleTalk, 2nd Ed.*, Ch. 13, *AppleTalk Filing
-/// Protocol Version 2.1*, and the *Apple Filing Protocol Reference* for AFP 3.x.
-enum ReadOnlyAFPCommands {
-    private static let openFork: UInt8 = 26
-    /// Bit 1 of the FPOpenFork `AccessMode` word asks for write access (*Inside AppleTalk,
-    /// 2nd Ed.*, Ch. 13, FPOpenFork).
-    private static let accessModeWrite: UInt8 = 0x02
-
-    private static let allowed: Set<UInt8> = [
-        1,  // FPByteRangeLock
-        2,  // FPCloseVol
-        3,  // FPCloseDir
-        4,  // FPCloseFork
-        9,  // FPEnumerate
-        10, // FPFlush
-        11, // FPFlushFork
-        14, // FPGetForkParms
-        15, // FPGetSrvrInfo
-        16, // FPGetSrvrParms
-        17, // FPGetVolParms
-        18, // FPLogin
-        19, // FPLoginCont
-        20, // FPLogout
-        21, // FPMapID
-        22, // FPMapName
-        24, // FPOpenVol
-        25, // FPOpenDir
-        26, // FPOpenFork, only without write access
-        27, // FPRead
-        34, // FPGetFileDirParms
-        38, // FPGetSrvrMsg
-        43, // FPCatSearch
-        48, // FPOpenDT
-        49, // FPCloseDT
-        51, // FPGetIcon
-        52, // FPGetIconInfo
-        55, // FPGetAPPL
-        58, // FPGetComment
-        60, // FPReadExt
-        63, // FPLoginExt
-        66, // FPEnumerateExt
-        67, // FPCatSearchExt
-        68, // FPEnumerateExt2
-    ]
-
-    static func permits(_ command: Data) -> Bool {
-        let bytes = Array(command.prefix(12))
-        guard let code = bytes.first, allowed.contains(code) else { return false }
-        guard code == openFork else { return true }
-        // FPOpenFork block: command, flag, volume ID (2), directory ID (4), bitmap (2),
-        // access mode (2, big endian), path. The mode's low byte is at offset 11.
-        return bytes.count == 12 && bytes[11] & accessModeWrite == 0
-    }
-}
-
 /// Daemon-side acceptor wiring Plane 2 `.afp`, `.ddp`, `.timbuktu`, `.eppc`,
 /// `.anaUDP`, and `.packetMonitor` channels to real network sockets and `DaemonSupervisor`.
 public final class DaemonProtocolTunnelHandler: Sendable {
@@ -806,6 +748,8 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         request: BinaryTunnelOpenRequest,
         role: AdminRole
     ) -> BinaryTunnelOpenAck {
+        // It connects to any host and port that this computer can reach, whatever is then read there.
+        if let refusal = Self.adminRequired(role, "AFP") { return refusal }
         guard let host = request.params["host"]?.stringValue, !host.isEmpty else {
             return BinaryTunnelOpenAck(ok: false, error: "AFP tunnel requires 'host'.")
         }
@@ -817,8 +761,6 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         }
         let mode = (request.params["mode"]?.stringValue ?? "rpc").lowercased()
         if mode == "raw_dsi" {
-            // An opaque byte stream to any host and port. Its AFP commands cannot be checked.
-            if let refusal = Self.adminRequired(role, "Raw AFP/DSI (volume mounting)") { return refusal }
             // Raw DSI-over-TCP passthrough for native macOS Finder FSKit / Linux FUSE 3 mount forwarding.
             Task {
                 do {
@@ -830,7 +772,6 @@ public final class DaemonProtocolTunnelHandler: Sendable {
             return BinaryTunnelOpenAck(ok: true, metadata: ["mode": .string("raw_dsi")])
         }
         let txType = (request.params["transport_type"]?.stringValue ?? "tcp").lowercased()
-        let isReadOnly = (role != .admin)
 
         Task {
             let transport: any AFPTransport
@@ -868,25 +809,11 @@ public final class DaemonProtocolTunnelHandler: Sendable {
                         try await transport.openSession()
                         reply = .replyOK(reqID: rid, maxWriteSize: await transport.maximumWriteSize)
                     case .sendCommand(let rid, let cmdData):
-                        guard !isReadOnly || ReadOnlyAFPCommands.permits(cmdData) else {
-                            // The error a server gives when the volume is read-only.
-                            reply = .replyError(
-                                reqID: rid,
-                                message: "This AFP operation requires the 'admin' role.",
-                                afpErrorCode: Int32(AFPResultCode.accessDenied.rawValue),
-                                afpErrorPayload: nil
-                            )
-                            break
-                        }
                         let resp = try await transport.sendAFPCommand(cmdData)
                         reply = .replyData(reqID: rid, data: resp, maxWriteSize: nil)
                     case .sendWrite(let rid, let cmdData, let writeData):
-                        if isReadOnly {
-                            reply = .replyError(reqID: rid, message: "AFP writes require the 'admin' role.", afpErrorCode: nil, afpErrorPayload: nil)
-                        } else {
-                            let resp = try await transport.sendAFPWrite(cmdData, writeData: writeData)
-                            reply = .replyData(reqID: rid, data: resp, maxWriteSize: nil)
-                        }
+                        let resp = try await transport.sendAFPWrite(cmdData, writeData: writeData)
+                        reply = .replyData(reqID: rid, data: resp, maxWriteSize: nil)
                     default:
                         continue
                     }

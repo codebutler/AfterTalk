@@ -377,12 +377,20 @@ actor WASIVFSVolume: AFPServerVolume {
 
         let targetMacName: String
         let targetHostLeaf: String
-        if let newName, !newName.isEmpty {
+        let sourceMacName = Self.macName(Self.lastComponent(of: rel))
+        // A Finder that drags an item with a mangled name sends that name along. It is not a new name.
+        let keepsName = AFPLongNameMangler.isMangledMoveWithoutRename(
+            sourceHostMacName: sourceMacName,
+            sourceNodeID: getOrCreateNodeID(for: rel),
+            clientSourceName: path,
+            clientNewName: newName
+        )
+        if let newName, !keepsName {
             targetMacName = newName
             targetHostLeaf = try Self.hostElement(newName)
         } else {
             targetHostLeaf = Self.lastComponent(of: rel)
-            targetMacName = Self.macName(targetHostLeaf)
+            targetMacName = sourceMacName
         }
 
         let newRel = Self.join(destDirRel, targetHostLeaf)
@@ -821,7 +829,15 @@ actor WASIVFSVolume: AFPServerVolume {
         guard !path.isEmpty else { return baseRel }
         let direct = Self.join(baseRel, try Self.hostElement(path))
         if FileManager.default.fileExists(atPath: fullPath(for: direct)) { return direct }
-        return findMatchingChild(in: baseRel, macName: path).map { Self.join(baseRel, $0) } ?? direct
+        if let matched = findMatchingChild(in: baseRel, macName: path) { return Self.join(baseRel, matched) }
+        // AFP 2.x clients get `name#ID.ext` for a name they can't show (`AFPLongNameMangler`).
+        let mangled = AFPLongNameMangler.nodeID(forMangledName: path) { nodeID in
+            guard let candidate = nodeIDToPath[nodeID], !candidate.isEmpty,
+                  Self.parentRelativePath(of: candidate) == baseRel,
+                  FileManager.default.fileExists(atPath: fullPath(for: candidate)) else { return nil }
+            return Self.macName(Self.lastComponent(of: candidate))
+        }
+        return mangled.flatMap { nodeIDToPath[$0] } ?? direct
     }
 
     private func findMatchingChild(in dirRel: String, macName: String) -> String? {

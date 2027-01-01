@@ -227,7 +227,7 @@ extension FileSharingService {
             onServerStateChanged?(core)
             environment.syncActiveServerCore(core, serverName: name)
             startedAt = Date()
-            networks = [AppleTalkServedNetwork(interface: "wasm0", address: sock.boundAddress)]
+            self.networks = [AppleTalkServedNetwork(interface: "wasm0", address: sock.boundAddress)]
             try? sock.registerNBPName(object: name, type: "AFPServer", zone: "*")
 
             // `start` returns when the server has ended.

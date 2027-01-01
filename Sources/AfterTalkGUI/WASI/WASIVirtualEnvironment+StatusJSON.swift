@@ -445,7 +445,7 @@ extension WASIVirtualEnvironment {
             isRunning: printing?.isRunning ?? false,
             isStarting: printing?.isStarting ?? false,
             printerName: printing?.printerName ?? "",
-            boundAddress: printing?.boundAddress ?? "",
+            boundAddress: printing?.networks.first?.addressText ?? "",
             enableLPR: printing?.enableLPR ?? false,
             boundLPRAddress: printing?.boundLPRAddress ?? "",
             boundLPRPort: printing?.boundLPRPort ?? 0,
