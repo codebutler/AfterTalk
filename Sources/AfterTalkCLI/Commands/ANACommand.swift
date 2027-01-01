@@ -162,7 +162,7 @@ struct ANACommand: AsyncParsableCommand {
         body: (ANASession) async throws -> T
     ) async throws -> T {
         let password = try await auth.resolvePassword()
-        let timeoutDuration = Duration.milliseconds(max(1000, Int(transport.timeout * 1000)))
+        let timeoutDuration = Duration.option(seconds: transport.timeout, atLeast: 1)
 
         if transport.transport == .udp {
             let session = try await ANAClient.connectUDP(
@@ -199,7 +199,7 @@ struct ANACommand: AsyncParsableCommand {
                     zones: client.discovery.zones,
                     targetZone: transport.zone == "*" ? nil : transport.zone,
                     interface: client.interface,
-                    timeout: .milliseconds(max(400, Int(transport.timeout * 1000)))
+                    timeout: Duration.option(seconds: transport.timeout, atLeast: 0.4)
                 )
                 guard let match = discovered.first(where: {
                     AppleTalkNameCodec.equalsCaseInsensitive($0.name, host) || $0.addressString == host
@@ -252,7 +252,7 @@ struct ANACommand: AsyncParsableCommand {
                     targetHost: target,
                     port: transport.port,
                     immediate: true,
-                    timeout: .milliseconds(max(400, Int(transport.timeout * 1000)))
+                    timeout: Duration.option(seconds: transport.timeout, atLeast: 0.4)
                 )
                 if found.isEmpty {
                     printLine("No ANA/ARD workstations responded on UDP \(target):\(transport.port).")
@@ -281,7 +281,7 @@ struct ANACommand: AsyncParsableCommand {
                     zones: client.discovery.zones,
                     targetZone: targetZone,
                     interface: client.interface,
-                    timeout: .milliseconds(max(400, Int(transport.timeout * 1000)))
+                    timeout: Duration.option(seconds: transport.timeout, atLeast: 0.4)
                 )
 
                 if clients.isEmpty {
@@ -322,7 +322,7 @@ struct ANACommand: AsyncParsableCommand {
 
         func run() async throws {
             parent.root.globalOptions.configureLogging()
-            let timeoutDur = Duration.milliseconds(max(1000, Int(transport.timeout * 1000)))
+            let timeoutDur = Duration.option(seconds: transport.timeout, atLeast: 1)
             let status: ANAWorkstationStatus
             if transport.transport == .udp {
                 status = try await ANAClient.pollStatusUDP(host: host, port: transport.port, timeout: timeoutDur)
@@ -751,7 +751,7 @@ struct ANACommand: AsyncParsableCommand {
                 // Optionally inject 0x20 mouse click in control mode, then stop cleanly after duration.
                 let helperTask = Task {
                     if let (cx, cy) = clickPoint {
-                        try? await Task.sleep(for: .milliseconds(1500))
+                        try? await session.waitUntilControllable()
                         try? await session.sendMouseEvent(ANAMouseEvent(x: cx, y: cy, action: .move))
                         try? await Task.sleep(for: .milliseconds(100))
                         try? await session.sendMouseEvent(ANAMouseEvent(x: cx, y: cy, action: .buttonDown))
@@ -911,7 +911,7 @@ struct ANACommand: AsyncParsableCommand {
                     let maxSeconds = max(waitReplySecs ?? 0, holdDurationSecs ?? 0)
                     let stopOnFirstReply = (waitReplySecs != nil && holdDurationSecs == nil)
                     let deadlineTask = Task {
-                        try? await Task.sleep(for: .milliseconds(max(100, Int(maxSeconds * 1000))))
+                        try? await Task.sleep(for: Duration.option(seconds: maxSeconds, atLeast: 0.1))
                         await chat.close()
                     }
                     defer { deadlineTask.cancel() }

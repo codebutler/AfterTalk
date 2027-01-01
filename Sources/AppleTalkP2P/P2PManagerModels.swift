@@ -202,6 +202,22 @@ final class PeerOriginTable: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
+    private var isPublic = false
+
+    /// Whether strangers may use the Public shares of this node (`docs/P2P_PROTOCOL.md` §2.4). A link to a
+    /// Public peer that this user visits makes that peer a guest here too, whatever this node's visibility is.
+    var acceptsGuests: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return isPublic
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            isPublic = newValue
+        }
+    }
 
     func setOrigin(_ origin: AFPSessionOrigin, for peerID: String) {
         updateLive(peerID) { $0.origin = origin }

@@ -73,6 +73,12 @@ public struct AppleScriptToken: Equatable, Sendable {
         if case .word(let w) = kind { return w.lowercased() }
         return nil
     }
+
+    /// `name` without the bars of `|name|`: `|total|` and `total` are the same variable (*AppleScript Language
+    /// Guide*, Ch. 2, "Identifiers").
+    static func bareName(_ name: String) -> String {
+        name.count >= 2 && name.hasPrefix("|") && name.hasSuffix("|") ? String(name.dropFirst().dropLast()) : name
+    }
 }
 
 // MARK: - Syntax Highlighting Token Model
@@ -442,7 +448,8 @@ public enum AppleScriptLexer {
                     location: startLoc
                 )
             }
-            return AppleScriptToken(kind: .word(name), utf8Range: startOff..<utf8Offset, location: startLoc)
+            // The bars stay, because `|name|` is never a word of the language or of a program.
+            return AppleScriptToken(kind: .word("|\(name)|"), utf8Range: startOff..<utf8Offset, location: startLoc)
         }
 
         mutating func scanNumber() -> AppleScriptToken {

@@ -327,6 +327,11 @@ struct QuickLookModelTests {
         #expect(QuickLookSelectionStepper.steppedIndex(current: 1, count: 4, delta: 1, mode: .clamp) == 2)
         #expect(QuickLookSelectionStepper.steppedIndex(current: 3, count: 4, delta: 1, mode: .clamp) == 3)
 
+        // A step of any size is fine
+        #expect(QuickLookSelectionStepper.steppedIndex(current: 2, count: 4, delta: .max, mode: .clamp) == 3)
+        #expect(QuickLookSelectionStepper.steppedIndex(current: 2, count: 4, delta: .min, mode: .clamp) == 0)
+        #expect(QuickLookSelectionStepper.steppedIndex(current: 2, count: 4, delta: 41, mode: .wrap) == 3)
+
         // Wrap mode cycles across both ends
         #expect(QuickLookSelectionStepper.steppedIndex(current: 0, count: 4, delta: -1, mode: .wrap) == 3)
         #expect(QuickLookSelectionStepper.steppedIndex(current: 3, count: 4, delta: 1, mode: .wrap) == 0)

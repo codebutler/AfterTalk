@@ -1254,6 +1254,8 @@ public actor GrayShareServer {
         let adspListener = await ADSPListener.listen(
             on: socket,
             configuration: configuration.adspConfiguration,
+            // One Mac must not take all the sessions.
+            maxConnectionsPerNode: max(1, configuration.maxSessions / 2),
             ownsIO: true
         )
         guard lifecycleGeneration == gen else {
@@ -1348,10 +1350,16 @@ public actor GrayShareServer {
         )
 
         do {
+            var isFirst = true
             while !Task.isCancelled && isRunning {
-                guard let message = try await Self.readEOMMessage(from: connection) else {
+                // Later messages may take long, while the user changes the paper for example.
+                let received = isFirst
+                    ? try await connection.closing(after: .seconds(30), unless: { try await Self.readEOMMessage(from: connection) })
+                    : try await Self.readEOMMessage(from: connection)
+                guard let message = received else {
                     break
                 }
+                isFirst = false
                 guard let result = handler.handleMessage(message) else {
                     break
                 }

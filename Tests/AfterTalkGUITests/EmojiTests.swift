@@ -14,16 +14,26 @@ struct EmojiTests {
         let file = try #require(EmojiPictureFile(data))
         for emoji in EmojiNames.groups.flatMap(\.emoji) {
             let pixels = try #require(file.pixels(of: emoji.scalar.value), "\(emoji.names[0])")
-            #expect(pixels.count == 32 * 32 * 4)
+            #expect(pixels.count == 12 * 12 * 4)
+            // Nothing is half clear, which would look blurred.
+            #expect(stride(from: 3, to: pixels.count, by: 4).allSatisfy { [0, 255].contains(pixels[$0]) })
         }
         // The letters of flags, and a letter of a font.
         #expect(file.has(0x1F1E6) && file.has(0x1F1FF))
         #expect(!file.has(0x41))
     }
 
-    @Test(arguments: [Data(), Data([0, 0, 0, 1]), Data([0xFF, 0xFF, 0xFF, 0xFF]), Data([0, 0, 0, 1, 0, 0, 0, 65, 0, 0, 0, 9])])
+    @Test(arguments: [
+        Data(), Data([0, 0, 0, 1]), Data([0xFF, 0xFF, 0xFF, 0xFF]), Data([0, 0, 0, 2]) + Data(count: 4 * 256 + 4 + 144),
+        Data([2, 0, 0, 0]) + Data(count: 4 * 256 + 4 + 144),
+    ])
     func aDamagedFileIsRefused(_ data: Data) {
         #expect(EmojiPictureFile(data) == nil)
+    }
+
+    @Test func anImpossibleCodePointIsHarmless() {
+        let file = EmojiPictureFile(Data([0, 0, 0, 1]) + Data(count: 4 * 256) + [0x80, 0, 0, 0] + Data(count: 144))
+        #expect(file?.has(0x1F600) == false)
     }
 
     @Test func onlyEmojiWithoutAPictureShowTheirName() {

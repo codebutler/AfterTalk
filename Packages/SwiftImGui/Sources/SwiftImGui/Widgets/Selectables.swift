@@ -104,8 +104,11 @@ public struct Combo: UIComponent {
                 if NativeWindowManager.shared.isPopupOpen(id: popupId) {
                     NativeWindowManager.shared.enqueueComboPopup(id: popupId) {
                         for (i, item) in items.enumerated() {
+                            // Two items may have the same text.
+                            ImGui.PushID(Int32(i))
+                            defer { ImGui.PopID() }
                             let isSelected = (Int(currentItem.value) == i)
-                            if ImGui.Selectable(item, isSelected, 0, ImVec2(0, 0)) {
+                            if ImGui.Selectable(MenuLabel.literal(item), isSelected, 0, ImVec2(0, 0)) {
                                 currentItem.setIfChanged(Int32(i))
                                 NativeWindowManager.shared.closeCurrentOverlay()
                             }
@@ -119,7 +122,8 @@ public struct Combo: UIComponent {
             }
 
             // Single-window / headless mode: standard Dear ImGui Combo.
-            let joined = items.joined(separator: "\0") + "\0"
+            // An empty item would end the list.
+            let joined = items.map { MenuLabel.literal($0) }.joined(separator: "\0") + "\0"
             currentItem.withUnsafeMutablePointer { ptr in
                 _ = ImGui.Combo(label, ptr, joined, heightInItems)
             }

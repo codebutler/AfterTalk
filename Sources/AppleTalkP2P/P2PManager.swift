@@ -61,6 +61,8 @@ public actor P2PManager {
     /// When an approval or revocation that no relay took may be sent again, by peer.
     var noticeRetries: [String: ContinuousClock.Instant] = [:]
     var noticeRetryDelay: Duration = .seconds(30)
+    /// The same for Trust Requests, by request ID.
+    var requestRetries: [String: ContinuousClock.Instant] = [:]
     /// Trusted peers that the user disconnected. They stay so until ``connectPeer(peerID:)`` or the next start.
     var disconnectedPeers: Set<String> = []
     weak var attachedAFPServer: AFPServerCore?
@@ -116,6 +118,7 @@ public actor P2PManager {
         self.config = config
         self.localInterfacesProvider = localInterfacesProvider ?? { P2PAutoLANBridgeBuilder.defaultLocalInterfaces() }
         self.autoBridgeStatus = config.autoLANBridge.enabled ? .standby : .disabled
+        peerOriginTable.acceptsGuests = config.visibility == .publicOpen
         self.datagramService = P2PAppleTalkService(
             virtualNetwork: identity.defaultVirtualNetwork,
             localNode: identity.defaultVirtualNode,
@@ -206,7 +209,7 @@ public actor P2PManager {
         self.config = config
         self.signaling = signaling ?? NostrRelayPool(relayURLs: config.relays)
         self.lobby = Self.makeLobby(identity: identity, trustStore: trustStore, nodeName: config.displayName)
-        self.lobbyMail = LobbyMail(lobby, storage: Self.lobbyStorage(trustStore, file: "lobby-messages.json"))
+        self.lobbyMail = LobbyMail(lobby, storage: Self.lobbyStorage(trustStore, file: "lobby-messages.json"), peers: Self.lobbyPeers(trustStore))
         self.inMemoryPeerNetwork = inMemoryPeerNetwork
         self.enableSTUN = enableSTUN
         self.localInterfacesProvider = localInterfacesProvider ?? { P2PAutoLANBridgeBuilder.defaultLocalInterfaces() }
@@ -215,6 +218,7 @@ public actor P2PManager {
         }
         self.autoBridgeSoftSeedTimeout = autoLANBridgeSoftSeedTimeout
         self.autoBridgeStatus = config.autoLANBridge.enabled ? .standby : .disabled
+        peerOriginTable.acceptsGuests = config.visibility == .publicOpen
         self.datagramService = P2PAppleTalkService(
             virtualNetwork: identity.defaultVirtualNetwork,
             localNode: identity.defaultVirtualNode,
@@ -239,6 +243,7 @@ public actor P2PManager {
         let old = config
         mutate(&config)
         let new = config
+        peerOriginTable.acceptsGuests = config.visibility == .publicOpen
         #if !os(WASI)
         // Set before the first `await`, so that no announcement with the new settings goes to the old relays.
         if new.relays != old.relays { relayChangesInProgress += 1 }
@@ -261,6 +266,7 @@ public actor P2PManager {
     public func setVisibility(_ visibility: PeerVisibility) async {
         let old = config
         config.visibility = visibility
+        peerOriginTable.acceptsGuests = visibility == .publicOpen
         await configChanged(from: old, to: config, announce: true)
         notifCont.yield(.snapshotChanged)
     }

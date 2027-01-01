@@ -114,26 +114,21 @@ public struct LobbyRecord: Sendable, Hashable, Codable {
 
 /// Which lines a node has, sent to a peer so that it can send the others.
 public struct LobbyHoldings: Sendable, Equatable, Codable {
-    /// The node wants no line up to here: it is too old, or was dropped to make room.
+    /// The node wants no line up to here: it is too old.
     public let floor: LobbyStamp
     /// For each run (the first 16B of the author, 8B number) the count of ranges (4B), and the first and
     /// last number of each (4B + 4B), ascending. Big-endian. Whole authors would not fit into one message
     /// of the channel if every line was from a run of its own.
     let runs: Data
 
-    init(floor: LobbyStamp, stamps: some Sequence<LobbyStamp>) {
+    /// - Parameter dropped: Numbers that the node doesn't want again. They count as if it had them.
+    init(floor: LobbyStamp, stamps: some Sequence<LobbyStamp>, dropped: [LobbyRun: [ClosedRange<UInt32>]] = [:]) {
         self.floor = floor
+        let all = Dictionary(grouping: stamps, by: \.run).mapValues { $0.map { $0.number...$0.number } }
+            .merging(dropped, uniquingKeysWith: +)
         var bytes = Data()
-        for (run, stamps) in Dictionary(grouping: stamps, by: \.run).sorted(by: { $0.key < $1.key }) {
-            var ranges: [ClosedRange<UInt32>] = []
-            for number in stamps.map(\.number).sorted() {
-                // A number comes twice if its author used it for two times. One above is never 0 here.
-                if let last = ranges.last, number == last.upperBound || number - 1 == last.upperBound {
-                    ranges[ranges.count - 1] = last.lowerBound...number
-                } else {
-                    ranges.append(number...number)
-                }
-            }
+        for (run, numbers) in all.sorted(by: { $0.key < $1.key }) {
+            let ranges = Self.joined(numbers)
             bytes.append(Self.key(run))
             bytes.append(bigEndian: UInt32(ranges.count))
             for range in ranges {
@@ -142,6 +137,18 @@ public struct LobbyHoldings: Sendable, Equatable, Codable {
             }
         }
         runs = bytes
+    }
+
+    /// The same numbers in as few ranges as possible, ascending.
+    static func joined(_ ranges: [ClosedRange<UInt32>]) -> [ClosedRange<UInt32>] {
+        ranges.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: []) { joined, range in
+            // A number comes twice if its author used it for two times.
+            if let last = joined.last, range.lowerBound <= last.upperBound || range.lowerBound - 1 == last.upperBound {
+                joined[joined.count - 1] = last.lowerBound...max(last.upperBound, range.upperBound)
+            } else {
+                joined.append(range)
+            }
+        }
     }
 
     /// How a run is named here.

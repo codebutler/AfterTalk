@@ -530,10 +530,7 @@ let serviceContractAnswers: [String: String] = [
         running_count = 0
         service_id = "it"
         # cancel
-        cancelled = true
-        job_id = "first"
-        ok = true
-        service_id = "it"
+        error: No backup for 'Backup' is running.
         # list_snapshots
         count = 0
         job_id = "first"

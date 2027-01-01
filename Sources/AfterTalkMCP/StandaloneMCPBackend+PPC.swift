@@ -535,7 +535,7 @@ extension StandaloneMCPBackend {
         var rawFlavors: [MacScrapFlavor] = []
 
         if let imagePath, !imagePath.isEmpty {
-            let data = try Data(contentsOf: URL(fileURLWithPath: imagePath))
+            let data = try readLocalFile(imagePath)
             if MacPNGDecoder.looksLikePNG(data) {
                 pngData = data
             } else if let picture = MacPICTDecoder.pictureData(in: data) {

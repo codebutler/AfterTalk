@@ -537,6 +537,8 @@ public actor BinaryTunnelMultiplexer {
     private var pendingOpens: [UInt32: (kind: BinaryTunnelChannelKind, cont: CheckedContinuation<(BinaryTunnelChannel, BinaryTunnelOpenAck), any Error>)] = [:]
     private var openHandler: OpenHandler?
     private var closed = false
+    /// Open handlers that have not answered yet, also those whose channel the peer has closed already.
+    private var openingCount = 0
     /// Most channels one peer may have open at once. Each holds sockets, tasks and buffers.
     private static let maximumOpenChannels = 256
 
@@ -607,7 +609,8 @@ public actor BinaryTunnelMultiplexer {
                 return
             }
             // Reusing the ID of an open channel would orphan the old one with its sockets open.
-            guard channels[frame.channelID] == nil, channels.count < Self.maximumOpenChannels else {
+            guard channels[frame.channelID] == nil,
+                  max(channels.count, openingCount) < Self.maximumOpenChannels else {
                 let reason = channels[frame.channelID] != nil
                     ? "Tunnel channel ID \(frame.channelID) is already open."
                     : "Too many open tunnel channels."
@@ -628,15 +631,10 @@ public actor BinaryTunnelMultiplexer {
                 }
             )
             channels[frame.channelID] = channel
-            let ack = await handler(channel, req)
-            if !ack.ok {
-                channels.removeValue(forKey: frame.channelID)
-                await channel.handleRemoteClose(error: ack.error)
-            }
-            if let payload = try? CBORCodableEncoder().encode(ack) {
-                try? await sendRawFrame(BinaryTunnelFrame(channelID: frame.channelID, opcode: .openAck, payload: payload).encode())
-            }
-            if ack.ok { await channel.releaseHeldFrames() }
+            openingCount += 1
+            // Opening can take long, such as looking up a host name, and must not hold up the other channels.
+            // What the peer sends on this one meanwhile waits in its inbox.
+            Task { await self.accept(channel, req, with: handler) }
 
         case .openAck:
             guard let pending = pendingOpens.removeValue(forKey: frame.channelID) else { return }
@@ -686,6 +684,24 @@ public actor BinaryTunnelMultiplexer {
                 await ch.handleRemoteClose(error: msg)
             }
         }
+    }
+
+    private func accept(
+        _ channel: BinaryTunnelChannel, _ request: BinaryTunnelOpenRequest, with handler: OpenHandler
+    ) async {
+        let ack = await handler(channel, request)
+        openingCount -= 1
+        if !ack.ok {
+            // The peer may have closed the channel meanwhile, and used its ID again.
+            if channels[channel.channelID] === channel { channels.removeValue(forKey: channel.channelID) }
+            await channel.handleRemoteClose(error: ack.error)
+        }
+        if let payload = try? CBORCodableEncoder().encode(ack) {
+            try? await sendRawFrame(
+                BinaryTunnelFrame(channelID: channel.channelID, opcode: .openAck, payload: payload).encode()
+            )
+        }
+        if ack.ok { await channel.releaseHeldFrames() }
     }
 
     /// Ends all channels, without telling the peer.

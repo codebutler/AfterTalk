@@ -752,7 +752,7 @@ extension BrowserSession {
 
     /// Copy items from an open read-only HFS Disk Image directly into this writable AFP folder.
     func uploadHFSItems(_ hfsItems: [HFSCatalogItem], from volume: HFSVolume) {
-        guard !hfsItems.isEmpty, !isTransferring, !refuseIfReadOnly() else { return }
+        guard !hfsItems.isEmpty, !refuseIfReadOnly(), !refuseIfTransferring() else { return }
 
         let client = self.client
         let volumeID = self.volumeID
