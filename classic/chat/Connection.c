@@ -57,6 +57,7 @@ struct Connection {
     State state;
     Boolean isOver;             // The room does not want us. No more tries
     Boolean hasToldTrouble;
+    Boolean isRenamed;          // Since the request to join that is on its way
     long nextTry, nextSend;
     short failures;
 
@@ -68,7 +69,7 @@ struct Connection {
     long me;
     unsigned long peopleVersion;   // Of the list that is shown or loading
     unsigned long newestPeople;    // The last one that the room told about
-    Boolean wantsPeople;
+    Boolean wantsPeople, knowsPeople;  // The second once the list of this session is complete
     short peopleCount, peopleLoading, loadingTotal;
     Handle people, loading;     // `Person` records: shown, and not yet complete
 
@@ -448,7 +449,10 @@ static void Joined(Connection *connection, Reader *answer) {
     connection->state = kJoined;
     connection->hasToldTrouble = false;
     connection->failures = 0;
+    connection->nextTry = 0;    // It was the pause before another request to join
+    connection->peopleLoading = 0;
     connection->wantsPeople = true;
+    connection->knowsPeople = false;
 }
 
 static void RunJoining(Connection *connection) {
@@ -458,6 +462,11 @@ static void RunJoining(Connection *connection) {
     short result;
     Reader answer;
     if (Ended(&connection->door, &result, &answer)) {
+        if (connection->isRenamed) {
+            connection->isRenamed = false;
+            connection->nextTry = 0;
+            return;
+        }
         switch (result) {
         case kOK: Joined(connection, &answer); return;
         case kTooFast: connection->nextTry = Ticks() + 2 * kTicksPerSecond; return;
@@ -569,6 +578,7 @@ static void ReadPeople(Connection *connection, Reader *answer) {
         connection->people = connection->loading;
         connection->loading = old;
         connection->peopleCount = total;
+        connection->knowsPeople = true;
         connection->peopleLoading = 0;
         // A poll can have told of a newer one while this one was on its way.
         connection->wantsPeople = (long)(connection->newestPeople - version) > 0;
@@ -672,8 +682,16 @@ static void RunJoined(Connection *connection) {
 
 // With the old nonce, so that the room still knows which messages it has.
 void JoinAgain(Connection *connection, ATAddress address) {
-    if (!connection->isOver) return;
+    Str63 old;
+    CopyString(old, connection->nickname, 63);
     TakeNickname(connection);
+    if (!connection->isOver) {
+        if (EqualString(old, connection->nickname, true, true)) return;
+        // The room ends the session with the old name when we ask for one with the new.
+        connection->isRenamed = connection->door.isRunning;
+        SessionEnded(connection);
+        return;
+    }
     connection->address = address;
     connection->isOver = false;
     connection->state = kJoining;
@@ -684,6 +702,8 @@ RoomState GetRoomState(const Connection *connection) {
     if (connection->isOver) return kRoomRefused;
     return connection->state == kJoined ? kRoomIsOpen : kRoomIsAsked;
 }
+
+Boolean KnowsPeople(const Connection *connection) { return connection->knowsPeople; }
 
 Boolean SendText(Connection *connection, long to, Boolean isAction, const unsigned char *text, short length,
                  const unsigned char *styles) {

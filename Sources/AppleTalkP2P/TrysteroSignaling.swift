@@ -315,6 +315,14 @@ public enum NostrEventBuilder {
         return (id, accepted)
     }
 
+    /// The end of a subscription by the relay: `["CLOSED", <subscription id>, <reason>]` (NIP-01).
+    static func parseClosedFrame(_ text: String) -> (subID: String, reason: String)? {
+        guard text.hasPrefix("["), text.prefix(20).contains("CLOSED"),
+              let frame = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any], frame.count >= 2,
+              frame[0] as? String == "CLOSED", let subID = frame[1] as? String else { return nil }
+        return (subID, frame.count > 2 ? frame[2] as? String ?? "" : "")
+    }
+
     public static func parseEventFrame(_ text: String) -> SignalingEvent? {
         guard let data = text.data(using: .utf8),
               let arr = try? JSONSerialization.jsonObject(with: data) as? [Any],
@@ -549,6 +557,9 @@ public actor NostrRelayPool: SignalingTransport {
     /// Events that wait for a relay's `OK`, and the relays that have not answered yet.
     private var confirmations: [String: (relays: Set<String>, answer: CheckedContinuation<Bool, Never>)] = [:]
     private static let confirmationTimeout: Duration = .seconds(5)
+    /// The subscriptions that a relay has ended since it was connected, by relay and topic.
+    private var closedSubscriptions: [String: [String: (count: Int, isWaiting: Bool)]] = [:]
+    private let resubscribePause: Duration
     private var maintainTask: Task<Void, Never>?
     private var isRunning = false
 
@@ -558,9 +569,13 @@ public actor NostrRelayPool: SignalingTransport {
 
     /// - Parameter pingInterval: Silence after which a relay is pinged. After three times that
     ///   without an answer the connection is closed and made again.
-    public init(relayURLs: [String] = TrysteroTopics.defaultRelays, pingInterval: Duration = .seconds(30)) {
+    /// - Parameter resubscribePause: Time before a subscription that a relay has ended is opened again. It doubles
+    ///   each time, up to 16 times as long.
+    public init(relayURLs: [String] = TrysteroTopics.defaultRelays, pingInterval: Duration = .seconds(30),
+                resubscribePause: Duration = .seconds(30)) {
         self.relayURLs = TrysteroTopics.effectiveRelays(relayURLs)
         self.pingInterval = TimeAmount(pingInterval)
+        self.resubscribePause = resubscribePause
         // Use SwiftNIO's shared singleton event-loop group so `deinit` never has to call
         // blocking `syncShutdownGracefully()` on a Swift cooperative thread.
         self.group = MultiThreadedEventLoopGroup.singleton
@@ -878,6 +893,7 @@ public actor NostrRelayPool: SignalingTransport {
                 return
             }
             channels[urlString] = upgraded
+            closedSubscriptions[urlString] = nil
             let prevConnected = relayStatusMap[urlString]
             relayStatusMap[urlString] = SignalingRelayStatus(
                 url: urlString,
@@ -937,6 +953,10 @@ public actor NostrRelayPool: SignalingTransport {
             if answer.accepted { confirm(answer.id, true) } else { refuse(answer.id, by: relayURL) }
             return
         }
+        if let closed = NostrEventBuilder.parseClosedFrame(text) {
+            subscriptionEnded(closed.subID, by: relayURL, reason: closed.reason)
+            return
+        }
         guard let ev = NostrEventBuilder.parseEventFrame(text) else { return }
         if let prev = relayStatusMap[relayURL] {
             relayStatusMap[relayURL] = SignalingRelayStatus(
@@ -972,6 +992,30 @@ public actor NostrRelayPool: SignalingTransport {
             let evicted = seenOrder.removeFirst()
             seenEventIDs.remove(evicted)
         }
+    }
+
+    /// A relay may end a subscription when it has too many, or for a while. Without a new one, messages on the topic
+    /// would no longer arrive through it although it stays connected.
+    private func subscriptionEnded(_ id: String, by relayURL: String, reason: String) {
+        guard let topic = subscriptions.keys.first(where: { subID(for: $0) == id }),
+              let channel = channels[relayURL] else { return }
+        let (count, isWaiting) = closedSubscriptions[relayURL]?[topic] ?? (0, false)
+        guard !isWaiting else { return }
+        sigLogger.warning("Nostr relay \(relayURL) ended a subscription: \(reason.prefix(200))")
+        closedSubscriptions[relayURL, default: [:]][topic] = (count + 1, true)
+        let pause = resubscribePause * (1 << min(count, 4))
+        Task { [weak self] in
+            try? await Task.sleep(for: pause)
+            await self?.subscribeAgain(to: topic, on: channel, of: relayURL)
+        }
+    }
+
+    private func subscribeAgain(to topic: String, on channel: any Channel, of relayURL: String) {
+        // A new connection has subscribed to everything.
+        guard channels[relayURL] === channel else { return }
+        closedSubscriptions[relayURL]?[topic]?.isWaiting = false
+        guard let since = subscriptions[topic] else { return }
+        sendText(NostrEventBuilder.makeSubscribeFrame(subID: subID(for: topic), topicTag: topic, since: since), on: channel)
     }
 
     private func subID(for topicTag: String) -> String {

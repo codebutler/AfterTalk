@@ -305,6 +305,24 @@ struct NetworkNumberRemapperTests {
         #expect(back == b)
     }
 
+    @Test("A new network of a peer, or a new link to it, does not change the numbers of its other networks")
+    func aliasesStay() {
+        func range(_ start: UInt16, _ end: UInt16) -> AppleTalkNetworkRange { AppleTalkNetworkRange(start: start, end: end) }
+        let lan = range(100, 105), low = [range(1, 9999)]
+        let remapper = NetworkNumberRemapper()
+        let first = remapper.updateMappings(remoteRanges: [lan], occupiedRanges: low)
+        let second = remapper.updateMappings(remoteRanges: [range(20, 20), lan], occupiedRanges: low)
+        #expect(second == [NetworkRangeAlias(remoteRange: range(20, 20), localAliasRange: range(40006, 40006))] + first)
+
+        let next = NetworkNumberRemapper()
+        next.remember(second)
+        #expect(next.updateMappings(remoteRanges: [range(20, 20), lan], occupiedRanges: low) == second)
+        let other = NetworkNumberRemapper()
+        other.remember(second)
+        #expect(other.updateMappings(remoteRanges: [lan], occupiedRanges: low + [range(40003, 40003)]).map(\.localAliasRange)
+            == [range(40004, 40009)], "Somebody else has the number now")
+    }
+
     @Test("Aliases are the lowest free ranges, as a search through all ranges finds them")
     func allocationMatchesPlainSearch() {
         typealias Range = AppleTalkNetworkRange
@@ -312,10 +330,19 @@ struct NetworkNumberRemapperTests {
         /// The rules of `docs/P2P_PROTOCOL.md` §7.1, written down as simply as possible.
         func plain(_ remote: [Range], occupied: [Range], previous: [NetworkRangeAlias]) -> [NetworkRangeAlias] {
             var claimed = occupied, result: [NetworkRangeAlias] = []
+            var kept: [NetworkRangeAlias] = []
+            for alias in previous where remote.contains(alias.remoteRange) && !overlaps(alias.localAliasRange, claimed)
+                && !kept.contains(where: { $0.remoteRange == alias.remoteRange }) {
+                kept.append(alias)
+                claimed.append(alias.localAliasRange)
+            }
             for range in remote {
                 let width = range.end - range.start
-                let kept = previous.first { $0.remoteRange == range }?.localAliasRange
-                var candidates: [Range] = kept.map { [$0, range] } ?? [range]
+                if let index = kept.firstIndex(where: { $0.remoteRange == range }) {
+                    result.append(kept.remove(at: index))
+                    continue
+                }
+                var candidates = [range]
                 // The first 200 numbers of the pool are more than these ranges can fill.
                 for start in UInt16(40000)...40200 { candidates.append(Range(start: start, end: start + width)) }
                 guard let local = candidates.first(where: { !overlaps($0, claimed) }) else { continue }

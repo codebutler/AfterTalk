@@ -168,6 +168,12 @@ extension ChatServer {
 
     private func join(_ client: RoomDesk.Client, _ login: ChatLogin, _ question: Question) async throws(RoomProtocol.Result) {
         let session: ChatSession
+        if let old = desk.visits[client], let open = room.session(old.session, from: client.node),
+           open.login.nickname != login.nickname {
+            // The same program with another name. It gets a new session below.
+            if let poll = takeRoomPoll(open.id) { abandon(poll.question) }
+            room.logOut(open.id, date: clock())
+        }
         if let old = desk.visits[client], let open = room.session(old.session, from: client.node) {
             // The answer got lost, or the connection was away for a moment. Someone who has not come in yet
             // stays outside: this could be the same false sender again (``ChatSession``).
