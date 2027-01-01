@@ -104,4 +104,11 @@ struct RouterPortSupportTests {
             #expect(router.ports.first?.rangeStart == "700")
         }
     }
+
+    @Test("A local AURP port that is not valid is refused, and none means the default", arguments: [
+        ("", 387), (" 3870 ", 3870), ("0", nil), ("70000", nil), ("abc", nil),
+    ] as [(String, UInt16?)])
+    func aurpLocalPort(text: String, expected: UInt16?) {
+        #expect(RouterPortDraft.aurpLocalPort(text) == expected)
+    }
 }

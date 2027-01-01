@@ -1215,7 +1215,7 @@ public enum PrintOutputBackend {
         }
         #if canImport(ImageIO) && canImport(CoreGraphics)
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+              let cgImage = uprightImage(from: source) else {
             return nil
         }
         let srcW = cgImage.width

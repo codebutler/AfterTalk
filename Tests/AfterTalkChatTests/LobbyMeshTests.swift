@@ -188,12 +188,116 @@ struct LobbyMeshTests {
         for number in 0..<50 { try nodes.post("new \(number)", at: 0) }
         nodes.link()
         for _ in 0..<60 { nodes.wait(1) }
-        #expect(nodes.texts(1) == (0..<50).map { "new \($0)" })
+        // Each has the same share.
+        #expect(nodes.texts(1) == (25..<50).map { "old \($0)" } + (25..<50).map { "new \($0)" })
         for round in 0..<10 { for number in 0..<20 { try nodes.post("\(round) \(number)", at: 0) }; nodes.exchange() }
         #expect(nodes.texts(1).last != "9 19")
         for _ in 0..<120 { nodes.wait(1) }
         #expect(nodes.texts(1) == nodes.texts(0))
         #expect(nodes.texts(1).last == "9 19")
+    }
+
+    /// A stranger with any number of identities, who doesn't wait for anything.
+    private struct Flood {
+        var mesh: Mesh
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        var texts: [String] { mesh.records.map { String(decoding: $0.body, as: UTF8.self) } }
+
+        init(_ mesh: Mesh) { self.mesh = mesh }
+
+        mutating func open(_ link: Int, session: UInt64, of peer: String?) {
+            mesh.open(link, of: peer, now: now)
+            for case .hello(_, let own, _, _) in mesh.messages(for: link, now: now) {
+                _ = mesh.receive(.hello(version: 1, session: session, answering: own, time: Mesh.milliseconds(now)), from: link, now: now)
+            }
+        }
+
+        mutating func send(_ kind: LobbyRecord.Kind, from author: Int, _ number: UInt32, on link: Int) throws {
+            let keys = SimulatedKeys(author)
+            let stamp = LobbyStamp(time: Mesh.milliseconds(now), run: LobbyRun(author: keys.author, number: 1), number: number)
+            let content = LobbyRecord.content(kind, stamp, body: Data("flood".utf8))
+            let record = try #require(LobbyRecord(content: content, signature: keys.sign(content)))
+            _ = mesh.receive(.records(keys: [keys.publicKeys], records: [record]), from: link, now: now)
+        }
+    }
+
+    @Test("Who writes most makes room, and what they lost stays away")
+    func sharedRoom() throws {
+        var limits = Mesh.Limits()
+        limits.lines = 10
+        var flood = Flood(Mesh(keys: SimulatedKeys(1), run: 1, limits: limits, now: Date(timeIntervalSince1970: 1_800_000_000)))
+        for number in 0..<4 { try flood.mesh.post(Data("own \(number)".utf8), now: flood.now) }
+        flood.open(0, session: 7, of: nil)
+        for number in 1...50 {
+            flood.now += 1
+            _ = flood.mesh.tick(now: flood.now)
+            try flood.send(.line, from: 2, UInt32(number), on: 0)
+        }
+        #expect(flood.texts == (0..<4).map { "own \($0)" } + Array(repeating: "flood", count: 6))
+        #expect(flood.mesh.records.suffix(6).map(\.stamp.number) == Array(45...50))
+        // Also after a restart, when there is room again.
+        limits.lines = 20
+        flood.mesh = Mesh(keys: SimulatedKeys(1), run: 2, saved: flood.mesh.saved, limits: limits, now: flood.now)
+        flood.open(0, session: 8, of: nil)
+        let old = flood.now
+        flood.now -= 10
+        try flood.send(.line, from: 2, 40, on: 0)
+        flood.now = old
+        #expect(flood.mesh.records.count == 10)
+        // The others don't offer it again.
+        let messages = flood.mesh.messages(for: 0, now: flood.now)
+        let ranges = messages.compactMap { if case .have(let holdings) = $0 { holdings.ranges() } else { nil } }.first
+        #expect(ranges?[LobbyHoldings.key(LobbyRun(author: SimulatedKeys(2).author, number: 1))] == [1...50])
+    }
+
+    @Test("A peer can't bring any number of new people, also not by connecting again", arguments: [LobbyRecord.Kind.line, .presence])
+    func manyIdentities(kind: LobbyRecord.Kind) throws {
+        var limits = Mesh.Limits()
+        (limits.newAuthors, limits.newAuthorsAhead) = (20, 10)
+        var flood = Flood(Mesh(keys: SimulatedKeys(1), run: 1, limits: limits, now: Date(timeIntervalSince1970: 1_800_000_000)))
+        func count() -> Int { kind == .line ? flood.mesh.records.count : flood.mesh.presences.count }
+        for link in 0..<3 {
+            flood.open(link, session: UInt64(link) + 7, of: "peer")
+            for author in 0..<50 { try flood.send(kind, from: 100 + link * 50 + author, 1, on: link) }
+            flood.mesh.close(link)
+        }
+        #expect(count() == 30)
+        // One more every ten seconds, once it has waited for those it was ahead.
+        for _ in 0..<50 { flood.now += 1; _ = flood.mesh.tick(now: flood.now) }
+        flood.open(3, session: 20, of: "peer")
+        for author in 0..<50 { try flood.send(kind, from: 300 + author, 1, on: 3) }
+        #expect(count() == 35)
+        // Those who are here already go on, and so do other peers.
+        if kind == .line {
+            try flood.send(.line, from: 300, 2, on: 3)
+            #expect(count() == 36)
+        }
+        flood.open(4, session: 21, of: "other peer")
+        try flood.send(kind, from: 400, 1, on: 4)
+        #expect(count() == (kind == .line ? 37 : 36))
+    }
+
+    @Test("Many people who wrote before all arrive, some later")
+    func manyPeople() throws {
+        var limits = Mesh.Limits()
+        (limits.newAuthors, limits.window) = (20, 1_000)
+        var nodes = TwoNodes(limits: limits)
+        for author in 100..<160 {
+            let keys = SimulatedKeys(author)
+            let stamp = LobbyStamp(time: Mesh.milliseconds(nodes.now) - 1_000, run: LobbyRun(author: keys.author, number: 1), number: 1)
+            let content = LobbyRecord.content(.line, stamp, body: Data("old".utf8))
+            let record = try #require(LobbyRecord(content: content, signature: keys.sign(content)))
+            nodes.meshes[0] = Mesh(keys: SimulatedKeys(1), run: 1, saved: {
+                var saved = nodes.meshes[0].saved
+                saved.lines.append(record)
+                saved.keys.append(keys.publicKeys)
+                return saved
+            }(), limits: limits, now: nodes.now)
+        }
+        nodes.link()
+        #expect((20..<60).contains(nodes.texts(1).count))
+        for _ in 0..<600 { nodes.wait(1) }
+        #expect(nodes.texts(1).count == 60)
     }
 
     @Test("One peer alone corrects the clock by less than a day, and not what several agreed on")

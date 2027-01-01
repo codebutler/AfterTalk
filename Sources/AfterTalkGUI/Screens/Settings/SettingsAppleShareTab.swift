@@ -142,7 +142,7 @@ extension SettingsScreen {
 
         Spacing()
 
-        let shareErrorReserve: Float = (sharing.errorMessage + sharing.networkWarning).isEmpty ? 0 : 24
+        let shareErrorReserve: Float = (sharing.errorMessage + sharing.warning).isEmpty ? 0 : 24
         // Shared Volumes box chrome + button row (~68) + bottom ClassicSoftwareLinks (~26)
         let foldersTableH = max(84, (UI.contentRegionAvail.y - 96 - shareErrorReserve).rounded(.down))
 
@@ -346,7 +346,7 @@ extension SettingsScreen {
                 }
             )
             .addMenu { [self] in
-                MenuItem("Folder...##fs_add_folder", enabled: canAddFolder) { [self] in
+                MenuItem("Folder...", enabled: canAddFolder) { [self] in
                     PlatformBridge.pickSharedFolders(readOnly: sharing.readOnly) { picked in
                         for folder in picked {
                             sharing.addVolume(
@@ -357,14 +357,14 @@ extension SettingsScreen {
                         }
                     }
                 }
-                MenuItem("Disk Image...##fs_add_image", enabled: canAddImage) { [self] in
+                MenuItem("Disk Image...", enabled: canAddImage) { [self] in
                     PlatformBridge.pickDiskImages { urls in
                         for url in urls {
                             _ = sharing.addDiskImage(url: url)
                         }
                     }
                 }
-                MenuItem("Remote AFP Server...##fs_add_remote_afp", enabled: canAddRemoteAFP) { [self] in
+                MenuItem("Remote AFP Server...", enabled: canAddRemoteAFP) { [self] in
                     sharing.openAddProxyVolumeModal(compatibleServers: compatibleTCPSavedServers)
                 }
             }
@@ -373,7 +373,7 @@ extension SettingsScreen {
             renderProxyVolumeModal()
         }
 
-        renderPaneError(sharing.errorMessage.isEmpty ? sharing.networkWarning : sharing.errorMessage)
+        renderPaneError(sharing.errorMessage.isEmpty ? sharing.warning : sharing.errorMessage)
 
         renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",

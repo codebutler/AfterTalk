@@ -74,16 +74,19 @@ struct NetworkMapDropDialogs: Screen {
 
                 Spacing()
 
-                PlatinumGroupBox("Document", width: contentW) {
+                PlatinumGroupBox(pending.files.count == 1 ? "Document" : "Documents", width: contentW) {
                     let labelCol: Float = 76
-                    Text("File:").alignTextToFramePadding()
+                    Text(pending.files.count == 1 ? "File:" : "Files:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelCol)
-                    Text(pending.displayFileName)
+                    Text(pending.fileNames)
 
-                    if pending.fileSizeBytes > 0 {
+                    if pending.totalSize > 0 {
                         Text("Size:").alignTextToFramePadding()
                         SameLine(offsetFromStartX: labelCol)
-                        Text(Formatters.formatSize(pending.fileSizeBytes))
+                        Text(Formatters.formatSize(pending.totalSize))
+                    }
+                    if pending.skippedCount > 0 {
+                        Caption("\(PlatinumForm.plural(pending.skippedCount, "other item")) can't be printed.")
                     }
                 }
 

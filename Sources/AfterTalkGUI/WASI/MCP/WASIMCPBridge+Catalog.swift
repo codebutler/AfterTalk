@@ -244,7 +244,7 @@ extension WASIMCPBridge {
         ),
         WASIMCPToolDescriptor(
             name: "ana_screenshot",
-            description: "Capture a live PNG screenshot of a Classic Mac workstation over Apple Network Assistant screen sharing (opcode 0x23/0x03/0x05), returning geometry JSON and an inline base64 PNG image block.",
+            description: "Capture a live PNG screenshot of a Classic Mac workstation over Apple Network Assistant screen sharing (opcode 0x23/0x03/0x05), returning geometry JSON and an inline base64 PNG image block. If 'complete' is false, a slow Mac had not sent the whole screen and the missing parts are gray.",
             inputSchema: objSchema(properties: [
                 "target": ["type": "string", "description": "NBP 'MLS 2.0' workstation name or AppleTalk net.node[.socket]."],
                 "ana_session_id": ["type": "string"],

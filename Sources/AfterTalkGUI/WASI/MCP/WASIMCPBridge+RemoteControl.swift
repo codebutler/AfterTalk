@@ -295,6 +295,7 @@ extension WASIMCPBridge {
                 "output_width": .int(capture.outputWidth),
                 "output_height": .int(capture.outputHeight),
                 "bit_depth": .int(Int(capture.bitDepth)),
+                "complete": .bool(capture.isComplete),
                 "frames_applied": .int(capture.framesApplied),
                 "tiles_updated": .int(capture.tilesUpdated),
                 "is_screen_locked": .bool(capture.isScreenLocked),
@@ -385,6 +386,7 @@ extension WASIMCPBridge {
                     keepObserving: keepSession,
                     requestRefresh: true
                 )
+                payloadObj["complete"] = .bool(capture.isComplete)
                 payloadObj["width"] = .int(capture.width)
                 payloadObj["height"] = .int(capture.height)
                 payloadObj["png_bytes"] = .int(capture.pngData.count)

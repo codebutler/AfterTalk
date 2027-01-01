@@ -403,10 +403,12 @@ struct GUIActions {
         }
         if let step = params["step"]?.intValue, step != 0 {
             window.stepQuickLookSelection(delta: step)
-        } else if let name = param("item", "name")?.stringValue,
-                  let item = window.quickLookOrderedItems.first(where: {
-                      $0.name.caseInsensitiveCompare(name) == .orderedSame
-                  }) {
+        } else if let name = param("item", "name")?.stringValue {
+            guard let item = window.quickLookOrderedItems.first(where: {
+                $0.name.caseInsensitiveCompare(name) == .orderedSame
+            }) else {
+                throw AfterTalkMCPError.invalidArgument("No item is named '\(name)' in this window.")
+            }
             window.selectedNodeIDs = [item.nodeID]
             window.openQuickLook(for: item, fullFile: false)
         } else {

@@ -40,6 +40,11 @@ actor DaemonPeers {
     /// This daemon's node on the links to peers, while the peers' service runs.
     nonisolated let node = AppleTalkHostSlot()
     private var isStarted = false
+    /// The service that has the connection. A second one would change the settings of the first, and end its
+    /// connection when it stops.
+    private var owner: String?
+    /// The settings before `daemon.json` changed any.
+    private var defaultConfig: P2PNodeConfig?
     /// The running file servers by service ID. Peers have one address and one socket for files, so they
     /// see only ``offered``.
     private var servers: [String: AFPServerCore] = [:]
@@ -208,6 +213,27 @@ actor DaemonPeers {
         return loaded
     }
 
+    /// Gives the connection to a service until ``release()``.
+    func claim(for id: String) throws {
+        if let owner {
+            throw DaemonError.operationFailed("Peers are already connected by the service '\(owner)'. Stop it first.")
+        }
+        owner = id
+    }
+
+    func release() {
+        owner = nil
+    }
+
+    /// What applies where the settings of the service say nothing. The manager outlives the service, so it can
+    /// still have what an earlier version of the settings said.
+    func defaultConfig(of manager: P2PManager) async -> P2PNodeConfig {
+        if let defaultConfig { return defaultConfig }
+        let config = await manager.currentConfig()
+        defaultConfig = config
+        return config
+    }
+
     /// - Parameter networks: Where Macs find the Lobby.
     func start(on networks: AppleTalkNetworks) async throws {
         let manager = try loadManager()
@@ -239,8 +265,11 @@ final class P2PService: ManagedService {
         let config = start.config
         let peers = start.peers
         id = start.id
+        try await peers.claim(for: start.id)
+        parts.add { await peers.release() }
         manager = try await peers.loadManager()
-        var newTURNServer = await manager.currentConfig().turnServer
+        let defaults = await peers.defaultConfig(of: manager)
+        var newTURNServer = defaults.turnServer
         try newTURNServer.update(
             server: config["turn_server"]?.stringValue,
             username: config["turn_username"]?.stringValue,
@@ -251,6 +280,7 @@ final class P2PService: ManagedService {
         let visibility = try PeerVisibility.setting(config["visibility"]?.stringValue, named: "visibility")
         let privacyPolicy = try RequestPrivacyPolicy.setting(config["privacy_policy"]?.stringValue, named: "privacy_policy")
         await manager.updateConfig(announce: visibility != nil) { settings in
+            settings = defaults
             if let visibility { settings.visibility = visibility }
             if let name = config["display_name"]?.stringValue { settings.displayName = name }
             if let zone = config["zone"]?.stringValue { settings.zoneName = zone }

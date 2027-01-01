@@ -47,6 +47,11 @@ struct IconGridView: Screen {
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
             let availHeight = UI.contentRegionAvail.y
+            let _ = {
+                let origin = UI.cursorScreenPos
+                let size = UI.contentRegionAvail
+                session.iconAreaRect = (origin.x, origin.y, origin.x + size.x, origin.y + size.y)
+            }()
 
             // Global drag state machine
             let _ = updateDragState()
@@ -99,7 +104,7 @@ struct IconGridView: Screen {
         // Update hovered folder target during active drag
         if session.draggingIndex >= 0 && mouseDown {
             let mousePos = UI.mousePos
-            session.dragHoverFolderIndex = findHoveredFolderIndex(at: mousePos)
+            session.dragHoverFolderIndex = isPointerOverIconArea ? findHoveredFolderIndex(at: mousePos) : -1
         } else if !mouseDown {
             session.dragHoverFolderIndex = -1
         }
@@ -121,6 +126,12 @@ struct IconGridView: Screen {
             session.marqueeActive = false
             session.marqueeMouseDown = false
         }
+    }
+
+    /// Whether the pointer is on the visible part of the icons. A dragged icon can be released outside the
+    /// window, or on another one, at the height where this window has icons that are scrolled out of sight.
+    private var isPointerOverIconArea: Bool {
+        session.isInIconArea(UI.mousePos) && UI.isPointerOverWindow(key: "###browser_\(session.id)")
     }
 
     private func findHoveredFolderIndex(at mousePos: ImVec2) -> Int {
@@ -590,6 +601,7 @@ struct IconGridView: Screen {
 
     // MARK: - Drag End (Folder Drop, Cross-Window Drop, or Multi-Icon Reposition)
 
+    /// - Returns: `false` if the icons get a new position in this window.
     private func tryHandleDropIntoTarget(mousePos: ImVec2) -> Bool {
         let draggedItems = session.selectedItems
         guard !draggedItems.isEmpty else { return false }
@@ -605,6 +617,9 @@ struct IconGridView: Screen {
                 return true
             }
         }
+
+        // Nothing takes the icons there, so they stay where they were.
+        guard isPointerOverIconArea else { return true }
 
         // 2. Drop onto a folder icon in this window
         let folderIdx = findHoveredFolderIndex(at: mousePos)

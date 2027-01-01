@@ -90,7 +90,7 @@ struct LaserWriterUtilityScreen: Screen {
 
             // 5. Classic Mac Rename Printer modal
             OpenPopupTrigger(Self.renameModalID, trigger: utility.$triggerRenameModal)
-            renderRenameModal(selected: selectedPrinter)
+            renderRenameModal()
         }
     }
 
@@ -424,7 +424,7 @@ struct LaserWriterUtilityScreen: Screen {
 
     // MARK: - Classic Mac Rename Printer Modal
 
-    @UIBuilder private func renderRenameModal(selected: LaserWriterTargetPrinter?) -> Void {
+    @UIBuilder private func renderRenameModal() -> Void {
         PopupModal(Self.renameModalID) { [self] in
             let modalW: Float = 380
             let icons = SystemIconTextures.shared
@@ -434,7 +434,7 @@ struct LaserWriterUtilityScreen: Screen {
             }
             Group {
                 Text("Rename AppleTalk Printer")
-                let current = selected?.name ?? "LaserWriter"
+                let current = utility.renameTarget?.name ?? "LaserWriter"
                 Caption("Sends exitserver + setprintername to \"\(current)\".")
             }
 

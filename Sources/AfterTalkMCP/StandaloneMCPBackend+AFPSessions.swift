@@ -74,9 +74,19 @@ extension StandaloneMCPBackend {
                 "last_used": .string(ISO8601DateFormatter().string(from: s.lastUsed)),
             ]))
         }
+        let remoteControl: [Value] = anaSessions.values.sorted { $0.id < $1.id }.map { s in
+            .object([
+                "ana_session_id": .string(s.id),
+                "target": .string(s.target),
+                "transport": .string(s.transportType),
+                "chat_open": .bool(s.activeChat != nil),
+                "last_used": .string(ISO8601DateFormatter().string(from: s.lastUsed)),
+            ])
+        }
         return .object([
             "count": .int(list.count),
             "sessions": .array(list),
+            "ana_sessions": .array(remoteControl),
         ])
     }
 
@@ -150,13 +160,19 @@ extension StandaloneMCPBackend {
 
             var openVols: Set<String> = []
             var volumePassword: String?
+            var volumeProblem: String?
             let targetVolume = volume ?? (volumes.count == 1 ? volumes[0].name : nil)
             if let volName = targetVolume {
                 let volPass = credentials?.resolveVolumePassword(serverKey: savedRecord?.key, volumeName: volName)
                     ?? (savedRecord?.volumePassword.isEmpty == false ? savedRecord?.volumePassword : nil)
-                try await session.openVolume(volName, password: volPass)
-                openVols.insert(volName)
-                volumePassword = volPass
+                do {
+                    try await session.openVolume(volName, password: volPass)
+                    openVols.insert(volName)
+                    volumePassword = volPass
+                } catch let error as AFPError where volume == nil {
+                    // Nobody asked for this volume, and the login is good. `afp_volumes` can open it with its password.
+                    volumeProblem = "The volume '\(volName)' is not open: \(error.localizedDescription) Open it with afp_volumes."
+                }
             }
 
             let sid = "sess_\(nextSessionNumber)"
@@ -193,6 +209,7 @@ extension StandaloneMCPBackend {
                 noticeTask: noticeTask
             )
             sessions[sid] = managed
+            closeIdleSessionsLater()
             await eventBus.notifyResourceUpdated("aftertalk://sessions")
 
             return .object([
@@ -201,7 +218,8 @@ extension StandaloneMCPBackend {
                 "read_only": .bool(effectiveReadOnly),
                 "supports_change_password": .bool(supportsChgPwd),
                 "login_message": managed.loginMessage.map { .string($0) } ?? .null,
-                "opened_volume": targetVolume.map { .string($0) } ?? .null,
+                "opened_volume": openVols.first.map { .string($0) } ?? .null,
+                "volume_problem": volumeProblem.map { .string($0) } ?? .null,
                 "volumes": .array(volumes.map { .object(["name": .string($0.name), "has_password": .bool($0.hasPassword)]) }),
             ])
         } catch {
@@ -240,7 +258,10 @@ extension StandaloneMCPBackend {
         guard !trimmedUser.isEmpty else {
             throw AfterTalkMCPError.invalidArgument("'username' is required for afp_change_password.")
         }
-        let useCleartext = try uam.map { try Self.parseAFPLoginMethod($0) } == .cleartext
+        let method = try uam.map { try Self.parseAFPLoginMethod($0) }
+        guard method != .guest, method != .dhx2 else {
+            throw AfterTalkMCPError.invalidArgument("A password cannot be changed with the AFP UAM '\(uam ?? "")'. Expected cleartext, randnum, 2-way-randnum, or dhcast128.")
+        }
         let oldKey = oldPasswordEnv ?? "AFTERTALK_PASSWORD"
         let newKey = newPasswordEnv ?? "AFTERTALK_NEW_PASSWORD"
         let oldPassword = try MCPCredentialEnvironment.value(named: oldKey, argument: "old_password_env")
@@ -261,7 +282,7 @@ extension StandaloneMCPBackend {
                     try await session.login(
                         username: trimmedUser,
                         password: oldPassword,
-                        allowCleartext: useCleartext
+                        allowCleartext: method == .cleartext
                     )
                 }
             } catch {
@@ -275,7 +296,7 @@ extension StandaloneMCPBackend {
                 username: trimmedUser,
                 oldPassword: oldPassword,
                 newPassword: newPassword,
-                uam: useCleartext ? AFPLoginMethod.cleartext.uamName : uam
+                uam: method?.uamName
             )
             await session.disconnect()
             return .object([
@@ -445,6 +466,12 @@ extension StandaloneMCPBackend {
         if let t = transport {
             return (t, savedRecord)
         } else if let s = savedRecord {
+            if s.transportType == "aurp", let peer = s.interface {
+                // The app keeps the address of the AURP peer where other networks have an interface and a port.
+                return (TransportSpec(
+                    type: s.transportType, host: s.host, aurpPeer: "\(peer):\(s.port)", aurpLocalPort: s.aurpLocalPort
+                ), s)
+            }
             return (TransportSpec(type: s.transportType, host: s.host, port: s.port, interface: s.interface), s)
         } else {
             throw AfterTalkMCPError.invalidArgument("Provide either 'saved_server' or 'transport'.")

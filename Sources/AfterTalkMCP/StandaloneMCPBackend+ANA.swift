@@ -19,9 +19,10 @@ import Shared
 
 extension StandaloneMCPBackend {
 
-    /// Read-only `ana_command` actions permitted even for read-only MCP clients.
+    /// `ana_command` actions permitted even for read-only MCP clients. They can open sessions, with
+    /// `ana_screenshot`, so they can also close those that such a client opened.
     public nonisolated static let readOnlyANACommands: Set<String> = [
-        "status", "privileges", "inventory", "ping",
+        "status", "privileges", "inventory", "ping", "disconnect",
     ]
 
     // MARK: - ANA Discovery (`ana_discover`)
@@ -111,6 +112,9 @@ extension StandaloneMCPBackend {
         if lowerAction == "disconnect" {
             guard let sid = anaSessionID, !sid.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'ana_session_id' is required for action 'disconnect'.")
+            }
+            guard MCPStoredSecrets.areAllowed || anaSessions[sid]?.isFromReadOnlyClient != false else {
+                throw AfterTalkMCPError.readOnlyMode("disconnect of a session that another client opened")
             }
             let removed = await closeANASession(id: sid)
             return .object([
@@ -319,6 +323,7 @@ extension StandaloneMCPBackend {
             await chat.close()
         }
         await existing.session.disconnect()
+        await eventBus.notifyResourceUpdated("aftertalk://sessions")
         return true
     }
 
@@ -452,6 +457,8 @@ extension StandaloneMCPBackend {
         )
         if keepSession {
             anaSessions[sid] = managed
+            closeIdleSessionsLater()
+            await eventBus.notifyResourceUpdated("aftertalk://sessions")
             return (managed, false, true)
         }
         return (managed, true, true)
@@ -655,6 +662,7 @@ extension StandaloneMCPBackend {
                   let chat = managed.activeChat else {
                 throw AfterTalkMCPError.invalidArgument("No active Text Chat for ana_session_id '\(anaSessionID ?? "")'. Call ana_chat with action='start' first.")
             }
+            anaSessions[sid]?.lastUsed = Date()
             if waitDurationSecs > 0 {
                 await waitForRemoteChatActivity(chat: chat, sinceSequence: cursor, maxSeconds: waitDurationSecs)
             }

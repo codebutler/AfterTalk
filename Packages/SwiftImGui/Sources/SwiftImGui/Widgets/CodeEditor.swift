@@ -146,7 +146,7 @@ public struct SyntaxHighlightedCodeEditor: UIComponent {
     ///   - label: ImGui widget label/ID (e.g. `"##script_editor"`).
     ///   - text: Binding to the editable script source string.
     ///   - size: Widget dimensions (width, height).
-    ///   - bufferSize: Internal UTF-8 edit buffer capacity in bytes (default 65,536).
+    ///   - bufferSize: Room for the text in bytes (default 65,536). A longer text gets more.
     ///   - flags: ImGui `InputTextFlags` (defaults to `AllowTabInput`).
     ///   - highlight: Closure returning UTF-8 byte spans with packed `ImU32` colors for the current text.
     public init(
@@ -196,35 +196,14 @@ public struct SyntaxHighlightedCodeEditor: UIComponent {
         ImGui.PushStyleVar(ImGuiStyleVar(ImGuiStyleVar_FramePadding.rawValue), ImVec2(6.0, padY))
         ImGui.PushStyleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0, 0, 0, 0))
 
-        let safeSize = max(1, bufferSize)
-        let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: safeSize)
-        defer {
-            buffer.deallocate()
+        let newText: String? = withUTF8InputBuffer(
+            currentValue, bufferSize: max(bufferSize, currentValue.utf8.count + 4096)
+        ) { buffer, capacity in
+            ImGui.InputTextMultiline(label, buffer, capacity, size, flags, nil, nil) ? String(cString: buffer) : nil
         }
-        buffer.initialize(repeating: 0, count: safeSize)
-
-        let utf8 = currentValue.utf8
-        let maxBytes = safeSize - 1
-        var copyCount = min(utf8.count, maxBytes)
-        if copyCount < utf8.count {
-            let prefixBytes = Array(utf8.prefix(copyCount + 1))
-            while copyCount > 0 && (prefixBytes[copyCount] & 0xC0) == 0x80 {
-                copyCount -= 1
-            }
-        }
-        if copyCount > 0 {
-            let bytes = Array(utf8.prefix(copyCount))
-            bytes.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                memcpy(buffer, base, copyCount)
-            }
-        }
-        buffer[copyCount] = 0
-
-        let changed = ImGui.InputTextMultiline(label, buffer, safeSize, size, flags, nil, nil)
         let activeValue: String
-        if changed {
-            activeValue = String(cString: buffer)
+        if let newText {
+            activeValue = newText
             if activeValue != currentValue {
                 text.value = activeValue
                 onChange?(activeValue)

@@ -120,7 +120,7 @@ struct PrintCommand: AsyncParsableCommand {
         }
 
         try await parent.withClient { client in
-            let lookupMs = max(500, Int((timeout * 1000.0).rounded()))
+            let lookupMs = wholeMilliseconds(seconds: timeout, atLeast: 0.5)
             let lookupNBPType: String = {
                 if let allowed = allowedTypes, allowed.count == 1, let only = allowed.first, only.aliasNBPTypes.isEmpty {
                     return only.nbpType

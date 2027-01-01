@@ -325,13 +325,17 @@ extension P2PManager {
             await handleTrustRequest(message)
 
         case .trustAccepted:
+            // Only an answer to a request of this user's undoes Disconnect, not a repeated or unasked one.
+            let wasAskedFor = trustStore.hasOutgoingRequest(to: message.fromPeerID)
+                || message.inviteToken.map { trustStore.hasInvite($0) } == true
             guard let peer = trustStore.markOutgoingAccepted(
                 peerID: message.fromPeerID,
                 displayName: message.displayName,
                 zoneName: message.zoneName,
                 inviteToken: message.inviteToken
             ) ?? acceptedFromLobby(message) else { return }
-            disconnectedPeers.remove(peer.peerID)
+            if wasAskedFor { disconnectedPeers.remove(peer.peerID) }
+            guard !disconnectedPeers.contains(peer.peerID) else { return }
             await prepareBridge(for: peer)
             await openTrustedLink(to: peer)
             notifCont.yield(.trustAccepted(peer))

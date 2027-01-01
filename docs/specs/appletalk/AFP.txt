@@ -1,0 +1,3383 @@
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+9
+
+This chapter describes the AppleTalk Filing Protocol (AFP) that allows a workstation on
+an AppleTalk network to access and manipulate files on an AFP file server, such as an
+AppleShare server.
+Because you can use the native file system to access an AFP server from a workstation,
+in most cases you should not need to use AFP directly. For example, few application
+developers use AFP to access an AppleShare file server because the existing File
+Manager commands perform most of the functions needed to access and manipulate
+files on an AppleShare server.
+However, if you want to provide functions that are not implemented by the native file
+system commands or you want to manipulate files on an AFP server other than an
+AppleShare server, your application can use the AFP programming interface to directly
+access AFP to send commands to the server. For example, you can use AFP to list the
+contents of a directory when you need to obtain ProDOS information. You can also use
+AFP to retrieve or set parameters for a specific file when ProDOS is used.
+9
+
+Because AFP is not widely used by application program developers, this chapter
+provides only the AFP basics. This chapter includes “About” and “Reference” sections. It
+does not include a “Using” section, as do most of the other chapters in this book. This
+chapter is included in this book to complete the coverage of the AppleTalk protocol stack.
+If you decide to use AFP, it is important to note that to implement an AFP command,
+you need information in addition to the information that this chapter provides.
+Inside AppleTalk, second edition, and the AppleShare 3.0 Developer’s Kit version 3.0,
+provide information describing the AFP commands and the command block data
+structure required for each command. The AppleShare 3.0 Developer’s Kit includes
+extensions to AFP not described in Inside AppleTalk.
+AFP is built on top of the AppleTalk Session Protocol (ASP) and uses the services of ASP.
+To use AFP, you should also be familiar with ASP, which is described in the chapter
+“AppleTalk Session Protocol (ASP)” in this book. For an overview of AFP and how it fits
+within the AppleTalk protocol stack, read the chapter “Introduction to AppleTalk,”
+which is also in this book.
+
+About AFP
+
+9
+
+AFP is a remote filing system protocol that provides a workstation on an AppleTalk
+network with access to a server that is implemented according to the AFP file system
+structure. AFP also includes user authentication support and an access control
+mechanism that supports volume-level and folder-level access rights. AppleShare is the
+AFP file server that is implemented on Macintosh computers.
+
+About AFP
+
+9-3
+
+AppleTalk Filing Protocol (AFP)
+
+This chapter describes the programming interface to the workstation portion of AFP
+only. It does not describe how to implement an AFP server. For information on how to
+implement an AFP server, see Inside AppleTalk, second edition.
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+Through the native file system and AFP, your application running on one node can
+manipulate files on another node using the same file system commands on the remote
+node that it uses to manipulate files on its own node. You can use AFP commands to
+■
+
+obtain and modify information about the file server and other parts of the file
+system structure
+
+■
+
+create and delete files and directories
+
+■
+
+read files or write to them
+
+■
+
+retrieve and store information within individual files
+
+AFP is implemented by the .XPP driver. The .XPP driver maps an AFP function call from
+the client workstation into one or more ASP function calls. Figure 9-1 shows AFP and its
+underlying protocols.
+
+Figure 9-1
+
+AFP and its underlying protocols
+
+AFP
+
+ASP
+
+ATP
+
+DDP
+
+LAP Manager
+
+Port
+
+9-4
+
+About AFP
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+The Pascal programming interface to AFP on the workstation consists of a single
+function. You use this function to pass to the .XPP driver the command code and
+parameters for an AFP command. There are four categories of AFP commands: general,
+login, read, and write. Each of these categories requires a specific format of the XPP
+parameter block that is used for the AFP function. The next section describes these
+categories, the commands they include, and the XPP parameter block formats for
+each category.
+Please read this note before you continue
+
+9
+
+Because the native file system commands implement most of the
+functions that you need to access an AFP server, in most cases you will
+not need to use AFP directly. For this reason, this chapter does not
+include a “Using” section, as do most of the other chapters in this book.
+If the native file system implements the function that you need, you
+should use the file system command. If you want to implement a
+function that is not part of the native file system, you can use AFP
+directly. In this case, you should continue to read this chapter. ◆
+
+9
+
+This section describes the data structures and the function that are specific to the
+AppleTalk Filing Protocol (AFP).
+The “Data Structures” section shows the Pascal data structures for the AFP command
+block record and the XPP parameter block.
+The AFP programming interface consists of a single function, AFPCommand, which
+allows you to call AFP and specify from within a command block a particular command
+and its parameters to send across the session to the server.
+
+Data Structures
+
+9
+
+This section describes the data structures that you use to provide information to the
+AppleTalk Filing Protocol (AFP).
+You use an AFP command block record for the AFP read or AFP write format of the
+AFPCommand function.
+You use the XPP parameter block as a parameter to the AFPCommand function.
+
+AFP Command Block Record
+
+9
+
+An AFP command block record of type AFPCommandBlock defines the structure of
+the command block that you use to send either a read (afpRead) or write (afpWrite)
+command to the server. A command block is a data structure that is used to specify an
+AFP command and its parameters, which the .XPP driver sends to an AFP server to be
+executed. The XPP parameter block for the AFPCommand function contains a pointer to
+
+AFP Reference
+
+9-5
+
+AppleTalk Filing Protocol (AFP)
+
+AFP Reference
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+the command block. The read and write commands use different fields of this record.
+You pass a pointer to the AFP command block record as a field value of the XPP
+parameter block. The command block record fields are defined in the section describing
+the command that uses them.
+AFPCommandBlock =
+PACKED RECORD
+cmdByte:
+startEndFlag:
+
+forkRefNum:
+rwOffset:
+reqCount:
+
+newLineFlag:
+newLineChar:
+END;
+
+Byte;
+Byte;
+
+{AFP command code}
+{start/end flag; for the read }
+{ command, identifies offset }
+{ relative to fork}
+Integer; {fork reference number}
+LongInt; {offset within fork to begin }
+{ reading or writing}
+LongInt; {on input, requested size of }
+{ data; on return, size of data }
+{ actually read or written}
+Byte;
+{new line flag}
+Char;
+{new line character}
+
+XPP Parameter Block
+
+9
+
+The AFPCommand function, which has four formats, requires a pointer to an XPP parameter block of type XPPParamBlock. Because the .XPP driver maps the AFP commands
+that you specify to ASP commands, the various AFPCommand function formats use some
+of the XPP parameter block fields defined within variant records for ASP functions.
+The first four fields of the XPP parameter block, qLink, qType, ioTrap, and ioCmdAddr,
+which are the same for all four formats of the AFPCommand, are used internally by the
+Device Manager.
+You must specify the .XPP driver reference number as the input value of the ioRefNum
+field; AFP does not fill in this value. You can use the Device Manager’s OpenDriver
+function to obtain the .XPP driver reference number.
+The XPP parameter block that follows is defined as the maximum size required for any
+format of the AFPCommand function. Various formats use different size parameter blocks.
+You can abbreviate the parameter block appropriately for any AFPCommand format.
+This section defines the parameter block fields that are common to all AFP functions. It
+does not define reserved fields, which are used either internally by the .XPP driver or not
+at all. The fields that are used by a particular format are defined in the section that
+describes that format.
+
+9-6
+
+AFP Reference
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+9-7
+
+AppleTalk Filing Protocol (AFP)
+
+AFP Reference
+
+9
+
+XPPPrmBlkType = (XPPPrmBlk...);
+XPPSubPrmType = (ASPOpenPrm,ASPSubPrm);
+XPPEndPrmType = (AFPLoginPrm,ASPEndPrm);
+XPPParmBlkPtr = ^XPPParamBlock;
+XPPParamBlock =
+PACKED RECORD
+qLink:
+QElemPtr;
+{reserved}
+qType:
+Integer;
+{reserved}
+ioTrap:
+Integer;
+{reserved}
+ioCmdAddr:
+Ptr;
+{reserved}
+ioCompletion:
+ProcPtr;
+{completion routine}
+ioResult:
+OSErr;
+{result code}
+cmdResult:
+LongInt;
+{command result (ATP user bytes)}
+ioVRefNum:
+Integer;
+{reserved}
+ioRefNum:
+Integer;
+{driver reference number}
+csCode:
+Integer;
+{call command code}
+CASE XPPPrmBlkType OF
+XPPPrmBlk:
+(sessRefnum:
+Integer;
+{offset to session refnum}
+aspTimeout:
+Byte;
+{timeout for ATP}
+aspRetry:
+Byte;
+{retry count for ATP}
+CASE XPPSubPrmType OF
+ASPOpenPrm:
+(serverAddr:
+AddrBlock;
+{server address block}
+scbPointer:
+Ptr;
+{SCB pointer}
+attnRoutine:
+Ptr);
+{attention routine pointer}
+ASPSubPrm:
+(cbSize:
+Integer;
+{command block size}
+cbPtr:
+Ptr;
+{command block pointer}
+rbSize:
+Integer;
+{reply buffer size}
+rbPtr:
+Ptr;
+{reply buffer pointer}
+CASE XPPEndPrmType OF
+AFPLoginPrm:
+(afpAddrBlock: AddrBlock;
+{address block in AFP login}
+afPSCBPtr:
+Ptr;
+{SCB pointer in AFP login}
+afpAttnRoutine:Ptr);
+{attn routine pointer in AFP login}
+ASPEndPrm:
+(wdSize:
+Integer;
+{write data size}
+wdPtr:
+Ptr;
+{write data pointer}
+ccbStart:
+ARRAY[0..295] OF Byte)));
+{beginning of command control }
+{ block}
+END;
+XPPParmBlkPtr = ^XPPParamBlock;
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+Field descriptions
+
+ioCompletion
+
+ioResult
+
+ioRefNum
+
+csCode
+
+Routines
+
+A pointer to a completion routine that you can provide. When you
+execute a function asynchronously, the .XPP driver calls your
+completion routine when it completes execution of the function if
+you specify a pointer to the routine as the value of this field. Specify
+NIL for this field if you do not wish to provide a completion
+routine. If you execute a function synchronously, the .XPP driver
+ignores the ioCompletion field. For information about completion
+routines, see the chapter “Introduction to AppleTalk” in this book.
+The result of the function. When you execute the function asynchronously, the function sets this field to 1 and returns a function result
+of noErr as soon as the function begins execution. When the
+function completes execution, it sets the ioResult field to the
+actual result code.
+The driver reference number for the .XPP driver. The Device
+Manager’s OpenDriver function that you use to open the .XPP
+driver returns the driver reference number in the refnum field. You
+must supply this value. You can call this function to obtain the .XPP
+driver’s reference number even if the .XPP driver is already open.
+The MPW interface does not fill in this value. For information on
+opening the .XPP driver, see the chapter “AppleTalk Utilities” in
+this book. For information on the OpenDriver function, see the
+chapter “Device Manager” in Inside Macintosh: Devices.
+The .XPP driver command code for the function. For the
+AFPCommand function, the value of this field is always afpCall.
+The MPW interface fills in this field.
+
+9
+The programming interface to AFP is different in form from the programming interfaces
+to the other AppleTalk protocols described in this book. For AFP, the programming
+interface consists of a single function, the AFPCommand function, which allows you to
+call AFP and pass it the command code for a particular AFP command. There are four
+categories or types of commands that you can send to a server: general, login, write, and
+read. To use the commands that form these categories, in addition to this chapter, you
+must also refer to the books Inside AppleTalk, second edition, and AppleShare 3.0
+Developer’s Kit version 3.0.
+The AFPCommand function requires as a parameter a pointer to an XPP parameter block.
+This function uses a different parameter block format for each category. You do not
+specify the command code as a parameter block field value, as you might expect. Instead,
+as the value of a parameter block field you specify a pointer to a command buffer. You use
+the command buffer to specify the command code of the AFP command to be sent to
+the server.
+
+9-8
+
+AFP Reference
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+Although the AFPCommand function syntax is the same for all four formats, the fields of
+the XPP parameter block that are used for each format differ. The AFPCommand function
+is defined as follows:
+FUNCTION AFPCommand (thePBptr: XPPParmBlkPtr;
+async: Boolean): OSErr;
+thePBptr
+
+A pointer to the XPP parameter block format for a particular group of
+AFP commands.
+
+async
+
+A Boolean that specifies whether the function is to execute synchronously
+or asynchronously. Set the async parameter to TRUE to execute the
+function asynchronously.
+
+Meaning
+
+→
+
+Input
+
+←
+
+Output
+
+↔
+
+Both
+
+Within the parameter block, you specify a pointer to a command block, the first byte of
+which contains the command code of the command to be sent to the server. The range
+of command codes is 0 through 255, inclusive, although AppleTalk does not currently
+implement all command codes and some command codes are invalid. Table 9-1 shows
+the AFP command codes that are implemented in AppleTalk. This table shows the AFP
+command code constant, the numeric value, and a description of the command.
+Note
+
+The following six constants may not be defined in the header files:
+afpGetSrvrMsg, afpCreateID, afpDeleteID, afpResolveID,
+afpExchangeFiles, and afpCatSearch. If you use the commands
+that these constants identify, you must either specify the numeric values
+for the commands or declare the constants in your application. ◆
+
+Table 9-1
+
+AFP command codes
+
+AFP
+command constant
+
+Command
+code
+
+afpByteRangeLock
+
+1
+
+Locks or unlocks a specified range of bytes
+within an open fork.
+
+afpVolClose
+
+2
+
+Informs the server that the workstation no
+longer needs the volume.
+
+afpDirClose
+
+3
+
+Closes a directory and invalidates its directory
+identifier.
+
+Action
+
+continued
+
+AFP Reference
+
+9-9
+
+AppleTalk Filing Protocol (AFP)
+
+Arrow
+
+9
+
+This section describes the XPP parameter block format for each category of commands.
+An arrow preceding a parameter block field indicates whether the field’s value is an
+input parameter, an output parameter, or both:
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+Table 9-1
+
+AFP command codes (continued)
+
+AFP
+command constant
+
+Command
+code
+
+afpForkClose
+
+4
+
+Closes a fork that was opened
+by afpOpenFork.
+
+afpCopyFile
+
+5
+
+Copies a file from one location to
+another on the same file server.
+
+afpDirCreate
+
+6
+
+Creates a new directory.
+
+afpFileCreate
+
+7
+
+Creates a new file.
+
+afpDelete
+
+8
+
+Deletes a file or directory.
+
+afpEnumerate
+
+9
+
+Lists the contents of a directory.
+
+afpFlush
+
+10
+
+Writes to a disk any volume data that has been
+modified.
+
+afpForkFlush
+
+11
+
+Writes to a disk any data buffered from
+previous afpWrite calls.
+
+afpGetForkParms
+
+14
+
+Retrieves parameters for a file associated with
+a particular open fork.
+
+afpGetSInfo
+
+15
+
+Obtains a block of descriptive information
+from the server, without requiring an
+open session.
+Use the ASPGetStatus function instead
+of this command code. See the chapter
+“AppleTalk Session Protocol (ASP)” in this
+book for information on ASPGetStatus.
+Making an afpGetSInfo call using the
+AFPCommand results in an error.
+
+afpGetSParms
+
+16
+
+Retrieves server parameters.
+
+afpGetVolParms
+
+17
+
+Retrieves parameters for a particular volume.
+
+afpLogin
+
+18
+
+Establishes an AFP session with a server.
+
+afpContLogin
+
+19
+
+Continues the login and user authentication
+process started by the afpLogin command.
+
+afpLogout
+
+20
+
+Terminates a session with a server.
+
+afpMapID
+
+21
+
+Maps a user ID to a user name, or a
+group ID to a group name.
+
+afpMapName
+
+22
+
+Maps a user name to a user ID, or a group
+name to a group ID.
+
+afpMove
+
+23
+
+Moves a directory or file to another location on
+the same volume.
+
+afpOpenVol
+
+24
+
+Makes a volume available to the workstation.
+
+afpOpenDir
+
+25
+
+Opens a directory on a variable directory ID
+volume and returns its directory ID.
+
+Action
+
+continued
+
+9-10
+
+AFP Reference
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+Table 9-1
+
+AFP command codes (continued)
+
+AFP
+command constant
+
+Command
+code
+
+afpOpenFork
+
+26
+
+Opens the data or resource fork of an existing
+file to read from it or write to it.
+
+afpRead
+
+27
+
+Reads a block of data from an open fork.
+
+afpRename
+
+28
+
+Renames a directory or file.
+
+afpSetDirParms
+
+29
+
+Sets parameters for a specified directory.
+
+afpSetFileParms
+
+30
+
+Sets parameters for a specified file.
+
+afpSetForkParms
+
+31
+
+Sets the fork length for a specified open fork.
+
+afpSetVolParms
+
+32
+
+Sets the backup date for a specified volume.
+
+afpWrite
+
+33
+
+Writes a block of data to an open fork.
+
+afpGetFlDrParms
+
+34
+
+Retrieves parameters for either a
+file or a directory.
+
+afpSetFlDrParms
+
+35
+
+Sets parameters for a file or directory.
+
+afpGetSrvrMsg
+
+38
+
+Gets a string message from the server, such
+as shutdown, user, and login messages.
+
+afpCreateID*
+
+39
+
+Creates a unique file ID for a specified file.
+
+afpDeleteID*
+
+40
+
+Invalidates all instances of a specified file ID.
+
+afpResolveID*
+
+41
+
+Returns parameters for the file referred to
+by the specified file ID.
+
+afpExchangeFiles*
+
+42
+
+Preserves an existing file ID when an
+application performs a “Save” or
+“Save As” operation.
+
+afpCatSearch*
+
+43
+
+Allows an application to efficiently search
+an entire volume for files that match
+specified criteria.
+
+afpDTOpen
+
+48
+
+Opens the Desktop database on a
+particular volume.
+
+afpDTClose
+
+49
+
+Informs the server that the workstation no
+longer needs the volume’s Desktop database.
+
+afpGetIcon
+
+51
+
+Retrieves an icon from the volume’s
+Desktop database.
+
+afpGtIcnInfo
+
+52
+
+Retrieves icon information from the volume’s
+Desktop database.
+
+afpAddAPPL
+
+53
+
+Adds an APPL mapping to the
+Desktop database.
+
+afpRmvAPPL
+
+54
+
+Removes an APPL mapping from the volume’s
+Desktop database.
+
+9
+
+continued
+
+AFP Reference
+
+9-11
+
+AppleTalk Filing Protocol (AFP)
+
+*
+
+Action
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+Table 9-1
+
+AFP command codes (continued)
+
+AFP
+command constant
+
+Command
+code
+
+afpGetAPPL
+
+55
+
+Retrieves an APPL mapping from the
+volume’s Desktop database.
+
+afpAddCmt
+
+56
+
+Adds a comment for a file or directory
+to the volume’s Desktop database.
+
+afpRmvCmt
+
+57
+
+Removes a comment from the volume’s
+Desktop database.
+
+afpGetCmt
+
+58
+
+Retrieves a comment associated with a
+specified file or directory from the volume’s
+Desktop database.
+
+afpAddIcon
+
+192
+
+Adds an icon bitmap to the volume’s
+Desktop database.
+
+*
+
+Action
+
+An asterisk (*) marks the constants that may not be defined in the header files. If you use them,
+you must first declare the constants in your application.
+
+The command block buffer that you provide for each AFPCommand function contains the
+command code and the command parameters. The format for the command block differs
+for each command.
+For a description of the commands and their required command block formats and
+parameters, see Inside AppleTalk, second edition, and the AppleShare 3.0 Developer’s Kit
+version 3.0 as follows:
+■
+
+For command codes 38 through 43, inclusive, see the AppleShare 3.0 Developer’s Kit
+version 3.0.
+
+■
+
+For all other AFP command codes, see Inside AppleTalk, second edition.
+
+The .XPP driver implements most AFP commands by mapping the AFP command to an
+ASP function, without interpreting or verifying the data. The .XPP driver maps AFP
+commands to ASP functions according to the following conventions:
+AFP commands are mapped to ASP functions, which use the services of ATP to transport
+data. The following two AFP command codes can send or receive more data than a
+single eight-packet ATP transaction will support.
+■
+
+The afpRead command (27) can cause the server to return more data than fits in
+eight ATP response packets. (The aspQuantumSize parameter of the ASPGetParms
+function returns the maximum amount of data that you can receive from the server.) The
+afpRead command can return up to the number of bytes indicated in the command
+block’s requested count (reqCount) field. The .XPP driver may issue multiple calls to
+ASP for this command mapping.
+
+■
+
+The afpWrite command (33) can pass more data than fits in eight ATP response
+packets. The afpWrite command can pass up to the number of bytes indicated in
+the command block’s requested count (reqCount) field. The .XPP driver may issue
+multiple calls to ASP for this command mapping.
+
+Table 9-2 summarizes the mapping of AFP commands to ASP functions.
+
+9-12
+
+AFP Reference
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+Table 9-2
+
+Mapping of AFP commands to ASP functions
+
+AFP
+command code
+
+ASP function mapping
+
+0
+
+Invalid AFP command.
+
+1–14, 16, 17,
+21–32, 34–190
+
+Mapped to ASPUserCommand.
+
+15
+
+Mapped to ASPGetStatus.
+Use ASPGetStatus instead of this command code. Making an
+afpGetSInfo call using the AFPCommand function results in
+an error.
+Mapped to appropriate login dialog including ASPOpenSession.
+
+19
+
+Mapped to appropriate login dialog.
+
+20
+
+Mapped to ASPCloseSession.
+
+33
+
+Mapped to ASPUserWrite.
+
+191
+
+Mapped to ASPUserCommand. Reserved for developers;
+Apple Computer, Inc., will not use this command code.
+
+192–253
+
+Mapped to ASPUserWrite.
+
+254
+
+Mapped to ASPUserWrite. Reserved for developers;
+Apple Computer, Inc., will not use this command code.
+
+255
+
+Invalid AFP command.
+
+9
+
+18
+
+The chapter “AppleTalk Utilities” also describes how to close the .XPP driver. However,
+in most circumstances, you should not close the .XPP driver because other applications
+and processes could be using the protocols implemented by the .XPP driver.
+You must pass the .XPP driver reference number as a parameter to the AFPCommand
+function; the MPW interface does not fill in this value. The OpenXPP function that you
+use to open the .XPP driver returns the driver reference number in the refnum field. You
+can call this function to obtain the .XPP driver’s reference number even if the .XPP driver
+is already open.
+For all AFPCommand formats, the XPP parameter block includes a CCBStart field.
+The .XPP driver uses the memory at the end of the XPP parameter block defined as
+a CCBStart array as an internal command control block (CCB). To ensure that the
+function executes successfully, you can specify the maximum size for this array as
+indicated for the particular function that uses it.
+
+AFP Reference
+
+9-13
+
+AppleTalk Filing Protocol (AFP)
+
+Before you can call the AFPCommand function, you must open the .XPP driver. You can
+use the Device Manager’s OpenDriver function to open the .XPP driver. You should not
+close the .XPP driver because other applications and processes may be using it. For more
+information on opening the .XPP driver, see the chapter “AppleTalk Utilities” in this
+book. The .MPP and .ATP drivers must be open before you open the .XPP driver.
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+AFP General Command Format
+
+9
+
+You use the general command format for the AFPCommand function to pass any of the
+AFP commands to the .XPP driver to be sent to the server except afpLogin, afpRead,
+and afpWrite.
+FUNCTION AFPCommand (thePBptr: XPPParmBlkPtr;
+async: Boolean): OSErr;
+thePBptr
+
+A pointer to the XPP parameter block format for the AFP commands that
+use the AFP general command format.
+
+async
+
+A Boolean that specifies whether the function is to be executed synchronously or asynchronously. Set the async parameter to TRUE to execute
+the function asynchronously.
+
+Parameter block
+
+→
+←
+←
+→
+→
+→
+→
+→
+→
+↔
+→
+↔
+→
+
+ioCompletion
+ioResult
+cmdResult
+ioRefNum
+csCode
+sessRefnum
+aspTimeout
+cbSize
+cbPtr
+rbSize
+rbPtr
+wdSize
+wdPtr
+
+ProcPtr
+OSErr
+LongInt
+Integer
+Integer
+Integer
+Byte
+Integer
+Ptr
+Integer
+Ptr
+Integer
+Ptr
+
+A pointer to a completion routine.
+The function result.
+The AFP command result.
+The .XPP driver reference number.
+Always afpCall for this function.
+The session reference number.
+The retry interval in seconds.
+The command buffer size.
+The command buffer.
+The reply buffer size and reply size.
+A pointer to the reply buffer.
+The write data size.
+A pointer to the write data.
+
+Field descriptions
+
+cmdResult
+sessRefnum
+
+aspTimeout
+cbSize
+
+cbPtr
+
+9-14
+
+AFP Reference
+
+Four bytes of data returned from the server indicating the result of
+the AFP command.
+The session reference number, which is a unique number that the
+.XPP driver assigns to the session and returns in response to an
+afpLogin command.
+The interval in seconds that the .XPP driver waits between retries of
+the AFP command.
+The size in bytes of the block of data that contains the command
+and its parameters to be sent to the server across the session.
+The size of the command block must not exceed the value of
+aspMaxCmdSize that the ASPGetParms function returns. For
+information on the ASPGetParms function, see the chapter
+“AppleTalk Session Protocol (ASP)” in this book.
+A pointer to the beginning of the command block that contains the
+AFP command to be sent across the session to the server. (The
+cbSize field value specifies the command block size.) The first byte
+of the command block must contain the AFP command. The
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+rbSize
+
+rbPtr
+wdSize
+
+wdPtr
+
+following bytes contain the parameters for the command. See
+Inside AppleTalk, second edition, and the AppleShare 3.0 Developer’s
+Kit version 3.0 for the definitions of the AFP commands and their
+command codes and parameters.
+On input, the size in bytes of the reply buffer that is to hold the
+expected response to the AFP command. On return, the actual size
+of the reply to the AFP command that the .XPP driver returned in
+the buffer.
+A pointer to the reply buffer.
+The size of the write data buffer that contains the data to be written
+to the server. This field’s value is used only if the AFP command is
+one that the .XPP driver maps to the ASPUserWrite function.
+A pointer to the write-data buffer. This field’s value is used only
+if the AFP command is one that the .XPP driver maps to the
+ASPUserWrite function.
+9
+
+The general format of the AFPCommand function provides a way to pass an AFP command
+to the server end of an open session and receive a reply. After you open a session with
+an AFP file server using the login format of the AFPCommand function, you can send a
+sequence of AFP commands across the session to the server. You use the general format
+for the AFPCommand function to send all of the AFP commands to the server, except for
+afpLogin, afpRead, and afpWrite, which have their own AFPCommand formats. AFP
+delivers the commands in the same order in which you send them and returns replies to
+the commands in the reply buffer that you provide. The cmdResult field indicates the
+result of the command that was delivered to the server, not the function result.
+
+SPECIAL CONSIDERATIONS
+
+Note that you must provide the .XPP driver reference number as an input parameter
+to this function. You can obtain the driver reference number by calling the Device
+Manager’s OpenDriver function. For information on the OpenDriver function, see
+Inside Macintosh: Devices.
+Any memory that you allocate for the parameter block, buffers, and command block
+belongs to the .XPP driver until the function completes execution, after which you can
+reuse or release the memory.
+
+ASSEMBLY-LANGUAGE INFORMATION
+
+To execute the AFPCommand function from assembly language, call the _Control trap
+macro with a value of afpCall in the csCode field of the parameter block.
+
+AFP Reference
+
+9-15
+
+AppleTalk Filing Protocol (AFP)
+
+DESCRIPTION
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+RESULT CODES
+
+aspBufTooSmall
+
+–1067
+
+aspParamErr
+
+–1070
+
+aspSessClosed
+
+–1072
+
+aspSizeErr
+
+–1073
+
+afpParmError
+
+–5019
+
+The command reply from the server is larger than
+the response buffer; ASP will fill the buffer and
+truncate the reply data
+You specified an invalid session reference number, or
+the session has been closed
+The .XPP driver is in the process of closing
+the session
+The size of the command block exceeds the
+maximum size of aspMaxCmdSize
+The AFP command block size is equal to 0 (this error
+is also returned when the command block is equal to
+0 or $FF [255] or GetSrvrStatus [15])
+
+SEE ALSO
+
+For a list of the AFP commands and their command code numeric values and constants,
+see Table 9-1 on page 9-9. To determine which AFP commands take the general
+AFPCommand format, see Table 9-2 on page 9-13. For a description of the AFP commands
+that you can send to a server and their required command block formats, see Inside
+AppleTalk, second edition, and the AppleShare 3.0 Developer’s Kit version 3.0.
+
+AFP Login Command Format
+
+9
+
+You use the login command format for the AFPCommand function to pass the afpLogin
+command to the .XPP driver to open a session with an AFP file server.
+FUNCTION AFPCommand (thePBptr: XPPParmBlkPtr;
+async: Boolean): OSErr;
+thePBptr
+
+A pointer to the XPP parameter block format for the afpLogin command.
+
+async
+
+A Boolean that specifies whether the function is to execute synchronously
+or asynchronously. Set the async parameter to TRUE to execute the
+function asynchronously.
+
+Parameter block
+
+→
+←
+→
+←
+→
+←
+→
+→
+→
+→
+
+9-16
+
+ioCompletion
+ioResult
+ioRefNum
+cmdResult
+csCode
+sessRefnum
+aspTimeout
+aspRetry
+cbSize
+cbPtr
+
+AFP Reference
+
+ProcPtr
+OSErr
+Integer
+LongInt
+Integer
+Integer
+Byte
+Byte
+Integer
+Integer
+
+A pointer to a completion routine.
+The function result.
+The .XPP driver reference number.
+The AFP command result.
+Always afpCall for this function.
+The session reference number.
+The retry interval in seconds.
+The number of retries.
+The command buffer size.
+A pointer to the command buffer.
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+↔
+
+rbSize
+
+Integer
+
+→
+→
+↔
+↔
+
+rbPtr
+afpAddrBlock
+afpSCBPtr
+afpAttnRoutine
+
+Ptr
+AddrBlock
+Ptr
+Ptr
+
+On input, the reply buffer size. On
+return, the actual reply size.
+A pointer to the reply buffer.
+The internet socket address of the server.
+A pointer to the SCB.
+A pointer to an attention routine.
+
+Field descriptions
+
+Four bytes of data returned from the server indicating the result of
+the AFP command.
+sessRefnum
+The session reference number, which is a unique number that the
+.XPP driver assigns to the session and returns.
+aspTimeout
+The interval in seconds that the .XPP driver waits between retries of
+the AFP command call.
+aspRetry
+The number of times that the .XPP driver is to retry to execute the
+AFP command.
+cbSize
+The size in bytes of the block of data that contains the command and
+its parameters to be sent to the server across the session. The size of
+the command block must not exceed the value of aspMaxCmdSize
+that the ASPGetParms function returns. For information on
+the ASPGetParms function, see the chapter “AppleTalk Session
+Protocol (ASP).”
+cbPtr
+A pointer to the beginning of the command block that contains the
+AFP login command to be sent across the session to the server. The
+cbSize field value specifies the command block size. The first byte
+of the command block must contain the AFP login command. The
+following command block bytes contain the parameters for the
+command. For the definitions of the AFP commands and their
+command codes and parameters, see Inside AppleTalk, second
+edition, and the AppleShare 3.0 Developer’s Kit version 3.0.
+rbSize
+On input, the size in bytes of the reply buffer that is to hold the
+expected response to the AFP login command. On return, the actual
+size of the reply to the AFP command that the .XPP driver returned
+in the buffer.
+rbPtr
+A pointer to the reply buffer.
+afpAddrBlock
+The internet socket address of the server to which the command is
+to be sent.
+afpSCBPtr
+A pointer to a session control block (SCB) that the .XPP driver
+requires to maintain an open session. The scbMemSize constant
+defines the size of the session control block. The memory that you
+allocate for the SCB must be nonrelocatable or locked because it
+belongs to the .XPP driver for the life of the session. Each session
+requires its own SCB.
+afpAttnRoutine A pointer to a routine that the .XPP driver calls when it receives an
+attention request from the server. If you do not want the .XPP driver
+to call an attention routine, set this field to 0.
+cmdResult
+
+AppleTalk Filing Protocol (AFP)
+
+9-17
+
+9
+
+AFP Reference
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+DESCRIPTION
+
+To open a session with an AFP file server, you call the AFPCommand function and
+pass it the afpLogin command in the command block that you provide. You point
+to the command block from the XPP parameter block’s cbPtr field. You specify the
+internet socket address of the server that you want to access as the value of the
+afpAddrBlock field.
+In addition to allocating memory for the parameter block and the command block, you
+must provide a session control block (SCB) and pass the AFPCommand function a pointer
+to the SCB in the afpSCBPtr field. The .XPP driver uses the SCB internally to manage
+the session. Each session requires its own SCB. You must either allocate nonrelocatable
+memory for the session control block or lock the memory and not modify it for the
+duration of the session. The SCB size is defined by the constant scbMemSize. The
+memory belongs to the .XPP driver for the life of the session. You can reuse an SCB after
+either of the following events occurs:
+■
+
+You have called an AFPCommand function using the general command format to
+specify an afpLogout command to close the session and the AFPCommand function
+has successfully completed execution.
+
+■
+
+The server end of the session has closed the session or the .XPP driver has closed
+the session.
+
+AFP includes an attention mechanism that allows the server to send an attention request
+to the workstation. For example, a file server can use this messaging system to notify all
+of the workstations that are using the file server that it is shutting down. The XPP
+parameter block for the login format includes a pointer to an attention routine.
+When the .XPP driver receives an attention request, it sets the first 2 bytes of the SCB to
+the attention bytes from the packet. If you have provided an attention routine, the .XPP
+driver calls it. The .XPP driver also calls the attention routine when the session is closed
+by either the workstation or the server or AFP itself, for example, because the .XPP
+driver could not open a session before it exhausted the number of retries.
+You code the attention routine in assembly language. Because the .XPP driver calls your
+attention routine at interrupt level, you must observe the following interrupt conventions in writing the attention routine:
+■
+
+An attention routine can change registers A0 through A3 and D0 through D3.
+
+■
+
+The routine must not call any Memory Manager routines.
+
+The .XPP driver calls your attention routine with
+■
+
+D0 (word) equal to the session reference number (sessRefnum) for that session. This
+is the number that AFP returns on completion of the AFPCommand function for the
+afpLogin command.
+
+■
+
+D1 (word) equal to the attention bytes passed by the server or 0 if the session
+is closing.
+
+To resume normal execution, your attention routine must return with an RTS (return
+from subroutine) instruction.
+
+9-18
+
+AFP Reference
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+If you code your program in a high-level language, such as Pascal, you might not want to
+provide an attention routine written in assembly language. If you do not want to provide
+an attention routine, you can poll the attention bytes to determine if your application has
+received an attention request from the server. The attention bytes are the first 2 bytes of
+the session control block. When the server sends an attention request to the workstation,
+the .XPP driver receives the request and it sets the first 2 bytes of the SCB to the attention
+bytes from the packet. (When the session was opened, the .XPP driver set these bytes
+to 0.) If the first 2 bytes of the SCB are nonzero when your Pascal program polls them,
+the program will know that it has received an attention request from the server. Your
+program can handle the request and reset the SCB’s attention bytes to 0. However, using
+this method to determine if the workstation has received an attention request from
+the server has limitations; two or more attention requests could be received between
+successive polls and only the last one would be preserved.
+
+9
+
+SPECIAL CONSIDERATIONS
+
+In the XPP parameter block for the AFPCommand function login format, the
+afpSCBPointer and afpAttnRoutine fields overlap with the beginning of the
+CCB and are modified by AFPCommand function.
+The memory that you allocate for the XPP parameter block, command block, and reply
+buffer belongs to AFP until the function completes execution, after which you can reuse
+the memory or release it. However, the memory that you allocate for the SCB belongs to
+AFP for the life of the session. You must either allocate nonrelocatable memory for the
+SCB or lock the memory and not modify it for the duration of the session.
+ASSEMBLY-LANGUAGE INFORMATION
+
+To execute the AFPCommand function from assembly language, call the _Control trap
+macro with a value of afpCall in the csCode field of the parameter block.
+RESULT CODES
+
+aspBadVersNum
+aspBufTooSmall
+
+–1066
+–1067
+
+aspNoMoreSess
+aspNoServers
+
+–1068
+–1069
+
+aspParamErr
+
+–1070
+
+aspServerBusy
+aspSizeErr
+
+–1071
+–1073
+
+AFP Reference
+
+The server cannot support the ASP version number
+The command reply from the server is larger than
+the response buffer; ASP will fill the buffer and
+truncate the reply data
+The .XPP driver cannot support another ASP session
+There is no server at the specified server address,
+or the server did not respond to the request
+You specified an invalid session reference number,
+or the session has been closed
+The server cannot open another session
+The size of the command block exceeds the
+maximum size of aspMaxCmdSize
+
+9-19
+
+AppleTalk Filing Protocol (AFP)
+
+Note that you must provide the .XPP driver reference number as an input parameter
+to this function. You can obtain the driver reference number by calling the Device
+Manager’s OpenDriver function. For more information on the OpenDriver function,
+see Inside Macintosh: Devices.
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+SEE ALSO
+
+For information on how to obtain the internet socket address of a server, see the chapter
+“Name-Binding Protocol (NBP)” in this book.
+
+AFP Write Command Format
+
+9
+
+You use the write command format for the AFPCommand function to pass the afpWrite
+command to the .XPP driver to send a data block to the server.
+FUNCTION AFPCommand (thePBptr: XPPParmBlkPtr;
+async: Boolean): OSErr;
+thePBptr
+
+A pointer to the XPP parameter block format for the afpWrite command.
+
+async
+
+A Boolean that specifies whether the function is to execute synchronously
+or asynchronously. Set the async parameter to TRUE to execute the
+function asynchronously.
+
+Parameter block
+
+→
+←
+←
+→
+→
+→
+→
+→
+→
+↔
+
+ioCompletion
+ioResult
+cmdResult
+ioRefNum
+csCode
+sessRefnum
+aspTimeout
+cbSize
+cbPtr
+rbSize
+
+ProcPtr
+OSErr
+LongInt
+Integer
+Integer
+Integer
+Byte
+Integer
+Ptr
+Integer
+
+→
+↔
+
+rbPtr
+wdPtr
+
+Ptr
+Ptr
+
+A pointer to a completion routine.
+The function result.
+The AFP command result.
+The .XPP driver reference number.
+Always afpCall for this function.
+The session reference number.
+The retry interval in seconds.
+The command buffer size.
+The command buffer.
+On input, the reply buffer size. On return,
+the actual reply size.
+A pointer to the reply buffer.
+A pointer to the write data.
+
+Field descriptions
+
+cmdResult
+sessRefnum
+
+aspTimeout
+cbSize
+
+9-20
+
+AFP Reference
+
+Four bytes of data returned from the server indicating the result of
+the AFP command.
+The session reference number, which is a unique number that the
+.XPP driver assigns to the session and returns in response to an
+afpLogin command.
+The interval in seconds that the .XPP driver waits between retries of
+the AFP command call.
+The size in bytes of the block of data that contains the command and
+its parameters to be sent to the server across the session. The size of
+the command block must not exceed the value of aspMaxCmdSize
+that the ASPGetParms function returns. For information on
+the ASPGetParms function, see the chapter “AppleTalk Session
+Protocol (ASP).”
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+cbPtr
+
+rbSize
+
+rbPtr
+wdPtr
+
+A pointer to the beginning of the command block buffer that
+contains the afpWrite command to be sent across the session to
+the server. The cbSize field value specifies the command block
+buffer size. The first byte of the command block must contain the
+AFP command. The following command block bytes contain the
+parameters for the command. The “Description” section that
+follows explains the command block structure that you use for
+the afpWrite command to be sent to the server.
+On input, the size in bytes of the reply buffer that is to hold the
+expected response to the AFP command. On return, the actual size
+of the reply that the .XPP driver returned in the buffer.
+A pointer to the reply buffer.
+A pointer to the write data buffer. The .XPP driver updates this field
+as it proceeds so that the field always points to the section of data
+that the .XPP driver is currently writing.
+9
+
+After you open a session, you can use the afpWrite command to send a block of data to
+the server. The AFPCommand function format for the write command allows you to send
+more data than a single call to an ASPUserWrite function can send. Instead of using a
+write-data structure to specify the data to be sent, you specify the beginning of the data
+to be written and the size in bytes of the data as values within the command block. (You
+do not specify the size of the write data in the parameter block.)
+The command block for the afpWrite command consists of the following fields. The
+byte offsets for these fields are relative to the location indicated by the command block
+pointer (cbPtr).
+Command block
+
+→
+→
+↔
+↔
+
+cmdByte
+startEndFlag
+rwOffset
+reqCount
+
+Byte
+Byte
+LongInt
+LongInt
+
+The AFP command code.
+A flag identifying offset relative to fork.
+The offset within fork to begin writing.
+On input, requested size of data; on return,
+size of data actually written.
+
+Field descriptions
+
+cmdByte
+startEndFlag
+
+rwOffset
+
+AFP Reference
+
+The AFP command code, which is always afpWrite for
+this command.
+A 1-bit flag (the high bit of the byte) indicating whether the offset
+specified in the rwOffset field is relative to the beginning or the
+end of the fork: set the high bit to 0 to specify that the offset is
+relative to the beginning of the fork; set the high bit to 1 to specify
+that the offset is relative to the end of the fork. Set all other bits of
+this byte to 0.
+The byte offset within the fork at which the write is to begin. The
+.XPP driver modifies the value of this field as it proceeds; the field
+always reflects the current value.
+
+9-21
+
+AppleTalk Filing Protocol (AFP)
+
+DESCRIPTION
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+reqCount
+
+On input, the size in bytes of the data to be written. On return, the
+actual size of the data that was written. The .XPP driver modifies
+the value of this field as it proceeds; the field always reflects the
+current value.
+
+SPECIAL CONSIDERATIONS
+
+Note that you must provide the .XPP driver reference number as an input parameter
+to this function. You can obtain the driver reference number by calling the Device
+Manager’s OpenDriver function. For more information on the OpenDriver function,
+see Inside Macintosh: Devices.
+The memory that you allocate for the XPP parameter block, command block, and reply
+buffer belongs to AFP until the function completes execution, after which you can reuse
+the memory or release it.
+
+ASSEMBLY-LANGUAGE INFORMATION
+
+To execute the AFPCommand function from assembly language, call the _Control trap
+macro with a value of afpCall in the csCode field of the parameter block.
+
+RESULT CODES
+
+aspBufTooSmall
+
+–1067
+
+aspParamErr
+
+–1070
+
+aspSessClosed
+
+–1072
+
+aspSizeErr
+
+–1073
+
+The command reply from the server is larger than the
+response buffer (ASP will fill the buffer and truncate
+the reply data)
+You specified an invalid session reference number, or
+the session has been closed
+The session reference number is valid, but the .XPP
+driver is in the process of closing the session
+The size of the command block exceeds the maximum
+size of aspMaxCmdSize
+
+SEE ALSO
+
+See “AFP Command Block Record” on page 9-5 for the Pascal structure of the command
+block for an afpWrite command.
+
+AFP Read Command Format
+To read a block of data on an AFP file server, you use the read command format for the
+AFPCommand function, which passes the afpRead command to the .XPP driver.
+FUNCTION AFPCommand (thePBptr: XPPParmBlkPtr;
+async: Boolean): OSErr;
+
+9-22
+
+AFP Reference
+
+9
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+thePBptr
+
+A pointer to the XPP parameter block format for a particular group of
+AFP commands.
+
+async
+
+A Boolean that specifies whether the function is to execute synchronously
+or asynchronously. Set the async parameter to TRUE to execute the
+function asynchronously.
+
+Parameter block
+
+ioCompletion
+ioResult
+cmdResult
+ioRefNum
+csCode
+sessRefnum
+aspTimeout
+cbSize
+cbPtr
+rbPtr
+
+ProcPtr
+OSErr
+LongInt
+Integer
+Integer
+Integer
+Byte
+Integer
+Ptr
+Ptr
+
+A pointer to a completion routine.
+The function result.
+The AFP command result.
+The .XPP driver reference number.
+Always afpCall for this function.
+The session reference number.
+The retry interval in seconds.
+The command buffer size.
+A pointer to the command buffer.
+A pointer to the reply buffer.
+
+9
+
+→
+←
+←
+→
+→
+→
+→
+→
+→
+↔
+
+cmdResult
+sessRefnum
+
+aspTimeout
+cbSize
+
+cbPtr
+
+rbPtr
+
+Four bytes of data returned from the server indicating the result of
+the AFP command.
+The session reference number, which is a unique number that the
+.XPP driver assigns to the session and returns in response to an
+afpLogin command.
+The interval in seconds that the .XPP driver waits between retries of
+the AFP command call.
+The size in bytes of the block of data that contains the command
+and its parameters to be sent to the server across the session.
+The size of the command block must not exceed the value of
+aspMaxCmdSize that the ASPGetParms function returns. The
+“Description” section that follows explains the command block
+structure that you use for the afpRead command. See the chapter
+“AppleTalk Session Protocol (ASP)” for information on the
+ASPGetParms function.
+A pointer to the beginning of the command block that contains
+the afpRead command. The cbSize field value specifies the
+command block size. The first byte of the command block must
+contain the AFP command. The following command block
+bytes contain the parameters for the command.
+A pointer to the reply buffer. The .XPP driver updates this field as it
+proceeds; the value of this field points to the section of the buffer
+into which the . XPP driver is currently reading data.
+
+DESCRIPTION
+
+After you open a session, you can use the afpRead command to read a block of data
+from the server. The AFPCommand function format for the read command allows you to
+read more data than you can through a single call to an ASPUserCommand function.
+
+AFP Reference
+
+9-23
+
+AppleTalk Filing Protocol (AFP)
+
+Field descriptions
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+You use the command block buffer to pass the read command and its parameters to the
+.XPP driver. (You pass the size of the read data buffer in the command block, not in the
+parameter block.) The command block for the afpRead command consists of the
+following fields. The byte offsets for these fields are relative to the location indicated by
+the command block pointer (cbPtr).
+Command block
+
+→
+↔
+↔
+
+cmdByte
+rwOffset
+reqCount
+
+Byte
+LongInt
+LongInt
+
+→
+
+newLineFlag
+
+Byte
+
+→
+
+newLineChar
+
+Byte
+
+The AFP command code.
+The offset within fork to begin reading
+On input, size of the read data buffer; on
+return, size of data actually read into the buffer.
+A flag indicating whether the read is to be
+terminated at a specified character.
+The character used to determine where the read
+should be terminated.
+
+Field descriptions
+
+cmdByte
+rwOffset
+
+reqCount
+
+newLineFlag
+
+newLineChar
+
+The AFP command code, which is always afpRead for
+this command.
+The byte offset within the fork at which the read is to begin. The
+.XPP driver modifies the value of this field as it proceeds; the field
+always reflects the current value.
+On input, the requested size of the read data buffer. On return, the
+actual size of the data that was read. The .XPP driver modifies
+the value of this field as it proceeds; the field always reflects the
+current value.
+A 1-bit flag (the high bit of the byte) indicating whether the read is
+to be terminated at a specified character: set the high bit to 0 to
+indicate that you are not specifying a new-line character in the
+newLineChar field; set the high bit to 1 to indicate that you are
+specifying a new-line character in the newLineChar field. Set all
+other bits to 0.
+A character from $00 to $FF inclusive that, when encountered in
+reading the fork, causes the read operation to terminate.
+
+SPECIAL CONSIDERATIONS
+
+Note that you must provide the .XPP driver reference number as an input parameter
+to this function. You can obtain the driver reference number by calling the Device
+Manager’s OpenDriver function. For more information on the OpenDriver function,
+see Inside Macintosh: Devices.
+The memory that you allocate for the XPP parameter block, command block, and reply
+buffer belongs to AFP until the function completes execution, after which you can reuse
+the memory or release it.
+
+9-24
+
+AFP Reference
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+ASSEMBLY-LANGUAGE INFORMATION
+
+To execute the AFPCommand function from assembly language, call the _Control trap
+macro with a value of afpCall in the csCode field of the parameter block.
+
+RESULT CODES
+
+aspBufTooSmall
+
+–1067
+
+aspParamErr
+
+–1070
+
+aspSessClosed
+aspSizeErr
+
+–1072
+–1073
+
+The command reply from the server is larger than the
+response buffer (ASP will fill the buffer and truncate
+the reply data)
+You specified an invalid session reference number, or
+the session has been closed
+The .XPP driver is in the process of closing the session
+The size of the command block exceeds the maximum
+size of aspMaxCmdSize
+
+9
+
+SEE ALSO
+
+AFP Reference
+
+9-25
+
+AppleTalk Filing Protocol (AFP)
+
+See “AFP Command Block Record” on page 9-5 for the Pascal structure of the command
+block for an afpRead command.
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+Summary of AFP
+
+9
+
+Pascal Summary
+
+9
+
+Constants
+
+9
+
+CONST
+{.XPP Driver unit and reference numbers}
+xppUnitNum
+=
+40;
+{XPP unit number}
+xppRefNum
+=
+-41;
+{XPP reference number}
+afpCall
+=
+250;
+{AFP call command. Command buffer }
+{ contains code for the command to be }
+{ executed}
+{AFP command codes}
+afpByteRangeLock = 1;
+afpVolClose
+= 2;
+afpDirClose
+= 3;
+afpForkClose
+= 4;
+afpCopyFile
+= 5;
+afpDirCreate
+= 6;
+afpFileCreate
+= 7;
+afpDelete
+= 8;
+afpEnumerate
+= 9;
+afpFlush
+= 10;
+afpForkFlush
+= 11;
+afpGetDirParms
+= 12;
+afpGetFileParms
+= 13;
+afpGetForkParms
+= 14;
+afpGetSInfo
+= 15;
+afpGetSParms
+= 16;
+afpGetVolParms
+= 17;
+afpLogin
+= 18;
+afpContLogin
+= 19;
+afpLogout
+= 20;
+afpMapID
+= 21;
+afpMapName
+= 22;
+afpMove
+= 23;
+afpOpenVol
+= 24;
+
+9-26
+
+Summary of AFP
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+
+25;
+26;
+27;
+28;
+29;
+30;
+31;
+32;
+33;
+34;
+35;
+48;
+49;
+51;
+52;
+53;
+54;
+55;
+56;
+57;
+58;
+192;
+
+{special code for ASP write commands}
+
+{miscellaneous}
+xppLoadedBit
+scbMemSize
+
+=
+=
+
+5;
+192;
+
+{XPP bit in PortBUse}
+{size of memory for SCB}
+
+9
+
+afpOpenDir
+afpOpenFork
+afpRead
+afpRename
+afpSetDirParms
+afpSetFileParms
+afpSetForkParms
+afpSetVolParms
+afpWrite
+afpGetFlDrParms
+afpSetFlDrParms
+afpDTOpen
+afpDTClose
+afpGetIcon
+afpGtIcnInfo
+afpAddAPPL
+afpRmvAPPL
+afpGetAPPL
+afpAddCmt
+afpRmvCmt
+afpGetCmt
+afpAddIcon
+
+AppleTalk Filing Protocol (AFP)
+
+{constants for AFP command block startEndFlag & newLineFlag fields}
+xppFlagClr
+= 0;
+xppFlagSet
+= 128;
+
+Data Types
+
+9
+
+Command Block for AFP Read and AFP Write Commands
+TYPE AFPCommandBlock =
+PACKED RECORD
+cmdByte:
+startEndFlag:
+forkRefNum:
+rwOffset:
+
+Summary of AFP
+
+Byte;
+Byte;
+Integer;
+LongInt;
+
+{AFP command}
+{flag identifying offset relative }
+{ to fork}
+{reserved}
+{offset within fork to begin }
+{ reading or writing}
+
+9-27
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+reqCount:
+
+LongInt;
+
+newLineFlag:
+
+Byte;
+
+newLineChar:
+
+Char;
+
+{on input, size of the data buffer; }
+{ on return, size of the data actually }
+{ written or read}
+{for read, a flag indicating whether }
+{ the read is to be terminated at }
+{ a specific character; not used by }
+{ write}
+{character used to determine where }
+{ the read is to be terminated; not }
+{ used by write}
+
+END;
+
+XPP Parameter Block for AFP
+XPPPrmBlkType = (XPPPrmBlk...);
+XPPSubPrmType = (ASPOpenPrm,ASPSubPrm);
+XPPEndPrmType = (AFPLoginPrm,ASPEndPrm);
+TYPE XPPParamBlock =
+PACKED RECORD
+qLink:
+qType:
+ioTrap:
+ioCmdAddr:
+ioCompletion:
+ioResult:
+cmdResult:
+ioVRefNum:
+ioRefNum:
+csCode:
+CASE XPPPrmBlkType OF
+XPPPrmBlk:
+(sessRefnum:
+aspTimeout:
+aspRetry:
+CASE XPPSubPrmType OF
+ASPOpenPrm:
+(serverAddr:
+scbPointer:
+attnRoutine:
+ASPSubPrm:
+(cbSize:
+cbPtr:
+rbSize:
+rbPtr:
+
+9-28
+
+Summary of AFP
+
+QElemPtr;
+Integer;
+Integer;
+Ptr;
+ProcPtr;
+OSErr;
+LongInt;
+Integer;
+Integer;
+Integer;
+
+{reserved}
+{reserved}
+{reserved}
+{reserved}
+{completion routine}
+{result code}
+{command result (ATP user bytes)}
+{reserved}
+{driver reference number}
+{command code}
+
+Integer;
+Byte;
+Byte;
+
+{offset to session refnum}
+{timeout for ATP}
+{retry count for ATP}
+
+AddrBlock;
+Ptr;
+Ptr);
+
+{server address block}
+{SCB pointer}
+{attention routine pointer}
+
+Integer;
+Ptr;
+Integer;
+Ptr;
+
+{command block size}
+{command block pointer}
+{reply buffer size}
+{reply buffer pointer}
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+CASE XPPEndPrmType OF
+AFPLoginPrm:
+(afpAddrBlock:
+afPSCBPtr:
+afpAttnRoutine:
+ASPEndPrm:
+(wdSize:
+wdPtr:
+ccbStart:
+
+AddrBlock;
+Ptr;
+Ptr);
+
+{address block in AFP login}
+{SCB pointer in AFP login}
+{attn routine pointer in AFP login}
+
+Integer;
+{write data size}
+Ptr;
+{write data pointer}
+ARRAY[0..295] OF Byte)));
+{command control block}
+
+END;
+XPPParmBlkPtr = ^XPPParamBlock;
+9
+
+XPPPrmBlkType = (XPPPrmBlk...);
+XPPSubPrmType = (ASPOpenPrm,ASPSubPrm);
+XPPEndPrmType = (AFPLoginPrm,ASPEndPrm);
+
+9
+
+FUNCTION AFPCommand
+
+(thePBptr: XPPParmBlkPtr; async: Boolean): OSErr;
+
+C Summary
+
+9
+
+Constants
+
+9
+
+enum {
+afpCall
+};
+
+= 250
+
+enum {
+afpFlush
+afpForkFlush
+afpGetDirParms
+afpGetFileParms
+afpGetForkParms
+afpGetSInfo
+afpGetSParms
+afpGetVolParms
+afpLogin
+afpContLogin
+
+/*AFP command (buffer has command code)*/
+
+/*AFPCall command codes*/
+= 10,
+= 11,
+= 12,
+= 13,
+= 14,
+= 15,
+= 16,
+= 17,
+= 18,
+= 19,
+
+Summary of AFP
+
+9-29
+
+AppleTalk Filing Protocol (AFP)
+
+Routines
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+afpLogout
+afpMapID
+afpMapName
+afpMove
+afpOpenVol
+afpOpenDir
+afpOpenFork
+afpRead
+afpRename
+afpSetDirParms
+
+= 20,
+= 21,
+= 22,
+= 23,
+= 24,
+= 25,
+= 26,
+= 27,
+= 28,
+= 29
+
+enum {
+afpSetFileParms
+afpSetForkParms
+afpSetVolParms
+afpWrite
+afpGetFlDrParms
+afpSetFlDrParms
+afpDTOpen
+afpDTClose
+afpGetIcon
+afpGtIcnInfo
+afpAddAPPL
+afpRmvAPPL
+afpGetAPPL
+afpAddCmt
+afpRmvCmt
+afpGetCmt
+afpAddIcon
+};
+
+= 30,
+= 31,
+= 32,
+= 33,
+= 34,
+= 35,
+= 48,
+= 49,
+= 51,
+= 52,
+= 53,
+= 54,
+= 55,
+= 56,
+= 57,
+= 58,
+= 192
+
+/*special code for ASP write commands*/
+
+enum {
+xppLoadedBit
+scbMemSize
+xppFlagClr
+};
+
+= 5,
+= 192,
+= 0
+
+/*XPP bit in PortBUse*/
+/*size of memory for SCB*/
+/*cs for AFPCommandBlock*/
+
+enum {
+xppFlagSet
+};
+
+= 128}
+
+/*startEndFlag & NewLineFlag fields*/
+
+};
+
+9-30
+
+/*AFPCall command codes*/
+
+Summary of AFP
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+Data Types
+
+9
+
+Command Block for AFP Read and AFP Write Commands
+typedef struct {
+char cmdByte;
+char startEndFlag;
+short forkRefNum;
+long rwOffset;
+
+char
+
+newLineFlag;
+
+char
+
+newLineChar;
+
+} AFPCommandBlock;
+
+XPP Parameter Block for AFP
+#define XPPPBHeader\
+QElem
+*qLink;
+short
+qType;
+short
+ioTrap;
+Ptr
+ioCmdAddr;
+ProcPtr ioCompletion;
+OSErr
+ioResult;
+long
+cmdResult;
+short
+ioVRefNum;
+short
+ioRefNum;
+short
+csCode;
+
+/*reserved*/\
+/*reserved*/\
+/*reserved*/\
+/*reserved*/\
+/*completion routine*/\
+/*result code*/\
+/*command result*/\
+/*reserved*/\
+/*.XPP driver reference number*/\
+/*function code*/
+
+typedef struct {
+XPPPBHeader
+short
+sessRefnum;
+char
+aspTimeout;
+char
+aspRetry;
+short
+cbSize;
+Ptr
+cbPtr;
+short
+rbSize;
+Ptr
+rbPtr;
+
+/*offset to session refnum*/
+/*timeout for ATP*/
+/*retry count for ATP*/
+/*command block size*/
+/*command block pointer*/
+/*reply buffer size*/
+/*reply buffer pointer*/
+
+Summary of AFP
+
+9-31
+
+AppleTalk Filing Protocol (AFP)
+
+reqCount;
+
+9
+
+long
+
+/*AFP command*/
+/*flag identifying offset relative to fork*/
+/*reserved*/
+/*offset within fork to begin reading */
+/* or writing*/
+/*on input, size of the data buffer; */
+/* on return, size of the data actually */
+/* written or read*/
+/*for read, a flag indicating whether the */
+/* read is to be terminated at a specific */
+/* character; not used by write*/
+/*character used to determine where the read */
+/* is to be terminated; not used by write*/
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+short
+Ptr
+char
+
+wdSize;
+wdPtr;
+ccbStart[296];
+
+/*write data size*/
+/*write data pointer*/
+/*beginning of command control block */
+/* (CCB)*/
+
+}XPPPrmBlk;
+typedef struct {
+XPPPBHeader
+short
+sessRefnum;
+char
+aspTimeout;
+char
+aspRetry;
+short
+cbSize;
+Ptr
+cbPtr;
+short
+rbSize;
+Ptr
+rbPtr;
+AddrBlock
+afpAddrBlock;
+Ptr
+afpSCBPtr;
+Ptr
+afpAttnRoutine;
+char
+ccbFill[144];
+}AFPLoginPrm;
+typedef struct {
+XPPPBHeader
+short
+sessRefnum;
+char
+aspTimeout;
+char
+aspRetry;
+AddrBlock
+serverAddr;
+Ptr
+scbPointer;
+Ptr
+attnRoutine;
+} ASPOpenPrm;
+
+/*offset to session refnum*/
+/*timeout for ATP*/
+/*retry count for ATP*/
+/*command block size*/
+/*command block pointer*/
+/*reply buffer size*/
+/*reply buffer pointer*/
+/*block in AFP login*/
+/*SCB pointer in AFP login*/
+/*attn routine pointer in AFP login*/
+/*beginning of command control block*/
+
+/*offset to session refnum*/
+/*timeout for ATP*/
+/*retry count for ATP*/
+/*server address block*/
+/*SCB pointer*/
+/*attention routine pointer*/
+
+typedef ASPOpenPrm *ASPOpenPrmPtr;
+
+Routines
+
+9
+
+pascal OSErr AFPCommand
+
+9-32
+
+Summary of AFP
+
+(XPPParmBlkPtr thePBptr, Boolean async);
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+Assembly-Language Summary
+
+9
+
+Constants
+
+9
+
+XPP Driver Unit Number
+xppUnitNum
+xppLoadedBit
+
+EQU
+EQU
+
+40
+atpLoadedBit+1
+
+;XPP unit number
+;XPP loaded bit number in
+; PortBUse
+
+EQU
+
+250
+
+;AFP csCode
+
+AFP Control Code
+afpCall
+
+9
+
+afpByteRangeLock
+afpVolClose
+afpDirClose
+afpForkClose
+afpCopyFile
+afpDirCreate
+afpFileCreate
+afpDelete
+afpEnumerate
+afpFlush
+afpForkFlush
+afpGetDirParms
+afpGetFileParms
+afpGetForkParms
+afpGetSInfo
+afpGetSParms
+afpGetVolParms
+afpLogin
+afpContLogin
+afpLogout
+afpMapID
+afpMapName
+afpMove
+afpOpenVol
+afpOpenDir
+afpOpenFork
+
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+
+Summary of AFP
+
+AppleTalk Filing Protocol (AFP)
+
+AFP Command Codes
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+
+9-33
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+afpRead
+afpRename
+afpSetDirParms
+afpSetFileParms
+afpSetForkParms
+afpSetVolParms
+afpWrite
+afpGetFlDrParms
+afpSetFlDrParms
+
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+
+27
+28
+29
+30
+31
+32
+33
+34
+35
+
+afpDTOpen
+afpDTClose
+afpGetIcon
+afpGtIcnInfo
+afpAddAPPL
+afpRmvAPPL
+afpGetAPPL
+afpAddCmt
+afpRmvCmt
+afpGetCmt
+
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+EQU
+
+48
+49
+51
+52
+53
+54
+55
+56
+57
+58
+
+afpAddIcon
+
+EQU
+
+192
+
+;special code for ASP write commands
+
+Miscellaneous
+afpUseWrite
+
+EQU
+
+$C0
+
+;first call in range that maps to an
+; ASPWrite
+
+Data Structures
+
+9
+
+Parameter Block for General Command Format
+18
+26
+28
+30
+32
+34
+38
+40
+44
+46
+50
+
+9-34
+
+cmdResult
+csCode
+sessRefnum
+aspTimeout
+cbSize
+cbPtr
+rbSize
+rbPtr
+wdSize
+wdPtr
+ccbStart
+
+long
+word
+word
+byte
+word
+pointer
+word
+pointer
+word
+pointer
+record
+
+Summary of AFP
+
+AFP command result
+command code; always afpCall
+session reference number
+retry interval in seconds
+command buffer size
+command buffer
+reply buffer size and actual reply size
+reply buffer pointer
+write data size
+write data pointer
+beginning of memory for CCB
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+Parameter Block for Login Command Format
+18
+26
+28
+30
+31
+32
+34
+38
+40
+44
+48
+52
+50
+
+cmdResult
+csCode
+sessRefnum
+aspTimeout
+aspRetry
+cbSize
+cbPtr
+rbSize
+rbPtr
+afpAddrBlock
+afpSCBPtr
+afpAttnRoutine
+ccbStart
+
+long
+word
+word
+byte
+byte
+word
+pointer
+word
+pointer
+long
+pointer
+pointer
+record
+
+AFP command result
+command code; alwaysafpCall
+session reference number
+retry interval in seconds
+number of retries
+command buffer size
+command buffer
+reply buffer size and actual reply size
+reply buffer pointer
+server address block
+SCB pointer
+attention routine pointer
+beginning of memory for CCB
+
+cmdResult
+csCode
+sessRefnum
+aspTimeout
+cbSize
+cbPtr
+rbSize
+rbPtr
+wdSize
+wdPtr
+ccbStart
+
+long
+word
+word
+byte
+word
+pointer
+word
+pointer
+word
+pointer
+record
+
+AFP command result
+command code; always afpCall
+session reference number
+retry interval in seconds
+command buffer size
+command buffer
+reply buffer size and actual reply size
+reply buffer pointer
+used internally
+write data pointer, updated
+beginning of memory for CCB
+
+AppleTalk Filing Protocol (AFP)
+
+18
+26
+28
+30
+32
+34
+38
+40
+44
+46
+50
+
+9
+
+Parameter Block for AFP Write Command Format
+
+Command Block for the AFP Write Command
+0
+1
+4
+8
+
+cmdByte
+startEndFlag
+rwOffset
+reqCount
+
+byte
+byte
+long
+long
+
+12
+13
+
+newLineFlag
+newLineChar
+
+byte
+byte
+
+AFP command code
+start/end flag
+offset within fork to begin writing
+on input, requested size of data; on return,
+size of data actually written
+new line flag
+new line character
+
+Parameter Block for AFP Read Command Format
+18
+26
+28
+30
+32
+34
+38
+40
+50
+
+cmdResult
+csCode
+sessRefnum
+aspTimeout
+cbSize
+cbPtr
+rbSize
+rbPtr
+ccbStart
+
+Summary of AFP
+
+long
+word
+word
+byte
+word
+pointer
+word
+pointer
+record
+
+AFP command result
+command code; always afpCall
+session reference number
+retry interval in seconds
+command buffer size
+command buffer
+used internally
+reply buffer pointer (updated)
+beginning of memory for CCB
+
+9-35
+
+C H A P T E R
+
+9
+
+AppleTalk Filing Protocol (AFP)
+
+Command Block for the AFP Read Command
+0
+1
+4
+8
+
+cmdByte
+startEndFlag
+rwOffset
+reqCount
+
+byte
+byte
+long
+long
+
+Result Codes
+
+9
+
+aspBadVersNum
+aspBufTooSmall
+
+–1066
+–1067
+
+aspNoMoreSess
+aspNoServers
+
+–1068
+–1069
+
+aspParamErr
+
+–1070
+
+aspServerBusy
+aspSessClosed
+aspSizeErr
+
+–1071
+–1072
+–1073
+
+afpParmError
+
+–5019
+
+9-36
+
+AFP command code
+flag identifying offset relative to fork
+offset within fork to begin reading
+on input, requested size of data; on return, size of data actually
+read into the buffer
+
+Summary of AFP
+
+The server cannot support the ASP version number
+The command reply from the server is larger than the response buffer
+(ASP will fill the buffer and truncate the reply data)
+The .XPP driver cannot support another ASP session
+There is not a server at the specified server address, or the server
+did not respond to the request
+You specified an invalid session reference number, or the session
+has been closed
+The server cannot open another session
+The .XPP driver is in the process of closing the session
+The size of the command block exceeds the maximum size
+of aspMaxCmdSize
+The AFP command block size is equal to 0 (this error is also
+returned when the command block is equal to 0 or $FF [255] or
+GetSrvrStatus [15])
+
+
