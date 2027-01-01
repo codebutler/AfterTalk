@@ -482,9 +482,19 @@ class Lab:
         self.mac.wait_power_off()
 
 
-def boot_to_desktop(mac: Mac, at: Desktop, timeout: float = 90) -> None:
+def boot_to_desktop(mac: Mac, at: Desktop, timeout: float = 90, answer_alerts: bool = False) -> None:
+    """Start the Mac and wait until it is ready. `answer_alerts` presses Return until then."""
     mac.boot()
-    wait_until("the desktop", lambda: mac.shows(*at.ready_pixel, STICKY_YELLOW), timeout)
+
+    def is_ready() -> bool:
+        if mac.shows(*at.ready_pixel, STICKY_YELLOW):
+            return True
+        if answer_alerts:
+            mac.key("Return")
+            time.sleep(2)
+        return False
+
+    wait_until("the desktop", is_ready, timeout)
     mac.wait_stable(3)
     mac.screenshot("desktop")
 
@@ -1283,7 +1293,10 @@ def test_chat(lab: Lab) -> None:
     lab.servers.append(room)
     room.wait_for(f"Chat room '{CHAT_ROOM}' is open", 30)
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        list(pool.map(lambda person: boot_to_desktop(*person, timeout=180), people.values()))
+        list(pool.map(lambda name: boot_to_desktop(*people[name], timeout=180), ("Ada", "Alan")))
+    # Grace's disk is a copy of Ada's, so both Macs have one name. The second to start says so in an alert
+    # and waits. Starting them together left it to chance whether there was one.
+    boot_to_desktop(*people["Grace"], timeout=180, answer_alerts=True)
 
     for name, (mac, _) in people.items():
         join_chat(mac, name)

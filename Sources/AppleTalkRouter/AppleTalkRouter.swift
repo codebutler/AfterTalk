@@ -1380,8 +1380,9 @@ public actor AppleTalkRouter {
             }
 
             // Non-seed or soft-seed range acquisition from existing seed router
+            let learnedRange = rtmp.header.networkRange
+            var joined: ActivePort?
             if !ingress.isSeeded {
-                let learnedRange = rtmp.header.networkRange
                 guard Self.isAssignableRange(learnedRange) else { return }
                 // Another router is on this cable, so this port must not seed a range of its own.
                 softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
@@ -1397,6 +1398,27 @@ public actor AppleTalkRouter {
                 updated.isSeeded = true
                 updated.joinedExistingRouter = true
                 activePorts[packet.portID] = updated
+                joined = updated
+            }
+
+            // The routes go in before anything suspends, so that a port that is being attached
+            // (`checkIsFree`) never sees the new cable without the networks behind it.
+            let hasTunnels = activePorts.values.contains { $0.port.config.kind == .aurp }
+            let before = hasTunnels ? routingTable.entries : []
+            let delta = routingTable.processRTMPData(
+                tuples: rtmp.tuples,
+                fromPort: packet.portID,
+                sender: rtmp.header.routerAddress
+            )
+            for removed in delta.removed {
+                zit.removeNetwork(removed)
+            }
+            for added in delta.added {
+                zit.ensureNetwork(added)
+            }
+            restoreExteriorRoutes()
+
+            if var updated = joined {
                 if !learnedRange.contains(updated.address.network) {
                     let newNet = learnedRange.start
                     // The node the port holds was probed. LocalTalk ports take what they are given without
@@ -1428,20 +1450,6 @@ public actor AppleTalkRouter {
                 }
             }
 
-            let hasTunnels = activePorts.values.contains { $0.port.config.kind == .aurp }
-            let before = hasTunnels ? routingTable.entries : []
-            let delta = routingTable.processRTMPData(
-                tuples: rtmp.tuples,
-                fromPort: packet.portID,
-                sender: rtmp.header.routerAddress
-            )
-            for removed in delta.removed {
-                zit.removeNetwork(removed)
-            }
-            for added in delta.added {
-                zit.ensureNetwork(added)
-            }
-            restoreExteriorRoutes()
             if !delta.added.isEmpty {
                 let targetAddr = AppleTalkAddress(network: rtmp.header.routerNet, node: rtmp.header.routerNode, socket: ZIPConstants.socket)
                 await sendZIPQuery(for: delta.added.map(\.start), outPort: packet.portID, target: .unicast(targetAddr))
