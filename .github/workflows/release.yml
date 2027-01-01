@@ -804,6 +804,76 @@ jobs:
 
           echo "Synced update feeds to Cloudflare R2 bucket '${R2_BUCKET}' (${R2_PUBLIC_URL:-https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev})."
 
+  # ghcr.io/codebutler/aftertalk, made from the programs in the CLI tarballs. A dry run builds and tests it
+  # for both architectures but pushes nothing.
+  docker-image:
+    name: Docker image
+    needs: [prepare, linux-packages, github-release]
+    # A dry run skips github-release, and a skipped job would skip this one too.
+    if: >-
+      ${{ !cancelled() && needs.linux-packages.result == 'success' &&
+      (needs.prepare.outputs.dry_run == 'true' || needs.github-release.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/codebutler/aftertalk
+      VERSION: ${{ needs.prepare.outputs.version }}
+      # tonistiigi/binfmt:latest and moby/buildkit:buildx-stable-1 of 2027-01-01
+      BINFMT_IMAGE: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      BUILDKIT_IMAGE: moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download Linux release tarballs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-linux-*
+          merge-multiple: true
+          path: linux-inputs
+
+      - name: Set up builds for ARM
+        run: |
+          docker run --rm --privileged "$BINFMT_IMAGE" --install arm64
+          docker buildx create --use --driver-opt "image=${BUILDKIT_IMAGE}"
+
+      - name: Build and test the image
+        run: |
+          for arch in amd64 arm64; do
+            docker buildx build -f deploy/docker/Dockerfile --platform "linux/${arch}" \
+              --build-arg AFT_FROM=release --build-arg "VERSION=${VERSION}" \
+              --load -t "aftertalk:${arch}" linux-inputs
+            ./scripts/test-docker-image.sh "aftertalk:${arch}" "$VERSION"
+          done
+
+      - name: Publish the image
+        if: ${{ needs.prepare.outputs.dry_run != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEWEST: ${{ needs.prepare.outputs.newest }}
+        run: |
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          tags=(-t "${IMAGE}:${VERSION}")
+          # Betas and fixes for older versions leave "latest" alone.
+          if [ "$NEWEST" = "true" ]; then
+            tags+=(-t "${IMAGE}:latest")
+          fi
+          # The layers come from the builds above.
+          docker buildx build -f deploy/docker/Dockerfile --platform linux/amd64,linux/arm64 \
+            --build-arg AFT_FROM=release --build-arg "VERSION=${VERSION}" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --provenance=false --push "${tags[@]}" linux-inputs
+          docker logout ghcr.io
+
+          # GitHub makes a new package private, and only its owner can change that.
+          if ! docker manifest inspect "${IMAGE}:${VERSION}" >/dev/null; then
+            echo "::warning::${IMAGE} can't be downloaded without a login. Make the package public in its settings on GitHub."
+          fi
+
   # Optional gated static Debian/Ubuntu APT repository builder & Cloudflare R2 publisher.
   # Runs only on stable tagged releases when APT_GPG_PRIVATE_KEY (or PACKAGE_GPG_PRIVATE_KEY)
   # is configured, so releases never fail before GPG signing or R2 secrets are provisioned.

@@ -67,12 +67,28 @@ sudo launchctl print system/com.codebutler.aftertalk.daemon
 
 ## Docker
 
+Each release publishes the image `ghcr.io/codebutler/aftertalk` for Intel/AMD and 64-bit ARM, which includes a Raspberry Pi with a 64-bit system. The tag `latest` is the newest stable release, and every release has a tag with its version, such as `1.0.0`. Docker has to run on Linux, because the container uses the computer's own network to reach old Macs.
+
+[`docker-compose.yml`](docker/docker-compose.yml) works on its own, without the rest of this repository. In the folder where you saved it:
+
 ```bash
-docker compose -f deploy/docker/docker-compose.yml up -d --build
+docker compose up -d
 docker exec aftertalk-daemon aft daemon status
 ```
 
-The configuration is in the volume `aftertalk_config`. Trusted peers, the identity for peers and the file IDs of shared folders are in `aftertalk_state`. Both stay when the container is built again. With `docker run`, mount a volume at `/etc/aftertalk` and at `/var/lib/aftertalk`.
+Files to share go into the folder `shares` beside it, which the container sees as `/srv/shares`. To update:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+To build the image yourself, run this from the repository root. It compiles AfterTalk, which takes a while, and `docker compose up -d` then uses your image:
+
+```bash
+docker build -f deploy/docker/Dockerfile -t ghcr.io/codebutler/aftertalk .
+```
+
+The configuration is in the volume `aftertalk_config`. Trusted peers, the identity for peers and the file IDs of shared folders are in `aftertalk_state`. Both stay when the container is replaced. With `docker run`, mount a volume at `/etc/aftertalk` and at `/var/lib/aftertalk`.
 
 ## Turnkey Raspberry Pi Appliance
 

@@ -49,6 +49,9 @@ public struct UpgradeInstructions: Codable, Sendable, Equatable {
     /// GitHub Releases landing page used when no manifest is available.
     public static let releasesPageURL = "https://github.com/codebutler/AfterTalk/releases"
 
+    /// Container image that `.github/workflows/release.yml` publishes with each release.
+    public static let dockerImage = "ghcr.io/codebutler/aftertalk"
+
     /// Builds guidance for `detection` using the (optional) fetched `manifest`.
     ///
     /// - Parameters:
@@ -128,6 +131,20 @@ public struct UpgradeInstructions: Codable, Sendable, Equatable {
                 detail: "Use AppImageUpdate for a fast delta (.zsync) update, or download the new AppImage and replace the old one.",
                 commands: commands,
                 downloadURL: download?.url,
+                releaseURL: releaseURL
+            )
+
+        case .docker:
+            // A container can't replace its own image, so both commands are for the computer that runs Docker.
+            return UpgradeInstructions(
+                channel: channel,
+                headline: "Update the Docker image",
+                detail: "On the computer that runs Docker, get the new image and start the container again. With Docker Compose, run the command below in the folder with docker-compose.yml.",
+                commands: [
+                    "docker compose pull && docker compose up -d",
+                    "docker pull \(dockerImage)",
+                ],
+                downloadURL: nil,
                 releaseURL: releaseURL
             )
 
