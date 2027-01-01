@@ -277,10 +277,10 @@ extension SettingsScreen {
 
             Spacing()
 
-            // Reserve 14pt for PlatinumGroupBox bottom pad (10) + crisp Platinum bottom margin (4)
+            // Reserve 38pt for PlatinumGroupBox bottom pad (10) + bottom ClassicSoftwareLinks (~24) + margin (4)
             let nbImagesTableH = max(
                 68,
-                (UI.contentRegionAvail.y - 14 - nbEmptyReserve - nbErrorReserve).rounded(.down)
+                (UI.contentRegionAvail.y - 38 - nbEmptyReserve - nbErrorReserve).rounded(.down)
             )
 
             ListTable(
@@ -325,6 +325,20 @@ extension SettingsScreen {
 
         renderNetBootReservationsModal(locked: ppcDisabled)
         renderPaneError(netBoot.errorMessage)
+
+        renderBottomSoftwareLinks(
+            prefix: "NetBoot images:",
+            links: [
+                ExternalLinkItem(
+                    label: "NetBoot for Mac OS 9",
+                    url: "https://macintoshgarden.org/apps/mac-os-x-netinstall-images-and-software-updates"
+                ),
+                ExternalLinkItem(
+                    label: "Mac OS X Server 1.x (NetBoot 1.0)",
+                    url: "https://macintoshgarden.org/apps/mac-os-x-server-12v3"
+                ),
+            ]
+        )
     }
 
     // MARK: - NetBoot 1.0 Static Reservations Modal
@@ -563,7 +577,8 @@ extension SettingsScreen {
 
         // Group 2: Discovered Stage 0–2 Apple II Boot Files
         let a2ErrorReserve: Float = (netBoot.errorMessage + netBoot.networkWarning).isEmpty ? 0 : 24
-        let a2TableH = max(78, (UI.contentRegionAvail.y - 102 - a2ErrorReserve).rounded(.down))
+        // GroupBox chrome + Boot Folder row + caption (~102) + bottom ClassicSoftwareLinks (~24)
+        let a2TableH = max(78, (UI.contentRegionAvail.y - 126 - a2ErrorReserve).rounded(.down))
         let filesByKind = Dictionary(uniqueKeysWithValues: netBoot.apple2BootFiles.map { ($0.kind, $0) })
 
         PlatinumGroupBox("Stage 0–2 Boot Block Files (NBP Types)", width: innerWidth) { [self] in
@@ -638,5 +653,23 @@ extension SettingsScreen {
         }
 
         renderPaneError(netBoot.errorMessage.isEmpty ? netBoot.networkWarning : netBoot.errorMessage)
+
+        renderBottomSoftwareLinks(
+            prefix: "Boot files & system software:",
+            links: [
+                ExternalLinkItem(
+                    label: "AppleShare 3.0",
+                    url: "https://macintoshgarden.org/apps/appleshare-30"
+                ),
+                ExternalLinkItem(
+                    label: "GS/OS System 6.0.1",
+                    url: "https://macintoshgarden.org/apps/gsos-v402-system-601"
+                ),
+                ExternalLinkItem(
+                    label: "ProDOS 8",
+                    url: "https://prodos8.com/"
+                ),
+            ]
+        )
     }
 }
