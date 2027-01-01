@@ -2,7 +2,7 @@
 """Keep one open issue for each workflow that fails on main, and close it when main passes again.
 
 Some checks run only after a merge, so nobody is looking at the pull request any more when they fail.
-The issue is assigned to the repository's owner, and GitHub sends an email for that.
+Nobody is assigned: whoever works on the repository looks for the label before merging.
 
 Run by `.github/workflows/main-health.yml` with RUN set to the finished run as JSON.
 """
@@ -56,8 +56,7 @@ def report(run: dict[str, Any], repository: str, api: Callable[..., Any] = gh) -
         "merges come close together.\n\nFix this before other pull requests are merged. If the failure looks random, run "
         "the failed jobs again once. This issue closes by itself when the same workflow passes on main."
     )
-    owner = repository.split("/")[0]
-    api(f"{path}/issues", "POST", title=title, body=body, labels=[LABEL], assignees=[owner])
+    api(f"{path}/issues", "POST", title=title, body=body, labels=[LABEL])
     return "opened"
 
 

@@ -30,12 +30,12 @@ def finished(conclusion, event="push"):
 
 
 class ReportMain(unittest.TestCase):
-    def test_first_failure_opens_an_issue_for_the_owner(self):
+    def test_first_failure_opens_an_issue(self):
         github = GitHub()
         self.assertEqual(report(finished("failure"), "someone/thing", github), "opened")
         ((method, path, fields),) = github.writes
         self.assertEqual((method, path), ("POST", "repos/someone/thing/issues"))
-        self.assertEqual(fields["assignees"], ["someone"])
+        self.assertEqual(fields["labels"], ["main-broken"])
         self.assertIn("[Build & Test (macOS)](https://job)", fields["body"])
         self.assertNotIn("Linux", fields["body"])
 
