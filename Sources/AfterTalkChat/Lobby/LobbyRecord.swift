@@ -127,8 +127,9 @@ public struct LobbyHoldings: Sendable, Equatable, Codable {
         for (run, stamps) in Dictionary(grouping: stamps, by: \.run).sorted(by: { $0.key < $1.key }) {
             var ranges: [ClosedRange<UInt32>] = []
             for number in stamps.map(\.number).sorted() {
-                if let last = ranges.last, number <= last.upperBound &+ 1, number >= last.lowerBound {
-                    ranges[ranges.count - 1] = last.lowerBound...max(last.upperBound, number)
+                // A number comes twice if its author used it for two times. One above is never 0 here.
+                if let last = ranges.last, number == last.upperBound || number - 1 == last.upperBound {
+                    ranges[ranges.count - 1] = last.lowerBound...number
                 } else {
                     ranges.append(number...number)
                 }

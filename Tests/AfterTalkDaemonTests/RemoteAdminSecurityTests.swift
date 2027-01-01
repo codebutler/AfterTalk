@@ -660,6 +660,7 @@ struct RemoteAdminFileAccessTests {
             "auth_pass_secret": .string("vault.name"),
             "proxy_volumes": .array([
                 .string("afp://user:hunter2@10.0.0.2/Share"),
+                .string("afp://10.0.0.2/Share?volpass=hunter2"),
                 .object(["host": .string("10.0.0.3"), "password": .string("hunter2")]),
             ]),
         ])]

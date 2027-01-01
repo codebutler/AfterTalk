@@ -162,7 +162,9 @@ extension StandaloneMCPBackend {
             }
             enabled = nil
         }
-        // First, so that a request with a wrong address changes nothing.
+        // First, so that a request with a wrong value changes nothing.
+        let visibility = try PeerVisibility.setting(params["visibility"]?.stringValue, named: "visibility")
+        let privacyPolicy = try RequestPrivacyPolicy.setting(params["privacy_policy"]?.stringValue, named: "privacy_policy")
         var newTURNServer = await mgr.currentConfig().turnServer
         try newTURNServer.update(
             server: params["turn_server"]?.stringValue,
@@ -177,7 +179,6 @@ extension StandaloneMCPBackend {
             await mgr.stop()
         }
         // Before the start, so that it uses the new settings.
-        let visibility = params["visibility"]?.stringValue.flatMap { PeerVisibility(rawValue: $0.lowercased()) }
         await mgr.updateConfig(announce: visibility != nil) { cfg in
             if let visibility { cfg.visibility = visibility }
             if let name = params["display_name"]?.stringValue { cfg.displayName = name }
@@ -190,10 +191,7 @@ extension StandaloneMCPBackend {
             if let bridgeIfaces = params["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue) {
                 cfg.autoLANBridge.interfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(bridgeIfaces)
             }
-            if let privStr = params["privacy_policy"]?.stringValue,
-               let policy = RequestPrivacyPolicy(rawValue: privStr.lowercased()) {
-                cfg.privacyPolicy = policy
-            }
+            if let privacyPolicy { cfg.privacyPolicy = privacyPolicy }
         }
         if enabled == true && p2pDesiredEnabled && !p2pStarted {
             await mgr.start()

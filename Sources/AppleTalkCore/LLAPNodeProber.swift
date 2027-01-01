@@ -52,13 +52,13 @@ public final class LLAPNodeProber: @unchecked Sendable {
         preferredNode: UInt8?,
         probeCount: Int,
         probeInterval: Duration,
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        sleep: (@Sendable (Duration) async throws -> Void)? = nil
     ) {
         self.nodes = nodes
         self.preferredNode = preferredNode.flatMap { (1...254).contains($0) ? $0 : nil }
         self.probeCount = max(1, probeCount)
         self.probeInterval = probeInterval
-        self.sleep = sleep
+        self.sleep = sleep ?? { try await Task.sleep(for: $0) }
     }
 
     /// Probe until a candidate stays unanswered, and return it.

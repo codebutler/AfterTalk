@@ -82,6 +82,25 @@ public enum ImageWriterStatusBitmask {
     /// Busy ImageWriter II / LQ with monochrome black ribbon (`[0x00, 0x80]`).
     public static let busyMonochrome = Data([0x00, busyBit])
 
+    /// What keeps the printer from printing, according to byte 0 of its status.
+    public static func faults(in byte0: UInt8) -> [String] {
+        [
+            (outOfPaperBit, "Out of Paper"), (coverOpenBit, "Cover Open"), (offlineBit, "Offline"), (paperJamBit, "Paper Jam"),
+        ].filter { byte0 & $0.0 != 0 }.map(\.1)
+    }
+
+    /// The flags in words, such as "Ready", "Busy" or "Out of Paper, Cover Open".
+    ///
+    /// `nil` for anything else, such as a status that is a text: flags are two bytes, and leave all bits that have no
+    /// meaning at 0.
+    public static func describe(_ status: Data) -> String? {
+        let bytes = Array(status)
+        guard bytes.count == 2, bytes[0] & 0x03 == 0, bytes[1] & ~busyBit == 0 else { return nil }
+        let faults = faults(in: bytes[0])
+        guard faults.isEmpty else { return faults.joined(separator: ", ") }
+        return bytes[1] & busyBit != 0 ? "Busy" : "Ready"
+    }
+
     /// Construct a 2-byte binary PAP status payload from hardware state flags
     /// (`AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_0000137a`).
     public static func encode(

@@ -122,6 +122,10 @@ extension PlatformBridge {
         }
     }
 
+    nonisolated static func loadBundledData(named name: String, in folder: String) -> Data? {
+        WASIAssetRegistry.assets["\(folder)/\(name)"]
+    }
+
     static func loadSystemMonospaceFont(pixelSize: Float) -> UnsafeMutablePointer<ImFont>? {
         if let mono = loadBundledFont(named: "Monaco", ext: "ttf", pixelSize: pixelSize) {
             return mono

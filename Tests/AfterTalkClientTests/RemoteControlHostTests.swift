@@ -274,6 +274,15 @@ struct RemoteControlHostTests {
         #expect(tbURL.host == "192.168.1.75")
         #expect(tbURL.port == 407)
         #expect(tbURL.resolvedProtocol == .timbuktu)
+
+        // The dialog selects the protocol that the address names, and a port that was typed in stays.
+        #expect(RemoteControlHost.protocolNamed(in: " EPPC://mac9.local") == .programLinking)
+        #expect(RemoteControlHost.protocolNamed(in: "timbuktu://mac9.local") == .timbuktu)
+        #expect(RemoteControlHost.protocolNamed(in: "mac9.local") == nil)
+        let typedPort = RemoteControlHost.parseAddressInput(
+            "eppc://mac9.local", portText: "3283", selectedProtocol: .programLinking
+        )
+        #expect(typedPort.port == 3283)
     }
 
     @Test("Timbuktu-only host and Timbuktu + Program Linking merge cleanly for pre-ANA Classic Macs")

@@ -49,10 +49,11 @@ public enum MCPServerFactory {
         // Enforce trust-once-approved admission when hosted inside AfterTalkGUI.
         // Handshake `initialize` carries `params.clientInfo` and is gated in the Initialize
         // handler below; stateless (2026-07-28) requests without an initialized session run here.
-        let admissionCheck: Server.AdmissionCheck?
+        let subscribedURIs = SubscriptionURISet()
+        let admissionCheck: Server.AdmissionCheck
         if let approvalStore {
             admissionCheck = { context in
-                guard context.method != Initialize.name else { return }
+                guard context.method != Initialize.name else { return await subscribedURIs.startHandshakeSession() }
                 if let info = context.clientInfo {
                     let trimmed = info.name.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
@@ -90,7 +91,9 @@ public enum MCPServerFactory {
                 }
             }
         } else {
-            admissionCheck = nil
+            admissionCheck = { context in
+                if context.method == Initialize.name { await subscribedURIs.startHandshakeSession() }
+            }
         }
 
         let server = Server(
@@ -148,7 +151,6 @@ public enum MCPServerFactory {
         }
 
         // Register 2025-11-25 handshake subscription handlers alongside 2026-07-28 `subscriptions/listen`.
-        let subscribedURIs = SubscriptionURISet()
         await server.setHandler(for: SubscribeToResource.self) { params, _ in
             await subscribedURIs.insert(params.uri)
             return SubscribeToResource.Result()
@@ -282,12 +284,17 @@ private actor SessionClientIdentity {
 /// Actor tracking handshake-era `resources/subscribe` URIs for a single server session.
 private actor SubscriptionURISet {
     private var uris: Set<String> = []
+    private var isHandshakeSession = false
+
+    /// The client sent `initialize`, so it names what it wants with `resources/subscribe`. Clients that
+    /// don't (MCP 2026-07-28) use `subscriptions/listen`, which the SDK filters by itself.
+    func startHandshakeSession() { isHandshakeSession = true }
 
     func insert(_ uri: String) { uris.insert(uri) }
     func remove(_ uri: String) { uris.remove(uri) }
 
     func shouldNotify(_ uri: String) -> Bool {
-        if uris.isEmpty { return true }
+        guard isHandshakeSession else { return true }
         if uris.contains(uri) { return true }
         // Prefix match for hierarchical URIs such as aftertalk://gui/state/...
         return uris.contains { uri.hasPrefix($0) || $0.hasPrefix(uri) }

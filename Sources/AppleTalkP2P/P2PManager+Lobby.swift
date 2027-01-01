@@ -55,7 +55,7 @@ extension P2PManager {
         activeSessions[key]?.lobbyLink = link
         session.linkFanout.setLobbyHandler { await lobby.receive($0, from: link) }
         await lobby.connect(link) { message in
-            try await upstream.sendControl(JSONEncoder().encode(P2PControlMessage.lobby(message)))
+            try await upstream.sendControl(P2PControlMessage.lobby(message).encoded())
         }
         // The session ended in the meantime, maybe before the Lobby had the link.
         if activeSessions[key]?.lobbyLink != link { await lobby.disconnect(link) }

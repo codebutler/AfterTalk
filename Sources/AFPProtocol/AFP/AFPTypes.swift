@@ -422,6 +422,9 @@ public struct AFPFileInfo: Sendable {
     public var modificationDate: Date?
     public var backupDate: Date?
     public var accessDate: Date?
+    /// The modification date as the server sent it, before the correction for its clock. Only good for comparing
+    /// it with an earlier one of the same file. The other dates are corrected (`AFPServerClock`).
+    public var serverModificationDate: Date?
 
     public var dataForkLength: Int64 = 0
     public var resourceForkLength: Int64 = 0

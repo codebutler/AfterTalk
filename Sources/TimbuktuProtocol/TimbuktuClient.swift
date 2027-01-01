@@ -787,7 +787,13 @@ public enum TimbuktuClient {
                 colorEnabled: colorEnabled,
                 maxPixelDepth: maxPixelDepth
             )
-            try await stream.send(caps)
+            do {
+                try await stream.send(caps)
+            } catch {
+                // Nobody else could close it: the caller gets no session.
+                await stream.close()
+                throw error
+            }
         }
 
         let session = TimbuktuScreenSession(

@@ -34,11 +34,15 @@ public struct ResolvedPAPPrinter: Equatable, Sendable {
 /// Errors thrown when resolving an AppleTalk printer target.
 public enum PAPPrinterResolutionError: Error, LocalizedError, Sendable {
     case notFound(target: String, zone: String)
+    /// Nothing has a name at this address, so nothing says what kind of printer it is.
+    case unknownType(address: String, zone: String)
 
     public var errorDescription: String? {
         switch self {
         case .notFound(let target, let zone):
             return "No AppleTalk printer matching '\(target)' found in zone '\(zone)'."
+        case .unknownType(let address, let zone):
+            return "No AppleTalk printer is registered at \(address) in zone '\(zone)', so its type is unknown. Give the printer type, its name or its zone."
         }
     }
 }
@@ -48,6 +52,9 @@ public enum PAPPrinterResolutionError: Error, LocalizedError, Sendable {
 public enum PAPPrinterResolver {
     /// Resolves either an explicit `net.node.socket` AppleTalk address or an NBP
     /// printer name across the given `nbpTypes` (defaulting to `LaserWriter`).
+    ///
+    /// An address doesn't tell what the printer understands. Unless all `nbpTypes` are names for the same kind of
+    /// printer, this looks up what is registered there.
     public static func resolve(
         target: String,
         zone: String = "*",
@@ -58,12 +65,27 @@ public enum PAPPrinterResolver {
         router: AppleTalkRouterInfo?
     ) async throws -> ResolvedPAPPrinter {
         if let addr = try? AddressParser.parseAddress(target) {
-            return ResolvedPAPPrinter(
-                name: "\(addr.network).\(addr.node).\(addr.socket)",
-                nbpType: nbpTypes.first ?? PAPConstants.nbpType,
-                zone: zone,
-                address: addr
-            )
+            let name = "\(addr.network).\(addr.node).\(addr.socket)"
+            let families = Set(nbpTypes.map(ClassicPrinterType.from(nbpType:)))
+            if families.count <= 1 {
+                return ResolvedPAPPrinter(
+                    name: name, nbpType: nbpTypes.first ?? PAPConstants.nbpType, zone: zone, address: addr
+                )
+            }
+            let registered = try await AppleTalkZoneDiscovery.nbpLookup(
+                io: io, localAddress: localAddress, replySocket: replySocket, router: router,
+                object: "=", type: "=", zone: zone, timeout: .seconds(3), retryInterval: .seconds(1)
+            ).filter { AppleTalkAddress(network: $0.network, node: $0.node, socket: $0.socket) == addr }
+            // A socket can have several names (*Inside AppleTalk, 2nd Ed.*, Ch. 7 p. 7-4). A printer's comes first.
+            // Only the kinds that were asked for count, under any name that such a printer uses.
+            guard let match = registered.first(where: { entity in
+                nbpTypes.contains { AppleTalkNameCodec.equalsCaseInsensitive($0, entity.type) }
+            }) ?? registered.first(where: { entity in
+                ClassicPrinterType.from(nbpType: entity.type).map { families.contains($0) } ?? false
+            }) else {
+                throw PAPPrinterResolutionError.unknownType(address: name, zone: zone)
+            }
+            return ResolvedPAPPrinter(name: match.object, nbpType: match.type, zone: match.zone, address: addr)
         }
 
         let parsed = NBPNameParser.parse(target, defaultType: nbpTypes.first ?? PAPConstants.nbpType)

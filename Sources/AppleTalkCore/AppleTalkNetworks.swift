@@ -654,7 +654,7 @@ public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendabl
         on networks: AppleTalkNetworks,
         start: @escaping @Sendable (AppleTalkNetwork) async throws -> Server,
         stop: @escaping @Sendable (Server) async -> Void,
-        onEvent: @escaping @Sendable (AppleTalkNetworkEvent<Server>) async -> Void = { _ in }
+        onEvent: (@Sendable (AppleTalkNetworkEvent<Server>) async -> Void)? = nil
     ) {
         self.networks = networks
         joining = AppleTalkNetworks.Joining(
@@ -663,9 +663,9 @@ public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendabl
             changed: { event in
                 switch event {
                 case .started(let interface, let server):
-                    if let server = server as? Server { await onEvent(.started(interface: interface, server: server)) }
-                case .stopped(let interface): await onEvent(.stopped(interface: interface))
-                case .failed(let interface, let error): await onEvent(.failed(interface: interface, error: error))
+                    if let server = server as? Server { await onEvent?(.started(interface: interface, server: server)) }
+                case .stopped(let interface): await onEvent?(.stopped(interface: interface))
+                case .failed(let interface, let error): await onEvent?(.failed(interface: interface, error: error))
                 }
             }
         )

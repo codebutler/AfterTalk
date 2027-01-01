@@ -159,13 +159,18 @@ struct DaemonCommand: AsyncParsableCommand {
             let statusURL = DaemonConfigStore.statusFileURL(for: daemonConfig, configURL: configURL)
             let pid = getpid()
             let version = AfterTalkVersionResolver.resolve(probe: .current()).displayString
+            // Beside daemon.json when that is a custom one.
+            let idURL = resolveIdentityURL(explicit: identityPath, configURL: configURL)
+            let keyFiles = [idURL] + [tlsKey].compactMap { $0 }.filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) }
             let options = DaemonSupervisorOptions(
                 useXPC: root.globalOptions.mode == .xpc,
-                defaultInterface: interface ?? daemonConfig.defaultInterface,
-                defaultTransportType: daemonConfig.defaultTransport,
-                defaultReceiveInterface: root.globalOptions.receiveInterface ?? daemonConfig.defaultReceiveInterface,
+                // Only what the command line says: the supervisor reads the rest from `daemon.json`, which can change.
+                defaultInterface: interface.flatMap { $0.isEmpty ? nil : $0 },
+                defaultReceiveInterface: root.globalOptions.receiveInterface,
                 afterTalkVersion: version,
-                volumeStateDirectory: AFPVolumeStateStore.defaultDirectory
+                volumeStateDirectory: AFPVolumeStateStore.defaultDirectory,
+                configURL: configURL,
+                keyFiles: keyFiles
             )
 
             let supervisor = DaemonSupervisor(
@@ -174,8 +179,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 credentialStore: credentialStore
             )
 
-            // Load or create the daemon's persistent NodeIdentity (co-located with daemon.json when custom)
-            let idURL = resolveIdentityURL(explicit: identityPath, configURL: configURL)
+            // Load or create the daemon's persistent NodeIdentity
             let daemonIdentity = try NodeIdentity.loadOrCreate(at: idURL)
 
             let dispatcher = RemoteAdminDispatcher(
@@ -183,20 +187,24 @@ struct DaemonCommand: AsyncParsableCommand {
                 daemonIdentity: daemonIdentity,
                 config: daemonConfig,
                 configURL: configURL,
-                identityURL: idURL,
+                keyFiles: keyFiles,
                 pid: pid
             )
 
             let protocolTunnelHandler = DaemonProtocolTunnelHandler(supervisor: supervisor)
             let sharedTunnelHandler: LocalAdminControlServer.TunnelOpenHandler = { channel, req, role in
-                let cfg = await dispatcher.currentConfig()
                 if req.kind == .mcp {
+                    var cfg = await dispatcher.currentConfig()
+                    let defaults = await supervisor.networkDefaults
+                    cfg.defaultInterface = defaults.interface
+                    cfg.defaultTransport = defaults.transportType
+                    cfg.defaultReceiveInterface = defaults.receiveInterface
                     return DaemonMCPTunnelFactory.acceptMCPChannel(
                         channel: channel,
                         supervisor: supervisor,
                         config: cfg,
                         configURL: configURL,
-                        identityURL: idURL,
+                        keyFiles: keyFiles,
                         role: role
                     )
                 }
@@ -361,8 +369,11 @@ struct DaemonCommand: AsyncParsableCommand {
                 }
             }
 
-            let sighupSource = installSignalSource(signalNumber: SIGHUP) {
-                Task {
+            // One after the other. A signal during a reload is for the file as it is after that.
+            let (reloadRequests, reloadRequest) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+            let sighupSource = installSignalSource(signalNumber: SIGHUP) { reloadRequest.yield() }
+            let reloadTask = Task {
+                for await _ in reloadRequests {
                     do {
                         let reloaded = try DaemonConfigStore.load(from: configURL)
                         let diff = await supervisor.reloadConfig(reloaded)
@@ -396,6 +407,7 @@ struct DaemonCommand: AsyncParsableCommand {
             }
 
             sighupSource.cancel()
+            reloadTask.cancel()
             refreshTask.cancel()
             writeStderr("Shutting down AfterTalk daemon...\n")
             if let p2pAdminServer {

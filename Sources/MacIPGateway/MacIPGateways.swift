@@ -130,10 +130,11 @@ public final class MacIPGateways: Sendable {
     public init(
         on networks: AppleTalkNetworks,
         configuration: MacIPGatewayConfiguration,
-        openPort: @escaping LANPortOpener = { try LocalLANPort(interface: $0) },
-        onEvent: @escaping @Sendable (_ interface: String, MacIPGatewayEvent) async -> Void = { _, _ in }
+        openPort: LANPortOpener? = nil,
+        onEvent: (@Sendable (_ interface: String, MacIPGatewayEvent) async -> Void)? = nil
     ) {
         self.configuration = configuration
+        let openPort = openPort ?? { try LocalLANPort(interface: $0) }
         let current = Current(configuration)
         let direct = configuration.direct.map {
             DirectNetwork(settings: $0, idleLifetime: .seconds(configuration.leaseDuration), openPort: openPort)
@@ -146,12 +147,12 @@ public final class MacIPGateways: Sendable {
                 guard let direct else {
                     return MacIPGateway(
                         node: network, interfaceName: interface, configuration: configuration,
-                        onEvent: { await onEvent(interface, $0) }
+                        onEvent: { await onEvent?(interface, $0) }
                     )
                 }
                 return MacIPGateway(
                     node: network, interfaceName: interface, configuration: configuration,
-                    onEvent: { await onEvent(interface, $0) },
+                    onEvent: { await onEvent?(interface, $0) },
                     uplink: {
                         DirectUplink(network: direct, interface: interface, configuration: configuration, send: $0)
                     }

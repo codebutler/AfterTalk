@@ -106,7 +106,6 @@ public enum ANAClient {
         timeout: Duration = .seconds(2)
     ) async throws -> [(endpoint: ANAClientEndpoint, discovery: ANADiscoveryReply)] {
         let targetIP = try await ANAUDPSocket.resolveIPv4Async(targetHost)
-        let isUnicastTarget = targetIP != 0xFFFF_FFFF && (targetIP & 0xFF) != 0xFF
         // Classic Mac `PROC 600` (`FUN_10004a6c`) sends 0x06 discovery replies back to static UDP 3283.
         let sock = try ANAUDPSocket.openClientSocket(
             remoteIPv4: targetIP,
@@ -124,6 +123,7 @@ public enum ANAClient {
         var lastProbeSent = ContinuousClock.now
 
         var resultsByKey: [String: (ANAClientEndpoint, ANADiscoveryReply)] = [:]
+        var didTargetAnswer = false
 
         // Decode a single UDP reply (`0x06` unsolicited or `0x0000` RPC echoing `0x15`) and
         // return `true` if a targeted unicast probe has been satisfied and can exit early.
@@ -149,8 +149,10 @@ public enum ANAClient {
                     port: srcPort
                 )
                 resultsByKey["\(hostStr):\(srcPort)"] = (ep, disc)
-                // If probing a specific unicast host, return immediately upon first reply.
-                if isUnicastTarget {
+                // Nobody else will answer if the target is one computer. Its address doesn't tell whether it is: in
+                // a network with the mask 255.255.255.128, 192.168.1.127 stands for everybody.
+                if srcIP == targetIP {
+                    didTargetAnswer = true
                     return true
                 }
             }
@@ -198,7 +200,7 @@ public enum ANAClient {
 
         // Always drain any already-buffered datagrams that arrived on `ANAUDPSocket.ioQueue`
         // while this task was waiting to resume on Swift's cooperative pool as the deadline elapsed.
-        if !Task.isCancelled && !(isUnicastTarget && !resultsByKey.isEmpty) {
+        if !Task.isCancelled && !didTargetAnswer {
             while let (raw, srcIP, srcPort) = try sock.receiveOnce(maxBytes: 2048) {
                 if consumeReply(raw, srcIP: srcIP, srcPort: srcPort) {
                     break

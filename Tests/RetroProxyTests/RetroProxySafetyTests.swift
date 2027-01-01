@@ -10,22 +10,15 @@ import Glibc
 #elseif canImport(Darwin)
 import Darwin
 #endif
+import TestSupport
 import Testing
 @testable import RetroProxy
 #if !os(WASI)
 import NIOCore
+import NIOEmbedded
 import NIOPosix
 import NIOSSL
 #endif
-
-/// Runs `body` on a thread with the stack size of a Dispatch worker.
-private func onSmallStack<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
-    await withCheckedContinuation { continuation in
-        let thread = Thread { continuation.resume(returning: body()) }
-        thread.stackSize = 512 * 1024
-        thread.start()
-    }
-}
 
 @Suite("Retro Proxy: Hostile Documents")
 struct RetroProxyHostileDocumentTests {
@@ -523,10 +516,12 @@ struct RetroProxyAccessControlTests {
             let page = try await send(request("GET", originPort))
             #expect(page.contains("origin"))
             #expect(!log.text.contains("secret"))
-            // The server may have read the request, so one with side effects is not sent a second time.
-            let refused = try await send(request("POST", originPort))
-            #expect(refused.contains(" 502 "))
-            #expect(!log.text.contains("POST"))
+            // The handshake failed before the form was sent, so it goes out once, in the clear as its page asked.
+            let posted = try await send(request("POST", originPort))
+            #expect(posted.contains("origin"))
+            #expect(log.text.components(separatedBy: "POST").count == 2)
+            #expect(!log.text.contains("secret"))
+            #expect(!tlsLog.text.contains("POST"))
         }
         try await withProxy(allowLocal: true, limits: { .init(httpPort: $0, httpsPort: closedPort) }) { _, _, originPort, log, send in
             // Without an HTTPS connection nothing was sent yet, so any request goes out in the clear, once.
@@ -895,5 +890,52 @@ struct TruncatedResponseTests {
     func pages() throws {
         #expect(try finish("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 100\r\n\r\n<p>Hi")?.body == Data("<p>Hi".utf8))
         #expect(try finish("HTTP/1.0 200 OK\r\nContent-Type: application/x-stuffit\r\n\r\nSIT!")?.body == Data("SIT!".utf8))
+    }
+
+    @Test("Old browsers get redirects that they know, unless that would lose a form", arguments: [
+        ("GET", 307, 302), ("GET", 308, 301), ("HEAD", 308, 301), ("GET", 303, 303), ("POST", 307, 307), ("POST", 308, 308),
+    ])
+    func redirectsForOldBrowsers(method: String, code: Int, expected: Int) throws {
+        let moved = HTTPResponse(statusCode: code, headers: [("Location", "http://example.com/new")])
+        let answer = try BrowserProxyExchange.clientResponse(moved, mode: .passthrough, method: method)
+        #expect(answer.statusCode == expected)
+        #expect(answer.reasonPhrase == HTTPResponse.defaultReasonPhrase(for: expected))
+    }
+
+    @Test("An address with spaces is completed instead of cut off", arguments: [
+        ("GET /my old file.html HTTP/1.0", "/my%20old%20file.html"), ("GET /a%20b HTTP/1.0", "/a%20b"), ("GET /a", "/a"),
+    ])
+    func spacesInAddress(line: String, target: String) throws {
+        let parsed = try #require(try HTTPWireParser.parseRequest(from: Data("\(line)\r\n\r\n".utf8)))
+        #expect(parsed.request.target == target)
+        #expect(parsed.request.version == "HTTP/1.0")
+    }
+
+    @Test("When a server ends TLS without saying so, what it sent before still arrives")
+    func uncleanShutdown() throws {
+        /// A slow Mac: what is written to it takes until `release()`.
+        final class SlowWriter: ChannelOutboundHandler {
+            typealias OutboundIn = ByteBuffer
+            var waiting: [(NIOAny, EventLoopPromise<Void>?)] = []
+            func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+                waiting.append((data, promise))
+            }
+            func release(context: ChannelHandlerContext) {
+                for (data, promise) in waiting { context.write(data, promise: promise) }
+                context.flush()
+            }
+        }
+        let writer = SlowWriter()
+        let mac = EmbeddedChannel(handler: writer)
+        try mac.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+        let server = EmbeddedChannel(handler: ProxyByteRelayHandler(peer: mac))
+        try server.writeInbound(ByteBuffer(string: "last mail"))
+        server.pipeline.fireErrorCaught(NIOSSLError.uncleanShutdown)
+        mac.embeddedEventLoop.run()
+        #expect(mac.isActive)
+        writer.release(context: try mac.pipeline.syncOperations.context(handler: writer))
+        mac.embeddedEventLoop.run()
+        #expect(try mac.readOutbound(as: ByteBuffer.self) == ByteBuffer(string: "last mail"))
+        #expect(!mac.isActive)
     }
 }

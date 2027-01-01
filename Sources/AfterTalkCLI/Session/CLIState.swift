@@ -351,6 +351,14 @@ final class CLIState: @unchecked Sendable {
         )
     }
 
+    /// Forgets the folder contents kept for tab completion, because a command may change them.
+    func forgetCompletions() {
+        cacheLock.withLock {
+            cachedContents = []
+            cacheDirectoryID = 0
+        }
+    }
+
     private func completeInDirectory(
         _ dirID: UInt32,
         prefix: String,
@@ -385,6 +393,7 @@ final class CLIState: @unchecked Sendable {
         let volID = getValueSync { await self.session.currentVolumeID }
         guard let volID else { return nil }
         let startDirID = getValueSync { await self.session.directoryID }
+        let path = getValueSync { await self.withoutParentRefs(path) }
 
         var dirID = path.isAbsolute ? 2 : startDirID
 

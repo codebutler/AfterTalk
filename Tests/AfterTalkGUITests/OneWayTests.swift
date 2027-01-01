@@ -76,6 +76,12 @@ struct OneWayTests {
             useInstead: "Button, DialogButton, PlatinumBevelButton or SegmentedControl"
         ),
         Rule(
+            element: "Emoji palette",
+            banned: ["EmojiNames.groups", "EmojiNames.search("],
+            allowedFiles: ["EmojiPalette.swift"],
+            useInstead: "EmojiButton with an EmojiInput"
+        ),
+        Rule(
             element: "Status dot",
             banned: ["AddCircleFilled"],
             // These draw round controls and shapes of old Mac documents.

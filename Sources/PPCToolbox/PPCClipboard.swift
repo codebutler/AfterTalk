@@ -149,6 +149,8 @@ public enum PPCClipboardCodec {
                     } else if let converted = MacClipboardCodec.classicPICTToHostJPEG(data) {
                         (jpegImage, imageWidth, imageHeight) = converted
                     }
+                } else if text == nil, let converted = desc.textValue {
+                    text = MacClipboardCodec.normalizeLineEndingsToLF(converted)
                 } else if type == AEConstants.typeChar, text == nil {
                     text = MacClipboardCodec.classicTextToHostUTF8(data)
                 }

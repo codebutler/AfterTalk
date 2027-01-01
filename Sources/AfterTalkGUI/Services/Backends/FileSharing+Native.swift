@@ -140,6 +140,10 @@ extension FileSharingService {
             onServerStateChanged?(core)
             startedAt = Date()
 
+            // The user can have changed the shares since `serverVolumes` was made.
+            await applyWaitingVolumeChanges(to: core)
+            try run.checkWanted()
+
             // `start` returns when the server has ended.
             let serving = Task { try await core.start() }
             run.onStop { serving.cancel() }
@@ -147,6 +151,7 @@ extension FileSharingService {
             let slp = await core.isSLPActive
             let actualPort = tcpEnabled ? (await core.boundTCPPort ?? parsedTCPPort) : 0
             let served = await core.servedNetworks()
+            await applyWaitingVolumeChanges(to: core)
             try run.checkWanted()
             isStarting = false
             isRunning = true

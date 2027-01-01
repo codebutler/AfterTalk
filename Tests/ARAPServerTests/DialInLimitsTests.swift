@@ -416,6 +416,10 @@ struct DialInLimitsTests {
             if packet.code == .echoRequest {
                 echoes += 1
             } else if frame.protocolID == PPPProtocol.ipcp, packet.code == .configureAck {
+                // The answer leaves just before the session counts as open, and packets sent in between are dropped.
+                while ![.active, .disconnected].contains(await session.snapshot().phase) {
+                    try await Task.sleep(for: .milliseconds(1))
+                }
                 await onConnected(session)
             } else if packet.code == .configureRequest {
                 try await peer.sendFrame(

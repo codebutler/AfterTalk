@@ -92,6 +92,8 @@ def main() -> int:
 
     listing = subprocess.run(["swift", "test", "list", *command[2:]], stdout=subprocess.PIPE, text=True)
     if listing.returncode != 0:
+        # It says there why it can't load the tests.
+        print(f"{listing.stdout}error: swift test list: exit code {listing.returncode}", flush=True)
         return listing.returncode
     targets = targets_in(listing.stdout)
     if arguments.only:

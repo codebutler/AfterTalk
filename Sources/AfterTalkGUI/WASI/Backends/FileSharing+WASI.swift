@@ -233,10 +233,15 @@ extension FileSharingService {
             self.networks = [AppleTalkServedNetwork(interface: "wasm0", address: sock.boundAddress)]
             try? sock.registerNBPName(object: name, type: "AFPServer", zone: "*")
 
+            // The user can have changed the shares since `serverVolumes` was made.
+            await applyWaitingVolumeChanges(to: core)
+            try run.checkWanted()
+
             // `start` returns when the server has ended.
             let serving = Task { try await core.start() }
             run.onStop { serving.cancel() }
             guard await core.waitUntilListening() else { return try await serving.value }
+            await applyWaitingVolumeChanges(to: core)
             try run.checkWanted()
             isStarting = false
             isRunning = true

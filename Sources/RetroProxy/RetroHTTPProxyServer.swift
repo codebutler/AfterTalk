@@ -507,10 +507,11 @@ public actor RetroHTTPProxyServer {
                     rememberHTTPSAuthority(HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port))
                 }
             } catch {
-                // Without a connection nothing was sent, so any request may be tried again. But a form that a page
-                // sends with `https://` must not go out in the clear.
+                // Without a connection or a TLS session nothing was sent, so any request may be tried again. But a form
+                // that a page sends with `https://` must not go out in the clear, and no form of a site that was linked
+                // with `https://` because of a certificate that someone may have faked.
                 if allowPlainHTTPFallback, let failure = Self.httpsSetupFailure(error),
-                   isRepeatable || (failure == .connection && !isHTTPSForm) {
+                   isRepeatable || (failure == .connection && !isHTTPSForm) || (failure == .handshake && !isLinked) {
                     currentEndpoint = originalEndpoint
                     // The client asked for plain HTTP, and many old sites answer on port 443
                     // with a certificate for another name. But a bad certificate may also
@@ -596,6 +597,10 @@ public actor RetroHTTPProxyServer {
                     break
                 }
             }
+
+            // Old browsers don't know these codes: 307 came with HTTP/1.1, and RFC 7538 §4 warns that older clients take
+            // the 308 of 2014 for a 300. For a page, 302 and 301 mean the same.
+            upstreamResponse = upstreamResponse.withRedirectForOldBrowsers(isRepeatable: isRepeatable)
 
             // 307 and 308 tell the browser to repeat a request such as a form's POST unchanged (RFC 9110 §15.4.8 and
             // §15.4.9). The proxy leaves that to the browser, but must then let the repeat go to HTTP.
@@ -746,6 +751,10 @@ public actor RetroHTTPProxyServer {
         case connection
         /// The server closed the connection without an answer, perhaps after reading the request.
         case closed
+        /// The server's certificate or its versions of TLS were refused. The request waits for the end of the handshake,
+        /// so nothing was sent.
+        case handshake
+        /// Another TLS error, perhaps after the request was sent.
         case tls
     }
 
@@ -756,7 +765,9 @@ public actor RetroHTTPProxyServer {
         if case RetroProxyServerError.upstreamClosed = error { return .closed }
         // Firewalls and load balancers without a site on port 443 often reset the connection.
         if let error = error as? IOError, [ECONNRESET, EPIPE].contains(error.errnoCode) { return .closed }
-        return error is NIOSSLError || error is NIOSSLExtraError || error is BoringSSLError ? .tls : nil
+        if error is NIOSSLExtraError { return .handshake } // The certificate is for another name
+        if case NIOSSLError.handshakeFailed = error { return .handshake }
+        return error is NIOSSLError || error is BoringSSLError ? .tls : nil
     }
 
     // MARK: - Response Transformation
@@ -1584,8 +1595,12 @@ final class ProxyByteRelayHandler: ChannelInboundHandler, @unchecked Sendable {
 
     func channelInactive(context: ChannelHandlerContext) {
         notifyClosed()
-        // Drain all previously queued writes on `peer` via an ordered zero-byte flush
-        // barrier before closing `peer`, so slow Classic Mac TCP stacks receive every byte.
+        closePeer()
+    }
+
+    /// Drain all previously queued writes on `peer` via an ordered zero-byte flush
+    /// barrier before closing `peer`, so slow Classic Mac TCP stacks receive every byte.
+    private func closePeer() {
         let targetPeer = peer
         targetPeer.eventLoop.execute {
             let drainMarker = targetPeer.allocator.buffer(capacity: 0)
@@ -1598,7 +1613,9 @@ final class ProxyByteRelayHandler: ChannelInboundHandler, @unchecked Sendable {
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
         notifyClosed()
         context.close(promise: nil)
-        peer.close(promise: nil)
+        // Many servers end TLS by closing the connection without a close_notify, which arrives here as
+        // `NIOSSLError.uncleanShutdown`. What they sent before it still counts.
+        closePeer()
     }
 
     private func notifyClosed() {

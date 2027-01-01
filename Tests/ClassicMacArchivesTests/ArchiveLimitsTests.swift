@@ -1,4 +1,5 @@
 import Foundation
+import TestSupport
 import Testing
 @testable import ClassicMacArchives
 
@@ -55,17 +56,12 @@ private func stuffIt5(_ names: [String]) -> Data {
 
 @Suite("Archives that are cut off, nested deeply or expand too far")
 struct ArchiveLimitsTests {
-    /// Unpacks on a thread with the stack that macOS gives to Swift's worker threads.
     private func unpackOnSmallStack(_ archive: Data) async -> Result<Int, any Error> {
-        await withCheckedContinuation { continuation in
-            let thread = Thread {
-                continuation.resume(returning: Result {
-                    let result = try ClassicMacUnpacker.unpack(dataFork: archive, filename: "x.zip")
-                    return result.directoryCount + result.flattenedEntries.count
-                })
+        await onSmallStack {
+            Result {
+                let result = try ClassicMacUnpacker.unpack(dataFork: archive, filename: "x.zip")
+                return result.directoryCount + result.flattenedEntries.count
             }
-            thread.stackSize = 512 * 1024
-            thread.start()
         }
     }
 

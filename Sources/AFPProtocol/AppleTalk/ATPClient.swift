@@ -62,7 +62,7 @@ actor ATPClient {
         exactlyOnce: Bool = true,
         bitmap: UInt8 = ATPPacketBuilder.bitmapAll,
         retryPolicy: ATPRetryPolicy = .default,
-        isStillWanted: @Sendable () async -> Bool = { true },
+        isStillWanted: (@Sendable () async -> Bool)? = nil,
         lateResponseWindow: Duration = .zero,
         onLateResponse: (@Sendable (ATPResponse) async -> Void)? = nil
     ) async throws -> ATPResponse {
@@ -128,7 +128,7 @@ actor ATPClient {
             if retryPolicy.isUnlimited {
                 // A stopped dispatcher drops the transaction, and waiting for it returns at once.
                 let pending = await dispatcher.isTransactionPending(transactionID)
-                let wantedStill = await isStillWanted()
+                let wantedStill = await isStillWanted?() ?? true
                 guard pending, wantedStill, !Task.isCancelled else {
                     await dispatcher.endTransaction(transactionID)
                     throw pending && wantedStill ? CancellationError() : AFPError.notConnected

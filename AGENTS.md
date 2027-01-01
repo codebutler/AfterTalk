@@ -254,6 +254,7 @@ chore: prune stale screenshot fixtures
 | Text to read and copy | `SelectableText`; `HighlightedTextView` for code | Drag, double click and Shift-click to select, Cmd+C, Cmd+A, right-click menu with Copy, so no Copy button |
 | Label and value | `FieldLabel`, `LabelValueRow` | Small Charcoal label, right-aligned, Geneva value |
 | Error under a field | `ErrorText` | Small Stop icon with black Geneva text |
+| Emoji | `EmojiButton` with an `EmojiInput` beside a text field. Text needs nothing: all `AppFonts` have the pictures | Palette, search, putting the picked one at the cursor, `:tada:` |
 | Status light | `StatusDot`, or `StatusDot.draw` on a `Canvas` | Pixel shape and colors |
 | Menu bar | `Screens/AppMenuBar.swift`, once for the Mac and the web demo | Items, shortcuts, check marks, what is enabled |
 | Menu in a window | `Menu` and `MenuItem` | Highlight, separators, submenus |

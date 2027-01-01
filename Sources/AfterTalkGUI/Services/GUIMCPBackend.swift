@@ -160,10 +160,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         let requestedEnabled = params["enabled"]?.boolValue
         let requestedAutoBridge = params["auto_lan_bridge"]?.boolValue
         let requestedAutoBridgeIfaces = params["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue)
-        let requestedVisibility = params["visibility"]?.stringValue
-            .flatMap { PeerVisibility(rawValue: $0.lowercased()) }
-        let requestedPrivacy = params["privacy_policy"]?.stringValue
-            .flatMap { RequestPrivacyPolicy(rawValue: $0.lowercased()) }
+        let requestedVisibility = try PeerVisibility.setting(params["visibility"]?.stringValue, named: "visibility")
+        let requestedPrivacy = try RequestPrivacyPolicy.setting(params["privacy_policy"]?.stringValue, named: "privacy_policy")
 
         // First, so that a node that goes offline does not announce its new settings before.
         if requestedEnabled == false, await mgr.snapshot().isRunning {

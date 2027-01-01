@@ -211,46 +211,9 @@ extension StandaloneMCPBackend {
         // At least one whole UTF-8 character, which has up to four bytes (RFC 3629, §3).
         let maxInline = asksForUTF8 ? max(4, requested) : requested
         let startOffset = max(0, offset ?? 0)
-
-        var rawData: Data
-        let fileType: String?
-
-        switch target {
-        case .afp(let sid, let volume, let path):
-            let (data, fType) = try await withAFPVolume(sid, volume: volume) { session, volName -> (Data, String?) in
-                let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-                return try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
-                    let info = try await session.getFileInfo(leaf)
-                    let type = info.finderInfo?.fileType.stringValue
-                    let forkLen = isResource ? info.resourceForkLength : info.dataForkLength
-                    let remaining = forkLen - Int64(clamping: startOffset)
-                    guard remaining > 0 else { return (Data(), type) }
-                    let readLen = Int(min(Int64(maxInline), remaining))
-                    // `FPRead` offsets are signed 32-bit (Inside AppleTalk, 2nd Ed., ch. 13, FPRead).
-                    guard let offset = Int32(exactly: startOffset) else {
-                        throw AfterTalkMCPError.invalidArgument("'offset' cannot be larger than \(Int32.max) for an AFP file.")
-                    }
-                    let fork = try await session.openFork(leaf, resourceFork: isResource, accessMode: .readOnly)
-                    let client = await session.afpClient
-                    do {
-                        let data = try await client.read(forkRefNum: fork, offset: offset, length: Int32(readLen))
-                        try? await client.closeFork(fork)
-                        return (data, type)
-                    } catch {
-                        try? await client.closeFork(fork)
-                        throw error
-                    }
-                }
-            }
-            rawData = data
-            fileType = fType
-
-        default:
-            let file = try await extractClassicMacFile(target: target)
-            let full = isResource ? file.resourceFork : file.dataFork
-            rawData = MCPArgument.window(of: full, offset: startOffset, length: maxInline)
-            fileType = file.finderInfo.fileType.stringValue
-        }
+        var (rawData, total, fileType) = try await readFork(
+            of: target, isResource: isResource, offset: startOffset, length: maxInline
+        )
 
         // More than was asked for is needed only when that holds no whole character.
         if rawData.count > requested, MCPArgument.utf8Text(inWindow: rawData.prefix(requested))?.text.isEmpty != true {
@@ -271,6 +234,7 @@ extension StandaloneMCPBackend {
             "fork": .string(isResource ? "resource" : "data"),
             "offset": .int(startOffset),
             "bytes_read": .int(rawData.count),
+            "total_bytes": .int(total),
             "file_type": fileType.map { .string($0) } ?? .null,
         ]
         if shouldDecodeText {
@@ -287,14 +251,84 @@ extension StandaloneMCPBackend {
             } else {
                 decoded = MacRomanCodec.decode(rawData) ?? String(decoding: rawData, as: UTF8.self)
             }
-            let normalizedNewlines = decoded.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             out["encoding"] = .string(isUTF8 ? "utf8" : "macroman")
-            out["text"] = .string(normalizedNewlines)
+            out["text"] = .string(Self.withUnixLineEnds(decoded))
         } else {
             out["encoding"] = .string("base64")
             out["base64"] = .string(rawData.base64EncodedString())
         }
         return .object(out)
+    }
+
+    /// The largest file that an MCP resource returns. It has no way to ask for the next part, so a larger
+    /// file is an error that names the tool that has one.
+    static let maxResourceBytes = 8 * 1024 * 1024
+
+    /// The whole data fork of a file, as text when it is text.
+    func readWholeFile(_ target: FileTarget) async throws -> (data: Data, text: String?) {
+        let (data, total, fileType) = try await readFork(
+            of: target, isResource: false, offset: 0, length: Self.maxResourceBytes
+        )
+        guard data.count == total else {
+            throw AfterTalkMCPError.operationFailed(
+                "The file has \(total) bytes, and \(data.count) could be read here. "
+                    + "Read it in parts with the tool afp_read_file or mac_decode, or copy it with afp_transfer."
+            )
+        }
+        let isText = fileType == "TEXT" || Self.looksLikeText(data)
+        return (data, isText ? Self.macText(data) : nil)
+    }
+
+    /// MacRoman text with the line ends of this computer.
+    private static func macText(_ data: Data) -> String {
+        withUnixLineEnds(MacRomanCodec.decode(data) ?? String(decoding: data, as: UTF8.self))
+    }
+
+    private static func withUnixLineEnds(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    /// Up to `length` bytes of a fork from `offset` on, with the size of the whole fork.
+    private func readFork(
+        of target: FileTarget, isResource: Bool, offset startOffset: Int, length maxInline: Int
+    ) async throws -> (data: Data, total: Int, fileType: String?) {
+        switch target {
+        case .afp(let sid, let volume, let path):
+            return try await withAFPVolume(sid, volume: volume) { session, volName in
+                let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
+                return try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                    let info = try await session.getFileInfo(leaf)
+                    let type = info.finderInfo?.fileType.stringValue
+                    let forkLen = isResource ? info.resourceForkLength : info.dataForkLength
+                    let remaining = forkLen - Int64(clamping: startOffset)
+                    guard remaining > 0 else { return (Data(), Int(clamping: forkLen), type) }
+                    let readLen = Int(min(Int64(maxInline), remaining))
+                    // `FPRead` offsets are signed 32-bit (Inside AppleTalk, 2nd Ed., ch. 13, FPRead).
+                    guard let offset = Int32(exactly: startOffset) else {
+                        throw AfterTalkMCPError.invalidArgument("'offset' cannot be larger than \(Int32.max) for an AFP file.")
+                    }
+                    let fork = try await session.openFork(leaf, resourceFork: isResource, accessMode: .readOnly)
+                    let client = await session.afpClient
+                    do {
+                        let data = try await client.read(forkRefNum: fork, offset: offset, length: Int32(readLen))
+                        try? await client.closeFork(fork)
+                        return (data, Int(clamping: forkLen), type)
+                    } catch {
+                        try? await client.closeFork(fork)
+                        throw error
+                    }
+                }
+            }
+
+        default:
+            let file = try await extractClassicMacFile(target: target)
+            let full = isResource ? file.resourceFork : file.dataFork
+            return (
+                MCPArgument.window(of: full, offset: startOffset, length: maxInline),
+                full.count,
+                file.finderInfo.fileType.stringValue
+            )
+        }
     }
 
     public func writeFile(
@@ -319,7 +353,14 @@ extension StandaloneMCPBackend {
             bytes = Data(content.utf8)
         default:
             let crText = content.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
-            bytes = MacRomanCodec.encode(crText) ?? Data(crText.utf8)
+            guard let encoded = MacRomanCodec.encode(crText) else {
+                let missing = crText.first { MacRomanCodec.encode(String($0)) == nil }.map { " '\($0)'" } ?? ""
+                throw AfterTalkMCPError.invalidArgument(
+                    "MacRoman, the character set of Western classic Macs, has no character\(missing). "
+                        + "Replace it, or pass encoding 'utf8' for a program that reads UTF-8."
+                )
+            }
+            bytes = encoded
         }
 
         // The type and creator of a new file. An existing file keeps its own.
