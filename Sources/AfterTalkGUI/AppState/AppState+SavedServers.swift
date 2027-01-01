@@ -99,7 +99,11 @@ extension AppState {
         chooserServers.reconcileSelection()
     }
 
+    /// Whether `saved` is the server in `selection`. An AppleTalk server must have the saved name as well:
+    /// node numbers are given out again, and another Mac must not get its password.
     func matchesSavedServer(_ saved: SavedServer, selection: ServerSelection) -> Bool {
+        if selection.transport.address != nil,
+           saved.name.caseInsensitiveCompare(selection.name) != .orderedSame { return false }
         switch selection.transport {
         case .tcp(let h, let p):
             guard saved.transportType == "tcp" else { return false }
@@ -115,7 +119,7 @@ extension AppState {
                 && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
             if !addrMatches { return false }
             if PeerAppleTalkNode.isPeerInterface(iface) {
-                // The name says which peer. Another one at the same address must not get its password.
+                // The interface says which peer. Another one at the same address must not get its password.
                 return saved.interface == iface
             }
             return saved.interface == nil || saved.interface == iface
@@ -218,6 +222,11 @@ extension AppState {
             return
         }
 
-        login.begin(for: selection, with: savedLogin(of: saved))
+        // The Mac may have another number now.
+        let transport = chooserServers.address(of: saved).map(selection.transport.to) ?? selection.transport
+        login.begin(
+            for: ServerSelection(name: selection.name, transport: transport, bonjourName: selection.bonjourName),
+            with: savedLogin(of: saved)
+        )
     }
 }

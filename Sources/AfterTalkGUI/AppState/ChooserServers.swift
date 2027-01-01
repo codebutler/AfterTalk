@@ -180,15 +180,31 @@ final class ChooserServers {
 
     /// The saved entry of `server` itself. A server that only has the same name may be another one.
     func savedServer(for server: DiscoveredServer) -> SavedServer? {
-        saved.servers.first { isAddress(of: server, savedIn: $0) && isInterface(of: server, savedIn: $0) }
+        saved.servers.first {
+            isName(of: server, savedIn: $0) && isAddress(of: server, savedIn: $0) && isInterface(of: server, savedIn: $0)
+        }
+    }
+
+    /// The address at which the server `saved` was found by its name (*Inside AppleTalk, 2nd Ed.*, Ch. 7), or
+    /// `nil` when it was not found, or when two zones have a server with this name and neither has the saved
+    /// address.
+    func address(of saved: SavedServer) -> AppleTalkAddress? {
+        let found = discovery.nbp.afpServers.filter {
+            isName(of: $0, savedIn: saved) && isInterface(of: $0, savedIn: saved)
+        }
+        let same = found.first { isAddress(of: $0, savedIn: saved) }
+        guard let server = same ?? (found.count == 1 ? found[0] : nil) else { return nil }
+        return AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
     }
 
     /// Whether `saved` needs no row of its own while `server` is listed. An equal name is enough, since a
     /// Mac can have another node number after each start.
     private func discoveredServer(_ server: DiscoveredServer, matchesSaved saved: SavedServer) -> Bool {
-        isInterface(of: server, savedIn: saved)
-            && (server.displayName.caseInsensitiveCompare(saved.name) == .orderedSame
-                || isAddress(of: server, savedIn: saved))
+        isInterface(of: server, savedIn: saved) && isName(of: server, savedIn: saved)
+    }
+
+    private func isName(of server: DiscoveredServer, savedIn saved: SavedServer) -> Bool {
+        server.displayName.caseInsensitiveCompare(saved.name) == .orderedSame
     }
 
     private func isAddress(of server: DiscoveredServer, savedIn saved: SavedServer) -> Bool {

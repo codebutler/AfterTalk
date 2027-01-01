@@ -5,6 +5,7 @@
 
 import AppleTalkCore
 import AppleTalkP2P
+import AirPrintBridge
 import Foundation
 import RetroProxy
 import Testing
@@ -328,6 +329,48 @@ struct AppStatePartsTests {
         #expect(server.node == 9)
         saved.seedDemo([])
         #expect(chooser.rows.count == 2, "TCP/IP alone is enough for a server that is not saved")
+    }
+
+    @Test("A saved AppleTalk server is found by its name at its new address, never by its old address alone")
+    func savedServerMoved() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = SavedServerStore(fileURL: folder.appendingPathComponent("servers.json"))
+        let quadra = SavedServer(
+            name: "Quadra", transportType: "ethertalk", host: "1.2.128", port: 0, interface: "eth0",
+            isGuest: true, username: "", lastVolume: ""
+        )
+        store.seedDemo([quadra])
+        let discovery = ServerDiscovery()
+        let chooser = ChooserServers(discovery: discovery, saved: store)
+        func server(_ name: String, zone: String = "*", node: UInt8) -> AfterTalkGUI.DiscoveredServer {
+            .init(object: name, type: "AFPServer", zone: zone, network: 1, node: node, socket: 128, interface: "eth0")
+        }
+        discovery.nbp.afpServers = [server("Plus", node: 2), server("Quadra", node: 9)]
+        #expect(chooser.savedServer(for: discovery.nbp.afpServers[0]) == nil)
+        #expect(chooser.address(of: quadra) == AppleTalkAddress(network: 1, node: 9, socket: 128))
+        discovery.nbp.afpServers = [server("Quadra", zone: "A", node: 8), server("Quadra", zone: "B", node: 9)]
+        #expect(chooser.address(of: quadra) == nil)
+        discovery.nbp.afpServers.append(server("Quadra", zone: "C", node: 2))
+        #expect(chooser.address(of: quadra)?.node == 2)
+    }
+
+    @Test("Printers with one name in two zones stay two, and keep their own settings")
+    func printersInTwoZones() {
+        let service = PrintSharingService()
+        service.airPrintPrinters = []
+        func printer(zone: String, network: UInt16, node: UInt8) -> AfterTalkGUI.DiscoveredServer {
+            .init(object: "LaserWriter", type: "LaserWriter", zone: zone, network: network, node: node, socket: 129, interface: "en0")
+        }
+        let office = printer(zone: "Office", network: 1, node: 5), lab = printer(zone: "Lab", network: 2, node: 9)
+        service.mergeDiscoveredPrinters([office])
+        service.airPrintPrinters[0].enabled = true
+        service.mergeDiscoveredPrinters([office, lab])
+        #expect(service.airPrintPrinters.map(\.zone) == ["Office", "Lab"])
+        #expect(service.airPrintPrinters.map(\.enabled) == [true, false])
+        service.mergeDiscoveredPrinters([printer(zone: "Office", network: 1, node: 77), lab])
+        #expect(service.airPrintPrinters.map(\.address) == ["1.77.129", "2.9.129"])
     }
 
     @Test("An IPv6 address gets brackets in a URL")

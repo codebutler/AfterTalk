@@ -84,7 +84,10 @@ extension AppState {
         isQuitting = true
         if !ScreenshotCapture.isAutomatedCaptureSession && !showWidgetGallery {
             persistMainWindowExpandedSize()
+            // A password field saves when it is left. The program can end before that.
             netBootService.flushPendingApple2AFPPasswordIfNeeded()
+            fileSharingService.persistConfig()
+            arapService.persistConfig()
         }
         stopStatusBar()
         stopTelemetryHeartbeat()

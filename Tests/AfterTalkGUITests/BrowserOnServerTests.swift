@@ -3,6 +3,7 @@
 
 import AFPProtocol
 import AFPServer
+import AppleTalkCore
 import ClassicMacArchives
 import Foundation
 import SwiftImGui
@@ -110,6 +111,24 @@ struct BrowserOnServerTests {
         }
     }
 
+    @Test("A saved address that another server has now does not get the password")
+    func savedServerReplaced() async throws {
+        try await withServer { setup in
+            let host = Host(setup)
+            let login = LoginController()
+            login.host = host
+            let address = AppleTalkAddress(network: 1, node: 2, socket: 128)
+            for (name, isSame) in [("Quadra", false), ("Test", true)] {
+                login.begin(
+                    for: ServerSelection(name: name, transport: .etherTalk(interface: "eth0", address: address)),
+                    with: SavedLogin(isGuest: false, username: "alice", password: "pw")
+                )
+                try await waitUntil { !login.isConnecting }
+                #expect(host.errors.isEmpty == isSame)
+            }
+        }
+    }
+
     @Test("Downloads and uploads keep the dates and Finder info of files and folders")
     func copiesKeepMetadata() async throws {
         try await withServer { setup in
@@ -165,6 +184,8 @@ struct BrowserOnServerTests {
             window.toggleFolderExpanded(try #require(window.items.first))
             try await waitUntil { window.listRows.count == 3 }
             let item = try #require(window.listRows.first { $0.item.name == "Hello.bin" }?.item)
+            #expect(window.location(of: item) == "Test — Vol:Folder:", "Where in Get Info")
+            #expect(window.location(of: try #require(window.items.first)) == "Test — Vol:")
             window.decodeArchiveItem(item)
             try await waitUntil { !window.isTransferring }
             #expect(window.operationError == "")
@@ -286,6 +307,28 @@ struct BrowserOnServerTests {
             window.resort()
             #expect(places == [16, 106, 196])
             #expect(window.items.map { $0.finderInfo?.location.h } == places)
+            await window.close(closeVolume: true)
+        }
+    }
+
+    @Test("Clean Up changes only the places, not a label that was set meanwhile")
+    func cleanUpKeepsLabel() async throws {
+        try await withServer { setup in
+            try Data().write(to: setup.root.appendingPathComponent("A"))
+            let window = try await setup.openWindow()
+            let client = window.client, volume = window.volumeID
+            func info() async throws -> FinderInfo? {
+                try await client.getFileDirParams(volumeID: volume, directoryID: 2, path: "A").finderInfo
+            }
+            var labelled = try await info() ?? FinderInfo(isDirectory: false)
+            labelled.finderFlags = FinderFlags(rawValue: 6 << 1)
+            labelled.location = (v: 300, h: 300)
+            try await client.setFileDirParams(volumeID: volume, directoryID: 2, path: "A", finderInfo: labelled)
+            window.cleanUpIcons()
+            for _ in 0..<1_000 where try await info()?.location.h != 16 { try await Task.sleep(for: .milliseconds(5)) }
+            let after = try #require(try await info())
+            #expect(after.location.h == 16)
+            #expect(after.finderFlags.rawValue & 0xE == 6 << 1)
             await window.close(closeVolume: true)
         }
     }

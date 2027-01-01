@@ -191,6 +191,7 @@ void CImGui_WASI_Init(float width, float height, float dpiScale, bool macOSBehav
     io.BackendPlatformName = "imgui_impl_wasi";
     io.BackendRendererName = "imgui_impl_webgl2";
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
     io.BackendFlags |= ImGuiBackendFlags_HasMouseCursors;
     io.ConfigMacOSXBehaviors = macOSBehaviors;
     io.DisplaySize = ImVec2(width > 1.0f ? width : 1.0f, height > 1.0f ? height : 1.0f);

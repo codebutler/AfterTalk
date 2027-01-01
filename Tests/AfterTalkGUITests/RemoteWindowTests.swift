@@ -18,11 +18,14 @@ private actor ScreenMac: ANADatagramTransport {
     nonisolated var maxPayloadSize: Int { 1450 }
     nonisolated let localNetAddress: ANANetAddress = .ipv4(address: 0x7F00_0001, port: 3283)
     private var inbound: [ANADatagram] = []
-    private var isClosed = false
+    private(set) var isClosed = false
     /// The mode of every request to start sending pictures, without requests sent twice in a row.
     private(set) var startModes: [UInt8] = []
+    /// What was asked, except for the screen and a reply to it.
+    private(set) var opcodes: Set<UInt16> = []
 
     func send(_ datagram: ANADatagram) async throws {
+        opcodes.insert(UInt16(datagram.handlerID))
         guard datagram.handlerID == ANAOpcodes.screenControl,
               let control = try? ANAWireCodec.decodeScreenControl(datagram.payload) else { return }
         if control.subcommandRaw == ANAScreenShareSubcommand.queryDisplay.rawValue {
@@ -95,6 +98,29 @@ struct RemoteWindowTests {
         ])
         #expect(service.remoteWindows.count == 1)
         #expect(service.remoteWindows.first?.statusText == "Controlling")
+    }
+
+    @Test("Typing the clipboard stops when the control ends")
+    func typingStops() async throws {
+        let (service, _, mac) = try await observedMac()
+        defer { service.stopAll() }
+        let window = try #require(service.remoteWindows.first)
+        service.setControlMode(true, of: window)
+        try await wait { await mac.startModes.count == 2 }
+        service.type(String(repeating: "a", count: 5_000), to: window)
+        #expect(window.isClipboardBusy)
+        service.setControlMode(false, of: window)
+        try await wait { !window.isClipboardBusy }
+        #expect(window.clipboardStatusText == "Typing stopped")
+    }
+
+    @Test("Quitting logs out of the Macs before it is done")
+    func logoutAtQuit() async throws {
+        let (service, machine, mac) = try await observedMac()
+        await service.stopAll().value
+        #expect(machine.activeSession == nil)
+        #expect(await mac.opcodes.contains(UInt16(ANAOpcodes.authLogout)))
+        #expect(await mac.isClosed)
     }
 
     @Test("A window says when the Mac ended the screen session, and can start it again")
@@ -221,12 +247,14 @@ struct RemoteWindowTests {
         let first = ANALabMachine(endpoint: ANAClientEndpoint(name: "First", host: "127.0.0.1", port: 29_997))
         let second = ANALabMachine(endpoint: ANAClientEndpoint(name: "Second", host: "127.0.0.1", port: 29_998))
         service.machines = [first, second]
+        var failures: [String] = []
+        service.onFailure = { title, _ in failures.append(title) }
         service.promptPassword(for: first, action: .fetchInventory)
         service.submitPasswordPrompt { _ in false }
         service.promptPassword(for: second, action: .emptyTrash)
         service.passwordDraft = "for the second"
-        try await wait { !service.errorMessage.isEmpty || !service.passwordPromptError.isEmpty }
-        #expect(service.errorMessage.contains("First"))
+        try await wait { !failures.isEmpty || !service.passwordPromptError.isEmpty }
+        #expect(failures.contains { $0.contains("First") })
         #expect(service.passwordPromptError.isEmpty && service.passwordDraft == "for the second")
         #expect(service.pendingAuthMachine === second)
     }

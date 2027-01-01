@@ -130,6 +130,18 @@ struct ServerSelection {
         var localAppleTalkAddress: AppleTalkAddress? {
             if case .aurp = self { nil } else { address }
         }
+
+        /// The same way to another AppleTalk address.
+        func to(_ address: AppleTalkAddress) -> Transport {
+            switch self {
+            case .etherTalk(let interface, _): .etherTalk(interface: interface, address: address)
+            case .ltoUDP(let group, let port, _): .ltoUDP(group: group, port: port, address: address)
+            case .tashTalk(let device, _): .tashTalk(device: device, address: address)
+            case .aurp(let peerHost, let peerPort, let localPort, _):
+                .aurp(peerHost: peerHost, peerPort: peerPort, localPort: localPort, address: address)
+            case .tcp: self
+            }
+        }
     }
 
     let name: String
@@ -140,6 +152,11 @@ struct ServerSelection {
         self.name = name
         self.transport = transport
         self.bonjourName = bonjourName
+    }
+
+    /// The same server under the name that it gives itself.
+    func named(_ name: String) -> ServerSelection {
+        ServerSelection(name: name, transport: transport, bonjourName: bonjourName)
     }
 
     var subtitle: String {

@@ -96,6 +96,26 @@ struct TransferSafetyTests {
         #expect(target(under: nil) == nil, "another kind of window, or the desktop")
     }
 
+    @Test("Files dropped from the desktop go to the window under the pointer, not to Settings behind it")
+    func dropOnSettingsOrBrowser() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-drop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = AppState()
+        app.fileSharingService.volumes = []
+        app.showSettings = true
+        app.selectedSettingsTab = SettingsPane.appleShare.rawValue
+        let browser = BrowserSession(
+            client: AFPClient(transport: DemoNoOpAFPTransport()), volumeID: 1,
+            volumeName: "Macintosh HD", serverName: "Quadra", ownsVolume: false, isReadOnly: true
+        )
+        app.browserSessions = [browser]
+        app.handleDroppedFiles([folder], onWindow: "###browser_\(browser.id)", at: nil)
+        #expect(app.fileSharingService.volumes.isEmpty)
+        app.handleDroppedFiles([folder], onWindow: AfterTalkWindowID.settings, at: nil)
+        #expect(app.fileSharingService.volumes.map(\.name) == [folder.lastPathComponent])
+    }
+
     @Test("Unpacking a Mac .zip to a local folder keeps the files that are there")
     func unpackZipKeepsFiles() throws {
         let folder = try makeFolder()
@@ -495,6 +515,21 @@ struct TransferSafetyTests {
         service.showTargetModal = false
         service.applyManagerSnapshot(snapshot)
         #expect(service.draftJobID == "First")
+    }
+
+    @Test("The backup dialog refuses a port or a number of snapshots that is not valid", arguments: [
+        ("99999", ""), ("abc", ""), ("", "0"), ("", "many"),
+    ])
+    func backupDialogChecks(port: String, keep: String) {
+        let service = BackupService()
+        service.showTargetModal = true
+        service.draftName = "Backup"
+        service.draftHost = "192.0.2.1"
+        service.draftDestinationPath = "/tmp/backup"
+        service.draftPort = port
+        service.draftKeepCount = keep
+        #expect(!service.saveTargetModal())
+        #expect(!service.targetModalError.isEmpty)
     }
 
     @Test("A Timbuktu host stays listed while its window is open, also when a scan misses it")

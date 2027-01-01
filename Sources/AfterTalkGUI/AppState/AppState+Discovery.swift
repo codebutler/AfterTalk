@@ -89,45 +89,41 @@ extension AppState {
         #endif
     }
 
-    /// Build a `ServerSelection` for a Chooser NBP entity (EtherTalk, LToUDP, TashTalk, or AURP).
+    /// Build a `ServerSelection` for a server found in the Chooser.
     func serverSelection(for server: DiscoveredServer) -> ServerSelection? {
-        let addr = AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
-        if TashTalkConstants.isTashTalkInterface(server.interface),
-           let devPath = TashTalkConstants.parseSpec(server.interface) {
-            return ServerSelection(
-                name: server.displayName,
-                transport: .tashTalk(device: devPath, address: addr)
-            )
-        }
-        if server.interface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix) {
-            let parsed = LToUDPConstants.parseSpec(server.interface)
-            return ServerSelection(
-                name: server.displayName,
-                transport: .ltoUDP(
-                    group: parsed?.group ?? LToUDPConstants.defaultMulticastGroup,
-                    port: parsed?.port ?? LToUDPConstants.defaultPort,
-                    address: addr
-                )
-            )
-        }
-        if server.interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
-           let parsed = AURPConstants.parseSpec(server.interface) {
-            return ServerSelection(
-                name: server.displayName,
-                transport: .aurp(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort,
-                    address: addr
-                )
-            )
-        }
-        let iface = server.interface.isEmpty ? links.defaultInterface : server.interface
-        guard !iface.isEmpty else { return nil }
-        return ServerSelection(
+        serverSelection(
             name: server.displayName,
-            transport: .etherTalk(interface: iface, address: addr)
+            interface: server.interface,
+            address: AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
         )
+    }
+
+    /// Build a `ServerSelection` for a server found on `interface`: Ethernet, LToUDP, TashTalk or an AURP tunnel.
+    func serverSelection(name: String, interface: String, address: AppleTalkAddress) -> ServerSelection? {
+        let lower = interface.lowercased()
+        let transport: ServerSelection.Transport
+        if TashTalkConstants.isTashTalkInterface(interface), let device = TashTalkConstants.parseSpec(interface) {
+            transport = .tashTalk(device: device, address: address)
+        } else if lower.hasPrefix(LToUDPConstants.interfacePrefix) {
+            let link = LToUDPConstants.parseSpec(interface)
+            transport = .ltoUDP(
+                group: link?.group ?? LToUDPConstants.defaultMulticastGroup,
+                port: link?.port ?? LToUDPConstants.defaultPort,
+                address: address
+            )
+        } else if lower.hasPrefix(AURPConstants.interfacePrefix), let tunnel = AURPConstants.parseSpec(interface) {
+            transport = .aurp(
+                peerHost: tunnel.peerHost,
+                peerPort: tunnel.peerPort,
+                localPort: tunnel.localPort,
+                address: address
+            )
+        } else {
+            let ethernet = interface.isEmpty ? links.defaultInterface : interface
+            guard !ethernet.isEmpty else { return nil }
+            transport = .etherTalk(interface: ethernet, address: address)
+        }
+        return ServerSelection(name: name, transport: transport)
     }
 
     /// Restart discovery after its settings changed, if the user can see the results.

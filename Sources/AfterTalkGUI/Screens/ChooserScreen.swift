@@ -725,6 +725,10 @@ struct ChooserBodyView: Screen {
                 } else {
                     TextDisabled("No Remote Control computers have been found.")
                     TextDisabled("Right-click to Refresh or Add IP...")
+                    if !ana.discoveryError.isEmpty {
+                        Spacing()
+                        ErrorText(ana.discoveryError)
+                    }
                 }
                 PopupContextWindow("##chooser_rc_empty_ctx", allowOverItems: true) { [self] in
                     MenuItem("Add IP...") {

@@ -140,8 +140,9 @@ extension NBPBrowseService {
                                     payload: brRq
                                 )
                             }
-                        } else if targetZone == "*" || availableZones.isEmpty {
-                            // Zoneless local link: broadcast NBP LkUp to all local nodes
+                        } else {
+                            // No router, so no zones either. The zone chosen in the Chooser belongs to a router on
+                            // another interface and says nothing about this one: all nodes here are asked.
                             let nbpRequest = NBPBuilder.lookupPacket(
                                 object: "=",
                                 type: "=",

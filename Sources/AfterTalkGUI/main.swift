@@ -69,54 +69,12 @@ MainActor.assumeIsolated {
     let statusBar = StatusBarController(appState: appState)
     let scene = AfterTalkScene(state: appState)
 
-    // Wire OS Finder / Linux file manager drag-and-drop:
-    // 1. If dropped directly onto a droppable Network Map node, route to that node (print, upload, copy, open, share).
-    // 2. When Settings -> AppleShare (File Sharing) is open and focused (or no browser is focused),
-    //    dropping a folder or classic disk image (.dsk/.img/.iso/.toast/.hda/.smi) adds it as a shared volume.
-    // 3. Otherwise upload into the browser window under the drop (or focused AFP browser window)
-    //    or open dropped HFS disk images directly in Platinum Finder.
-    let handleFallbackDroppedURLs: ([URL], String?) -> Void = { urls, dropWindowKey in
-        guard !urls.isEmpty else { return }
-        let isFileSharingSettingsOpen = appState.showSettings
-            && appState.selectedSettingsTab == SettingsPane.appleShare.rawValue
-        let settingsFocused: Bool = {
-            if dropWindowKey == AfterTalkWindowID.settings { return true }
-            if case .settings = appState._focusedWindow { return true }
-            return false
-        }()
-        if isFileSharingSettingsOpen && (settingsFocused || appState.focusedSession == nil) {
-            var handledAny = false
-            for url in urls {
-                if appState.fileSharingService.addDroppedURL(url) {
-                    handledAny = true
-                }
-            }
-            if handledAny { return }
-        }
-        if let session = appState.uploadTarget(forDropOnWindow: dropWindowKey) {
-            session.uploadURLs(urls, autoDecodeArchives: appState.autoDecodeArchivesOnUpload)
-            return
-        }
-        for url in urls {
-            if ClassicMacArchiveFormat.detect(filename: url.lastPathComponent) == .diskImage {
-                appState.openLocalDiskImage(url: url)
-            }
-        }
-    }
-
     Application.onDropFiles = { event in
-        if appState.handleExternalFileDropOnNetworkMap(
-            urls: event.urls,
-            windowKey: event.windowKey,
-            position: event.position
-        ) {
-            return
-        }
-        handleFallbackDroppedURLs(event.urls, event.windowKey)
+        appState.handleDroppedFiles(event.urls, onWindow: event.windowKey, at: event.position)
     }
 
     Application.onDropFile = { url in
-        handleFallbackDroppedURLs([url], nil)
+        appState.handleDroppedFiles([url], onWindow: nil, at: nil)
     }
 
     // Reopen AfterTalk main window when the Dock icon is clicked and no windows are visible

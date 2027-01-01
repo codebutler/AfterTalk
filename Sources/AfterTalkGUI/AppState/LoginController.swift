@@ -66,6 +66,15 @@ final class ChangePasswordForm {
     }
 }
 
+/// Another AppleTalk server has the address of a saved one.
+private struct SavedServerReplaced: LocalizedError {
+    let savedName: String
+    let name: String
+    var errorDescription: String? {
+        "\u{201C}\(name)\u{201D} now has the address of \u{201C}\(savedName)\u{201D}. Choose the server from the list in the Chooser."
+    }
+}
+
 @MainActor
 final class LoginController {
     /// The server the login window is open for.
@@ -155,7 +164,7 @@ final class LoginController {
             SetWindowFocus.now(AfterTalkWindowID.login)
             return
         }
-        connect(to: selection)
+        connect(to: selection, onlyIfNamed: selection.transport.address == nil ? nil : selection.name)
     }
 
     private func fillForm(from saved: SavedLogin?) {
@@ -227,8 +236,13 @@ final class LoginController {
     // MARK: - Connecting
 
     /// Connect and log in with what is in the form.
-    func connect(to selection: ServerSelection) {
+    ///
+    /// - Parameter savedName: The name of a saved AppleTalk server. Another Mac can have its address by now, and
+    ///   must not get the password.
+    func connect(to selection: ServerSelection, onlyIfNamed savedName: String? = nil) {
         guard let host else { return }
+        // A second tunnel to one remote router does not work while the first is open.
+        let probe: Task<Void, Never>? = if case .aurp = selection.transport { probeTask } else { nil }
         probeTask?.cancel()
         probeTask = nil
         connectTask?.cancel()
@@ -246,13 +260,21 @@ final class LoginController {
         connectGeneration &+= 1
         let generation = connectGeneration
         connectTask = Task { @MainActor [weak self] in
+            await probe?.value
             guard let self else { return }
             var createdClient: AFPClient?
             do {
+                try self.checkCurrent(generation)
                 let client = try AFPClient(transport: host.makeAFPTransport(for: selection))
                 createdClient = client
                 try await client.connect()
                 try self.checkCurrent(generation)
+                if let savedName {
+                    let name = await client.serverName
+                    guard name.caseInsensitiveCompare(savedName) == .orderedSame else {
+                        throw SavedServerReplaced(savedName: savedName, name: name)
+                    }
+                }
                 if isGuest {
                     try await client.loginGuest()
                 } else {

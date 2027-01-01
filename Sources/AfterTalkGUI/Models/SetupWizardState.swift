@@ -456,10 +456,17 @@ final class SetupWizardState {
         // With file sharing off, going through the assistant again adds no folder to share.
         if !trimmedSharePath.isEmpty && isNewShare && (!isRerun || draft.enableFileSharing) {
             if draft.enableFileSharing {
-                try? FileManager.default.createDirectory(
-                    at: URL(fileURLWithPath: trimmedSharePath, isDirectory: true),
-                    withIntermediateDirectories: true
-                )
+                let folder = (trimmedSharePath as NSString).expandingTildeInPath
+                do {
+                    try FileManager.default.createDirectory(
+                        at: URL(fileURLWithPath: folder, isDirectory: true), withIntermediateDirectories: true
+                    )
+                } catch {
+                    appState.showError(
+                        title: "The folder \u{201C}\(trimmedSharePath)\u{201D} could not be created.",
+                        message: error.localizedDescription
+                    )
+                }
             }
             let volName = draft.sharedVolumeName.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedVolName = volName.isEmpty

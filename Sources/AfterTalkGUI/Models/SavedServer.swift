@@ -66,16 +66,14 @@ struct SavedServer: Codable, Identifiable, Equatable {
         self.lastConnected = lastConnected
     }
 
-    /// Unique key for deduplication (includes interface for EtherTalk)
+    /// Tells saved servers apart. An AppleTalk server is known by its network and name, since its address can
+    /// be another one after each start.
     var key: String {
         switch transportType {
-        case "ethertalk", "ltoudp", "aurp":
-            if let iface = interface, !iface.isEmpty {
-                return "\(transportType)://\(iface)@\(host):\(port)"
-            }
-            return "\(transportType)://\(host):\(port)"
+        case "ethertalk", "ltoudp", "tashtalk", "aurp":
+            "\(transportType)://\(interface ?? ""):\(port)/\(name.lowercased())"
         default:
-            return "\(transportType)://\(host):\(port)"
+            "\(transportType)://\(host):\(port)"
         }
     }
 
