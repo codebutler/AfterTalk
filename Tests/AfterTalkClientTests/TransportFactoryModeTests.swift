@@ -19,17 +19,23 @@ struct TransportFactoryModeTests {
             transport: .etherTalk(interface: "en0"),
             mode: .standalone
         )
-        #expect(standalone == nil)
+        let standaloneIsNil = (standalone == nil)
+        #expect(standaloneIsNil)
 
         #if os(macOS)
-        let xpcFactory = try #require(try AppleTalkDatagramOpener.makeServerIOFactory(
+        guard let xpcFactory = try AppleTalkDatagramOpener.makeServerIOFactory(
             transport: .etherTalk(interface: "en0"),
             mode: .xpc,
             replySocket: 250
-        ))
+        ) else {
+            Issue.record("Expected XPC server IO factory on macOS")
+            return
+        }
         let xpcIO = try xpcFactory()
-        #expect(xpcIO is XPCDDPDatagramIO)
-        #expect(xpcIO.isSingleSocketBound)
+        let xpcIsHelper = (xpcIO is XPCDDPDatagramIO)
+        let xpcIsSingleSocket = xpcIO.isSingleSocketBound
+        #expect(xpcIsHelper)
+        #expect(xpcIsSingleSocket)
         #else
         #expect(throws: ServiceFactoryError.self) {
             _ = try AppleTalkDatagramOpener.makeServerIOFactory(
@@ -43,45 +49,64 @@ struct TransportFactoryModeTests {
     @Test("Non-EtherTalk transports select direct services in both standalone and XPC modes")
     func nonEtherTalkServerFactories() throws {
         for mode in RuntimeMode.allCases {
-            let ltoudpFactory = try #require(try AppleTalkDatagramOpener.makeServerIOFactory(
+            guard let ltoudpFactory = try AppleTalkDatagramOpener.makeServerIOFactory(
                 transport: .ltoUDP(group: "239.192.76.84", port: 1954),
                 mode: mode
-            ))
-            #expect(try ltoudpFactory() is LToUDPService)
+            ) else {
+                Issue.record("Expected LToUDP factory for mode \(mode)")
+                return
+            }
+            let isLToUDP = (try ltoudpFactory() is LToUDPService)
+            #expect(isLToUDP)
 
-            let tashFactory = try #require(try AppleTalkDatagramOpener.makeServerIOFactory(
+            guard let tashFactory = try AppleTalkDatagramOpener.makeServerIOFactory(
                 transport: .tashTalk(device: "auto"),
                 mode: mode
-            ))
-            #expect(try tashFactory() is TashTalkService)
+            ) else {
+                Issue.record("Expected TashTalk factory for mode \(mode)")
+                return
+            }
+            let isTashTalk = (try tashFactory() is TashTalkService)
+            #expect(isTashTalk)
 
-            let aurpFactory = try #require(try AppleTalkDatagramOpener.makeServerIOFactory(
+            guard let aurpFactory = try AppleTalkDatagramOpener.makeServerIOFactory(
                 transport: .aurp(peerHost: "router.example", peerPort: 387, localPort: 387),
                 mode: mode
-            ))
-            #expect(try aurpFactory() is AURPTunnelService)
+            ) else {
+                Issue.record("Expected AURP factory for mode \(mode)")
+                return
+            }
+            let isAURP = (try aurpFactory() is AURPTunnelService)
+            #expect(isAURP)
         }
     }
 
     @Test("Per-socket server IO factory is enabled only for macOS EtherTalk XPC")
     func perSocketServerFactoryModes() throws {
-        #expect(try AppleTalkDatagramOpener.makePerSocketServerIOFactory(
+        let standaloneIsNil = (try AppleTalkDatagramOpener.makePerSocketServerIOFactory(
             transport: .etherTalk(interface: "en0"),
             mode: .standalone
         ) == nil)
-        #expect(try AppleTalkDatagramOpener.makePerSocketServerIOFactory(
+        let ltoudpIsNil = (try AppleTalkDatagramOpener.makePerSocketServerIOFactory(
             transport: .ltoUDP(),
             mode: .xpc
         ) == nil)
+        #expect(standaloneIsNil)
+        #expect(ltoudpIsNil)
 
         #if os(macOS)
-        let makeSocketIO = try #require(try AppleTalkDatagramOpener.makePerSocketServerIOFactory(
+        guard let makeSocketIO = try AppleTalkDatagramOpener.makePerSocketServerIOFactory(
             transport: .etherTalk(interface: "en0"),
             mode: .xpc
-        ))
+        ) else {
+            Issue.record("Expected per-socket XPC IO factory on macOS")
+            return
+        }
         let sockIO = makeSocketIO(205)
-        #expect(sockIO is XPCDDPDatagramIO)
-        #expect(sockIO.isSingleSocketBound)
+        let sockIsXPC = (sockIO is XPCDDPDatagramIO)
+        let sockIsSingleSocket = sockIO.isSingleSocketBound
+        #expect(sockIsXPC)
+        #expect(sockIsSingleSocket)
         #else
         #expect(throws: ServiceFactoryError.self) {
             _ = try AppleTalkDatagramOpener.makePerSocketServerIOFactory(

@@ -59,13 +59,20 @@ struct ServiceStartTests {
             enableTCP: false
         )
         // Standalone preserves nil so ASPServer uses its default NIO AppleTalkIOAdapter.
-        #expect(try AFPServerService.makeIOFactory(for: etherTalkConfig, useXPC: false) == nil)
+        let standaloneFactory = try AFPServerService.makeIOFactory(for: etherTalkConfig, useXPC: false)
+        let standaloneIsNil = (standaloneFactory == nil)
+        #expect(standaloneIsNil)
 
         #if os(macOS)
-        let xpcFactory = try #require(try AFPServerService.makeIOFactory(for: etherTalkConfig, useXPC: true))
+        guard let xpcFactory = try AFPServerService.makeIOFactory(for: etherTalkConfig, useXPC: true) else {
+            Issue.record("Expected XPC ioFactory for macOS EtherTalk")
+            return
+        }
         let xpcIO = try xpcFactory()
-        #expect(xpcIO is XPCDDPDatagramIO)
-        #expect(xpcIO.isSingleSocketBound)
+        let xpcIsHelperIO = (xpcIO is XPCDDPDatagramIO)
+        let xpcIsSingleSocket = xpcIO.isSingleSocketBound
+        #expect(xpcIsHelperIO)
+        #expect(xpcIsSingleSocket)
         #else
         #expect(throws: ServiceFactoryError.self) {
             _ = try AFPServerService.makeIOFactory(for: etherTalkConfig, useXPC: true)
@@ -81,7 +88,8 @@ struct ServiceStartTests {
             enableAppleTalk: true,
             enableTCP: false
         )
-        #expect(try AFPServerService.makeIOFactory(for: fixedNodeConfig, useXPC: false) == nil)
+        let fixedNodeStandaloneIsNil = (try AFPServerService.makeIOFactory(for: fixedNodeConfig, useXPC: false) == nil)
+        #expect(fixedNodeStandaloneIsNil)
         #expect(throws: ServiceFactoryError.self) {
             _ = try AFPServerService.makeIOFactory(for: fixedNodeConfig, useXPC: true)
         }
@@ -93,7 +101,8 @@ struct ServiceStartTests {
             enableAppleTalk: true,
             enableTCP: false
         )
-        #expect(try AFPServerService.makeIOFactory(for: fixedNetworkConfig, useXPC: false) == nil)
+        let fixedNetStandaloneIsNil = (try AFPServerService.makeIOFactory(for: fixedNetworkConfig, useXPC: false) == nil)
+        #expect(fixedNetStandaloneIsNil)
         #expect(throws: ServiceFactoryError.self) {
             _ = try AFPServerService.makeIOFactory(for: fixedNetworkConfig, useXPC: true)
         }
@@ -112,8 +121,10 @@ struct ServiceStartTests {
             enableAppleTalk: false,
             enableTCP: true
         )
-        #expect(try AFPServerService.makeIOFactory(for: tcpOnlyConfig, useXPC: true) == nil)
-        #expect(try AFPServerService.makeIOFactory(for: tcpOnlyConfig, useXPC: false) == nil)
+        let tcpOnlyXPCIsNil = (try AFPServerService.makeIOFactory(for: tcpOnlyConfig, useXPC: true) == nil)
+        let tcpOnlyStandaloneIsNil = (try AFPServerService.makeIOFactory(for: tcpOnlyConfig, useXPC: false) == nil)
+        #expect(tcpOnlyXPCIsNil)
+        #expect(tcpOnlyStandaloneIsNil)
 
         // LToUDP & TashTalk resolve their dedicated datagram services even in XPC mode (and allow preferred localNode).
         let ltoudpConfig = AFPServerConfig.build(
@@ -123,8 +134,12 @@ struct ServiceStartTests {
             enableAppleTalk: true,
             enableTCP: false
         )
-        let ltoudpFactory = try #require(try AFPServerService.makeIOFactory(for: ltoudpConfig, useXPC: true))
-        #expect(try ltoudpFactory() is LToUDPService)
+        guard let ltoudpFactory = try AFPServerService.makeIOFactory(for: ltoudpConfig, useXPC: true) else {
+            Issue.record("Expected LToUDP ioFactory")
+            return
+        }
+        let isLToUDP = (try ltoudpFactory() is LToUDPService)
+        #expect(isLToUDP)
 
         let tashConfig = AFPServerConfig.build(
             serverName: "TashTalk AFP",
@@ -133,8 +148,12 @@ struct ServiceStartTests {
             enableAppleTalk: true,
             enableTCP: false
         )
-        let tashFactory = try #require(try AFPServerService.makeIOFactory(for: tashConfig, useXPC: false))
-        #expect(try tashFactory() is TashTalkService)
+        guard let tashFactory = try AFPServerService.makeIOFactory(for: tashConfig, useXPC: false) else {
+            Issue.record("Expected TashTalk ioFactory")
+            return
+        }
+        let isTashTalk = (try tashFactory() is TashTalkService)
+        #expect(isTashTalk)
     }
 
     @Test("NetBootService wires per-socket AppleTalk IO factory according to daemon useXPC setting")
@@ -144,7 +163,8 @@ struct ServiceStartTests {
             receiveInterface: "pktap"
         )
         let standalone = try standaloneFactory("en0", A2BootConstants.defaultSocket)
-        #expect(standalone.io is LocalAppleTalkService)
+        let standaloneIsLocal = (standalone.io is LocalAppleTalkService)
+        #expect(standaloneIsLocal)
         #expect(standalone.interfaceSpec == "en0,pktap")
 
         let xpcFactory = NetBootService.makeAppleTalkSocketIOFactory(
@@ -154,9 +174,12 @@ struct ServiceStartTests {
         #if os(macOS)
         let xpcA2 = try xpcFactory("en0", A2BootConstants.defaultSocket)
         let xpcAFP = try xpcFactory("en0", 250)
-        #expect(xpcA2.io is XPCDDPDatagramIO)
-        #expect(xpcAFP.io is XPCDDPDatagramIO)
-        #expect((xpcA2.io as AnyObject) !== (xpcAFP.io as AnyObject))
+        let a2IsXPC = (xpcA2.io is XPCDDPDatagramIO)
+        let afpIsXPC = (xpcAFP.io is XPCDDPDatagramIO)
+        let distinctHandles = ((xpcA2.io as AnyObject) !== (xpcAFP.io as AnyObject))
+        #expect(a2IsXPC)
+        #expect(afpIsXPC)
+        #expect(distinctHandles)
         #expect(xpcA2.interfaceSpec == "en0")
         #expect(xpcAFP.interfaceSpec == "en0")
         #else
