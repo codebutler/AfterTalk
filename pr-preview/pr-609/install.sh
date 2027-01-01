@@ -188,6 +188,10 @@ download_file() {
 
 detect_arch() {
   raw_arch="$(uname -m)"
+  # 32-bit Raspberry Pi OS often runs on a 64-bit kernel, and apt installs for the system, not the kernel.
+  if is_debian_like && command -v dpkg >/dev/null 2>&1; then
+    raw_arch="$(dpkg --print-architecture)"
+  fi
   case "$raw_arch" in
     x86_64|amd64)
       ARCH="x86_64"
@@ -321,7 +325,10 @@ EOF
   run_root apt-get update
 
   info "Installing ${pkg}..."
-  run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg"
+  if ! run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg"; then
+    err "apt could not install ${pkg}. AfterTalk needs Debian 12, Ubuntu 24.04 or a later version."
+    exit 1
+  fi
 
   info ""
   if [ "$CLI_ONLY" -eq 1 ]; then
@@ -481,8 +488,8 @@ main() {
       ;;
   esac
 
-  detect_arch
   read_os_release
+  detect_arch
 
   if is_debian_like && command -v apt-get >/dev/null 2>&1; then
     detect_privilege

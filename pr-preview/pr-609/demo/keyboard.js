@@ -58,6 +58,23 @@ const KEPT_FROM_PAGE = new Set([
   'Tab', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space',
 ]);
 
+/** Option on a Mac types characters, such as "@" on a German keyboard. Alt elsewhere does not. */
+const IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '');
+
+/**
+ * The character that a key press types, or `null` for a shortcut. AltGr types characters too, and
+ * Windows reports it as Ctrl and Alt together.
+ */
+function typedText(e, isMac) {
+  const { key, ctrlKey, altKey, metaKey } = e;
+  if (metaKey || !key || [...key].length !== 1) return null;
+  if (!ctrlKey && !altKey) return key;
+  const typesCharacter = isMac
+    ? altKey && !ctrlKey
+    : e.getModifierState?.('AltGraph') || (ctrlKey && altKey && !/[a-z0-9]/i.test(key));
+  return typesCharacter ? key : null;
+}
+
 /** After this time a paste goes ahead with the clipboard as it was, so that typing never stops. */
 const CLIPBOARD_WAIT_MS = 10_000;
 
@@ -74,8 +91,11 @@ const CLIPBOARD_WAIT_MS = 10_000;
  * @param {object} exports of `AfterTalkGUI.wasm`
  * @param {(bytes: Uint8Array, fn: (ptr: number, len: number) => void) => void} withWasmBytes
  * @param {Clipboard} [clipboard]
+ * @param {boolean} [isMac] whether the browser runs on a Mac
  */
-export function createKeyboardForwarder(exports, withWasmBytes, clipboard = globalThis.navigator?.clipboard) {
+export function createKeyboardForwarder(
+  exports, withWasmBytes, clipboard = globalThis.navigator?.clipboard, isMac = IS_MAC,
+) {
   const encoder = new TextEncoder();
   const held = new Set();
   /** Events that wait for the clipboard, or `null` when nothing waits. */
@@ -120,7 +140,8 @@ export function createKeyboardForwarder(exports, withWasmBytes, clipboard = glob
 
   return {
     keydown(e) {
-      const { code, key: text, ctrlKey, shiftKey, altKey, metaKey, repeat } = e;
+      const { code, ctrlKey, shiftKey, altKey, metaKey, repeat } = e;
+      const text = typedText(e, isMac);
       if (KEPT_FROM_PAGE.has(code)) e.preventDefault();
       inOrder(() => {
         const press = () => {
@@ -131,7 +152,7 @@ export function createKeyboardForwarder(exports, withWasmBytes, clipboard = glob
             setKey(key, true);
             if (metaKey && !MODIFIER.test(code)) setKey(key, false);
           }
-          if (!ctrlKey && !metaKey && !altKey && text?.length === 1) {
+          if (text !== null) {
             withWasmBytes(encoder.encode(text), (ptr, len) => exports.wasi_gui_text(ptr, len));
           }
         };

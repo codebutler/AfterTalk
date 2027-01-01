@@ -12,6 +12,7 @@
 //   { t: 'out', b }      — stdout Uint8Array chunk
 //   { t: 'err', b }      — stderr Uint8Array chunk
 //   { t: 'exit', code }  — process exited with exit code
+//   { t: 'copied', src, dst, isFolder } — `cp` has started to copy `src` to `dst`
 //
 // Main -> Worker start message:
 //   { mode: 'sh'|'busybox', module, sab, argv, env, cwd, forkBlock,
@@ -636,6 +637,34 @@ class SyncVfsDir {
   fd_close() { return 0; }
 }
 
+/**
+ * Finds out what `cp` copies to what from the files that it opens: BusyBox opens the source and then
+ * the copy, and reads a folder right after it has made the copy of it (`copy_file()`, libbb/copy_file.c).
+ */
+class CopyTracker {
+  constructor(onCopy) {
+    this.onCopy = onCopy;
+    this.source = null;
+    this.newFolder = null;
+  }
+
+  opened(path, file, oflags) {
+    if (file instanceof SyncVfsDir) {
+      if (this.newFolder) this.onCopy({ src: path, dst: this.newFolder, isFolder: true });
+      this.newFolder = null;
+    } else if (oflags & (OFLAGS_CREAT | OFLAGS_TRUNC)) {
+      if (this.source) this.onCopy({ src: this.source, dst: path, isFolder: false });
+      this.source = null;
+    } else {
+      this.source = path;
+    }
+  }
+
+  madeFolder(path) {
+    this.newFolder = path;
+  }
+}
+
 // ── WASI Preview 1 Runner ───────────────────────────────────────────────────
 
 export function runWasi({
@@ -656,8 +685,10 @@ export function runWasi({
   terminal,
   inheritedFds,
   runCommand,
+  onCopy,
 }) {
   const normCwd = joinVfs('/', cwd || '/');
+  const copyTracker = new CopyTracker(onCopy);
   const envPairs = Object.entries({ PWD: normCwd, ...env }).map(([k, v]) => `${k}=${v}`);
   const argvBytes = argv.map((a) => enc.encode(`${a}\0`));
   const envBytes = envPairs.map((e) => enc.encode(`${e}\0`));
@@ -1051,6 +1082,7 @@ export function runWasi({
       const pathStr = readGuestStr(pathPtr, pathLen);
       const r = dir.path_open(pathStr, oflags, BigInt(rightsBase), fdFlags);
       if (r.ret !== 0) return r.ret;
+      if (onCopy) copyTracker.opened(joinVfs(dir.path, pathStr), r.fd_obj, oflags);
       const newFd = allocFd(r.fd_obj);
       memView().setUint32(openedFdPtr, newFd, true);
       return 0;
@@ -1059,7 +1091,10 @@ export function runWasi({
       const dir = fds[dirFd];
       if (!dir) return WASI_ERRNO.BADF;
       if (!(dir instanceof SyncVfsDir)) return WASI_ERRNO.NOTDIR;
-      return dir.path_create_directory(readGuestStr(pathPtr, pathLen));
+      const pathStr = readGuestStr(pathPtr, pathLen);
+      const ret = dir.path_create_directory(pathStr);
+      if (ret === 0 && onCopy) copyTracker.madeFolder(joinVfs(dir.path, pathStr));
+      return ret;
     },
     path_unlink_file(dirFd, pathPtr, pathLen) {
       const dir = fds[dirFd];
@@ -1401,6 +1436,7 @@ function handleStartMessage(data, postMsg) {
       terminal,
       stdoutIsTty: tty !== false,
       onWasi: (w) => { wasiRuntime = w; },
+      onCopy: procArgv[1] === 'cp' ? (copy) => postMsg({ t: 'copied', ...copy }) : undefined,
       onStdout: (b) => postMsg({ t: 'out', b }),
       onStderr: (b) => postMsg({ t: 'err', b }),
       runCommand: (args, environment, directory, fds) => {
