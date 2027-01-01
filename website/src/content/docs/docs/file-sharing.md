@@ -50,7 +50,8 @@ On a classic Mac you can also click **Server IP Address…** in the Chooser and 
 - AfterTalk remembers Finder comments, locks and file IDs when it restarts, so aliases on your Macs keep working.
 - If you share a folder that contains AfterTalk’s own data, such as your whole home folder, your Macs don’t see that data. They also can’t rename or move the folders around it.
 - Files with names longer than a classic Mac allows, or with characters it doesn’t have, get a shortened name such as `??#2A.txt` on the Mac. The name on your computer stays the same.
-- Passwords are kept in the Keychain on macOS and in an encrypted file on Linux.
+- Passwords are kept in the Keychain on macOS and in an encrypted file on Linux. If someone changes their password in the Chooser on their Mac, AfterTalk saves the new one.
+- Files whose names start with a period, such as `.git`, stay hidden from Macs. If a Mac saves a file called `.Notes`, it’s named `:2eNotes` on your computer, and the Mac still sees `.Notes`.
 
 ### Monitor connected clients
 

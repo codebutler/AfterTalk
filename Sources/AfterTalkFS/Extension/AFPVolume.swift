@@ -901,20 +901,21 @@ extension AFPVolume: FSVolume.Operations {
                 return
             }
             do {
-                let info = try await self.withReconnect(.safeToRepeat) {
-                    try await self.client.getFileDirParams(
-                        volumeID: self.currentVolumeID,
-                        directoryID: dirNodeID,
-                        path: nameString
-                    )
-                }
-
-                let item = self.item(for: info, volumeID: self.currentVolumeID)
-                sendableReply(item, name, nil)
+                sendableReply(try await self.serverItem(named: nameString, inDirectory: dirNodeID), name, nil)
             } catch {
                 sendableReply(nil, nil, self.mapErrorToPOSIX(error))
             }
         }
+    }
+
+    /// The item that the server has under a name.
+    private func serverItem(named name: String, inDirectory directoryID: UInt32) async throws -> AFPItem {
+        let info = try await withReconnect(.safeToRepeat) {
+            try await self.client.getFileDirParams(
+                volumeID: self.currentVolumeID, directoryID: directoryID, path: name
+            )
+        }
+        return item(for: info, volumeID: currentVolumeID)
     }
 
     private func lookupAppleDoubleItem(named name: String, inDirectory afpDir: AFPItem, replyHandler reply: @escaping (FSItem?, FSFileName?, (any Error)?) -> Void) {
@@ -935,53 +936,44 @@ extension AFPVolume: FSVolume.Operations {
             }
 
             do {
-                let baseInfo = try await self.withReconnect(.safeToRepeat) {
-                    try await self.client.getFileDirParams(
-                        volumeID: self.currentVolumeID,
-                        directoryID: dirNodeID,
-                        path: baseFilename
-                    )
-                }
-
-                if baseInfo.isDirectory {
-                    sendableReply(nil, nil, POSIXError(.ENOENT))
+                if let sidecar = try await self.appleDoubleItem(forFile: baseFilename, inDirectory: dirNodeID) {
+                    self.itemCache.cache(sidecar)
+                    sendableReply(sidecar, Self.localName(name), nil)
                     return
                 }
-
-                let hasMetadata = ClassicMacPath.hasMetadata(
-                    finderInfo: baseInfo.finderInfo?.data,
-                    resourceForkLength: baseInfo.resourceForkLength
+                // Some servers list real `._` files, which another Mac left there.
+                sendableReply(
+                    try await self.serverItem(named: name, inDirectory: dirNodeID), Self.localName(name), nil
                 )
-                guard hasMetadata else {
-                    sendableReply(nil, nil, POSIXError(.ENOENT))
-                    return
-                }
-
-                guard let adInfo = try await self.appleDoubleHelper.getAppleDoubleFileInfo(
-                    volumeID: self.currentVolumeID,
-                    directoryID: dirNodeID,
-                    filename: baseFilename
-                ) else {
-                    sendableReply(nil, nil, POSIXError(.ENOENT))
-                    return
-                }
-
-                let volID = self.currentVolumeID
-                let baseItem = self.item(for: baseInfo, volumeID: volID)
-
-                let syntheticItem = AFPItem.syntheticAppleDouble(from: baseItem, appleDoubleSize: adInfo.size)
-                self.itemCache.cache(syntheticItem)
-                sendableReply(syntheticItem, Self.localName(name), nil)
             } catch {
                 sendableReply(nil, nil, self.mapErrorToPOSIX(error))
             }
         }
     }
 
+    /// The `._` file that this volume makes up for a file with Finder information or a resource fork, `nil` if there
+    /// is no such file or it has neither.
+    private func appleDoubleItem(forFile name: String, inDirectory directoryID: UInt32) async throws -> AFPItem? {
+        let base: AFPItem
+        do {
+            base = try await serverItem(named: name, inDirectory: directoryID)
+        } catch let error as AFPError where error.isNotFound {
+            return nil
+        }
+        let hasMetadata = ClassicMacPath.hasMetadata(
+            finderInfo: base.finderInfo?.data, resourceForkLength: base.resourceForkLength
+        )
+        guard !base.isDirectory, hasMetadata, let file = try await appleDoubleHelper.getAppleDoubleFileInfo(
+            volumeID: currentVolumeID, directoryID: directoryID, filename: name
+        ) else { return nil }
+        return AFPItem.syntheticAppleDouble(from: base, appleDoubleSize: file.size)
+    }
+
     private func lookupDSStoreItem(inDirectory afpDir: AFPItem, replyHandler reply: @escaping (FSItem?, FSFileName?, (any Error)?) -> Void) {
         let dirNodeID = afpDir.nodeID
 
-        if let cached = itemCache.get(parentID: dirNodeID, name: ".DS_Store") {
+        if let cached = itemCache.get(parentID: dirNodeID, name: ".DS_Store"),
+           cached.isSyntheticDSStore || !itemCache.isStale(cached.nodeID, maxAge: Self.itemCacheTTL) {
             reply(cached, FSFileName(string: ".DS_Store"), nil)
             return
         }
@@ -1000,8 +992,16 @@ extension AFPVolume: FSVolume.Operations {
                 let syntheticItem = AFPItem.syntheticDSStore(parentNodeID: dirNodeID, volumeID: dirVolumeID, size: cachedSize)
                 self.itemCache.cache(syntheticItem)
                 sendableReply(syntheticItem, FSFileName(string: ".DS_Store"), nil)
-            } else {
-                sendableReply(nil, nil, POSIXError(.ENOENT))
+                return
+            }
+            // Some servers list a real one, which another Mac left there.
+            do {
+                sendableReply(
+                    try await self.serverItem(named: ".DS_Store", inDirectory: dirNodeID),
+                    FSFileName(string: ".DS_Store"), nil
+                )
+            } catch {
+                sendableReply(nil, nil, self.mapErrorToPOSIX(error))
             }
         }
     }
@@ -1123,7 +1123,24 @@ extension AFPVolume: FSVolume.Operations {
                 }
                 await self.dsStoreCache.remove(parentNodeID: dirNodeID)
                 self.itemCache.remove(nodeID: itemNodeID)
-                sendableReply(nil)
+                // Another Mac can have left a real one meanwhile, which would keep the folder from being deleted.
+                guard !self.connectionInfo.isReadOnly else {
+                    sendableReply(nil)
+                    return
+                }
+                do {
+                    try await self.withReconnect(.mustNotRepeat) {
+                        try await self.client.delete(
+                            volumeID: self.currentVolumeID, directoryID: dirNodeID, path: ".DS_Store"
+                        )
+                    }
+                    self.bumpDirectoryVerifier(for: afpDir)
+                    sendableReply(nil)
+                } catch let error as AFPError where error.isNotFound {
+                    sendableReply(nil)
+                } catch {
+                    sendableReply(self.mapErrorToPOSIX(error))
+                }
             }
             return
         }
@@ -1177,8 +1194,8 @@ extension AFPVolume: FSVolume.Operations {
 
         // CRITICAL: Never delete `overItem` if it refers to the SAME item (case-only rename on HFS/AFP!)
         let overItemInfo: (name: String, nodeID: UInt32, isDirectory: Bool)? = (overItem as? AFPItem).flatMap { over in
+            // A server that tells case apart can have another file whose name differs only in case. It has its own ID.
             if over.nodeID == itemNodeID { return nil }
-            if srcDirID == dstDirID && over.name.caseInsensitiveCompare(itemName) == .orderedSame { return nil }
             return (over.name, over.nodeID, over.isDirectory)
         }
 

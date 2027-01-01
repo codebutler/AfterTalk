@@ -289,7 +289,7 @@ struct FuseProtocolTests {
         #expect(mounts[2].mountPoint == "/mnt/edge\\case dir")
     }
 
-    @Test("AFPFuseItemCache maps FUSE root 1 <-> AFP root 2 and handles case-insensitive lookup")
+    @Test("AFPFuseItemCache maps FUSE root 1 <-> AFP root 2 and finds an item by each name that led to it")
     func itemCacheMapping() {
         var cache = AFPFuseItemCache()
         #expect(AFPFuseItemCache.afpDirectoryID(forFuseNodeID: 1) == 2)
@@ -300,14 +300,16 @@ struct FuseProtocolTests {
         cache.upsert(root)
 
         let fileInfo = AFPFileInfo(nodeID: 17, parentDirectoryID: 2, isDirectory: false, name: "SimpleText")
-        cache.upsert(AFPFuseItem(from: fileInfo))
+        cache.upsert(AFPFuseItem(from: fileInfo), lookedUpAs: "simpletext")
 
         #expect(cache.get(fuseNodeID: 17)?.name == "SimpleText")
+        #expect(cache.get(parentAFPDirID: 2, name: "SimpleText")?.afpNodeID == 17)
         #expect(cache.get(parentAFPDirID: 2, name: "simpletext")?.afpNodeID == 17)
 
         cache.remove(fuseNodeID: 17)
         #expect(cache.get(fuseNodeID: 17) == nil)
         #expect(cache.get(parentAFPDirID: 2, name: "SimpleText") == nil)
+        #expect(cache.get(parentAFPDirID: 2, name: "simpletext") == nil)
     }
 }
 

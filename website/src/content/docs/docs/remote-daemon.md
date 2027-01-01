@@ -76,6 +76,8 @@ Guests can only read. To let them change files, set `"guest_write": true` on the
 
 Every user needs a password. If one is missing, or a port is out of range, the service doesn’t start and the daemon reports the error. If you share another AFP server that accepts only unencrypted passwords, you have to allow that with `"allow_cleartext_password": true` on the volume.
 
+Mac users can change their password in the Chooser if it’s stored in the vault (`auth_pass_secret`) and nothing else used the same entry when the service started. The daemon saves the new one there. Passwords in `daemon.json` itself or in an environment variable can’t be changed from a Mac. To turn this off for everyone, set `"allow_change_password": false`.
+
 ### Share with friends
 
 Add a `p2p` service to let [friends you trust](/AfterTalk/docs/peers/) use this computer’s folders and printers over the internet:

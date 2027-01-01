@@ -1398,14 +1398,17 @@ public struct MacNCAFPPath: Sendable, Equatable {
 ///
 /// Verified against `Mac OS ROM 9.6.1` (`MacOS_NB9_2002.elf` `FUN_0020d234` + `FUN_0020c980`) and
 /// `NetBoot Desktop Admin 1.2` (`.DecodeDHCP_Tags @ 0x1007980c`).
+///
+/// Text is Mac Roman, as in the paths of the same reply: the boot client passes the user name and password on to
+/// the AFP server as they are, and that compares Mac Roman bytes (*Inside AppleTalk, 2nd Ed.*, Ch. 13, FPLogin).
 public struct MacNCOptions: Sendable, Equatable {
     /// Top-level DHCP option 230 (`0xE6`, `DHCP_TAG_SERVER_VERS`): 4B BE `UInt32` (`0x00000000`).
     public var serverVersion: UInt32?
-    /// Top-level DHCP option 231 (`0xE7`, `DHCP_TAG_SERVER_INFO`): optional ASCII server info payload.
+    /// Top-level DHCP option 231 (`0xE7`, `DHCP_TAG_SERVER_INFO`): optional Mac Roman server info payload.
     public var serverInfo: String?
-    /// Top-level DHCP option 232 (`0xE8`, `DHCP_TAG_USER_NAME`): ASCII AFP username (`<= 31` bytes).
+    /// Top-level DHCP option 232 (`0xE8`, `DHCP_TAG_USER_NAME`): Mac Roman AFP username (`<= 31` bytes).
     public var userName: String?
-    /// Top-level DHCP option 233 (`0xE9`, `DHCP_TAG_PASSWORD`): ASCII AFP password (`<= 8` bytes).
+    /// Top-level DHCP option 233 (`0xE9`, `DHCP_TAG_PASSWORD`): Mac Roman AFP password (`<= 8` bytes).
     public var password: String?
     /// Top-level DHCP option 234 (`0xEA`, `DHCP_TAG_SSW_BOOT`): slot 0 shared boot system `.img` path.
     public var bootImagePath: MacNCAFPPath?
@@ -1413,7 +1416,7 @@ public struct MacNCOptions: Sendable, Equatable {
     public var privateImagePath: MacNCAFPPath?
     /// Top-level DHCP option 236 (`0xEC`, `DHCP_TAG_VM_FILE`): slot 2 optional VM/paging `.img` path.
     public var vmFilePath: MacNCAFPPath?
-    /// Top-level DHCP option 237 (`0xED`, `DHCP_TAG_MACOS_MACHINE_NAME`): ASCII machine name (`<= 63` bytes).
+    /// Top-level DHCP option 237 (`0xED`, `DHCP_TAG_MACOS_MACHINE_NAME`): Mac Roman machine name (`<= 63` bytes).
     public var machineName: String?
     /// Top-level DHCP option 238 (`0xEE`, `DHCP_TAG_SSW_SHADOW_BOOT`): slot 0 writable COW shadow `.img` path.
     public var shadowBootImagePath: MacNCAFPPath?
@@ -1466,11 +1469,11 @@ public struct MacNCOptions: Sendable, Equatable {
                         | (UInt32(bytes[2]) << 8) | UInt32(bytes[3])
                 }
             case .serverInfo:
-                result.serverInfo = String(decoding: bytes, as: UTF8.self)
+                result.serverInfo = MacRomanCodec.decode(bytes)
             case .userName:
-                result.userName = String(decoding: bytes, as: UTF8.self)
+                result.userName = MacRomanCodec.decode(bytes)
             case .password:
-                result.password = String(decoding: bytes, as: UTF8.self)
+                result.password = MacRomanCodec.decode(bytes)
             case .bootImagePath:
                 result.bootImagePath = MacNCAFPPath.parse(opt.value)
             case .privateImagePath:
@@ -1478,7 +1481,7 @@ public struct MacNCOptions: Sendable, Equatable {
             case .vmFilePath:
                 result.vmFilePath = MacNCAFPPath.parse(opt.value)
             case .machineName:
-                result.machineName = String(decoding: bytes, as: UTF8.self)
+                result.machineName = MacRomanCodec.decode(bytes)
             case .shadowBootImagePath:
                 result.shadowBootImagePath = MacNCAFPPath.parse(opt.value)
             case .shadowPrivateImagePath:
@@ -1501,15 +1504,15 @@ public struct MacNCOptions: Sendable, Equatable {
             out.append(DHCPRawOption(code: MacNCTag.serverVersion.rawValue, value: Self.be32Data(serverVersion)))
         }
         if let serverInfo {
-            out.append(DHCPRawOption(code: MacNCTag.serverInfo.rawValue, value: Data(serverInfo.utf8.prefix(255))))
+            out.append(DHCPRawOption(code: MacNCTag.serverInfo.rawValue, value: MacRomanCodec.encodeWithReplacement(serverInfo).prefix(255)))
         }
         if let userName {
             // `Mac OS ROM` `FUN_0020c980`: copies `[tagLen][bytes]` as Pascal string into 32B `local_88` (max 31 chars).
-            out.append(DHCPRawOption(code: MacNCTag.userName.rawValue, value: Data(userName.utf8.prefix(31))))
+            out.append(DHCPRawOption(code: MacNCTag.userName.rawValue, value: MacRomanCodec.encodeWithReplacement(userName).prefix(31)))
         }
         if let password {
             // `Mac OS ROM` `FUN_0020c980`: zero-pads into 8B C buffer `auStack_60` (max 8 bytes for Cleartxt Passwrd).
-            out.append(DHCPRawOption(code: MacNCTag.password.rawValue, value: Data(password.utf8.prefix(8))))
+            out.append(DHCPRawOption(code: MacNCTag.password.rawValue, value: MacRomanCodec.encodeWithReplacement(password).prefix(8)))
         }
         if let bootImagePath {
             out.append(DHCPRawOption(code: MacNCTag.bootImagePath.rawValue, value: bootImagePath.encode()))
@@ -1522,7 +1525,7 @@ public struct MacNCOptions: Sendable, Equatable {
         }
         if let machineName {
             // `Mac OS ROM` `FUN_0020c980`: max 63 bytes -> `/chosen/AAPL,MacOSMachineName`.
-            out.append(DHCPRawOption(code: MacNCTag.machineName.rawValue, value: Data(machineName.utf8.prefix(63))))
+            out.append(DHCPRawOption(code: MacNCTag.machineName.rawValue, value: MacRomanCodec.encodeWithReplacement(machineName).prefix(63)))
         }
         if let shadowBootImagePath {
             out.append(DHCPRawOption(code: MacNCTag.shadowBootImagePath.rawValue, value: shadowBootImagePath.encode()))
